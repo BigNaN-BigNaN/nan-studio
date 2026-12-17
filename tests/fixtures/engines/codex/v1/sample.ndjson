@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"codex-fix-1"}
+{"type":"item.started","item":{"id":"it1","type":"command_execution","command":"git diff --stat"}}
+{"type":"item.completed","item":{"id":"it1","type":"command_execution","aggregated_output":"1 file changed","exit_code":0}}
+{"type":"item.completed","item":{"id":"it2","type":"reasoning","text":"Diff looks clean"}}
+{"type":"item.completed","item":{"id":"it3","type":"agent_message","text":"Codex completed analysis"}}
+{"type":"turn.completed","usage":{"input_tokens":95,"output_tokens":32}}

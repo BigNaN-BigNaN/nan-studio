@@ -1,0 +1,339 @@
+import type {
+  AgentConfig,
+  AnyEnvelope,
+  AssistantPlan,
+  AssistantPromptPreview,
+  AssistMode,
+  Attachment,
+  BlobRef,
+  CaseBrief,
+  CompileEnv,
+  DiffFileResult,
+  DiffQuery,
+  DiffSummaryResult,
+  EngineId,
+  EngineStatus,
+  FederatedCommand,
+  FederatedNodeId,
+  IdKind,
+  IdOf,
+  JsonValue,
+  LandingStyle,
+  LeaseId,
+  LeaseMount,
+  LeaseOwner,
+  LogRef,
+  NodeId,
+  NodeOutput,
+  PermissionPolicy,
+  PromptContributionNode,
+  RequestId,
+  Result,
+  RunId,
+  RunNodeInput,
+  StreamFrame,
+  StreamId,
+  StudioError,
+  StudioScope,
+  TokenUsage,
+  ToolCategory,
+  Transcript,
+  TurnId,
+  WorkExecutionSettings,
+  WorkId,
+  WorkspaceConfig,
+  WorkspaceId,
+  WorkspaceTopology,
+} from '@nan-studio/protocol';
+
+export interface EventStore {
+  append(streamId: StreamId, expectedSeq: number, events: readonly AnyEnvelope[]): Promise<void>;
+  read(streamId: StreamId, afterSeq: number): Promise<readonly AnyEnvelope[]>;
+  readGlobal?(
+    afterGlobalPos: number,
+    limit: number,
+  ): Promise<readonly { readonly globalPos: number; readonly envelope: AnyEnvelope }[]>;
+  listStreams(prefix: string): Promise<readonly StreamId[]>;
+  deleteStream?(streamId: StreamId): Promise<void>;
+}
+
+export interface StreamStore {
+  append(turnId: TurnId, frames: readonly StreamFrame[]): Promise<void>;
+  read(turnId: TurnId, fromOffset: number): Promise<readonly StreamFrame[]>;
+  close(turnId: TurnId): Promise<LogRef>;
+}
+
+export interface StreamSink {
+  write(kind: StreamFrame['kind'], data: string): void;
+}
+
+export interface RunNodeRequest {
+  readonly workId: WorkId;
+  readonly nodeId: NodeId;
+  readonly turnId: TurnId;
+  readonly attempt: number;
+  readonly input: RunNodeInput;
+}
+
+export type NodeOutcome =
+  | { readonly kind: 'completed'; readonly output?: NodeOutput }
+  | { readonly kind: 'failed'; readonly error: StudioError; readonly logRef?: LogRef }
+  | { readonly kind: 'aborted' };
+
+export interface NodeRunner {
+  execute(req: RunNodeRequest, signal: AbortSignal, sink: StreamSink): Promise<NodeOutcome>;
+}
+
+export interface TurnRequest {
+  readonly runId: RunId;
+  readonly turnId: TurnId;
+  readonly cwd: string;
+  readonly model: string;
+  readonly prompt: string;
+  readonly systemPrompt?: string;
+  readonly images?: readonly Attachment[];
+  readonly session: { readonly mode: 'new' } | { readonly mode: 'resume'; readonly sessionId: string };
+  readonly permission: PermissionPolicy;
+  readonly timeouts: { readonly idleMs: number; readonly hardMs: number | null };
+  readonly injectedEnv?: Readonly<Record<string, string>>;
+  readonly agent?: AgentConfig;
+}
+
+export interface TurnHooks {
+  onSession(sessionId: string): void;
+  requestPermission?(req: {
+    readonly requestId: RequestId;
+    readonly tool: string;
+    readonly category: ToolCategory;
+    readonly summary: string;
+  }): Promise<'allow' | 'deny'>;
+}
+
+export type TurnOutcome =
+  | {
+      readonly kind: 'completed';
+      readonly finalText: string;
+      readonly sessionId?: string;
+      readonly usage?: TokenUsage;
+      readonly transcript: Transcript;
+    }
+  | {
+      readonly kind: 'failed';
+      readonly error: StudioError;
+      readonly transcript?: Transcript;
+    }
+  | { readonly kind: 'aborted' };
+
+export interface EngineDriver {
+  readonly id: EngineId;
+  probe(): Promise<EngineStatus>;
+  runTurn(req: TurnRequest, signal: AbortSignal, sink: StreamSink, hooks: TurnHooks): Promise<TurnOutcome>;
+}
+
+export interface EngineRegistry {
+  get(id: EngineId): EngineDriver | undefined;
+  list(probe?: boolean): Promise<readonly EngineStatus[]>;
+}
+
+export interface Clock {
+  nowMs(): number;
+}
+
+export interface IdGenerator {
+  next<K extends IdKind>(kind: K): IdOf<K>;
+}
+
+export interface Timer {
+  schedule(delayMs: number, fn: () => void): () => void;
+}
+
+export interface BlobStore {
+  put(data: Uint8Array, mime: string): Promise<BlobRef>;
+  get(sha256: string): Promise<Uint8Array | null>;
+}
+
+export interface CompileEnvReader {
+  getCompileEnv(workspaceId?: WorkspaceId): CompileEnv;
+  getAgent(agentId: string): AgentConfig | undefined;
+  getWorkspace(workspaceId: WorkspaceId): WorkspaceConfig | undefined;
+  getDefaultWorkspaceId(): WorkspaceId | undefined;
+  resolveModel?(engine: EngineId, explicitModel?: string): Result<string, StudioError>;
+}
+
+export interface PromptAssembleRequest {
+  readonly input: RunNodeInput;
+  readonly session: 'new' | 'resumed';
+  readonly systemPromptMode: 'native' | 'fold_into_prompt';
+  readonly agent?: AgentConfig;
+}
+
+export interface PromptAssembler {
+  assemble(req: PromptAssembleRequest): Promise<{
+    readonly prompt: string;
+    readonly systemPrompt?: string;
+    readonly inputRef: BlobRef;
+  }>;
+  expandPersona?(
+    persona: string,
+    opts?: { readonly cwd?: string; readonly input?: string },
+  ): Result<string, StudioError>;
+}
+
+export interface TurnCredentialRequest {
+  readonly turnId: TurnId;
+  readonly runId: RunId;
+  readonly origin: { readonly kind: string };
+  readonly scopes: readonly StudioScope[];
+}
+
+export interface TurnCredentialIssuer {
+  issue(req: TurnCredentialRequest): Readonly<Record<string, string>>;
+  revoke(turnId: TurnId): void;
+}
+
+export interface WorkspaceOps {
+  probeTopology(workspaceId: WorkspaceId): Promise<Result<WorkspaceTopology, StudioError>>;
+  mount(opts: {
+    readonly leaseId: LeaseId;
+    readonly owner: LeaseOwner;
+    readonly workspaceId: WorkspaceId;
+    readonly strategy: 'worktree' | 'shadow';
+  }): Promise<Result<LeaseMount, StudioError>>;
+  sync(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+  }): Promise<
+    | { readonly ok: true; readonly mount: LeaseMount }
+    | { readonly ok: false; readonly conflictFiles?: readonly string[]; readonly error: StudioError }
+  >;
+  land(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+    readonly style: LandingStyle;
+    readonly onRepoDone?: (relPath: string) => void;
+  }): Promise<
+    | { readonly ok: true }
+    | {
+        readonly ok: false;
+        readonly kind: 'conflict';
+        readonly conflictFiles: readonly string[];
+        readonly error: StudioError;
+      }
+    | { readonly ok: false; readonly kind: 'blocked'; readonly error: StudioError }
+  >;
+  abortLanding(opts: { readonly leaseId: LeaseId; readonly workspaceId: WorkspaceId }): Promise<void>;
+  release(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+    readonly dirty: 'snapshot' | 'discard';
+  }): Promise<void>;
+  verify(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+  }): Promise<{ readonly intact: boolean; readonly mount?: LeaseMount }>;
+  mergeChildren?(opts: {
+    readonly workId: WorkId;
+    readonly childLeaseIds: readonly LeaseId[];
+  }): Promise<Result<void, StudioError>>;
+  diffSummary?(query: DiffQuery, relPath?: string): Promise<Result<DiffSummaryResult, StudioError>>;
+  diffFile?(query: DiffQuery, path: string, relPath?: string): Promise<Result<DiffFileResult, StudioError>>;
+}
+
+export interface AssistantFormalTurnSpec {
+  readonly cwd: string;
+  readonly engine: EngineId;
+  readonly model: string;
+  readonly prompt: string;
+  readonly systemPrompt?: string;
+  readonly images?: readonly Attachment[];
+  readonly permission: PermissionPolicy;
+  readonly timeouts: { readonly idleMs: number; readonly hardMs: number | null };
+  readonly studioAccess: readonly string[];
+}
+
+export interface AssistantContext {
+  readonly caseId: string;
+  readonly prompt: string;
+  readonly images?: readonly Attachment[];
+  readonly scope:
+    | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
+    | { readonly kind: 'global' };
+  readonly workTypeId?: string;
+  readonly settings?: WorkExecutionSettings;
+  readonly leaseMounted?: boolean;
+  readonly brief?: CaseBrief;
+  readonly hasTimeline?: boolean;
+  readonly hasDraftNodes?: boolean;
+  readonly hasWaitNodes?: boolean;
+  readonly nodesSummary?: readonly {
+    readonly id: string;
+    readonly kind: string;
+    readonly title: string;
+    readonly status: string;
+    readonly draft: boolean;
+  }[];
+  readonly summarySnapshot?: JsonValue;
+  readonly cwd?: string;
+  readonly branchAssist?: AssistMode;
+  readonly joinAssist?: AssistMode;
+  readonly topologyEditAssist?: AssistMode;
+  readonly anchorNode?: {
+    readonly id: string;
+    readonly kind: string;
+    readonly title: string;
+    readonly status: string;
+    readonly draft: boolean;
+  };
+  readonly treeOverride?: readonly PromptContributionNode[];
+  readonly executeFormalTurn?: (spec: AssistantFormalTurnSpec, signal: AbortSignal) => Promise<TurnOutcome>;
+}
+
+export interface AssistantRuntimeConfig {
+  readonly name: string;
+  readonly engine: EngineId;
+  readonly model: string;
+  readonly permission: PermissionPolicy;
+  readonly timeouts: { readonly idleSec: number; readonly hardSec: number | null };
+  readonly studioAccess: readonly string[];
+}
+
+export interface AssistantPlanner {
+  propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<AssistantPlan, StudioError>>;
+  previewPrompt?(ctx: Omit<AssistantContext, 'executeFormalTurn'>): AssistantPromptPreview;
+  resolveRuntimeConfig?(opts?: {
+    readonly workspaceId?: WorkspaceId;
+    readonly engineOverride?: EngineId;
+    readonly modelOverride?: string;
+    readonly permissionOverride?: PermissionPolicy;
+  }): Promise<Result<AssistantRuntimeConfig, StudioError>>;
+}
+
+export interface FederationRouter {
+  isRemoteNode(nodeId?: FederatedNodeId): boolean;
+  dispatchRemote(
+    cmd: FederatedCommand,
+  ): Promise<
+    Result<{ readonly streamId: StreamId; readonly fromSeq: number; readonly toSeq: number }, StudioError>
+  >;
+  fetchRemoteDeliverables?(
+    nodeId: FederatedNodeId,
+    workId: WorkId,
+  ): Promise<Result<{ readonly summary?: string }, StudioError>>;
+}
+
+export interface StudioEnginePorts {
+  readonly eventStore: EventStore;
+  readonly streamStore: StreamStore;
+  readonly blobStore: BlobStore;
+  readonly clock: Clock;
+  readonly ids: IdGenerator;
+  readonly timer: Timer;
+  readonly nodeRunner: NodeRunner;
+  readonly engines: EngineRegistry;
+  readonly compileEnv: CompileEnvReader;
+  readonly promptAssembler: PromptAssembler;
+  readonly credentials: TurnCredentialIssuer;
+  readonly workspaceOps?: WorkspaceOps;
+  readonly assistantPlanner?: AssistantPlanner;
+  readonly federationRouter?: FederationRouter;
+}

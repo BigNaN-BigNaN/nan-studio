@@ -1,0 +1,377 @@
+import { getWorkspaceDisplayName } from '@nan-studio/protocol';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useInteraction } from '../../interaction/InteractionContext.js';
+import {
+  DEFAULT_ACTIONS,
+  formatBindingForDisplay,
+  resolveActionBindings,
+} from '../../interaction/keymapModel.js';
+import {
+  type ActiveTaskSelection,
+  type SettingsSubTab,
+  type StudioViewId,
+  useStudio,
+} from '../../studio/StudioContext.js';
+
+function deriveScope(
+  view: StudioViewId,
+  activeTask: ActiveTaskSelection,
+  settingsSubTab: SettingsSubTab,
+): string {
+  if (view === 'work') return activeTask?.kind === 'chat' ? 'chat' : 'global';
+  if (view === 'settings') return settingsSubTab === 'workspaces' ? 'workspaces' : 'settings';
+  if (view === 'agents') return 'agents';
+  return 'global';
+}
+
+type PaletteTab = 'all' | 'commands' | 'runs' | 'workspaces' | 'agents';
+
+interface PaletteEntry {
+  readonly id: string;
+  readonly kindLabel: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly shortcut?: string;
+  readonly searchText: string;
+  readonly category: Exclude<PaletteTab, 'all'>;
+  readonly onExecute: () => void | Promise<void>;
+}
+
+const TAB_DEFS: readonly { readonly id: PaletteTab; readonly label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'commands', label: '命令' },
+  { id: 'runs', label: '单聊会话' },
+  { id: 'workspaces', label: '工作区' },
+  { id: 'agents', label: '智能体与资产' },
+];
+
+export function CommandPalette() {
+  const { palette, closePalette, prefs, isMac, executeAction, copyToClipboard } = useInteraction();
+  const {
+    config,
+    runs,
+    cases,
+    works,
+    activeWorkspaceId,
+    activeTask,
+    settingsSubTab,
+    selectWorkspace,
+    openChatRun,
+    openCase,
+    openWork,
+    setView,
+    view,
+  } = useStudio();
+
+  const [tab, setTab] = useState<PaletteTab>('all');
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useEffect(() => {
+    if (!palette.open) return;
+    if (palette.mode === 'commands') {
+      setTab('commands');
+      setQuery('');
+    } else if (palette.mode === 'quick-open') {
+      setTab('all');
+      setQuery('');
+    } else {
+      setTab('all');
+      setQuery('');
+    }
+    setActiveIdx(0);
+    window.requestAnimationFrame(() => inputRef.current?.focus());
+  }, [palette.open, palette.mode]);
+
+  const effectiveTab: PaletteTab = query.startsWith('>') ? 'commands' : tab;
+  const searchNeedle = (query.startsWith('>') ? query.slice(1) : query).trim().toLowerCase();
+
+  const allEntries = useMemo<readonly PaletteEntry[]>(() => {
+    const entries: PaletteEntry[] = [];
+
+    const entityEntries: PaletteEntry[] = [];
+    const chatRuns = [...runs]
+      .filter((r) => r.origin.kind === 'chat')
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    for (const r of chatRuns) {
+      entityEntries.push({
+        id: `run:${r.id}`,
+        kindLabel: '会话',
+        title: r.title || r.id,
+        subtitle: `${r.engine} · ${r.turnCount} 轮 · ${r.id}`,
+        searchText: `${r.title} ${r.id} ${r.engine}`.toLowerCase(),
+        category: 'runs',
+        onExecute: () => openChatRun(r.id),
+      });
+    }
+
+    for (const c of [...cases].sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
+      entityEntries.push({
+        id: `case:${c.id}`,
+        kindLabel: '规划图',
+        title: c.title || c.id,
+        subtitle: `${c.status} · ${c.id}`,
+        searchText: `${c.title} ${c.id} ${(c.tags ?? []).join(' ')}`.toLowerCase(),
+        category: 'runs',
+        onExecute: () => openCase(c.id),
+      });
+    }
+
+    for (const w of [...works].filter((item) => !item.caseId).sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
+      entityEntries.push({
+        id: `work:${w.id}`,
+        kindLabel: '轻度流',
+        title: w.title || w.id,
+        subtitle: `${w.status} · ${w.id}`,
+        searchText: `${w.title} ${w.id} ${(w.tags ?? []).join(' ')}`.toLowerCase(),
+        category: 'runs',
+        onExecute: () => openWork(w.id),
+      });
+    }
+
+    for (const ws of config?.workspaces ?? []) {
+      const isCur = ws.id === activeWorkspaceId;
+      const displayName = getWorkspaceDisplayName(ws);
+      entityEntries.push({
+        id: `ws:${ws.id}`,
+        kindLabel: '工作区',
+        title: displayName,
+        subtitle: `${isCur ? '当前 · ' : ''}${ws.alias ? `${ws.title} · ` : ''}${ws.rootPath}`,
+        searchText: `${displayName} ${ws.alias ?? ''} ${ws.title} ${ws.id} ${ws.rootPath}`.toLowerCase(),
+        category: 'workspaces',
+        onExecute: async () => {
+          await selectWorkspace(ws.id);
+          setView('workspaces');
+        },
+      });
+    }
+
+    for (const ag of config?.agents ?? []) {
+      const name = ag.config?.name ?? ag.id;
+      entityEntries.push({
+        id: `agent:${ag.id}`,
+        kindLabel: '智能体',
+        title: name,
+        subtitle: `${ag.id} · ${ag.config?.engine ?? ag.status}`,
+        searchText:
+          `${name} ${ag.id} ${ag.config?.engine ?? ''} ${ag.config?.description ?? ''}`.toLowerCase(),
+        category: 'agents',
+        onExecute: () => setView('agents'),
+      });
+    }
+
+    for (const asset of config?.assets ?? []) {
+      entityEntries.push({
+        id: `asset:${asset.kind}:${asset.id}`,
+        kindLabel: `资产/${asset.kind}`,
+        title: asset.id,
+        subtitle: `复制资产正文并前往智能体中心`,
+        searchText: `${asset.id} ${asset.kind} ${asset.layer}`.toLowerCase(),
+        category: 'agents',
+        onExecute: () => {
+          void copyToClipboard(asset.content, `已复制资产 ${asset.id}`);
+          setView('agents');
+        },
+      });
+    }
+
+    const derivedScope = deriveScope(view, activeTask, settingsSubTab);
+    const commandEntries: PaletteEntry[] = [];
+    for (const action of DEFAULT_ACTIONS) {
+      if (action.id === 'app.dismiss') continue;
+      if (action.scope !== 'global' && action.scope !== derivedScope) continue;
+      const bindings = resolveActionBindings(action.id, prefs);
+      const shortcut = bindings[0] ? formatBindingForDisplay(bindings[0], isMac) : undefined;
+      commandEntries.push({
+        id: `cmd:${action.id}`,
+        kindLabel: action.category,
+        title: action.title,
+        subtitle: action.id,
+        ...(shortcut ? { shortcut } : {}),
+        searchText:
+          `${action.title} ${action.id} ${action.category} ${action.keywords.join(' ')}`.toLowerCase(),
+        category: 'commands',
+        onExecute: () => executeAction(action.id),
+      });
+    }
+
+    if (palette.mode === 'quick-open') {
+      entries.push(...entityEntries, ...commandEntries);
+    } else {
+      entries.push(...commandEntries, ...entityEntries);
+    }
+
+    return entries;
+  }, [
+    activeTask,
+    activeWorkspaceId,
+    cases,
+    config?.agents,
+    config?.assets,
+    config?.workspaces,
+    copyToClipboard,
+    executeAction,
+    isMac,
+    openCase,
+    openChatRun,
+    openWork,
+    palette.mode,
+    prefs,
+    runs,
+    selectWorkspace,
+    setView,
+    settingsSubTab,
+    view,
+    works,
+  ]);
+
+  const filtered = useMemo(() => {
+    const byTab =
+      effectiveTab === 'all' ? allEntries : allEntries.filter((entry) => entry.category === effectiveTab);
+    if (!searchNeedle) return byTab.slice(0, 60);
+    const tokens = searchNeedle.split(/\s+/).filter(Boolean);
+    return byTab.filter((entry) => tokens.every((tok) => entry.searchText.includes(tok))).slice(0, 60);
+  }, [allEntries, effectiveTab, searchNeedle]);
+
+  useEffect(() => {
+    const el = rowRefs.current[activeIdx];
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx]);
+
+  if (!palette.open) return null;
+
+  const runEntry = (entry: PaletteEntry | undefined) => {
+    if (!entry) return;
+    closePalette(false);
+    void entry.onExecute();
+  };
+
+  const handleKeyDown = (ev: React.KeyboardEvent<HTMLDivElement>) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closePalette(true);
+      return;
+    }
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      if (filtered.length > 0) {
+        setActiveIdx((prev) => (prev + 1) % filtered.length);
+      }
+      return;
+    }
+    if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      if (filtered.length > 0) {
+        setActiveIdx((prev) => (prev - 1 + filtered.length) % filtered.length);
+      }
+      return;
+    }
+    if (ev.key === 'Tab') {
+      ev.preventDefault();
+      const idx = TAB_DEFS.findIndex((t) => t.id === effectiveTab);
+      const nextIdx = ev.shiftKey
+        ? (idx - 1 + TAB_DEFS.length) % TAB_DEFS.length
+        : (idx + 1) % TAB_DEFS.length;
+      const nextTab = TAB_DEFS[nextIdx];
+      if (nextTab) setTab(nextTab.id);
+      return;
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      runEntry(filtered[activeIdx]);
+    }
+  };
+
+  return (
+    <div className="cmd-palette-backdrop" data-testid="command-palette">
+      <button
+        type="button"
+        className="modal-scrim-btn"
+        aria-label="关闭命令面板"
+        onClick={() => closePalette(true)}
+      />
+      <div
+        className="cmd-palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="全站搜索与命令面板"
+        onKeyDown={handleKeyDown}
+      >
+        <div className="cmd-palette-tabs" role="tablist">
+          {TAB_DEFS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === t.id}
+              className={`cmd-palette-tab ${effectiveTab === t.id ? 'active' : ''}`}
+              onClick={() => {
+                setTab(t.id);
+                setActiveIdx(0);
+                if (t.id !== 'commands' && query.startsWith('>')) {
+                  setQuery(query.slice(1).trimStart());
+                }
+                inputRef.current?.focus();
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="cmd-palette-input-wrap">
+          <input
+            ref={inputRef}
+            type="text"
+            className="cmd-palette-input"
+            data-testid="command-palette-input"
+            placeholder="输入关键词搜索命令、会话、工作区或智能体（输入 > 仅搜命令）..."
+            value={query}
+            onChange={(ev) => {
+              setQuery(ev.target.value);
+              setActiveIdx(0);
+            }}
+          />
+        </div>
+
+        <div className="cmd-palette-list" role="listbox">
+          {filtered.length === 0 ? (
+            <div className="cmd-palette-empty muted">未找到匹配命令或资源</div>
+          ) : (
+            filtered.map((entry, idx) => (
+              <button
+                key={entry.id}
+                ref={(el) => {
+                  rowRefs.current[idx] = el;
+                }}
+                type="button"
+                role="option"
+                aria-selected={activeIdx === idx}
+                data-testid={`cmd-palette-row-${entry.id}`}
+                className={`cmd-palette-row ${activeIdx === idx ? 'active' : ''}`}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => runEntry(entry)}
+              >
+                <div className="cmd-palette-row-main">
+                  <span className="pill">{entry.kindLabel}</span>
+                  <span className="cmd-palette-row-title">{entry.title}</span>
+                  {entry.subtitle && <span className="cmd-palette-row-sub mono muted">{entry.subtitle}</span>}
+                </div>
+                {entry.shortcut && <kbd className="keymap-kbd-chip mono">{entry.shortcut}</kbd>}
+              </button>
+            ))
+          )}
+        </div>
+
+        <div className="cmd-palette-footer muted">
+          <span>↑↓ 选择 · Enter 执行 · Tab 切换分类 · Esc 关闭</span>
+          <span>共 {filtered.length} 项</span>
+        </div>
+      </div>
+    </div>
+  );
+}

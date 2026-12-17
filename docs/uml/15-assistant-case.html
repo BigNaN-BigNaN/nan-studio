@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>M15 · 助理与 Case 活树 — NaN-Studio UML</title>
+<link rel="stylesheet" href="./uml-shared.css" />
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div>
+      <div class="crumb">docs/uml/15-assistant-case.html</div>
+      <h1>M15 · 助理 · Case 规划树 · 画布指令</h1>
+      <p class="scope">orchestrator → AssistantStep；Case 拓扑树；人机同权 <code>branch_*</code>/<code>join_*</code>；助理开关；<code>canvas.isolation</code>。权威：design/19 + research/work-canvas-and-case-tree。</p>
+    </div>
+    <div class="topbar-actions">
+      <a class="pill-btn" href="./index.html">总入口</a>
+      <button class="pill-btn" id="btnTheme">亮/暗</button>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="本页目录">
+    <a class="toc-home" href="./index.html">☰ 总入口</a>
+    <span class="toc-label">目录</span>
+    <div class="toc-links" id="sectionNav"></div>
+  </nav>
+
+  <div class="refs">
+    <a href="../design/19-assistant-and-case.md" target="_blank">19 助理与 Case</a>
+    <a href="../research/work-canvas-and-case-tree.md" target="_blank">research 工作画布</a>
+    <a href="../research/hub-federation-and-remote-workspace.md" target="_blank">research 联邦 nodeId</a>
+    <a href="./18-hub-federation.html">M18 联邦</a>
+    <a href="./12-review-and-web.html">M12 画布壳</a>
+  </div>
+
+  <section class="uml-section" id="sec-arch">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">1. 助理能力链（无第二推理运行时）</h2>
+      <p class="sec-sub">改口径 = 改 builtin 资产；拓扑编辑走系统指令，非聊天副产物。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  OA["builtin/agents/orchestrator.md"]
+  BA["builtin/assets 答疑 规划 Case 策略"]
+  PA["PromptAssembler"]
+  ED["EngineDriver runTurn"]
+  PAR["解析 → AssistantPlan"]
+  STU["ACL · 灰卡确认 · Effect"]
+  OA --> PA
+  BA --> PA
+  PA --> ED
+  ED --> PAR
+  PAR --> STU
+  STU --> CMD["case.branch_add join_add …"]
+  STU --> CFG["PUT config"]
+  STU --> WK["spawn_work @ nodeId"]
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <div class="note rose"><strong>红线：</strong>禁止专有 LLM 运行时；禁止静默 land / 静默写业务仓。</div>
+  </section>
+
+  <section class="uml-section" id="sec-tree">
+    <div class="sec-header">
+      <span class="sec-badge">CLASS</span>
+      <h2 class="sec-title">2. Case 拓扑树（取代一维 workIds）</h2>
+      <p class="sec-sub">四类一等节点；Timeline 降为审计投影。联邦下 Case 事件在 Hub（M18）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+classDiagram
+  class CaseState {
+    &lt;&lt;aggregate&gt;&gt;
+    +brief CaseBrief
+    +status active paused done
+    +nodes CaseNode[]
+    +edges CaseEdge[]
+    +canvasIsolation shared parallel direct
+    +defaultNodeId NodeId optional
+    +branchAssist off propose auto
+    +joinAssist off propose auto
+    +timeline TimelineEntry[]
+  }
+  class CaseNode {
+    &lt;&lt;protocol&gt;&gt;
+    +id CaseNodeId
+    +kind root work run wait join
+  }
+  class RootNode {
+    +orchestrator entry
+    note: 不持 worktree
+  }
+  class WorkNode {
+    +workId WorkId
+    +nodeId NodeId
+    +folded bool
+  }
+  class WaitNode {
+    +waitArm WaitArm
+    +blocks CaseNodeId[]
+  }
+  class JoinNode {
+    +dependsOn CaseNodeId[]
+    +integrateNodeId NodeId
+  }
+  CaseState --> CaseNode
+  CaseNode <|-- RootNode
+  CaseNode <|-- WorkNode
+  CaseNode <|-- WaitNode
+  CaseNode <|-- JoinNode
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-cmd">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">3. 拉/合系统指令（人机同权）</h2>
+      <p class="sec-sub">人手动永远可用；助理受 <code>branchAssist</code>/<code>joinAssist</code>：off|propose|auto。删拆有门闩。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant U as 人 UI/CLI
+  participant A as orchestrator
+  participant E as engine
+  participant C as Case
+  alt 人手动
+    U->>E: case.branch_add draft
+  else 助理 propose
+    A->>E: 建议灰卡
+    E-->>U: Inbox 待确认
+    U->>E: 确认 → branch_add
+  else 助理 auto
+    A->>E: case.branch_add
+  end
+  E->>C: 拓扑事件 + 可选 spawn_work
+  U->>E: case.join_add dependsOn
+  U->>E: case.branch_remove
+  Note over E,C: running 先 cancel/release；被 join 引用则禁删
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-isol">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">4. 画布隔离 <code>canvas.isolation</code></h2>
+      <p class="sec-sub">拓扑并行 ≠ 自动多 worktree；落盘策略由画布档决定，受 Workspace 能力约束。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  ISO{"canvas.isolation"}
+  ISO -->|shared| S["整案一条 Lease\n写互斥/串行"]
+  ISO -->|parallel| P["代码分支各 Lease\n汇合用集成 Lease"]
+  ISO -->|direct| D["无 worktree\n主仓+锁"]
+  P --> LAND["人 Gate 显式 land"]
+  S --> LAND
+  D --> LAND
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <div class="note"><strong>切换门闩：</strong>绿=无 dirty；黄=确认归档/丢弃；红=landing/conflict 或 Workspace 能力冲突。</div>
+  </section>
+
+  <section class="uml-section" id="sec-attn">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">5. 注意力三层 + 停机动词</h2>
+      <p class="sec-sub">Inbox 唯一「现在需要你」；Canvas 地图；Drawer 工作台。Gate/Wait/Ask 动词分立。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart LR
+  INBOX["Inbox\n待你处理"]
+  CANVAS["Canvas\n依赖地图"]
+  DRAWER["Drawer\n吐字 Diff 投喂"]
+  INBOX -->|"点项"| CANVAS
+  CANVAS -->|"选中节点"| DRAWER
+  DRAWER --> G["Gate 拍板"]
+  DRAWER --> W["Wait 投喂"]
+  DRAWER --> K["Ask 答复"]
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-handoff">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">6. 单聊原地升格 / 认领 handoff</h2>
+      <p class="sec-sub">可就地长出灰卡；确认升格实体不换页。亦支持 claim_handoff 进 Case。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant U as 人
+  participant Chat as chat Run C0
+  participant E as engine
+  participant C as Case
+  U->>Chat: 聊大了唤助理
+  Chat->>E: 原地 branch_add 灰卡
+  E-->>U: 灰卡树 原会话保留上下文
+  U->>E: 确认升格
+  E->>C: case.create 或 adopt
+  E->>C: spawn_work defaultNodeId
+  Note over U,C: 亦可 case.claim_handoff 自 draft Work
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-pipeline">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">7. 决策流水线（含拉合建议）</h2>
+      <p class="sec-sub">默认 AssistantPlanner = orchestrator 一轮 Turn；端口可 mock。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant U as 人
+  participant E as engine
+  participant P as AssistantPlanner
+  participant C as Case
+  U->>E: case.ask_next / assistant.chat
+  E->>P: Context brief 拓扑摘要 Inbox
+  P-->>E: AssistantPlan
+  alt branchAssist propose
+    E-->>U: 灰卡待确认
+  else spawn 或 join auto
+    E->>C: branch_add / join_add
+  else suggest_land
+    E-->>U: 人确认后 Node 上 land
+  end
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-inv">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">8. 对象清单</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>对象</th><th>包/刻板</th><th>职责</th><th>出处</th></tr></thead>
+      <tbody>
+        <tr><td><code>CaseState</code> 拓扑</td><td>protocol · core</td><td>nodes/edges/isolation/assist</td><td>research 画布 §4–5</td></tr>
+        <tr><td><code>case.branch_*</code></td><td>Command</td><td>拉/删分支</td><td>research §5.1</td></tr>
+        <tr><td><code>case.join_*</code></td><td>Command</td><td>挂/拆/改汇合</td><td>research §5.1</td></tr>
+        <tr><td><code>canvas.isolation</code></td><td>Case 字段</td><td>shared|parallel|direct</td><td>research §5.3</td></tr>
+        <tr><td><code>defaultNodeId</code></td><td>Case 字段</td><td>联邦执行落点</td><td>M18 H11</td></tr>
+        <tr><td><code>AssistantPlanner</code></td><td>engine port</td><td>propose 计划</td><td>19 §3</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="uml-section" id="sec-x">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">9. 跨模块接口</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>方向</th><th>符号</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>消费</td><td>06 EngineDriver · 17 assets</td><td>编排师同路由</td></tr>
+        <tr><td>消费</td><td>07 Lease @ 执行 Node</td><td>按 isolation 挂载</td></tr>
+        <tr><td>消费</td><td>M18 FederatedCommand</td><td>跨机 spawn/Gate</td></tr>
+        <tr><td>提供</td><td>M12 画布壳投影</td><td>Inbox/Canvas/Drawer</td></tr>
+        <tr><td>Effect</td><td><code>schedule_wake</code></td><td>Wait rehydrate</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+<script src="./vendor/mermaid.min.js"></script>
+<script src="./uml-shared.js"></script>
+<script>
+  initUmlPage({
+    activeModuleId: 'm15',
+    sections: [
+      { id: 'sec-arch', num: '1', label: '助理链' },
+      { id: 'sec-tree', num: '2', label: '拓扑树' },
+      { id: 'sec-cmd', num: '3', label: '拉合指令' },
+      { id: 'sec-isol', num: '4', label: 'isolation' },
+      { id: 'sec-attn', num: '5', label: '注意力' },
+      { id: 'sec-handoff', num: '6', label: '升格/handoff' },
+      { id: 'sec-pipeline', num: '7', label: '决策流水线' },
+      { id: 'sec-inv', num: '8', label: '对象清单' },
+      { id: 'sec-x', num: '9', label: '跨模块' }
+    ]
+  });
+</script>
+</body>
+</html>

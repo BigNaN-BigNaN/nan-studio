@@ -1,0 +1,230 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BlobStore, PromptAssembleRequest, PromptAssembler } from '@nan-studio/engine';
+import type {
+  PromptAssetLike,
+  PromptTreeNode,
+  ResolvedAssets,
+  Result,
+  StudioError,
+} from '@nan-studio/protocol';
+import { err, expandDynamicPromptRefs, makeError, ok } from '@nan-studio/protocol';
+import type { ConfigSnapshot } from '../config/loader.js';
+import { resolveAssetsForAgent } from '../config/loader.js';
+
+export function expandAgentPersona(
+  persona: string,
+  snapshot: ConfigSnapshot,
+  opts?: { readonly cwd?: string },
+): Result<string, StudioError> {
+  const prompts: PromptAssetLike[] = [...snapshot.assetsByKind.prompts.values()].map((p) => ({
+    id: p.id,
+    title: typeof p.meta?.['name'] === 'string' && p.meta['name'].trim() ? p.meta['name'].trim() : p.id,
+    content: p.content,
+    layer: p.layer,
+  }));
+  const expanded = expandDynamicPromptRefs(persona, prompts);
+  if (!expanded.ok) return expanded;
+  let out = expanded.value;
+  if (opts?.cwd) {
+    out = out.replace(/\{\{\s*workspace\.path\s*\}\}/g, opts.cwd);
+  }
+  return ok(out);
+}
+
+export function buildPromptTree(
+  req: PromptAssembleRequest,
+  assets: ResolvedAssets,
+  expandedPersona?: string,
+): PromptTreeNode {
+  const children: PromptTreeNode[] = [];
+
+  const personaText = expandedPersona ?? req.agent?.persona;
+  if (req.agent && personaText) {
+    children.push({
+      kind: 'persona',
+      id: req.agent.id,
+      title: `Agent: ${req.agent.name}`,
+      text: personaText,
+      priority: 100,
+    });
+  }
+
+  for (const r of assets.rules) {
+    children.push({
+      kind: 'rules',
+      id: r.id,
+      title: `Rule: ${r.id}`,
+      text: r.content,
+      priority: 90,
+    });
+  }
+
+  for (const s of assets.skills) {
+    children.push({
+      kind: 'skill',
+      id: s.id,
+      title: `Skill: ${s.id}`,
+      text: s.content,
+      priority: 70,
+    });
+  }
+
+  const templateRaw =
+    req.input.executor.kind === 'agent' ? req.input.executor.prompt.template : req.input.work.goal;
+  const renderedTemplate = renderTemplate(templateRaw, req);
+  children.push({
+    kind: 'task_template',
+    title: `Task: ${req.input.node.name}`,
+    text: renderedTemplate,
+    priority: 95,
+  });
+
+  if (req.input.feedback.length > 0) {
+    const fbText = req.input.feedback.map((f) => `- ${f.reason}`).join('\n');
+    children.push({
+      kind: 'feedback',
+      title: 'Gate Feedback',
+      text: fbText,
+      priority: 98,
+    });
+  }
+
+  return {
+    kind: 'group',
+    label: 'turn',
+    children,
+  };
+}
+
+function renderTemplate(tpl: string, req: PromptAssembleRequest): string {
+  let out = tpl.replace(/\{\{work\.goal\}\}/g, req.input.work.goal);
+  const fbText = req.input.feedback.map((f) => f.reason).join('\n');
+  out = out.replace(/\{\{feedback\}\}/g, fbText);
+
+  out = out.replace(/\{\{inputs\.([a-zA-Z0-9_-]+)\.(summary|text)\}\}/g, (_m, k: string) => {
+    const inp = req.input.inputs[k];
+    if (!inp) return '';
+    if (inp.kind === 'output') return inp.summary ?? '';
+    if (inp.kind === 'value') return typeof inp.value === 'string' ? inp.value : JSON.stringify(inp.value);
+    return '';
+  });
+  return out;
+}
+
+function flattenLeaves(
+  node: PromptTreeNode,
+): Extract<
+  PromptTreeNode,
+  { kind: 'persona' | 'rules' | 'skill' | 'task_template' | 'turn_input' | 'feedback' }
+>[] {
+  if (node.kind === 'group') {
+    return node.children.flatMap(flattenLeaves);
+  }
+  return [node];
+}
+
+export class DefaultPromptAssembler implements PromptAssembler {
+  constructor(
+    private readonly blobs: BlobStore,
+    private readonly getSnapshot: () => ConfigSnapshot,
+  ) {}
+
+  expandPersona(persona: string, opts?: { readonly cwd?: string }): Result<string, StudioError> {
+    return expandAgentPersona(persona, this.getSnapshot(), opts);
+  }
+
+  async assemble(req: PromptAssembleRequest) {
+    const snapshot = this.getSnapshot();
+    const assets = resolveAssetsForAgent(snapshot, req.agent);
+    let expandedPersona = req.agent?.persona;
+    if (expandedPersona) {
+      const expRes = expandAgentPersona(expandedPersona, snapshot);
+      if (expRes.ok) {
+        expandedPersona = expRes.value;
+      } else {
+        throw new Error(expRes.error.message);
+      }
+    }
+    const tree = buildPromptTree(req, assets, expandedPersona);
+    const leaves = flattenLeaves(tree);
+
+    let systemPrompt: string | undefined;
+    const promptParts: string[] = [];
+
+    if (req.systemPromptMode === 'native') {
+      const sysLeaves = leaves.filter((l) => l.kind === 'persona' || l.kind === 'rules');
+      if (sysLeaves.length > 0) {
+        systemPrompt = sysLeaves.map((l) => l.text).join('\n\n');
+      }
+      for (const l of leaves) {
+        if (l.kind === 'persona' || l.kind === 'rules') continue;
+        promptParts.push(l.text);
+      }
+    } else {
+      if (req.session === 'resumed' && req.input.node.cause === 'reject') {
+        const fb = leaves
+          .filter((l) => l.kind === 'feedback')
+          .map((l) => l.text)
+          .join('\n');
+        promptParts.push(`Previous output was rejected. Please address the feedback:\n${fb}`);
+      } else if (req.session === 'resumed' && req.input.node.cause === 'retry') {
+        promptParts.push(
+          `Previous attempt failed. Please retry and fix the failure.\n\n${renderTemplate(req.input.executor.kind === 'agent' ? req.input.executor.prompt.template : req.input.work.goal, req)}`,
+        );
+      } else {
+        for (const l of leaves) {
+          promptParts.push(l.text);
+        }
+      }
+    }
+
+    const prompt = promptParts.join('\n\n').trim() || req.input.work.goal;
+    const inputRef = await this.blobs.put(new TextEncoder().encode(prompt), 'text/plain');
+    return {
+      prompt,
+      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+      inputRef,
+    };
+  }
+}
+
+export function syncAssetsForExternalCli(assets: ResolvedAssets, cwd: string): Result<void, StudioError> {
+  if (assets.mcp.length === 0 && assets.rules.length === 0) {
+    return ok(undefined);
+  }
+  const mcpEntries: Record<string, unknown> = {};
+  for (const m of assets.mcp) {
+    if (!m.meta || m.meta['__invalid']) {
+      return err(makeError('ASSETS_SYNC_FAILED', `Invalid MCP manifest "${m.id}"`));
+    }
+    const cmd = m.meta['command'];
+    const url = m.meta['url'];
+    if ((typeof cmd !== 'string' || cmd.trim() === '') && (typeof url !== 'string' || url.trim() === '')) {
+      return err(makeError('ASSETS_SYNC_FAILED', `MCP manifest "${m.id}" requires non-empty command or url`));
+    }
+    mcpEntries[m.id] = m.meta;
+  }
+
+  try {
+    const syncDir = join(cwd, '.ns', 'synced-assets');
+    mkdirSync(syncDir, { recursive: true });
+    if (Object.keys(mcpEntries).length > 0) {
+      writeFileSync(join(syncDir, 'mcp.json'), JSON.stringify({ mcpServers: mcpEntries }, null, 2));
+    }
+    if (assets.rules.length > 0) {
+      writeFileSync(
+        join(syncDir, 'rules.md'),
+        assets.rules.map((r) => `## ${r.id}\n\n${r.content}`).join('\n\n'),
+      );
+    }
+    return ok(undefined);
+  } catch (cause) {
+    return err(
+      makeError(
+        'ASSETS_SYNC_FAILED',
+        cause instanceof Error ? cause.message : 'Failed to sync assets into cwd',
+      ),
+    );
+  }
+}

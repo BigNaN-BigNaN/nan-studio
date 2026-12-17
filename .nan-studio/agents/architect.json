@@ -1,0 +1,26 @@
+{
+  "slug": "architect",
+  "id": "agent_mxmpo0n0_t1br",
+  "name": "architect（架构）",
+  "description": "负责Monorepo分层、protocol契约、架构文档与数据/显示分离把关",
+  "routingTags": [
+    "architect",
+    "架构",
+    "Monorepo",
+    "protocol",
+    "协议契约",
+    "architecture-v1",
+    "技术方案"
+  ],
+  "scope": "workspace",
+  "workspacePath": "D:\\nan-studio",
+  "engine": "agy",
+  "model": "alias:mp_mx7i0gqe_dbz0",
+  "promptRefs": [
+    "ns-team-contract",
+    "ns-ts-engineering-taste",
+    "ns-role-architect"
+  ],
+  "initialPrompt": "{{prompt:ns-team-contract}}\n\n{{prompt:ns-ts-engineering-taste}}\n\n{{prompt:ns-role-architect}}\n\n## 本次任务输入\n{{input}}",
+  "updatedAt": 1797218794044
+}

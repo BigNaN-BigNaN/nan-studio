@@ -1,0 +1,118 @@
+{
+  "fullTrigger": [
+    "package.json",
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    "tsconfig.base.json",
+    "tsconfig.json",
+    "biome.json",
+    "vitest.config.ts",
+    "tsdown.config.ts",
+    "packages/*/src/index.ts",
+    "packages/protocol/src/kernel/**",
+    "packages/protocol/src/client.ts",
+    "packages/protocol/src/system/**",
+    "packages/core/src/kernel/**",
+    "packages/engine/src/*.ts",
+    "packages/engine/src/ports/**",
+    "packages/engine/src/testing/**",
+    "packages/runtime/src/clock.ts",
+    "packages/runtime/src/sqlite/**",
+    "packages/runtime/src/store/**",
+    "tests/sandbox/**",
+    "tests/fakes/**",
+    "tests/impact-map.json",
+    "scripts/check-*.ts",
+    "scripts/test-affected.ts",
+    "scripts/build-release.ts"
+  ],
+  "modules": {
+    "workflow": {
+      "sources": [
+        "packages/protocol/src/flow/**",
+        "packages/protocol/src/work/**",
+        "packages/core/src/flow/**",
+        "packages/core/src/work/**"
+      ],
+      "tests": ["tests/e2e/workflow.e2e.test.ts"]
+    },
+    "agent-run": {
+      "sources": [
+        "packages/protocol/src/run/**",
+        "packages/core/src/run/**",
+        "packages/runtime/src/engines/**"
+      ],
+      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"]
+    },
+    "workspace": {
+      "sources": [
+        "packages/protocol/src/workspace/**",
+        "packages/core/src/lease/**",
+        "packages/core/src/locks/**",
+        "packages/runtime/src/workspace/**"
+      ],
+      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"]
+    },
+    "sys-ops": {
+      "sources": ["packages/sys-ops/src/**"],
+      "tests": ["tests/e2e/gateway.e2e.test.ts"]
+    },
+    "gateway": {
+      "sources": ["packages/server/src/**", "packages/client/src/**", "packages/runtime/src/channels/**"],
+      "tests": ["tests/e2e/server-lifecycle.e2e.test.ts", "tests/e2e/gateway.e2e.test.ts"]
+    },
+    "cli": {
+      "sources": ["apps/cli/src/**"],
+      "tests": [
+        "tests/e2e/cli.e2e.test.ts",
+        "tests/e2e/workflow.e2e.test.ts",
+        "tests/e2e/dogfood.e2e.test.ts"
+      ]
+    },
+    "config": {
+      "sources": ["packages/protocol/src/config/**", "packages/runtime/src/config/**"],
+      "tests": ["tests/e2e/cli.e2e.test.ts"]
+    },
+    "release": {
+      "sources": ["apps/cli/src/commands/update/**"],
+      "tests": ["tests/e2e/update.e2e.test.ts"]
+    },
+    "review": {
+      "sources": ["packages/protocol/src/review/**", "packages/runtime/src/review/**", "apps/web/src/**"],
+      "tests": [
+        "tests/e2e/web/canvas-and-review.e2e.test.ts",
+        "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"
+      ]
+    },
+    "assets": {
+      "sources": ["packages/native-loop/src/**", "packages/runtime/src/assets/**"],
+      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"]
+    },
+    "agent-center": {
+      "sources": [
+        "apps/web/src/views/AgentCenterView.tsx",
+        "apps/web/src/views/WorkspacesView.tsx",
+        "apps/web/src/views/ChatView.tsx",
+        "apps/web/src/views/SettingsView.tsx"
+      ],
+      "tests": ["tests/e2e/chat-and-case.e2e.test.ts", "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"]
+    },
+    "assistant": {
+      "sources": [
+        "packages/protocol/src/case/**",
+        "packages/protocol/src/channels/**",
+        "packages/core/src/case/**",
+        "packages/runtime/src/assistant/**"
+      ],
+      "tests": ["tests/e2e/chat-and-case.e2e.test.ts"]
+    },
+    "federation": {
+      "sources": [
+        "packages/protocol/src/federation/**",
+        "packages/server/src/federation/**",
+        "apps/cli/src/commands/hub.ts"
+      ],
+      "tests": ["tests/e2e/federation.e2e.test.ts", "tests/e2e/web/federation.e2e.test.ts"]
+    }
+  }
+}

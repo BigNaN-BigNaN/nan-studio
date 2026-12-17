@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "research",
+  "name": "只读调研与方案评审",
+  "description": "只读分析代码库或架构方案、无写锁与 Gate 负担、助理聚焦解答与建议而不擅自拉分支。",
+  "defaultSettings": {
+    "isolation": "direct",
+    "lockPolicy": "none",
+    "requiredLocks": [],
+    "landingMode": "keep_branch",
+    "gatePolicy": "none",
+    "branchAssist": "off",
+    "joinAssist": "off",
+    "autoConfirmDrafts": false
+  },
+  "promptAssets": ["worktype-research"],
+  "tags": ["research", "readonly"]
+}

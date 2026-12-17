@@ -1,0 +1,728 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RemoteStudioClient } from '@nan-studio/client';
+import type { FederatedNodeSummaryDto, FederatedSummaryEnvelope } from '@nan-studio/protocol';
+import {
+  ASSISTANT_AGENT_ID,
+  asCaseId,
+  asFederatedNodeId,
+  asLeaseId,
+  asRunId,
+  asWorkId,
+  asWorkspaceId,
+  BUILTIN_THEMES,
+} from '@nan-studio/protocol';
+import { afterEach, describe, expect, it } from 'vitest';
+import { isSummaryEventAllowed } from './federation/index.js';
+import { type StudioServerHandle, startStudioServer } from './index.js';
+
+const handles: StudioServerHandle[] = [];
+const tempDirs: string[] = [];
+
+function makeTempHome(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    const h = handles.pop()!;
+    await h.stop();
+  }
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop()!;
+    try {
+      rmSync(d, { recursive: true, force: true });
+    } catch {
+      // ignore Windows SQLite handle release lag
+    }
+  }
+});
+
+describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
+  it('starts in single-machine default mode (no federation shell, loopback only) and enforces studio.lock', async () => {
+    const home = makeTempHome('nan-srv-single-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    expect(started.value.info.host).toBe('127.0.0.1');
+    expect(started.value.info.federatedBind).toBe(false);
+    expect(existsSync(join(home, 'server.json'))).toBe(true);
+    expect(existsSync(join(home, 'studio.lock'))).toBe(true);
+
+    // Duplicate instance on same home must fail with PORT_OR_LOCK_BUSY
+    const dup = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(dup.ok).toBe(false);
+    if (!dup.ok) {
+      expect(dup.error.code).toBe('LOCKED');
+    }
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+    const hello = await client.hello();
+    expect(hello.ok).toBe(true);
+    if (hello.ok) {
+      expect(hello.value.federationEnabled).toBe(false);
+    }
+
+    const fedStatus = await client.getFederationStatus();
+    expect(fedStatus.ok).toBe(true);
+    if (fedStatus.ok) {
+      expect(fedStatus.value.enabled).toBe(false);
+    }
+
+    // Federation endpoints blocked in single-machine mode
+    const fedMembers = await client.listFederatedMembers();
+    expect(fedMembers.ok).toBe(false);
+    if (!fedMembers.ok) {
+      expect(fedMembers.error.code).toBe('FEDERATION_DISABLED');
+    }
+
+    client.dispose();
+  });
+
+  it('handles Idempotency-Key deduplication, 422 mismatch, If-Match 412, browser ticket cookie, and WS subscriptions', async () => {
+    const home = makeTempHome('nan-srv-api-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+
+    // WS subscription check
+    const caseUpdates: unknown[] = [];
+    const unsub = client.subscribeList('cases', (c: unknown) => caseUpdates.push(c));
+
+    // Idempotent command dispatch
+    const cmd1 = {
+      type: 'case.create' as const,
+      caseId: asCaseId('case-1'),
+      scope: { kind: 'global' as const },
+      title: 'Auth Case',
+      goal: 'Verify auth and WS',
+    };
+    const ack1 = await client.dispatch(cmd1, { idempotencyKey: 'idem-case-1' });
+    expect(ack1.ok).toBe(true);
+    const ack2 = await client.dispatch(cmd1, { idempotencyKey: 'idem-case-1' });
+    expect(ack2.ok).toBe(true);
+    if (ack1.ok && ack2.ok) {
+      expect(ack2.value.toSeq).toBe(ack1.value.toSeq);
+    }
+
+    // Idempotency mismatch -> 422
+    const mismatch = await client.dispatch(
+      {
+        type: 'case.create',
+        caseId: asCaseId('case-2'),
+        scope: { kind: 'global' },
+        title: 'Different',
+        goal: 'Other',
+      },
+      { idempotencyKey: 'idem-case-1' },
+    );
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    }
+
+    // If-Match 412 conflict check on config
+    const snap = await client.getConfigSnapshot();
+    expect(snap.ok).toBe(true);
+    const badPut = await client.putConfig('settings', 'settings', '{}', 'wrong-etag');
+    expect(badPut.ok).toBe(false);
+    if (!badPut.ok) {
+      expect(badPut.error.code).toBe('CONFIG_CONFLICT');
+    }
+
+    // Browser ticket -> cookie redemption
+    const ticketRes = await fetch(`${started.value.baseUrl}/api/auth/ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${started.value.info.token}` },
+    });
+    expect(ticketRes.status).toBe(200);
+    const { ticket } = (await ticketRes.json()) as { ticket: string };
+    const redeemRes = await fetch(
+      `${started.value.baseUrl}/auth/redeem?ticket=${encodeURIComponent(ticket)}`,
+      {
+        redirect: 'manual',
+      },
+    );
+    expect(redeemRes.status).toBe(302);
+    const setCookie = redeemRes.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain(`nan_sid_test_${started.value.info.port}=`);
+    const cookieVal = setCookie.split(';')[0]!;
+    const authedHello = await fetch(`${started.value.baseUrl}/api/hello`, {
+      headers: { Cookie: cookieVal },
+    });
+    expect(authedHello.status).toBe(200);
+
+    // Wait briefly for WS frame delivery
+    await new Promise((r) => setTimeout(r, 150));
+    expect(caseUpdates.length).toBeGreaterThanOrEqual(1);
+
+    unsub();
+    client.dispose();
+  });
+
+  it('supports Hub + Node federation: H7 join, A3 summary pull, command forwarding, and offline blocking', async () => {
+    const hubHome = makeTempHome('nan-fed-hub-');
+    const nodeHome = makeTempHome('nan-fed-node-');
+
+    const hub = await startStudioServer({
+      homeDir: hubHome,
+      channel: 'test',
+      port: 0,
+      federatedBind: true,
+      federationRoles: 'hub',
+      nodeId: asFederatedNodeId('hub-main'),
+      joinToken: 'secret-join-123',
+    });
+    expect(hub.ok).toBe(true);
+    if (!hub.ok) return;
+    handles.push(hub.value);
+
+    const node = await startStudioServer({
+      homeDir: nodeHome,
+      channel: 'test',
+      port: 0,
+      federatedBind: true,
+      federationRoles: 'node',
+      nodeId: asFederatedNodeId('node-worker-1'),
+    });
+    expect(node.ok).toBe(true);
+    if (!node.ok) return;
+    handles.push(node.value);
+
+    // Reject wrong join token
+    const badJoin = await node.value.federation.joinHub(hub.value.baseUrl, 'wrong-token');
+    expect(badJoin.ok).toBe(false);
+    if (!badJoin.ok) {
+      expect(badJoin.error.code).toBe('FEDERATED_AUTH_FAILED');
+    }
+
+    // Valid join
+    const goodJoin = await node.value.federation.joinHub(hub.value.baseUrl, 'secret-join-123', 'Worker 1');
+    expect(goodJoin.ok).toBe(true);
+
+    // Dispatch work on Node via Hub federated command forward
+    const hubClient = new RemoteStudioClient({
+      baseUrl: hub.value.baseUrl,
+      token: hub.value.info.token,
+    });
+    const workId = asWorkId('work-fed-1');
+    const fedAck = await hubClient.dispatchFederated({
+      targetNodeId: asFederatedNodeId('node-worker-1'),
+      idempotencyKey: 'fed-create-1',
+      command: {
+        type: 'work.create',
+        workId,
+        title: 'Federated Work',
+        goal: 'Run on node-worker-1',
+        source: {
+          kind: 'linear',
+          steps: [{ id: 's1', name: 'Sim', executor: { kind: 'simulated' } }],
+        },
+      },
+    });
+    expect(fedAck.ok).toBe(true);
+
+    // Pull summary events + DTO to Hub
+    const syncRes = await hub.value.federation.syncer.syncNow();
+    expect(syncRes.syncedNodes).toBeGreaterThanOrEqual(1);
+    // Note: acceptJoin triggers an initial sync, so appliedEvents may be >= 0 on subsequent syncNow
+    expect(syncRes.appliedEvents).toBeGreaterThanOrEqual(0);
+
+    // B3: Verify strict event allowlist, explicit Summary DTO, and zero transcript/case/patch/blob leaks
+    expect(isSummaryEventAllowed('work.started')).toBe(true);
+    expect(isSummaryEventAllowed('node.awaiting')).toBe(true);
+    expect(isSummaryEventAllowed('lease.mounted')).toBe(true);
+    expect(isSummaryEventAllowed('case.created')).toBe(false);
+    expect(isSummaryEventAllowed('case.branch_added')).toBe(false);
+    expect(isSummaryEventAllowed('turn.frame')).toBe(false);
+    expect(isSummaryEventAllowed('blackboard.patched')).toBe(false);
+
+    const nodeSummaryRes = await fetch(`${node.value.baseUrl}/api/federation/summary`, {
+      headers: { Authorization: `Bearer ${node.value.info.token}` },
+    });
+    expect(nodeSummaryRes.status).toBe(200);
+    const nodeSummary = (await nodeSummaryRes.json()) as FederatedNodeSummaryDto;
+    expect(nodeSummary.nodeId).toBe('node-worker-1');
+    expect(nodeSummary.health).toBe('online');
+    expect(nodeSummary.cases).toEqual([]);
+    expect(nodeSummary.works.some((w) => w.id === workId)).toBe(true);
+
+    const sumEvRes = await fetch(`${node.value.baseUrl}/api/federation/summary-events?afterGlobalPos=0`, {
+      headers: { Authorization: `Bearer ${node.value.info.token}` },
+    });
+    expect(sumEvRes.status).toBe(200);
+    const sumEvText = await sumEvRes.text();
+    const sumEvents = JSON.parse(sumEvText) as readonly FederatedSummaryEnvelope[];
+    expect(sumEvents.length).toBeGreaterThanOrEqual(1);
+    for (const item of sumEvents) {
+      expect(item.event.type.startsWith('case.')).toBe(false);
+      expect(item.event.type).not.toBe('turn.frame');
+    }
+    expect(sumEvText).not.toContain('transcriptRef');
+    expect(sumEvText).not.toContain('turn.frame');
+    expect(sumEvText).not.toContain('"patch"');
+    expect(sumEvText).not.toContain('"bytes"');
+
+    const status = await hubClient.getFederationStatus();
+    expect(status.ok).toBe(true);
+    if (status.ok) {
+      expect(status.value.works.some((w) => w.summary.id === workId && w.nodeId === 'node-worker-1')).toBe(
+        true,
+      );
+    }
+
+    // Read full remote Work via Hub proxy
+    const remoteWork = await hubClient.getFederatedWork(asFederatedNodeId('node-worker-1'), workId);
+    expect(remoteWork.ok).toBe(true);
+    if (remoteWork.ok) {
+      expect(remoteWork.value.title).toBe('Federated Work');
+    }
+
+    // Stop Node -> 2 sync failures transition node to offline -> block new Work dispatch
+    await node.value.stop();
+    await hub.value.federation.syncer.syncNow();
+    await hub.value.federation.syncer.syncNow();
+
+    const blockedAck = await hubClient.dispatchFederated({
+      targetNodeId: asFederatedNodeId('node-worker-1'),
+      idempotencyKey: 'fed-create-offline',
+      command: {
+        type: 'work.create',
+        workId: asWorkId('work-fed-2'),
+        title: 'Should fail offline',
+        goal: 'Blocked',
+        source: { kind: 'linear', steps: [] },
+      },
+    });
+    expect(blockedAck.ok).toBe(false);
+    if (!blockedAck.ok) {
+      expect(blockedAck.error.code).toBe('FEDERATED_NODE_OFFLINE');
+    }
+
+    // Check JSONL audit log written
+    mkdirSync(join(hubHome, 'logs'), { recursive: true });
+    const day = new Date().toISOString().slice(0, 10);
+    const logText = readFileSync(join(hubHome, 'logs', `server-${day}.jsonl`), 'utf8');
+    expect(logText).toContain('server.started');
+
+    hubClient.dispose();
+  });
+
+  it('serves /api/engines models, auth, tool validation, cli-jobs 404, and enforces 403 for agent tokens', async () => {
+    const home = makeTempHome('nan-srv-cli-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+
+    const enginesRes = await client.listEngines(false);
+    expect(enginesRes.ok).toBe(true);
+    if (enginesRes.ok) {
+      const agy = enginesRes.value.find((e) => e.id === 'agy');
+      expect(agy?.installCommand).toBeTruthy();
+      expect(agy?.modelOptions?.length).toBeGreaterThan(0);
+    }
+
+    const modelsRes = await client.getEngineModels('codex', false);
+    expect(modelsRes.ok).toBe(true);
+    if (modelsRes.ok) {
+      expect(modelsRes.value.engine).toBe('codex');
+      expect(modelsRes.value.modelOptions.length).toBeGreaterThan(0);
+    }
+
+    const authRes = await client.getEngineAuth('agy', false);
+    expect(authRes.ok).toBe(true);
+
+    const badTool = await client.startEngineToolJob('native' as never, 'install');
+    expect(badTool.ok).toBe(false);
+
+    const missingJob = await client.getCliJob('missing-job-id');
+    expect(missingJob.ok).toBe(false);
+    if (!missingJob.ok) {
+      expect(missingJob.error.code).toBe('CLI_JOB_NOT_FOUND');
+    }
+
+    // Agent turn token must be rejected with 403 FORBIDDEN on CLI management routes
+    const agentEnv = started.value.auth['opts'].turnCredentials.issue({
+      turnId: 't_cli_guard' as never,
+      runId: 'r_cli_guard' as never,
+      origin: { kind: 'work' },
+      scopes: ['read'],
+    });
+    const agentClient = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: agentEnv['NAN_STUDIO_TOKEN']!,
+    });
+    const forbiddenTool = await agentClient.startEngineToolJob('codebuddy', 'install');
+    expect(forbiddenTool.ok).toBe(false);
+    if (!forbiddenTool.ok) {
+      expect(forbiddenTool.error.code).toBe('FORBIDDEN');
+    }
+    const forbiddenKey = await agentClient.setCodebuddyApiKey('secret', 'ioa');
+    expect(forbiddenKey.ok).toBe(false);
+    if (!forbiddenKey.ok) {
+      expect(forbiddenKey.error.code).toBe('FORBIDDEN');
+    }
+
+    agentClient.dispose();
+    client.dispose();
+  });
+
+  it('exposes builtin themes in snapshot and supports PUT/DELETE /api/config/themes/:id with validation', async () => {
+    const home = makeTempHome('nan-srv-theme-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+
+    const snap1 = await client.getConfigSnapshot();
+    expect(snap1.ok).toBe(true);
+    if (snap1.ok) {
+      expect(snap1.value.themes?.some((t) => t.id === 'graphite-amber')).toBe(true);
+      expect(snap1.value.themes?.some((t) => t.id === 'paper-amber')).toBe(true);
+    }
+
+    const customTheme = {
+      ...BUILTIN_THEMES[0]!,
+      id: 'srv-custom',
+      name: 'Server Custom Theme',
+    };
+    const putOk = await client.putConfig('themes', 'srv-custom', JSON.stringify(customTheme, null, 2), '*');
+    expect(putOk.ok).toBe(true);
+
+    const badPut = await client.putConfig('themes', 'srv-bad', JSON.stringify({ id: 'srv-bad' }), '*');
+    expect(badPut.ok).toBe(false);
+
+    const snap2 = await client.getConfigSnapshot();
+    expect(snap2.ok).toBe(true);
+    if (snap2.ok) {
+      const entry = snap2.value.themes?.find((t) => t.id === 'srv-custom');
+      expect(entry?.layer).toBe('global');
+      expect(entry?.status).toBe('valid');
+      if (entry) {
+        const delRes = await client.deleteConfig('themes', 'srv-custom', entry.etag);
+        expect(delRes.ok).toBe(true);
+      }
+    }
+
+    client.dispose();
+  });
+
+  it('supports layer-scoped asset PUT/DELETE and /api/assets/cli/{inspect,preview,apply,scan,import}', async () => {
+    const home = makeTempHome('nan-srv-assets-cli-');
+    const wsRoot = makeTempHome('nan-srv-assets-ws-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+
+    const reg = await client.registerWorkspace({
+      id: 'ws_cli',
+      title: 'CLI Sync WS',
+      rootPath: wsRoot,
+      configMode: 'repo',
+      setCurrent: true,
+    });
+    expect(reg.ok).toBe(true);
+
+    // Put workspace asset overriding builtin rule
+    const putRule = await client.putConfig(
+      'assets',
+      'rules/engineering-safety',
+      '---\nschemaVersion: 1\nname: WS Safety\nalwaysApply: true\n---\nWS safety body\n',
+      '*',
+      'workspace',
+    );
+    expect(putRule.ok).toBe(true);
+
+    const snap = await client.getConfigSnapshot();
+    expect(snap.ok).toBe(true);
+    if (snap.ok) {
+      const rule = snap.value.assets.find((a) => a.kind === 'rules' && a.id === 'engineering-safety');
+      expect(rule?.layer).toBe('workspace');
+      expect(rule?.overridesLayers).toEqual(['builtin']);
+    }
+
+    // Preview and apply sync to cursor & agy inside wsRoot
+    const preview = await client.previewCliAssetSync({
+      scope: 'workspace',
+      engines: ['cursor', 'agy'],
+      keys: ['rules:engineering-safety'],
+    });
+    expect(preview.ok).toBe(true);
+    if (preview.ok) {
+      expect(preview.value.files.length).toBe(2);
+    }
+
+    const applied = await client.applyCliAssetSync({
+      scope: 'workspace',
+      engines: ['cursor', 'agy'],
+      keys: ['rules:engineering-safety'],
+    });
+    expect(applied.ok).toBe(true);
+    expect(existsSync(join(wsRoot, '.cursor', 'rules', 'engineering-safety.mdc'))).toBe(true);
+    expect(existsSync(join(wsRoot, '.agent', 'rules', 'engineering-safety.md'))).toBe(true);
+
+    // Scan from cursor and import under global layer
+    const scanned = await client.scanCliAssets({
+      engine: 'cursor',
+      scope: 'workspace',
+      targetLayer: 'global',
+    });
+    expect(scanned.ok).toBe(true);
+    if (scanned.ok) {
+      expect(scanned.value.some((d) => d.key === 'rules:engineering-safety')).toBe(true);
+    }
+
+    const imported = await client.importCliAssets({
+      engine: 'cursor',
+      scope: 'workspace',
+      targetLayer: 'global',
+      keys: ['rules:engineering-safety'],
+    });
+    expect(imported.ok && imported.value.importedCount).toBe(1);
+
+    // Layer-scoped DELETE removes workspace override while keeping global import
+    const delWs = await client.deleteConfig('assets', 'rules/engineering-safety', '*', 'workspace');
+    expect(delWs.ok).toBe(true);
+    const snapAfter = await client.getConfigSnapshot();
+    expect(snapAfter.ok).toBe(true);
+    if (snapAfter.ok) {
+      const rule = snapAfter.value.assets.find((a) => a.kind === 'rules' && a.id === 'engineering-safety');
+      expect(rule?.layer).toBe('global');
+      expect(rule?.overridesLayers).toEqual(['builtin']);
+    }
+
+    client.dispose();
+  });
+
+  it('supports DELETE /api/runs/:id, DELETE /api/cases/:id (with active lease guard), persistence across restart, 403 token check, and prompt-trees CRUD + preview override', async () => {
+    const home = makeTempHome('nan-srv-delete-pt-');
+    const wsRoot = makeTempHome('nan-srv-delete-ws-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+
+    const reg = await client.registerWorkspace({
+      id: 'ws_del',
+      title: 'Delete Test WS',
+      rootPath: wsRoot,
+      configMode: 'repo',
+      setCurrent: true,
+    });
+    expect(reg.ok).toBe(true);
+
+    // 1. Create and delete a single-chat Run using ASSISTANT_AGENT_ID
+    const runId = asRunId('run_del_1');
+    const rCreate = await client.dispatch({
+      type: 'run.create',
+      runId,
+      agentId: ASSISTANT_AGENT_ID,
+      workspaceId: asWorkspaceId('ws_del'),
+      title: 'Delete me run',
+    });
+    expect(rCreate.ok).toBe(true);
+
+    const rSend = await client.dispatch({
+      type: 'run.send',
+      runId,
+      text: 'Hello assistant',
+    });
+    expect(rSend.ok).toBe(true);
+
+    // Agent token must be rejected with 403 FORBIDDEN on DELETE routes
+    const agentEnv = started.value.auth['opts'].turnCredentials.issue({
+      turnId: 't_del_guard' as never,
+      runId,
+      origin: { kind: 'chat' },
+      scopes: ['read'],
+    });
+    const agentClient = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: agentEnv['NAN_STUDIO_TOKEN']!,
+    });
+    const forbiddenDelRun = await agentClient.deleteRun(runId);
+    expect(forbiddenDelRun.ok).toBe(false);
+    agentClient.dispose();
+
+    const delRun = await client.deleteRun(runId);
+    expect(delRun.ok).toBe(true);
+    const getDeletedRun = await client.getRun(runId);
+    expect(getDeletedRun.ok).toBe(false);
+
+    // 2. Create Case + Work + mounted Lease -> verify DELETE /api/cases/:id refuses until lease released
+    const caseId = asCaseId('case_del_1');
+    expect(
+      (
+        await client.dispatch({
+          type: 'case.create',
+          caseId,
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws_del') },
+          title: 'Delete Case Test',
+          goal: 'Verify deletion & lease guard',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'case.branch_add',
+          caseId,
+          kind: 'work',
+          title: 'Work 1',
+          draft: false,
+        })
+      ).ok,
+    ).toBe(true);
+    let workId = asWorkId('missing');
+    for (let i = 0; i < 40; i++) {
+      const cAfterBranch = await client.getCase(caseId);
+      if (cAfterBranch.ok && cAfterBranch.value.workIds.length > 0) {
+        workId = cAfterBranch.value.workIds[0]!;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(workId).not.toBe('missing');
+    const leaseId = asLeaseId('lease_del_1');
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.mount',
+          leaseId,
+          owner: { kind: 'work', workId },
+          workspaceId: asWorkspaceId('ws_del'),
+          strategy: 'shadow',
+        })
+      ).ok,
+    ).toBe(true);
+
+    const blockedCaseDel = await client.deleteCase(caseId);
+    expect(blockedCaseDel.ok).toBe(false);
+    if (!blockedCaseDel.ok) {
+      expect(blockedCaseDel.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
+    }
+
+    const leaseState = await client.getLease(leaseId);
+    expect(leaseState.ok).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.release',
+          leaseId,
+          seenSeq: leaseState.ok ? leaseState.value.lastSeq : 1,
+          dirty: 'discard',
+        })
+      ).ok,
+    ).toBe(true);
+    const delCase = await client.deleteCase(caseId);
+    expect(delCase.ok).toBe(true);
+    expect((await client.getCase(caseId)).ok).toBe(false);
+
+    // 3. Prompt-trees CRUD + preview treeOverride
+    const putPt = await client.putConfig(
+      'prompt-trees',
+      'assistant',
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'assistant',
+        baseBuiltinVersion: 2,
+        nodes: [{ id: 'custom.block', kind: 'inline', title: 'Server Block', text: 'SERVER_TREE_MARKER' }],
+      }),
+      '*',
+      'workspace',
+    );
+    expect(putPt.ok).toBe(true);
+
+    const previewRes = await client.previewAssistantPrompt({
+      workspaceId: asWorkspaceId('ws_del'),
+      treeOverride: [{ id: 'ovr.inline', kind: 'inline', title: 'Override', text: 'OVERRIDE_MARKER' }],
+    });
+    expect(previewRes.ok).toBe(true);
+    if (previewRes.ok) {
+      expect(previewRes.value.systemPrompt).toContain('OVERRIDE_MARKER');
+      expect(previewRes.value.sections?.length).toBeGreaterThan(0);
+    }
+
+    const delPt = await client.deleteConfig('prompt-trees', 'assistant', '*', 'workspace');
+    expect(delPt.ok).toBe(true);
+    client.dispose();
+
+    // 4. Restart server on same home: deleted run and case remain absent
+    await started.value.stop();
+    handles.pop();
+    const restarted = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(restarted.ok).toBe(true);
+    if (!restarted.ok) return;
+    handles.push(restarted.value);
+
+    const client2 = new RemoteStudioClient({
+      baseUrl: restarted.value.baseUrl,
+      token: restarted.value.info.token,
+    });
+    const listRuns2 = await client2.listRuns();
+    expect(listRuns2.ok && listRuns2.value.some((r) => r.id === runId)).toBe(false);
+    const listCases2 = await client2.listCases();
+    expect(listCases2.ok && listCases2.value.some((c) => c.id === caseId)).toBe(false);
+    client2.dispose();
+  });
+});

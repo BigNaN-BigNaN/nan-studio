@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>M18 · Hub 联邦与远端工作区 — NaN-Studio UML</title>
+<link rel="stylesheet" href="./uml-shared.css" />
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div>
+      <div class="crumb">docs/uml/18-hub-federation.html</div>
+      <h1>M18 · Hub 联邦与远端工作区</h1>
+      <p class="scope">运行时全在 Node；主机 Hub Web 统一呈现并转发拍板。默认本机=普通单机 server（A1）；显式联邦后才有成员目录。IM 不做（M17）。权威：research Hub（待 design/22）。</p>
+    </div>
+    <div class="topbar-actions">
+      <a class="pill-btn" href="./index.html">总入口</a>
+      <button class="pill-btn" id="btnTheme">亮/暗</button>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="本页目录">
+    <a class="toc-home" href="./index.html">☰ 总入口</a>
+    <span class="toc-label">目录</span>
+    <div class="toc-links" id="sectionNav"></div>
+  </nav>
+
+  <div class="refs">
+    <a href="../research/hub-federation-and-remote-workspace.md" target="_blank">research 联邦+远端工作区</a>
+    <a href="../design/03-persistence-and-recovery.md" target="_blank">03 global_pos</a>
+    <a href="../design/04-server-and-cli-lifecycle.md" target="_blank">04 server</a>
+    <a href="../design/09-gateway-protocol.md" target="_blank">09 网关</a>
+    <a href="../design/07-workspace-and-isolation.md" target="_blank">07 工作区</a>
+    <a href="./17-channels-extensibility.html">M17 IM 仅</a>
+  </div>
+
+  <section class="uml-section" id="sec-cog">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">1. 认知：跑在 Node，看在 Hub Web</h2>
+      <p class="sec-sub">非本机挂远端盘；非跨机复制 DB/worktree。Lease/Agent/落盘只在执行 Node。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  U["人"]
+  WEB["Hub Web / CLI\n列表 Inbox 画布 Diff 视图"]
+  U --> WEB
+  WEB -->|"摘要同步 + 按需代理正文"| HUB["Hub 控制面"]
+  WEB -->|"Command 转发拍板"| HUB
+  HUB --> NA["Node A\nengine + DB + WorkspaceOps"]
+  HUB --> NB["Node B"]
+  NA --> WA["远端工作区 rootPath\nLease Agent blob"]
+  NB --> WB["远端工作区 rootPath"]
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <div class="note rose"><strong>红线：</strong>Hub 禁止直开 Node SQLite / 直改 Node worktree；合回禁止静默 land。</div>
+  </section>
+
+  <section class="uml-section" id="sec-topo">
+    <div class="sec-header">
+      <span class="sec-badge">CLASS</span>
+      <h2 class="sec-title">2. 成员 · 远端工作区引用 · 转发信封</h2>
+      <p class="sec-sub">H5 允许 Hub 兼 Node；Workspace 权威仍在 Node 本地 config。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+classDiagram
+  class HubDirectory {
+    &lt;&lt;server&gt;&gt;
+    +members FederatedNode[]
+  }
+  class FederatedNode {
+    &lt;&lt;protocol&gt;&gt;
+    +nodeId NodeId
+    +baseUrl string
+    +channel RuntimeChannel
+    +status online degraded offline
+    +lastGlobalPos number
+    +roles hub node both
+  }
+  class FederatedWorkspace {
+    &lt;&lt;protocol&gt;&gt;
+    +nodeId NodeId
+    +workspaceId WorkspaceId
+    +title string
+    +isolation IsolationStrategy
+  }
+  class FederatedCommand {
+    &lt;&lt;protocol&gt;&gt;
+    +targetNodeId NodeId
+    +command Command
+    +idempotencyKey string
+  }
+  class WorkspaceConfig {
+    &lt;&lt;protocol&gt;&gt;
+    +id WorkspaceId
+    +rootPath string
+    note: 仅存于执行 Node
+  }
+  HubDirectory --> FederatedNode
+  FederatedNode --> FederatedWorkspace : 投影引用
+  FederatedWorkspace ..> WorkspaceConfig : 权威在 Node
+  FederatedCommand --> FederatedNode : 路由
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-join">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">3. 成员配对（join token）</h2>
+      <p class="sec-sub">H7：预共享 join token + 内网 baseUrl；H8：默认本机 127.0.0.1，显式联邦 bind 才听内网。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant Admin as 管理员
+  participant Hub as Hub
+  participant Node as Node
+  Admin->>Hub: 生成 joinToken 轮换
+  Admin->>Node: nan hub join url token
+  Node->>Hub: hello + joinToken + channel build
+  alt protocol.major 不兼容
+    Hub-->>Node: reject
+  else ok
+    Hub->>Hub: members += FederatedNode
+    Hub-->>Node: memberCert / node token
+  end
+  Note over Hub: federated.bind 后才非 localhost 监听
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-sync">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">4. 摘要同步 + Hub 代理 Diff</h2>
+      <p class="sec-sub">按 Node <code>global_pos</code> 增量拉白名单摘要；正文/Diff 按需经 Hub 反向代理（H6）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant Hub as Hub
+  participant Node as Node
+  participant Web as Hub Web
+  loop 水位推进
+    Hub->>Node: GET events after global_pos limit
+    Node-->>Hub: 摘要信封白名单
+    Hub->>Hub: 更新联邦投影 Inbox
+  end
+  Web->>Hub: 打开 Work 详情
+  Hub-->>Web: 拓扑摘要 + Inbox
+  Web->>Hub: diffSummary via proxy
+  Hub->>Node: 既有 Diff API
+  Node-->>Hub: summary
+  Hub-->>Web: summary
+  Web->>Hub: node.approve 转发
+  Hub->>Node: FederatedCommand
+  Node-->>Hub: DomainEvent
+  Hub-->>Web: 投影刷新
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-case">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">5. Case 在 Hub · Work 在 Node</h2>
+      <p class="sec-sub">H4：Case 事件权威在 Hub；spawn/分支带默认 nodeId（H11）；跨 Node 汇合显式选集成 Node（H9）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  CASE["case:id 事件流 @ Hub"]
+  CASE --> BR["branch_add 灰卡\ndefaultNodeId 可改"]
+  BR --> WA["Work @ Node A"]
+  BR --> WB["Work @ Node B"]
+  BR --> WT["Wait 附件 → 执行 Node blob H10"]
+  WA --> JOIN["汇合卡选 integrateNodeId"]
+  WB --> JOIN
+  JOIN --> WI["集成 Lease @ 选定 Node"]
+  WI --> LAND["人 Gate 显式 land @ 该 Node"]
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-offline">
+    <div class="sec-header">
+      <span class="sec-badge">STATE</span>
+      <h2 class="sec-title">6. Node 可达性</h2>
+      <p class="sec-sub">offline 时 Inbox 保留最后快照并禁新建绑该 Node 的 Work。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+stateDiagram-v2
+  [*] --> online
+  online --> degraded: 慢或部份失败
+  degraded --> online: 恢复
+  online --> offline: hello 超时
+  degraded --> offline: 超时
+  offline --> online: 重新 hello
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-inv">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">7. 对象清单</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>对象</th><th>包/刻板</th><th>职责</th><th>出处</th></tr></thead>
+      <tbody>
+        <tr><td><code>FederatedNode</code></td><td>protocol</td><td>成员目录项与水位</td><td>research Hub §3–5</td></tr>
+        <tr><td><code>FederatedWorkspace</code></td><td>protocol</td><td>nodeId+workspaceId 引用</td><td>research §4</td></tr>
+        <tr><td><code>FederatedCommand</code></td><td>protocol</td><td>跨机转发信封</td><td>research §5</td></tr>
+        <tr><td><code>HubDirectory</code></td><td>server</td><td>join / 健康 / 投影</td><td>research H1–H8</td></tr>
+        <tr><td>摘要同步</td><td>server+03</td><td><code>global_pos</code> 增量白名单</td><td>03 · research §5</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="uml-section" id="sec-x">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">8. 跨模块接口</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>方向</th><th>符号</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>消费</td><td>09 StudioClient · HTTP/WS</td><td>Hub↔Node 复用协议</td></tr>
+        <tr><td>消费</td><td>03 <code>global_pos</code> 读</td><td>摘要同步</td></tr>
+        <tr><td>消费</td><td>07 Lease 仅 Node</td><td>Hub 不持 worktree</td></tr>
+        <tr><td>提供</td><td>M15 Case <code>nodeId</code></td><td>spawn/分支绑定执行机</td></tr>
+        <tr><td>提供</td><td>M12 Hub Web 壳</td><td>统一呈现 + 代理 Diff</td></tr>
+        <tr><td>不做</td><td>IM ChannelAdapter</td><td>见 M17</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+<script src="./vendor/mermaid.min.js"></script>
+<script src="./uml-shared.js"></script>
+<script>
+  initUmlPage({
+    activeModuleId: 'm18',
+    sections: [
+      { id: 'sec-cog', num: '1', label: '认知' },
+      { id: 'sec-topo', num: '2', label: '成员/引用' },
+      { id: 'sec-join', num: '3', label: 'join' },
+      { id: 'sec-sync', num: '4', label: '同步/Diff' },
+      { id: 'sec-case', num: '5', label: 'Case/Work' },
+      { id: 'sec-offline', num: '6', label: '可达性' },
+      { id: 'sec-inv', num: '7', label: '对象清单' },
+      { id: 'sec-x', num: '8', label: '跨模块' }
+    ]
+  });
+</script>
+</body>
+</html>

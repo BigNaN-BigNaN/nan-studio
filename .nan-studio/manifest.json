@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "workspace": {
+    "id": "ws_nan-studio_12113f54",
+    "name": "nan-studio 配置包",
+    "scope": "workspace",
+    "workspacePath": "D:\\nan-studio",
+    "wsKey": "nan-studio_12113f54"
+  },
+  "source": {
+    "mode": "read-only-sync",
+    "packagePath": "D:\\nan-dsh-workspace\\config\\workspaces\\nan-studio_12113f54\\package.json",
+    "agentsDir": "D:\\nan-dsh-workspace\\config\\workspaces\\nan-studio_12113f54\\agents",
+    "packageCreatedAt": 1797218691301,
+    "packageUpdatedAt": 1797218772893
+  },
+  "prompts": [
+    {
+      "id": "prompt_mxmpltdb_8gst",
+      "slug": "ns-team-contract",
+      "kind": "prompt",
+      "title": "独立版 NaN-Studio 四角色协作契约与共创原则",
+      "description": "D:\\nan-studio 独立版项目的共享背景、技术栈基线、四角色分工交接契约与“拒绝梭哈・深度共创”协作红线",
+      "path": "prompts/ns-team-contract.md",
+      "updatedAt": 1797218691311
+    },
+    {
+      "id": "prompt_mxmpm71i_we4l",
+      "slug": "ns-ts-engineering-taste",
+      "kind": "prompt",
+      "title": "独立版 NaN-Studio TS 工程规范与代码品味",
+      "description": "D:\\nan-studio 专属 Monorepo 单向依赖矩阵、数据与显示严格分离准则、TS(strict) 代码品味及 Biome/Vitest 质量门禁",
+      "path": "prompts/ns-ts-engineering-taste.md",
+      "updatedAt": 1797218709030
+    },
+    {
+      "id": "prompt_mxmpmi4n_kahb",
+      "slug": "ns-role-product",
+      "kind": "prompt",
+      "title": "product（产品）角色提示词",
+      "description": "独立版 NaN-Studio 产品角色规范：对标 nan-dsh-plugin 拆解去 DSH 化产品形态、功能边界、CLI/Web/Desktop 交互流程与可验收 AC，严禁写业务代码",
+      "path": "prompts/ns-role-product.md",
+      "updatedAt": 1797218723399
+    },
+    {
+      "id": "prompt_mxmpmv7r_pewj",
+      "slug": "ns-role-architect",
+      "kind": "prompt",
+      "title": "architect（架构）角色提示词",
+      "description": "独立版 NaN-Studio 架构师规范：主导 Monorepo 4+3 分层边界、protocol 协议契约、docs/architecture-v1.md 演进与数据/显示分离把关",
+      "path": "prompts/ns-role-architect.md",
+      "updatedAt": 1797218740359
+    },
+    {
+      "id": "prompt_mxmpn91d_ec70",
+      "slug": "ns-role-core-dev",
+      "kind": "prompt",
+      "title": "core-dev（核心逻辑）角色提示词",
+      "description": "独立版 NaN-Studio 核心逻辑开发规范：负责 protocol/core/runtime/server 与 cli 的 TS(strict) 实现、状态机与事件流引擎、Vitest 单测及工程脚本",
+      "path": "prompts/ns-role-core-dev.md",
+      "updatedAt": 1797218758273
+    },
+    {
+      "id": "prompt_mxmpnkbh_y0u4",
+      "slug": "ns-role-web-dev",
+      "kind": "prompt",
+      "title": "web-dev（Web/UI）角色提示词",
+      "description": "独立版 NaN-Studio Web/UI 开发规范：负责 React Web 与预留 desktop 壳展示层，严守 protocol 事件流驱动 UI、数据与显示分离及面向 TS 游戏开发者的清晰结构",
+      "path": "prompts/ns-role-web-dev.md",
+      "updatedAt": 1797218772893
+    }
+  ],
+  "agents": [
+    {
+      "id": "agent_mxmpntll_c51q",
+      "slug": "product",
+      "name": "product（产品）",
+      "description": "负责产品形态、功能边界、交互流程与验收标准，输出结构化产品规格不写业务代码",
+      "engine": "agy",
+      "model": "alias:mp_mx7i0gqe_dbz0",
+      "path": "agents/product.json",
+      "promptRefs": [
+        "ns-team-contract",
+        "ns-role-product"
+      ],
+      "updatedAt": 1797218784921
+    },
+    {
+      "id": "agent_mxmpo0n0_t1br",
+      "slug": "architect",
+      "name": "architect（架构）",
+      "description": "负责Monorepo分层、protocol契约、架构文档与数据/显示分离把关",
+      "engine": "agy",
+      "model": "alias:mp_mx7i0gqe_dbz0",
+      "path": "agents/architect.json",
+      "promptRefs": [
+        "ns-team-contract",
+        "ns-ts-engineering-taste",
+        "ns-role-architect"
+      ],
+      "updatedAt": 1797218794044
+    },
+    {
+      "id": "agent_mxmpo63k_01ta",
+      "slug": "core-dev",
+      "name": "core-dev（核心逻辑）",
+      "description": "负责protocol/core/runtime/server与cli的TS实现、状态机引擎与单测",
+      "engine": "agy",
+      "model": "alias:mp_mx7i0gqe_dbz0",
+      "path": "agents/core-dev.json",
+      "promptRefs": [
+        "ns-team-contract",
+        "ns-ts-engineering-taste",
+        "ns-role-core-dev"
+      ],
+      "updatedAt": 1797218801120
+    },
+    {
+      "id": "agent_mxmpoclt_jieg",
+      "slug": "web-dev",
+      "name": "web-dev（Web/UI）",
+      "description": "负责React Web与预留desktop壳展示层，基于protocol事件流驱动清晰UI",
+      "engine": "agy",
+      "model": "alias:mp_mx7i0gqe_dbz0",
+      "path": "agents/web-dev.json",
+      "promptRefs": [
+        "ns-team-contract",
+        "ns-ts-engineering-taste",
+        "ns-role-web-dev"
+      ],
+      "updatedAt": 1797218809553
+    }
+  ]
+}

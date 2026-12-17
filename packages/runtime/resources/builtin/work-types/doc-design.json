@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "doc-design",
+  "name": "文档与策划协同",
+  "description": "主目录直跑无 Worktree 开销、无锁并行撰写文档与设计稿、可选人工 Gate 并按产物汇总。",
+  "defaultSettings": {
+    "isolation": "direct",
+    "lockPolicy": "none",
+    "requiredLocks": [],
+    "landingMode": "keep_branch",
+    "gatePolicy": "optional",
+    "branchAssist": "propose",
+    "joinAssist": "propose",
+    "autoConfirmDrafts": false
+  },
+  "promptAssets": ["worktype-doc-design"],
+  "tags": ["doc", "direct", "collaboration"]
+}

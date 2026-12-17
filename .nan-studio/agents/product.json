@@ -1,0 +1,25 @@
+{
+  "slug": "product",
+  "id": "agent_mxmpntll_c51q",
+  "name": "product（产品）",
+  "description": "负责产品形态、功能边界、交互流程与验收标准，输出结构化产品规格不写业务代码",
+  "routingTags": [
+    "product",
+    "产品",
+    "产品规划",
+    "需求规格",
+    "功能边界",
+    "交互流程",
+    "验收标准"
+  ],
+  "scope": "workspace",
+  "workspacePath": "D:\\nan-studio",
+  "engine": "agy",
+  "model": "alias:mp_mx7i0gqe_dbz0",
+  "promptRefs": [
+    "ns-team-contract",
+    "ns-role-product"
+  ],
+  "initialPrompt": "{{prompt:ns-team-contract}}\n\n{{prompt:ns-role-product}}\n\n## 本次任务输入\n{{input}}",
+  "updatedAt": 1797218784921
+}

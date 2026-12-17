@@ -1,0 +1,698 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { asAgentId, asWorkspaceId, BUILTIN_THEMES } from '@nan-studio/protocol';
+import { afterEach, describe, expect, it } from 'vitest';
+import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompt-assembler.js';
+import { EMBEDDED_BUILTIN_AGENTS, EMBEDDED_BUILTIN_ASSETS } from '../config/builtin-defaults.js';
+import {
+  computeEngineDefaultsMap,
+  loadConfigSnapshot,
+  resolveAssetsForAgent,
+  resolveModelForEngine,
+  snapshotToCompileEnv,
+} from '../config/loader.js';
+import { ConfigManager } from '../config/watcher.js';
+
+const tempDirs: string[] = [];
+function makeHome(): string {
+  const dir = join(tmpdir(), `nan-rt-cfg-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(join(dir, 'config', 'agents'), { recursive: true });
+  mkdirSync(join(dir, 'runtime'), { recursive: true });
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+  }
+});
+
+describe('config, builtin parity & assets (T2)', () => {
+  it('keeps embedded builtin agents empty and assets byte-for-byte identical to resources/builtin', () => {
+    expect(Object.keys(EMBEDDED_BUILTIN_AGENTS)).toEqual([]);
+    const builtinDir = resolve(import.meta.dirname, '../../resources/builtin');
+    for (const [id, content] of Object.entries(EMBEDDED_BUILTIN_AGENTS)) {
+      const disk = readFileSync(join(builtinDir, 'agents', `${id}.md`), 'utf8').replace(/\r\n/g, '\n');
+      expect(disk).toBe(content);
+    }
+    for (const [id, content] of Object.entries(EMBEDDED_BUILTIN_ASSETS.prompts)) {
+      const disk = readFileSync(join(builtinDir, 'assets', 'prompts', `${id}.md`), 'utf8').replace(
+        /\r\n/g,
+        '\n',
+      );
+      expect(disk).toBe(content);
+    }
+  });
+
+  it('preserves --- in Markdown body (AC-C1), resolves 3-tier override (AC-C2, C10), shadow-on-existence (AC-C4), and @alias (AC-C8)', () => {
+    const home = makeHome();
+    const wsRoot = join(home, 'repo');
+    mkdirSync(join(wsRoot, '.ns', 'agents'), { recursive: true });
+    mkdirSync(join(wsRoot, '.ns', 'prompt-trees'), { recursive: true });
+
+    writeFileSync(
+      join(home, 'config', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        engines: { codex: { aliases: { fast: 'gpt-5-codex-mini' } } },
+        channels: [],
+      }),
+    );
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [{ id: 'ws1', title: 'Repo', rootPath: wsRoot, configMode: 'repo', isolation: 'serial' }],
+      }),
+    );
+
+    // Fresh builtin snapshot ships 0 agents and 1 builtin assistant prompt tree
+    const snap0 = loadConfigSnapshot({
+      homeDir: home,
+      channel: 'dev',
+      generation: 0,
+      nowMs: 500,
+      activeWorkspaceId: asWorkspaceId('ws1'),
+    });
+    expect(snap0.agents).toHaveLength(0);
+    expect(snap0.promptTreesById.get('assistant')?.layer).toBe('builtin');
+
+    // Global custom agent coder preserving --- inside body
+    writeFileSync(
+      join(home, 'config', 'agents', 'coder.md'),
+      `---\nschemaVersion: 1\nname: GlobalCoder\nengine: codex\nmodel: "@fast"\npermission: auto\n---\nLine 1\n---\nLine 2\n`,
+    );
+
+    const snap1 = loadConfigSnapshot({
+      homeDir: home,
+      channel: 'dev',
+      generation: 1,
+      nowMs: 1000,
+      activeWorkspaceId: asWorkspaceId('ws1'),
+    });
+    const coder1 = snap1.agentsById.get(asAgentId('coder'));
+    expect(coder1?.status).toBe('valid');
+    expect(coder1?.config?.layer).toBe('global');
+    expect(coder1?.config?.model).toBe('gpt-5-codex-mini');
+    expect(coder1?.config?.persona).toContain('Line 1\n---\nLine 2');
+
+    // Workspace broken file shadows global (never falls back to global!)
+    writeFileSync(
+      join(wsRoot, '.ns', 'agents', 'coder.md'),
+      `---\nschemaVersion: 1\nname: WsCoder\nengine: codex\nmodel: "@nope"\n---\nWorkspace body\n`,
+    );
+    const snap2 = loadConfigSnapshot({
+      homeDir: home,
+      channel: 'dev',
+      generation: 2,
+      nowMs: 2000,
+      activeWorkspaceId: asWorkspaceId('ws1'),
+    });
+    const coder2 = snap2.agentsById.get(asAgentId('coder'));
+    expect(coder2?.status).toBe('invalid');
+    expect(coder2?.layer).toBe('workspace');
+    const cEnv = snapshotToCompileEnv(snap2);
+    expect(cEnv.agents['coder']?.status).toBe('invalid');
+    expect(cEnv.agents['coder']?.errorCode).toBe('MODEL_ALIAS_NOT_FOUND');
+
+    // Deleting workspace + global removes custom agent (back to 0 builtin agents)
+    rmSync(join(wsRoot, '.ns', 'agents', 'coder.md'));
+    rmSync(join(home, 'config', 'agents', 'coder.md'));
+    const snap3 = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 3, nowMs: 3000 });
+    expect(snap3.agents).toHaveLength(0);
+    expect(snap3.agentsById.get(asAgentId('coder'))).toBeUndefined();
+  });
+
+  it('degrades broken settings.json cleanly (AC-C6), rejects non-empty channels (AC-X1), and enforces If-Match', () => {
+    const home = makeHome();
+    writeFileSync(join(home, 'config', 'settings.json'), '{ invalid json');
+    const mgr = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'dev' });
+    const snap = mgr.getSnapshot();
+    expect(snap.settings.server?.port).toBe(47220);
+    expect(snap.diagnostics.some((d) => d.code === 'CONFIG_PARSE_ERROR')).toBe(true);
+
+    // Non-empty channels diagnostic (AC-X1)
+    const badPut = mgr.putConfig({
+      kind: 'settings',
+      id: 'settings',
+      content: JSON.stringify({ schemaVersion: 1, channels: [{ id: 'feishu' }] }),
+      ifMatch: snap.settingsEtag,
+    });
+    expect(badPut.ok).toBe(true);
+    expect(mgr.getSnapshot().diagnostics.some((d) => d.code === 'CONFIG_FEATURE_UNAVAILABLE')).toBe(true);
+
+    // Stale If-Match rejected
+    const stale = mgr.putConfig({
+      kind: 'settings',
+      id: 'settings',
+      content: JSON.stringify({ schemaVersion: 1, channels: [] }),
+      ifMatch: 'wrong-etag',
+    });
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error.code).toBe('CONFIG_CONFLICT');
+  });
+
+  it('syncs external assets and returns ASSETS_SYNC_FAILED on malformed MCP (AC-A3)', () => {
+    const home = makeHome();
+    mkdirSync(join(home, 'config', 'assets', 'mcp'), { recursive: true });
+    writeFileSync(join(home, 'config', 'assets', 'mcp', 'bad.json'), JSON.stringify({ env: {} }));
+    writeFileSync(
+      join(home, 'config', 'agents', 'mydev.md'),
+      `---\nschemaVersion: 1\nname: MyDev\nengine: codex\nassets:\n  mcp:\n    - bad\n---\nHello\n`,
+    );
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
+    const ag = snap.agentsById.get(asAgentId('mydev'))?.config;
+    const resolved = resolveAssetsForAgent(snap, ag);
+    const res = syncAssetsForExternalCli(resolved, home);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.code).toBe('ASSETS_SYNC_FAILED');
+    expect(existsSync(join(home, 'config', 'assets', 'mcp', 'bad.json'))).toBe(true);
+  });
+
+  it('enforces 3-level model resolution order, single-hop aliases, and fallback to literal "default"', () => {
+    const home = makeHome();
+    writeFileSync(
+      join(home, 'config', 'agents', 'coder.md'),
+      `---\nschemaVersion: 1\nname: Coder\nengine: codex\npermission: auto\n---\nWrite clean TypeScript.\n`,
+    );
+    // Empty settings -> omitted model falls back to literal "default"
+    const emptySnap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
+    const emptyCoder = emptySnap.agentsById.get(asAgentId('coder'));
+    expect(emptyCoder?.status).toBe('valid');
+    expect(emptyCoder?.config?.model).toBe('default');
+    expect(emptyCoder?.config?.modelSource).toBe('fallback_default');
+    expect(emptySnap.engineDefaults?.codex.resolvedDefaultModel).toBe('default');
+    expect(emptySnap.engineDefaults?.codex.source).toBe('fallback_default');
+
+    // Global defaultModel acts as fallback only when engine default and explicit model are absent
+    const globalFallbackSettings = {
+      schemaVersion: 1,
+      defaultModel: 'global-fallback-model',
+      engines: {
+        codex: {
+          defaultModel: '@fast',
+          aliases: {
+            fast: 'gpt-5-codex-mini',
+            chain: '@fast',
+          },
+        },
+      },
+      channels: [],
+    };
+    writeFileSync(join(home, 'config', 'settings.json'), JSON.stringify(globalFallbackSettings));
+
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 2, nowMs: 2000 });
+    const coder = snap.agentsById.get(asAgentId('coder'));
+    expect(coder?.status).toBe('valid');
+    expect(coder?.config?.model).toBe('gpt-5-codex-mini');
+    expect(coder?.config?.modelSource).toBe('engine_default');
+    expect(coder?.config?.modelAlias).toBe('fast');
+
+    // Engine with no defaultModel uses global fallback, while codex uses its own defaultModel
+    const defaultsMap = computeEngineDefaultsMap(snap.settings);
+    expect(defaultsMap.codex.resolvedDefaultModel).toBe('gpt-5-codex-mini');
+    expect(defaultsMap.codex.aliasName).toBe('fast');
+    expect(defaultsMap.agy.resolvedDefaultModel).toBe('global-fallback-model');
+    expect(defaultsMap.agy.source).toBe('global_default');
+
+    // Explicit overrides engine default and global default
+    const explicitRes = resolveModelForEngine({
+      engine: 'codex',
+      explicitModel: 'o4-high',
+      settings: snap.settings,
+    });
+    expect(explicitRes.ok).toBe(true);
+    if (explicitRes.ok) {
+      expect(explicitRes.resolved).toBe('o4-high');
+      expect(explicitRes.source).toBe('explicit');
+    }
+
+    // Single-hop rejection (@chain -> @fast)
+    const chainRes = resolveModelForEngine({
+      engine: 'codex',
+      explicitModel: '@chain',
+      settings: snap.settings,
+    });
+    expect(chainRes.ok).toBe(false);
+    if (!chainRes.ok) expect(chainRes.error.code).toBe('MODEL_ALIAS_INVALID');
+
+    // Missing alias fails explicitly (never falls back to default)
+    const missingRes = resolveModelForEngine({
+      engine: 'codex',
+      explicitModel: '@missing',
+      settings: snap.settings,
+    });
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) expect(missingRes.error.code).toBe('MODEL_ALIAS_NOT_FOUND');
+
+    // Legacy alias: prefix rejected
+    const legacyRes = resolveModelForEngine({
+      engine: 'codex',
+      explicitModel: 'alias:fast',
+      settings: snap.settings,
+    });
+    expect(legacyRes.ok).toBe(false);
+    if (!legacyRes.ok) expect(legacyRes.error.code).toBe('CONFIG_LEGACY_FORMAT');
+  });
+
+  it('loads builtin work-types and supports 3-layer workspace overrides in .ns/work-types', () => {
+    const home = makeHome();
+    const wsRoot = join(tmpdir(), `nan-wt-ws-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    tempDirs.push(wsRoot);
+    mkdirSync(join(wsRoot, '.ns', 'work-types'), { recursive: true });
+    writeFileSync(
+      join(wsRoot, '.ns', 'work-types', 'code-feature.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'code-feature',
+        name: '工作区定制研发流',
+        description: 'Workspace override',
+        defaultSettings: {
+          isolation: 'shared',
+          lockPolicy: 'strict',
+          requiredLocks: ['custom-lock'],
+        },
+      }),
+    );
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws-wt',
+        workspaces: [
+          {
+            id: asWorkspaceId('ws-wt'),
+            title: 'WT WS',
+            rootPath: wsRoot,
+            configMode: 'repo',
+            isolation: 'worktree',
+          },
+        ],
+      }),
+    );
+
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
+    expect(snap.workTypes.length).toBeGreaterThanOrEqual(4);
+    const overridden = snap.workTypesById.get('code-feature');
+    expect(overridden?.status).toBe('valid');
+    expect(overridden?.layer).toBe('workspace');
+    expect(overridden?.config?.name).toBe('工作区定制研发流');
+    expect(overridden?.config?.defaultSettings.isolation).toBe('shared');
+    expect(overridden?.config?.defaultSettings.requiredLocks).toEqual(['custom-lock']);
+    expect(snap.workTypesById.get('research')?.layer).toBe('builtin');
+  });
+
+  it('loads builtin/global/external themes, validates writes, and watches external theme file', async () => {
+    const home = makeHome();
+    const extDir = join(tmpdir(), `nan-ext-theme-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+    mkdirSync(extDir, { recursive: true });
+    tempDirs.push(extDir);
+
+    // 1. Builtins loaded by default
+    const snap1 = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
+    expect(snap1.themes?.length).toBeGreaterThanOrEqual(3);
+    expect(snap1.themesById.get('graphite-amber')?.layer).toBe('builtin');
+
+    // 2. Global theme file overrides & adds
+    const customTheme = structuredClone(BUILTIN_THEMES[0]!);
+    const customJson = JSON.stringify({
+      ...customTheme,
+      id: 'my-custom',
+      name: 'My Custom',
+    });
+    const mgr = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'dev' });
+    const putOk = mgr.putConfig({ kind: 'themes', id: 'my-custom', content: customJson });
+    expect(putOk.ok).toBe(true);
+    expect(mgr.getSnapshot().themesById.get('my-custom')?.layer).toBe('global');
+
+    // Reject path traversal & invalid theme payload
+    const badId = mgr.putConfig({ kind: 'themes', id: '../evil', content: customJson });
+    expect(badId.ok).toBe(false);
+    const badPayload = mgr.putConfig({
+      kind: 'themes',
+      id: 'bad-theme',
+      content: JSON.stringify({
+        ...customTheme,
+        id: 'bad-theme',
+        colors: { ...customTheme.colors, accent: 'url(x)' },
+      }),
+    });
+    expect(badPayload.ok).toBe(false);
+
+    // ETag conflict & delete
+    if (putOk.ok) {
+      const conflictDel = mgr.deleteConfig({ kind: 'themes', id: 'my-custom', ifMatch: 'wrong-etag' });
+      expect(conflictDel.ok).toBe(false);
+      const okDel = mgr.deleteConfig({ kind: 'themes', id: 'my-custom', ifMatch: putOk.value.etag });
+      expect(okDel.ok).toBe(true);
+      expect(mgr.getSnapshot().themesById.get('my-custom')).toBeUndefined();
+    }
+
+    // 3. External theme path binding + hot watch + diagnostic on missing file
+    const extPath = join(extDir, 'ext-theme.json');
+    writeFileSync(extPath, JSON.stringify({ ...customTheme, id: 'ext-one', name: 'External One' }));
+    const settingsEtag = mgr.getSnapshot().settingsEtag;
+    const setRes = mgr.putConfig({
+      kind: 'settings',
+      id: 'settings',
+      ifMatch: settingsEtag,
+      content: JSON.stringify({
+        schemaVersion: 1,
+        engines: {},
+        channels: [],
+        theme: { mode: 'external', externalPath: extPath },
+      }),
+    });
+    expect(setRes.ok).toBe(true);
+    expect(mgr.getSnapshot().externalTheme?.status).toBe('valid');
+    expect(mgr.getSnapshot().externalTheme?.config?.name).toBe('External One');
+
+    // Watch external theme file changes
+    let themeReloaded = false;
+    const unsub = mgr.subscribe((n) => {
+      if (n.kind === 'themes') themeReloaded = true;
+    });
+    mgr.startWatching();
+    try {
+      writeFileSync(extPath, JSON.stringify({ ...customTheme, id: 'ext-one', name: 'External Two' }));
+      await new Promise((r) => setTimeout(r, 600));
+      expect(themeReloaded).toBe(true);
+      expect(mgr.getSnapshot().externalTheme?.config?.name).toBe('External Two');
+    } finally {
+      unsub();
+      mgr.stopWatching();
+    }
+
+    // 4. Env override + missing file produces diagnostic without crashing
+    const prevEnv = process.env['NAN_STUDIO_THEME_FILE'];
+    process.env['NAN_STUDIO_THEME_FILE'] = join(extDir, 'does-not-exist.json');
+    try {
+      const envSnap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 5, nowMs: 5000 });
+      expect(envSnap.themeEnvOverridePath).toBe(process.env['NAN_STUDIO_THEME_FILE']);
+      expect(envSnap.externalTheme?.status).toBe('invalid');
+      expect(envSnap.diagnostics.some((d) => d.kind === 'themes' && d.code === 'CONFIG_UNREADABLE')).toBe(
+        true,
+      );
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env['NAN_STUDIO_THEME_FILE'];
+      } else {
+        process.env['NAN_STUDIO_THEME_FILE'] = prevEnv;
+      }
+    }
+  });
+
+  it('tracks agentLayers/assetLayers/overridesLayers, directory skills, layer-scoped put/delete, and expands persona capsules', () => {
+    const home = makeHome();
+    const wsRoot = join(home, 'ws-assets');
+    mkdirSync(join(wsRoot, '.ns', 'agents'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws1',
+        workspaces: [{ id: 'ws1', title: 'WS', rootPath: wsRoot, configMode: 'repo', isolation: 'serial' }],
+      }),
+    );
+
+    const mgr = new ConfigManager({
+      homeDir: home,
+      runtimeDir: join(home, 'runtime'),
+      channel: 'dev',
+      activeWorkspaceId: asWorkspaceId('ws1'),
+    });
+
+    // Global overrides builtin rule, workspace overrides global rule
+    const gRule = mgr.putConfig({
+      kind: 'assets',
+      id: 'rules/engineering-safety',
+      layer: 'global',
+      ifMatch: '*',
+      content: '---\nschemaVersion: 1\nname: GlobalSafety\n---\nGlobal rule body\n',
+    });
+    expect(gRule.ok).toBe(true);
+
+    const wRule = mgr.putConfig({
+      kind: 'assets',
+      id: 'rules/engineering-safety',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: '---\nschemaVersion: 1\nname: WsSafety\n---\nWorkspace rule body\n',
+    });
+    expect(wRule.ok).toBe(true);
+
+    // Directory-based skill + extra file
+    const skMain = mgr.putConfig({
+      kind: 'assets',
+      id: 'skills/release-check',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: '---\nname: release-check\ndescription: 校验技能\n---\n# 步骤\n1. 跑脚本\n',
+    });
+    expect(skMain.ok).toBe(true);
+    const skScript = mgr.putConfig({
+      kind: 'assets',
+      id: 'skills/release-check/scripts/run.mjs',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: 'console.log("run");\n',
+    });
+    expect(skScript.ok).toBe(true);
+
+    // Prompt with slots + Agent referencing it via capsule
+    const prPut = mgr.putConfig({
+      kind: 'assets',
+      id: 'prompts/review-tpl',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: '---\nname: 审查模板\n---\n请作为 {{:角色}} 审查 {{:模块}}。\n',
+    });
+    expect(prPut.ok).toBe(true);
+
+    const snap = mgr.getSnapshot();
+    const mergedSafety = snap.assets.find((a) => a.kind === 'rules' && a.id === 'engineering-safety');
+    expect(mergedSafety?.layer).toBe('workspace');
+    expect(mergedSafety?.overridesLayers).toEqual(['global', 'builtin']);
+    expect(snap.assetLayers?.global.some((a) => a.id === 'engineering-safety')).toBe(true);
+    expect(snap.assetLayers?.builtin.some((a) => a.id === 'engineering-safety')).toBe(true);
+
+    const mergedSkill = snap.assets.find((a) => a.kind === 'skills' && a.id === 'release-check');
+    expect(mergedSkill?.extraFiles).toEqual([
+      { relPath: 'scripts/run.mjs', content: 'console.log("run");\n' },
+    ]);
+
+    const expanded = expandAgentPersona(
+      '工作区：{{workspace.path}}\n{{prompt:review-tpl | ["架构师", "config"]}}',
+      snap,
+      { cwd: wsRoot },
+    );
+    expect(expanded).toEqual({
+      ok: true,
+      value: `工作区：${wsRoot}\n请作为 架构师 审查 config。\n`,
+    });
+
+    // Layer-scoped delete removes workspace override and falls back to global
+    if (wRule.ok) {
+      const delWs = mgr.deleteConfig({
+        kind: 'assets',
+        id: 'rules/engineering-safety',
+        layer: 'workspace',
+        ifMatch: wRule.value.etag,
+      });
+      expect(delWs.ok).toBe(true);
+      const afterDel = mgr
+        .getSnapshot()
+        .assets.find((a) => a.kind === 'rules' && a.id === 'engineering-safety');
+      expect(afterDel?.layer).toBe('global');
+      expect(afterDel?.overridesLayers).toEqual(['builtin']);
+    }
+
+    // Delete directory skill removes whole folder
+    const delSkill = mgr.deleteConfig({
+      kind: 'assets',
+      id: 'skills/release-check',
+      layer: 'workspace',
+      ifMatch: '*',
+    });
+    expect(delSkill.ok).toBe(true);
+    expect(existsSync(join(wsRoot, '.ns', 'assets', 'skills', 'release-check'))).toBe(false);
+  });
+
+  it('supports 3-layer assistant prompt-trees override (builtin -> global -> workspace) and layer delete fallback', () => {
+    const home = makeHome();
+    const wsRoot = join(home, 'repo-pt');
+    mkdirSync(join(wsRoot, '.ns'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws-pt',
+        workspaces: [
+          { id: 'ws-pt', title: 'PT Repo', rootPath: wsRoot, configMode: 'repo', isolation: 'serial' },
+        ],
+      }),
+    );
+
+    const mgr = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'dev' });
+    expect(mgr.getSnapshot().promptTreesById.get('assistant')?.layer).toBe('builtin');
+
+    const globalTree = {
+      schemaVersion: 1,
+      id: 'assistant',
+      baseBuiltinVersion: 2,
+      nodes: [{ id: 'g.inline', kind: 'inline', title: 'Global Note', text: 'GLOBAL_TREE_RULE' }],
+    };
+    const putGlobal = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'global',
+      ifMatch: '*',
+      content: JSON.stringify(globalTree),
+    });
+    expect(putGlobal.ok).toBe(true);
+    expect(mgr.getSnapshot().promptTreesById.get('assistant')?.layer).toBe('global');
+
+    const wsTree = {
+      schemaVersion: 1,
+      id: 'assistant',
+      baseBuiltinVersion: 2,
+      nodes: [{ id: 'w.inline', kind: 'inline', title: 'WS Note', text: 'WS_TREE_RULE' }],
+    };
+    const putWs = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: JSON.stringify(wsTree),
+    });
+    expect(putWs.ok).toBe(true);
+    const snapWs = mgr.getSnapshot();
+    expect(snapWs.promptTreesById.get('assistant')?.layer).toBe('workspace');
+    expect(snapWs.promptTreesById.get('assistant')?.overridesLayers).toEqual(['global', 'builtin']);
+
+    // Delete workspace falls back to global; delete global falls back to builtin
+    const delWs = mgr.deleteConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      ifMatch: '*',
+    });
+    expect(delWs.ok).toBe(true);
+    expect(mgr.getSnapshot().promptTreesById.get('assistant')?.layer).toBe('global');
+
+    const delGlobal = mgr.deleteConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'global',
+      ifMatch: '*',
+    });
+    expect(delGlobal.ok).toBe(true);
+    expect(mgr.getSnapshot().promptTreesById.get('assistant')?.layer).toBe('builtin');
+  });
+
+  it('enforces Lite Flow compile save gate (AC-F1, AC-F2, AC-F7) and live validateConfigContent', () => {
+    const home = makeHome();
+    const wsRoot = join(home, 'repo-flow');
+    mkdirSync(join(wsRoot, '.ns'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws-flow',
+        workspaces: [
+          { id: 'ws-flow', title: 'Flow Repo', rootPath: wsRoot, configMode: 'repo', isolation: 'serial' },
+        ],
+      }),
+    );
+
+    const mgr = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'dev' });
+    // No builtin flow templates seeded
+    expect(mgr.getSnapshot().flows.length).toBe(0);
+
+    // 1. Forbidden branch node in lite profile -> CONFIG_INVALID, NOT written to disk (AC-F2)
+    const badLite = JSON.stringify({
+      schemaVersion: 1,
+      id: 'bad-lite',
+      name: 'Bad Lite',
+      profile: 'lite',
+      nodes: [
+        { id: 's', kind: 'start', name: 'Start' },
+        { id: 'b', kind: 'branch', name: 'Branch', condition: 'true' },
+        { id: 'e', kind: 'end', name: 'End' },
+      ],
+      edges: [
+        { from: 's', to: 'b' },
+        { from: 'b', to: 'e', exit: 'true' },
+      ],
+    });
+    const badRes = mgr.putConfig({
+      kind: 'flows',
+      id: 'bad-lite',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: badLite,
+    });
+    expect(badRes.ok).toBe(false);
+    if (!badRes.ok) {
+      expect(badRes.error.code).toBe('CONFIG_INVALID');
+    }
+    expect(existsSync(join(wsRoot, '.ns', 'flows', 'bad-lite.json'))).toBe(false);
+
+    // Live validateConfigContent returns PROFILE_FEATURE_FORBIDDEN
+    const liveDiags = mgr.validateConfigContent('flows', badLite);
+    expect(liveDiags.some((d) => d.code === 'PROFILE_FEATURE_FORBIDDEN')).toBe(true);
+
+    // 2. Valid Lite Flow succeeds without sidecar (AC-F1)
+    const goodLite = JSON.stringify({
+      schemaVersion: 1,
+      id: 'bugfix-lite',
+      name: 'Bugfix Lite',
+      profile: 'lite',
+      description: 'Investigate and fix',
+      nodes: [
+        { id: 'start', kind: 'start', name: 'Start' },
+        { id: 't1', kind: 'task', name: 'Fix', executor: { kind: 'simulated' }, delivery: true },
+        { id: 'g1', kind: 'gate', name: 'Review', gate: { form: 'both' } },
+        { id: 'end', kind: 'end', name: 'End' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 't1' },
+        { id: 'e2', from: 't1', to: 'g1' },
+        { id: 'e3', from: 'g1', to: 'end', exit: 'approve' },
+        { id: 'e4', from: 'g1', to: 't1', back: { kind: 'reject' } },
+      ],
+    });
+    const goodRes = mgr.putConfig({
+      kind: 'flows',
+      id: 'bugfix-lite',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: goodLite,
+    });
+    expect(goodRes.ok).toBe(true);
+    expect(mgr.getSnapshot().flowsById.get('bugfix-lite')?.status).toBe('valid');
+    expect(mgr.getSnapshot().flowsById.get('bugfix-lite')?.name).toBe('Bugfix Lite');
+    expect(mgr.getSnapshot().flowsById.get('bugfix-lite')?.nodeCount).toBe(2);
+
+    // 3. Canvas sidecar with dangling ref produces warning only; flow stays valid (AC-F7)
+    const sidecarRes = mgr.putConfig({
+      kind: 'flows',
+      id: 'bugfix-lite.canvas',
+      layer: 'workspace',
+      ifMatch: '*',
+      content: JSON.stringify({
+        schemaVersion: 1,
+        flowId: 'bugfix-lite',
+        nodes: { t1: { x: 100, y: 80 }, deleted_node: { x: 200, y: 80 } },
+      }),
+    });
+    expect(sidecarRes.ok).toBe(true);
+    const entry = mgr.getSnapshot().flowsById.get('bugfix-lite');
+    expect(entry?.status).toBe('valid');
+    expect(entry?.diagnostics.some((d) => d.code === 'CANVAS_DANGLING_REF' && d.severity === 'warning')).toBe(
+      true,
+    );
+  });
+});

@@ -1,0 +1,295 @@
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
+import type { TurnRequest } from '@nan-studio/engine';
+import { InMemoryBlobStore } from '@nan-studio/engine/testing';
+import { FakeProvider } from '@nan-studio/native-loop';
+import type { EngineId } from '@nan-studio/protocol';
+import { asRunId, asTurnId } from '@nan-studio/protocol';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfigSnapshot } from '../config/loader.js';
+import { agyAdapter, codebuddyAdapter, codexAdapter, cursorAdapter } from '../engines/external/adapters.js';
+import { ExternalCliDriver } from '../engines/external/driver.js';
+import { NativeDriverAdapter } from '../engines/native-adapter.js';
+import { UnifiedStreamParser } from '../engines/stream-parser.js';
+
+const tempDirs: string[] = [];
+function makeTmpDir(): string {
+  const dir = join(tmpdir(), `nan-eng-int-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(dir, { recursive: true });
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+  }
+});
+
+describe('engine stream parser fixtures & external dialects (T2)', () => {
+  it('parses recorded fixtures for all 4 external CLI dialects (AC-R11)', () => {
+    const root = resolve(import.meta.dirname, '../../../..');
+    const dialects: readonly {
+      readonly id: EngineId;
+      readonly expectedText: string;
+      readonly expectedSession: string;
+    }[] = [
+      { id: 'agy', expectedText: 'AGY completed analysis', expectedSession: 'agy-fix-1' },
+      { id: 'cursor', expectedText: 'Cursor completed analysis', expectedSession: 'cur-fix-1' },
+      { id: 'codebuddy', expectedText: 'CodeBuddy completed analysis', expectedSession: 'cb-fix-1' },
+      { id: 'codex', expectedText: 'Codex completed analysis', expectedSession: 'codex-fix-1' },
+    ];
+
+    for (const d of dialects) {
+      const sample = readFileSync(
+        join(root, 'tests', 'fixtures', 'engines', d.id, 'v1', 'sample.ndjson'),
+        'utf8',
+      );
+      const frames: { kind: string; data: string }[] = [];
+      let observedSession: string | undefined;
+      const parser = new UnifiedStreamParser(
+        d.id,
+        asTurnId(`t_${d.id}`),
+        { write: (kind, data) => frames.push({ kind, data }) },
+        (sid) => {
+          observedSession = sid;
+        },
+      );
+      parser.feedChunk(sample);
+      const res = parser.buildResult();
+      expect(observedSession).toBe(d.expectedSession);
+      expect(res.finalText).toBe(d.expectedText);
+      expect(res.transcript.parts.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('parses real AGY event protocol, Cursor partial deltas, and error results', () => {
+    const frames: { kind: string; data: string }[] = [];
+    let sessionObserved = '';
+    const parser = new UnifiedStreamParser(
+      'agy',
+      asTurnId('t_agy_real'),
+      { write: (kind, data) => frames.push({ kind, data }) },
+      (sid) => {
+        sessionObserved = sid;
+      },
+    );
+    parser.feedChunk(
+      [
+        JSON.stringify({ event: 'init', conversation_id: 'agy-conv-99' }),
+        JSON.stringify({
+          event: 'step_update',
+          step_update: { step_index: 0, step_type: 'agent_response', thinking_delta: '思考中' },
+        }),
+        JSON.stringify({
+          event: 'step_update',
+          step_update: { step_index: 0, step_type: 'agent_response', text_delta: '你好，这是真实格式输出' },
+        }),
+        JSON.stringify({
+          event: 'result',
+          result: {
+            conversation_id: 'agy-conv-99',
+            status: 'SUCCESS',
+            response: '你好，这是真实格式输出',
+            usage: { input_tokens: 10, output_tokens: 20 },
+          },
+        }),
+      ].join('\n'),
+    );
+    const res = parser.buildResult();
+    expect(sessionObserved).toBe('agy-conv-99');
+    expect(res.isError).toBe(false);
+    expect(res.finalText).toBe('你好，这是真实格式输出');
+    expect(res.usage?.totalTokens).toBe(30);
+
+    const errParser = new UnifiedStreamParser('codebuddy', asTurnId('t_cb_err'), {
+      write: () => {},
+    });
+    errParser.feedChunk(
+      JSON.stringify({ type: 'result', is_error: true, errors: ['401 Unauthorized: missing API key'] }),
+    );
+    const errRes = errParser.buildResult();
+    expect(errRes.isError).toBe(true);
+    expect(errRes.errorText).toContain('401 Unauthorized');
+  });
+});
+
+describe('M1 external 4 engines & native driver integration', () => {
+  it('runs probe, 2-turn resume, auth_error (zh), crash, and abort across agy/cursor/codebuddy/codex fakes', async () => {
+    const root = resolve(import.meta.dirname, '../../../..');
+    const fakesDir = join(root, 'tests', 'fakes', 'engines');
+    const origPath = process.env['PATH'] ?? '';
+    process.env['PATH'] = `${fakesDir}${delimiter}${origPath}`;
+    const origFakeScript = process.env['NAN_FAKE_SCRIPT'];
+
+    try {
+      const home = makeTmpDir();
+      const cwd = makeTmpDir();
+      const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+      const blobs = new InMemoryBlobStore();
+
+      const adapters = [agyAdapter, cursorAdapter, codebuddyAdapter, codexAdapter] as const;
+      for (const adapter of adapters) {
+        delete process.env['NAN_FAKE_SCRIPT'];
+        const driver = new ExternalCliDriver(adapter, {
+          runtimeDir: home,
+          blobs,
+          getSnapshot: () => snap,
+        });
+
+        const probeRes = await driver.probe(true);
+        expect(probeRes.available).toBe(true);
+        expect(probeRes.models.length).toBeGreaterThan(0);
+
+        const baseReq: TurnRequest = {
+          runId: asRunId(`run_${adapter.id}`),
+          turnId: asTurnId(`turn_${adapter.id}_1`),
+          cwd,
+          model: 'default',
+          prompt: '第一轮测试指令',
+          systemPrompt: '你是中文助手',
+          session: { mode: 'new' },
+          permission: { mode: 'read_only' },
+          timeouts: { idleMs: 10_000, hardMs: 20_000 },
+        };
+
+        let sid = '';
+        const out1 = await driver.runTurn(
+          baseReq,
+          new AbortController().signal,
+          { write: () => {} },
+          {
+            onSession: (s) => {
+              sid = s;
+            },
+          },
+        );
+        expect(out1.kind).toBe('completed');
+        if (out1.kind === 'completed') {
+          expect(sid.length).toBeGreaterThan(0);
+          expect(out1.transcript.parts.some((p) => p.kind === 'text')).toBe(true);
+        }
+
+        const out2 = await driver.runTurn(
+          {
+            ...baseReq,
+            turnId: asTurnId(`turn_${adapter.id}_2`),
+            prompt: '第二轮续聊',
+            session: { mode: 'resume', sessionId: sid },
+          },
+          new AbortController().signal,
+          { write: () => {} },
+          { onSession: () => {} },
+        );
+        expect(out2.kind).toBe('completed');
+        if (out2.kind === 'completed') {
+          expect(out2.finalText.toLowerCase()).toContain('resumed');
+        }
+
+        // Auth error must surface clear Chinese ENGINE_AUTH_REQUIRED
+        process.env['NAN_FAKE_SCRIPT'] = 'auth_error';
+        const authOut = await driver.runTurn(
+          { ...baseReq, turnId: asTurnId(`turn_${adapter.id}_auth`) },
+          new AbortController().signal,
+          { write: () => {} },
+          { onSession: () => {} },
+        );
+        expect(authOut.kind).toBe('failed');
+        if (authOut.kind === 'failed') {
+          expect(authOut.error.code).toBe('ENGINE_AUTH_REQUIRED');
+          expect(authOut.error.message).toMatch(/未登录|缺少 API Key/);
+        }
+
+        // Abort during stall
+        process.env['NAN_FAKE_SCRIPT'] = 'stall';
+        const ac = new AbortController();
+        setTimeout(() => ac.abort(), 150);
+        const abortOut = await driver.runTurn(
+          { ...baseReq, turnId: asTurnId(`turn_${adapter.id}_abort`) },
+          ac.signal,
+          { write: () => {} },
+          { onSession: () => {} },
+        );
+        expect(abortOut.kind).toBe('aborted');
+      }
+    } finally {
+      process.env['PATH'] = origPath;
+      if (origFakeScript === undefined) {
+        delete process.env['NAN_FAKE_SCRIPT'];
+      } else {
+        process.env['NAN_FAKE_SCRIPT'] = origFakeScript;
+      }
+    }
+  }, 30_000);
+
+  it('rejects unconfigured native provider with ENGINE_AUTH_REQUIRED (never fake success) and supports ask with FakeProvider', async () => {
+    const home = makeTmpDir();
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const unconfigured = new NativeDriverAdapter(() => snap);
+    const probeUnconf = await unconfigured.probe();
+    expect(probeUnconf.available).toBe(false);
+    expect(probeUnconf.auth?.status).toBe('unauthenticated');
+
+    const failTurn = await unconfigured.runTurn(
+      {
+        runId: asRunId('run_nat_fail'),
+        turnId: asTurnId('turn_nat_fail'),
+        cwd: home,
+        model: 'default',
+        prompt: 'hello',
+        session: { mode: 'new' },
+        permission: { mode: 'read_only' },
+        timeouts: { idleMs: 5000, hardMs: 10000 },
+      },
+      new AbortController().signal,
+      { write: () => {} },
+      { onSession: () => {} },
+    );
+    expect(failTurn.kind).toBe('failed');
+    if (failTurn.kind === 'failed') {
+      expect(failTurn.error.code).toBe('ENGINE_AUTH_REQUIRED');
+    }
+
+    const fakeProv = new FakeProvider([
+      [
+        {
+          kind: 'tool_call',
+          id: 'tc1',
+          name: 'write_file',
+          category: 'edit',
+          input: '{"path":"a.txt","content":"hi"}',
+        },
+      ],
+      [{ kind: 'text', text: '授权后已完成写入' }],
+    ]);
+    const configured = new NativeDriverAdapter(() => snap, fakeProv);
+    let askedTool = '';
+    const askOut = await configured.runTurn(
+      {
+        runId: asRunId('run_nat_ok'),
+        turnId: asTurnId('turn_nat_ok'),
+        cwd: home,
+        model: 'default',
+        prompt: '请写文件',
+        session: { mode: 'new' },
+        permission: { mode: 'ask' },
+        timeouts: { idleMs: 5000, hardMs: 10000 },
+      },
+      new AbortController().signal,
+      { write: () => {} },
+      {
+        onSession: () => {},
+        requestPermission: async (req) => {
+          askedTool = req.tool;
+          return 'allow';
+        },
+      },
+    );
+    expect(askedTool).toBe('write_file');
+    expect(askOut.kind).toBe('completed');
+    if (askOut.kind === 'completed') {
+      expect(askOut.finalText).toBe('授权后已完成写入');
+    }
+  });
+});

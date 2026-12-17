@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>M12 · Review 与 Web — NaN-Studio UML</title>
+<link rel="stylesheet" href="./uml-shared.css" />
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div>
+      <div class="crumb">docs/uml/12-review-and-web.html</div>
+      <h1>M12 · Diff Review 与 Web 验收台</h1>
+      <p class="scope">查询投影 + UI 组装；权威状态仍在 Work/Lease/Turn；<strong>无</strong> <code>review:*</code> 事件流聚合（R2 交付）。</p>
+    </div>
+    <div class="topbar-actions">
+      <a class="pill-btn" href="./index.html">总入口</a>
+      <button class="pill-btn" id="btnTheme">亮/暗</button>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="本页目录">
+    <a class="toc-home" href="./index.html">☰ 总入口</a>
+    <span class="toc-label">目录</span>
+    <div class="toc-links" id="sectionNav"></div>
+  </nav>
+
+  <div class="refs">
+    <a href="../design/16-review-and-web.md" target="_blank">16 Review/Web</a>
+    <a href="../design/09-gateway-protocol.md" target="_blank">09 网关</a>
+    <a href="../design/07-workspace-and-isolation.md" target="_blank">07 合回</a>
+    <a href="../design/11-cli-surface.md" target="_blank">11 CLI 拍板</a>
+  </div>
+
+  <section class="uml-section" id="sec-non-agg">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">1. review 非聚合：查询投影</h2>
+      <p class="sec-sub">Diff / decision_chain / 信息块均为只读查询；写入仍走 Work Command（<code>node.approve</code> 等）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  subgraph truth ["事件溯源权威"]
+    W["Work 事件流"]
+    L["Lease / Turn / blob"]
+  end
+  subgraph review ["review 模块（非聚合）"]
+    RT["runtime：基线解析 + sys-ops"]
+    SRV["server：HTTP 路由"]
+    WEB["apps/web：三屏 UI"]
+  end
+  W --> RT
+  L --> RT
+  RT --> SRV --> WEB
+  WEB -->|dispatch Command| SRV
+  norev["禁止 review:* DomainEvent"]
+  norev -.-> review
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <div class="note rose"><strong>红线：</strong>不新增 <code>review:*</code> 事件流；<code>decision_chain</code> 由 Work 事件投影，不另持久化表（16 §2、§4）。</div>
+  </section>
+
+  <section class="uml-section" id="sec-diff">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">2. 两段式 Diff：Summary → File</h2>
+      <p class="sec-sub">先 <code>diffSummary</code>（无 patch），按需 <code>diffFile</code>（单文件 ≤ 1 MB）；禁止一次拉全量 patch。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant Web as apps/web
+  participant S as server
+  participant RT as runtime
+  participant SO as sys-ops git
+
+  Web->>S: GET .../diff/summary?nodeId attempt
+  S->>RT: 解析 DiffRef 默认基线
+  RT->>SO: diffSummary left right
+  SO-->>RT: 路径 status +/- 行数
+  RT-->>S: Summary
+  S-->>Web: 文件列表
+
+  Web->>S: GET .../diff/file?path=...
+  S->>RT: 同基线
+  RT->>SO: diffFile 单文件
+  alt patch 大于 1MB
+    SO-->>RT: DIFF_TOO_LARGE
+  else
+    SO-->>RT: unified patch
+  end
+  RT-->>Web: 单文件内容
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-screens">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">3. Web：总览 + 运行态画布壳（全量重做）</h2>
+      <p class="sec-sub">跳过线性步骤轨道；Case/Work/单聊同一画布壳（research 画布）。Hub 模式下状态与远端 Node 一起呈现（M18）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart LR
+  entry["nan web → ticket → cookie"]
+  entry --> o["总览\n列表 + 全局 Inbox"]
+  o --> canvas["运行态画布壳\nCase / Work / 单聊"]
+  canvas --> inbox["Inbox 待你处理"]
+  canvas --> map["Canvas 依赖地图"]
+  canvas --> drawer["Drawer 吐字 Diff 投喂"]
+  drawer -->|approve reject land| cmd["StudioClient.dispatch\n联邦则 FederatedCommand"]
+  drawer --> lease["Lease / 合回区"]
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <table class="inv">
+      <thead><tr><th>Drawer 首屏</th><th>数据源</th></tr></thead>
+      <tbody>
+        <tr><td>Gate：两段式 Diff + 决策链</td><td>diff/summary · diff/file · decision-chain</td></tr>
+        <tr><td>Wait：投喂区</td><td>blob → 执行 Node（联邦转发）</td></tr>
+        <tr><td>Ask：权限/问题</td><td>permission.decide</td></tr>
+        <tr><td>拍板按钮</td><td><code>attempt</code> 防 STALE_VIEW（09）</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="uml-section" id="sec-canvas">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">3b. 画布粒度（非模式 Tab）</h2>
+      <p class="sec-sub">按实体开壳，不做 Case/Work/Chat 三模式切换。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  SHELL["同一画布壳"]
+  SHELL --> C1["单聊 1 卡 C0\n抽屉加宽"]
+  SHELL --> C2["单 Work 卡链\n可折叠步骤"]
+  SHELL --> C3["Case 活树\n并行 Wait 汇合"]
+  C1 -->|"原地升格"| C3
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-cli-split">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">4. CLI 与 Web 分工</h2>
+      <p class="sec-sub">同一 Command；Diff 浏览与决策链 UX 以 Web 为主路径（16 §7）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  subgraph shared ["共用"]
+    C["node.approve | reject | retry"]
+  end
+  CLI["apps/cli\n表格 summary + 脚本"]
+  WEB["apps/web\n画布壳 + Diff"]
+  CLI --> C
+  WEB --> C
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-inv">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">5. 对象清单</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>对象</th><th>包/刻板</th><th>职责</th><th>出处</th></tr></thead>
+      <tbody>
+        <tr><td><code>DiffQuery</code> / <code>DiffSide</code></td><td><code>&lt;&lt;protocol&gt;&gt;</code></td><td>对比基线契约</td><td>16 §3.2</td></tr>
+        <tr><td><code>DecisionChainItem</code></td><td><code>&lt;&lt;protocol&gt;&gt;</code></td><td>只读时间线条目</td><td>16 §4</td></tr>
+        <tr><td><code>ReviewInfoBlock</code></td><td><code>&lt;&lt;protocol&gt;&gt;</code></td><td>text | markdown | blob</td><td>16 §5</td></tr>
+        <tr><td>runtime review 适配</td><td><code>&lt;&lt;runtime&gt;&gt;</code></td><td>基线默认解析、调 sys-ops</td><td>16 §3</td></tr>
+        <tr><td><code>apps/web/src/review/**</code></td><td><code>&lt;&lt;client&gt;&gt;</code></td><td>Diff / gate 面板</td><td>16 §2、§5</td></tr>
+        <tr><td>diff HTTP 路由</td><td><code>&lt;&lt;server&gt;&gt;</code></td><td>works/leases diff + decision-chain</td><td>16 §3.3、§4</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="uml-section" id="sec-x">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">6. 跨模块接口</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>方向</th><th>符号</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>消费</td><td>Work 事件</td><td>decision_chain 投影源；无独立聚合</td></tr>
+        <tr><td>消费</td><td>08 sys-ops</td><td><code>git.diffSummary</code> / <code>diffFile</code></td></tr>
+        <tr><td>消费</td><td>07 Lease</td><td>gate/baseCommit、合回屏 land 指令</td></tr>
+        <tr><td>提供</td><td>GET diff/decision-chain</td><td>只读；错误 DIFF_TOO_LARGE · DIFF_BASE_UNKNOWN</td></tr>
+        <tr><td>提供</td><td>Web 三屏</td><td><code>subscribeList</code> · <code>subscribeStream</code> · inbox（09）</td></tr>
+        <tr><td>约束</td><td>01 §10</td><td><code>apps/web</code> 不得 import runtime/core/engine/server</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+<script src="./vendor/mermaid.min.js"></script>
+<script src="./uml-shared.js"></script>
+<script>
+  initUmlPage({
+    activeModuleId: 'm12',
+    sections: [
+      { id: 'sec-non-agg', num: '1', label: '非聚合投影' },
+      { id: 'sec-diff', num: '2', label: '两段式 Diff' },
+      { id: 'sec-screens', num: '3', label: '画布壳' },
+      { id: 'sec-canvas', num: '3b', label: '粒度' },
+      { id: 'sec-cli-split', num: '4', label: 'CLI/Web' },
+      { id: 'sec-inv', num: '5', label: '对象清单' },
+      { id: 'sec-x', num: '6', label: '跨模块' }
+    ]
+  });
+</script>
+</body>
+</html>

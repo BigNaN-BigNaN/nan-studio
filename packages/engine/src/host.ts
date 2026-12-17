@@ -1,0 +1,2199 @@
+import type {
+  CaseEffect,
+  CaseSignal,
+  LeaseEffect,
+  LeaseSignal,
+  LockEffect,
+  LockSignal,
+  PreprocessedRunCreate,
+  PreprocessedRunSend,
+  PreprocessedWorkCreate,
+  RunCommandInput,
+  RunEffect,
+  RunSignal,
+  TurnDriveSpec,
+  WorkCommandInput,
+  WorkEffect,
+  WorkSignal,
+} from '@nan-studio/core';
+import {
+  caseDecider,
+  compile,
+  initialLockSnapshot,
+  leaseDecider,
+  lockSchedulerDecider,
+  runDecider,
+  workDecider,
+} from '@nan-studio/core';
+import type {
+  AnyCommand,
+  AnyEnvelope,
+  BusyReport,
+  CaseCommand,
+  CaseId,
+  CaseNodeId,
+  CaseState,
+  CaseSummary,
+  CommandResult,
+  DispatchAck,
+  EngineCapabilities,
+  EventEnvelope,
+  FederatedNodeId,
+  FrozenAgent,
+  InboxItem,
+  LeaseCommand,
+  LeaseId,
+  LeaseState,
+  LeaseSummary,
+  LinearSource,
+  LockSnapshot,
+  PermissionPolicy,
+  PlanSource,
+  RequestId,
+  Result,
+  RunId,
+  RunState,
+  RunSummary,
+  StreamFrame,
+  StreamId,
+  StudioClient,
+  StudioError,
+  StudioErrorCode,
+  TurnId,
+  Unsubscribe,
+  WorkDefinitions,
+  WorkId,
+  WorkState,
+  WorkSummary,
+  WorkSummaryChange,
+  WorkspaceId,
+  WorkWorkspaceBinding,
+} from '@nan-studio/protocol';
+import {
+  ASSISTANT_AGENT_ID,
+  asAgentId,
+  asNodeId,
+  asRequestId,
+  asRunId,
+  err,
+  makeError,
+  makeStreamId,
+  ok,
+  parseStreamId,
+  routeCommand,
+} from '@nan-studio/protocol';
+import { Mailbox } from './mailbox.js';
+import type { AssistantFormalTurnSpec, StudioEnginePorts, TurnOutcome } from './ports/index.js';
+import { StreamHub } from './stream-hub.js';
+
+const DEFAULT_EXT_CAPS: EngineCapabilities = {
+  resume: true,
+  permissionModes: ['read_only', 'auto'],
+  toolFilter: 'none',
+  systemPrompt: 'fold_into_prompt',
+  images: 'via_file',
+  mcp: 'via_assets_sync',
+};
+
+export class AggregateHost {
+  readonly streamHub: StreamHub;
+
+  private readonly workMailboxes = new Map<
+    WorkId,
+    Mailbox<WorkState, WorkCommandInput, WorkSignal, AnyEnvelope, WorkEffect>
+  >();
+  private readonly runMailboxes = new Map<
+    RunId,
+    Mailbox<RunState, RunCommandInput, RunSignal, AnyEnvelope, RunEffect>
+  >();
+  private readonly leaseMailboxes = new Map<
+    LeaseId,
+    Mailbox<LeaseState, LeaseCommand, LeaseSignal, AnyEnvelope, LeaseEffect>
+  >();
+  private readonly caseMailboxes = new Map<
+    CaseId,
+    Mailbox<CaseState, CaseCommand, CaseSignal, AnyEnvelope, CaseEffect>
+  >();
+
+  private lockState: LockSnapshot = initialLockSnapshot;
+
+  private readonly abortControllers = new Map<TurnId, AbortController>();
+  private readonly pendingTurnSpecs = new Map<TurnId, Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'>>();
+  private readonly pendingTurnSignals = new Map<TurnId, Extract<RunSignal, { type: 'turn.requested' }>>();
+  private readonly pendingRunSendSpecs = new Map<
+    RunId,
+    Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'>
+  >();
+  private readonly pendingPermissions = new Map<RequestId, (decision: 'allow' | 'deny') => void>();
+  private readonly caseWorkLinks = new Map<
+    WorkId,
+    { readonly caseId: CaseId; readonly caseNodeId: CaseNodeId }
+  >();
+  private readonly wakeCancels = new Map<string, () => void>();
+  private readonly assistantTurnWaiters = new Map<TurnId, (outcome: TurnOutcome) => void>();
+
+  private readonly streamListeners = new Map<StreamId, Set<(env: AnyEnvelope) => void>>();
+  private readonly listListeners = new Map<
+    'works' | 'runs' | 'leases' | 'cases',
+    Set<(change: { readonly kind: string; readonly items: readonly unknown[] }) => void>
+  >();
+  private readonly inboxListeners = new Set<(items: readonly InboxItem[]) => void>();
+  private readonly lockListeners = new Set<(snapshot: LockSnapshot) => void>();
+
+  constructor(readonly ports: StudioEnginePorts) {
+    this.streamHub = new StreamHub(ports.streamStore, ports.clock, ports.timer);
+  }
+
+  private getOrCreateWorkMailbox(workId: WorkId) {
+    let mb = this.workMailboxes.get(workId);
+    if (!mb) {
+      const sid = makeStreamId('work', workId);
+      mb = new Mailbox(sid, workDecider as never, {
+        eventStore: this.ports.eventStore,
+        clock: this.ports.clock,
+        ids: this.ports.ids,
+        hooks: {
+          onEventsPersisted: (streamId, envs, stateAfter) => {
+            this.notifyStream(streamId, envs);
+            const ws = stateAfter as WorkState;
+            this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
+            this.notifyInbox();
+            this.syncLinkedCaseFromWork(ws);
+          },
+          onEffects: (effs) => {
+            for (const eff of effs) {
+              void this.executeWorkEffect(eff);
+            }
+          },
+        },
+      });
+      this.workMailboxes.set(workId, mb);
+    }
+    return mb;
+  }
+
+  private getOrCreateRunMailbox(runId: RunId) {
+    let mb = this.runMailboxes.get(runId);
+    if (!mb) {
+      const sid = makeStreamId('run', runId);
+      mb = new Mailbox(sid, runDecider as never, {
+        eventStore: this.ports.eventStore,
+        clock: this.ports.clock,
+        ids: this.ports.ids,
+        hooks: {
+          onEventsPersisted: (streamId, envs, stateAfter) => {
+            this.notifyStream(streamId, envs);
+            const rs = stateAfter as RunState;
+            this.notifyList('runs', 'upsert', [this.toRunSummary(rs)]);
+            this.notifyInbox();
+            for (const env of envs) {
+              if (env.type === 'run.handoff_requested') {
+                const p = env.payload as { readonly draftWorkId: WorkId; readonly note?: string };
+                void this.createHandoffDraftWork(rs, p.draftWorkId, p.note);
+              }
+            }
+          },
+          onEffects: (effs) => {
+            for (const eff of effs) {
+              void this.executeRunEffect(eff);
+            }
+          },
+        },
+      });
+      this.runMailboxes.set(runId, mb);
+    }
+    return mb;
+  }
+
+  private getOrCreateLeaseMailbox(leaseId: LeaseId) {
+    let mb = this.leaseMailboxes.get(leaseId);
+    if (!mb) {
+      const sid = makeStreamId('lease', leaseId);
+      mb = new Mailbox(sid, leaseDecider as never, {
+        eventStore: this.ports.eventStore,
+        clock: this.ports.clock,
+        ids: this.ports.ids,
+        hooks: {
+          onEventsPersisted: (streamId, envs, stateAfter) => {
+            this.notifyStream(streamId, envs);
+            this.notifyList('leases', 'upsert', [this.toLeaseSummary(stateAfter as LeaseState)]);
+          },
+          onEffects: (effs) => {
+            for (const eff of effs) {
+              void this.executeLeaseEffect(eff);
+            }
+          },
+        },
+      });
+      this.leaseMailboxes.set(leaseId, mb);
+    }
+    return mb;
+  }
+
+  private getOrCreateCaseMailbox(caseId: CaseId) {
+    let mb = this.caseMailboxes.get(caseId);
+    if (!mb) {
+      const sid = makeStreamId('case', caseId);
+      mb = new Mailbox(sid, caseDecider as never, {
+        eventStore: this.ports.eventStore,
+        clock: this.ports.clock,
+        ids: this.ports.ids,
+        hooks: {
+          onEventsPersisted: (streamId, envs, stateAfter) => {
+            this.notifyStream(streamId, envs);
+            this.notifyList('cases', 'upsert', [this.toCaseSummary(stateAfter as CaseState)]);
+            this.notifyInbox();
+          },
+          onEffects: (effs) => {
+            for (const eff of effs) {
+              void this.executeCaseEffect(eff);
+            }
+          },
+        },
+      });
+      this.caseMailboxes.set(caseId, mb);
+    }
+    return mb;
+  }
+
+  async dispatch(command: AnyCommand): Promise<CommandResult<DispatchAck>> {
+    const routed = routeCommand(command, (kind) => this.ports.ids.next(kind));
+    const parsed = parseStreamId(routed.streamId);
+    if (!parsed) {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', 'Cannot route command'));
+    }
+
+    switch (parsed.kind) {
+      case 'work': {
+        const mb = this.getOrCreateWorkMailbox(parsed.id as WorkId);
+        return mb.enqueueCommand(routed.command as never, async (cmd) => {
+          const c = cmd as { readonly type: string };
+          if (c.type !== 'work.create') return ok(cmd);
+          return this.preprocessWorkCreate(cmd as Extract<AnyCommand, { type: 'work.create' }>);
+        });
+      }
+      case 'run': {
+        const mb = this.getOrCreateRunMailbox(parsed.id as RunId);
+        return mb.enqueueCommand(routed.command as never, async (cmd) => {
+          const c = cmd as { readonly type: string };
+          if (c.type === 'run.create') {
+            return this.preprocessRunCreate(cmd as Extract<AnyCommand, { type: 'run.create' }>);
+          }
+          if (c.type === 'run.send') {
+            return this.preprocessRunSend(mb.getState(), cmd as Extract<AnyCommand, { type: 'run.send' }>);
+          }
+          return ok(cmd);
+        });
+      }
+      case 'lease': {
+        const mb = this.getOrCreateLeaseMailbox(parsed.id as LeaseId);
+        return mb.enqueueCommand(routed.command as never);
+      }
+      case 'case': {
+        const mb = this.getOrCreateCaseMailbox(parsed.id as CaseId);
+        return mb.enqueueCommand(routed.command as never);
+      }
+      case 'locks':
+        return err(makeError('INVALID_COMMAND_PAYLOAD', 'locks stream does not accept client commands'));
+    }
+  }
+
+  private async preprocessWorkCreate(
+    cmd: Extract<AnyCommand, { type: 'work.create' }>,
+  ): Promise<Result<PreprocessedWorkCreate, StudioError>> {
+    const defaultWs = this.ports.compileEnv.getDefaultWorkspaceId();
+    const resolvedWsId = cmd.workspaceId ?? defaultWs;
+    const env = this.ports.compileEnv.getCompileEnv(resolvedWsId);
+    const profile =
+      'kind' in cmd.source && cmd.source.kind === 'document'
+        ? cmd.source.document.profile
+        : 'kind' in cmd.source && cmd.source.kind === 'template'
+          ? ((env.templates?.[cmd.source.ref] as { readonly profile?: 'lite' | 'blueprint' } | undefined)
+              ?.profile ?? 'lite')
+          : 'linear';
+
+    const compiled = compile(cmd.source, profile, env);
+    if (!compiled.ok) {
+      return err(
+        makeError('INVALID_COMMAND_PAYLOAD', compiled.error[0]?.message ?? 'Flow compilation failed', {
+          diagnostics: compiled.error as unknown as never,
+        }),
+      );
+    }
+
+    const agents: Record<string, FrozenAgent> = {};
+    const workspaces: Record<WorkspaceId, WorkWorkspaceBinding> = {};
+    if (resolvedWsId) {
+      const wsCfg = this.ports.compileEnv.getWorkspace(resolvedWsId);
+      workspaces[resolvedWsId] = { leaseId: null, cwd: wsCfg?.rootPath ?? '.' };
+    }
+    for (const n of compiled.value.nodes) {
+      if (n.workspace && !workspaces[n.workspace]) {
+        const wsCfg = this.ports.compileEnv.getWorkspace(n.workspace);
+        workspaces[n.workspace] = { leaseId: null, cwd: wsCfg?.rootPath ?? '.' };
+      }
+      if (n.executor?.kind === 'agent') {
+        const ag = this.ports.compileEnv.getAgent(n.executor.agentRef);
+        if (ag) {
+          let resolvedNodeModel: string | undefined;
+          if (n.executor.overrides?.model) {
+            const modRes = this.ports.compileEnv.resolveModel?.(ag.engine, n.executor.overrides.model);
+            if (modRes) {
+              if (!modRes.ok) {
+                return err(modRes.error);
+              }
+              resolvedNodeModel = modRes.value;
+            } else {
+              resolvedNodeModel = n.executor.overrides.model;
+            }
+          }
+          agents[ag.id] = {
+            id: ag.id,
+            layer: ag.layer,
+            engine: ag.engine,
+            model: resolvedNodeModel ?? ag.model ?? 'default',
+            permission: n.executor.overrides?.permission ?? ag.permission,
+            timeouts: {
+              idleSec: n.executor.overrides?.timeouts?.idleSec ?? ag.timeouts.idleSec,
+              hardSec:
+                n.executor.overrides?.timeouts?.hardSec !== undefined
+                  ? n.executor.overrides.timeouts.hardSec
+                  : ag.timeouts.hardSec,
+            },
+            personaRef: ag.personaRef,
+            studioAccess: ag.studioAccess,
+          };
+        }
+      }
+    }
+
+    const planSource: PlanSource =
+      'kind' in cmd.source && cmd.source.kind === 'template'
+        ? {
+            kind: 'template',
+            flowId: cmd.source.ref,
+            version: cmd.source.version ?? `g${env.configGeneration}`,
+            profile: profile === 'linear' ? 'lite' : profile,
+          }
+        : { kind: 'inline', profile };
+
+    const definitions: WorkDefinitions = {
+      configGeneration: env.configGeneration,
+      agents,
+    };
+
+    return ok({
+      ...cmd,
+      ...(resolvedWsId !== undefined ? { workspaceId: resolvedWsId } : {}),
+      plan: compiled.value,
+      planSource,
+      definitions,
+      workspaces,
+    });
+  }
+
+  private async preprocessRunCreate(
+    cmd: Extract<AnyCommand, { type: 'run.create' }>,
+  ): Promise<Result<PreprocessedRunCreate, StudioError>> {
+    const ws = this.ports.compileEnv.getWorkspace(cmd.workspaceId);
+
+    if (cmd.agentId === ASSISTANT_AGENT_ID) {
+      if (!this.ports.assistantPlanner?.resolveRuntimeConfig) {
+        return err(makeError('AGENT_NOT_FOUND', '助理规划器尚未就绪'));
+      }
+      const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
+        workspaceId: cmd.workspaceId,
+        ...(cmd.engine ? { engineOverride: cmd.engine } : {}),
+        ...(cmd.model?.trim() ? { modelOverride: cmd.model.trim() } : {}),
+        ...(cmd.permission ? { permissionOverride: cmd.permission } : {}),
+      });
+      if (!cfgRes.ok) return cfgRes;
+      const cfg = cfgRes.value;
+      const driver = this.ports.engines.get(cfg.engine);
+      if (!driver) {
+        return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${cfg.engine}"`));
+      }
+      const status = await driver.probe();
+      const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+      let permission: PermissionPolicy = cfg.permission;
+      if (cmd.permission && !caps.permissionModes.includes(cmd.permission.mode)) {
+        return err(
+          makeError('PERMISSION_UNSUPPORTED', `引擎 "${cfg.engine}" 不支持权限模式 "${cmd.permission.mode}"`),
+        );
+      }
+      if (!cmd.permission && !caps.permissionModes.includes(permission.mode)) {
+        permission = { mode: 'read_only' };
+      }
+      return ok({
+        ...cmd,
+        openConfig: {
+          engine: cfg.engine,
+          cwd: ws?.rootPath ?? '.',
+          capabilities: caps,
+          systemPrompt: { sha256: 'assistant-tree', size: 0, mime: 'text/markdown' },
+          workspaceId: cmd.workspaceId,
+          model: cfg.model,
+          permission,
+        },
+      });
+    }
+
+    const ag = this.ports.compileEnv.getAgent(cmd.agentId);
+    if (!ag) {
+      const envAgent = this.ports.compileEnv.getCompileEnv().agents[cmd.agentId];
+      if (envAgent && envAgent.status === 'invalid') {
+        return err(
+          makeError(
+            (envAgent.errorCode as StudioErrorCode | undefined) ?? 'AGENT_UNAVAILABLE',
+            envAgent.errorMessage ?? `智能体 "${cmd.agentId}" 不可用`,
+          ),
+        );
+      }
+      return err(makeError('AGENT_NOT_FOUND', `未找到智能体 "${cmd.agentId}"`));
+    }
+    const engine = cmd.engine ?? ag.engine;
+    const driver = this.ports.engines.get(engine);
+    if (!driver) {
+      return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
+    }
+    const status = await driver.probe();
+    const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+    let permission: PermissionPolicy = cmd.permission ?? ag.permission;
+    if (cmd.permission && !caps.permissionModes.includes(cmd.permission.mode)) {
+      return err(
+        makeError('PERMISSION_UNSUPPORTED', `引擎 "${engine}" 不支持权限模式 "${cmd.permission.mode}"`),
+      );
+    }
+    if (!cmd.permission && !caps.permissionModes.includes(permission.mode)) {
+      permission = { mode: 'read_only' };
+    }
+    const explicitForTarget = cmd.model?.trim()
+      ? cmd.model.trim()
+      : engine === ag.engine
+        ? ag.rawModel
+        : undefined;
+    let resolvedModel: string;
+    if (this.ports.compileEnv.resolveModel) {
+      const res = this.ports.compileEnv.resolveModel(engine, explicitForTarget);
+      if (!res.ok) {
+        return err(res.error);
+      }
+      resolvedModel = res.value;
+    } else {
+      resolvedModel = explicitForTarget ?? (engine === ag.engine ? ag.model : undefined) ?? 'default';
+    }
+    return ok({
+      ...cmd,
+      openConfig: {
+        engine,
+        cwd: ws?.rootPath ?? '.',
+        capabilities: caps,
+        systemPrompt: ag.personaRef,
+        workspaceId: cmd.workspaceId,
+        model: resolvedModel,
+        permission,
+      },
+    });
+  }
+
+  private async preprocessRunSend(
+    state: RunState,
+    cmd: Extract<AnyCommand, { type: 'run.send' }>,
+  ): Promise<Result<PreprocessedRunSend, StudioError>> {
+    const bytes = new TextEncoder().encode(cmd.text);
+    const inputRef = await this.ports.blobStore.put(bytes, 'text/plain');
+
+    if (state.origin.kind === 'chat' && state.origin.agentId === ASSISTANT_AGENT_ID) {
+      if (!this.ports.assistantPlanner?.resolveRuntimeConfig || !this.ports.assistantPlanner.previewPrompt) {
+        return err(makeError('AGENT_NOT_FOUND', '助理规划器尚未就绪'));
+      }
+      const wsId = state.config.workspaceId ?? state.origin.workspaceId;
+      const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
+        ...(wsId ? { workspaceId: wsId } : {}),
+        engineOverride: state.config.engine,
+        ...(state.config.model ? { modelOverride: state.config.model } : {}),
+        ...(state.config.permission ? { permissionOverride: state.config.permission } : {}),
+      });
+      if (!cfgRes.ok) return cfgRes;
+      const cfg = cfgRes.value;
+      const fallbackPermission = state.config.permission ?? cfg.permission;
+      const resolvedPermission = state.config.capabilities.permissionModes.includes(fallbackPermission.mode)
+        ? fallbackPermission
+        : { mode: 'read_only' as const };
+      const preview = this.ports.assistantPlanner.previewPrompt({
+        caseId: state.id,
+        prompt: cmd.text,
+        scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
+        cwd: state.config.cwd,
+      });
+      const driveSpec: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
+        agentId: ASSISTANT_AGENT_ID,
+        cwd: state.config.cwd,
+        engine: state.config.engine,
+        model: state.config.model ?? cfg.model,
+        prompt: cmd.text,
+        ...(preview.systemPrompt ? { systemPrompt: preview.systemPrompt } : {}),
+        ...(cmd.images ? { images: cmd.images } : {}),
+        permission: resolvedPermission,
+        timeouts: {
+          idleMs: cfg.timeouts.idleSec * 1000,
+          hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
+        },
+        origin: state.origin,
+        studioAccess: cfg.studioAccess,
+      };
+      this.pendingRunSendSpecs.set(state.id, driveSpec);
+      return ok({
+        ...cmd,
+        inputRef,
+        model: driveSpec.model,
+        permission: driveSpec.permission,
+        drive: driveSpec,
+      });
+    }
+
+    const agentId = state.origin.kind === 'chat' ? state.origin.agentId : '';
+    const ag = agentId ? this.ports.compileEnv.getAgent(agentId) : undefined;
+    const resolvedModel = state.config.model ?? ag?.model ?? 'default';
+    const fallbackPermission = state.config.permission ?? ag?.permission ?? { mode: 'read_only' };
+    const resolvedPermission = state.config.capabilities.permissionModes.includes(fallbackPermission.mode)
+      ? fallbackPermission
+      : { mode: 'read_only' as const };
+    let resolvedPersona = ag?.persona;
+    if (resolvedPersona && this.ports.promptAssembler.expandPersona) {
+      const expanded = this.ports.promptAssembler.expandPersona(resolvedPersona, {
+        cwd: state.config.cwd,
+        input: cmd.text,
+      });
+      if (!expanded.ok) {
+        return expanded;
+      }
+      resolvedPersona = expanded.value;
+    }
+    const driveSpec: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
+      ...(agentId ? { agentId: asAgentId(agentId) } : {}),
+      cwd: state.config.cwd,
+      engine: state.config.engine,
+      model: resolvedModel,
+      prompt: cmd.text,
+      ...(resolvedPersona ? { systemPrompt: resolvedPersona } : {}),
+      ...(cmd.images ? { images: cmd.images } : {}),
+      permission: resolvedPermission,
+      timeouts: {
+        idleMs: (ag?.timeouts.idleSec ?? 1800) * 1000,
+        hardMs:
+          ag?.timeouts.hardSec !== null && ag?.timeouts.hardSec !== undefined
+            ? ag.timeouts.hardSec * 1000
+            : null,
+      },
+      origin: state.origin,
+      studioAccess: ag?.studioAccess ?? [],
+    };
+    this.pendingRunSendSpecs.set(state.id, driveSpec);
+    return ok({
+      ...cmd,
+      inputRef,
+      model: driveSpec.model,
+      permission: driveSpec.permission,
+      drive: driveSpec,
+    });
+  }
+
+  private async executeWorkEffect(eff: WorkEffect): Promise<void> {
+    switch (eff.kind) {
+      case 'run_node': {
+        const ac = new AbortController();
+        this.abortControllers.set(eff.turnId, ac);
+        const sink = this.streamHub.createSink(eff.turnId);
+        try {
+          const outcome = await this.ports.nodeRunner.execute(
+            {
+              workId: eff.workId,
+              nodeId: eff.nodeId,
+              turnId: eff.turnId,
+              attempt: eff.attempt,
+              input: eff.input,
+            },
+            ac.signal,
+            sink,
+          );
+          const logRef = await this.streamHub.close(eff.turnId);
+          const mb = this.getOrCreateWorkMailbox(eff.workId);
+          if (outcome.kind === 'completed') {
+            await mb.enqueueSignal({
+              type: 'node.outcome_reported',
+              nodeId: eff.nodeId,
+              turnId: eff.turnId,
+              runId: null,
+              outcome: {
+                kind: 'completed',
+                output: { ...outcome.output, logRef },
+              },
+            });
+          } else if (outcome.kind === 'failed') {
+            await mb.enqueueSignal({
+              type: 'node.outcome_reported',
+              nodeId: eff.nodeId,
+              turnId: eff.turnId,
+              runId: null,
+              outcome: { kind: 'failed', error: outcome.error, logRef },
+            });
+          } else {
+            await mb.enqueueSignal({
+              type: 'node.outcome_reported',
+              nodeId: eff.nodeId,
+              turnId: eff.turnId,
+              runId: null,
+              outcome: { kind: 'aborted' },
+            });
+          }
+        } catch (cause) {
+          await this.streamHub.close(eff.turnId).catch(() => {});
+          const mb = this.getOrCreateWorkMailbox(eff.workId);
+          await mb.enqueueSignal({
+            type: 'node.outcome_reported',
+            nodeId: eff.nodeId,
+            turnId: eff.turnId,
+            runId: null,
+            outcome: {
+              kind: 'failed',
+              error: makeError('RUNNER_CRASHED', cause instanceof Error ? cause.message : 'Runner crashed'),
+            },
+          });
+        } finally {
+          this.abortControllers.delete(eff.turnId);
+        }
+        return;
+      }
+
+      case 'request_turn': {
+        const ag = this.ports.compileEnv.getAgent(eff.agentRef);
+        const driver = ag ? this.ports.engines.get(ag.engine) : undefined;
+        const status = driver ? await driver.probe() : undefined;
+        const workState = this.workMailboxes.get(eff.workId)?.getState();
+        const frozen = workState?.definitions.agents[eff.agentRef];
+        const wsId = workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace;
+        const cwd = (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ?? '.';
+        const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+        const assembled = await this.ports.promptAssembler.assemble({
+          input: eff.input,
+          session: eff.target.mode === 'continue' ? 'resumed' : 'new',
+          systemPromptMode: caps.systemPrompt,
+          ...(ag ? { agent: ag } : {}),
+        });
+        const model = frozen?.model ?? ag?.model ?? 'default';
+        const permission = frozen?.permission ?? ag?.permission ?? { mode: 'read_only' };
+        const timeouts = frozen?.timeouts ?? ag?.timeouts ?? { idleSec: 1800, hardSec: null };
+        const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
+          cwd,
+          engine: frozen?.engine ?? ag?.engine ?? 'codex',
+          model,
+          prompt: assembled.prompt,
+          ...(assembled.systemPrompt ? { systemPrompt: assembled.systemPrompt } : {}),
+          permission,
+          timeouts: {
+            idleMs: timeouts.idleSec * 1000,
+            hardMs: timeouts.hardSec !== null ? timeouts.hardSec * 1000 : null,
+          },
+          origin: { kind: 'work', workId: eff.workId, nodeId: eff.nodeId },
+          studioAccess: frozen?.studioAccess ?? ag?.studioAccess ?? [],
+        };
+        this.pendingTurnSpecs.set(eff.turnId, drive);
+        const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
+          type: 'turn.requested',
+          targetRunId: eff.target.runId,
+          turnId: eff.turnId,
+          title: `${eff.input.work.title} / ${eff.input.node.name}`,
+          origin: {
+            kind: 'work',
+            workId: eff.workId,
+            nodeId: eff.nodeId,
+            attempt: eff.attempt,
+          },
+          runOrigin: { kind: 'work', workId: eff.workId, nodeId: eff.nodeId },
+          open: {
+            engine: drive.engine,
+            cwd,
+            capabilities: caps,
+            ...(frozen?.personaRef ? { systemPrompt: frozen.personaRef } : {}),
+            ...(wsId ? { workspaceId: wsId } : {}),
+          },
+          model,
+          permission,
+          inputRef: assembled.inputRef,
+          mode: eff.target.mode,
+          drive,
+        };
+        this.pendingTurnSignals.set(eff.turnId, sig);
+        await this.getOrCreateRunMailbox(eff.target.runId).enqueueSignal(sig);
+        return;
+      }
+
+      case 'abort_turn': {
+        this.abortControllers.get(eff.turnId)?.abort();
+        if (eff.runId) {
+          await this.getOrCreateRunMailbox(eff.runId).enqueueSignal({
+            type: 'turn.abort',
+            turnId: eff.turnId,
+            reason: eff.reason,
+          });
+        }
+        return;
+      }
+
+      case 'resume_run': {
+        await this.getOrCreateRunMailbox(eff.runId).enqueueSignal({
+          type: 'turn.resume',
+          turnId: eff.turnId,
+        });
+        return;
+      }
+
+      case 'close_run': {
+        await this.getOrCreateRunMailbox(eff.runId).enqueueSignal({
+          type: 'run.close',
+          reason: eff.reason,
+        });
+        return;
+      }
+
+      case 'lock_request': {
+        this.dispatchLockSignal({
+          type: 'lock.request',
+          bucket: eff.bucket,
+          owner: eff.owner,
+          capacity: eff.capacity,
+        });
+        return;
+      }
+
+      case 'lock_release': {
+        this.dispatchLockSignal({
+          type: 'lock.release',
+          bucket: eff.bucket,
+          owner: eff.owner,
+        });
+        return;
+      }
+
+      case 'mount_lease': {
+        const leaseId = this.ports.ids.next('lease');
+        await this.getOrCreateLeaseMailbox(leaseId).enqueueCommand({
+          type: 'lease.mount',
+          leaseId,
+          owner: eff.owner,
+          workspaceId: eff.workspaceId,
+          ...(eff.parent ? { parent: eff.parent } : {}),
+        });
+        return;
+      }
+
+      case 'merge_children': {
+        if (!this.ports.workspaceOps?.mergeChildren) return;
+        const res = await this.ports.workspaceOps.mergeChildren({
+          workId: eff.workId,
+          childLeaseIds: eff.childLeaseIds,
+        });
+        const mb = this.getOrCreateWorkMailbox(eff.workId);
+        const workState = mb.getState();
+        const joinNode = workState.plan.nodes.find((n) => n.id === eff.forkId);
+        const nodeId = joinNode?.id ?? eff.forkId;
+        await mb.enqueueSignal({
+          type: 'node.outcome_reported',
+          nodeId,
+          turnId: eff.turnId,
+          runId: null,
+          outcome: res.ok
+            ? { kind: 'completed', output: { summary: 'Merged parallel worktrees' } }
+            : { kind: 'failed', error: res.error },
+        });
+        return;
+      }
+    }
+  }
+
+  private async executeRunEffect(eff: RunEffect): Promise<void> {
+    switch (eff.kind) {
+      case 'drive_turn': {
+        const runMb = this.getOrCreateRunMailbox(eff.runId);
+        const runState = runMb.getState();
+        const spec = this.pendingTurnSpecs.get(eff.turnId) ?? this.pendingRunSendSpecs.get(eff.runId);
+        if (this.pendingRunSendSpecs.has(eff.runId)) {
+          this.pendingRunSendSpecs.delete(eff.runId);
+        }
+        this.pendingTurnSpecs.delete(eff.turnId);
+        const resolveAssistantWaiter = (outcome: TurnOutcome) => {
+          const waiter = this.assistantTurnWaiters.get(eff.turnId);
+          if (waiter) {
+            this.assistantTurnWaiters.delete(eff.turnId);
+            waiter(outcome);
+          }
+        };
+        if (!spec) {
+          resolveAssistantWaiter({
+            kind: 'failed',
+            error: makeError('INTERNAL_ERROR', `Missing drive spec for turn "${eff.turnId}"`),
+          });
+          return;
+        }
+
+        const driver = this.ports.engines.get(spec.engine);
+        if (!driver) {
+          const failErr = makeError('ENGINE_NOT_FOUND', `Engine "${spec.engine}" is not registered`);
+          resolveAssistantWaiter({ kind: 'failed', error: failErr });
+          await runMb.enqueueSignal({
+            type: 'turn.outcome',
+            turnId: eff.turnId,
+            outcome: {
+              kind: 'failed',
+              error: failErr,
+            },
+          });
+          return;
+        }
+
+        const ac = new AbortController();
+        this.abortControllers.set(eff.turnId, ac);
+        const sink = this.streamHub.createSink(eff.turnId);
+        const injectedEnv = this.ports.credentials.issue({
+          turnId: eff.turnId,
+          runId: eff.runId,
+          origin: spec.origin,
+          scopes: ['read', 'config.validate', ...(spec.studioAccess as never[])],
+        });
+
+        const agentCfg = spec.agentId ? this.ports.compileEnv.getAgent(spec.agentId) : undefined;
+        try {
+          const outcome = await driver.runTurn(
+            {
+              runId: eff.runId,
+              turnId: eff.turnId,
+              cwd: spec.cwd,
+              model: spec.model,
+              prompt: spec.prompt,
+              ...(spec.systemPrompt ? { systemPrompt: spec.systemPrompt } : {}),
+              ...(spec.images ? { images: spec.images } : {}),
+              session: runState.sessionId
+                ? { mode: 'resume', sessionId: runState.sessionId }
+                : { mode: 'new' },
+              permission: spec.permission,
+              timeouts: spec.timeouts,
+              injectedEnv,
+              ...(agentCfg ? { agent: agentCfg } : {}),
+            },
+            ac.signal,
+            sink,
+            {
+              onSession: (sessionId) => {
+                void runMb.enqueueSignal({ type: 'session.observed', turnId: eff.turnId, sessionId });
+              },
+              requestPermission: (req) => {
+                const reqId = asRequestId(req.requestId);
+                return new Promise<'allow' | 'deny'>((resolve) => {
+                  this.pendingPermissions.set(reqId, resolve);
+                  void runMb.enqueueSignal({
+                    type: 'permission.asked',
+                    turnId: eff.turnId,
+                    request: {
+                      requestId: reqId,
+                      tool: req.tool,
+                      category: req.category,
+                      summary: req.summary,
+                    },
+                  });
+                });
+              },
+            },
+          );
+
+          const logRef = await this.streamHub.close(eff.turnId);
+          const transcript =
+            outcome.kind === 'aborted'
+              ? { turnId: eff.turnId, parts: [] }
+              : (outcome.transcript ?? { turnId: eff.turnId, parts: [] });
+          const transcriptBytes = new TextEncoder().encode(JSON.stringify(transcript));
+          const transcriptRef = await this.ports.blobStore.put(transcriptBytes, 'application/json');
+
+          resolveAssistantWaiter(outcome);
+
+          if (outcome.kind === 'completed') {
+            await runMb.enqueueSignal({
+              type: 'turn.outcome',
+              turnId: eff.turnId,
+              outcome: {
+                kind: 'completed',
+                finalText: outcome.finalText,
+                ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
+                ...(outcome.usage ? { usage: outcome.usage } : {}),
+                transcript,
+                logRef,
+                transcriptRef,
+              },
+            });
+          } else if (outcome.kind === 'failed') {
+            await runMb.enqueueSignal({
+              type: 'turn.outcome',
+              turnId: eff.turnId,
+              outcome: {
+                kind: 'failed',
+                error: outcome.error,
+                logRef,
+                transcriptRef,
+              },
+            });
+          } else {
+            await runMb.enqueueSignal({
+              type: 'turn.outcome',
+              turnId: eff.turnId,
+              outcome: { kind: 'aborted' },
+            });
+          }
+        } catch (cause) {
+          await this.streamHub.close(eff.turnId).catch(() => {});
+          const crashErr = makeError(
+            'RUNNER_CRASHED',
+            cause instanceof Error ? cause.message : 'Driver crashed',
+          );
+          resolveAssistantWaiter({ kind: 'failed', error: crashErr });
+          await runMb.enqueueSignal({
+            type: 'turn.outcome',
+            turnId: eff.turnId,
+            outcome: {
+              kind: 'failed',
+              error: crashErr,
+            },
+          });
+        } finally {
+          this.ports.credentials.revoke(eff.turnId);
+          this.abortControllers.delete(eff.turnId);
+        }
+        return;
+      }
+
+      case 'abort_drive': {
+        this.abortControllers.get(eff.turnId)?.abort();
+        return;
+      }
+
+      case 'forward_turn': {
+        const sig = this.pendingTurnSignals.get(eff.turnId);
+        if (sig) {
+          this.pendingTurnSignals.delete(eff.turnId);
+          await this.getOrCreateRunMailbox(eff.toRunId).enqueueSignal({
+            ...sig,
+            targetRunId: eff.toRunId,
+          });
+        } else {
+          await this.getOrCreateRunMailbox(eff.toRunId).enqueueSignal({
+            type: 'turn.abort',
+            turnId: eff.turnId,
+            reason: 'forwarded_abort',
+          });
+        }
+        return;
+      }
+
+      case 'report_outcome': {
+        if (eff.origin.kind !== 'work') return;
+        const workMb = this.getOrCreateWorkMailbox(eff.origin.workId);
+        if (eff.outcome.kind === 'completed') {
+          await workMb.enqueueSignal({
+            type: 'node.outcome_reported',
+            nodeId: eff.origin.nodeId,
+            turnId: eff.turnId,
+            runId: eff.runId,
+            outcome: {
+              kind: 'completed',
+              output: {
+                summary: eff.outcome.finalText,
+                logRef: eff.outcome.logRef,
+              },
+            },
+          });
+        } else if (eff.outcome.kind === 'failed') {
+          await workMb.enqueueSignal({
+            type: 'node.outcome_reported',
+            nodeId: eff.origin.nodeId,
+            turnId: eff.turnId,
+            runId: eff.runId,
+            outcome: {
+              kind: 'failed',
+              error: eff.outcome.error,
+              ...(eff.outcome.logRef ? { logRef: eff.outcome.logRef } : {}),
+            },
+          });
+        } else {
+          await workMb.enqueueSignal({
+            type: 'node.outcome_reported',
+            nodeId: eff.origin.nodeId,
+            turnId: eff.turnId,
+            runId: eff.runId,
+            outcome: { kind: 'aborted' },
+          });
+        }
+        return;
+      }
+
+      case 'permission_reply': {
+        const resolver = this.pendingPermissions.get(eff.requestId);
+        if (resolver) {
+          this.pendingPermissions.delete(eff.requestId);
+          resolver(eff.decision);
+        }
+        return;
+      }
+    }
+  }
+
+  private async executeLeaseEffect(eff: LeaseEffect): Promise<void> {
+    switch (eff.kind) {
+      case 'lock_request': {
+        this.dispatchLockSignal({
+          type: 'lock.request',
+          bucket: eff.bucket,
+          owner: eff.owner,
+          capacity: eff.capacity,
+          ...(eff.reclaim !== undefined ? { reclaim: eff.reclaim } : {}),
+        });
+        return;
+      }
+      case 'lock_release': {
+        this.dispatchLockSignal({
+          type: 'lock.release',
+          bucket: eff.bucket,
+          owner: eff.owner,
+        });
+        return;
+      }
+      case 'ws_op': {
+        const mb = this.getOrCreateLeaseMailbox(eff.leaseId);
+        const ops = this.ports.workspaceOps;
+        if (!ops) {
+          if (eff.op === 'mount') {
+            await mb.enqueueSignal({
+              type: 'ws_op.mounted',
+              ok: false,
+              error: makeError('INTERNAL_ERROR', 'WorkspaceOps not configured'),
+            });
+          } else if (eff.op === 'release') {
+            await mb.enqueueSignal({ type: 'ws_op.released', reason: 'no_ops' });
+          }
+          return;
+        }
+        if (eff.op === 'mount') {
+          const leaseState = mb.getState();
+          const res = await ops.mount({
+            leaseId: eff.leaseId,
+            owner: leaseState.owner,
+            workspaceId: eff.workspaceId,
+            strategy: eff.strategy,
+          });
+          await mb.enqueueSignal(
+            res.ok
+              ? { type: 'ws_op.mounted', ok: true, mount: res.value }
+              : { type: 'ws_op.mounted', ok: false, error: res.error },
+          );
+        } else if (eff.op === 'sync') {
+          const res = await ops.sync({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
+          await mb.enqueueSignal(
+            res.ok
+              ? { type: 'ws_op.synced', ok: true, mount: res.mount }
+              : {
+                  type: 'ws_op.synced',
+                  ok: false,
+                  ...(res.conflictFiles ? { conflictFiles: res.conflictFiles } : {}),
+                  error: res.error,
+                },
+          );
+        } else if (eff.op === 'land') {
+          const res = await ops.land({
+            leaseId: eff.leaseId,
+            workspaceId: eff.workspaceId,
+            style: eff.style ?? 'squash',
+            onRepoDone: (relPath) => {
+              void mb.enqueueSignal({ type: 'ws_op.land_repo_done', relPath });
+            },
+          });
+          await mb.enqueueSignal({ type: 'ws_op.landed', result: res });
+        } else if (eff.op === 'abort_landing') {
+          await ops.abortLanding({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
+        } else if (eff.op === 'release') {
+          await ops.release({
+            leaseId: eff.leaseId,
+            workspaceId: eff.workspaceId,
+            dirty: eff.dirty ?? 'snapshot',
+          });
+          await mb.enqueueSignal({ type: 'ws_op.released' });
+        } else if (eff.op === 'verify') {
+          const res = await ops.verify({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
+          if (!res.intact) {
+            await mb.enqueueSignal({ type: 'ws_op.released', reason: 'missing' });
+          } else if (res.mount) {
+            await mb.enqueueSignal({ type: 'ws_op.mounted', ok: true, mount: res.mount });
+          }
+        }
+        return;
+      }
+      case 'notify_owner_bound': {
+        if (eff.owner.kind === 'work') {
+          const workMb = this.getOrCreateWorkMailbox(eff.owner.workId);
+          const ws = this.ports.compileEnv.getWorkspace(eff.workspaceId);
+          await workMb.enqueueSignal({
+            type: 'workspace.bound',
+            workspaceId: eff.workspaceId,
+            leaseId: eff.cwd ? eff.leaseId : null,
+            cwd: eff.cwd ?? ws?.rootPath ?? '.',
+          });
+        }
+        return;
+      }
+    }
+  }
+
+  private async executeCaseEffect(eff: CaseEffect): Promise<void> {
+    switch (eff.kind) {
+      case 'spawn_work': {
+        const workId = this.ports.ids.next('work');
+        const cEnv = this.ports.compileEnv.getCompileEnv(eff.workspaceId);
+        const useTemplate = Boolean(eff.flowId && cEnv.templates && eff.flowId in cEnv.templates);
+        const firstValidAgent = Object.values(cEnv.agents).find((a) => a.status === 'valid')?.id;
+        const requestedAgent = eff.agentId;
+        const resolvedAgentId =
+          requestedAgent && cEnv.agents[requestedAgent]?.status === 'valid'
+            ? requestedAgent
+            : firstValidAgent;
+        const steps: LinearSource['steps'][number][] = [
+          {
+            kind: 'task',
+            id: asNodeId('n1'),
+            name: eff.title,
+            executor: resolvedAgentId
+              ? {
+                  kind: 'agent',
+                  agentRef: asAgentId(resolvedAgentId) as never,
+                  prompt: { template: eff.goal },
+                }
+              : { kind: 'simulated' },
+            ...(eff.workspaceId ? { workspace: eff.workspaceId } : {}),
+            ...(eff.canvasIsolation === 'parallel' ? { autoMount: true } : {}),
+          },
+          ...(eff.includeGate !== false
+            ? [{ kind: 'gate' as const, id: asNodeId('g1'), name: 'Review' }]
+            : []),
+        ];
+        const cmd: AnyCommand = {
+          type: 'work.create',
+          workId,
+          title: eff.title,
+          goal: eff.goal,
+          source: useTemplate ? { kind: 'template', ref: eff.flowId! } : { kind: 'linear', steps },
+          ...(useTemplate ? { input: { goal: eff.goal } } : {}),
+        };
+        if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
+          this.caseWorkLinks.set(workId, { caseId: eff.caseId, caseNodeId: eff.caseNodeId });
+          const res = await this.ports.federationRouter.dispatchRemote({
+            targetNodeId: eff.nodeId,
+            command: cmd,
+            idempotencyKey: `case-spawn-${eff.caseNodeId}-${workId}`,
+          });
+          if (res.ok) {
+            await this.ports.federationRouter.dispatchRemote({
+              targetNodeId: eff.nodeId,
+              command: { type: 'work.start', workId },
+              idempotencyKey: `case-start-${eff.caseNodeId}-${workId}`,
+            });
+            await this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
+              type: 'work.linked_status',
+              caseNodeId: eff.caseNodeId,
+              workId,
+              workStatus: 'running',
+            });
+          } else {
+            this.caseWorkLinks.delete(workId);
+          }
+          return;
+        }
+        this.caseWorkLinks.set(workId, { caseId: eff.caseId, caseNodeId: eff.caseNodeId });
+        const created = await this.dispatch(cmd);
+        if (created.ok) {
+          await this.dispatch({ type: 'work.start', workId });
+          await this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
+            type: 'work.linked_status',
+            caseNodeId: eff.caseNodeId,
+            workId,
+            workStatus: this.workMailboxes.get(workId)?.getState().status ?? 'running',
+          });
+        }
+        return;
+      }
+
+      case 'spawn_integration_work': {
+        const workId = this.ports.ids.next('work');
+        const summaryText = eff.dependsOnSummaries
+          .map((d) => `- ${d.title}: ${d.summary ?? '(completed)'}`)
+          .join('\n');
+        const cEnv = this.ports.compileEnv.getCompileEnv(eff.integrateWorkspaceId);
+        const integrateAgentId = Object.values(cEnv.agents).find((a) => a.status === 'valid')?.id;
+        const cmd: AnyCommand = {
+          type: 'work.create',
+          workId,
+          title: eff.title,
+          goal: `Integrate deliverables:\n${summaryText}`,
+          source: {
+            kind: 'linear',
+            steps: [
+              {
+                kind: 'task',
+                id: asNodeId('integrate'),
+                name: 'Integrate',
+                executor: integrateAgentId
+                  ? {
+                      kind: 'agent',
+                      agentRef: asAgentId(integrateAgentId) as never,
+                      prompt: { template: `Integrate upstream deliverables:\n${summaryText}` },
+                    }
+                  : { kind: 'simulated' },
+                ...(eff.integrateWorkspaceId ? { workspace: eff.integrateWorkspaceId } : {}),
+                ...(eff.canvasIsolation === 'parallel' ? { autoMount: true } : {}),
+              },
+              { kind: 'gate', id: asNodeId('gate'), name: 'Final Land Review' },
+            ],
+          },
+        };
+        if (eff.integrateNodeId && this.ports.federationRouter?.isRemoteNode(eff.integrateNodeId)) {
+          const res = await this.ports.federationRouter.dispatchRemote({
+            targetNodeId: eff.integrateNodeId,
+            command: cmd,
+            idempotencyKey: `case-join-${eff.caseNodeId}-${workId}`,
+          });
+          if (res.ok) {
+            await this.ports.federationRouter.dispatchRemote({
+              targetNodeId: eff.integrateNodeId,
+              command: { type: 'work.start', workId },
+              idempotencyKey: `case-join-start-${eff.caseNodeId}-${workId}`,
+            });
+          }
+          return;
+        }
+        this.caseWorkLinks.set(workId, { caseId: eff.caseId, caseNodeId: eff.caseNodeId });
+        const created = await this.dispatch(cmd);
+        if (created.ok) {
+          await this.dispatch({ type: 'work.start', workId });
+          await this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
+            type: 'work.linked_status',
+            caseNodeId: eff.caseNodeId,
+            workId,
+            workStatus: this.workMailboxes.get(workId)?.getState().status ?? 'running',
+          });
+        }
+        return;
+      }
+
+      case 'cancel_work': {
+        const cmd: AnyCommand = { type: 'work.cancel', workId: eff.workId, reason: eff.reason };
+        if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
+          await this.ports.federationRouter.dispatchRemote({
+            targetNodeId: eff.nodeId,
+            command: cmd,
+            idempotencyKey: `case-cancel-${eff.workId}`,
+          });
+          return;
+        }
+        await this.dispatch(cmd);
+        return;
+      }
+
+      case 'schedule_wake': {
+        const key = `${eff.caseId}:${eff.waitId}`;
+        this.wakeCancels.get(key)?.();
+        const now = this.ports.clock.nowMs();
+        const delay = Math.max(0, eff.atMs - now);
+        const late = eff.atMs < now;
+        const cancel = this.ports.timer.schedule(delay, () => {
+          this.wakeCancels.delete(key);
+          void this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
+            type: 'wake.fired',
+            waitId: eff.waitId,
+            late,
+          });
+        });
+        this.wakeCancels.set(key, cancel);
+        return;
+      }
+
+      case 'run_planner': {
+        if (!this.ports.assistantPlanner) return;
+        const mb = this.getOrCreateCaseMailbox(eff.caseId);
+        const state = mb.getState();
+        const scopeWsId =
+          state.scope.kind === 'workspace' ? state.scope.workspaceId : state.defaultWorkspaceId;
+        const scopedCwd = scopeWsId ? this.ports.compileEnv.getWorkspace(scopeWsId)?.rootPath : undefined;
+        let leaseMounted = false;
+        for (const lmb of this.leaseMailboxes.values()) {
+          const lst = lmb.getState();
+          if (
+            lst.status === 'mounted' &&
+            lst.owner.kind === 'work' &&
+            state.workIds.includes(lst.owner.workId)
+          ) {
+            leaseMounted = true;
+            break;
+          }
+        }
+        const nodesSummary = state.nodes.map((n) => ({
+          id: n.id,
+          kind: n.kind,
+          title: n.title,
+          status: n.status,
+          draft: n.draft,
+        }));
+        const anchorNodeFound = eff.anchorNodeId
+          ? state.nodes.find((n) => n.id === eff.anchorNodeId)
+          : undefined;
+        const anchorNode = anchorNodeFound
+          ? {
+              id: anchorNodeFound.id,
+              kind: anchorNodeFound.kind,
+              title: anchorNodeFound.title,
+              status: anchorNodeFound.status,
+              draft: anchorNodeFound.draft,
+            }
+          : undefined;
+        const ac = new AbortController();
+        const res = await this.ports.assistantPlanner.propose(
+          {
+            caseId: eff.caseId,
+            prompt: eff.prompt,
+            scope: state.scope,
+            workTypeId: state.workTypeId,
+            settings: state.settings,
+            leaseMounted,
+            brief: state.brief,
+            hasTimeline: state.timeline.length > 0,
+            hasDraftNodes: state.nodes.some((n) => n.draft),
+            hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
+            nodesSummary,
+            ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
+            ...(anchorNode ? { anchorNode } : {}),
+            ...(scopedCwd ? { cwd: scopedCwd } : {}),
+            branchAssist: state.branchAssist,
+            joinAssist: state.joinAssist,
+            topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
+            summarySnapshot: {
+              brief: state.brief as unknown as never,
+              nodeCount: state.nodes.length,
+              workTypeId: state.workTypeId,
+              settings: state.settings as unknown as never,
+              canvasIsolation: state.canvasIsolation,
+              leaseMounted,
+              ...(anchorNode ? { anchorNode } : {}),
+            },
+            executeFormalTurn: (spec, sig) => this.executeAssistantOrchestratorTurn(eff.caseId, spec, sig),
+          },
+          ac.signal,
+        );
+        if (res.ok) {
+          await mb.enqueueSignal({
+            type: 'planner.proposed',
+            plan: res.value,
+            ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
+          });
+        }
+        return;
+      }
+    }
+  }
+
+  private async executeAssistantOrchestratorTurn(
+    caseId: CaseId,
+    spec: AssistantFormalTurnSpec,
+    signal: AbortSignal,
+  ): Promise<TurnOutcome> {
+    const runId = asRunId(`assistant_${caseId}`);
+    const turnId = this.ports.ids.next('turn');
+    const runMb = this.getOrCreateRunMailbox(runId);
+    const existing = runMb.getState();
+    const driver = this.ports.engines.get(spec.engine);
+    const status = driver ? await driver.probe() : undefined;
+    const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+    const inputRef = await this.ports.blobStore.put(new TextEncoder().encode(spec.prompt), 'text/plain');
+    const origin = { kind: 'assistant' as const, caseId, agentId: asAgentId('orchestrator') };
+
+    const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
+      cwd: spec.cwd,
+      engine: spec.engine,
+      model: spec.model,
+      prompt: spec.prompt,
+      ...(spec.systemPrompt ? { systemPrompt: spec.systemPrompt } : {}),
+      ...(spec.images && spec.images.length > 0 ? { images: spec.images } : {}),
+      permission: spec.permission,
+      timeouts: spec.timeouts,
+      origin,
+      studioAccess: spec.studioAccess,
+    };
+    this.pendingTurnSpecs.set(turnId, drive);
+
+    const mode: 'new' | 'continue' =
+      existing.lastSeq > 0 && existing.sessionId && caps.resume ? 'continue' : 'new';
+    const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
+      type: 'turn.requested',
+      targetRunId: runId,
+      turnId,
+      title: `Orchestrator (${caseId})`,
+      origin: { kind: 'assistant', caseId },
+      runOrigin: origin,
+      open: {
+        engine: spec.engine,
+        cwd: spec.cwd,
+        capabilities: caps,
+      },
+      model: spec.model,
+      permission: spec.permission,
+      inputRef,
+      ...(spec.images && spec.images.length > 0 ? { images: spec.images } : {}),
+      mode,
+      drive,
+    };
+    this.pendingTurnSignals.set(turnId, sig);
+
+    const outcomePromise = new Promise<TurnOutcome>((resolve) => {
+      this.assistantTurnWaiters.set(turnId, resolve);
+    });
+
+    const onAbort = () => {
+      this.abortControllers.get(turnId)?.abort();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      await runMb.enqueueSignal(sig);
+      return await outcomePromise;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private async createHandoffDraftWork(
+    runState: RunState,
+    draftWorkId: WorkId,
+    note?: string,
+  ): Promise<void> {
+    const lastTurn = runState.turns[runState.turns.length - 1];
+    const summary = lastTurn?.summary ?? '';
+    const goal = note ? `${note}\n\n${summary}`.trim() : summary || runState.title;
+    const wsId = runState.origin.kind === 'chat' ? runState.origin.workspaceId : undefined;
+    const cEnv = this.ports.compileEnv.getCompileEnv(wsId);
+    const firstValidAgent = Object.values(cEnv.agents).find((a) => a.status === 'valid')?.id;
+    await this.dispatch({
+      type: 'work.create',
+      workId: draftWorkId,
+      title: `Handoff: ${runState.title}`,
+      goal,
+      source: {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('follow_up'),
+            name: 'Follow Up',
+            executor: firstValidAgent
+              ? { kind: 'agent', agentRef: asAgentId(firstValidAgent) as never, prompt: { template: goal } }
+              : { kind: 'simulated' },
+            ...(wsId ? { workspace: wsId } : {}),
+          },
+          { kind: 'gate', id: asNodeId('review'), name: 'Review' },
+        ],
+      },
+    });
+  }
+
+  syncRemoteWorkSummaries(_nodeId: FederatedNodeId, works: readonly WorkSummary[]): void {
+    for (const ws of works) {
+      const link = this.caseWorkLinks.get(ws.id);
+      if (!link) continue;
+      const mb = this.getOrCreateCaseMailbox(link.caseId);
+      const curNode = mb.getState().nodes.find((n) => n.id === link.caseNodeId);
+      if (curNode?.kind === 'work' && curNode.workStatus === ws.status) continue;
+      void mb.enqueueSignal({
+        type: 'work.linked_status',
+        caseNodeId: link.caseNodeId,
+        workId: ws.id,
+        workStatus: ws.status,
+      });
+    }
+  }
+
+  private syncLinkedCaseFromWork(ws: WorkState): void {
+    const link = this.caseWorkLinks.get(ws.id);
+    if (!link) return;
+    const total = ws.plan.nodes.filter((n) => n.kind === 'task' || n.kind === 'gate').length;
+    const done = ws.plan.nodes.filter(
+      (n) => (n.kind === 'task' || n.kind === 'gate') && ws.nodes[n.id]?.status === 'completed',
+    ).length;
+    let deliverySummary: string | undefined;
+    for (const n of ws.plan.nodes) {
+      const ns = ws.nodes[n.id];
+      if (ns?.status === 'completed' && ns.output?.summary) {
+        deliverySummary = ns.output.summary;
+      }
+    }
+    void this.getOrCreateCaseMailbox(link.caseId).enqueueSignal({
+      type: 'work.linked_status',
+      caseNodeId: link.caseNodeId,
+      workId: ws.id,
+      workStatus: ws.status,
+      stepProgress: `${done}/${total}`,
+      ...(deliverySummary !== undefined ? { deliverySummary } : {}),
+    });
+  }
+
+  private dispatchLockSignal(sig: LockSignal): void {
+    const res = lockSchedulerDecider.decide(this.lockState, sig, {
+      nowMs: this.ports.clock.nowMs(),
+      newId: (k) => this.ports.ids.next(k),
+    });
+    if (!res.ok) return;
+    let next = this.lockState;
+    const effects: LockEffect[] = [];
+    for (const ev of res.value) {
+      next = lockSchedulerDecider.evolve(next, ev);
+      effects.push(...lockSchedulerDecider.react(next, ev));
+    }
+    this.lockState = next;
+    for (const fn of this.lockListeners) fn(this.lockState);
+
+    for (const eff of effects) {
+      if (eff.kind === 'notify_lock_granted') {
+        if (eff.owner.kind === 'work') {
+          void this.getOrCreateWorkMailbox(eff.owner.workId).enqueueSignal({
+            type: 'lock.granted',
+            bucket: eff.bucket,
+          });
+        } else if (eff.owner.kind === 'lease') {
+          void this.getOrCreateLeaseMailbox(eff.owner.leaseId).enqueueSignal({
+            type: 'lock.granted',
+            bucket: eff.bucket,
+          });
+        }
+      }
+    }
+  }
+
+  async recoverAll(): Promise<void> {
+    const prefixes = ['work:', 'run:', 'lease:', 'case:'] as const;
+    for (const prefix of prefixes) {
+      const streams = await this.ports.eventStore.listStreams(prefix);
+      for (const sid of streams) {
+        const events = await this.ports.eventStore.read(sid, 0);
+        if (events.length === 0) continue;
+        const parsed = parseStreamId(sid);
+        if (!parsed) continue;
+        if (parsed.kind === 'work') {
+          const mb = this.getOrCreateWorkMailbox(parsed.id as WorkId);
+          let st = workDecider.initial;
+          for (const ev of events) st = workDecider.evolve(st, ev as never);
+          mb.setState(st);
+          if (st.status !== 'completed' && st.status !== 'cancelled') {
+            await mb.enqueueSignalFront({ type: 'host.recovered' });
+          }
+        } else if (parsed.kind === 'run') {
+          const mb = this.getOrCreateRunMailbox(parsed.id as RunId);
+          let st = runDecider.initial;
+          for (const ev of events) st = runDecider.evolve(st, ev as never);
+          mb.setState(st);
+          if (st.status !== 'closed') {
+            await mb.enqueueSignalFront({ type: 'host.recovered' });
+          }
+        } else if (parsed.kind === 'lease') {
+          const mb = this.getOrCreateLeaseMailbox(parsed.id as LeaseId);
+          let st = leaseDecider.initial;
+          for (const ev of events) st = leaseDecider.evolve(st, ev as never);
+          mb.setState(st);
+          if (st.status !== 'released') {
+            await mb.enqueueSignalFront({ type: 'host.recovered' });
+            const rehydrateEffects = leaseDecider.rehydrate?.(mb.getState()) ?? [];
+            for (const eff of rehydrateEffects) {
+              void this.executeLeaseEffect(eff);
+            }
+          }
+        } else if (parsed.kind === 'case') {
+          const mb = this.getOrCreateCaseMailbox(parsed.id as CaseId);
+          let st = caseDecider.initial;
+          for (const ev of events) st = caseDecider.evolve(st, ev as never);
+          mb.setState(st);
+          for (const n of st.nodes) {
+            if (n.kind === 'work' && n.workId) {
+              this.caseWorkLinks.set(n.workId, { caseId: st.id, caseNodeId: n.id });
+            }
+          }
+          if (st.status !== 'done' && st.status !== 'cancelled') {
+            await mb.enqueueSignalFront({ type: 'host.recovered' });
+            const rehydrateEffects = caseDecider.rehydrate?.(mb.getState()) ?? [];
+            for (const eff of rehydrateEffects) {
+              void this.executeCaseEffect(eff);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  getWork(workId: WorkId): WorkState | undefined {
+    const mb = this.workMailboxes.get(workId);
+    if (!mb) return undefined;
+    const st = mb.getState();
+    return st.lastSeq > 0 ? st : undefined;
+  }
+
+  listWorks(): readonly WorkSummary[] {
+    const out: WorkSummary[] = [];
+    for (const mb of this.workMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq > 0) out.push(this.toWorkSummary(st));
+    }
+    return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  getRun(runId: RunId): RunState | undefined {
+    const mb = this.runMailboxes.get(runId);
+    if (!mb) return undefined;
+    const st = mb.getState();
+    return st.lastSeq > 0 ? st : undefined;
+  }
+
+  listRuns(): readonly RunSummary[] {
+    const out: RunSummary[] = [];
+    for (const mb of this.runMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq > 0) out.push(this.toRunSummary(st));
+    }
+    return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  async deleteRun(runId: RunId): Promise<CommandResult<void>> {
+    const mb = this.runMailboxes.get(runId);
+    const st = mb?.getState();
+    if (!mb || !st || st.lastSeq === 0) {
+      return err(makeError('RUN_NOT_FOUND', `Run "${runId}" not found`));
+    }
+    if (st.activeTurnId) {
+      this.abortControllers.get(st.activeTurnId)?.abort();
+    }
+    if (st.pendingPermission) {
+      const reqId = st.pendingPermission.requestId;
+      const resolver = this.pendingPermissions.get(reqId);
+      if (resolver) {
+        this.pendingPermissions.delete(reqId);
+        resolver('deny');
+      }
+    }
+    this.pendingRunSendSpecs.delete(runId);
+    for (const turn of st.turns) {
+      this.pendingTurnSpecs.delete(turn.turnId);
+      this.pendingTurnSignals.delete(turn.turnId);
+      const waiter = this.assistantTurnWaiters.get(turn.turnId);
+      if (waiter) {
+        this.assistantTurnWaiters.delete(turn.turnId);
+        waiter({ kind: 'aborted' });
+      }
+    }
+    await this.ports.eventStore.deleteStream?.(makeStreamId('run', runId));
+    this.runMailboxes.delete(runId);
+    this.notifyList('runs', 'remove', [{ id: runId }]);
+    this.notifyInbox();
+    return ok(undefined);
+  }
+
+  getLease(leaseId: LeaseId): LeaseState | undefined {
+    const mb = this.leaseMailboxes.get(leaseId);
+    if (!mb) return undefined;
+    const st = mb.getState();
+    return st.lastSeq > 0 ? st : undefined;
+  }
+
+  listLeases(): readonly LeaseSummary[] {
+    const out: LeaseSummary[] = [];
+    for (const mb of this.leaseMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq > 0) out.push(this.toLeaseSummary(st));
+    }
+    return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  getCase(caseId: CaseId): CaseState | undefined {
+    const mb = this.caseMailboxes.get(caseId);
+    if (!mb) return undefined;
+    const st = mb.getState();
+    return st.lastSeq > 0 ? st : undefined;
+  }
+
+  listCases(): readonly CaseSummary[] {
+    const out: CaseSummary[] = [];
+    for (const mb of this.caseMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq > 0) out.push(this.toCaseSummary(st));
+    }
+    return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  async deleteCase(caseId: CaseId): Promise<CommandResult<void>> {
+    const mb = this.caseMailboxes.get(caseId);
+    const st = mb?.getState();
+    if (!mb || !st || st.lastSeq === 0) {
+      return err(makeError('CASE_NOT_FOUND', `Case "${caseId}" not found`));
+    }
+    for (const lmb of this.leaseMailboxes.values()) {
+      const lst = lmb.getState();
+      if (
+        lst.lastSeq > 0 &&
+        lst.owner.kind === 'work' &&
+        st.workIds.includes(lst.owner.workId) &&
+        lst.status !== 'released'
+      ) {
+        return err(
+          makeError(
+            'ISOLATION_SWITCH_BLOCKED',
+            '该工作规划图仍有未释放的 Worktree 租约，请先合回或释放租约后再删除',
+          ),
+        );
+      }
+    }
+    for (const wid of st.workIds) {
+      const ws = this.getWork(wid);
+      if (ws && ws.status !== 'completed' && ws.status !== 'cancelled') {
+        await this.dispatch({ type: 'work.cancel', workId: wid, reason: 'case_deleted' });
+      }
+      this.caseWorkLinks.delete(wid);
+    }
+    for (const [k, cancel] of this.wakeCancels.entries()) {
+      if (k.startsWith(`${caseId}:`)) {
+        cancel();
+        this.wakeCancels.delete(k);
+      }
+    }
+    for (const [wid, link] of this.caseWorkLinks.entries()) {
+      if (link.caseId === caseId) {
+        this.caseWorkLinks.delete(wid);
+      }
+    }
+    await this.deleteRun(asRunId(`assistant_${caseId}`));
+    await this.ports.eventStore.deleteStream?.(makeStreamId('case', caseId));
+    this.caseMailboxes.delete(caseId);
+    this.notifyList('cases', 'remove', [{ id: caseId }]);
+    this.notifyInbox();
+    return ok(undefined);
+  }
+
+  getInbox(): readonly InboxItem[] {
+    const items: InboxItem[] = [];
+    for (const mb of this.workMailboxes.values()) {
+      const ws = mb.getState();
+      if (ws.lastSeq === 0) continue;
+      for (const ns of Object.values(ws.nodes)) {
+        if (ns.status === 'awaiting') {
+          const nDef = ws.plan.nodes.find((n) => n.id === ns.id);
+          items.push({
+            kind: 'gate',
+            id: `gate:${ws.id}:${ns.id}:${ns.attempt}`,
+            workId: ws.id,
+            workTitle: ws.title,
+            nodeId: ns.id,
+            nodeName: nDef?.name ?? ns.id,
+            attempt: ns.attempt,
+            ...(ns.context.summary ? { summary: ns.context.summary } : {}),
+            createdAtMs: ns.startedAtMs,
+          });
+        }
+      }
+    }
+    for (const mb of this.runMailboxes.values()) {
+      const rs = mb.getState();
+      if (rs.lastSeq === 0 || !rs.pendingPermission) continue;
+      items.push({
+        kind: 'permission',
+        id: `perm:${rs.id}:${rs.pendingPermission.requestId}`,
+        runId: rs.id,
+        turnId: rs.pendingPermission.turnId,
+        requestId: rs.pendingPermission.requestId,
+        tool: rs.pendingPermission.tool,
+        category: rs.pendingPermission.category,
+        summary: rs.pendingPermission.summary,
+        createdAtMs: rs.updatedAtMs,
+      });
+    }
+    for (const mb of this.caseMailboxes.values()) {
+      const cs = mb.getState();
+      if (cs.lastSeq === 0 || cs.status === 'done' || cs.status === 'cancelled') continue;
+      for (const n of cs.nodes) {
+        if (n.status === 'archived' || n.status === 'superseded') continue;
+        if (n.draft) {
+          items.push({
+            kind: 'draft',
+            id: `draft:${cs.id}:${n.id}`,
+            caseId: cs.id,
+            caseNodeId: n.id,
+            title: n.title,
+            createdAtMs: cs.updatedAtMs,
+          });
+        } else if (n.pendingProposal) {
+          const prefix =
+            n.pendingProposal.kind === 'remove'
+              ? '[建议删除]'
+              : n.pendingProposal.kind === 'patch'
+                ? '[建议修改]'
+                : '[建议换路]';
+          items.push({
+            kind: 'draft',
+            id: `proposal:${cs.id}:${n.id}`,
+            caseId: cs.id,
+            caseNodeId: n.id,
+            title: `${prefix} ${n.title}`,
+            createdAtMs: n.pendingProposal.proposedAtMs,
+          });
+        } else if (n.kind === 'wait' && n.status !== 'completed') {
+          items.push({
+            kind: 'wait',
+            id: `wait:${cs.id}:${n.id}`,
+            caseId: cs.id,
+            caseNodeId: n.id,
+            label: n.waitArm.label,
+            reason: n.waitArm.reason,
+            createdAtMs: cs.updatedAtMs,
+          });
+        }
+      }
+    }
+    return items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }
+
+  getLocks(): LockSnapshot {
+    return this.lockState;
+  }
+
+  getBusyReport(): BusyReport {
+    const runningNodes: { workId: WorkId; title: string; nodeName: string }[] = [];
+    for (const mb of this.workMailboxes.values()) {
+      const ws = mb.getState();
+      if (ws.lastSeq === 0) continue;
+      for (const ns of Object.values(ws.nodes)) {
+        if (ns.status === 'running') {
+          const nDef = ws.plan.nodes.find((n) => n.id === ns.id);
+          runningNodes.push({ workId: ws.id, title: ws.title, nodeName: nDef?.name ?? ns.id });
+        }
+      }
+    }
+    const runningRuns: { runId: RunId; title: string }[] = [];
+    for (const mb of this.runMailboxes.values()) {
+      const rs = mb.getState();
+      if (rs.lastSeq > 0 && rs.status === 'running') {
+        runningRuns.push({ runId: rs.id, title: rs.title });
+      }
+    }
+    return { runningNodes, runningRuns };
+  }
+
+  subscribe(
+    streamId: StreamId,
+    opts: { readonly afterSeq: number },
+    listener: (event: AnyEnvelope) => void,
+  ): Unsubscribe {
+    let set = this.streamListeners.get(streamId);
+    if (!set) {
+      set = new Set();
+      this.streamListeners.set(streamId, set);
+    }
+
+    let maxSent = opts.afterSeq;
+    let active = true;
+    const buffer: AnyEnvelope[] = [];
+    let backfilled = false;
+
+    const wrapped = (env: AnyEnvelope) => {
+      if (!active) return;
+      if (!backfilled) {
+        buffer.push(env);
+        return;
+      }
+      if (env.seq > maxSent) {
+        maxSent = env.seq;
+        listener(env);
+      }
+    };
+    set.add(wrapped);
+
+    void this.ports.eventStore.read(streamId, opts.afterSeq).then((hist) => {
+      if (!active) return;
+      for (const env of hist) {
+        if (env.seq > maxSent) {
+          maxSent = env.seq;
+          listener(env);
+        }
+      }
+      backfilled = true;
+      for (const env of buffer) {
+        if (env.seq > maxSent) {
+          maxSent = env.seq;
+          listener(env);
+        }
+      }
+      buffer.length = 0;
+    });
+
+    return () => {
+      active = false;
+      set?.delete(wrapped);
+    };
+  }
+
+  subscribeList(
+    kind: 'works' | 'runs' | 'leases' | 'cases',
+    listener: (change: { readonly kind: string; readonly items: readonly unknown[] }) => void,
+  ): Unsubscribe {
+    let set = this.listListeners.get(kind);
+    if (!set) {
+      set = new Set();
+      this.listListeners.set(kind, set);
+    }
+    set.add(listener);
+    const initialItems =
+      kind === 'works'
+        ? this.listWorks()
+        : kind === 'runs'
+          ? this.listRuns()
+          : kind === 'leases'
+            ? this.listLeases()
+            : this.listCases();
+    listener({ kind: 'snapshot', items: initialItems });
+    return () => {
+      set?.delete(listener);
+    };
+  }
+
+  subscribeInbox(listener: (items: readonly InboxItem[]) => void): Unsubscribe {
+    this.inboxListeners.add(listener);
+    listener(this.getInbox());
+    return () => {
+      this.inboxListeners.delete(listener);
+    };
+  }
+
+  subscribeLocks(listener: (snapshot: LockSnapshot) => void): Unsubscribe {
+    this.lockListeners.add(listener);
+    listener(this.lockState);
+    return () => {
+      this.lockListeners.delete(listener);
+    };
+  }
+
+  private notifyStream(streamId: StreamId, envs: readonly AnyEnvelope[]): void {
+    const set = this.streamListeners.get(streamId);
+    if (!set) return;
+    for (const env of envs) {
+      for (const fn of set) fn(env);
+    }
+  }
+
+  private notifyList(
+    kind: 'works' | 'runs' | 'leases' | 'cases',
+    changeKind: string,
+    items: readonly unknown[],
+  ): void {
+    const set = this.listListeners.get(kind);
+    if (!set) return;
+    for (const fn of set) fn({ kind: changeKind, items });
+  }
+
+  private notifyInbox(): void {
+    const items = this.getInbox();
+    for (const fn of this.inboxListeners) fn(items);
+  }
+
+  private toWorkSummary(ws: WorkState): WorkSummary {
+    const activeNodeNames = ws.plan.nodes
+      .filter((n) => {
+        const ns = ws.nodes[n.id];
+        return ns?.status === 'running' || ns?.status === 'awaiting' || ns?.status === 'queued';
+      })
+      .map((n) => n.name);
+    const workspaceId = ws.workspaceId ?? (Object.keys(ws.workspaces)[0] as WorkspaceId | undefined);
+    const caseId = this.caseWorkLinks.get(ws.id)?.caseId;
+    return {
+      id: ws.id,
+      title: ws.title,
+      status: ws.status,
+      ...(workspaceId !== undefined ? { workspaceId } : {}),
+      ...(caseId !== undefined ? { caseId } : {}),
+      flowProfile: ws.plan.profile,
+      ...(ws.pinned !== undefined ? { pinned: ws.pinned } : {}),
+      ...(ws.pinnedAtMs !== undefined ? { pinnedAtMs: ws.pinnedAtMs } : {}),
+      ...(ws.tags !== undefined ? { tags: ws.tags } : {}),
+      activeNodeNames,
+      lastSeq: ws.lastSeq,
+      updatedAtMs: ws.updatedAtMs,
+    };
+  }
+
+  private toRunSummary(rs: RunState): RunSummary {
+    let lastReplyAtMs: number | undefined;
+    for (const t of rs.turns) {
+      if (t.status !== 'running' && t.endedAtMs !== undefined) {
+        if (lastReplyAtMs === undefined || t.endedAtMs > lastReplyAtMs) {
+          lastReplyAtMs = t.endedAtMs;
+        }
+      }
+    }
+    return {
+      id: rs.id,
+      title: rs.title,
+      ...(rs.pinned !== undefined ? { pinned: rs.pinned } : {}),
+      ...(rs.pinnedAtMs !== undefined ? { pinnedAtMs: rs.pinnedAtMs } : {}),
+      ...(rs.tags !== undefined ? { tags: rs.tags } : {}),
+      origin: rs.origin,
+      status: rs.status,
+      engine: rs.config.engine,
+      turnCount: rs.turns.length,
+      lastSeq: rs.lastSeq,
+      ...(lastReplyAtMs !== undefined ? { lastReplyAtMs } : {}),
+      updatedAtMs: rs.updatedAtMs,
+    };
+  }
+
+  private toLeaseSummary(ls: LeaseState): LeaseSummary {
+    return {
+      id: ls.id,
+      owner: ls.owner,
+      workspaceId: ls.workspaceId,
+      strategy: ls.strategy,
+      status: ls.status,
+      ...(ls.mount ? { effectiveCwd: ls.mount.effectiveCwd } : {}),
+      lastSeq: ls.lastSeq,
+      updatedAtMs: ls.updatedAtMs,
+    };
+  }
+
+  private toCaseSummary(cs: CaseState): CaseSummary {
+    const workspaceId = cs.scope.kind === 'workspace' ? cs.scope.workspaceId : cs.defaultWorkspaceId;
+    const pendingAttentionCount = cs.nodes.filter(
+      (n) =>
+        n.draft ||
+        (n.kind === 'wait' && n.status === 'waiting') ||
+        n.status === 'awaiting_approval' ||
+        n.pendingProposal !== undefined,
+    ).length;
+    return {
+      id: cs.id,
+      title: cs.brief.title,
+      status: cs.status,
+      ...(workspaceId !== undefined ? { workspaceId } : {}),
+      workTypeId: cs.workTypeId,
+      canvasIsolation: cs.canvasIsolation,
+      nodeCount: cs.nodes.length,
+      draftCount: cs.nodes.filter((n) => n.draft).length,
+      pendingAttentionCount,
+      ...(cs.pinned !== undefined ? { pinned: cs.pinned } : {}),
+      ...(cs.pinnedAtMs !== undefined ? { pinnedAtMs: cs.pinnedAtMs } : {}),
+      ...(cs.tags !== undefined ? { tags: cs.tags } : {}),
+      lastSeq: cs.lastSeq,
+      updatedAtMs: cs.updatedAtMs,
+    };
+  }
+}
+
+export class InProcessStudioClient implements StudioClient {
+  constructor(private readonly host: AggregateHost) {}
+
+  dispatch(command: AnyCommand): Promise<CommandResult<DispatchAck>> {
+    return this.host.dispatch(command);
+  }
+
+  async getWork(workId: WorkId): Promise<CommandResult<WorkState>> {
+    const w = this.host.getWork(workId);
+    return w ? ok(w) : err(makeError('WORK_NOT_FOUND', `Work "${workId}" not found`));
+  }
+
+  async listWorks(): Promise<CommandResult<readonly WorkSummary[]>> {
+    return ok(this.host.listWorks());
+  }
+
+  async getRun(runId: RunId): Promise<CommandResult<RunState>> {
+    const r = this.host.getRun(runId);
+    return r ? ok(r) : err(makeError('RUN_NOT_FOUND', `Run "${runId}" not found`));
+  }
+
+  async listRuns(): Promise<CommandResult<readonly RunSummary[]>> {
+    return ok(this.host.listRuns());
+  }
+
+  deleteRun(runId: RunId): Promise<CommandResult<void>> {
+    return this.host.deleteRun(runId);
+  }
+
+  async getLease(leaseId: LeaseId): Promise<CommandResult<LeaseState>> {
+    const l = this.host.getLease(leaseId);
+    return l ? ok(l) : err(makeError('LEASE_NOT_FOUND', `Lease "${leaseId}" not found`));
+  }
+
+  async listLeases(): Promise<CommandResult<readonly LeaseSummary[]>> {
+    return ok(this.host.listLeases());
+  }
+
+  async getCase(caseId: CaseId): Promise<CommandResult<CaseState>> {
+    const c = this.host.getCase(caseId);
+    return c ? ok(c) : err(makeError('CASE_NOT_FOUND', `Case "${caseId}" not found`));
+  }
+
+  async listCases(): Promise<CommandResult<readonly CaseSummary[]>> {
+    return ok(this.host.listCases());
+  }
+
+  deleteCase(caseId: CaseId): Promise<CommandResult<void>> {
+    return this.host.deleteCase(caseId);
+  }
+
+  async getInbox(): Promise<CommandResult<readonly InboxItem[]>> {
+    return ok(this.host.getInbox());
+  }
+
+  async getStreamEvents(
+    streamId: StreamId,
+    afterSeq: number,
+  ): Promise<CommandResult<readonly EventEnvelope[]>> {
+    const events = await this.host.ports.eventStore.read(streamId, afterSeq);
+    return ok(events);
+  }
+
+  subscribe(
+    streamId: StreamId,
+    opts: { readonly afterSeq: number },
+    listener: (event: AnyEnvelope) => void,
+  ): Unsubscribe {
+    return this.host.subscribe(streamId, opts, listener);
+  }
+
+  subscribeWorks(listener: (change: WorkSummaryChange) => void): Unsubscribe {
+    return this.host.subscribeList('works', listener as never);
+  }
+
+  subscribeStream(
+    turnId: TurnId,
+    opts: { readonly fromOffset: number },
+    listener: (frames: readonly StreamFrame[]) => void,
+  ): Unsubscribe {
+    return this.host.streamHub.subscribe(turnId, opts.fromOffset, listener);
+  }
+
+  subscribeList(
+    kind: 'works' | 'runs' | 'leases' | 'cases',
+    listener: (change: { readonly kind: string; readonly items: readonly unknown[] }) => void,
+  ): Unsubscribe {
+    return this.host.subscribeList(kind, listener);
+  }
+
+  subscribeInbox(listener: (items: readonly InboxItem[]) => void): Unsubscribe {
+    return this.host.subscribeInbox(listener);
+  }
+
+  subscribeLocks(listener: (snapshot: LockSnapshot) => void): Unsubscribe {
+    return this.host.subscribeLocks(listener);
+  }
+}

@@ -1,0 +1,276 @@
+import type { Attachment, BlobRef } from '../kernel/blob.js';
+import type {
+  AgentId,
+  CaseId,
+  LeaseId,
+  NodeId,
+  RequestId,
+  RunId,
+  TurnId,
+  WorkId,
+  WorkspaceId,
+} from '../kernel/brand.js';
+import type { StudioError } from '../kernel/error.js';
+import type { LogRef } from '../kernel/stream.js';
+
+export type EngineId = 'agy' | 'cursor' | 'codebuddy' | 'codex' | 'native';
+
+export type ExternalCliEngineId = 'agy' | 'cursor' | 'codebuddy' | 'codex';
+
+export const EXTERNAL_CLI_ENGINES: readonly ExternalCliEngineId[] = ['agy', 'cursor', 'codebuddy', 'codex'];
+
+export interface EngineModelOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+export type CliToolAction = 'install' | 'update';
+export type CodebuddyLoginMethod = 'iOA' | 'internal' | 'external';
+export type CodebuddyApiKeyEnv = 'ioa' | 'internal' | 'cloudhosted' | 'selfhosted' | '';
+
+export interface EngineAuthStatus {
+  readonly engine: ExternalCliEngineId;
+  readonly installed: boolean;
+  readonly loggedIn: boolean;
+  readonly account: string;
+  readonly detail: string;
+  readonly apiKeyConfigured: boolean;
+  readonly apiKeyEnv?: string;
+  readonly loginJobId?: string;
+  readonly checkedAt: number;
+}
+
+export type CliJobKind = 'install' | 'update' | 'login';
+export type CliJobStatus = 'running' | 'done' | 'error';
+
+export interface CliJob {
+  readonly id: string;
+  readonly key: string;
+  readonly engine: ExternalCliEngineId;
+  readonly kind: CliJobKind;
+  readonly label: string;
+  readonly command: string;
+  readonly status: CliJobStatus;
+  readonly exitCode: number | null;
+  readonly log: string;
+  readonly urls: readonly string[];
+  readonly acceptsInput?: boolean;
+  readonly startedAt: number;
+  readonly endedAt?: number;
+}
+
+export interface EngineModelsResult {
+  readonly engine: EngineId;
+  readonly models: readonly string[];
+  readonly modelOptions: readonly EngineModelOption[];
+  readonly defaultModel?: string;
+}
+
+export type PermissionMode = 'read_only' | 'auto' | 'ask';
+
+export type ToolCategory = 'look' | 'edit' | 'shell' | 'todo' | 'other';
+
+export interface PermissionRule {
+  readonly match: {
+    readonly category?: ToolCategory;
+    readonly tool?: string;
+  };
+  readonly action: 'allow' | 'deny' | 'ask';
+}
+
+export interface PermissionPolicy {
+  readonly mode: PermissionMode;
+  readonly rules?: readonly PermissionRule[];
+}
+
+export interface EngineCapabilities {
+  readonly resume: boolean;
+  readonly permissionModes: readonly PermissionMode[];
+  readonly toolFilter: 'fine' | 'coarse' | 'none';
+  readonly systemPrompt: 'native' | 'fold_into_prompt';
+  readonly images: 'native' | 'via_file' | 'none';
+  readonly mcp: 'native' | 'via_assets_sync';
+}
+
+export interface EngineAuthInfo {
+  readonly status: 'authenticated' | 'unauthenticated' | 'unknown';
+  readonly account?: string;
+  readonly detail: string;
+  readonly loginHint?: string;
+}
+
+export interface EngineStatus {
+  readonly id: EngineId;
+  readonly available: boolean;
+  readonly version?: string;
+  readonly path?: string;
+  readonly models: readonly string[];
+  readonly modelOptions?: readonly EngineModelOption[];
+  readonly defaultModel?: string;
+  readonly configuredDefaultModel?: string;
+  readonly resolvedDefaultModel?: string;
+  readonly aliases?: Readonly<Record<string, string>>;
+  readonly capabilities: EngineCapabilities;
+  readonly reason?: string;
+  readonly auth?: EngineAuthInfo;
+  readonly latestVersion?: string;
+  readonly hasUpdate?: boolean;
+  readonly installCommand?: string;
+  readonly updateCommand?: string;
+  readonly activeJobId?: string;
+  readonly runningRunCount?: number;
+}
+
+export type RunOrigin =
+  | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId }
+  | { readonly kind: 'lease'; readonly leaseId: LeaseId }
+  | { readonly kind: 'chat'; readonly agentId: AgentId; readonly workspaceId: WorkspaceId }
+  | { readonly kind: 'assistant'; readonly caseId: CaseId; readonly agentId: AgentId };
+
+export interface RunConfig {
+  readonly engine: EngineId;
+  readonly cwd: string;
+  readonly capabilities: EngineCapabilities;
+  readonly systemPrompt?: BlobRef;
+  readonly workspaceId?: WorkspaceId;
+  readonly leaseId?: LeaseId | null;
+  readonly model?: string;
+  readonly permission?: PermissionPolicy;
+}
+
+export type TurnStatus = 'running' | 'completed' | 'failed' | 'aborted' | 'interrupted';
+
+export type Part =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'reasoning'; readonly text: string }
+  | {
+      readonly kind: 'tool';
+      readonly id: string;
+      readonly name: string;
+      readonly category: ToolCategory;
+      readonly input?: string;
+      readonly output?: string;
+      readonly status: 'ok' | 'error' | 'unknown';
+    }
+  | { readonly kind: 'log'; readonly stream: 'stderr'; readonly text: string };
+
+export interface Transcript {
+  readonly turnId: TurnId;
+  readonly parts: readonly Part[];
+}
+
+export interface TokenUsage {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly totalTokens?: number;
+}
+
+export type TurnOrigin =
+  | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId; readonly attempt: number }
+  | { readonly kind: 'lease'; readonly leaseId: LeaseId }
+  | { readonly kind: 'chat' }
+  | { readonly kind: 'assistant'; readonly caseId: CaseId };
+
+export interface TurnRecord {
+  readonly turnId: TurnId;
+  readonly index: number;
+  readonly origin: TurnOrigin;
+  readonly status: TurnStatus;
+  readonly session: 'new' | 'resumed';
+  readonly model: string;
+  readonly permission: PermissionPolicy;
+  readonly inputRef: BlobRef;
+  readonly images?: readonly Attachment[];
+  readonly startedAtMs: number;
+  readonly endedAtMs?: number;
+  readonly summary?: string;
+  readonly usage?: TokenUsage;
+  readonly logRef?: LogRef;
+  readonly transcriptRef?: BlobRef;
+  readonly error?: StudioError;
+}
+
+export interface PermissionRequest {
+  readonly requestId: RequestId;
+  readonly turnId: TurnId;
+  readonly tool: string;
+  readonly category: ToolCategory;
+  readonly summary: string;
+}
+
+export type RunStatus = 'idle' | 'running' | 'awaiting_permission' | 'closed';
+
+export interface RunState {
+  readonly id: RunId;
+  readonly title: string;
+  readonly pinned?: boolean;
+  readonly pinnedAtMs?: number;
+  readonly tags?: readonly string[];
+  readonly origin: RunOrigin;
+  readonly config: RunConfig;
+  readonly sessionId: string | null;
+  readonly status: RunStatus;
+  readonly turns: readonly TurnRecord[];
+  readonly activeTurnId: TurnId | null;
+  readonly redirects: Readonly<Record<TurnId, RunId>>;
+  readonly pendingPermission: PermissionRequest | null;
+  readonly lastSeq: number;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface RunSummary {
+  readonly id: RunId;
+  readonly title: string;
+  readonly pinned?: boolean;
+  readonly pinnedAtMs?: number;
+  readonly tags?: readonly string[];
+  readonly origin: RunOrigin;
+  readonly status: RunStatus;
+  readonly engine: EngineId;
+  readonly turnCount: number;
+  readonly lastSeq: number;
+  readonly lastReplyAtMs?: number;
+  readonly updatedAtMs: number;
+}
+
+export type InboxItem =
+  | {
+      readonly kind: 'gate';
+      readonly id: string;
+      readonly workId: WorkId;
+      readonly workTitle: string;
+      readonly nodeId: NodeId;
+      readonly nodeName: string;
+      readonly attempt: number;
+      readonly summary?: string;
+      readonly createdAtMs: number;
+    }
+  | {
+      readonly kind: 'permission';
+      readonly id: string;
+      readonly runId: RunId;
+      readonly turnId: TurnId;
+      readonly requestId: RequestId;
+      readonly tool: string;
+      readonly category: ToolCategory;
+      readonly summary: string;
+      readonly createdAtMs: number;
+    }
+  | {
+      readonly kind: 'wait';
+      readonly id: string;
+      readonly caseId: string;
+      readonly caseNodeId: string;
+      readonly label: string;
+      readonly reason: string;
+      readonly createdAtMs: number;
+    }
+  | {
+      readonly kind: 'draft';
+      readonly id: string;
+      readonly caseId: string;
+      readonly caseNodeId: string;
+      readonly title: string;
+      readonly createdAtMs: number;
+    };

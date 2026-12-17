@@ -1,0 +1,25 @@
+{
+  "name": "@nan-studio/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "nan": "./dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@nan-studio/protocol": "workspace:*",
+    "@nan-studio/client": "workspace:*",
+    "@nan-studio/engine": "workspace:*",
+    "@nan-studio/runtime": "workspace:*",
+    "@nan-studio/server": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

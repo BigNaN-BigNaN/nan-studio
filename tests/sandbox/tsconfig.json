@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "lib": ["ES2024"],
+    "types": ["node"]
+  },
+  "references": [
+    { "path": "../../packages/protocol" },
+    { "path": "../../packages/sys-ops" },
+    { "path": "../../packages/client" }
+  ],
+  "include": ["src/**/*.ts"]
+}

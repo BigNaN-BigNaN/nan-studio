@@ -1,0 +1,195 @@
+import {
+  asAgentId,
+  asCaseId,
+  asRunId,
+  asWorkId,
+  asWorkspaceId,
+  type CaseSummary,
+  type RunSummary,
+  type WorkSummary,
+  type WorkspaceConfig,
+} from '@nan-studio/protocol';
+import { describe, expect, it } from 'vitest';
+import {
+  buildStatusGroupedSidebar,
+  buildUnifiedTaskItems,
+  buildWorkspaceGroupedSidebar,
+  collectUnifiedTags,
+  DEFAULT_SIDEBAR_PREFS,
+  filterTasksByTag,
+} from './taskSidebarModel.js';
+
+describe('taskSidebarModel', () => {
+  const ws1: WorkspaceConfig = {
+    id: asWorkspaceId('ws-alpha'),
+    title: 'nan-studio-repo',
+    alias: '主仓别名',
+    rootPath: 'D:/repo',
+    isolation: 'worktree',
+  };
+  const ws2: WorkspaceConfig = {
+    id: asWorkspaceId('ws-beta'),
+    title: 'docs-repo',
+    rootPath: 'D:/docs',
+    isolation: 'serial',
+  };
+
+  const sampleCases: readonly CaseSummary[] = [
+    {
+      id: asCaseId('case-wait'),
+      title: '规划图待拍板',
+      status: 'active',
+      workspaceId: ws1.id,
+      canvasIsolation: 'parallel',
+      nodeCount: 3,
+      draftCount: 1,
+      pendingAttentionCount: 1,
+      lastSeq: 5,
+      updatedAtMs: 1000,
+    },
+    {
+      id: asCaseId('case-done-pinned'),
+      title: '已完成但置顶的规划图',
+      status: 'done',
+      workspaceId: ws2.id,
+      canvasIsolation: 'direct',
+      nodeCount: 2,
+      draftCount: 0,
+      pinned: true,
+      pinnedAtMs: 900,
+      tags: ['发布'],
+      lastSeq: 4,
+      updatedAtMs: 900,
+    },
+  ];
+
+  const sampleWorks: readonly WorkSummary[] = [
+    {
+      id: asWorkId('work-child-in-case'),
+      title: '规划图内部子轻度流（不应出现在侧栏）',
+      status: 'running',
+      workspaceId: ws1.id,
+      caseId: asCaseId('case-wait'),
+      flowProfile: 'lite',
+      activeNodeNames: ['step1'],
+      lastSeq: 2,
+      updatedAtMs: 5000,
+    },
+    {
+      id: asWorkId('work-standalone-done'),
+      title: '已完成独立轻度流',
+      status: 'completed',
+      workspaceId: ws1.id,
+      flowProfile: 'lite',
+      activeNodeNames: [],
+      tags: ['排障'],
+      lastSeq: 4,
+      updatedAtMs: 4000,
+    },
+    {
+      id: asWorkId('work-standalone-active'),
+      title: '运行中独立轻度流',
+      status: 'running',
+      workspaceId: ws2.id,
+      flowProfile: 'lite',
+      activeNodeNames: ['build'],
+      lastSeq: 3,
+      updatedAtMs: 3500,
+    },
+  ];
+
+  const sampleRuns: readonly RunSummary[] = [
+    {
+      id: asRunId('run-chat-1'),
+      title: '单聊最新回复',
+      origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws2.id },
+      status: 'idle',
+      engine: 'codex',
+      turnCount: 2,
+      lastSeq: 6,
+      lastReplyAtMs: 4500,
+      updatedAtMs: 4200,
+      tags: ['排障'],
+    },
+    {
+      id: asRunId('run-chat-older'),
+      title: '较早单聊',
+      origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+      status: 'idle',
+      engine: 'codex',
+      turnCount: 1,
+      lastSeq: 3,
+      lastReplyAtMs: 1200,
+      updatedAtMs: 1200,
+    },
+  ];
+
+  it('defaults to status grouping with showCompleted=false, hides child Works, and retains pinned completed items', () => {
+    expect(DEFAULT_SIDEBAR_PREFS).toEqual({ groupBy: 'status', showCompleted: false });
+
+    const items = buildUnifiedTaskItems({
+      cases: sampleCases,
+      works: sampleWorks,
+      runs: sampleRuns,
+      inbox: [],
+      leases: [],
+    });
+
+    // Child work inside case MUST be excluded
+    expect(items.some((i) => i.id === 'work-child-in-case')).toBe(false);
+
+    const statusHidden = buildStatusGroupedSidebar(items, { showCompleted: false });
+    expect(statusHidden.pinned.map((i) => i.id)).toEqual(['case-done-pinned']);
+    expect(statusHidden.waiting.map((i) => i.id)).toEqual(['case-wait']);
+    expect(statusHidden.active.map((i) => i.id)).toEqual(['work-standalone-active']);
+    // Newest reply/progress floats to top
+    expect(statusHidden.waitingRule.map((i) => i.id)).toEqual(['run-chat-1', 'run-chat-older']);
+    // Completed unpinned work hidden when showCompleted=false
+    expect(statusHidden.history).toEqual([]);
+    expect(statusHidden.historyTotalCount).toBe(2);
+
+    const statusShown = buildStatusGroupedSidebar(items, { showCompleted: true });
+    expect(statusShown.history.map((i) => i.id)).toEqual(['work-standalone-done']);
+  });
+
+  it('groups by workspace with alias display, cross-workspace waiting, and per-card pinned+waiting hoisted', () => {
+    const items = buildUnifiedTaskItems({
+      cases: sampleCases,
+      works: sampleWorks,
+      runs: sampleRuns,
+      inbox: [],
+      leases: [],
+    });
+
+    const grouped = buildWorkspaceGroupedSidebar(items, [ws2, ws1], { showCompleted: false });
+    expect(grouped.waitingAll.map((i) => i.id)).toEqual(['case-wait']);
+    // ws1 has waiting task so it moves above ws2 even though ws2 was passed first
+    expect(grouped.groups[0]?.displayName).toBe('主仓别名');
+    expect(grouped.groups[0]?.hasWaiting).toBe(true);
+    expect(grouped.groups[0]?.items.map((i) => i.id)).toEqual(['case-wait', 'run-chat-older']);
+    // ws2 retains pinned completed item even when showCompleted=false
+    expect(grouped.groups[1]?.displayName).toBe('docs-repo');
+    expect(grouped.groups[1]?.items.map((i) => i.id)).toEqual([
+      'case-done-pinned',
+      'work-standalone-active',
+      'run-chat-1',
+    ]);
+  });
+
+  it('collects and filters unified tags across all task kinds', () => {
+    const items = buildUnifiedTaskItems({
+      cases: sampleCases,
+      works: sampleWorks,
+      runs: sampleRuns,
+      inbox: [],
+      leases: [],
+    });
+
+    const tags = collectUnifiedTags(items);
+    expect(tags).toEqual([
+      { tag: '排障', count: 2 },
+      { tag: '发布', count: 1 },
+    ]);
+    expect(filterTasksByTag(items, '排障').map((i) => i.id)).toEqual(['work-standalone-done', 'run-chat-1']);
+  });
+});

@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>M17 · IM 渠道扩展（本期不做）— NaN-Studio UML</title>
+<link rel="stylesheet" href="./uml-shared.css" />
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div>
+      <div class="crumb">docs/uml/17-channels-extensibility.html</div>
+      <h1>M17 · IM 渠道扩展（本期不做）</h1>
+      <p class="scope">仅飞书/企微等 IM。<strong>Hub 联邦已拆出 M18 本期做</strong>。权威：design/21（待收缩为仅 IM）。</p>
+    </div>
+    <div class="topbar-actions">
+      <a class="pill-btn" href="./index.html">总入口</a>
+      <button class="pill-btn" id="btnTheme">亮/暗</button>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="本页目录">
+    <a class="toc-home" href="./index.html">☰ 总入口</a>
+    <span class="toc-label">目录</span>
+    <div class="toc-links" id="sectionNav"></div>
+  </nav>
+
+  <div class="refs">
+    <a href="../design/21-channels-extensibility.md" target="_blank">21 渠道（待拆联邦）</a>
+    <a href="./18-hub-federation.html">M18 Hub 联邦（本期）</a>
+    <a href="../design/09-gateway-protocol.md" target="_blank">09 网关</a>
+  </div>
+
+  <section class="uml-section" id="sec-scope">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">1. 本期：IM 不做 · 联邦见 M18</h2>
+      <p class="sec-sub">D90 拆分：IM 延后；Hub+远端工作区进本期（research 已拍）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart LR
+  subgraph now ["本期"]
+    CLI["apps/cli"]
+    WEB["apps/web Hub"]
+    SC["StudioClient"]
+    HUB["M18 Hub 联邦"]
+    CLI --> SC
+    WEB --> SC
+    SC --> HUB
+  end
+  subgraph later ["日后"]
+    IM["ChannelAdapter\nfeishu wecom"]
+  end
+  SC --> GW["POST /api/commands WS"]
+  IM -.->|"未实现"| GW
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-adapter">
+    <div class="sec-header">
+      <span class="sec-badge">CLASS</span>
+      <h2 class="sec-title">2. <code>ChannelAdapter</code> 占位（仅 IM）</h2>
+      <p class="sec-sub"><code>channels: []</code>；非空 → CONFIG_FEATURE_UNAVAILABLE。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+classDiagram
+  class ChannelAdapter {
+    &lt;&lt;server&gt;&gt;
+    &lt;&lt;port&gt;&gt;
+    +id string
+    +start ctx stop
+    +send OutboundMessage
+  }
+  class ChannelContext {
+    &lt;&lt;protocol&gt;&gt;
+    +dispatch StudioClient
+    +notify OutboundMessage
+  }
+  class ChannelRegistry {
+    &lt;&lt;server&gt;&gt;
+    +channels empty
+  }
+  ChannelAdapter --> ChannelContext
+  ChannelRegistry ..> ChannelAdapter : 零实现类
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <div class="note rose"><strong>红线：</strong>禁止 Adapter → core / 直开 SQLite / 直改 worktree。</div>
+  </section>
+
+  <section class="uml-section" id="sec-path">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">3. 日后 IM 入站仍同路</h2>
+      <p class="sec-sub">映射为已有 Command；不新增 IM 专用聚合。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant AD as ChannelAdapter 日后
+  participant S as server
+  participant E as engine
+  AD->>S: assistant.chat case.* node.approve
+  S->>E: dispatch 同 CLI Web
+  E-->>S: DomainEvent
+  S-->>AD: notify 出站钩子
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-inv">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">4. 对象清单</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>对象</th><th>包/刻板</th><th>职责</th><th>出处</th></tr></thead>
+      <tbody>
+        <tr><td><code>ChannelAdapter</code></td><td>server port</td><td>IM 占位</td><td>21 §2</td></tr>
+        <tr><td><code>settings.channels</code></td><td>config</td><td>本期恒 []</td><td>21 §2.5</td></tr>
+        <tr><td>Hub 联邦</td><td>—</td><td><strong>迁出 M18</strong></td><td>research Hub</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="uml-section" id="sec-x">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">5. 跨模块接口</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>方向</th><th>符号</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>提供</td><td>占位端口</td><td>日后 IM</td></tr>
+        <tr><td>联邦</td><td>见 M18</td><td>本期交付面</td></tr>
+        <tr><td>BusyReport</td><td>04</td><td>IM 未来不计 busy</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+<script src="./vendor/mermaid.min.js"></script>
+<script src="./uml-shared.js"></script>
+<script>
+  initUmlPage({
+    activeModuleId: 'm17',
+    sections: [
+      { id: 'sec-scope', num: '1', label: '范围' },
+      { id: 'sec-adapter', num: '2', label: 'Adapter' },
+      { id: 'sec-path', num: '3', label: '日后入站' },
+      { id: 'sec-inv', num: '4', label: '对象清单' },
+      { id: 'sec-x', num: '5', label: '跨模块' }
+    ]
+  });
+</script>
+</body>
+</html>

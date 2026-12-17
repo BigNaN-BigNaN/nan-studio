@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"agy-fix-1"}
+{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Inspecting project"},{"type":"text","text":"Looking at src/"}]}}
+{"type":"tool_use","id":"t1","name":"read_file","input":{"path":"package.json"}}
+{"type":"tool_result","id":"t1","output":"{\"name\":\"demo\"}","is_error":false}
+{"type":"result","subtype":"success","session_id":"agy-fix-1","result":"AGY completed analysis","usage":{"input_tokens":120,"output_tokens":45}}

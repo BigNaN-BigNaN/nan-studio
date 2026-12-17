@@ -1,0 +1,663 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { RemoteStudioClient } from '@nan-studio/client';
+import { asCaseId, asNodeId, asWorkId, asWorkspaceId, type ServerInfo } from '@nan-studio/protocol';
+import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
+import { type Browser, chromium } from 'playwright';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+
+const sandboxes: TestSandbox[] = [];
+let browser: Browser | null = null;
+
+async function getBrowser(): Promise<Browser> {
+  if (browser) return browser;
+  for (const ch of ['chrome', 'msedge'] as const) {
+    try {
+      browser = await chromium.launch({ channel: ch, headless: true });
+      return browser;
+    } catch {
+      // try next channel
+    }
+  }
+  browser = await chromium.launch({ headless: true });
+  return browser;
+}
+
+async function waitForServer(home: string, timeoutMs = 12_000): Promise<ServerInfo> {
+  const p = join(home, 'server.json');
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (existsSync(p)) {
+      try {
+        const info = JSON.parse(readFileSync(p, 'utf8')) as ServerInfo;
+        const c = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+        const h = await c.hello();
+        c.dispose();
+        if (h.ok) return info;
+      } catch {
+        // retry
+      }
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Server failed at ${home}`);
+}
+
+async function mintRedeemUrl(info: ServerInfo): Promise<string> {
+  const res = await fetch(`http://${info.host}:${info.port}/api/auth/ticket`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  const body = (await res.json()) as { ticket: string };
+  return `http://${info.host}:${info.port}/auth/redeem?ticket=${encodeURIComponent(body.ticket)}`;
+}
+
+afterEach(async () => {
+  while (sandboxes.length > 0) {
+    await sandboxes.pop()!.dispose();
+  }
+});
+
+afterAll(async () => {
+  await browser?.close();
+});
+
+describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, multi-turn chat, ask & engine probe', () => {
+  it('completes full M1 Chinese Web journey without touching prod or defaulting to Canvas', async () => {
+    const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+    sandboxes.push(sb);
+    const mockLlm = await sb.startMockOpenAiServer();
+    const plainDir = sb.createPlainDir('my-plain-workspace', { 'hello.txt': 'world\n' });
+
+    const srv = sb.spawnServer({ env: { OPENAI_API_KEY: 'sk-web-m1' } });
+    const info = await waitForServer(sb.home);
+    const baseUrl = `http://${info.host}:${info.port}`;
+    const client = new RemoteStudioClient({ baseUrl, token: info.token });
+
+    // Configure native provider + ask agent on server
+    const snap = await client.getConfigSnapshot();
+    expect(snap.ok).toBe(true);
+    if (snap.ok) {
+      await client.putConfig(
+        'settings',
+        'settings',
+        JSON.stringify(
+          {
+            ...snap.value.settings,
+            providers: {
+              mock: {
+                id: 'mock',
+                protocol: 'openai_compatible',
+                baseUrl: mockLlm.baseUrl,
+                apiKeyEnv: `${'${'}env:OPENAI_API_KEY}`,
+                models: ['gpt-m1'],
+              },
+            },
+            engines: {
+              ...snap.value.settings.engines,
+              native: { provider: 'mock', defaultModel: 'gpt-m1' },
+            },
+          },
+          null,
+          2,
+        ),
+        snap.value.settingsEtag,
+      );
+      await client.putConfig(
+        'agents',
+        'native-asker',
+        '---\nschemaVersion: 1\nname: 原生问答助手\nengine: native\nmodel: gpt-m1\npermission: ask\n---\n你是中文全能助手。\n',
+        '*',
+      );
+    }
+
+    const b = await getBrowser();
+    const ctx = await b.newContext();
+    const page = await ctx.newPage();
+
+    // 1. Open root URL -> Chinese UI, slim left rail, no Federation, lands on Settings -> Workspaces (not Canvas)
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId('studio-app').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('nav-work').textContent()).toContain('工作');
+    expect(await page.getByTestId('nav-agents').textContent()).toContain('智能体');
+    expect(await page.getByTestId('nav-settings').textContent()).toContain('设置');
+    expect(await page.getByTestId('nav-federation').count()).toBe(0);
+    expect(await page.getByTestId('runtime-canvas-shell').count()).toBe(0);
+
+    await page.getByTestId('settings-view').waitFor({ state: 'visible' });
+    await page.getByTestId('workspaces-view').waitFor({ state: 'visible' });
+    await page.getByTestId('workspaces-empty-state').waitFor({ state: 'visible' });
+
+    // 2. Open in-app directory browser modal -> real /api/workspaces/browse -> pick -> auto-inspect -> set alias -> init <root>/.ns/
+    await page.route('**/api/workspaces/browse', async (route) => {
+      const reqUrl = new URL(route.request().url());
+      if (!reqUrl.searchParams.has('path')) {
+        reqUrl.searchParams.set('path', dirname(plainDir));
+        await route.continue({ url: reqUrl.toString() });
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByTestId('workspace-pick-dir-btn').click();
+    await page.getByTestId('dir-picker-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('dir-picker-choose-my-plain-workspace').click();
+    await page.getByTestId('dir-picker-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('workspace-inspect-preview').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('workspace-selected-path').textContent()).toContain(plainDir);
+    expect(await page.getByTestId('workspace-inspect-preview').textContent()).toContain('普通目录（非 Git）');
+    await page.getByTestId('workspace-alias-input').fill('核心项目');
+
+    await page.getByTestId('workspace-submit-btn').click();
+    await page.getByTestId('workspace-card-my-plain-workspace').waitFor({ state: 'visible' });
+    const wsCardText = await page.getByTestId('workspace-card-my-plain-workspace').textContent();
+    expect(wsCardText).toContain('.ns 已就绪');
+    expect(wsCardText).toContain('核心项目');
+    expect(await page.getByTestId('topbar-workspace-btn').textContent()).toContain('核心项目');
+    expect(await page.getByTestId('studio-statusbar').textContent()).toContain('核心项目');
+    expect(existsSync(join(plainDir, '.ns', 'README.md'))).toBe(true);
+
+    // 3. Agents Center -> verify 0 builtin agents (only pre-seeded native-asker), create custom developer agent -> unconfigured default warning + assets viewer + override guide -> click "新对话"
+    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
+    for (const id of ['researcher', 'developer', 'reviewer', 'orchestrator']) {
+      expect(await page.getByTestId(`agent-item-${id}`).count()).toBe(0);
+    }
+    await page.getByTestId('agent-create-btn').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('agent-edit-id-input').fill('developer');
+    await page.getByTestId('agent-edit-name-input').fill('自建工程师');
+    await page.getByTestId('agent-edit-engine-select').selectOption('codex');
+    await page.getByTestId('agent-edit-save-btn').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('agent-item-developer').waitFor({ state: 'visible' });
+
+    await page.getByTestId('agent-item-developer').click();
+    await page.getByTestId('agent-engine-default-warning').waitFor({ state: 'visible' });
+    await page.getByTestId('asset-content-viewer').waitFor({ state: 'visible' });
+    await page.getByTestId('assets-override-guide').waitFor({ state: 'visible' });
+
+    // Launch a new chat overriding engine to agy
+    await page.getByTestId('agent-chat-engine-select').selectOption('agy');
+    await page.getByTestId('agent-start-chat-btn').click();
+
+    // 4. Multi-turn chat in ChatView (agy) via unified ConversationTranscript
+    await page.getByTestId('chat-view').waitFor({ state: 'visible' });
+    await page.getByTestId('chat-input').fill('你好 AGY，第一轮');
+    await page.getByTestId('chat-send-btn').click();
+    await page.waitForFunction(
+      () => (document.body.textContent ?? '').includes('AGY turn complete'),
+      undefined,
+      {
+        timeout: 10_000,
+      },
+    );
+    expect(await page.getByTestId('conv-assistant-turn').count()).toBeGreaterThan(0);
+
+    await page.getByTestId('chat-input').fill('继续第二轮');
+    await page.getByTestId('chat-send-btn').click();
+    await page.waitForFunction(
+      () => (document.body.textContent ?? '').includes('AGY resumed complete'),
+      undefined,
+      {
+        timeout: 10_000,
+      },
+    );
+
+    // 5. Native agent Ask permission UI flow (Allow) launched via unified LaunchTaskModal
+    await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
+    await page.getByTestId('sidebar-new-task-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('launch-mode-chat').click();
+    await page.getByTestId('launch-chat-agent-select').selectOption('native-asker');
+    await page.getByTestId('launch-chat-engine-select').selectOption('');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(250);
+    await page.getByTestId('chat-input').fill('请执行 trigger-ask 测试授权');
+    await page.getByTestId('chat-send-btn').click();
+
+    await page.getByTestId('chat-permission-card').waitFor({ state: 'visible', timeout: 10_000 });
+    await page.getByTestId('chat-permission-allow-btn').click();
+    await page.waitForFunction(
+      () => (document.body.textContent ?? '').includes('工具执行结果已处理'),
+      undefined,
+      {
+        timeout: 10_000,
+      },
+    );
+
+    // 6. Settings -> Engines sub-tab -> Probe all engines, configure alias & star default, verify auth status, model list & refresh, and update modal + login job panel
+    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('settings-view').waitFor({ state: 'visible' });
+    await page.getByTestId('settings-tab-engines').click();
+    await page.getByTestId('engines-probe-btn').click();
+    await page.waitForTimeout(600);
+    for (const engId of ['agy', 'cursor', 'codebuddy', 'codex', 'native']) {
+      expect(await page.getByTestId(`engine-card-${engId}`).textContent()).toContain('已就绪');
+    }
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="engine-auth-badge-cursor"]')?.textContent ?? '').includes(
+          '已登录',
+        ),
+      undefined,
+      { timeout: 10_000 },
+    );
+    await page.getByTestId('engine-models-refresh-agy').click();
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="engine-card-agy"]')?.textContent ?? '').includes(
+          'claude-sonnet-4-5',
+        ),
+      undefined,
+      { timeout: 10_000 },
+    );
+
+    // Add alias fast -> claude-sonnet-4-5 on agy, star as default -> persists defaultModel: "@fast"
+    await page.getByTestId('engine-alias-add-btn-agy').click();
+    await page.getByTestId('engine-alias-name-input-agy').fill('fast');
+    await page.getByTestId('engine-alias-target-input-agy').fill('claude-sonnet-4-5');
+    await page.getByTestId('engine-alias-save-btn-agy').click();
+    await page.getByTestId('engine-alias-row-agy-fast').waitFor({ state: 'visible' });
+    await page.getByTestId('engine-alias-star-agy-fast').click();
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="engine-default-status-agy"]')?.textContent ?? '').includes(
+          'claude-sonnet-4-5',
+        ),
+      undefined,
+      { timeout: 10_000 },
+    );
+    const afterSettingsSnap = await client.getConfigSnapshot();
+    expect(afterSettingsSnap.ok).toBe(true);
+    if (afterSettingsSnap.ok) {
+      expect(afterSettingsSnap.value.settings.engines['agy']?.defaultModel).toBe('@fast');
+      expect(afterSettingsSnap.value.settings.engines['agy']?.aliases?.['fast']).toBe('claude-sonnet-4-5');
+    }
+
+    // Open update confirmation modal for cursor and start update job
+    await page.getByTestId('engine-update-btn-cursor').click();
+    await page.getByTestId('engine-confirm-modal').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('engine-confirm-modal').textContent()).toContain('cursor-agent update');
+    await page.getByTestId('engine-confirm-submit-btn').click();
+    await page.getByTestId('engine-confirm-modal').waitFor({ state: 'hidden' });
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="engine-card-cursor"]')?.textContent ?? '').includes('已完成'),
+      undefined,
+      { timeout: 10_000 },
+    );
+
+    // Verify LaunchTaskModal ModelSelect lists @fast (✦ fast → claude-sonnet-4-5) and detected CLI models, and persists @fast
+    await page.getByTestId('nav-work').click();
+    await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
+    await page.getByTestId('sidebar-new-task-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('launch-mode-chat').click();
+    await page.getByTestId('launch-chat-engine-select').selectOption('agy');
+    const modelSelectText = await page.getByTestId('launch-chat-model-input').textContent();
+    expect(modelSelectText).toContain('Claude Sonnet 4.5');
+    expect(modelSelectText).toContain('✦ fast → claude-sonnet-4-5');
+    await page.getByTestId('launch-chat-model-input').selectOption('@fast');
+    expect(await page.getByTestId('launch-chat-model-input').inputValue()).toBe('@fast');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
+
+    // 9. Assets Center deep flow: system-strategy toggle -> create Prompt with slots -> Agent capsule ref -> CLI Unified Diff sync
+    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
+
+    await page.getByTestId('hub-tab-assets').click();
+    await page.getByTestId('toggle-system-prompts').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('asset-row-prompts-orchestrator-qa').count()).toBe(0);
+    await page.getByTestId('toggle-system-prompts').check();
+    await page.getByTestId('asset-row-prompts-orchestrator-qa').waitFor({ state: 'visible' });
+
+    // Create a parameterized Prompt asset in workspace layer
+    await page.getByTestId('asset-kind-tab-prompts').click();
+    await page.getByTestId('asset-create-btn').click();
+    await page.getByTestId('asset-detail-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('asset-edit-id-input').fill('e2e-review');
+    await page.getByTestId('asset-edit-title-input').fill('E2E 审查模板');
+    await page.getByTestId('asset-edit-save-btn').click();
+    await page.getByTestId('asset-detail-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('asset-row-prompts-e2e-review').waitFor({ state: 'visible' });
+
+    // Switch to Agents tab, derive/edit developer, insert Prompt reference capsule with args, and verify expanded preview
+    await page.getByTestId('hub-tab-agents').click();
+    await page.getByTestId('agent-edit-btn-developer').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('agent-insert-prompt-btn').click();
+    await page.getByTestId('prompt-insert-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('prompt-pick-e2e-review').click();
+    await page.getByTestId('prompt-arg-input-0').fill('安全架构师');
+    await page.getByTestId('prompt-arg-input-1').fill('鉴权与边界');
+    await page.getByTestId('prompt-insert-confirm-btn').click();
+    await page.getByTestId('prompt-insert-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('agent-edit-save-btn').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
+
+    await page.getByTestId('agent-item-developer').click();
+    const expandedPreviewText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
+    expect(expandedPreviewText).toContain('安全架构师');
+    expect(expandedPreviewText).toContain('鉴权与边界');
+    const devRowText = await page.getByTestId('agent-item-developer').textContent();
+    expect(devRowText).toContain('工作区');
+
+    // Open CLI Asset Sync modal, generate Unified Diff preview, and apply
+    await page.getByTestId('hub-tab-assets').click();
+    await page.getByTestId('asset-kind-tab-all').click();
+    await page.getByTestId('assets-cli-sync-btn').click();
+    await page.getByTestId('cli-sync-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('cli-sync-preview-btn').click();
+    await page.getByTestId('cli-sync-apply-btn').waitFor({ state: 'visible' });
+    const diffText = await page
+      .getByTestId('cli-sync-modal')
+      .locator('.nan-diff-block')
+      .first()
+      .textContent();
+    expect(diffText).toContain('+');
+    await page.getByTestId('cli-sync-apply-btn').click();
+    await page.getByTestId('cli-sync-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
+
+    // 10. Assistant Settings & Prompt Assembly Blocks inside Agent Center -> preview includes planning blocks & workspace context -> start chat & delete run in UI
+    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
+    await page.getByTestId('hub-tab-assistant').click();
+    await page.getByTestId('assistant-settings-view').waitFor({ state: 'visible' });
+    await page.getByTestId('assistant-preview-sections').waitFor({ state: 'visible', timeout: 10_000 });
+    const previewSectionsText = await page.getByTestId('assistant-preview-sections').textContent();
+    expect(previewSectionsText).toContain('智能体与 Prompt 资产规划规范');
+    expect(previewSectionsText).toContain('轻量流');
+
+    await page.getByTestId('assistant-start-chat-btn').click();
+    await page.getByTestId('chat-view').waitFor({ state: 'visible' });
+    await page.getByTestId('chat-delete-btn').click();
+    await page.getByTestId('chat-delete-confirm-btn').click();
+    await page.waitForTimeout(300);
+
+    await ctx.close();
+    client.dispose();
+    await srv.kill();
+  }, 60_000);
+
+  it('supports Rider/VS Code shortcuts, full custom context menu, command palette, status bar, and keymap customization', async () => {
+    const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+    sandboxes.push(sb);
+    sb.createPlainDir('keymap-ws', { 'readme.md': 'hello\n' });
+
+    const srv = sb.spawnServer();
+    const info = await waitForServer(sb.home);
+    const b = await getBrowser();
+    const ctx = await b.newContext();
+    const page = await ctx.newPage();
+
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId('studio-app').waitFor({ state: 'visible' });
+    await page.getByTestId('studio-statusbar').waitFor({ state: 'visible' });
+
+    // 1. Right-click anywhere opens custom context menu; Escape closes it
+    await page.getByTestId('workspaces-view').click({ button: 'right', position: { x: 40, y: 40 } });
+    await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.getByTestId('studio-context-menu').waitFor({ state: 'hidden' });
+
+    // Shift + Right-Click yields to browser native menu (custom menu must remain hidden)
+    await page.getByTestId('workspaces-view').click({
+      button: 'right',
+      modifiers: ['Shift'],
+      position: { x: 40, y: 40 },
+    });
+    expect(await page.getByTestId('studio-context-menu').count()).toBe(0);
+
+    // 2. Rider/VS Code view navigation shortcuts: Alt+2 -> Agents, Alt+3 -> Work, Alt+1 -> Workspaces (inside Settings)
+    await page.keyboard.press('Alt+2');
+    await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
+    await page.keyboard.press('Alt+3');
+    await page.getByTestId('work-shell').waitFor({ state: 'visible' });
+    await page.keyboard.press('Alt+1');
+    await page.getByTestId('workspaces-view').waitFor({ state: 'visible' });
+
+    // 3. Ctrl+Shift+P opens Command Palette and executes command
+    await page.keyboard.press('Control+Shift+P');
+    await page.getByTestId('command-palette').waitFor({ state: 'visible' });
+    await page.getByTestId('command-palette-input').fill('切换到智能体中心');
+    await page.keyboard.press('Enter');
+    await page.getByTestId('command-palette').waitFor({ state: 'hidden' });
+    await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
+
+    // 4. Double Shift opens Search Everywhere
+    await page.keyboard.press('Shift');
+    await page.keyboard.press('Shift');
+    await page.getByTestId('command-palette').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.getByTestId('command-palette').waitFor({ state: 'hidden' });
+
+    // 5. Two-stroke chord Ctrl+K Ctrl+S shows chord hint and jumps to Keymap settings
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('statusbar-chord-hint').waitFor({ state: 'visible' });
+    await page.keyboard.press('Control+s');
+    await page.getByTestId('settings-keymap-panel').waitFor({ state: 'visible' });
+
+    // 6. Keymap recorder: rejects browser-reserved Ctrl+W, accepts Alt+Shift+R, persists across reload
+    await page.getByTestId('keymap-edit-app.refresh').click();
+    await page.getByTestId('keymap-recorder').waitFor({ state: 'visible' });
+    await page.keyboard.press('Control+w');
+    await page.getByTestId('keymap-reserved-error').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('keymap-recorder-save').isDisabled()).toBe(true);
+
+    await page.getByRole('button', { name: '重新录制' }).click();
+    await page.keyboard.press('Alt+Shift+R');
+    expect(await page.getByTestId('keymap-recorder-save').isDisabled()).toBe(false);
+    await page.getByTestId('keymap-recorder-save').click();
+    await page.getByTestId('keymap-recorder').waitFor({ state: 'hidden' });
+    expect(await page.getByTestId('keymap-row-app.refresh').textContent()).toContain('Alt+Shift+R');
+
+    // Reload page and confirm custom binding persists in localStorage
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.keyboard.press('Alt+5');
+    await page.getByTestId('settings-tab-appearance').click();
+    await page.getByTestId('settings-keymap-panel').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('keymap-row-app.refresh').textContent()).toContain('Alt+Shift+R');
+
+    await ctx.close();
+    await srv.kill();
+  }, 60_000);
+
+  it('supports unified task sidebar (chat/work/case stages, excludes child works), workspace alias, inline meta tracking, and sidebar settings filters', async () => {
+    const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+    sandboxes.push(sb);
+    const repoDir = await sb.createGitRepo('sidebar-repo', {
+      initialFiles: { 'index.ts': 'export const ok = true;\n' },
+    });
+
+    const srv = sb.spawnServer();
+    const info = await waitForServer(sb.home);
+    const client = new RemoteStudioClient({
+      baseUrl: `http://${info.host}:${info.port}`,
+      token: info.token,
+    });
+
+    const wsId = asWorkspaceId('ws-pay');
+    const snap = await client.getConfigSnapshot();
+    expect(snap.ok).toBe(true);
+    if (snap.ok) {
+      await client.putConfig(
+        'workspaces',
+        'workspaces',
+        JSON.stringify({
+          schemaVersion: 1,
+          activeWorkspaceId: wsId,
+          workspaces: [
+            {
+              id: wsId,
+              title: 'payment-gateway-repo',
+              alias: '支付中台',
+              rootPath: repoDir,
+              isolation: 'worktree',
+            },
+          ],
+        }),
+        snap.value.workspacesEtag,
+      );
+      await client.putConfig(
+        'agents',
+        'helper',
+        '---\nschemaVersion: 1\nname: 工程助手\nengine: agy\n---\n全能帮手。\n',
+        '*',
+      );
+    }
+
+    // Seed a completed standalone work, plus a Case with a child work (child work must stay excluded from sidebar)
+    const doneWorkId = asWorkId('work-done');
+    await client.dispatch({
+      type: 'work.create',
+      workId: doneWorkId,
+      title: '已完成轻度流',
+      goal: 'Completed standalone work',
+      workspaceId: wsId,
+      source: {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('step1'),
+            name: 'DoneStep',
+            executor: { kind: 'simulated' },
+            workspace: wsId,
+          },
+        ],
+      },
+    });
+    await client.dispatch({ type: 'work.start', workId: doneWorkId });
+    for (let i = 0; i < 30; i++) {
+      const w = await client.getWork(doneWorkId);
+      if (w.ok && w.value.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    const childCaseId = asCaseId('case-with-child');
+    await client.dispatch({
+      type: 'case.create',
+      caseId: childCaseId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: '含子工作规划图',
+      goal: 'Verify child work is excluded from sidebar',
+    });
+    await client.dispatch({
+      type: 'case.branch_add',
+      caseId: childCaseId,
+      kind: 'work',
+      title: '子工作不应出现在侧栏',
+      goal: 'Child work inside case',
+      draft: false,
+    });
+    let childWorkId: ReturnType<typeof asWorkId> | undefined;
+    for (let i = 0; i < 30; i++) {
+      const cRes = await client.getCase(childCaseId);
+      const wn = cRes.ok ? cRes.value.nodes.find((n) => n.kind === 'work' && n.workId) : undefined;
+      if (wn?.workId) {
+        childWorkId = wn.workId;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(childWorkId).toBeDefined();
+
+    const b = await getBrowser();
+    const ctx = await b.newContext();
+    const page = await ctx.newPage();
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId('studio-app').waitFor({ state: 'visible' });
+    await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
+
+    // Child work inside a Case must NEVER appear in the sidebar (even though it exists in listWorks)
+    const worksRes = await client.listWorks();
+    expect(worksRes.ok).toBe(true);
+    if (worksRes.ok && childWorkId) {
+      const childSummary = worksRes.value.find((w) => w.id === childWorkId);
+      expect(childSummary?.caseId).toBe(childCaseId);
+      expect(await page.getByTestId(`sidebar-task-work-${childWorkId}`).count()).toBe(0);
+    }
+    // Completed unpinned work is hidden by default (showCompleted=false)
+    expect(await page.getByTestId(`sidebar-task-work-${doneWorkId}`).count()).toBe(0);
+    // Status grouping mode displays workspace alias on task line 2
+    expect(await page.getByTestId(`sidebar-task-case-${childCaseId}`).textContent()).toContain('支付中台');
+
+    // Create Chat, standalone Work, and Case via unified LaunchTaskModal
+    await page.getByTestId('sidebar-new-task-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('launch-mode-chat').click();
+    await page.getByTestId('launch-title-input').fill('新单聊任务');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('chat-view').waitFor({ state: 'visible' });
+
+    await page.getByTestId('sidebar-new-task-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('launch-mode-work').click();
+    await page.getByTestId('launch-title-input').fill('独立轻度流任务');
+    await page.getByTestId('launch-work-goal-input').fill('Run standalone liteflow');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('work-stage-view').waitFor({ state: 'visible' });
+    await page.getByTestId('lite-flow-canvas').waitFor({ state: 'visible' });
+
+    await page.getByTestId('sidebar-new-task-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('launch-mode-case').click();
+    await page.getByTestId('launch-title-input').fill('新规划图任务');
+    await page.getByTestId('launch-case-goal-input').fill('Plan multi-branch case');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
+    await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
+
+    // Clicking back on chat item renders ChatView; clicking Case renders RuntimeCanvasShell
+    const chatRow = page.locator('[data-testid^="sidebar-task-chat-"]').first();
+    await chatRow.click();
+    await page.getByTestId('chat-view').waitFor({ state: 'visible' });
+
+    // Inline title edit + Pin + Tag on stage header and verify persistence after reload
+    await page.getByTestId('stage-chat-title-edit-btn').click();
+    await page.getByTestId('stage-chat-title-input').fill('已重命名对话');
+    await page.getByTestId('stage-chat-title-input').press('Enter');
+    await page.getByTestId('stage-chat-pin-btn').click();
+    await page.getByTestId('stage-chat-tags-trigger').click();
+    await page.getByTestId('tag-picker-input').fill('紧急');
+    await page.getByTestId('tag-picker-create-btn').click();
+    await page.keyboard.press('Escape');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('studio-app').waitFor({ state: 'visible' });
+    await page.locator('[data-testid^="sidebar-task-chat-"]', { hasText: '已重命名对话' }).click();
+    expect(await page.getByTestId('stage-chat-title-text').textContent()).toBe('已重命名对话');
+    expect(await page.getByTestId('stage-chat-pin-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(await page.getByTestId('unified-task-sidebar').textContent()).toContain('#紧急');
+
+    // Sidebar settings: enable showCompleted, pin completed work, uncheck showCompleted -> pinned completed remains visible
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('sidebar-settings-popover').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('sidebar-groupby-status').isChecked()).toBe(true);
+    expect(await page.getByTestId('sidebar-show-completed').isChecked()).toBe(false);
+    await page.getByTestId('sidebar-show-completed').check();
+    await page.getByTestId(`sidebar-task-work-${doneWorkId}`).waitFor({ state: 'visible' });
+    await page.getByTestId(`task-pin-work-${doneWorkId}`).click();
+    await page.waitForTimeout(200);
+    await page.getByTestId('sidebar-settings-btn').click();
+    await page.getByTestId('sidebar-settings-popover').waitFor({ state: 'visible' });
+    await page.getByTestId('sidebar-show-completed').uncheck();
+    expect(await page.getByTestId(`sidebar-task-work-${doneWorkId}`).count()).toBe(1);
+
+    // Switch grouping to workspace -> workspace group card displays alias 支付中台
+    await page.getByTestId('sidebar-groupby-workspace').check();
+    await page.getByTestId(`sidebar-ws-group-${wsId}`).waitFor({ state: 'visible' });
+    expect(await page.getByTestId(`sidebar-ws-group-${wsId}`).textContent()).toContain('支付中台');
+
+    await ctx.close();
+    client.dispose();
+    await srv.kill();
+  }, 60_000);
+});

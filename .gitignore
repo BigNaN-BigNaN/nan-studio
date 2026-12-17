@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-types/
+*.tsbuildinfo
+.nan-studio/runtime/
+coverage/
+playwright-report/
+test-results/

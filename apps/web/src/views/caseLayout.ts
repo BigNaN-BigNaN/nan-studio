@@ -1,0 +1,200 @@
+import type { CaseEdge, CaseNode, CaseNodeId } from '@nan-studio/protocol';
+
+export interface CaseLayoutNodeCoord {
+  readonly id: string;
+  readonly layer: number;
+  readonly row: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface CaseRenderEdge {
+  readonly id: string;
+  readonly from: CaseNodeId;
+  readonly to: CaseNodeId;
+  readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks';
+  readonly dashed: boolean;
+}
+
+export interface CaseGraphLayout {
+  readonly coords: ReadonlyMap<string, CaseLayoutNodeCoord>;
+  readonly renderEdges: readonly CaseRenderEdge[];
+  readonly width: number;
+  readonly height: number;
+}
+
+export function buildCaseRenderEdges(
+  nodes: readonly CaseNode[],
+  edges: readonly CaseEdge[],
+): readonly CaseRenderEdge[] {
+  const result: CaseRenderEdge[] = [];
+  const seen = new Set<string>();
+
+  for (const e of edges) {
+    const key = `${e.from}->${e.to}:${e.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      id: e.id,
+      from: e.from,
+      to: e.to,
+      kind: e.kind,
+      dashed: e.draft || e.kind === 'wait',
+    });
+  }
+
+  for (const n of nodes) {
+    if (n.kind === 'join') {
+      for (const dep of n.dependsOn) {
+        const key = `${dep}->${n.id}:join`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({
+          id: `join-${dep}-${n.id}`,
+          from: dep,
+          to: n.id,
+          kind: 'join',
+          dashed: n.draft,
+        });
+      }
+    } else if (n.kind === 'wait') {
+      for (const blocked of n.blocks) {
+        const key = `${n.id}->${blocked}:wait_blocks`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({
+          id: `wait-block-${n.id}-${blocked}`,
+          from: n.id,
+          to: blocked,
+          kind: 'wait_blocks',
+          dashed: true,
+        });
+      }
+    }
+  }
+
+  return result;
+}
+
+export interface CaseLayoutOptions {
+  readonly showArchived?: boolean;
+  readonly manualPositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+}
+
+export function layoutCaseGraph(
+  nodes: readonly CaseNode[],
+  edges: readonly CaseEdge[],
+  opts?: CaseLayoutOptions,
+): CaseGraphLayout {
+  const showArchived = opts?.showArchived ?? false;
+  const visibleNodes = showArchived ? nodes : nodes.filter((n) => n.status !== 'archived');
+  const visibleIds = new Set(visibleNodes.map((n) => n.id));
+  const visibleEdges = edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to));
+
+  const renderEdges = buildCaseRenderEdges(visibleNodes, visibleEdges).filter(
+    (e) => visibleIds.has(e.from) && visibleIds.has(e.to),
+  );
+  const nodeIds = new Set(visibleNodes.map((n) => n.id));
+  const incoming = new Map<string, Set<string>>();
+  const outgoing = new Map<string, Set<string>>();
+
+  for (const n of visibleNodes) {
+    incoming.set(n.id, new Set());
+    outgoing.set(n.id, new Set());
+  }
+
+  for (const e of renderEdges) {
+    if (!nodeIds.has(e.from) || !nodeIds.has(e.to) || e.from === e.to) continue;
+    outgoing.get(e.from)!.add(e.to);
+    incoming.get(e.to)!.add(e.from);
+  }
+
+  const inDegree = new Map<string, number>();
+  const layer = new Map<string, number>();
+  const queue: string[] = [];
+
+  for (const n of visibleNodes) {
+    const deg = incoming.get(n.id)!.size;
+    inDegree.set(n.id, deg);
+    layer.set(n.id, n.kind === 'root' ? 0 : 1);
+    if (deg === 0) {
+      if (n.kind === 'root') layer.set(n.id, 0);
+      queue.push(n.id);
+    }
+  }
+
+  // Kahn topological longest-path layering
+  const visited = new Set<string>();
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    visited.add(cur);
+    const curLayer = layer.get(cur) ?? 0;
+    for (const nxt of outgoing.get(cur) ?? []) {
+      const prevLayer = layer.get(nxt) ?? 0;
+      if (curLayer + 1 > prevLayer) {
+        layer.set(nxt, curLayer + 1);
+      }
+      const nextDeg = (inDegree.get(nxt) ?? 1) - 1;
+      inDegree.set(nxt, nextDeg);
+      if (nextDeg === 0) {
+        queue.push(nxt);
+      }
+    }
+  }
+
+  // Cycle / disconnected fallback: preserve kind hierarchy
+  for (const n of visibleNodes) {
+    if (!visited.has(n.id)) {
+      layer.set(n.id, n.kind === 'root' ? 0 : n.kind === 'join' ? 2 : 1);
+    }
+  }
+
+  // Group nodes per layer in stable order
+  const byLayer = new Map<number, CaseNode[]>();
+  for (const n of visibleNodes) {
+    const l = layer.get(n.id) ?? 0;
+    let list = byLayer.get(l);
+    if (!list) {
+      list = [];
+      byLayer.set(l, list);
+    }
+    list.push(n);
+  }
+
+  const colWidth = 260;
+  const rowHeight = 160;
+  const padX = 24;
+  const padY = 24;
+
+  const coords = new Map<string, CaseLayoutNodeCoord>();
+  let maxLayer = 0;
+  let maxRows = 1;
+  let maxX = 0;
+  let maxY = 0;
+
+  for (const [l, list] of byLayer) {
+    if (l > maxLayer) maxLayer = l;
+    if (list.length > maxRows) maxRows = list.length;
+    list.forEach((n, row) => {
+      const manual = opts?.manualPositions?.[n.id];
+      const x = manual ? manual.x : padX + l * colWidth;
+      const y = manual ? manual.y : padY + row * rowHeight;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      coords.set(n.id, {
+        id: n.id,
+        layer: l,
+        row,
+        x,
+        y,
+      });
+    });
+  }
+
+  return {
+    coords,
+    renderEdges,
+    width: Math.max(640, padX * 2 + (maxLayer + 1) * colWidth, maxX + 280),
+    height: Math.max(460, padY * 2 + maxRows * rowHeight, maxY + 200),
+  };
+}

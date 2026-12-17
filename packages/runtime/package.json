@@ -1,0 +1,23 @@
+{
+  "name": "@nan-studio/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@nan-studio/protocol": "workspace:*",
+    "@nan-studio/core": "workspace:*",
+    "@nan-studio/engine": "workspace:*",
+    "@nan-studio/sys-ops": "workspace:*",
+    "@nan-studio/native-loop": "workspace:*",
+    "yaml": "^2.7.1"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

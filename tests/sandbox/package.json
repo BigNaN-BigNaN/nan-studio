@@ -1,0 +1,20 @@
+{
+  "name": "@nan-studio/test-sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@nan-studio/protocol": "workspace:*",
+    "@nan-studio/sys-ops": "workspace:*",
+    "@nan-studio/client": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

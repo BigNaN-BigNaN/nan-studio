@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>M14 · Agent 中心与单拉 — NaN-Studio UML</title>
+<link rel="stylesheet" href="./uml-shared.css" />
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div>
+      <div class="crumb">docs/uml/14-agent-center.html</div>
+      <h1>M14 · Agent 中心与单拉对话</h1>
+      <p class="scope">单拉与 Work 同构；落入运行态画布 1 卡壳；原地升格优先，<code>run.handoff</code> 兼容。权威：design/18 + research 画布。</p>
+    </div>
+    <div class="topbar-actions">
+      <a class="pill-btn" href="./index.html">总入口</a>
+      <button class="pill-btn" id="btnTheme">亮/暗</button>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="本页目录">
+    <a class="toc-home" href="./index.html">☰ 总入口</a>
+    <span class="toc-label">目录</span>
+    <div class="toc-links" id="sectionNav"></div>
+  </nav>
+
+  <div class="refs">
+    <a href="../design/18-agent-center-and-chat.md" target="_blank">18 Agent 中心</a>
+    <a href="../design/06-agent-run-and-engines.md" target="_blank">06 AgentRun</a>
+    <a href="../design/16-review-and-web.md" target="_blank">16 Web 壳复用</a>
+  </div>
+
+  <section class="uml-section" id="sec-isomorph">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">1. Work 路径 vs 单拉路径（同构底座）</h2>
+      <p class="sec-sub">仍是 <code>AgentRun</code>；无第二 Chat 聚合；引擎任意，只经 <code>EngineDriver</code>（18 §1–2）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  subgraph workPath ["Work 路径"]
+    WF["Flow 多节点"]
+    WT["Work 分配 turnId"]
+    WF --> WT --> RUNw["Run origin work"]
+  end
+  subgraph chatPath ["单拉路径"]
+    AC["agent-center 选人"]
+    RS["run.send ctx.newId turn"]
+    AC --> RS --> RUNc["Run origin chat"]
+  end
+  BASE["Run 多轮 · 流式 · ask · 租约 · sys-op · Diff"]
+  RUNw --> BASE
+  RUNc --> BASE
+  RUNc --> HO["run.handoff draft Work"]
+  HO --> ORCH["orchestrator 助理 R5"]
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <div class="note"><strong>不变量：</strong><code>origin</code> 开跑时冻死；禁止 chat Run 改挂 Work task 或反向。</div>
+  </section>
+
+  <section class="uml-section" id="sec-tracks">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">2. 呈现：Turn 轨 vs 节点轨</h2>
+      <p class="sec-sub">复用 16 工作台壳；侧栏租约/锁/Diff/收件箱同一套（18 §5）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart LR
+  subgraph workUI ["Work 详情屏"]
+    NW["主列：Flow 节点轨 gate task"]
+    SW1["侧栏：租约 锁 Diff 决策链"]
+    NW --- SW1
+  end
+  subgraph chatUI ["单拉台 agent-center"]
+    TW["主列：Turn 轨 同 Agent 多轮"]
+    SW2["侧栏：租约 锁 Diff 权限合回"]
+    TW --- SW2
+  end
+  workUI -.->|"复用组件"| chatUI
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-class">
+    <div class="sec-header">
+      <span class="sec-badge">CLASS</span>
+      <h2 class="sec-title">3. chat Run 与 agent-center 落位</h2>
+      <p class="sec-sub">无 <code>core/agent-center</code> 聚合；Web 路由 + protocol Command（18 §2–3）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+classDiagram
+  class RunOrigin {
+    &lt;&lt;protocol&gt;&gt;
+    +kind work lease chat
+    +agentId WorkspaceId
+  }
+  class RunState {
+    &lt;&lt;aggregate&gt;&gt;
+    &lt;&lt;protocol&gt;&gt;
+    +origin frozen
+    +turns TurnRecord[]
+  }
+  class LeaseOwner {
+    &lt;&lt;protocol&gt;&gt;
+    +kind run runId
+  }
+  class AgentCenterUI {
+    &lt;&lt;client&gt;&gt;
+    apps/web 路由
+  }
+  RunState --> RunOrigin
+  LeaseOwner --> RunState : mount owner
+  AgentCenterUI --> RunState : list filter origin chat
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-handoff">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">4. 两条升格路径：原地长出 vs handoff draft</h2>
+      <p class="sec-sub">推荐就地升格（不关会话不跳页）；保留 <code>run.handoff</code> → draft → claim 兼容路径。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant U as 人
+  participant R as chat Run C0
+  participant S as engine
+  participant C as Case
+  alt 原地升格 推荐
+    U->>R: 唤助理规划
+    R->>S: case.branch_add 灰卡 会话保留
+    U->>S: 确认升格
+    S->>C: case.create + spawn_work
+  else handoff draft 兼容
+    U->>S: run.handoff
+    S->>S: draft Work + run.close
+    U->>S: case.claim_handoff
+    S->>C: adopt_draft / spawn_work
+  end
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-inv">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">5. 对象清单</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>对象</th><th>包/刻板</th><th>职责</th><th>出处</th></tr></thead>
+      <tbody>
+        <tr><td><code>RunOrigin.kind = chat</code></td><td>protocol</td><td>单拉身份与列表过滤</td><td>18 §2.1</td></tr>
+        <tr><td><code>run.new / send / attach / close</code></td><td>protocol · CLI</td><td>单拉 Command 域</td><td>18 §4 · 11</td></tr>
+        <tr><td><code>run.handoff</code></td><td>protocol</td><td>结论转交 draft Work</td><td>18 §6</td></tr>
+        <tr><td><code>LeaseOwner.run</code></td><td>protocol · 07</td><td>单拉挂 worktree</td><td>18 §2.3</td></tr>
+        <tr><td>agent-center 路由</td><td>apps/web «client»</td><td>Agent 浏览/开聊/配置写入</td><td>18 §3</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="uml-section" id="sec-x">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">6. 跨模块接口</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>方向</th><th>符号</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>消费</td><td>06 Run/Turn 全链路</td><td>执行权威不重复</td></tr>
+        <tr><td>消费</td><td>07 <code>lease.*</code> · 16 Diff</td><td>同构系统能力</td></tr>
+        <tr><td>消费</td><td>17 assets 组装</td><td>开聊冻结同 Work</td></tr>
+        <tr><td>提供</td><td><code>run.handoff</code> 投影</td><td>供 19 认领</td></tr>
+        <tr><td>Command</td><td><code>nan run new|send|handoff</code></td><td>11 CLI 域</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+<script src="./vendor/mermaid.min.js"></script>
+<script src="./uml-shared.js"></script>
+<script>
+  initUmlPage({
+    activeModuleId: 'm14',
+    sections: [
+      { id: 'sec-isomorph', num: '1', label: '同构路径' },
+      { id: 'sec-tracks', num: '2', label: 'Turn vs 节点轨' },
+      { id: 'sec-class', num: '3', label: 'chat 模型' },
+      { id: 'sec-handoff', num: '4', label: 'handoff' },
+      { id: 'sec-inv', num: '5', label: '对象清单' },
+      { id: 'sec-x', num: '6', label: '跨模块' }
+    ]
+  });
+</script>
+</body>
+</html>

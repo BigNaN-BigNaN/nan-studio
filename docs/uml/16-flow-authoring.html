@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>M16 · Flow 编写面 — NaN-Studio UML</title>
+<link rel="stylesheet" href="./uml-shared.css" />
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div>
+      <div class="crumb">docs/uml/16-flow-authoring.html</div>
+      <h1>M16 · Flow 编写面（Lite / Blueprint）</h1>
+      <p class="scope"><code>FlowDocument</code> / <code>CanvasDocument</code> / <code>FlowIR</code> 三槽；侧车不进 <code>work.created</code>；编排师只产源不测画布。权威：design/20。</p>
+    </div>
+    <div class="topbar-actions">
+      <a class="pill-btn" href="./index.html">总入口</a>
+      <button class="pill-btn" id="btnTheme">亮/暗</button>
+    </div>
+  </div>
+
+  <nav class="toc-bar" aria-label="本页目录">
+    <a class="toc-home" href="./index.html">☰ 总入口</a>
+    <span class="toc-label">目录</span>
+    <div class="toc-links" id="sectionNav"></div>
+  </nav>
+
+  <div class="refs">
+    <a href="../design/20-blueprint-and-flow-authoring.md" target="_blank">20 Flow 编写</a>
+    <a href="../design/05-execution-model.md" target="_blank">05 FlowIR 运行</a>
+    <a href="../design/19-assistant-and-case.md" target="_blank">19 编排师草稿</a>
+  </div>
+
+  <section class="uml-section" id="sec-slots">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">1. 三槽：可执行源 · 侧车 · 运行 IR</h2>
+      <p class="sec-sub">语义进 FlowDocument；几何进 Canvas；Work 只吃编译后的 FlowIR（20 §1–2）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart TB
+  FD["flows/id.json FlowDocument profile lite blueprint"]
+  CD["flows/id.canvas.json CanvasDocument 可选"]
+  CMP["core.compile profile env"]
+  FIR["FlowIR"]
+  WC["work.created.plan 冻结"]
+  FD --> CMP --> FIR --> WC
+  CD -.->|"不参与 compile"| UI["Web 画布 R4"]
+  FD --> UI
+  CD -.->|不进事件| WC
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+    <div class="note rose"><strong>红线：</strong>画布坐标/视口永不进入 <code>work.created</code> / FlowIR / 领域事件。</div>
+  </section>
+
+  <section class="uml-section" id="sec-class">
+    <div class="sec-header">
+      <span class="sec-badge">CLASS</span>
+      <h2 class="sec-title">2. 源文档与 <code>PlanSource</code></h2>
+      <p class="sec-sub"><code>stages</code> 仅 id+name；几何只在 Canvas（20 §3 · §6）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+classDiagram
+  class FlowDocument {
+    &lt;&lt;protocol&gt;&gt;
+    +id profile lite blueprint
+    +nodes edges stages StageDecl
+    +inputSchema blackboard
+  }
+  class CanvasDocument {
+    &lt;&lt;protocol&gt;&gt;
+    +flowId viewport
+    +nodes x y edges style
+    +stages geometry
+  }
+  class PlanSource {
+    &lt;&lt;protocol&gt;&gt;
+    +kind template inline linear
+    +flowId version profile
+  }
+  class FlowIR {
+    &lt;&lt;protocol&gt;&gt;
+    +nodes edges 05 语义
+  }
+  FlowDocument --> FlowIR : compile
+  CanvasDocument ..> FlowDocument : flowId 引用 only
+  PlanSource --> FlowDocument : template 无 Canvas
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-seq">
+    <div class="sec-header">
+      <span class="sec-badge">SEQUENCE</span>
+      <h2 class="sec-title">3. <code>work.create</code>：只编译源文件</h2>
+      <p class="sec-sub">预处理失败返回 <code>Diagnostic[]</code>；内联 source 的 canvas 仅客户端（20 §2 · §7）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+sequenceDiagram
+  participant U as CLI/Web
+  participant S as server
+  participant E as engine preprocess
+  participant C as core compile
+  participant W as Work
+  U->>S: work.create flowId
+  S->>E: 读 flows/id.json only
+  Note over E: 不读 id.canvas.json
+  E->>C: compile doc profile env
+  alt errors
+    C-->>U: Diagnostic[] 指令失败
+  else ok
+    C-->>E: FlowIR
+    E->>W: work.created PlanSource template
+    Note over W: plan 无坐标
+  end
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-profile">
+    <div class="sec-header">
+      <span class="sec-badge">FLOWCHART</span>
+      <h2 class="sec-title">4. Lite vs Blueprint profile 门禁</h2>
+      <p class="sec-sub">lite 禁 branch/黑板/引脚表；违规 <code>PROFILE_FEATURE_FORBIDDEN</code>（20 §4–5）。</p>
+    </div>
+    <div class="mermaid-wrap">
+      <pre class="mermaid">
+flowchart LR
+  DOC["FlowDocument"]
+  DOC --> P{profile}
+  P -->|lite| L["start task gate fork join contextFrom 糖"]
+  P -->|blueprint| B["+ inputSchema blackboard branch loop 引脚"]
+  L --> E1["存在 branch vars → error"]
+  B --> E2["PIN_TYPE_MISMATCH at pin"]
+  L --> IR["FlowIR"]
+  B --> IR
+  ORCH["orchestrator draft_lite_flow"] --> L
+      </pre>
+      <div class="mermaid-src"><details><summary>Mermaid 源码</summary><pre></pre></details></div>
+    </div>
+  </section>
+
+  <section class="uml-section" id="sec-inv">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">5. 对象清单</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>对象</th><th>包/刻板</th><th>职责</th><th>出处</th></tr></thead>
+      <tbody>
+        <tr><td><code>FlowDocument</code></td><td>protocol · config</td><td>可执行源 nodes/edges/profile</td><td>20 §3</td></tr>
+        <tr><td><code>CanvasDocument</code></td><td>protocol · config</td><td>布局侧车，零行为</td><td>20 §6</td></tr>
+        <tr><td><code>compile(doc, profile, env)</code></td><td>core</td><td>降糖 → FlowIR + Diagnostic</td><td>05 · 20 §7</td></tr>
+        <tr><td><code>PlanSource</code></td><td>protocol</td><td>冻结模板版本，无 Canvas</td><td>20 §3.2</td></tr>
+        <tr><td><code>contextFrom</code></td><td>源糖 lite</td><td>编译为 inputs 绑定</td><td>20 §4.3</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="uml-section" id="sec-x">
+    <div class="sec-header">
+      <span class="sec-badge">TABLE</span>
+      <h2 class="sec-title">6. 跨模块接口</h2>
+    </div>
+    <table class="inv">
+      <thead><tr><th>方向</th><th>符号</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>消费</td><td>05 FlowIR 运行语义</td><td>编写面不重写解释器</td></tr>
+        <tr><td>消费</td><td>10 <code>flows/</code> 热更新</td><td>在途 Work 不重编译</td></tr>
+        <tr><td>提供</td><td><code>draft_lite_flow</code> 目标格式</td><td>19 编排师职责②</td></tr>
+        <tr><td>HTTP</td><td>GET/PUT 侧车</td><td>不进 WS Work 事件（20 §6）</td></tr>
+        <tr><td>Command</td><td><code>work.create</code> 预处理</td><td>09 失败透传 Diagnostic</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+<script src="./vendor/mermaid.min.js"></script>
+<script src="./uml-shared.js"></script>
+<script>
+  initUmlPage({
+    activeModuleId: 'm16',
+    sections: [
+      { id: 'sec-slots', num: '1', label: '三槽' },
+      { id: 'sec-class', num: '2', label: '源/侧车类图' },
+      { id: 'sec-seq', num: '3', label: 'work.create' },
+      { id: 'sec-profile', num: '4', label: 'profile 门禁' },
+      { id: 'sec-inv', num: '5', label: '对象清单' },
+      { id: 'sec-x', num: '6', label: '跨模块' }
+    ]
+  });
+</script>
+</body>
+</html>

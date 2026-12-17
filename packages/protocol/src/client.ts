@@ -1,0 +1,391 @@
+import type { CaseCommand } from './case/commands.js';
+import type { CaseEvent } from './case/events.js';
+import type { CaseState, CaseSummary } from './case/state.js';
+import type {
+  CliAssetEngineStatus,
+  CliAssetSyncApplyResult,
+  CliAssetSyncPreviewResult,
+  CliAssetSyncScope,
+  CliDiscoveredAsset,
+  ConfigDiagnostic,
+  ConfigKind,
+  ConfigSnapshotPublic,
+} from './config/types.js';
+import type { AssistantPromptPreview, AssistantPromptPreviewRequest } from './config/work-types.js';
+import type {
+  FederatedCommand,
+  FederatedNode,
+  FederatedWorkspace,
+  FederationStatus,
+} from './federation/types.js';
+import type { BlobRef } from './kernel/blob.js';
+import type {
+  CaseId,
+  FederatedNodeId,
+  LeaseId,
+  RunId,
+  StreamId,
+  TurnId,
+  WorkId,
+  WorkspaceId,
+} from './kernel/brand.js';
+import type { Unsubscribe } from './kernel/disposable.js';
+import type { AnyEnvelope, EventEnvelope } from './kernel/envelope.js';
+import { makeStreamId } from './kernel/envelope.js';
+import type { StudioError } from './kernel/error.js';
+import type { JsonValue } from './kernel/json.js';
+import type { Result } from './kernel/result.js';
+import { assertNever } from './kernel/result.js';
+import type { StreamFrame } from './kernel/stream.js';
+import type { DiffFileResult, DiffQuery, DiffSummaryResult } from './review/diff.js';
+import type { DecisionChainItem } from './review/review.js';
+import type { RunCommand } from './run/commands.js';
+import type { RunEvent } from './run/events.js';
+import type {
+  CliJob,
+  CliToolAction,
+  CodebuddyApiKeyEnv,
+  CodebuddyLoginMethod,
+  EngineAuthStatus,
+  EngineId,
+  EngineModelsResult,
+  EngineStatus,
+  ExternalCliEngineId,
+  InboxItem,
+  RunState,
+  RunSummary,
+  Transcript,
+} from './run/state.js';
+import type { HelloResponse } from './system/build.js';
+import type { WorkCommand } from './work/commands.js';
+import type { WorkEvent } from './work/events.js';
+import type { WorkState } from './work/state.js';
+import type { WorkSummary, WorkSummaryChange } from './work/summary.js';
+import type {
+  OrphanWorktree,
+  RegisterWorkspaceInput,
+  RegisterWorkspaceResult,
+  WorkspaceBrowseResult,
+  WorkspaceInspectResult,
+  WorkspaceTopology,
+} from './workspace/config.js';
+import type { LeaseState, LeaseSummary } from './workspace/lease.js';
+import type { LeaseCommand, LeaseEvent } from './workspace/lease-protocol.js';
+import type { LockSnapshot } from './workspace/locks.js';
+
+export type AnyCommand = WorkCommand | RunCommand | LeaseCommand | CaseCommand;
+export type AnyEvent = WorkEvent | RunEvent | LeaseEvent | CaseEvent;
+
+export interface DispatchAck {
+  readonly streamId: StreamId;
+  readonly fromSeq: number;
+  readonly toSeq: number;
+}
+
+export type CommandResult<T> = Result<T, StudioError>;
+
+export type StudioScope = 'read' | 'config.validate' | `config.write:${ConfigKind}`;
+
+export type WsTopic =
+  | `stream:${string}`
+  | `turn:${string}`
+  | 'list:works'
+  | 'list:runs'
+  | 'list:leases'
+  | 'list:cases'
+  | 'inbox'
+  | 'locks'
+  | 'config'
+  | 'federation';
+
+export type WsClientFrame =
+  | { readonly t: 'sub'; readonly id: string; readonly topic: string; readonly from?: number }
+  | { readonly t: 'unsub'; readonly id: string }
+  | { readonly t: 'ping' };
+
+export type SystemPushKind = 'server.restarting' | 'server.pending_restart' | 'server.restart_cancelled';
+
+export type WsServerFrame =
+  | { readonly t: 'events'; readonly sub: string; readonly envelopes: readonly AnyEnvelope[] }
+  | { readonly t: 'frames'; readonly sub: string; readonly frames: readonly StreamFrame[] }
+  | {
+      readonly t: 'summary';
+      readonly sub: string;
+      readonly change: { readonly kind: string; readonly items: readonly unknown[] };
+    }
+  | { readonly t: 'snapshot'; readonly sub: string; readonly data: unknown }
+  | { readonly t: 'resync'; readonly sub: string; readonly reason: 'slow' | 'gap' | 'invalid_from' }
+  | { readonly t: 'system'; readonly kind: SystemPushKind; readonly data?: JsonValue }
+  | { readonly t: 'error'; readonly sub?: string; readonly error: StudioError }
+  | { readonly t: 'pong' };
+
+export interface ConfigChangeNotification {
+  readonly kind: ConfigKind;
+  readonly id: string;
+  readonly etag: string;
+  readonly change: 'put' | 'delete' | 'reload';
+  readonly restartRequired?: boolean;
+}
+
+export function routeCommand(
+  cmd: AnyCommand,
+  allocateId: (kind: 'work' | 'run' | 'lease' | 'case') => string,
+): { readonly streamId: StreamId; readonly command: AnyCommand } {
+  switch (cmd.type) {
+    case 'work.create': {
+      const workId = (cmd.workId ?? allocateId('work')) as WorkId;
+      return { streamId: makeStreamId('work', workId), command: { ...cmd, workId } };
+    }
+    case 'work.start':
+    case 'node.approve':
+    case 'node.reject':
+    case 'node.retry':
+    case 'node.rerun':
+    case 'blackboard.patch':
+    case 'work.cancel':
+    case 'work.update_meta':
+      return { streamId: makeStreamId('work', cmd.workId), command: cmd };
+
+    case 'run.create': {
+      const runId = (cmd.runId ?? allocateId('run')) as RunId;
+      return { streamId: makeStreamId('run', runId), command: { ...cmd, runId } };
+    }
+    case 'run.send':
+    case 'run.abort':
+    case 'run.close':
+    case 'run.handoff':
+    case 'run.update_meta':
+    case 'permission.decide':
+      return { streamId: makeStreamId('run', cmd.runId), command: cmd };
+
+    case 'lease.mount': {
+      const leaseId = (cmd.leaseId ?? allocateId('lease')) as LeaseId;
+      return { streamId: makeStreamId('lease', leaseId), command: { ...cmd, leaseId } };
+    }
+    case 'lease.sync':
+    case 'lease.land':
+    case 'lease.continue_landing':
+    case 'lease.abort_landing':
+    case 'lease.release':
+      return { streamId: makeStreamId('lease', cmd.leaseId), command: cmd };
+
+    case 'case.create': {
+      const caseId = (cmd.caseId ?? allocateId('case')) as CaseId;
+      return { streamId: makeStreamId('case', caseId), command: { ...cmd, caseId } };
+    }
+    case 'case.claim_handoff': {
+      const caseId = (cmd.caseId ?? allocateId('case')) as CaseId;
+      return { streamId: makeStreamId('case', caseId), command: { ...cmd, caseId } };
+    }
+    case 'case.branch_add':
+    case 'case.branch_patch':
+    case 'case.branch_confirm':
+    case 'case.branch_remove':
+    case 'case.branch_fork_alternative':
+    case 'case.proposal_resolve':
+    case 'case.flow_draft_resolve':
+    case 'case.join_add':
+    case 'case.join_patch':
+    case 'case.join_remove':
+    case 'case.wait_feed':
+    case 'case.set_isolation':
+    case 'case.set_assist':
+    case 'case.set_settings':
+    case 'case.ask_next':
+    case 'case.pause':
+    case 'case.resume':
+    case 'case.close':
+    case 'case.update_meta':
+    case 'assistant.chat':
+      return { streamId: makeStreamId('case', cmd.caseId), command: cmd };
+
+    default:
+      return assertNever(cmd);
+  }
+}
+
+export interface StudioClient {
+  hello?(): Promise<CommandResult<HelloResponse>>;
+  dispatch(
+    command: AnyCommand,
+    opts?: { readonly idempotencyKey?: string },
+  ): Promise<CommandResult<DispatchAck>>;
+  getWork(workId: WorkId): Promise<CommandResult<WorkState>>;
+  listWorks(opts?: {
+    readonly status?: string;
+    readonly limit?: number;
+    readonly cursor?: string;
+  }): Promise<CommandResult<readonly WorkSummary[]>>;
+  getRun?(runId: RunId): Promise<CommandResult<RunState>>;
+  listRuns?(): Promise<CommandResult<readonly RunSummary[]>>;
+  deleteRun?(runId: RunId): Promise<CommandResult<void>>;
+  getLease?(leaseId: LeaseId): Promise<CommandResult<LeaseState>>;
+  listLeases?(): Promise<CommandResult<readonly LeaseSummary[]>>;
+  getCase?(caseId: CaseId): Promise<CommandResult<CaseState>>;
+  listCases?(): Promise<CommandResult<readonly CaseSummary[]>>;
+  deleteCase?(caseId: CaseId): Promise<CommandResult<void>>;
+  getTranscript?(turnId: TurnId): Promise<CommandResult<Transcript>>;
+  getInbox?(): Promise<CommandResult<readonly InboxItem[]>>;
+  getStreamEvents?(streamId: StreamId, afterSeq: number): Promise<CommandResult<readonly EventEnvelope[]>>;
+
+  subscribe(
+    streamId: StreamId,
+    opts: { readonly afterSeq: number },
+    listener: (event: AnyEnvelope) => void,
+  ): Unsubscribe;
+  subscribeWorks(listener: (change: WorkSummaryChange) => void): Unsubscribe;
+  subscribeStream(
+    turnId: TurnId,
+    opts: { readonly fromOffset: number },
+    listener: (frames: readonly StreamFrame[]) => void,
+  ): Unsubscribe;
+  subscribeList?(
+    kind: 'works' | 'runs' | 'leases' | 'cases',
+    listener: (change: { readonly kind: string; readonly items: readonly unknown[] }) => void,
+  ): Unsubscribe;
+  subscribeInbox?(listener: (items: readonly InboxItem[]) => void): Unsubscribe;
+  subscribeLocks?(listener: (snapshot: LockSnapshot) => void): Unsubscribe;
+  subscribeConfig?(listener: (change: ConfigChangeNotification) => void): Unsubscribe;
+  subscribeFederation?(listener: (status: FederationStatus) => void): Unsubscribe;
+  onSystem?(listener: (kind: SystemPushKind, data?: JsonValue) => void): Unsubscribe;
+}
+
+export interface ExtendedStudioClient extends StudioClient {
+  uploadBlob(data: Uint8Array, mime: string): Promise<CommandResult<BlobRef>>;
+  getBlobUrl(sha256: string): string;
+  getWorkDiffSummary(
+    workId: WorkId,
+    opts?: {
+      readonly nodeId?: string;
+      readonly attempt?: number;
+      readonly leaseId?: string;
+      readonly relPath?: string;
+      readonly vs?: 'worktree' | 'targetBranch';
+    },
+  ): Promise<CommandResult<DiffSummaryResult>>;
+  getWorkDiffFile(
+    workId: WorkId,
+    path: string,
+    opts?: {
+      readonly nodeId?: string;
+      readonly attempt?: number;
+      readonly leaseId?: string;
+      readonly relPath?: string;
+      readonly vs?: 'worktree' | 'targetBranch';
+    },
+  ): Promise<CommandResult<DiffFileResult>>;
+  getLeaseDiffSummary(
+    leaseId: LeaseId,
+    opts?: { readonly relPath?: string; readonly vs?: 'worktree' | 'targetBranch' },
+  ): Promise<CommandResult<DiffSummaryResult>>;
+  getLeaseDiffFile(
+    leaseId: LeaseId,
+    path: string,
+    opts?: { readonly relPath?: string; readonly vs?: 'worktree' | 'targetBranch' },
+  ): Promise<CommandResult<DiffFileResult>>;
+  queryDiffSummary?(query: DiffQuery): Promise<CommandResult<DiffSummaryResult>>;
+  getDecisionChain(workId: WorkId): Promise<CommandResult<readonly DecisionChainItem[]>>;
+  getConfigSnapshot(): Promise<CommandResult<ConfigSnapshotPublic>>;
+  putConfig(
+    kind: ConfigKind,
+    id: string,
+    content: string,
+    ifMatch: string,
+    layer?: 'global' | 'workspace',
+  ): Promise<CommandResult<{ readonly etag: string }>>;
+  deleteConfig(
+    kind: ConfigKind,
+    id: string,
+    ifMatch: string,
+    layer?: 'global' | 'workspace',
+  ): Promise<CommandResult<void>>;
+  validateConfig(kind: ConfigKind, content?: string): Promise<CommandResult<readonly ConfigDiagnostic[]>>;
+  reloadConfig(): Promise<CommandResult<ConfigSnapshotPublic>>;
+  inspectCliAssetSync?(opts: {
+    readonly scope: CliAssetSyncScope;
+    readonly workspaceId?: WorkspaceId;
+    readonly keys?: readonly string[];
+  }): Promise<CommandResult<readonly CliAssetEngineStatus[]>>;
+  previewCliAssetSync?(opts: {
+    readonly scope: CliAssetSyncScope;
+    readonly workspaceId?: WorkspaceId;
+    readonly engines: readonly ExternalCliEngineId[];
+    readonly keys: readonly string[];
+  }): Promise<CommandResult<CliAssetSyncPreviewResult>>;
+  applyCliAssetSync?(opts: {
+    readonly scope: CliAssetSyncScope;
+    readonly workspaceId?: WorkspaceId;
+    readonly engines: readonly ExternalCliEngineId[];
+    readonly keys: readonly string[];
+  }): Promise<CommandResult<CliAssetSyncApplyResult>>;
+  scanCliAssets?(opts: {
+    readonly engine: ExternalCliEngineId;
+    readonly scope: CliAssetSyncScope;
+    readonly workspaceId?: WorkspaceId;
+    readonly targetLayer?: 'global' | 'workspace';
+  }): Promise<CommandResult<readonly CliDiscoveredAsset[]>>;
+  importCliAssets?(opts: {
+    readonly engine: ExternalCliEngineId;
+    readonly scope: CliAssetSyncScope;
+    readonly workspaceId?: WorkspaceId;
+    readonly targetLayer: 'global' | 'workspace';
+    readonly keys: readonly string[];
+  }): Promise<CommandResult<{ readonly importedCount: number }>>;
+  previewAssistantPrompt?(req: AssistantPromptPreviewRequest): Promise<CommandResult<AssistantPromptPreview>>;
+  listEngines(probe?: boolean): Promise<CommandResult<readonly EngineStatus[]>>;
+  getEngineModels?(engine: EngineId, refresh?: boolean): Promise<CommandResult<EngineModelsResult>>;
+  getEngineAuth?(engine: ExternalCliEngineId, refresh?: boolean): Promise<CommandResult<EngineAuthStatus>>;
+  startEngineToolJob?(engine: ExternalCliEngineId, action: CliToolAction): Promise<CommandResult<CliJob>>;
+  startEngineLogin?(
+    engine: ExternalCliEngineId,
+    method?: CodebuddyLoginMethod,
+  ): Promise<CommandResult<CliJob>>;
+  logoutEngine?(engine: ExternalCliEngineId): Promise<CommandResult<EngineAuthStatus>>;
+  setCodebuddyApiKey?(
+    apiKey: string,
+    environment?: CodebuddyApiKeyEnv | string,
+  ): Promise<CommandResult<EngineAuthStatus>>;
+  clearCodebuddyApiKey?(): Promise<CommandResult<EngineAuthStatus>>;
+  getCliJob?(jobId: string): Promise<CommandResult<CliJob>>;
+  sendCliJobInput?(jobId: string, text: string): Promise<CommandResult<CliJob>>;
+  cancelCliJob?(jobId: string): Promise<CommandResult<CliJob>>;
+  browseWorkspaceDirectories?(dirPath?: string): Promise<CommandResult<WorkspaceBrowseResult>>;
+  inspectWorkspacePath?(rootPath: string): Promise<CommandResult<WorkspaceInspectResult>>;
+  registerWorkspace?(input: RegisterWorkspaceInput): Promise<CommandResult<RegisterWorkspaceResult>>;
+  removeWorkspace?(
+    workspaceId: WorkspaceId,
+  ): Promise<CommandResult<{ readonly etag: string; readonly activeWorkspaceId?: WorkspaceId }>>;
+  setActiveWorkspace?(
+    workspaceId: WorkspaceId | null,
+  ): Promise<CommandResult<{ readonly activeWorkspaceId?: WorkspaceId }>>;
+  getBlobText?(sha256: string): Promise<CommandResult<string>>;
+  getWorkspaceTopology(workspaceId: WorkspaceId): Promise<CommandResult<WorkspaceTopology>>;
+  getWorkspaceOrphans(workspaceId?: WorkspaceId): Promise<CommandResult<readonly OrphanWorktree[]>>;
+  gcWorkspaceOrphan(path: string, mode: 'snapshot' | 'force'): Promise<CommandResult<void>>;
+  getFederationStatus(): Promise<CommandResult<FederationStatus>>;
+  listFederatedMembers(): Promise<CommandResult<readonly FederatedNode[]>>;
+  listFederatedWorkspaces(): Promise<CommandResult<readonly FederatedWorkspace[]>>;
+  dispatchFederated(cmd: FederatedCommand): Promise<CommandResult<DispatchAck>>;
+  getFederatedWork(nodeId: FederatedNodeId, workId: WorkId): Promise<CommandResult<WorkState>>;
+  getFederatedDiffSummary(
+    nodeId: FederatedNodeId,
+    workId: WorkId,
+    opts?: {
+      readonly nodeId?: string;
+      readonly attempt?: number;
+      readonly leaseId?: string;
+      readonly relPath?: string;
+    },
+  ): Promise<CommandResult<DiffSummaryResult>>;
+  getFederatedDiffFile(
+    nodeId: FederatedNodeId,
+    workId: WorkId,
+    path: string,
+    opts?: {
+      readonly nodeId?: string;
+      readonly attempt?: number;
+      readonly leaseId?: string;
+      readonly relPath?: string;
+    },
+  ): Promise<CommandResult<DiffFileResult>>;
+}

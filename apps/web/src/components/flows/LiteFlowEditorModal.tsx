@@ -1,0 +1,1297 @@
+import type {
+  AgentCatalogEntry,
+  ConfigDiagnostic,
+  FlowCatalogEntry,
+  FlowDocument,
+  FlowSourceEdge,
+  FlowSourceNode,
+  InputFieldSchema,
+  PermissionMode,
+  WorkspaceConfig,
+} from '@nan-studio/protocol';
+import { asAgentRef, asNodeId } from '@nan-studio/protocol';
+import { useEffect, useMemo, useState } from 'react';
+import { useStudio } from '../../studio/StudioContext.js';
+import {
+  type ClientFlowDiagnostic,
+  createBlankLiteFlow,
+  type FlowPoint,
+  getUpstreamAncestors,
+  nextUniqueEdgeId,
+  nextUniqueNodeId,
+  parseCanvasPositionsSafe,
+  parseFlowDocumentSafe,
+  serializeCanvasDocument,
+  validateLiteFlowClientSide,
+} from './flowGraphLayout.js';
+import { LiteFlowCanvas } from './LiteFlowCanvas.js';
+
+export interface LiteFlowEditorModalProps {
+  readonly open: boolean;
+  readonly entry?: FlowCatalogEntry | null;
+  readonly initialDraftDoc?: FlowDocument | null;
+  readonly initialLayer?: 'workspace' | 'global';
+  readonly onClose: () => void;
+  readonly onSaved?: (flowId: string, doc: FlowDocument) => void;
+  readonly onRunFlow?: (flowId: string, doc: FlowDocument) => void;
+  readonly onAskOrchestrator?: (opts: { readonly flow?: FlowDocument }) => void;
+}
+
+const SYS_OPS = [
+  { id: 'git.status', label: 'git.status（查看工作区状态）' },
+  { id: 'git.diffSummary', label: 'git.diffSummary（变更摘要）' },
+  { id: 'proc.shellExec', label: 'proc.shellExec（执行命令）' },
+] as const;
+
+export function LiteFlowEditorModal({
+  open,
+  entry,
+  initialDraftDoc,
+  initialLayer,
+  onClose,
+  onSaved,
+  onRunFlow,
+  onAskOrchestrator,
+}: LiteFlowEditorModalProps) {
+  const { client, config, refresh } = useStudio();
+
+  const agents: readonly AgentCatalogEntry[] = useMemo(
+    () => (config?.agents ?? []).filter((a) => a.status === 'valid'),
+    [config],
+  );
+  const workspaces: readonly WorkspaceConfig[] = config?.workspaces ?? [];
+  const defaultAgentId = agents[0]?.id ?? 'developer';
+
+  const [doc, setDoc] = useState<FlowDocument>(() =>
+    createBlankLiteFlow('my-lite-flow', '新轻度流', defaultAgentId),
+  );
+  const [layer, setLayer] = useState<'workspace' | 'global'>('workspace');
+  const [positions, setPositions] = useState<Record<string, FlowPoint>>({});
+  const [hasCustomLayout, setHasCustomLayout] = useState(false);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'node' | 'meta' | 'inputs'>('node');
+  const [jsonMode, setJsonMode] = useState(false);
+  const [jsonText, setJsonText] = useState('');
+  const [jsonParseErr, setJsonParseErr] = useState<string | null>(null);
+  const [serverDiags, setServerDiags] = useState<readonly ConfigDiagnostic[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [validating, setValidating] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [newInputKey, setNewInputKey] = useState('');
+  const [newInputType, setNewInputType] = useState<InputFieldSchema['type']>('string');
+  const [newInputRequired, setNewInputRequired] = useState(true);
+
+  const isEditingExisting = Boolean(entry);
+
+  useEffect(() => {
+    if (!open) return;
+    let initDoc: FlowDocument;
+    if (initialDraftDoc) {
+      initDoc = initialDraftDoc;
+      setPositions({});
+      setHasCustomLayout(false);
+      setLayer(initialLayer ?? (config?.activeWorkspaceId ? 'workspace' : 'global'));
+    } else if (entry) {
+      initDoc =
+        parseFlowDocumentSafe(entry.rawJson) ??
+        createBlankLiteFlow(entry.id, entry.name ?? entry.id, defaultAgentId);
+      const parsedPos = parseCanvasPositionsSafe(entry.canvasJson);
+      setPositions(parsedPos);
+      setHasCustomLayout(Object.keys(parsedPos).length > 0);
+      setLayer(entry.layer === 'global' ? 'global' : 'workspace');
+    } else {
+      const uniqueId = `flow-${Date.now().toString(36)}`;
+      initDoc = createBlankLiteFlow(uniqueId, '新轻度流', defaultAgentId);
+      setPositions({});
+      setHasCustomLayout(false);
+      setLayer(initialLayer ?? (config?.activeWorkspaceId ? 'workspace' : 'global'));
+    }
+    setDoc(initDoc);
+    setJsonText(JSON.stringify(initDoc, null, 2));
+    setJsonParseErr(null);
+    setSelectedNodeId(initDoc.nodes.find((n) => n.kind === 'task')?.id ?? 'start');
+    setSelectedEdgeId(null);
+    setDrawerTab('node');
+    setJsonMode(false);
+    setServerDiags([]);
+    setStatusMsg(null);
+    setErrorMsg(null);
+  }, [open, entry, initialDraftDoc, initialLayer, config?.activeWorkspaceId, defaultAgentId]);
+
+  const clientDiags = useMemo(() => validateLiteFlowClientSide(doc), [doc]);
+
+  const mergedCanvasDiags = useMemo<readonly ClientFlowDiagnostic[]>(() => {
+    const out: ClientFlowDiagnostic[] = [...clientDiags];
+    for (const sd of serverDiags) {
+      const nodeMatch = /\[node:([^,\]]+)/.exec(sd.message);
+      const edgeMatch = /edge:([^,\]]+)/.exec(sd.message);
+      out.push({
+        severity: sd.severity,
+        code: sd.code,
+        message: sd.message,
+        ...(nodeMatch?.[1] ? { nodeId: nodeMatch[1] } : {}),
+        ...(edgeMatch?.[1] ? { edgeId: edgeMatch[1] } : {}),
+      });
+    }
+    return out;
+  }, [clientDiags, serverDiags]);
+
+  const selectedNode = useMemo(
+    () => doc.nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [doc.nodes, selectedNodeId],
+  );
+
+  const upstreamAncestors = useMemo(() => {
+    if (!selectedNode) return new Set<string>();
+    return getUpstreamAncestors(doc.nodes, doc.edges, selectedNode.id);
+  }, [doc.nodes, doc.edges, selectedNode]);
+
+  const upstreamTasks = useMemo(
+    () => doc.nodes.filter((n) => n.kind === 'task' && upstreamAncestors.has(n.id)),
+    [doc.nodes, upstreamAncestors],
+  );
+
+  if (!open) return null;
+
+  const updateDoc = (updater: (prev: FlowDocument) => FlowDocument) => {
+    setDoc((prev) => {
+      const next = updater(prev);
+      setJsonText(JSON.stringify(next, null, 2));
+      return next;
+    });
+    setStatusMsg(null);
+    setErrorMsg(null);
+  };
+
+  const updateNode = (nodeId: string, patch: (n: FlowSourceNode) => FlowSourceNode) => {
+    updateDoc((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => (n.id === nodeId ? patch(n) : n)),
+    }));
+  };
+
+  const handleQuickAdd = (kind: 'task' | 'parallel' | 'fork' | 'join' | 'gate') => {
+    updateDoc((prev) => {
+      const endNode = prev.nodes.find((n) => n.kind === 'end');
+      const anchor =
+        prev.nodes.find((n) => n.id === selectedNodeId && n.kind !== 'end') ??
+        prev.nodes.find((n) => n.kind === 'start');
+      const anchorId = anchor?.id ?? prev.nodes[0]?.id ?? 'start';
+
+      if (kind === 'parallel') {
+        const forkId = nextUniqueNodeId(prev.nodes, 'fork');
+        const b1Id = nextUniqueNodeId(
+          [...prev.nodes, { id: forkId, kind: 'fork', name: '并行扇出' }],
+          'branch',
+        );
+        const b2Id = nextUniqueNodeId(
+          [
+            ...prev.nodes,
+            { id: forkId, kind: 'fork', name: '并行扇出' },
+            { id: b1Id, kind: 'task', name: '分支 A' },
+          ],
+          'branch',
+        );
+        const joinId = nextUniqueNodeId(prev.nodes, 'join');
+        const nextNodes: FlowSourceNode[] = [
+          ...prev.nodes,
+          { id: forkId, kind: 'fork', name: '并行扇出' },
+          {
+            id: b1Id,
+            kind: 'task',
+            name: '并行分支 A',
+            executor: {
+              kind: 'agent',
+              agentRef: asAgentRef(defaultAgentId),
+              prompt: { template: '执行并行任务 A：\n{{input.goal}}' },
+            },
+          },
+          {
+            id: b2Id,
+            kind: 'task',
+            name: '并行分支 B',
+            executor: {
+              kind: 'agent',
+              agentRef: asAgentRef(defaultAgentId),
+              prompt: { template: '执行并行任务 B：\n{{input.goal}}' },
+            },
+          },
+          { id: joinId, kind: 'join', name: '汇合收口' },
+        ];
+        // Rewire anchor's first outgoing forward edge (if any) through fork -> branches -> join -> oldTarget
+        const outEdge = prev.edges.find((e) => !e.back && e.from === anchorId);
+        const targetAfter = outEdge?.to ?? endNode?.id;
+        const keptEdges = outEdge ? prev.edges.filter((e) => e !== outEdge) : [...prev.edges];
+        const addedEdges: FlowSourceEdge[] = [
+          {
+            id: nextUniqueEdgeId(keptEdges, 'e'),
+            from: anchorId,
+            to: forkId,
+            ...(anchor?.kind === 'gate' ? { exit: 'approve' } : {}),
+          },
+          { id: `e_${forkId}_${b1Id}`, from: forkId, to: b1Id },
+          { id: `e_${forkId}_${b2Id}`, from: forkId, to: b2Id },
+          { id: `e_${b1Id}_${joinId}`, from: b1Id, to: joinId },
+          { id: `e_${b2Id}_${joinId}`, from: b2Id, to: joinId },
+          ...(targetAfter ? [{ id: `e_${joinId}_${targetAfter}`, from: joinId, to: targetAfter }] : []),
+        ];
+        setSelectedNodeId(b1Id);
+        setDrawerTab('node');
+        return { ...prev, nodes: nextNodes, edges: [...keptEdges, ...addedEdges] };
+      }
+
+      const newId = nextUniqueNodeId(
+        prev.nodes,
+        kind === 'gate' ? 'gate' : kind === 'join' ? 'join' : 'step',
+      );
+      const newNode: FlowSourceNode =
+        kind === 'gate'
+          ? { id: newId, kind: 'gate', name: '人工验收', gate: { form: 'both' } }
+          : kind === 'join'
+            ? { id: newId, kind: 'join', name: '汇合收口' }
+            : kind === 'fork'
+              ? { id: newId, kind: 'fork', name: '并行扇出' }
+              : {
+                  id: newId,
+                  kind: 'task',
+                  name: `任务 ${prev.nodes.filter((n) => n.kind === 'task').length + 1}`,
+                  executor: {
+                    kind: 'agent',
+                    agentRef: asAgentRef(defaultAgentId),
+                    prompt: { template: '请结合上游输出继续执行：\n{{previous}}' },
+                  },
+                };
+
+      const outEdge = prev.edges.find((e) => !e.back && e.from === anchorId);
+      const targetAfter = outEdge?.to ?? endNode?.id;
+      const keptEdges = outEdge ? prev.edges.filter((e) => e !== outEdge) : [...prev.edges];
+      const addedEdges: FlowSourceEdge[] = [
+        {
+          id: nextUniqueEdgeId(keptEdges, 'e'),
+          from: anchorId,
+          to: newId,
+          ...(anchor?.kind === 'gate' ? { exit: 'approve' } : {}),
+        },
+      ];
+      if (targetAfter && targetAfter !== newId) {
+        addedEdges.push({
+          id: `e_${newId}_${targetAfter}`,
+          from: newId,
+          to: targetAfter,
+          ...(kind === 'gate' ? { exit: 'approve' } : {}),
+        });
+      }
+      if (kind === 'gate' && anchor?.kind === 'task') {
+        addedEdges.push({
+          id: `e_reject_${newId}_${anchor.id}`,
+          from: newId,
+          to: anchor.id,
+          back: { kind: 'reject' },
+        });
+      }
+
+      setSelectedNodeId(newId);
+      setDrawerTab('node');
+      return {
+        ...prev,
+        nodes: [...prev.nodes, newNode],
+        edges: [...keptEdges, ...addedEdges],
+      };
+    });
+  };
+
+  const handleConnect = (fromId: string, toId: string, kind: 'forward' | 'reject') => {
+    updateDoc((prev) => {
+      const fromNode = prev.nodes.find((n) => n.id === fromId);
+      const toNode = prev.nodes.find((n) => n.id === toId);
+      if (!fromNode || !toNode) return prev;
+      if (toNode.kind === 'start' || fromNode.kind === 'end') return prev;
+      const dup = prev.edges.some(
+        (e) => e.from === fromId && e.to === toId && Boolean(e.back) === (kind === 'reject'),
+      );
+      if (dup) return prev;
+      const newEdge: FlowSourceEdge =
+        kind === 'reject'
+          ? {
+              id: nextUniqueEdgeId(prev.edges, 'e_reject'),
+              from: fromId,
+              to: toId,
+              back: { kind: 'reject' },
+            }
+          : {
+              id: nextUniqueEdgeId(prev.edges, 'e'),
+              from: fromId,
+              to: toId,
+              ...(fromNode.kind === 'gate' ? { exit: 'approve' } : {}),
+            };
+      return { ...prev, edges: [...prev.edges, newEdge] };
+    });
+  };
+
+  const handleDeleteEdge = (edgeId: string) => {
+    updateDoc((prev) => ({
+      ...prev,
+      edges: prev.edges.filter((e, i) => (e.id ?? `e_${i}_${e.from}_${e.to}`) !== edgeId),
+    }));
+    setSelectedEdgeId(null);
+  };
+
+  const handleDeleteNode = (nodeId: string) => {
+    const target = doc.nodes.find((n) => n.id === nodeId);
+    if (!target || target.kind === 'start' || target.kind === 'end') return;
+    updateDoc((prev) => {
+      const inForward = prev.edges.filter((e) => !e.back && e.to === nodeId);
+      const outForward = prev.edges.filter((e) => !e.back && e.from === nodeId);
+      const remainingEdges = prev.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
+      // Bridge single-in single-out cleanly
+      if (inForward.length === 1 && outForward.length === 1) {
+        const fromId = inForward[0]!.from;
+        const toId = outForward[0]!.to;
+        if (fromId !== toId && !remainingEdges.some((e) => !e.back && e.from === fromId && e.to === toId)) {
+          remainingEdges.push({
+            id: nextUniqueEdgeId(remainingEdges, 'e'),
+            from: fromId,
+            to: toId,
+            ...(inForward[0]!.exit ? { exit: inForward[0]!.exit } : {}),
+          });
+        }
+      }
+      return {
+        ...prev,
+        nodes: prev.nodes
+          .filter((n) => n.id !== nodeId)
+          .map((n) => ({
+            ...n,
+            ...(n.contextFrom ? { contextFrom: n.contextFrom.filter((r) => r !== nodeId) } : {}),
+            ...(n.contextFromOptional
+              ? { contextFromOptional: n.contextFromOptional.filter((r) => r !== nodeId) }
+              : {}),
+          })),
+        edges: remainingEdges,
+      };
+    });
+    setSelectedNodeId('start');
+  };
+
+  const handleServerValidate = async () => {
+    setValidating(true);
+    setErrorMsg(null);
+    try {
+      const payload = jsonMode ? jsonText : JSON.stringify(doc, null, 2);
+      const res = await client.validateConfig('flows', payload);
+      if (!res.ok) {
+        setErrorMsg(`校验请求失败：${res.error.message}`);
+        return;
+      }
+      setServerDiags(res.value);
+      const errs = res.value.filter((d) => d.severity === 'error');
+      setStatusMsg(errs.length === 0 ? '服务端编译校验通过 ✓' : `服务端校验发现 ${errs.length} 个错误`);
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const handleSave = async (runAfter = false) => {
+    let targetDoc = doc;
+    if (jsonMode) {
+      const parsed = parseFlowDocumentSafe(jsonText);
+      if (!parsed) {
+        setErrorMsg('JSON 格式非法，请先修正后再保存');
+        return;
+      }
+      targetDoc = parsed;
+      setDoc(parsed);
+    }
+    setSaving(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const content = JSON.stringify(targetDoc, null, 2);
+      const existing = config?.flows.find((f) => f.id === targetDoc.id && f.layer === layer);
+      const putRes = await client.putConfig('flows', targetDoc.id, content, existing?.etag ?? '*', layer);
+      if (!putRes.ok) {
+        const details = putRes.error.details as
+          | { readonly diagnostics?: readonly ConfigDiagnostic[] }
+          | undefined;
+        if (details?.diagnostics) setServerDiags(details.diagnostics);
+        setErrorMsg(`保存失败：${putRes.error.message}`);
+        return;
+      }
+      if (hasCustomLayout && Object.keys(positions).length > 0) {
+        const canvasContent = serializeCanvasDocument(targetDoc.id, positions);
+        await client.putConfig(
+          'flows',
+          `${targetDoc.id}.canvas`,
+          canvasContent,
+          existing?.canvasEtag ?? '*',
+          layer,
+        );
+      }
+      setServerDiags([]);
+      setStatusMsg(`已保存轻度流 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
+      await refresh();
+      onSaved?.(targetDoc.id, targetDoc);
+      if (runAfter) {
+        onClose();
+        onRunFlow?.(targetDoc.id, targetDoc);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleContextFrom = (
+    node: FlowSourceNode,
+    targetId: string,
+    mode: 'none' | 'required' | 'optional',
+  ) => {
+    const req = new Set(node.contextFrom ?? []);
+    const opt = new Set(node.contextFromOptional ?? []);
+    req.delete(targetId);
+    opt.delete(targetId);
+    if (mode === 'required') req.add(targetId);
+    if (mode === 'optional') opt.add(targetId);
+    updateNode(node.id, (n) => {
+      const { contextFrom: _a, contextFromOptional: _b, ...rest } = n;
+      return {
+        ...rest,
+        ...(req.size > 0 ? { contextFrom: [...req] } : {}),
+        ...(opt.size > 0 ? { contextFromOptional: [...opt] } : {}),
+      };
+    });
+  };
+
+  const toggleGateRejectTarget = (gateId: string, targetTaskId: string, enabled: boolean) => {
+    updateDoc((prev) => {
+      const exists = prev.edges.some(
+        (e) => e.from === gateId && e.to === targetTaskId && e.back?.kind === 'reject',
+      );
+      if (enabled && !exists) {
+        return {
+          ...prev,
+          edges: [
+            ...prev.edges,
+            {
+              id: nextUniqueEdgeId(prev.edges, `e_reject_${gateId}`),
+              from: gateId,
+              to: targetTaskId,
+              back: { kind: 'reject' },
+            },
+          ],
+        };
+      }
+      if (!enabled && exists) {
+        return {
+          ...prev,
+          edges: prev.edges.filter(
+            (e) => !(e.from === gateId && e.to === targetTaskId && e.back?.kind === 'reject'),
+          ),
+        };
+      }
+      return prev;
+    });
+  };
+
+  const addInputField = () => {
+    const key = newInputKey.trim();
+    if (!key) return;
+    updateDoc((prev) => ({
+      ...prev,
+      inputSchema: {
+        fields: {
+          ...(prev.inputSchema?.fields ?? {}),
+          [key]: { type: newInputType, required: newInputRequired },
+        },
+      },
+    }));
+    setNewInputKey('');
+  };
+
+  const removeInputField = (key: string) => {
+    updateDoc((prev) => {
+      const nextFields = { ...(prev.inputSchema?.fields ?? {}) };
+      delete nextFields[key];
+      const { inputSchema: _drop, ...rest } = prev;
+      return Object.keys(nextFields).length > 0 ? { ...rest, inputSchema: { fields: nextFields } } : rest;
+    });
+  };
+
+  const inputFieldEntries = Object.entries(doc.inputSchema?.fields ?? {});
+  const errorCount = mergedCanvasDiags.filter((d) => d.severity === 'error').length;
+
+  return (
+    <div className="modal-backdrop" data-testid="lite-flow-editor-modal">
+      <button type="button" className="modal-scrim-btn" aria-label="关闭轻度流编辑器" onClick={onClose} />
+      <div className="card col lf-editor-modal">
+        {/* Header */}
+        <header className="row lf-editor-head" style={{ justifyContent: 'space-between' }}>
+          <div className="row" style={{ gap: 8, flex: 1, minWidth: 0 }}>
+            <input
+              data-testid="lf-editor-name-input"
+              className="lf-title-input"
+              value={doc.name}
+              placeholder="轻度流名称…"
+              onChange={(e) => updateDoc((p) => ({ ...p, name: e.target.value }))}
+            />
+            <span className="pill accent">轻度流 · lite</span>
+            <span className="pill mono">{doc.id}</span>
+            <span className="pill">{layer === 'workspace' ? '工作区' : '全局'}</span>
+          </div>
+
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {onAskOrchestrator && (
+              <button
+                type="button"
+                data-testid="lf-editor-ai-btn"
+                onClick={() => {
+                  onClose();
+                  onAskOrchestrator({ flow: doc });
+                }}
+              >
+                AI 编排/修改
+              </button>
+            )}
+            <button
+              type="button"
+              className={drawerTab === 'meta' ? 'btn-amber-outline' : ''}
+              onClick={() => setDrawerTab('meta')}
+            >
+              基本信息
+            </button>
+            <button
+              type="button"
+              className={drawerTab === 'inputs' ? 'btn-amber-outline' : ''}
+              onClick={() => setDrawerTab('inputs')}
+            >
+              入参 ({inputFieldEntries.length})
+            </button>
+            <button
+              type="button"
+              data-testid="lf-editor-json-toggle"
+              className={jsonMode ? 'btn-amber-outline' : ''}
+              onClick={() => {
+                if (!jsonMode) {
+                  setJsonText(JSON.stringify(doc, null, 2));
+                  setJsonParseErr(null);
+                  setJsonMode(true);
+                } else {
+                  const parsed = parseFlowDocumentSafe(jsonText);
+                  if (parsed) {
+                    setDoc(parsed);
+                    setJsonParseErr(null);
+                    setJsonMode(false);
+                  } else {
+                    setJsonParseErr('JSON 解析失败，请修正后再切回画布');
+                  }
+                }
+              }}
+            >
+              {jsonMode ? '返回画布' : 'JSON 源码'}
+            </button>
+            <button
+              type="button"
+              data-testid="lf-editor-validate-btn"
+              disabled={validating}
+              onClick={() => void handleServerValidate()}
+            >
+              {validating ? '校验中...' : '校验'}
+            </button>
+            <button
+              type="button"
+              className="btn-amber-solid"
+              data-testid="lf-editor-save-btn"
+              disabled={saving}
+              onClick={() => void handleSave(false)}
+            >
+              {saving ? '保存中...' : '保存'}
+            </button>
+            {onRunFlow && (
+              <button
+                type="button"
+                data-testid="lf-editor-save-run-btn"
+                disabled={saving}
+                onClick={() => void handleSave(true)}
+              >
+                保存并运行
+              </button>
+            )}
+            <button type="button" onClick={onClose}>
+              关闭
+            </button>
+          </div>
+        </header>
+
+        {/* Diagnostic & Status Strip */}
+        {(errorMsg || statusMsg || jsonParseErr || errorCount > 0) && (
+          <div className="col" style={{ gap: 4 }}>
+            {errorMsg && (
+              <div className="notice-banner error" data-testid="lf-editor-error">
+                {errorMsg}
+              </div>
+            )}
+            {jsonParseErr && <div className="notice-banner error">{jsonParseErr}</div>}
+            {statusMsg && !errorMsg && (
+              <div className="notice-banner warn" data-testid="lf-editor-status">
+                {statusMsg}
+              </div>
+            )}
+            {errorCount > 0 && (
+              <div className="notice-banner error" data-testid="lf-editor-diagnostics">
+                <div className="col" style={{ gap: 2 }}>
+                  <strong>发现 {errorCount} 项编译/规则错误：</strong>
+                  {mergedCanvasDiags
+                    .filter((d) => d.severity === 'error')
+                    .slice(0, 4)
+                    .map((d) => (
+                      <span
+                        key={`${d.code}-${d.nodeId ?? ''}-${d.edgeId ?? ''}-${d.message}`}
+                        className="mono"
+                        style={{ fontSize: 11.5 }}
+                      >
+                        [{d.code}] {d.message}
+                      </span>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Workspace Split: Canvas / JSON + Right Inspector */}
+        <div className="lf-editor-body">
+          <div className="lf-editor-main">
+            {jsonMode ? (
+              <div className="col" style={{ height: '100%', gap: 8 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  编辑 FlowDocument 源码（仅可执行语义；画布坐标保存在独立 .canvas.json 侧车）
+                </span>
+                <textarea
+                  data-testid="lf-editor-json-textarea"
+                  className="mono lf-json-textarea"
+                  value={jsonText}
+                  onChange={(e) => {
+                    setJsonText(e.target.value);
+                    const parsed = parseFlowDocumentSafe(e.target.value);
+                    if (parsed) {
+                      setDoc(parsed);
+                      setJsonParseErr(null);
+                    } else {
+                      setJsonParseErr('JSON 语法未完成或缺少 nodes/edges 数组');
+                    }
+                  }}
+                />
+              </div>
+            ) : (
+              <LiteFlowCanvas
+                nodes={doc.nodes}
+                edges={doc.edges}
+                agents={agents}
+                {...(hasCustomLayout ? { positions } : {})}
+                editable
+                selectedNodeId={selectedNodeId}
+                selectedEdgeId={selectedEdgeId}
+                diagnostics={mergedCanvasDiags}
+                onSelectNode={(nid) => {
+                  setSelectedNodeId(nid);
+                  if (nid) {
+                    const n = doc.nodes.find((x) => x.id === nid);
+                    setDrawerTab(n?.kind === 'start' || n?.kind === 'end' ? 'meta' : 'node');
+                  }
+                }}
+                onSelectEdge={setSelectedEdgeId}
+                onPositionsChange={(next) => {
+                  setPositions({ ...next });
+                  setHasCustomLayout(true);
+                }}
+                onConnect={handleConnect}
+                onDeleteEdge={handleDeleteEdge}
+                onQuickAdd={handleQuickAdd}
+                onAutoLayout={() => {
+                  setPositions({});
+                  setHasCustomLayout(false);
+                }}
+              />
+            )}
+          </div>
+
+          {/* Right Slide-in Inspector */}
+          <aside className="lf-editor-drawer" data-testid="lf-editor-drawer">
+            {drawerTab === 'meta' && (
+              <div className="col" style={{ gap: 10 }}>
+                <strong className="section-title">流程基本信息</strong>
+                <label className="col" style={{ gap: 4 }}>
+                  <span className="muted">流程 ID（对应 flows/&lt;id&gt;.json）</span>
+                  <input
+                    data-testid="lf-meta-id-input"
+                    className="mono"
+                    disabled={isEditingExisting}
+                    value={doc.id}
+                    onChange={(e) => updateDoc((p) => ({ ...p, id: e.target.value.trim() }))}
+                  />
+                </label>
+                <label className="col" style={{ gap: 4 }}>
+                  <span className="muted">保存层级</span>
+                  <select
+                    data-testid="lf-meta-layer-select"
+                    value={layer}
+                    onChange={(e) => setLayer(e.target.value as 'workspace' | 'global')}
+                  >
+                    <option value="workspace" disabled={!config?.activeWorkspaceId}>
+                      工作区 (.ns/flows/){!config?.activeWorkspaceId ? '（未激活工作区）' : ''}
+                    </option>
+                    <option value="global">全局 (~/.ns/config/flows/)</option>
+                  </select>
+                </label>
+                <label className="col" style={{ gap: 4 }}>
+                  <span className="muted">一句话描述</span>
+                  <textarea
+                    rows={3}
+                    placeholder="说明这条轻度流的适用场景和交付物…"
+                    value={doc.description ?? ''}
+                    onChange={(e) => updateDoc((p) => ({ ...p, description: e.target.value }))}
+                  />
+                </label>
+                <div className="card-subtle col" style={{ gap: 4, fontSize: 12 }}>
+                  <strong>轻度流规则提示</strong>
+                  <span className="muted">· 支持 start / end / task / gate / fork / join</span>
+                  <span className="muted">· 支持 Gate 人工打回边（回跳到上游支配任务）</span>
+                  <span className="muted">· 拖拽节点右侧圆点到目标节点即可连线；点击连线可删除</span>
+                  <span className="muted">· 禁用 branch、loop 循环与黑板变量</span>
+                </div>
+              </div>
+            )}
+
+            {drawerTab === 'inputs' && (
+              <div className="col" style={{ gap: 10 }}>
+                <strong className="section-title">入参定义 (inputSchema)</strong>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  运行轻度流时自动渲染表单，节点提示词里用 <span className="mono">{'{{input.<key>}}'}</span>{' '}
+                  引用。
+                </span>
+                <div className="col" style={{ gap: 6 }}>
+                  {inputFieldEntries.length === 0 && (
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      暂无自定义入参（默认始终支持 {'{{input.goal}}'}）
+                    </span>
+                  )}
+                  {inputFieldEntries.map(([key, schema]) => (
+                    <div
+                      key={key}
+                      className="row card-subtle"
+                      style={{ justifyContent: 'space-between', padding: '6px 8px' }}
+                    >
+                      <div className="col" style={{ gap: 2 }}>
+                        <span className="mono" style={{ fontWeight: 600 }}>
+                          {key}
+                        </span>
+                        <span className="muted" style={{ fontSize: 11 }}>
+                          {schema.type} · {schema.required ? '必填' : '可选'}
+                        </span>
+                      </div>
+                      <button type="button" className="danger" onClick={() => removeInputField(key)}>
+                        删除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="card-subtle col" style={{ gap: 6 }}>
+                  <strong style={{ fontSize: 12 }}>添加入参字段</strong>
+                  <input
+                    placeholder="字段名，如 targetModule"
+                    className="mono"
+                    value={newInputKey}
+                    onChange={(e) => setNewInputKey(e.target.value)}
+                  />
+                  <div className="row" style={{ gap: 6 }}>
+                    <select
+                      value={newInputType}
+                      onChange={(e) => setNewInputType(e.target.value as InputFieldSchema['type'])}
+                    >
+                      <option value="string">string（文本）</option>
+                      <option value="number">number（数字）</option>
+                      <option value="boolean">boolean（开关）</option>
+                      <option value="json">json（对象/数组）</option>
+                    </select>
+                    <label className="row" style={{ gap: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={newInputRequired}
+                        onChange={(e) => setNewInputRequired(e.target.checked)}
+                      />
+                      <span>必填</span>
+                    </label>
+                  </div>
+                  <button type="button" onClick={addInputField}>
+                    + 添加字段
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {drawerTab === 'node' && !selectedNode && (
+              <div className="muted" style={{ padding: 12 }}>
+                点击画布中的任意节点进行配置，或点击上方工具栏新增步骤节点。
+              </div>
+            )}
+
+            {drawerTab === 'node' && selectedNode && (
+              <div className="col" style={{ gap: 10 }}>
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <strong className="section-title">节点配置 · {selectedNode.kind}</strong>
+                  {selectedNode.kind !== 'start' && selectedNode.kind !== 'end' && (
+                    <button
+                      type="button"
+                      className="danger"
+                      data-testid="lf-node-delete-btn"
+                      onClick={() => handleDeleteNode(selectedNode.id)}
+                    >
+                      删除节点
+                    </button>
+                  )}
+                </div>
+
+                <label className="col" style={{ gap: 3 }}>
+                  <span className="muted">节点 ID</span>
+                  <input className="mono" value={selectedNode.id} disabled />
+                </label>
+
+                <label className="col" style={{ gap: 3 }}>
+                  <span className="muted">显示名称</span>
+                  <input
+                    data-testid="lf-node-name-input"
+                    value={selectedNode.name}
+                    onChange={(e) => updateNode(selectedNode.id, (n) => ({ ...n, name: e.target.value }))}
+                  />
+                </label>
+
+                {selectedNode.kind === 'task' && (
+                  <>
+                    <label className="col" style={{ gap: 3 }}>
+                      <span className="muted">执行器类型</span>
+                      <select
+                        data-testid="lf-node-executor-kind"
+                        value={selectedNode.executor?.kind ?? 'agent'}
+                        onChange={(e) => {
+                          const nextKind = e.target.value;
+                          updateNode(selectedNode.id, (n) => ({
+                            ...n,
+                            executor:
+                              nextKind === 'sys_op'
+                                ? { kind: 'sys_op', op: 'git.status', args: {} }
+                                : nextKind === 'simulated'
+                                  ? { kind: 'simulated' }
+                                  : {
+                                      kind: 'agent',
+                                      agentRef: asAgentRef(defaultAgentId),
+                                      prompt: { template: '请完成任务：\n{{input.goal}}' },
+                                    },
+                          }));
+                        }}
+                      >
+                        <option value="agent">智能体 (agent)</option>
+                        <option value="sys_op">系统原子指令 (sys_op)</option>
+                        <option value="simulated">模拟执行器 (simulated)</option>
+                      </select>
+                    </label>
+
+                    {selectedNode.executor?.kind === 'agent' && (
+                      <>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="muted">执行智能体 (Agent)</span>
+                          <select
+                            data-testid="lf-node-agent-select"
+                            value={selectedNode.executor.agentRef}
+                            onChange={(e) =>
+                              updateNode(selectedNode.id, (n) =>
+                                n.executor?.kind === 'agent'
+                                  ? {
+                                      ...n,
+                                      executor: { ...n.executor, agentRef: asAgentRef(e.target.value) },
+                                    }
+                                  : n,
+                              )
+                            }
+                          >
+                            {!agents.some(
+                              (a) =>
+                                selectedNode.executor?.kind === 'agent' &&
+                                (a.id as string) === (selectedNode.executor.agentRef as string),
+                            ) && (
+                              <option value={selectedNode.executor.agentRef}>
+                                {selectedNode.executor.agentRef}（未注册/不可用）
+                              </option>
+                            )}
+                            {agents.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.config?.name ?? a.id} ({a.id} · {a.config?.engine ?? '-'})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="col" style={{ gap: 4 }}>
+                          <span className="muted">节点提示词模板</span>
+                          <textarea
+                            rows={5}
+                            data-testid="lf-node-prompt-input"
+                            className="mono"
+                            value={selectedNode.executor.prompt.template}
+                            onChange={(e) =>
+                              updateNode(selectedNode.id, (n) =>
+                                n.executor?.kind === 'agent'
+                                  ? {
+                                      ...n,
+                                      executor: {
+                                        ...n.executor,
+                                        prompt: { ...n.executor.prompt, template: e.target.value },
+                                      },
+                                    }
+                                  : n,
+                              )
+                            }
+                          />
+                          <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                            {['{{input.goal}}', '{{previous}}'].map((token) => (
+                              <button
+                                key={token}
+                                type="button"
+                                style={{ fontSize: 11, padding: '2px 6px' }}
+                                onClick={() =>
+                                  updateNode(selectedNode.id, (n) =>
+                                    n.executor?.kind === 'agent'
+                                      ? {
+                                          ...n,
+                                          executor: {
+                                            ...n.executor,
+                                            prompt: {
+                                              ...n.executor.prompt,
+                                              template: `${n.executor.prompt.template}${n.executor.prompt.template ? '\n' : ''}${token}`,
+                                            },
+                                          },
+                                        }
+                                      : n,
+                                  )
+                                }
+                              >
+                                + {token}
+                              </button>
+                            ))}
+                          </div>
+                        </label>
+
+                        {/* Overrides */}
+                        <div className="card-subtle col" style={{ gap: 6 }}>
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            节点级覆写（可选，留空沿用 Agent 定义）
+                          </span>
+                          <input
+                            placeholder="模型覆写（如 @fast 或具体模型 ID）"
+                            className="mono"
+                            value={selectedNode.executor.overrides?.model ?? ''}
+                            onChange={(e) => {
+                              const val = e.target.value.trim();
+                              updateNode(selectedNode.id, (n) => {
+                                if (n.executor?.kind !== 'agent') return n;
+                                const curOv = n.executor.overrides ?? {};
+                                const { model: _m, ...restOv } = curOv;
+                                const nextOv = val ? { ...restOv, model: val } : restOv;
+                                const { overrides: _o, ...restExec } = n.executor;
+                                return {
+                                  ...n,
+                                  executor:
+                                    Object.keys(nextOv).length > 0
+                                      ? { ...restExec, overrides: nextOv }
+                                      : restExec,
+                                };
+                              });
+                            }}
+                          />
+                          <select
+                            value={selectedNode.executor.overrides?.permission?.mode ?? ''}
+                            onChange={(e) => {
+                              const val = e.target.value as PermissionMode | '';
+                              updateNode(selectedNode.id, (n) => {
+                                if (n.executor?.kind !== 'agent') return n;
+                                const curOv = n.executor.overrides ?? {};
+                                const { permission: _p, ...restOv } = curOv;
+                                const nextOv = val ? { ...restOv, permission: { mode: val } } : restOv;
+                                const { overrides: _o, ...restExec } = n.executor;
+                                return {
+                                  ...n,
+                                  executor:
+                                    Object.keys(nextOv).length > 0
+                                      ? { ...restExec, overrides: nextOv }
+                                      : restExec,
+                                };
+                              });
+                            }}
+                          >
+                            <option value="">权限：沿用 Agent 默认</option>
+                            <option value="read_only">read_only（只读）</option>
+                            <option value="auto">auto（全自动）</option>
+                            <option value="ask">ask（逐次询问）</option>
+                          </select>
+                        </div>
+                      </>
+                    )}
+
+                    {selectedNode.executor?.kind === 'sys_op' && (
+                      <label className="col" style={{ gap: 3 }}>
+                        <span className="muted">系统指令 (sys_op)</span>
+                        <select
+                          value={selectedNode.executor.op}
+                          onChange={(e) =>
+                            updateNode(selectedNode.id, (n) =>
+                              n.executor?.kind === 'sys_op'
+                                ? { ...n, executor: { ...n.executor, op: e.target.value } }
+                                : n,
+                            )
+                          }
+                        >
+                          {SYS_OPS.map((op) => (
+                            <option key={op.id} value={op.id}>
+                              {op.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {/* ContextFrom Upstream Picker */}
+                    <div className="card-subtle col" style={{ gap: 6 }}>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        显式上下文来源 (contextFrom)
+                      </span>
+                      {upstreamTasks.length === 0 ? (
+                        <span className="muted" style={{ fontSize: 11.5 }}>
+                          无上游任务节点（首节点默认读入参）
+                        </span>
+                      ) : (
+                        upstreamTasks.map((up) => {
+                          const mode = selectedNode.contextFrom?.includes(up.id)
+                            ? 'required'
+                            : selectedNode.contextFromOptional?.includes(up.id)
+                              ? 'optional'
+                              : 'none';
+                          return (
+                            <div
+                              key={up.id}
+                              className="row"
+                              style={{ justifyContent: 'space-between', fontSize: 12 }}
+                            >
+                              <span>
+                                {up.name} <span className="mono muted">({up.id})</span>
+                              </span>
+                              <select
+                                value={mode}
+                                style={{ width: 92 }}
+                                onChange={(e) =>
+                                  toggleContextFrom(
+                                    selectedNode,
+                                    up.id,
+                                    e.target.value as 'none' | 'required' | 'optional',
+                                  )
+                                }
+                              >
+                                <option value="none">不显式</option>
+                                <option value="required">必选引用</option>
+                                <option value="optional">可选引用</option>
+                              </select>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Session Continuity */}
+                    <div className="card-subtle col" style={{ gap: 6 }}>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        会话续接 (Session)
+                      </span>
+                      <select
+                        value={
+                          selectedNode.session?.firstRun && typeof selectedNode.session.firstRun === 'object'
+                            ? selectedNode.session.firstRun.continueFrom
+                            : ''
+                        }
+                        onChange={(e) => {
+                          const targetId = e.target.value;
+                          updateNode(selectedNode.id, (n) => {
+                            const { session: _s, ...rest } = n;
+                            if (!targetId) {
+                              return n.session?.onRestart
+                                ? { ...rest, session: { firstRun: 'new', onRestart: n.session.onRestart } }
+                                : rest;
+                            }
+                            return {
+                              ...rest,
+                              session: {
+                                firstRun: { continueFrom: asNodeId(targetId) },
+                                onRestart: n.session?.onRestart ?? 'continue',
+                              },
+                            };
+                          });
+                        }}
+                      >
+                        <option value="">首次执行：新开会话 (new)</option>
+                        {upstreamTasks.map((up) => (
+                          <option key={up.id} value={up.id}>
+                            续接上游：{up.name} ({up.id})
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={selectedNode.session?.onRestart ?? 'continue'}
+                        onChange={(e) => {
+                          const mode = e.target.value as 'continue' | 'new';
+                          updateNode(selectedNode.id, (n) => ({
+                            ...n,
+                            session: {
+                              firstRun: n.session?.firstRun ?? 'new',
+                              onRestart: mode,
+                            },
+                          }));
+                        }}
+                      >
+                        <option value="continue">打回/重试时：续接原会话 (continue)</option>
+                        <option value="new">打回/重试时：新开会话 (new)</option>
+                      </select>
+                    </div>
+
+                    {/* Workspace & Delivery */}
+                    <div className="card-subtle col" style={{ gap: 6 }}>
+                      {workspaces.length > 0 && (
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            工作区绑定（留空使用激活工作区）
+                          </span>
+                          <select
+                            value={selectedNode.workspace ?? ''}
+                            onChange={(e) => {
+                              const ws = e.target.value;
+                              updateNode(selectedNode.id, (n) => {
+                                const { workspace: _w, ...rest } = n;
+                                return ws ? { ...rest, workspace: ws } : rest;
+                              });
+                            }}
+                          >
+                            <option value="">沿用激活工作区</option>
+                            {workspaces.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.title} ({w.id})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedNode.autoMount)}
+                          onChange={(e) =>
+                            updateNode(selectedNode.id, (n) => ({ ...n, autoMount: e.target.checked }))
+                          }
+                        />
+                        <span>自动挂载 Worktree 隔离目录 (autoMount)</span>
+                      </label>
+                      <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedNode.delivery)}
+                          onChange={(e) =>
+                            updateNode(selectedNode.id, (n) => ({ ...n, delivery: e.target.checked }))
+                          }
+                        />
+                        <span>标记为交付节点 (delivery)</span>
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {selectedNode.kind === 'gate' && (
+                  <>
+                    <label className="col" style={{ gap: 3 }}>
+                      <span className="muted">人工验收形态</span>
+                      <select
+                        data-testid="lf-gate-form-select"
+                        value={selectedNode.gate?.form ?? 'both'}
+                        onChange={(e) =>
+                          updateNode(selectedNode.id, (n) => ({
+                            ...n,
+                            gate: { form: e.target.value as 'both' | 'diff' | 'report' | 'plain' },
+                          }))
+                        }
+                      >
+                        <option value="both">报告 + Diff (both)</option>
+                        <option value="diff">仅 Diff (diff)</option>
+                        <option value="report">仅报告 (report)</option>
+                        <option value="plain">纯文本确认 (plain)</option>
+                      </select>
+                    </label>
+                    <div className="card-subtle col" style={{ gap: 6 }}>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        允许打回的上游任务节点（Reject 回跳边）
+                      </span>
+                      {upstreamTasks.length === 0 ? (
+                        <span className="muted" style={{ fontSize: 11.5 }}>
+                          暂无可打回的上游任务节点
+                        </span>
+                      ) : (
+                        upstreamTasks.map((up) => {
+                          const active = doc.edges.some(
+                            (e) => e.from === selectedNode.id && e.to === up.id && e.back?.kind === 'reject',
+                          );
+                          return (
+                            <label
+                              key={up.id}
+                              className="row"
+                              style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={active}
+                                onChange={(e) =>
+                                  toggleGateRejectTarget(selectedNode.id, up.id, e.target.checked)
+                                }
+                              />
+                              <span>
+                                {up.name} <span className="mono muted">({up.id})</span>
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {selectedNode.kind === 'fork' && (
+                  <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedNode.failFast)}
+                      onChange={(e) =>
+                        updateNode(selectedNode.id, (n) => ({ ...n, failFast: e.target.checked }))
+                      }
+                    />
+                    <span>任一分支失败时立即中止其他分支 (failFast)</span>
+                  </label>
+                )}
+
+                {selectedNode.kind === 'join' && (
+                  <div className="card-subtle muted" style={{ fontSize: 12 }}>
+                    汇合收口节点会等待所有入边分支全部完成后自动推进下游；并行子 Worktree
+                    会在汇合时合回父租约。
+                  </div>
+                )}
+              </div>
+            )}
+          </aside>
+        </div>
+      </div>
+    </div>
+  );
+}

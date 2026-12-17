@@ -1,0 +1,317 @@
+import type { AssistMode } from '../config/types.js';
+import type { WorkExecutionSettings } from '../config/work-types.js';
+import type { ArtifactTransferRef } from '../federation/types.js';
+import type { PlanSource } from '../flow/source.js';
+import type { Attachment } from '../kernel/blob.js';
+import type {
+  AgentId,
+  CaseEdgeId,
+  CaseId,
+  CaseNodeId,
+  FederatedNodeId,
+  LeaseId,
+  RunId,
+  WorkId,
+  WorkspaceId,
+} from '../kernel/brand.js';
+import type { JsonValue } from '../kernel/json.js';
+import type { WorkStatus } from '../work/state.js';
+import type { CanvasIsolation } from '../workspace/config.js';
+
+export type CaseStatus = 'active' | 'paused' | 'done' | 'cancelled';
+
+export interface CaseBrief {
+  readonly title: string;
+  readonly goal: string;
+  readonly constraints?: string;
+  readonly revision: number;
+}
+
+export interface WaitArm {
+  readonly waitId: string;
+  readonly label: string;
+  readonly reason: string;
+  readonly wakeAtMs?: number;
+  readonly status: 'armed' | 'fired' | 'fed' | 'cancelled';
+  readonly fedNote?: string;
+  readonly attachments?: readonly Attachment[];
+}
+
+export type CaseNodeStatus =
+  | 'draft'
+  | 'pending'
+  | 'waiting'
+  | 'running'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'archived'
+  | 'superseded';
+
+export type CaseNodeProposal =
+  | { readonly kind: 'remove'; readonly reason?: string; readonly proposedAtMs: number }
+  | {
+      readonly kind: 'patch';
+      readonly title?: string;
+      readonly goal?: string;
+      readonly agentId?: AgentId;
+      readonly includeGate?: boolean;
+      readonly reason?: string;
+      readonly proposedAtMs: number;
+    }
+  | {
+      readonly kind: 'fork_alternative';
+      readonly title: string;
+      readonly goal?: string;
+      readonly cancelOriginal?: boolean;
+      readonly reason?: string;
+      readonly proposedAtMs: number;
+    };
+
+export type CaseNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join';
+
+interface CaseNodeBase {
+  readonly id: CaseNodeId;
+  readonly kind: CaseNodeKind;
+  readonly title: string;
+  readonly goal?: string;
+  readonly draft: boolean;
+  readonly status: CaseNodeStatus;
+  readonly nodeId?: FederatedNodeId;
+  readonly workspaceId?: WorkspaceId;
+  readonly agentId?: AgentId;
+  readonly includeGate?: boolean;
+  readonly deliverySummary?: string;
+  readonly artifactRefs?: readonly ArtifactTransferRef[];
+  readonly supersededBy?: CaseNodeId;
+  readonly forkedFrom?: CaseNodeId;
+  readonly pendingProposal?: CaseNodeProposal;
+}
+
+export interface PendingFlowDraft {
+  readonly draftId: string;
+  readonly flowId: string;
+  readonly layer: 'workspace' | 'global';
+  readonly flowJson: JsonValue;
+  readonly proposedAtMs: number;
+}
+
+export type CaseNode =
+  | (CaseNodeBase & { readonly kind: 'root' })
+  | (CaseNodeBase & {
+      readonly kind: 'work';
+      readonly workId?: WorkId;
+      readonly flowId?: string;
+      readonly folded: boolean;
+      readonly workStatus?: WorkStatus;
+      readonly stepProgress?: string;
+    })
+  | (CaseNodeBase & {
+      readonly kind: 'run';
+      readonly runId?: RunId;
+    })
+  | (CaseNodeBase & {
+      readonly kind: 'wait';
+      readonly waitArm: WaitArm;
+      readonly blocks: readonly CaseNodeId[];
+    })
+  | (CaseNodeBase & {
+      readonly kind: 'join';
+      readonly dependsOn: readonly CaseNodeId[];
+      readonly integrateNodeId?: FederatedNodeId;
+      readonly integrateWorkspaceId?: WorkspaceId;
+      readonly integrateWorkId?: WorkId;
+    });
+
+export interface CaseEdge {
+  readonly id: CaseEdgeId;
+  readonly from: CaseNodeId;
+  readonly to: CaseNodeId;
+  readonly kind: 'branch' | 'wait' | 'join';
+  readonly draft: boolean;
+}
+
+export type TimelineEntry =
+  | {
+      readonly kind: 'note';
+      readonly at: number;
+      readonly text: string;
+      readonly by: 'human' | 'assistant';
+      readonly anchorNodeId?: CaseNodeId;
+      readonly images?: readonly Attachment[];
+    }
+  | {
+      readonly kind: 'work_linked';
+      readonly at: number;
+      readonly workId: WorkId;
+      readonly role: 'spawned' | 'handoff' | 'adopted';
+    }
+  | { readonly kind: 'wake'; readonly at: number; readonly waitId: string; readonly late?: boolean }
+  | {
+      readonly kind: 'decision';
+      readonly at: number;
+      readonly summary: string;
+      readonly actions: readonly string[];
+    }
+  | {
+      readonly kind: 'handoff_claimed';
+      readonly at: number;
+      readonly fromRunId: RunId;
+      readonly draftWorkId?: WorkId;
+    }
+  | {
+      readonly kind: 'isolation_changed';
+      readonly at: number;
+      readonly from: CanvasIsolation;
+      readonly to: CanvasIsolation;
+      readonly latch: IsolationLatch;
+      readonly by: 'human' | 'assistant';
+      readonly activeNodeIds: readonly CaseNodeId[];
+    }
+  | {
+      readonly kind: 'settings_changed';
+      readonly at: number;
+      readonly workTypeId?: string;
+      readonly changedKeys: readonly string[];
+      readonly by: 'human' | 'assistant';
+    };
+
+export interface HandoffRef {
+  readonly runId: RunId;
+  readonly draftWorkId?: WorkId;
+  readonly note?: string;
+  readonly claimedAtMs: number;
+}
+
+export type IsolationLatch = 'green' | 'yellow' | 'red';
+
+export type AssistantStep =
+  | { readonly kind: 'reply'; readonly markdown: string }
+  | {
+      readonly kind: 'draft_agent';
+      readonly layer: 'workspace' | 'global';
+      readonly agentMarkdown: string;
+      readonly id: AgentId;
+    }
+  | {
+      readonly kind: 'draft_lite_flow';
+      readonly layer: 'workspace' | 'global';
+      readonly flowJson: JsonValue;
+      readonly id: string;
+    }
+  | {
+      readonly kind: 'draft_assets_ref';
+      readonly agentId: AgentId;
+      readonly assets: {
+        readonly rules?: readonly string[];
+        readonly skills?: readonly string[];
+        readonly mcp?: readonly string[];
+      };
+    }
+  | { readonly kind: 'propose_config_write'; readonly paths: readonly string[] }
+  | {
+      readonly kind: 'spawn_work';
+      readonly source: PlanSource;
+      readonly title: string;
+      readonly goal: string;
+      readonly workspaceId: WorkspaceId;
+      readonly nodeId?: FederatedNodeId;
+      readonly agentId?: AgentId;
+    }
+  | { readonly kind: 'start_work'; readonly workId: WorkId }
+  | { readonly kind: 'adopt_draft'; readonly workId: WorkId; readonly edits?: { readonly goal?: string } }
+  | { readonly kind: 'arm_wait'; readonly wait: WaitArm; readonly parentNodeId?: CaseNodeId }
+  | {
+      readonly kind: 'propose_branch';
+      readonly title: string;
+      readonly goal: string;
+      readonly parentNodeId?: CaseNodeId;
+      readonly agentId?: AgentId;
+      readonly flowId?: string;
+      readonly includeGate?: boolean;
+      readonly nodeId?: FederatedNodeId;
+      readonly workspaceId?: WorkspaceId;
+    }
+  | {
+      readonly kind: 'propose_join';
+      readonly title: string;
+      readonly dependsOn: readonly CaseNodeId[];
+      readonly integrateNodeId?: FederatedNodeId;
+    }
+  | {
+      readonly kind: 'propose_patch_node';
+      readonly caseNodeId: CaseNodeId;
+      readonly title?: string;
+      readonly goal?: string;
+      readonly agentId?: AgentId;
+      readonly includeGate?: boolean;
+      readonly reason?: string;
+    }
+  | {
+      readonly kind: 'propose_remove_node';
+      readonly caseNodeId: CaseNodeId;
+      readonly reason?: string;
+    }
+  | {
+      readonly kind: 'propose_fork_alternative';
+      readonly caseNodeId: CaseNodeId;
+      readonly title: string;
+      readonly goal?: string;
+      readonly cancelOriginal?: boolean;
+      readonly reason?: string;
+    }
+  | { readonly kind: 'suggest_land'; readonly leaseId: LeaseId }
+  | { readonly kind: 'request_human'; readonly prompt: string }
+  | { readonly kind: 'close_case'; readonly reason: string };
+
+export interface AssistantPlan {
+  readonly summary: string;
+  readonly steps: readonly AssistantStep[];
+}
+
+export interface CaseState {
+  readonly id: CaseId;
+  readonly scope:
+    | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
+    | { readonly kind: 'global' };
+  readonly brief: CaseBrief;
+  readonly status: CaseStatus;
+  readonly nodes: readonly CaseNode[];
+  readonly edges: readonly CaseEdge[];
+  readonly workTypeId: string;
+  readonly settings: WorkExecutionSettings;
+  readonly canvasIsolation: CanvasIsolation;
+  readonly defaultNodeId?: FederatedNodeId;
+  readonly defaultWorkspaceId?: WorkspaceId;
+  readonly branchAssist: AssistMode;
+  readonly joinAssist: AssistMode;
+  readonly timeline: readonly TimelineEntry[];
+  readonly workIds: readonly WorkId[];
+  readonly waits: readonly WaitArm[];
+  readonly pendingHandoffs: readonly HandoffRef[];
+  readonly pendingFlowDrafts?: readonly PendingFlowDraft[];
+  readonly pinned?: boolean;
+  readonly pinnedAtMs?: number;
+  readonly tags?: readonly string[];
+  readonly lastSeq: number;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface CaseSummary {
+  readonly id: CaseId;
+  readonly title: string;
+  readonly status: CaseStatus;
+  readonly workspaceId?: WorkspaceId;
+  readonly workTypeId?: string;
+  readonly canvasIsolation: CanvasIsolation;
+  readonly nodeCount: number;
+  readonly draftCount: number;
+  readonly pendingAttentionCount?: number;
+  readonly pinned?: boolean;
+  readonly pinnedAtMs?: number;
+  readonly tags?: readonly string[];
+  readonly lastSeq: number;
+  readonly updatedAtMs: number;
+}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "code-feature",
+  "name": "功能研发",
+  "description": "多分支并行开发、独立 Worktree 隔离、必须经过 Diff Gate 验收并由人工显式合回主干。",
+  "defaultSettings": {
+    "isolation": "parallel",
+    "lockPolicy": "advisory",
+    "requiredLocks": [],
+    "landingMode": "merge_local",
+    "gatePolicy": "required",
+    "branchAssist": "propose",
+    "joinAssist": "propose",
+    "autoConfirmDrafts": false
+  },
+  "promptAssets": ["worktype-code-feature"],
+  "tags": ["code", "parallel", "gate"]
+}

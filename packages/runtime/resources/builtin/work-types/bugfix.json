@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "bugfix",
+  "name": "缺陷排查与修复",
+  "description": "共享工作树串行排查与修复、严格资源锁保护构建与测试、必须经过 Gate 复核后合回。",
+  "defaultSettings": {
+    "isolation": "shared",
+    "lockPolicy": "strict",
+    "requiredLocks": ["build"],
+    "landingMode": "merge_local",
+    "gatePolicy": "required",
+    "branchAssist": "propose",
+    "joinAssist": "off",
+    "autoConfirmDrafts": false
+  },
+  "promptAssets": ["worktype-bugfix"],
+  "tags": ["bugfix", "shared", "strict-lock"]
+}

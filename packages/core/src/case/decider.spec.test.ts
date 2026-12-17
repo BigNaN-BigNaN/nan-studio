@@ -1,0 +1,1274 @@
+import type { Attachment, CaseNode, CaseState, IdKind, IdOf } from '@nan-studio/protocol';
+import {
+  asAgentId,
+  asCaseId,
+  asCaseNodeId,
+  asFederatedNodeId,
+  asRunId,
+  asWorkId,
+  asWorkspaceId,
+} from '@nan-studio/protocol';
+import { describe, expect, it } from 'vitest';
+import type { DecideContext } from '../kernel/decider.js';
+import { type CaseInput, caseDecider } from './decider.js';
+
+function makeCtx(): DecideContext {
+  let i = 0;
+  return {
+    nowMs: 5000,
+    newId: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++i}` as IdOf<K>,
+  };
+}
+
+function step(state: CaseState, input: CaseInput, ctx: DecideContext): CaseState {
+  const res = caseDecider.decide(state, input, ctx);
+  if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
+  return res.value.reduce((s, e) => caseDecider.evolve(s, e), state);
+}
+
+describe('caseDecider topological tree & latches (T0)', () => {
+  it('stores draft gray cards as events (A6), defaults isolation to parallel (A7), and confirms into spawn_work', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c1'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Big Feature',
+          goal: 'Ship multi-branch feature',
+          defaultNodeId: asFederatedNodeId('node-a'),
+        },
+      },
+      ctx,
+    );
+    expect(s.canvasIsolation).toBe('parallel');
+    expect(s.branchAssist).toBe('propose');
+    expect(s.joinAssist).toBe('propose');
+
+    // Add 2 draft gray cards
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          kind: 'work',
+          title: 'Backend API',
+          agentId: asAgentId('developer'),
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          kind: 'work',
+          title: 'Frontend UI',
+          agentId: asAgentId('developer'),
+        },
+      },
+      ctx,
+    );
+    const workBranches = s.nodes.filter((n) => n.kind === 'work');
+    expect(workBranches).toHaveLength(2);
+    expect(workBranches.every((b) => b.draft && b.nodeId === 'node-a')).toBe(true);
+
+    // Join references both branches
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.join_add',
+          caseId: s.id,
+          title: 'Integrate',
+          dependsOn: workBranches.map((b) => b.id),
+          integrateNodeId: asFederatedNodeId('node-b'),
+        },
+      },
+      ctx,
+    );
+
+    // Latch: cannot remove branch still referenced by Join
+    const rmBlocked = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: workBranches[0]!.id },
+      },
+      ctx,
+    );
+    expect(rmBlocked.ok).toBe(false);
+    if (!rmBlocked.ok) expect(rmBlocked.error.code).toBe('CASE_BRANCH_REFERENCED');
+
+    // Confirm drafts emits spawn_work with nodeId
+    const confRes = caseDecider.decide(
+      s,
+      { source: 'command', command: { type: 'case.branch_confirm', caseId: s.id } },
+      ctx,
+    );
+    expect(confRes.ok).toBe(true);
+    if (!confRes.ok) return;
+    let next = s;
+    const spawnEffects = confRes.value.flatMap((ev) => {
+      next = caseDecider.evolve(next, ev);
+      return caseDecider.react(next, ev);
+    });
+    expect(spawnEffects.filter((e) => e.kind === 'spawn_work')).toHaveLength(2);
+  });
+
+  it('enforces assist switches, workspace scope (AC-S4), never silent land (AC-S5), isolation latches, and wait rehydrate (AC-S2)', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c2'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Scoped',
+          goal: 'G',
+        },
+      },
+      ctx,
+    );
+
+    // Cross-workspace branch forbidden
+    const cross = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          kind: 'work',
+          title: 'Escape',
+          workspaceId: asWorkspaceId('ws_other'),
+        },
+      },
+      ctx,
+    );
+    expect(cross.ok).toBe(false);
+
+    // Isolation switch latches
+    const redSwitch = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.set_isolation',
+          caseId: s.id,
+          isolation: 'shared',
+          hasDirtyOrLanding: 'landing_or_conflict',
+        },
+      },
+      ctx,
+    );
+    expect(redSwitch.ok).toBe(false);
+    if (!redSwitch.ok) expect(redSwitch.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
+
+    const yellowBlocked = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.set_isolation',
+          caseId: s.id,
+          isolation: 'shared',
+          hasDirtyOrLanding: 'dirty_unlanded',
+        },
+      },
+      ctx,
+    );
+    expect(yellowBlocked.ok).toBe(false);
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.set_isolation',
+          caseId: s.id,
+          isolation: 'shared',
+          hasDirtyOrLanding: 'dirty_unlanded',
+          confirmDiscard: true,
+        },
+      },
+      ctx,
+    );
+    expect(s.canvasIsolation).toBe('shared');
+
+    // Armed wait survives rehydrate & emits schedule_wake
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          kind: 'wait',
+          title: 'Art delivery',
+          draft: false,
+          wakeAtMs: 99999,
+        },
+      },
+      ctx,
+    );
+    const rehydrateEffects = caseDecider.rehydrate?.(s) ?? [];
+    expect(rehydrateEffects.some((e) => e.kind === 'schedule_wake' && e.atMs === 99999)).toBe(true);
+
+    // Planner proposing suggest_land + cross-workspace spawn_work does NOT land or spawn cross-workspace
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          plan: {
+            summary: 'plan',
+            steps: [
+              { kind: 'suggest_land', leaseId: 'l1' as never },
+              {
+                kind: 'spawn_work',
+                source: { kind: 'inline', profile: 'linear' },
+                title: 'Forbidden',
+                goal: 'G',
+                workspaceId: asWorkspaceId('ws_other'),
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.some((n) => n.title === 'Forbidden')).toBe(false);
+
+    // Handoff claim
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.claim_handoff',
+          caseId: s.id,
+          runId: asRunId('r1'),
+          draftWorkId: asWorkId('w_draft'),
+          title: 'From chat',
+        },
+      },
+      ctx,
+    );
+    expect(s.workIds).toContain(asWorkId('w_draft'));
+  });
+
+  it('forbids assistant branch_remove and join_remove by default while allowing human removal (B2) and enforces mutually exclusive work unfold (M5)', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_b2'),
+          scope: { kind: 'global' },
+          title: 'Removal & Fold Test',
+          goal: 'Verify B2 and M5',
+        },
+      },
+      ctx,
+    );
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Branch A', draft: true },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Branch B', draft: true },
+      },
+      ctx,
+    );
+    const workNodes = s.nodes.filter((n) => n.kind === 'work');
+    expect(workNodes).toHaveLength(2);
+    const branchA = workNodes[0]!;
+    const branchB = workNodes[1]!;
+
+    const findWork = (st: CaseState, id: string) =>
+      st.nodes.find((n): n is Extract<CaseNode, { kind: 'work' }> => n.id === id && n.kind === 'work');
+
+    // M5: unfolding A then unfolding B leaves only B unfolded
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: branchA.id, folded: false },
+      },
+      ctx,
+    );
+    expect(findWork(s, branchA.id)?.folded).toBe(false);
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: branchB.id, folded: false },
+      },
+      ctx,
+    );
+    expect(findWork(s, branchA.id)?.folded).toBe(true);
+    expect(findWork(s, branchB.id)?.folded).toBe(false);
+
+    // Add join on branchA
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.join_add', caseId: s.id, title: 'Join A', dependsOn: [branchA.id] },
+      },
+      ctx,
+    );
+    const joinNode = s.nodes.find((n) => n.kind === 'join')!;
+
+    // B2: assistant remove join -> FORBIDDEN
+    const assistantJoinRm = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.join_remove', caseId: s.id, caseNodeId: joinNode.id, by: 'assistant' },
+      },
+      ctx,
+    );
+    expect(assistantJoinRm.ok).toBe(false);
+    if (!assistantJoinRm.ok) expect(assistantJoinRm.error.code).toBe('FORBIDDEN');
+
+    // B2: assistant remove branch -> FORBIDDEN
+    const assistantBranchRm = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: branchB.id, by: 'assistant' },
+      },
+      ctx,
+    );
+    expect(assistantBranchRm.ok).toBe(false);
+    if (!assistantBranchRm.ok) expect(assistantBranchRm.error.code).toBe('FORBIDDEN');
+
+    // B2: human remove join & unreferenced branch -> succeeds
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.join_remove', caseId: s.id, caseNodeId: joinNode.id, by: 'human' },
+      },
+      ctx,
+    );
+    expect(s.nodes.some((n) => n.id === joinNode.id)).toBe(false);
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: branchB.id },
+      },
+      ctx,
+    );
+    expect(s.nodes.some((n) => n.id === branchB.id)).toBe(false);
+  });
+
+  it('stores workTypeId + execution settings on case.create, enforces latches and forbids assistant on case.set_settings, and syncs legacy fields', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_settings'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Bugfix Case',
+          goal: 'Fix crash',
+          workTypeId: 'bugfix',
+          settings: {
+            isolation: 'shared',
+            lockPolicy: 'strict',
+            requiredLocks: ['build'],
+            landingMode: 'merge_local',
+            gatePolicy: 'required',
+            branchAssist: 'propose',
+            joinAssist: 'off',
+            autoConfirmDrafts: false,
+            extraFacets: { severity: 'p0' },
+          },
+        },
+      },
+      ctx,
+    );
+
+    expect(s.workTypeId).toBe('bugfix');
+    expect(s.canvasIsolation).toBe('shared');
+    expect(s.branchAssist).toBe('propose');
+    expect(s.joinAssist).toBe('off');
+    expect(s.settings.lockPolicy).toBe('strict');
+    expect(s.settings.requiredLocks).toEqual(['build']);
+    expect(s.settings.extraFacets).toEqual({ severity: 'p0' });
+
+    // Assistant cannot mutate execution settings directly
+    const byAssistant = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.set_settings',
+          caseId: s.id,
+          settings: { lockPolicy: 'none' },
+          by: 'assistant',
+        },
+      },
+      ctx,
+    );
+    expect(byAssistant.ok).toBe(false);
+    if (!byAssistant.ok) expect(byAssistant.error.code).toBe('FORBIDDEN');
+
+    // Isolation switch through case.set_settings respects latch
+    const blockedIso = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.set_settings',
+          caseId: s.id,
+          settings: { isolation: 'direct' },
+          hasDirtyOrLanding: 'landing_or_conflict',
+        },
+      },
+      ctx,
+    );
+    expect(blockedIso.ok).toBe(false);
+    if (!blockedIso.ok) expect(blockedIso.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
+
+    // Valid settings update syncs canvasIsolation / branchAssist / joinAssist and appends timeline
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.set_settings',
+          caseId: s.id,
+          workTypeId: 'doc-design',
+          settings: {
+            isolation: 'direct',
+            lockPolicy: 'none',
+            requiredLocks: [],
+            gatePolicy: 'optional',
+            branchAssist: 'auto',
+            joinAssist: 'propose',
+            extraFacets: { audience: 'internal' },
+          },
+        },
+      },
+      ctx,
+    );
+
+    expect(s.workTypeId).toBe('doc-design');
+    expect(s.canvasIsolation).toBe('direct');
+    expect(s.branchAssist).toBe('auto');
+    expect(s.joinAssist).toBe('propose');
+    expect(s.settings.gatePolicy).toBe('optional');
+    expect(s.settings.extraFacets).toEqual({ audience: 'internal' });
+    expect(s.timeline.some((t) => t.kind === 'settings_changed' && t.workTypeId === 'doc-design')).toBe(true);
+    expect(s.timeline.some((t) => t.kind === 'isolation_changed' && t.to === 'direct')).toBe(true);
+
+    // Gate policy optional defaults includeGate to false on newly added branch unless overridden
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          kind: 'work',
+          title: 'Write Doc',
+        },
+      },
+      ctx,
+    );
+    const added = s.nodes.find((n) => n.kind === 'work');
+    expect(added?.includeGate).toBe(false);
+  });
+
+  it('cascade-removes dashed draft subtrees, cleans waits/blocks, and respects Join latch unless detachFromJoins', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_cascade'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Cascade Remove',
+          goal: 'Test draft subtree deletion',
+        },
+      },
+      ctx,
+    );
+
+    // A (committed) -> B (draft) -> C (draft)
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Node A', draft: false },
+      },
+      ctx,
+    );
+    const nodeA = s.nodes.find((n) => n.title === 'Node A')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: nodeA.id,
+          kind: 'work',
+          title: 'Draft B',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const nodeB = s.nodes.find((n) => n.title === 'Draft B')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: nodeB.id,
+          kind: 'wait',
+          title: 'Draft Wait C',
+          blocks: [nodeA.id],
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const nodeC = s.nodes.find((n) => n.title === 'Draft Wait C')!;
+    expect(s.waits).toHaveLength(1);
+
+    // Draft Join referencing only Draft B
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.join_add',
+          caseId: s.id,
+          title: 'Draft Join',
+          dependsOn: [nodeB.id],
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const draftJoin = s.nodes.find((n) => n.kind === 'join')!;
+
+    // Cascade removing Draft B deletes B, C (and its waitArm), and empties+removes draft Join
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: nodeB.id },
+      },
+      ctx,
+    );
+    expect(s.nodes.some((n) => n.id === nodeB.id)).toBe(false);
+    expect(s.nodes.some((n) => n.id === nodeC.id)).toBe(false);
+    expect(s.nodes.some((n) => n.id === draftJoin.id)).toBe(false);
+    expect(s.waits).toHaveLength(0);
+    expect(s.nodes.some((n) => n.id === nodeA.id)).toBe(true);
+
+    // Add Draft D & committed Wait blocking Draft D, plus committed Join depending on D
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: nodeA.id,
+          kind: 'work',
+          title: 'Draft D',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const nodeD = s.nodes.find((n) => n.title === 'Draft D')!;
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: nodeA.id,
+          kind: 'wait',
+          title: 'Wait X',
+          blocks: [nodeD.id],
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const waitX = s.nodes.find((n) => n.title === 'Wait X')!;
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.join_add',
+          caseId: s.id,
+          title: 'Solid Join',
+          dependsOn: [nodeA.id, nodeD.id],
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const solidJoin = s.nodes.find((n) => n.kind === 'join')!;
+
+    // Blocked without detachFromJoins
+    const blocked = caseDecider.decide(
+      s,
+      { source: 'command', command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: nodeD.id } },
+      ctx,
+    );
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error.code).toBe('CASE_BRANCH_REFERENCED');
+
+    // Succeeds with detachFromJoins: true and cleans waitX.blocks
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_remove',
+          caseId: s.id,
+          caseNodeId: nodeD.id,
+          detachFromJoins: true,
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.some((n) => n.id === nodeD.id)).toBe(false);
+    const updatedJoin = s.nodes.find((n) => n.id === solidJoin.id);
+    expect(updatedJoin?.kind === 'join' ? updatedJoin.dependsOn : []).toEqual([nodeA.id]);
+    const updatedWait = s.nodes.find((n) => n.id === waitX.id);
+    expect(updatedWait?.kind === 'wait' ? updatedWait.blocks : []).toEqual([]);
+  });
+
+  it('forks alternative B2 from upstream A when replacing committed B, supersedes/cancels B, prunes draft C, and supports parallel B2', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_fork'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Fork Alternative',
+          goal: 'Fork B2 from A',
+        },
+      },
+      ctx,
+    );
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Node A', draft: false },
+      },
+      ctx,
+    );
+    const nodeA = s.nodes.find((n) => n.title === 'Node A')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: nodeA.id,
+          kind: 'work',
+          title: 'Node B',
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const nodeB = s.nodes.find((n) => n.title === 'Node B')!;
+
+    // Link running work to B
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          caseNodeId: nodeB.id,
+          workId: asWorkId('work_b'),
+          workStatus: 'running',
+        },
+      },
+      ctx,
+    );
+
+    // Hang a draft C off B
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: nodeB.id,
+          kind: 'work',
+          title: 'Draft C under B',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const nodeC = s.nodes.find((n) => n.title === 'Draft C under B')!;
+
+    // Fork B2 replacing B
+    const forkRes = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_fork_alternative',
+          caseId: s.id,
+          targetNodeId: nodeB.id,
+          title: 'Node B2',
+          goal: 'New approach',
+          cancelOriginal: true,
+        },
+      },
+      ctx,
+    );
+    expect(forkRes.ok).toBe(true);
+    if (!forkRes.ok) return;
+
+    const forkEffects = forkRes.value.flatMap((ev) => {
+      s = caseDecider.evolve(s, ev);
+      return caseDecider.react(s, ev);
+    });
+
+    expect(forkEffects.some((e) => e.kind === 'cancel_work' && e.workId === 'work_b')).toBe(true);
+    const bAfter = s.nodes.find((n) => n.id === nodeB.id)!;
+    const b2 = s.nodes.find((n) => n.title === 'Node B2')!;
+    expect(bAfter.status).toBe('superseded');
+    expect(bAfter.supersededBy).toBe(b2.id);
+    expect(b2.draft).toBe(true);
+    expect(b2.forkedFrom).toBe(nodeB.id);
+    expect(s.edges.some((e) => e.from === nodeA.id && e.to === b2.id)).toBe(true);
+    expect(s.nodes.some((n) => n.id === nodeC.id)).toBe(false);
+
+    // Parallel alternative without cancelling original
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: nodeA.id,
+          kind: 'work',
+          title: 'Node D',
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const nodeD = s.nodes.find((n) => n.title === 'Node D')!;
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_fork_alternative',
+          caseId: s.id,
+          targetNodeId: nodeD.id,
+          title: 'Node D2',
+          cancelOriginal: false,
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.find((n) => n.id === nodeD.id)?.status).toBe('pending');
+    expect(s.nodes.find((n) => n.title === 'Node D2')?.forkedFrom).toBe(nodeD.id);
+  });
+
+  it('enforces topologyEditAssist (off/propose/auto), resolves proposals, and routes anchorNodeId through planner', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_assist'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Assist Switch',
+          goal: 'Check topologyEditAssist',
+          settings: { topologyEditAssist: 'off' },
+        },
+      },
+      ctx,
+    );
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Anchor A', draft: false },
+      },
+      ctx,
+    );
+    const anchorA = s.nodes.find((n) => n.title === 'Anchor A')!;
+
+    // 1. assistant.chat with anchorNodeId emits run_planner with anchorNodeId, and planner.proposed uses it
+    const chatRes = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'assistant.chat', caseId: s.id, text: 'Add child', anchorNodeId: anchorA.id },
+      },
+      ctx,
+    );
+    expect(chatRes.ok).toBe(true);
+    if (!chatRes.ok) return;
+    const chatEffects = chatRes.value.flatMap((ev) => {
+      s = caseDecider.evolve(s, ev);
+      return caseDecider.react(s, ev);
+    });
+    expect(chatEffects.some((e) => e.kind === 'run_planner' && e.anchorNodeId === anchorA.id)).toBe(true);
+
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: anchorA.id,
+          plan: {
+            summary: 'Add child under A & try remove A',
+            steps: [
+              { kind: 'propose_branch', title: 'Child Draft', goal: 'Do child' },
+              { kind: 'propose_remove_node', caseNodeId: anchorA.id, reason: 'Off should ignore' },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    const childDraft = s.nodes.find((n) => n.title === 'Child Draft')!;
+    expect(s.edges.some((e) => e.from === anchorA.id && e.to === childDraft.id)).toBe(true);
+    expect(s.nodes.find((n) => n.id === anchorA.id)?.pendingProposal).toBeUndefined();
+
+    // 2. topologyEditAssist = propose records proposal on node; dismiss & accept work
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.set_assist', caseId: s.id, topologyEditAssist: 'propose' },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          plan: {
+            summary: 'Propose patch and fork',
+            steps: [
+              {
+                kind: 'propose_patch_node',
+                caseNodeId: childDraft.id,
+                title: 'Child Renamed',
+                reason: 'Clarify',
+              },
+              {
+                kind: 'propose_fork_alternative',
+                caseNodeId: anchorA.id,
+                title: 'Anchor A2',
+                cancelOriginal: false,
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.find((n) => n.id === childDraft.id)?.pendingProposal?.kind).toBe('patch');
+    expect(s.nodes.find((n) => n.id === anchorA.id)?.pendingProposal?.kind).toBe('fork_alternative');
+
+    // Accept patch on childDraft, dismiss fork on anchorA
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.proposal_resolve', caseId: s.id, caseNodeId: childDraft.id, action: 'accept' },
+      },
+      ctx,
+    );
+    expect(s.nodes.find((n) => n.id === childDraft.id)?.title).toBe('Child Renamed');
+    expect(s.nodes.find((n) => n.id === childDraft.id)?.pendingProposal).toBeUndefined();
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.proposal_resolve', caseId: s.id, caseNodeId: anchorA.id, action: 'dismiss' },
+      },
+      ctx,
+    );
+    expect(s.nodes.find((n) => n.id === anchorA.id)?.pendingProposal).toBeUndefined();
+
+    // 3. topologyEditAssist = auto lets assistant remove draft directly, while committed node removal still proposes
+    s = step(
+      s,
+      { source: 'command', command: { type: 'case.set_assist', caseId: s.id, topologyEditAssist: 'auto' } },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          plan: {
+            summary: 'Auto delete draft & propose delete committed',
+            steps: [
+              { kind: 'propose_remove_node', caseNodeId: childDraft.id },
+              { kind: 'propose_remove_node', caseNodeId: anchorA.id, reason: 'Needs human check' },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.some((n) => n.id === childDraft.id)).toBe(false);
+    expect(s.nodes.some((n) => n.id === anchorA.id)).toBe(true);
+    expect(s.nodes.find((n) => n.id === anchorA.id)?.pendingProposal?.kind).toBe('remove');
+  });
+
+  it('supports reparenting via case.branch_patch while rejecting cycles, and wait blocks editing', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_reparent'),
+          scope: { kind: 'global' },
+          title: 'Reparent & Wait Blocks',
+          goal: 'Check reparenting',
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'W1', draft: true },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'W2', draft: true },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'wait', title: 'Wait1', draft: true },
+      },
+      ctx,
+    );
+    const w1 = s.nodes.find((n) => n.title === 'W1')!;
+    const w2 = s.nodes.find((n) => n.title === 'W2')!;
+    const wait1 = s.nodes.find((n) => n.title === 'Wait1')!;
+
+    // Reparent W2 under W1
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: w2.id, parentNodeId: w1.id },
+      },
+      ctx,
+    );
+    expect(s.edges.some((e) => e.from === w1.id && e.to === w2.id)).toBe(true);
+
+    // Reparenting W1 under W2 must reject cycle
+    const cyc = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: w1.id, parentNodeId: w2.id },
+      },
+      ctx,
+    );
+    expect(cyc.ok).toBe(false);
+    if (!cyc.ok) expect(cyc.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Edit wait blocks
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_patch',
+          caseId: s.id,
+          caseNodeId: wait1.id,
+          blocks: [w2.id, asCaseNodeId('missing')],
+        },
+      },
+      ctx,
+    );
+    const updatedWait = s.nodes.find((n) => n.id === wait1.id);
+    expect(updatedWait?.kind === 'wait' ? updatedWait.blocks : []).toEqual([w2.id]);
+  });
+
+  it('binds Lite Flow flowId on Case work branches and handles orchestrator draft_lite_flow with workspace ACL', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_lite_bind'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Lite Bind',
+          goal: 'Bind Lite Flow template',
+        },
+      },
+      ctx,
+    );
+
+    // Add draft branch bound to a Lite Flow template, then patch & confirm
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          kind: 'work',
+          title: 'Run Feature Flow',
+          goal: 'Implement feature',
+          flowId: 'dev-review',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const workNode = s.nodes.find((n) => n.title === 'Run Feature Flow')!;
+    expect(workNode.kind === 'work' ? workNode.flowId : undefined).toBe('dev-review');
+
+    const confirmRes = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_confirm', caseId: s.id, caseNodeIds: [workNode.id] },
+      },
+      ctx,
+    );
+    expect(confirmRes.ok).toBe(true);
+    if (!confirmRes.ok) return;
+    const effects = confirmRes.value.flatMap((ev) => {
+      s = caseDecider.evolve(s, ev);
+      return caseDecider.react(s, ev);
+    });
+    const spawnEff = effects.find((e) => e.kind === 'spawn_work');
+    expect(spawnEff?.kind === 'spawn_work' ? spawnEff.flowId : undefined).toBe('dev-review');
+    expect(spawnEff?.kind === 'spawn_work' ? spawnEff.source.kind : undefined).toBe('template');
+
+    // Orchestrator proposes two draft_lite_flow steps: one workspace (allowed), one global (blocked by AC-S4)
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          plan: {
+            summary: 'Propose lite flows',
+            steps: [
+              {
+                kind: 'draft_lite_flow',
+                layer: 'workspace',
+                id: 'ws-flow',
+                flowJson: {
+                  schemaVersion: 1,
+                  id: 'ws-flow',
+                  name: 'WS Flow',
+                  profile: 'lite',
+                  nodes: [],
+                  edges: [],
+                },
+              },
+              {
+                kind: 'draft_lite_flow',
+                layer: 'global',
+                id: 'global-forbidden',
+                flowJson: {
+                  schemaVersion: 1,
+                  id: 'global-forbidden',
+                  name: 'Global',
+                  profile: 'lite',
+                  nodes: [],
+                  edges: [],
+                },
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.pendingFlowDrafts?.length).toBe(1);
+    expect(s.pendingFlowDrafts?.[0]?.flowId).toBe('ws-flow');
+
+    const draftId = s.pendingFlowDrafts![0]!.draftId;
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.flow_draft_resolve', caseId: s.id, draftId, action: 'accept' },
+      },
+      ctx,
+    );
+    expect(s.pendingFlowDrafts?.length).toBe(0);
+
+    // case.update_meta works even after case.close and preserves updatedAtMs
+    const closed = step(
+      s,
+      { source: 'command', command: { type: 'case.close', caseId: s.id, status: 'done' } },
+      ctx,
+    );
+    const prevUpdated = closed.updatedAtMs;
+    const updated = step(
+      closed,
+      {
+        source: 'command',
+        command: {
+          type: 'case.update_meta',
+          caseId: closed.id,
+          title: 'New Case Title',
+          pinned: true,
+          tags: ['架构', '发布'],
+        },
+      },
+      { ...ctx, nowMs: prevUpdated + 4000 },
+    );
+    expect(updated.brief.title).toBe('New Case Title');
+    expect(updated.nodes.find((n) => n.kind === 'root')?.title).toBe('New Case Title');
+    expect(updated.pinned).toBe(true);
+    expect(updated.pinnedAtMs).toBe(prevUpdated + 4000);
+    expect(updated.tags).toEqual(['架构', '发布']);
+    expect(updated.updatedAtMs).toBe(prevUpdated);
+  });
+
+  it('forwards images through assistant.chat into case.timeline_appended and run_planner effect', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_images'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Image Chat Case',
+          goal: 'Plan from screenshot',
+        },
+      },
+      ctx,
+    );
+
+    const images: readonly Attachment[] = [
+      {
+        blob: { sha256: 'a'.repeat(64), size: 1234, mime: 'image/png' },
+        name: 'mockup.png',
+      },
+    ];
+
+    const res = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'assistant.chat',
+          caseId: s.id,
+          text: '按截图拆分模块',
+          images,
+        },
+      },
+      ctx,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    const effects = res.value.flatMap((ev) => {
+      s = caseDecider.evolve(s, ev);
+      return caseDecider.react(s, ev);
+    });
+
+    const lastEntry = s.timeline[s.timeline.length - 1];
+    expect(lastEntry?.kind).toBe('note');
+    if (lastEntry?.kind === 'note') {
+      expect(lastEntry.images).toEqual(images);
+    }
+
+    const plannerEff = effects.find((e) => e.kind === 'run_planner');
+    expect(plannerEff?.kind).toBe('run_planner');
+    if (plannerEff?.kind === 'run_planner') {
+      expect(plannerEff.images).toEqual(images);
+    }
+  });
+});

@@ -1,0 +1,909 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import type { WorkspaceOps } from '@nan-studio/engine';
+import type {
+  DiffFileResult,
+  DiffQuery,
+  DiffSummaryResult,
+  IsolationStrategy,
+  LandingStyle,
+  LeaseId,
+  LeaseMount,
+  LeaseOwner,
+  OrphanWorktree,
+  RepoMount,
+  Result,
+  StudioError,
+  WorkId,
+  WorkspaceConfig,
+  WorkspaceId,
+  WorkspaceInspectResult,
+  WorkspaceRepoInfo,
+  WorkspaceTopology,
+} from '@nan-studio/protocol';
+import { asWorkspaceId, err, makeError, ok } from '@nan-studio/protocol';
+import { git, proc, env as sysEnv, fs as sysFs } from '@nan-studio/sys-ops';
+import { canonicalPath } from '../channels/home.js';
+import type { ConfigSnapshot } from '../config/loader.js';
+
+const TOPOLOGY_TTL_MS = 60_000;
+
+const NS_README_CONTENT = `# .ns 工作区配置目录（NaN-Studio）
+
+本目录存放当前工作区层的智能体与资产配置：
+
+- \`agents/\`：工作区覆写的智能体定义（Markdown + YAML frontmatter）
+- \`assets/prompts/\`：工作区提示词资产
+- \`assets/rules/\`：工作区规则资产（执行时同步给外部 CLI）
+- \`assets/skills/\`：工作区技能资产
+- \`assets/mcp/\`：工作区 MCP 清单（JSON，注意不要提交含明文密钥的环境变量）
+- \`flows/\`：工作区流程定义（JSON / .canvas.json）
+
+## Git 提交建议
+
+- **建议纳入版本控制**：\`README.md\`、\`agents/\`、\`assets/prompts/\`、\`assets/rules/\`、\`assets/skills/\`、\`flows/\`
+- **建议写入 \`.gitignore\`**：
+  - \`.ns/synced-assets/\`（运行时自动同步的临时产物）
+  - \`.ns/attachments/\`（对话图片临时落盘目录）
+  - \`.ns/assets/mcp/*.local.json\` 或包含个人 API Key / 令牌的本机覆盖文件
+`;
+
+export function ensureWorkspaceNsDir(rootPath: string): {
+  readonly nsDirPath: string;
+  readonly initialized: boolean;
+} {
+  const resolvedRoot = resolve(rootPath);
+  const nsDirPath = join(resolvedRoot, '.ns');
+  const alreadyExisted = existsSync(nsDirPath);
+
+  const subdirs = [
+    nsDirPath,
+    join(nsDirPath, 'agents'),
+    join(nsDirPath, 'assets'),
+    join(nsDirPath, 'assets', 'prompts'),
+    join(nsDirPath, 'assets', 'rules'),
+    join(nsDirPath, 'assets', 'skills'),
+    join(nsDirPath, 'assets', 'mcp'),
+    join(nsDirPath, 'flows'),
+    join(nsDirPath, 'prompt-trees'),
+  ];
+  for (const dir of subdirs) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const readmePath = join(nsDirPath, 'README.md');
+  if (!existsSync(readmePath)) {
+    writeFileSync(readmePath, NS_README_CONTENT, 'utf8');
+  }
+
+  return {
+    nsDirPath,
+    initialized: !alreadyExisted,
+  };
+}
+
+class RepoMutex {
+  private readonly queues = new Map<string, Promise<unknown>>();
+
+  async run<T>(repoPath: string, fn: () => Promise<T>): Promise<T> {
+    const key = canonicalPath(repoPath);
+    const prev = this.queues.get(key) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.queues.set(
+      key,
+      next.catch(() => {}),
+    );
+    return next;
+  }
+}
+
+export class DefaultWorkspaceOps implements WorkspaceOps {
+  private readonly mutex = new RepoMutex();
+  private readonly topologyCache = new Map<WorkspaceId, WorkspaceTopology>();
+  private readonly activeMounts = new Map<LeaseId, LeaseMount>();
+
+  constructor(private readonly getSnapshot: () => ConfigSnapshot) {}
+
+  private getWs(workspaceId: WorkspaceId): WorkspaceConfig | undefined {
+    return this.getSnapshot().workspacesById.get(workspaceId);
+  }
+
+  private resolveWorktreeBase(ws: WorkspaceConfig): string {
+    if (ws.worktree?.baseDir) return resolve(ws.worktree.baseDir);
+    const slug =
+      ws.title
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .slice(0, 24) || ws.id;
+    return join(dirname(ws.rootPath), '.nan-worktrees', slug);
+  }
+
+  private ownerSlug(owner: LeaseOwner): string {
+    return owner.kind === 'work' ? owner.workId : owner.runId;
+  }
+
+  private async runWithIndexLockGuard(
+    repoPath: string,
+    op: () => Promise<{
+      readonly ok: boolean;
+      readonly status: string;
+      readonly data?: unknown;
+      readonly message?: string;
+    }>,
+  ): Promise<Awaited<ReturnType<typeof op>>> {
+    let res = await op();
+    if (!res.ok && res.status === 'locked') {
+      const lockPath =
+        (res.data as { readonly lockPath?: string } | undefined)?.lockPath ??
+        join(repoPath, '.git', 'index.lock');
+      if (existsSync(lockPath)) {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 10 * 60 * 1000) {
+          rmSync(lockPath, { force: true });
+          res = await op();
+        }
+      }
+    }
+    return res;
+  }
+
+  async inspectDirectory(rawPath: string): Promise<WorkspaceInspectResult> {
+    const resolvedPath = resolve(rawPath.trim());
+    const baseName = basename(resolvedPath) || 'workspace';
+    const suggestedSlug =
+      baseName
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32) || 'workspace';
+
+    if (!existsSync(resolvedPath)) {
+      return {
+        exists: false,
+        isDirectory: false,
+        resolvedPath,
+        suggestedId: suggestedSlug,
+        suggestedTitle: baseName,
+        topology: {
+          workspaceId: asWorkspaceId(suggestedSlug),
+          kind: 'non_git',
+          repos: [],
+          probedAtMs: Date.now(),
+        },
+        recommendedIsolation: 'serial',
+        isolationWarning: `路径不存在：${resolvedPath}`,
+        hasNsDir: false,
+      };
+    }
+
+    const st = statSync(resolvedPath);
+    if (!st.isDirectory()) {
+      return {
+        exists: true,
+        isDirectory: false,
+        resolvedPath,
+        suggestedId: suggestedSlug,
+        suggestedTitle: baseName,
+        topology: {
+          workspaceId: asWorkspaceId(suggestedSlug),
+          kind: 'non_git',
+          repos: [],
+          probedAtMs: Date.now(),
+        },
+        recommendedIsolation: 'serial',
+        isolationWarning: `所选路径不是目录：${resolvedPath}`,
+        hasNsDir: false,
+      };
+    }
+
+    const hasNsDir = existsSync(join(resolvedPath, '.ns'));
+
+    const rootRepo = await git.isRepo({ repo: resolvedPath });
+    const scanRes = await sysFs.scanRepos({ root: resolvedPath, maxDepth: 8 });
+    const scanned = scanRes.ok && scanRes.data ? scanRes.data.repos : [];
+    let kind: WorkspaceTopology['kind'] = 'non_git';
+    const repos: WorkspaceRepoInfo[] = [];
+
+    if (rootRepo.ok && rootRepo.data?.isRepo) {
+      const subRepos = scanned.filter((r) => r.relPath !== '.');
+      kind = subRepos.length > 0 ? 'root_with_subrepos' : 'single_git';
+      const br = await git.currentBranch({ repo: resolvedPath });
+      repos.push({
+        relPath: '.',
+        kind: 'git',
+        ...(br.ok && br.data?.branch ? { branch: br.data.branch } : {}),
+      });
+      for (const s of subRepos) {
+        const sbr = await git.currentBranch({ repo: join(resolvedPath, s.relPath) });
+        repos.push({
+          relPath: s.relPath,
+          kind: s.kind === 'submodule' ? 'submodule' : 'git',
+          ...(sbr.ok && sbr.data?.branch ? { branch: sbr.data.branch } : {}),
+        });
+      }
+    } else if (scanned.length > 0) {
+      kind = 'multi_repo';
+      for (const s of scanned) {
+        const sbr = await git.currentBranch({ repo: join(resolvedPath, s.relPath) });
+        repos.push({
+          relPath: s.relPath,
+          kind: s.kind === 'submodule' ? 'submodule' : 'git',
+          ...(sbr.ok && sbr.data?.branch ? { branch: sbr.data.branch } : {}),
+        });
+      }
+    }
+
+    const recommendedIsolation: IsolationStrategy =
+      kind === 'single_git' || kind === 'root_with_subrepos' ? 'worktree' : 'serial';
+    const isolationWarning =
+      kind === 'non_git'
+        ? '该目录不是 Git 仓库（non_git），不支持 worktree 隔离，将使用 serial 串行模式运行。'
+        : undefined;
+
+    return {
+      exists: true,
+      isDirectory: true,
+      resolvedPath,
+      suggestedId: suggestedSlug,
+      suggestedTitle: baseName,
+      topology: {
+        workspaceId: asWorkspaceId(suggestedSlug),
+        kind,
+        repos,
+        probedAtMs: Date.now(),
+      },
+      recommendedIsolation,
+      ...(isolationWarning ? { isolationWarning } : {}),
+      hasNsDir,
+    };
+  }
+
+  async probeTopology(workspaceId: WorkspaceId): Promise<Result<WorkspaceTopology, StudioError>> {
+    const cached = this.topologyCache.get(workspaceId);
+    if (cached && Date.now() - cached.probedAtMs < TOPOLOGY_TTL_MS) {
+      return ok(cached);
+    }
+    const ws = this.getWs(workspaceId);
+    if (!ws) {
+      return err(makeError('WORKSPACE_NOT_FOUND', `Workspace "${workspaceId}" not found`));
+    }
+    if (!existsSync(ws.rootPath)) {
+      return err(makeError('WORKSPACE_INVALID', `Root path "${ws.rootPath}" does not exist`));
+    }
+
+    const rootRepo = await git.isRepo({ repo: ws.rootPath });
+    const scanRes = await sysFs.scanRepos({ root: ws.rootPath, maxDepth: 8 });
+    const scanned = scanRes.ok && scanRes.data ? scanRes.data.repos : [];
+
+    let kind: WorkspaceTopology['kind'] = 'non_git';
+    const repos: WorkspaceRepoInfo[] = [];
+
+    if (rootRepo.ok && rootRepo.data?.isRepo) {
+      const subRepos = scanned.filter((r) => r.relPath !== '.');
+      kind = subRepos.length > 0 ? 'root_with_subrepos' : 'single_git';
+      const br = await git.currentBranch({ repo: ws.rootPath });
+      repos.push({
+        relPath: '.',
+        kind: 'git',
+        ...(br.ok && br.data?.branch ? { branch: br.data.branch } : {}),
+      });
+      for (const s of subRepos) {
+        const sbr = await git.currentBranch({ repo: join(ws.rootPath, s.relPath) });
+        repos.push({
+          relPath: s.relPath,
+          kind: s.kind === 'submodule' ? 'submodule' : 'git',
+          ...(sbr.ok && sbr.data?.branch ? { branch: sbr.data.branch } : {}),
+        });
+      }
+    } else if (scanned.length > 0) {
+      kind = 'multi_repo';
+      for (const s of scanned) {
+        const sbr = await git.currentBranch({ repo: join(ws.rootPath, s.relPath) });
+        repos.push({
+          relPath: s.relPath,
+          kind: s.kind === 'submodule' ? 'submodule' : 'git',
+          ...(sbr.ok && sbr.data?.branch ? { branch: sbr.data.branch } : {}),
+        });
+      }
+    }
+
+    const topo: WorkspaceTopology = {
+      workspaceId,
+      kind,
+      repos,
+      probedAtMs: Date.now(),
+    };
+    this.topologyCache.set(workspaceId, topo);
+    return ok(topo);
+  }
+
+  async mount(opts: {
+    readonly leaseId: LeaseId;
+    readonly owner: LeaseOwner;
+    readonly workspaceId: WorkspaceId;
+    readonly strategy: 'worktree' | 'shadow';
+  }): Promise<Result<LeaseMount, StudioError>> {
+    const ws = this.getWs(opts.workspaceId);
+    if (!ws) return err(makeError('WORKSPACE_NOT_FOUND', `Workspace "${opts.workspaceId}" not found`));
+
+    const topoRes = await this.probeTopology(opts.workspaceId);
+    if (!topoRes.ok) return topoRes;
+    const topo = topoRes.value;
+
+    const baseDir = this.resolveWorktreeBase(ws);
+    mkdirSync(baseDir, { recursive: true });
+    const branchPrefix = ws.worktree?.branchPrefix ?? 'nan/';
+    const slug = this.ownerSlug(opts.owner);
+    const carryMode = ws.worktree?.carry ?? 'move';
+
+    const createdWorktrees: { repoPath: string; wtPath: string }[] = [];
+    const rollback = async () => {
+      for (let i = createdWorktrees.length - 1; i >= 0; i--) {
+        const item = createdWorktrees[i]!;
+        await git.worktreeRemove({ repo: item.repoPath, path: item.wtPath, force: true });
+      }
+    };
+
+    if (opts.strategy === 'worktree') {
+      const targetRepo = topo.repos[0];
+      if (!targetRepo) {
+        return err(makeError('WORKTREE_CREATE_FAILED', 'Workspace is not a git repository'));
+      }
+      const repoPath = targetRepo.relPath === '.' ? ws.rootPath : join(ws.rootPath, targetRepo.relPath);
+      const wtPath = join(baseDir, opts.leaseId);
+      const branch = `${branchPrefix}${slug}`;
+
+      return this.mutex.run(repoPath, async () => {
+        const stRes = await git.status({ repo: repoPath });
+        if (stRes.ok && stRes.data?.mergeInProgress) {
+          return err(makeError('CARRY_CONFLICT', 'Main repository has a merge in progress'));
+        }
+
+        const addRes = await this.runWithIndexLockGuard(repoPath, () =>
+          git.worktreeAdd({
+            repo: repoPath,
+            path: wtPath,
+            branch,
+            ...(ws.worktree?.defaultBaseBranch ? { baseRef: ws.worktree.defaultBaseBranch } : {}),
+          }),
+        );
+        if (!addRes.ok || !addRes.data) {
+          const code = addRes.status === 'locked' ? 'GIT_INDEX_LOCKED' : 'WORKTREE_CREATE_FAILED';
+          return err(makeError(code, addRes.message ?? 'Failed to add worktree'));
+        }
+        createdWorktrees.push({ repoPath, wtPath });
+
+        if (ws.worktree?.copyPaths && ws.worktree.copyPaths.length > 0) {
+          await sysFs.copyPaths({ src: repoPath, dst: wtPath, relPaths: ws.worktree.copyPaths });
+        }
+
+        if (ws.worktree?.initCommand) {
+          const initRes = await proc.shellExec({ command: ws.worktree.initCommand, cwd: wtPath });
+          if (!initRes.ok) {
+            await rollback();
+            return err(makeError('WORKTREE_INIT_FAILED', initRes.message ?? 'initCommand failed'));
+          }
+        }
+
+        const carryRes = await this.carryDirty(
+          [{ mainRepo: repoPath, wtPath, leaseId: opts.leaseId }],
+          carryMode,
+        );
+        if (!carryRes.ok) {
+          await rollback();
+          return carryRes;
+        }
+
+        const addData = addRes.data as { headCommit: string };
+        const mount: LeaseMount = {
+          effectiveCwd: wtPath,
+          repos: [
+            {
+              relPath: targetRepo.relPath,
+              worktreePath: wtPath,
+              branch,
+              baseCommit: addData.headCommit,
+              ...(targetRepo.branch ? { baseBranch: targetRepo.branch } : {}),
+            },
+          ],
+          carried: carryRes.value,
+        };
+        this.activeMounts.set(opts.leaseId, mount);
+        return ok(mount);
+      });
+    }
+
+    // Shadow strategy
+    const symProbe = await sysEnv.probeSymlink({ dir: baseDir });
+    if (!symProbe.ok || !symProbe.data?.fileSymlink) {
+      return err(
+        makeError(
+          'SHADOW_SYMLINK_UNSUPPORTED',
+          'File symlink is unsupported (enable Windows Developer Mode)',
+        ),
+      );
+    }
+
+    const shadowRoot = join(baseDir, `shadow-${opts.leaseId}`);
+    const wtSubRelPaths = ws.multiRepo?.worktreeSubRepos ?? topo.repos.map((r) => r.relPath);
+    const repoMounts: RepoMount[] = [];
+    const shadowTargets: { relPath: string; worktreePath: string }[] = [];
+
+    for (const rel of wtSubRelPaths) {
+      const repoPath = rel === '.' ? ws.rootPath : join(ws.rootPath, rel);
+      const wtPath = join(baseDir, `${opts.leaseId}-${rel.replace(/[/\\]/g, '_')}`);
+      const branch = rel === '.' ? `${branchPrefix}${slug}` : `${branchPrefix}${slug}/${rel}`;
+      const addRes = await this.mutex.run(repoPath, () =>
+        git.worktreeAdd({ repo: repoPath, path: wtPath, branch }),
+      );
+      if (!addRes.ok || !addRes.data) {
+        await rollback();
+        return err(
+          makeError('WORKTREE_CREATE_FAILED', addRes.message ?? 'Failed adding shadow subrepo worktree'),
+        );
+      }
+      createdWorktrees.push({ repoPath, wtPath });
+      shadowTargets.push({ relPath: rel, worktreePath: wtPath });
+      repoMounts.push({
+        relPath: rel,
+        worktreePath: wtPath,
+        branch,
+        baseCommit: addRes.data.headCommit,
+      });
+    }
+
+    const shRes = await sysFs.shadowCreate({
+      shadowRoot,
+      sourceRoot: ws.rootPath,
+      worktreeSubRepos: shadowTargets,
+      worktreeRoot: baseDir,
+    });
+    if (!shRes.ok) {
+      await rollback();
+      return err(makeError('SHADOW_SYMLINK_UNSUPPORTED', shRes.message ?? 'shadowCreate failed'));
+    }
+
+    const mount: LeaseMount = {
+      effectiveCwd: shadowRoot,
+      repos: repoMounts,
+    };
+    this.activeMounts.set(opts.leaseId, mount);
+    return ok(mount);
+  }
+
+  private async carryDirty(
+    pairs: readonly { readonly mainRepo: string; readonly wtPath: string; readonly leaseId: LeaseId }[],
+    mode: 'move' | 'copy' | 'none',
+  ): Promise<Result<boolean, StudioError>> {
+    if (mode === 'none') return ok(false);
+
+    // Phase 1: read-only export & apply to worktree
+    let anyCarried = false;
+    for (const p of pairs) {
+      const st = await git.status({ repo: p.mainRepo });
+      if (!st.ok || !st.data?.dirty) continue;
+      if (st.data.mergeInProgress) {
+        return err(makeError('CARRY_CONFLICT', 'Main repo has merge in progress'));
+      }
+      const diffRes = await git.diffBinary({ repo: p.mainRepo });
+      if (diffRes.ok && diffRes.data && diffRes.data.patch.length > 0) {
+        const applyRes = await git.applyPatch({ repo: p.wtPath, patch: diffRes.data.patch, threeWay: true });
+        if (!applyRes.ok) {
+          return err(
+            makeError('CARRY_CONFLICT', applyRes.message ?? 'Failed to apply dirty diff to worktree'),
+          );
+        }
+        anyCarried = true;
+      }
+      if (st.data.untracked.length > 0) {
+        await sysFs.copyPaths({ src: p.mainRepo, dst: p.wtPath, relPaths: st.data.untracked });
+        anyCarried = true;
+      }
+    }
+
+    if (mode === 'copy' || !anyCarried) return ok(anyCarried);
+
+    // Phase 2: move -> stash main repos; rollback stashes if any fails
+    const stashed: string[] = [];
+    for (const p of pairs) {
+      const st = await git.status({ repo: p.mainRepo });
+      if (!st.ok || !st.data?.dirty) continue;
+      const marker = `nan:carry-backup:${p.leaseId}`;
+      const pushRes = await git.stashPush({ repo: p.mainRepo, message: marker, includeUntracked: true });
+      if (!pushRes.ok) {
+        for (let i = stashed.length - 1; i >= 0; i--) {
+          await git.stashPop({ repo: stashed[i]! });
+        }
+        return err(
+          makeError('CARRY_CONFLICT', pushRes.message ?? 'Failed stashing main repo during move carry'),
+        );
+      }
+      if (pushRes.data?.stashed) {
+        stashed.push(p.mainRepo);
+      }
+    }
+
+    for (const p of pairs) {
+      await git.stashDropByMarker({ repo: p.mainRepo, marker: `nan:carry-backup:${p.leaseId}` });
+    }
+    return ok(true);
+  }
+
+  async sync(opts: { readonly leaseId: LeaseId; readonly workspaceId: WorkspaceId }) {
+    const mount = this.activeMounts.get(opts.leaseId);
+    const ws = this.getWs(opts.workspaceId);
+    if (!mount || !ws) {
+      return { ok: false as const, error: makeError('LEASE_NOT_FOUND', 'Mount not found') };
+    }
+    for (const r of mount.repos) {
+      const target = r.baseBranch ?? ws.worktree?.defaultBaseBranch ?? 'main';
+      const mergeRes = await this.mutex.run(r.worktreePath, () =>
+        git.merge({ repo: r.worktreePath, branch: target }),
+      );
+      if (!mergeRes.ok) {
+        const conf = await git.conflicts({ repo: r.worktreePath });
+        return {
+          ok: false as const,
+          conflictFiles: conf.data?.unresolved ?? [],
+          error: makeError('LANDING_CONFLICT', mergeRes.message ?? 'Sync conflict'),
+        };
+      }
+    }
+    return { ok: true as const, mount };
+  }
+
+  async land(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+    readonly style: LandingStyle;
+    readonly onRepoDone?: (relPath: string) => void;
+  }) {
+    const mount = this.activeMounts.get(opts.leaseId);
+    const ws = this.getWs(opts.workspaceId);
+    if (!mount || !ws) {
+      return {
+        ok: false as const,
+        kind: 'blocked' as const,
+        error: makeError('LEASE_NOT_FOUND', 'Mount not found'),
+      };
+    }
+
+    const landingMode = ws.landing?.mode ?? 'merge_local';
+    for (const r of mount.repos) {
+      const mainRepo = r.relPath === '.' ? ws.rootPath : join(ws.rootPath, r.relPath);
+      const gitDirRes = await git.gitDir({ repo: mainRepo });
+      const lockFile = join(gitDirRes.data?.commonDir ?? join(mainRepo, '.git'), 'nan-landing.lock');
+
+      if (existsSync(lockFile)) {
+        const st = statSync(lockFile);
+        const lockRaw = readFileSync(lockFile, 'utf8');
+        const oldPid = Number(lockRaw.trim());
+        const alive =
+          Number.isInteger(oldPid) && oldPid > 0 ? (await proc.isAlive({ pid: oldPid })).data?.alive : false;
+        if (!alive || Date.now() - st.mtimeMs > 30 * 60 * 1000) {
+          rmSync(lockFile, { force: true });
+        } else {
+          return {
+            ok: false as const,
+            kind: 'blocked' as const,
+            error: makeError('LANDING_LOCK_TIMEOUT', 'Another landing operation holds nan-landing.lock'),
+          };
+        }
+      }
+
+      mkdirSync(dirname(lockFile), { recursive: true });
+      writeFileSync(lockFile, String(process.pid), 'utf8');
+
+      try {
+        const res = await this.mutex.run(mainRepo, async () => {
+          // 1. Snapshot worktree if dirty
+          await git.snapshotCommit({
+            repo: r.worktreePath,
+            message:
+              `nan(${this.ownerSlug({ kind: 'work', workId: opts.leaseId as unknown as WorkId })}): ${ws.title}`.slice(
+                0,
+                120,
+              ),
+          });
+
+          if (landingMode === 'keep_branch') {
+            return { ok: true as const };
+          }
+
+          // 4. Resolve target branch
+          const mainBrRes = await git.currentBranch({ repo: mainRepo });
+          const targetBranch = r.baseBranch ?? ws.worktree?.defaultBaseBranch ?? mainBrRes.data?.branch;
+          if (!targetBranch) {
+            return {
+              ok: false as const,
+              kind: 'blocked' as const,
+              error: makeError('LANDING_BLOCKED_DIRTY', 'Cannot resolve target branch'),
+            };
+          }
+
+          const targetHeadBefore = (await git.branches({ repo: mainRepo })).data?.branches.find(
+            (b) => b.name === targetBranch,
+          )?.commit;
+
+          // 5. Merge target branch into worktree
+          const wtMerge = await git.merge({ repo: r.worktreePath, branch: targetBranch });
+          if (!wtMerge.ok) {
+            const conf = await git.conflicts({ repo: r.worktreePath });
+            return {
+              ok: false as const,
+              kind: 'conflict' as const,
+              conflictFiles: conf.data?.unresolved ?? [],
+              error: makeError('LANDING_CONFLICT', wtMerge.message ?? 'Merge conflict while landing'),
+            };
+          }
+
+          // 6. verifyCommand
+          if (ws.landing?.verifyCommand) {
+            const vRes = await proc.shellExec({ command: ws.landing.verifyCommand, cwd: r.worktreePath });
+            if (!vRes.ok || vRes.data?.exitCode !== 0) {
+              const tail = (vRes.data?.stderr || vRes.data?.stdout || vRes.message || '').slice(-2000);
+              return {
+                ok: false as const,
+                kind: 'blocked' as const,
+                error: makeError('LANDING_VERIFY_FAILED', `verifyCommand failed: ${tail}`),
+              };
+            }
+          }
+
+          // 7. Apply to target
+          if (landingMode === 'push_branch') {
+            const pRes = await git.push({ repo: r.worktreePath, branch: r.branch, setUpstream: true });
+            if (!pRes.ok) {
+              return {
+                ok: false as const,
+                kind: 'blocked' as const,
+                error: makeError('GIT_FAILED', pRes.message ?? 'git push failed'),
+              };
+            }
+            return { ok: true as const };
+          }
+
+          const mainSt = await git.status({ repo: mainRepo });
+          const mainCurBranch = mainSt.data?.branch;
+          const mainDirty = Boolean(mainSt.data?.dirty);
+
+          if (mainCurBranch === targetBranch) {
+            if (mainDirty) {
+              return {
+                ok: false as const,
+                kind: 'blocked' as const,
+                error: makeError(
+                  'LANDING_BLOCKED_DIRTY',
+                  'Main repository has uncommitted changes on target branch',
+                ),
+              };
+            }
+            const applyRes =
+              opts.style === 'ff_only'
+                ? await git.ffInto({ repo: mainRepo, sourceBranch: r.branch, targetBranch })
+                : opts.style === 'no_ff'
+                  ? await git.noFfInto({
+                      repo: mainRepo,
+                      sourceBranch: r.branch,
+                      targetBranch,
+                      message: `nan land ${r.branch}`,
+                    })
+                  : await git.squashInto({
+                      repo: mainRepo,
+                      sourceBranch: r.branch,
+                      targetBranch,
+                      message: `nan land ${r.branch}`,
+                    });
+            if (!applyRes.ok) {
+              return {
+                ok: false as const,
+                kind: 'blocked' as const,
+                error: makeError('GIT_FAILED', applyRes.message ?? 'Land failed'),
+              };
+            }
+            return { ok: true as const };
+          }
+
+          // Main is on another branch -> CAS update-ref
+          const casRes = await git.commitTreeUpdateRef({
+            repo: mainRepo,
+            ref: `refs/heads/${targetBranch}`,
+            expectedOldCommit: targetHeadBefore ?? '',
+            sourceRef: r.branch,
+            message: `nan land ${r.branch}`,
+            style: opts.style,
+          });
+          if (!casRes.ok) {
+            const code = casRes.status === 'blocked' ? 'LANDING_TARGET_MOVED' : 'GIT_FAILED';
+            return {
+              ok: false as const,
+              kind: 'blocked' as const,
+              error: makeError(code, casRes.message ?? 'Target branch moved'),
+            };
+          }
+          return { ok: true as const };
+        });
+
+        if (!res.ok) return res;
+        opts.onRepoDone?.(r.relPath);
+      } finally {
+        rmSync(lockFile, { force: true });
+      }
+    }
+
+    return { ok: true as const };
+  }
+
+  async abortLanding(opts: { readonly leaseId: LeaseId; readonly workspaceId: WorkspaceId }): Promise<void> {
+    const mount = this.activeMounts.get(opts.leaseId);
+    if (!mount) return;
+    for (const r of mount.repos) {
+      await git.mergeAbort({ repo: r.worktreePath });
+    }
+  }
+
+  async release(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+    readonly dirty: 'snapshot' | 'discard';
+  }): Promise<void> {
+    const mount = this.activeMounts.get(opts.leaseId);
+    const ws = this.getWs(opts.workspaceId);
+    if (!mount || !ws) return;
+    const baseDir = this.resolveWorktreeBase(ws);
+
+    if (mount.effectiveCwd !== mount.repos[0]?.worktreePath) {
+      await sysFs.shadowRemove({ shadowPath: mount.effectiveCwd, worktreeRoot: baseDir });
+    }
+
+    for (const r of mount.repos) {
+      if (opts.dirty === 'snapshot') {
+        await git.snapshotCommit({
+          repo: r.worktreePath,
+          message: `nan snapshot before release (${opts.leaseId})`,
+        });
+      }
+      const mainRepo = r.relPath === '.' ? ws.rootPath : join(ws.rootPath, r.relPath);
+      await this.mutex.run(mainRepo, () =>
+        git.worktreeRemove({ repo: mainRepo, path: r.worktreePath, force: true }),
+      );
+    }
+    this.activeMounts.delete(opts.leaseId);
+  }
+
+  async verify(opts: { readonly leaseId: LeaseId; readonly workspaceId: WorkspaceId }) {
+    const mount = this.activeMounts.get(opts.leaseId);
+    if (!mount) {
+      const ws = this.getWs(opts.workspaceId);
+      if (!ws) return { intact: false };
+      const wtPath = join(this.resolveWorktreeBase(ws), opts.leaseId);
+      if (!existsSync(wtPath)) return { intact: false };
+      const st = await git.status({ repo: wtPath });
+      if (!st.ok) return { intact: false };
+      const reconstructed: LeaseMount = {
+        effectiveCwd: wtPath,
+        repos: [
+          {
+            relPath: '.',
+            worktreePath: wtPath,
+            branch: st.data?.branch ?? `nan/${opts.leaseId}`,
+            baseCommit: st.data?.head ?? '',
+          },
+        ],
+      };
+      this.activeMounts.set(opts.leaseId, reconstructed);
+      return { intact: true, mount: reconstructed };
+    }
+    const intact = mount.repos.every((r) => existsSync(r.worktreePath));
+    return intact ? { intact: true, mount } : { intact: false };
+  }
+
+  async mergeChildren(opts: {
+    readonly workId: WorkId;
+    readonly childLeaseIds: readonly LeaseId[];
+  }): Promise<Result<void, StudioError>> {
+    for (const cid of opts.childLeaseIds) {
+      const childMount = this.activeMounts.get(cid);
+      if (!childMount) continue;
+      for (const r of childMount.repos) {
+        const mRes = await git.merge({ repo: r.worktreePath, branch: r.branch });
+        if (!mRes.ok) {
+          return err(makeError('MERGE_CHILDREN_CONFLICT', mRes.message ?? 'Parallel child merge conflict'));
+        }
+      }
+    }
+    return ok(undefined);
+  }
+
+  async diffSummary(query: DiffQuery, relPath = '.'): Promise<Result<DiffSummaryResult, StudioError>> {
+    const ws = this.getWs(query.workspaceId);
+    if (!ws) return err(makeError('WORKSPACE_NOT_FOUND', `Workspace "${query.workspaceId}" not found`));
+    const repo = relPath === '.' ? ws.rootPath : join(ws.rootPath, relPath);
+    const res = await git.diffSummary({
+      repo,
+      left: query.left,
+      right: query.right,
+      ...(query.pathspec ? { pathspec: query.pathspec } : {}),
+    });
+    if (!res.ok || !res.data) {
+      return err(makeError('GIT_FAILED', res.message ?? 'diffSummary failed'));
+    }
+    return ok({
+      relPath,
+      leftLabel: query.left.kind === 'worktree' ? 'worktree' : query.left.sha,
+      rightLabel: query.right.kind === 'worktree' ? 'worktree' : query.right.sha,
+      files: res.data.files,
+    });
+  }
+
+  async diffFile(
+    query: DiffQuery,
+    path: string,
+    relPath = '.',
+  ): Promise<Result<DiffFileResult, StudioError>> {
+    const ws = this.getWs(query.workspaceId);
+    if (!ws) return err(makeError('WORKSPACE_NOT_FOUND', `Workspace "${query.workspaceId}" not found`));
+    const repo = relPath === '.' ? ws.rootPath : join(ws.rootPath, relPath);
+    const res = await git.diffFile({
+      repo,
+      path,
+      left: query.left,
+      right: query.right,
+      maxBytes: 1024 * 1024,
+    });
+    if (!res.ok || !res.data) {
+      const code = res.status === 'blocked' ? 'DIFF_TOO_LARGE' : 'GIT_FAILED';
+      return err(makeError(code, res.message ?? 'diffFile failed'));
+    }
+    return ok({
+      relPath,
+      path: res.data.path,
+      patch: res.data.patch,
+      byteSize: res.data.byteSize,
+    });
+  }
+
+  async scanOrphans(workspaceId?: WorkspaceId): Promise<readonly OrphanWorktree[]> {
+    const workspaces = workspaceId
+      ? [this.getWs(workspaceId)].filter((w): w is WorkspaceConfig => Boolean(w))
+      : this.getSnapshot().workspaces;
+    const activePaths = new Set<string>();
+    for (const m of this.activeMounts.values()) {
+      activePaths.add(canonicalPath(m.effectiveCwd));
+      for (const r of m.repos) activePaths.add(canonicalPath(r.worktreePath));
+    }
+
+    const orphans: OrphanWorktree[] = [];
+    for (const ws of workspaces) {
+      const baseDir = this.resolveWorktreeBase(ws);
+      if (!existsSync(baseDir)) continue;
+      const dirsRes = await sysFs.listWorktreeDirs({ baseDir });
+      for (const d of dirsRes.data?.dirs ?? []) {
+        if (activePaths.has(canonicalPath(d.path))) continue;
+        const st = await git.status({ repo: d.path });
+        orphans.push({
+          path: d.path,
+          workspaceId: ws.id,
+          ...(d.branch ? { branch: d.branch } : {}),
+          dirty: Boolean(st.data?.dirty),
+          reason: 'Not associated with any active Lease',
+        });
+      }
+    }
+    return orphans;
+  }
+
+  async gcOrphan(targetPath: string, mode: 'snapshot' | 'force'): Promise<Result<void, StudioError>> {
+    if (!existsSync(targetPath)) return ok(undefined);
+    if (mode === 'snapshot') {
+      await git.snapshotCommit({ repo: targetPath, message: 'nan orphan gc snapshot' });
+    }
+    const wtList = await git.worktreeList({ repo: targetPath });
+    const main = wtList.data?.worktrees.find((w) => !w.prunable && w.path !== targetPath);
+    if (main) {
+      await git.worktreeRemove({ repo: main.path, path: targetPath, force: true });
+    } else {
+      rmSync(targetPath, { recursive: true, force: true });
+    }
+    return ok(undefined);
+  }
+}

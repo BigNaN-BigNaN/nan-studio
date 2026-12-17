@@ -1,0 +1,682 @@
+import { DEFAULT_WORK_EXECUTION_SETTINGS, type WorkExecutionSettings } from '../config/work-types.js';
+import { asCaseId, asCaseNodeId } from '../kernel/brand.js';
+import type { EventEnvelope } from '../kernel/envelope.js';
+import { assertNever } from '../kernel/result.js';
+import type { CaseEvent } from './events.js';
+import type { CaseEdge, CaseNode, CaseState, TimelineEntry, WaitArm } from './state.js';
+
+export const initialCaseState: CaseState = {
+  id: asCaseId(''),
+  scope: { kind: 'global' },
+  brief: { title: '', goal: '', revision: 1 },
+  status: 'active',
+  nodes: [],
+  edges: [],
+  workTypeId: 'code-feature',
+  settings: DEFAULT_WORK_EXECUTION_SETTINGS,
+  canvasIsolation: 'parallel',
+  branchAssist: 'propose',
+  joinAssist: 'propose',
+  timeline: [],
+  workIds: [],
+  waits: [],
+  pendingHandoffs: [],
+  lastSeq: 0,
+  createdAtMs: 0,
+  updatedAtMs: 0,
+};
+
+function mapWorkStatusToCaseNodeStatus(ws: string | undefined): CaseNode['status'] {
+  if (ws === 'draft') return 'draft';
+  if (ws === 'completed') return 'completed';
+  if (ws === 'failed') return 'failed';
+  if (ws === 'cancelled') return 'cancelled';
+  if (ws === 'awaiting_approval') return 'awaiting_approval';
+  if (ws === 'running') return 'running';
+  return 'pending';
+}
+
+export function evolveCase(
+  state: CaseState,
+  envelope: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>,
+): CaseState {
+  const ev = { type: envelope.type, payload: envelope.payload } as CaseEvent;
+  const now = envelope.occurredAtMs;
+
+  switch (ev.type) {
+    case 'case.created': {
+      const p = ev.payload;
+      const rootNode: CaseNode = {
+        id: p.rootNodeId,
+        kind: 'root',
+        title: p.brief.title,
+        goal: p.brief.goal,
+        draft: false,
+        status: 'running',
+        ...(p.defaultNodeId !== undefined ? { nodeId: p.defaultNodeId } : {}),
+        ...(p.defaultWorkspaceId !== undefined ? { workspaceId: p.defaultWorkspaceId } : {}),
+      };
+      const settings: WorkExecutionSettings = {
+        ...DEFAULT_WORK_EXECUTION_SETTINGS,
+        ...(p.settings ?? {}),
+        isolation: p.canvasIsolation,
+        branchAssist: p.branchAssist,
+        joinAssist: p.joinAssist,
+      };
+      return {
+        id: p.caseId,
+        scope: p.scope,
+        brief: p.brief,
+        status: 'active',
+        nodes: [rootNode],
+        edges: [],
+        workTypeId: p.workTypeId ?? 'code-feature',
+        settings,
+        canvasIsolation: p.canvasIsolation,
+        ...(p.defaultNodeId !== undefined ? { defaultNodeId: p.defaultNodeId } : {}),
+        ...(p.defaultWorkspaceId !== undefined ? { defaultWorkspaceId: p.defaultWorkspaceId } : {}),
+        branchAssist: p.branchAssist,
+        joinAssist: p.joinAssist,
+        timeline: [{ kind: 'note', at: now, text: `Case created: ${p.brief.title}`, by: 'human' }],
+        workIds: [],
+        waits: [],
+        pendingHandoffs: [],
+        lastSeq: envelope.seq,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.branch_added': {
+      const p = ev.payload;
+      const waits = p.node.kind === 'wait' ? [...state.waits, p.node.waitArm] : state.waits;
+      return {
+        ...state,
+        nodes: [...state.nodes, p.node],
+        edges: [...state.edges, p.edge],
+        waits,
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'note',
+            at: now,
+            text: `Branch added: ${p.node.title}${p.node.draft ? ' (draft)' : ''}`,
+            by: p.by,
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.branch_patched': {
+      const p = ev.payload;
+      const target = state.nodes.find((n) => n.id === p.caseNodeId);
+      let nextEdges = state.edges;
+      if (p.parentNodeId !== undefined && p.newParentEdgeId !== undefined && target) {
+        const edgeKind: CaseEdge['kind'] = target.kind === 'wait' ? 'wait' : 'branch';
+        nextEdges = [
+          ...state.edges.filter(
+            (e) => !(e.to === p.caseNodeId && (e.kind === 'branch' || e.kind === 'wait')),
+          ),
+          {
+            id: p.newParentEdgeId,
+            from: p.parentNodeId,
+            to: p.caseNodeId,
+            kind: edgeKind,
+            draft: target.draft,
+          },
+        ];
+      }
+      return {
+        ...state,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== p.caseNodeId) {
+            if (p.folded === false && n.kind === 'work' && !n.folded) {
+              return { ...n, folded: true };
+            }
+            return n;
+          }
+          const patched = {
+            ...n,
+            ...(p.title !== undefined ? { title: p.title } : {}),
+            ...(p.goal !== undefined ? { goal: p.goal } : {}),
+            ...(p.agentId !== undefined ? { agentId: p.agentId } : {}),
+            ...(p.includeGate !== undefined ? { includeGate: p.includeGate } : {}),
+            ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
+            ...(p.workspaceId !== undefined ? { workspaceId: p.workspaceId } : {}),
+          };
+          if (patched.kind === 'work') {
+            const nextFlowId =
+              p.flowId !== undefined ? (p.flowId.trim() ? p.flowId.trim() : undefined) : patched.flowId;
+            const { flowId: _oldFlow, ...restWork } = patched;
+            return {
+              ...restWork,
+              ...(nextFlowId !== undefined ? { flowId: nextFlowId } : {}),
+              ...(p.folded !== undefined ? { folded: p.folded } : {}),
+            };
+          }
+          if (patched.kind === 'wait' && p.blocks !== undefined) {
+            return { ...patched, blocks: p.blocks };
+          }
+          return patched;
+        }),
+        edges: nextEdges,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.branch_confirmed': {
+      const p = ev.payload;
+      const nextWorkIds =
+        p.workId && !state.workIds.includes(p.workId) ? [...state.workIds, p.workId] : state.workIds;
+      const addedTimeline: TimelineEntry[] = p.workId
+        ? [{ kind: 'work_linked', at: now, workId: p.workId, role: 'spawned' }]
+        : [];
+      return {
+        ...state,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== p.caseNodeId) return n;
+          if (n.kind === 'work') {
+            return {
+              ...n,
+              draft: false,
+              status: p.workId ? 'running' : 'pending',
+              ...(p.workId !== undefined ? { workId: p.workId } : {}),
+            };
+          }
+          if (n.kind === 'run') {
+            return {
+              ...n,
+              draft: false,
+              status: p.runId ? 'running' : 'pending',
+              ...(p.runId !== undefined ? { runId: p.runId } : {}),
+            };
+          }
+          return { ...n, draft: false, status: 'waiting' };
+        }),
+        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        workIds: nextWorkIds,
+        timeline: [...state.timeline, ...addedTimeline],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.branch_removed': {
+      const p = ev.payload;
+      if (p.archived) {
+        return {
+          ...state,
+          nodes: state.nodes.map((n) => {
+            if (n.id !== p.caseNodeId) return n;
+            const { pendingProposal: _drop, ...rest } = n;
+            return { ...rest, status: 'archived' };
+          }),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        };
+      }
+      const removedSet = new Set<string>([p.caseNodeId, ...(p.cascadeRemovedIds ?? [])]);
+      const removedWaitIds = new Set<string>();
+      for (const n of state.nodes) {
+        if (removedSet.has(n.id) && n.kind === 'wait') {
+          removedWaitIds.add(n.waitArm.waitId);
+        }
+      }
+      return {
+        ...state,
+        nodes: state.nodes
+          .filter((n) => !removedSet.has(n.id))
+          .map((n) =>
+            n.kind === 'wait' ? { ...n, blocks: n.blocks.filter((bId) => !removedSet.has(bId)) } : n,
+          ),
+        edges: state.edges.filter((e) => !removedSet.has(e.from) && !removedSet.has(e.to)),
+        waits: state.waits.filter((w) => !removedWaitIds.has(w.waitId)),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.branch_forked': {
+      const p = ev.payload;
+      const prunedSet = new Set<string>(p.prunedDraftIds ?? []);
+      const removedWaitIds = new Set<string>();
+      for (const n of state.nodes) {
+        if (prunedSet.has(n.id) && n.kind === 'wait') {
+          removedWaitIds.add(n.waitArm.waitId);
+        }
+      }
+      const nextNodes = state.nodes
+        .filter((n) => !prunedSet.has(n.id))
+        .map((n) => {
+          let cur = n;
+          if (cur.kind === 'wait' && prunedSet.size > 0) {
+            cur = { ...cur, blocks: cur.blocks.filter((bId) => !prunedSet.has(bId)) };
+          }
+          if (cur.id === p.originalNodeId) {
+            const { pendingProposal: _drop, ...rest } = cur;
+            return {
+              ...rest,
+              supersededBy: p.newNode.id,
+              ...(p.markSuperseded && cur.status !== 'completed' ? { status: 'superseded' as const } : {}),
+            };
+          }
+          return cur;
+        });
+      const nextWaits = [
+        ...state.waits.filter((w) => !removedWaitIds.has(w.waitId)),
+        ...(p.newNode.kind === 'wait' ? [p.newNode.waitArm] : []),
+      ];
+      return {
+        ...state,
+        nodes: [...nextNodes, p.newNode],
+        edges: [...state.edges.filter((e) => !prunedSet.has(e.from) && !prunedSet.has(e.to)), p.newEdge],
+        waits: nextWaits,
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'note',
+            at: now,
+            text: `Alternative branch forked: ${p.newNode.title} (from ${p.originalNodeId})`,
+            by: p.by,
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.proposal_recorded': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) => (n.id === p.caseNodeId ? { ...n, pendingProposal: p.proposal } : n)),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.proposal_resolved': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== p.caseNodeId) return n;
+          const { pendingProposal: _drop, ...rest } = n;
+          return rest;
+        }),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.join_added': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: [...state.nodes, p.node],
+        edges: [...state.edges, ...p.edges],
+        timeline: [
+          ...state.timeline,
+          { kind: 'note', at: now, text: `Join added: ${p.node.title}`, by: p.by },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.join_patched': {
+      const p = ev.payload;
+      const nextEdges = p.newEdges
+        ? [...state.edges.filter((e) => !(e.to === p.caseNodeId && e.kind === 'join')), ...p.newEdges]
+        : state.edges;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== p.caseNodeId || n.kind !== 'join') return n;
+          return {
+            ...n,
+            ...(p.title !== undefined ? { title: p.title } : {}),
+            ...(p.dependsOn !== undefined ? { dependsOn: p.dependsOn } : {}),
+            ...(p.integrateNodeId !== undefined ? { integrateNodeId: p.integrateNodeId } : {}),
+            ...(p.integrateWorkspaceId !== undefined ? { integrateWorkspaceId: p.integrateWorkspaceId } : {}),
+          };
+        }),
+        edges: nextEdges,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.join_removed': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.filter((n) => n.id !== p.caseNodeId),
+        edges: state.edges.filter((e) => e.from !== p.caseNodeId && e.to !== p.caseNodeId),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.node_synced': {
+      const p = ev.payload;
+      const nextWorkIds =
+        p.workId && !state.workIds.includes(p.workId) ? [...state.workIds, p.workId] : state.workIds;
+      return {
+        ...state,
+        workIds: nextWorkIds,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== p.caseNodeId) return n;
+          const status = p.workStatus ? mapWorkStatusToCaseNodeStatus(p.workStatus) : n.status;
+          const base = {
+            ...n,
+            draft: false,
+            status,
+            ...(p.deliverySummary !== undefined ? { deliverySummary: p.deliverySummary } : {}),
+            ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
+          };
+          if (base.kind === 'work') {
+            return {
+              ...base,
+              ...(p.workId !== undefined ? { workId: p.workId } : {}),
+              ...(p.workStatus !== undefined ? { workStatus: p.workStatus } : {}),
+              ...(p.stepProgress !== undefined ? { stepProgress: p.stepProgress } : {}),
+            };
+          }
+          if (base.kind === 'join' && p.workId !== undefined) {
+            return { ...base, integrateWorkId: p.workId };
+          }
+          return base;
+        }),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.wait_fed': {
+      const p = ev.payload;
+      const updateWait = (w: WaitArm): WaitArm =>
+        w.waitId === p.waitId
+          ? {
+              ...w,
+              status: 'fed',
+              fedNote: p.note,
+              ...(p.attachments !== undefined ? { attachments: p.attachments } : {}),
+            }
+          : w;
+      return {
+        ...state,
+        waits: state.waits.map(updateWait),
+        nodes: state.nodes.map((n) => {
+          if (n.id === p.caseNodeId && n.kind === 'wait') {
+            return {
+              ...n,
+              status: 'completed',
+              deliverySummary: p.note,
+              waitArm: updateWait(n.waitArm),
+            };
+          }
+          return n;
+        }),
+        timeline: [...state.timeline, { kind: 'note', at: now, text: `Wait fed: ${p.note}`, by: 'human' }],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.wake_fired': {
+      const p = ev.payload;
+      const updateWait = (w: WaitArm): WaitArm =>
+        w.waitId === p.waitId && w.status === 'armed' ? { ...w, status: 'fired' } : w;
+      return {
+        ...state,
+        waits: state.waits.map(updateWait),
+        nodes: state.nodes.map((n) =>
+          n.kind === 'wait' && n.waitArm.waitId === p.waitId ? { ...n, waitArm: updateWait(n.waitArm) } : n,
+        ),
+        timeline: [
+          ...state.timeline,
+          { kind: 'wake', at: now, waitId: p.waitId, ...(p.late ? { late: true } : {}) },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.isolation_set': {
+      const p = ev.payload;
+      return {
+        ...state,
+        canvasIsolation: p.to,
+        settings: { ...state.settings, isolation: p.to },
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'isolation_changed',
+            at: now,
+            from: p.from,
+            to: p.to,
+            latch: p.latch,
+            by: p.by,
+            activeNodeIds: state.nodes.filter((n) => n.status === 'running').map((n) => n.id),
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.assist_set': {
+      const p = ev.payload;
+      const branchAssist = p.branchAssist ?? state.branchAssist;
+      const joinAssist = p.joinAssist ?? state.joinAssist;
+      const topologyEditAssist = p.topologyEditAssist ?? state.settings.topologyEditAssist ?? 'off';
+      return {
+        ...state,
+        branchAssist,
+        joinAssist,
+        settings: {
+          ...state.settings,
+          branchAssist,
+          joinAssist,
+          topologyEditAssist,
+        },
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.settings_set': {
+      const p = ev.payload;
+      return {
+        ...state,
+        ...(p.workTypeId !== undefined ? { workTypeId: p.workTypeId } : {}),
+        settings: p.settings,
+        canvasIsolation: p.settings.isolation,
+        branchAssist: p.settings.branchAssist,
+        joinAssist: p.settings.joinAssist,
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'settings_changed',
+            at: now,
+            ...(p.workTypeId !== undefined ? { workTypeId: p.workTypeId } : {}),
+            changedKeys: p.changedKeys,
+            by: p.by,
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.timeline_appended': {
+      return {
+        ...state,
+        timeline: [...state.timeline, ev.payload.entry],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.plan_proposed': {
+      return {
+        ...state,
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'decision',
+            at: now,
+            summary: ev.payload.plan.summary,
+            actions: ev.payload.plan.steps.map((s) => s.kind),
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.handoff_claimed': {
+      const p = ev.payload;
+      const nextWorkIds =
+        p.draftWorkId && !state.workIds.includes(p.draftWorkId)
+          ? [...state.workIds, p.draftWorkId]
+          : state.workIds;
+      const root = state.nodes.find((n) => n.kind === 'root');
+      const rootId = root?.id ?? asCaseNodeId('root');
+      const node: CaseNode = {
+        id: p.caseNodeId,
+        kind: 'work',
+        title: p.title,
+        draft: false,
+        status: p.draftWorkId ? 'draft' : 'pending',
+        folded: true,
+        ...(p.draftWorkId !== undefined ? { workId: p.draftWorkId } : {}),
+        ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
+        ...(p.workspaceId !== undefined ? { workspaceId: p.workspaceId } : {}),
+      };
+      const edge: CaseEdge = {
+        id: p.edgeId,
+        from: rootId,
+        to: p.caseNodeId,
+        kind: 'branch',
+        draft: false,
+      };
+      return {
+        ...state,
+        nodes: [...state.nodes, node],
+        edges: [...state.edges, edge],
+        workIds: nextWorkIds,
+        pendingHandoffs: [
+          ...state.pendingHandoffs,
+          {
+            runId: p.runId,
+            ...(p.draftWorkId !== undefined ? { draftWorkId: p.draftWorkId } : {}),
+            claimedAtMs: now,
+          },
+        ],
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'handoff_claimed',
+            at: now,
+            fromRunId: p.runId,
+            ...(p.draftWorkId !== undefined ? { draftWorkId: p.draftWorkId } : {}),
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.flow_draft_proposed': {
+      const existing = state.pendingFlowDrafts ?? [];
+      return {
+        ...state,
+        pendingFlowDrafts: [...existing, ev.payload.draft],
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'note',
+            at: now,
+            text: `Proposed Lite Flow draft: ${ev.payload.draft.flowId} (${ev.payload.draft.layer})`,
+            by: 'assistant',
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.flow_draft_resolved': {
+      const existing = state.pendingFlowDrafts ?? [];
+      return {
+        ...state,
+        pendingFlowDrafts: existing.filter((d) => d.draftId !== ev.payload.draftId),
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'note',
+            at: now,
+            text: `Lite Flow draft ${ev.payload.draftId} ${ev.payload.action === 'accept' ? 'accepted' : 'dismissed'}`,
+            by: 'human',
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.paused': {
+      return {
+        ...state,
+        status: 'paused',
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.resumed': {
+      return {
+        ...state,
+        status: 'active',
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.closed': {
+      return {
+        ...state,
+        status: ev.payload.status,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.meta_updated': {
+      const p = ev.payload;
+      const { pinnedAtMs: _dropPinnedAt, ...base } = state;
+      const nextPinnedAt = p.pinnedAtMs === null ? undefined : (p.pinnedAtMs ?? state.pinnedAtMs);
+      return {
+        ...base,
+        ...(p.title !== undefined
+          ? {
+              brief: { ...state.brief, title: p.title },
+              nodes: state.nodes.map((n) => (n.kind === 'root' ? { ...n, title: p.title! } : n)),
+            }
+          : {}),
+        ...(p.pinned !== undefined ? { pinned: p.pinned } : {}),
+        ...(nextPinnedAt !== undefined ? { pinnedAtMs: nextPinnedAt } : {}),
+        ...(p.tags !== undefined ? { tags: p.tags } : {}),
+        lastSeq: envelope.seq,
+      };
+    }
+
+    default:
+      return assertNever(ev);
+  }
+}

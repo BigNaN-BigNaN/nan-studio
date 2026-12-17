@@ -1,0 +1,16 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/protocol" },
+    { "path": "packages/core" },
+    { "path": "packages/engine" },
+    { "path": "packages/sys-ops" },
+    { "path": "packages/native-loop" },
+    { "path": "packages/runtime" },
+    { "path": "packages/server" },
+    { "path": "packages/client" },
+    { "path": "apps/cli" },
+    { "path": "apps/web" },
+    { "path": "tests/sandbox" }
+  ]
+}

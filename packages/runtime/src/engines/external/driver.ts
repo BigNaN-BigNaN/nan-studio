@@ -1,0 +1,505 @@
+import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
+import type {
+  BlobStore,
+  EngineDriver,
+  StreamSink,
+  TurnHooks,
+  TurnOutcome,
+  TurnRequest,
+} from '@nan-studio/engine';
+import type {
+  EngineAuthInfo,
+  EngineModelOption,
+  EngineModelsResult,
+  EngineStatus,
+  StudioError,
+} from '@nan-studio/protocol';
+import { makeError } from '@nan-studio/protocol';
+import { proc } from '@nan-studio/sys-ops';
+import { syncAssetsForExternalCli } from '../../assets/prompt-assembler.js';
+import type { ConfigSnapshot } from '../../config/loader.js';
+import { resolveAssetsForAgent } from '../../config/loader.js';
+import type { ProcessRegistry } from '../../store/process-registry.js';
+import { UnifiedStreamParser } from '../stream-parser.js';
+import {
+  clearNpmDiscoveryCache,
+  type ExternalCliAdapter,
+  extractCliVersion,
+  getCachedNpmLatestVersion,
+  isVersionOlder,
+  type LaunchSpec,
+  NPM_CLI_PACKAGES,
+  type ProbeExecResult,
+  stripAnsi,
+} from './adapters.js';
+import { materializeTurnImages } from './attachments.js';
+
+const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_STDERR_TAIL = 4096;
+
+const AUTH_ERROR_RE =
+  /not\s+logged\s+in|unauthenticated|unauthorized|auth(?:entication)?\s+required|please\s+sign\s+in|sign\s+in\s+required|login\s+required|invalid[_\s-]?api[_\s-]?key|missing[_\s-]?api[_\s-]?key|api[_\s-]?key\s+(?:not\s+found|missing|invalid|required)|expired\s+token|\b401\b|\b403\b|未登录|请先登录|凭据已失效|缺少\s*api\s*key/i;
+
+export function isAuthErrorText(text: string): boolean {
+  return AUTH_ERROR_RE.test(text);
+}
+
+function classifyExternalCliError(
+  adapter: ExternalCliAdapter,
+  exitCode: number | null,
+  parsedErrorText: string | undefined,
+  stderrTail: string,
+  stdoutText: string,
+): StudioError {
+  const combined = stripAnsi([parsedErrorText, stderrTail, stdoutText].filter(Boolean).join('\n')).trim();
+  const detailLine =
+    stripAnsi(parsedErrorText || stderrTail || stdoutText)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean)
+      ?.slice(0, 260) ?? '';
+  if (isAuthErrorText(combined)) {
+    const why = detailLine || '未检测到有效登录态或 API Key';
+    return makeError(
+      'ENGINE_AUTH_REQUIRED',
+      `${adapter.label} 未登录或缺少 API Key：${why}。${adapter.loginHint}`,
+      {
+        ...(exitCode !== null ? { exitCode } : {}),
+        stderrTail,
+        loginHint: adapter.loginHint,
+      },
+    );
+  }
+  const reason = detailLine || `退出码 ${String(exitCode)}`;
+  return makeError('ENGINE_EXIT_NONZERO', `${adapter.label} 执行失败：${reason}`, {
+    exitCode,
+    stderrTail,
+  });
+}
+
+function execProbeCmd(
+  launch: LaunchSpec,
+  args: readonly string[],
+  timeoutMs = 5000,
+): Promise<ProbeExecResult> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(launch.command, [...launch.baseArgs, ...args], {
+        cwd: homedir(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          NO_COLOR: '1',
+          ...(launch.env ?? {}),
+        },
+        windowsHide: true,
+      });
+    } catch {
+      resolve({ code: null, stdout: '', stderr: '' });
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolve({ code: null, stdout, stderr });
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ code: null, stdout, stderr });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+function foldExternalSystemPrompt(
+  req: TurnRequest,
+  basePrompt: string,
+  rules: readonly { readonly id: string; readonly content: string }[],
+): string {
+  if (req.session.mode !== 'new') {
+    return basePrompt;
+  }
+  const sections: string[] = [];
+  if (req.systemPrompt?.trim() && !basePrompt.includes(req.systemPrompt.trim())) {
+    sections.push(req.systemPrompt.trim());
+  }
+  for (const r of rules) {
+    const content = r.content.trim();
+    if (content && !basePrompt.includes(content)) {
+      sections.push(`## 规则：${r.id}\n${content}`);
+    }
+  }
+  if (sections.length === 0) return basePrompt;
+  return `${sections.join('\n\n')}\n\n---\n\n${basePrompt}`;
+}
+
+export class ExternalCliDriver implements EngineDriver {
+  readonly id;
+  private cachedProbe: { readonly status: EngineStatus; readonly atMs: number } | null = null;
+
+  constructor(
+    private readonly adapter: ExternalCliAdapter,
+    private readonly opts: {
+      readonly runtimeDir: string;
+      readonly blobs: BlobStore;
+      readonly getSnapshot: () => ConfigSnapshot;
+      readonly processes?: ProcessRegistry;
+    },
+  ) {
+    this.id = adapter.id;
+  }
+
+  invalidateProbeCache(): void {
+    this.cachedProbe = null;
+  }
+
+  async getModels(refresh = false): Promise<EngineModelsResult> {
+    const st = await this.probe(refresh);
+    const modelOptions = st.modelOptions ?? st.models.map((id) => ({ id, label: id }));
+    return {
+      engine: st.id,
+      models: st.models,
+      modelOptions,
+      ...(st.defaultModel !== undefined ? { defaultModel: st.defaultModel } : {}),
+    };
+  }
+
+  async probe(force = false): Promise<EngineStatus> {
+    if (force) {
+      clearNpmDiscoveryCache();
+    }
+    if (!force && this.cachedProbe && Date.now() - this.cachedProbe.atMs < PROBE_CACHE_TTL_MS) {
+      return this.cachedProbe.status;
+    }
+    const launch = this.adapter.resolveLaunch();
+    if (!launch) {
+      const status: EngineStatus = {
+        id: this.id,
+        available: false,
+        models: [...this.adapter.fallbackModels],
+        modelOptions: [...this.adapter.fallbackModelOptions],
+        defaultModel: this.adapter.fallbackModels[0] ?? 'default',
+        capabilities: this.adapter.capabilities,
+        reason: `未在 PATH 或默认安装目录找到 ${this.adapter.label} 可执行文件`,
+        auth: {
+          status: 'unauthenticated',
+          detail: `未安装 ${this.adapter.label}`,
+          loginHint: this.adapter.loginHint,
+        },
+      };
+      this.cachedProbe = { status, atMs: Date.now() };
+      return status;
+    }
+
+    const verRes = await execProbeCmd(launch, this.adapter.probeArgs(), 10_000);
+    const version = extractCliVersion(`${verRes.stdout}\n${verRes.stderr}`);
+    let modelOptions: readonly EngineModelOption[] = [];
+    let modelRes: ProbeExecResult | undefined;
+    const modelArgs = this.adapter.modelListArgs?.();
+    if (modelArgs) {
+      const modelTimeout = this.adapter.id === 'codebuddy' ? 12_000 : 15_000;
+      modelRes = await execProbeCmd(launch, modelArgs, modelTimeout);
+      if (modelRes.code === 0) {
+        const combinedModelOut = `${modelRes.stdout}\n${modelRes.stderr}`;
+        if (this.adapter.parseModelOptions) {
+          modelOptions = this.adapter.parseModelOptions(combinedModelOut);
+        } else if (this.adapter.parseModels) {
+          modelOptions = this.adapter.parseModels(combinedModelOut).map((id) => ({ id, label: id }));
+        }
+      }
+    }
+    if (modelOptions.length === 0) {
+      modelOptions = this.adapter.fallbackModelOptions;
+    }
+    const models = modelOptions.map((m) => m.id);
+
+    const npmPkg = NPM_CLI_PACKAGES[this.adapter.id];
+    const latestVersion = npmPkg ? getCachedNpmLatestVersion(npmPkg, force) : '';
+    const hasUpdate = Boolean(version && latestVersion && isVersionOlder(version, latestVersion));
+
+    let auth: EngineAuthInfo | undefined;
+    if (verRes.code === 0 && this.adapter.probeAuth) {
+      auth = await this.adapter.probeAuth(launch, execProbeCmd, modelRes);
+    } else if (verRes.code !== 0) {
+      auth = {
+        status: 'unknown',
+        detail: `CLI 版本探测退出码 ${String(verRes.code)}`,
+        loginHint: this.adapter.loginHint,
+      };
+    }
+
+    const status: EngineStatus = {
+      id: this.id,
+      available: verRes.code === 0,
+      ...(version ? { version } : {}),
+      ...(latestVersion ? { latestVersion } : {}),
+      hasUpdate,
+      path: launch.displayPath,
+      models,
+      modelOptions,
+      ...(models[0] ? { defaultModel: models[0] } : {}),
+      capabilities: this.adapter.capabilities,
+      ...(auth ? { auth } : {}),
+      ...(verRes.code !== 0
+        ? { reason: `${this.adapter.label} 探测失败（退出码 ${String(verRes.code)}）` }
+        : {}),
+    };
+    this.cachedProbe = { status, atMs: Date.now() };
+    return status;
+  }
+
+  async runTurn(
+    req: TurnRequest,
+    signal: AbortSignal,
+    sink: StreamSink,
+    hooks: TurnHooks,
+  ): Promise<TurnOutcome> {
+    if (signal.aborted) return { kind: 'aborted' };
+
+    const launch = this.adapter.resolveLaunch();
+    if (!launch) {
+      return {
+        kind: 'failed',
+        error: makeError(
+          'ENGINE_NOT_FOUND',
+          `未找到 ${this.adapter.label} 可执行文件，请先安装或确认 PATH 配置。`,
+        ),
+      };
+    }
+
+    const assets = resolveAssetsForAgent(this.opts.getSnapshot(), req.agent);
+    const syncRes = syncAssetsForExternalCli(assets, req.cwd);
+    if (!syncRes.ok) {
+      return { kind: 'failed', error: syncRes.error };
+    }
+
+    const imgRes = await materializeTurnImages({
+      images: req.images,
+      mode: this.adapter.capabilities.images,
+      turnId: req.turnId,
+      cwd: req.cwd,
+      runtimeDir: this.opts.runtimeDir,
+      blobs: this.opts.blobs,
+    });
+    if (!imgRes.ok) {
+      return { kind: 'failed', error: imgRes.error };
+    }
+
+    const promptWithContext = foldExternalSystemPrompt(req, req.prompt, assets.rules);
+    const fullPrompt = imgRes.value.promptAppend
+      ? `${promptWithContext}${imgRes.value.promptAppend}`
+      : promptWithContext;
+    const inv = this.adapter.buildInvocation(req, fullPrompt, imgRes.value.filePaths, this.opts.runtimeDir);
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      NO_COLOR: '1',
+      ...(launch.env ?? {}),
+      ...(inv.env ?? {}),
+      ...(req.injectedEnv ?? {}),
+    };
+
+    const fullArgs = [...launch.baseArgs, ...inv.args];
+    const parser = new UnifiedStreamParser(this.id, req.turnId, sink, (sid) => hooks.onSession(sid));
+
+    return new Promise<TurnOutcome>((resolve) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(launch.command, fullArgs, {
+          cwd: req.cwd,
+          env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
+          windowsHide: true,
+        });
+      } catch (cause) {
+        resolve({
+          kind: 'failed',
+          error: makeError(
+            'ENGINE_SPAWN_FAILED',
+            cause instanceof Error ? cause.message : `启动 ${this.adapter.label} 失败`,
+          ),
+        });
+        return;
+      }
+
+      let settled = false;
+      const pid = child.pid;
+      if (pid && this.opts.processes) {
+        void proc.processStartTime({ pid }).then((st) => {
+          if (settled) return;
+          this.opts.processes?.register({
+            turnId: req.turnId,
+            runId: req.runId,
+            pid,
+            procStartAt: st.ok && st.data ? st.data.startedAt : Date.now(),
+            command: `${launch.command} ${fullArgs.join(' ')}`,
+          });
+        });
+      }
+
+      let stderrTail = '';
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let hardTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        if (hardTimer) clearTimeout(hardTimer);
+        signal.removeEventListener('abort', onAbort);
+        this.opts.processes?.unregister(req.turnId);
+      };
+
+      const finish = (outcome: TurnOutcome) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(outcome);
+      };
+
+      const killChild = (): Promise<void> => {
+        if (pid) {
+          return Promise.race([
+            proc
+              .killTree({ pid })
+              .then(() => undefined)
+              .catch(() => {
+                child.kill('SIGKILL');
+              }),
+            new Promise<void>((r) => setTimeout(r, 1500)),
+          ]);
+        }
+        child.kill('SIGKILL');
+        return Promise.resolve();
+      };
+
+      const resetIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        if (req.timeouts.idleMs > 0) {
+          idleTimer = setTimeout(() => {
+            const activeTool = parser.getActiveTool();
+            void killChild();
+            const parsed = parser.buildResult();
+            finish({
+              kind: 'failed',
+              error: makeError(
+                'ENGINE_IDLE_TIMEOUT',
+                `${this.adapter.label} 长时间无输出超时（${Math.round(req.timeouts.idleMs / 1000)}秒）`,
+                {
+                  idleMs: req.timeouts.idleMs,
+                  ...(activeTool
+                    ? {
+                        activeTool: activeTool.name,
+                        elapsedMs: Date.now() - activeTool.startedAtMs,
+                      }
+                    : {}),
+                },
+              ),
+              transcript: parsed.transcript,
+            });
+          }, req.timeouts.idleMs);
+        }
+      };
+
+      resetIdle();
+      if (req.timeouts.hardMs !== null && req.timeouts.hardMs > 0) {
+        hardTimer = setTimeout(() => {
+          void killChild();
+          const parsed = parser.buildResult();
+          finish({
+            kind: 'failed',
+            error: makeError('ENGINE_HARD_TIMEOUT', `${this.adapter.label} 执行总时长超时`, {
+              hardMs: req.timeouts.hardMs,
+            }),
+            transcript: parsed.transcript,
+          });
+        }, req.timeouts.hardMs);
+      }
+
+      const onAbort = () => {
+        void killChild().then(() => {
+          finish({ kind: 'aborted' });
+        });
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        resetIdle();
+        parser.feedChunk(chunk.toString('utf8'));
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        resetIdle();
+        const text = chunk.toString('utf8');
+        stderrTail = (stderrTail + text).slice(-MAX_STDERR_TAIL);
+        for (const line of text.split(/\r?\n/)) {
+          if (line.length > 0) sink.write('log', line);
+        }
+      });
+
+      child.on('error', (cause) => {
+        const parsed = parser.buildResult();
+        finish({
+          kind: 'failed',
+          error: makeError('ENGINE_SPAWN_FAILED', `启动 ${this.adapter.label} 失败：${cause.message}`),
+          transcript: parsed.transcript,
+        });
+      });
+
+      child.on('close', (code) => {
+        if (settled) return;
+        if (signal.aborted) {
+          finish({ kind: 'aborted' });
+          return;
+        }
+        const parsed = parser.buildResult();
+        const hasAuthFailure =
+          isAuthErrorText(parsed.errorText ?? '') ||
+          isAuthErrorText(stderrTail) ||
+          (code !== 0 && isAuthErrorText(parsed.finalText));
+        if (parsed.isError || code !== 0 || (hasAuthFailure && !parsed.finalText.trim())) {
+          finish({
+            kind: 'failed',
+            error: classifyExternalCliError(
+              this.adapter,
+              code,
+              parsed.errorText,
+              stderrTail,
+              parsed.finalText,
+            ),
+            transcript: parsed.transcript,
+          });
+          return;
+        }
+        finish({
+          kind: 'completed',
+          finalText: parsed.finalText,
+          ...(parsed.sessionId !== undefined ? { sessionId: parsed.sessionId } : {}),
+          ...(parsed.usage !== undefined ? { usage: parsed.usage } : {}),
+          transcript: parsed.transcript,
+        });
+      });
+
+      if (child.stdin) {
+        child.stdin.on('error', () => {
+          // Child close/error owns settlement
+        });
+        if (inv.stdin !== undefined) {
+          child.stdin.write(inv.stdin, 'utf8');
+        }
+        child.stdin.end();
+      }
+    });
+  }
+}

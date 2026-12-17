@@ -1,0 +1,262 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { RemoteStudioClient } from '@nan-studio/client';
+import type { ServerInfo } from '@nan-studio/protocol';
+import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const sandboxes: TestSandbox[] = [];
+
+async function waitForServer(home: string, timeoutMs = 10_000): Promise<ServerInfo> {
+  const p = join(home, 'server.json');
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (existsSync(p)) {
+      const info = JSON.parse(readFileSync(p, 'utf8')) as ServerInfo;
+      const c = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+      const h = await c.hello();
+      c.dispose();
+      if (h.ok) return info;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Server failed at ${home}`);
+}
+
+afterEach(async () => {
+  while (sandboxes.length > 0) {
+    await sandboxes.pop()!.dispose();
+  }
+});
+
+describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, engine probe, agent cred guard', () => {
+  it('enforces exit codes, config optimistic lock, IM channels diagnostic, and credential guardrails', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+
+    const noSrv = await sb.spawnCli(['work', 'list', '--json']).wait();
+    expect(noSrv.code).toBe(3);
+
+    const badCmd = await sb.spawnCli(['unknown-cmd', '--json']).wait();
+    expect(badCmd.code).toBe(2);
+
+    const srv = sb.spawnServer();
+    await waitForServer(sb.home);
+
+    const engRes = await sb.spawnCli(['engine', 'probe', '--json']).wait();
+    expect(engRes.code).toBe(0);
+    const engines = (
+      JSON.parse(engRes.stdout) as { ok: boolean; data: readonly { id: string; available: boolean }[] }
+    ).data;
+    expect(engines.some((e) => e.id === 'codex' && e.available)).toBe(true);
+    expect(engines.some((e) => e.id === 'agy' && e.available)).toBe(true);
+
+    const agyModelsRes = await sb.spawnCli(['engine', 'models', 'agy', '--refresh', '--json']).wait();
+    expect(agyModelsRes.code).toBe(0);
+    const agyModelsPayload = JSON.parse(agyModelsRes.stdout) as {
+      ok: boolean;
+      data: {
+        readonly engine: string;
+        readonly models: readonly string[];
+        readonly modelOptions: readonly { readonly id: string; readonly label: string }[];
+      };
+    };
+    expect(agyModelsPayload.data.engine).toBe('agy');
+    expect(agyModelsPayload.data.models).toContain('claude-sonnet-4-5');
+    expect(agyModelsPayload.data.modelOptions.some((m) => m.label === 'Claude Sonnet 4.5')).toBe(true);
+
+    const cursorAuthRes = await sb.spawnCli(['engine', 'auth', 'cursor', '--refresh', '--json']).wait();
+    expect(cursorAuthRes.code).toBe(0);
+    const cursorAuth = JSON.parse(cursorAuthRes.stdout) as {
+      ok: boolean;
+      data: { readonly loggedIn: boolean; readonly account: string };
+    };
+    expect(cursorAuth.data.loggedIn).toBe(true);
+    expect(cursorAuth.data.account).toBe('fake@cursor.test');
+
+    const codexLogoutRes = await sb.spawnCli(['engine', 'logout', 'codex', '--json']).wait();
+    expect(codexLogoutRes.code).toBe(0);
+
+    const conflictRes = await sb
+      .spawnCli([
+        'config',
+        'put',
+        'settings',
+        'settings',
+        '--content',
+        '{}',
+        '--if-match',
+        'stale-etag',
+        '--json',
+      ])
+      .wait();
+    expect(conflictRes.code).toBe(4);
+    expect(JSON.parse(conflictRes.stdout).error.code).toBe('CONFIG_CONFLICT');
+
+    const imSettingsFile = join(sb.root, 'settings-im.json');
+    writeFileSync(
+      imSettingsFile,
+      JSON.stringify({ schemaVersion: 1, channels: [{ kind: 'feishu', appId: 'x' }] }),
+      'utf8',
+    );
+    const putIm = await sb
+      .spawnCli([
+        'config',
+        'put',
+        'settings',
+        'settings',
+        '--file',
+        imSettingsFile,
+        '--if-match',
+        '*',
+        '--json',
+      ])
+      .wait();
+    expect(putIm.code).toBe(0);
+
+    const valIm = await sb.spawnCli(['config', 'validate', 'settings', '--json']).wait();
+    expect(valIm.code).toBe(0);
+    const diags = (JSON.parse(valIm.stdout) as { data: readonly { code: string }[] }).data;
+    expect(diags.some((d) => d.code === 'CONFIG_FEATURE_UNAVAILABLE')).toBe(true);
+
+    const escalated = await sb
+      .spawnCli(['server', 'stop', '--json'], {
+        env: {
+          NAN_STUDIO_TOKEN: 'agent-turn-token',
+          NAN_STUDIO_CRED_CHANNEL: 'dev',
+        },
+      })
+      .wait();
+    expect(escalated.code).toBe(3);
+
+    const webRes = await sb.spawnCli(['web', '--json']).wait();
+    expect(webRes.code).toBe(0);
+    expect(JSON.parse(webRes.stdout).data.url).toContain('/auth/redeem?ticket=');
+
+    // Engine alias & default isomorphic CLI + config show agents/<id> + run new --model @fast
+    const aliasSet = await sb
+      .spawnCli(['engine', 'alias', 'set', 'codex', 'fast', 'gpt-5.4', '--json'])
+      .wait();
+    expect(aliasSet.code).toBe(0);
+    const aliasSetData = JSON.parse(aliasSet.stdout).data as {
+      aliases: Record<string, string>;
+      resolved: string;
+    };
+    expect(aliasSetData.aliases['fast']).toBe('gpt-5.4');
+
+    // Reject @a -> @b chaining
+    const chainedAlias = await sb
+      .spawnCli(['engine', 'alias', 'set', 'codex', 'chain', '@fast', '--json'])
+      .wait();
+    expect(chainedAlias.code).not.toBe(0);
+    expect(JSON.parse(chainedAlias.stdout).error.code).toBe('MODEL_ALIAS_INVALID');
+
+    const defSet = await sb.spawnCli(['engine', 'default', 'codex', '--model', '@fast', '--json']).wait();
+    expect(defSet.code).toBe(0);
+    const defData = JSON.parse(defSet.stdout).data as {
+      raw: string | null;
+      resolved: string;
+      aliases: Record<string, string>;
+    };
+    expect(defData.raw).toBe('@fast');
+    expect(defData.resolved).toBe('gpt-5.4');
+    expect(defData.aliases['fast']).toBe('gpt-5.4');
+
+    // Reject setting default to missing alias
+    const badDef = await sb.spawnCli(['engine', 'default', 'codex', '--model', '@missing', '--json']).wait();
+    expect(badDef.code).not.toBe(0);
+    expect(JSON.parse(badDef.stdout).error.code).toBe('MODEL_ALIAS_NOT_FOUND');
+
+    // Register a custom global agent `coder` (0 builtin agents ship by default)
+    mkdirSync(join(sb.home, 'config', 'agents'), { recursive: true });
+    writeFileSync(
+      join(sb.home, 'config', 'agents', 'coder.md'),
+      '---\nschemaVersion: 1\nname: Custom Coder\nengine: codex\npermission: auto\n---\nWrite clean code.\n',
+      'utf8',
+    );
+    await sb.spawnCli(['config', 'reload', '--json']).wait();
+
+    // config show agents/coder answers layer, rawModel, resolvedModel, engineDefault
+    const cfgShow = await sb.spawnCli(['config', 'show', 'agents/coder', '--json']).wait();
+    expect(cfgShow.code).toBe(0);
+    const showData = JSON.parse(cfgShow.stdout).data as {
+      layer: string;
+      rawModel: string | null;
+      resolvedModel: string | null;
+      modelAlias: string | null;
+      engineDefault: { rawDefaultModel?: string; resolvedDefaultModel: string };
+    };
+    expect(showData.layer).toBe('global');
+    expect(showData.rawModel).toBeNull();
+    expect(showData.resolvedModel).toBe('gpt-5.4');
+    expect(showData.modelAlias).toBe('fast');
+    expect(showData.engineDefault.rawDefaultModel).toBe('@fast');
+    expect(showData.engineDefault.resolvedDefaultModel).toBe('gpt-5.4');
+
+    // run new --model @fast resolves Turn.model to concrete id
+    const wsDir = sb.createPlainDir('cli-run-ws');
+    const regWs = await sb.spawnCli(['workspace', 'register', 'cli-ws', '--path', wsDir, '--json']).wait();
+    expect(regWs.code).toBe(0);
+
+    const runNew = await sb
+      .spawnCli(['run', 'new', '--agent', 'coder', '--workspace', 'cli-ws', '--model', '@fast', '--json'])
+      .wait();
+    expect(runNew.code).toBe(0);
+    const runStreamId = (JSON.parse(runNew.stdout).data as { streamId: string }).streamId;
+    const createdRunId = runStreamId.replace(/^run:/, '');
+
+    const runSend = await sb
+      .spawnCli(['run', 'send', createdRunId, '--text', 'hello alias', '--json'])
+      .wait();
+    expect(runSend.code).toBe(0);
+
+    const runShow = await sb.spawnCli(['run', 'show', createdRunId, '--json']).wait();
+    expect(runShow.code).toBe(0);
+    const runState = JSON.parse(runShow.stdout).data as {
+      config: { model?: string };
+      turns: readonly { model: string }[];
+    };
+    expect(runState.config.model).toBe('gpt-5.4');
+    expect(runState.turns[0]?.model).toBe('gpt-5.4');
+
+    // Engine with no configured defaultModel and no global default falls back to literal "default"
+    const runFallback = await sb
+      .spawnCli(['run', 'new', '--agent', 'coder', '--workspace', 'cli-ws', '--engine', 'agy', '--json'])
+      .wait();
+    expect(runFallback.code).toBe(0);
+    const fallbackRunId = (JSON.parse(runFallback.stdout).data as { streamId: string }).streamId.replace(
+      /^run:/,
+      '',
+    );
+    const sendFallback = await sb
+      .spawnCli(['run', 'send', fallbackRunId, '--text', 'hello fallback', '--json'])
+      .wait();
+    expect(sendFallback.code).toBe(0);
+    const showFallback = await sb.spawnCli(['run', 'show', fallbackRunId, '--json']).wait();
+    expect(showFallback.code).toBe(0);
+    const fallbackState = JSON.parse(showFallback.stdout).data as {
+      config: { model?: string };
+      turns: readonly { model: string }[];
+    };
+    expect(fallbackState.config.model).toBe('default');
+    expect(fallbackState.turns[0]?.model).toBe('default');
+
+    // CLI run delete removes fallbackRunId
+    const runDel = await sb.spawnCli(['run', 'delete', fallbackRunId, '--json']).wait();
+    expect(runDel.code).toBe(0);
+    const showAfterDel = await sb.spawnCli(['run', 'show', fallbackRunId, '--json']).wait();
+    expect(showAfterDel.code).not.toBe(0);
+
+    // Delete alias -> defaultModel stays @fast and reports MODEL_ALIAS_NOT_FOUND
+    const aliasRm = await sb.spawnCli(['engine', 'alias', 'rm', 'codex', 'fast', '--json']).wait();
+    expect(aliasRm.code).toBe(0);
+    const rmData = JSON.parse(aliasRm.stdout).data as {
+      raw: string | null;
+      error?: { code: string };
+    };
+    expect(rmData.raw).toBe('@fast');
+    expect(rmData.error?.code).toBe('MODEL_ALIAS_NOT_FOUND');
+
+    await srv.kill();
+  });
+});

@@ -1,0 +1,1896 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { extname, join, resolve } from 'node:path';
+import type { AssistantPlanner, StudioEngine } from '@nan-studio/engine';
+import type {
+  AnyCommand,
+  BuildInfo,
+  CaseState,
+  CliAssetEngineStatus,
+  CliAssetSyncApplyResult,
+  CliAssetSyncPreviewResult,
+  CliDiscoveredAsset,
+  ConfigKind,
+  ConfigSnapshotPublic,
+  DiffQuery,
+  DispatchAck,
+  EngineId,
+  Result,
+  StreamId,
+  StudioError,
+  TurnId,
+  WorkExecutionSettings,
+  WorkId,
+  WorkspaceId,
+} from '@nan-studio/protocol';
+import {
+  asCaseId,
+  asLeaseId,
+  asRunId,
+  asStreamId,
+  asTurnId,
+  asWorkId,
+  asWorkspaceId,
+  DEFAULT_WORK_EXECUTION_SETTINGS,
+  IMAGE_LIMITS,
+  makeError,
+  normalizeContributionNode,
+  type PromptContributionNode,
+} from '@nan-studio/protocol';
+import {
+  applyCliAssetSync,
+  browseLocalDirectories,
+  type CliManager,
+  type ConfigManager,
+  type DefaultEngineRegistry,
+  type DefaultWorkspaceOps,
+  ensureWorkspaceNsDir,
+  type FsBlobStore,
+  inspectCliAssetSync,
+  isExternalCliEngine,
+  type JsonlStreamStore,
+  type ProcessRegistry,
+  previewCliAssetSync,
+  type ReviewService,
+  type SqliteEventStore,
+  scanCliAssets,
+} from '@nan-studio/runtime';
+import type { AuthManager, AuthSubject } from './auth.js';
+import { type HubFederationService, httpStatusFromResult, readLocalTranscript } from './federation/index.js';
+import {
+  adminBackupBodySchema,
+  adminRestartBodySchema,
+  assistantPromptPreviewBodySchema,
+  cliAssetImportBodySchema,
+  cliAssetInspectBodySchema,
+  cliAssetPreviewBodySchema,
+  cliAssetScanBodySchema,
+  cliJobInputBodySchema,
+  cliLoginBodySchema,
+  cliToolBodySchema,
+  codebuddyApiKeyBodySchema,
+  commandEnvelopeSchema,
+  configKindSchema,
+  dispatchCommandSchema,
+  federatedCommandSchema,
+  hubJoinSchema,
+  orphanGcBodySchema,
+  putConfigBodySchema,
+  validateConfigBodySchema,
+  workspaceActiveBodySchema,
+  workspaceInspectBodySchema,
+  workspaceRegisterBodySchema,
+} from './schema/index.js';
+
+interface IdempotencyEntry {
+  readonly bodyHash: string;
+  readonly status: number;
+  readonly body: unknown;
+  readonly createdAtMs: number;
+}
+
+const MIME_MAP: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function loadWebBundleIntoMemory(
+  dir?: string,
+): Map<string, { readonly body: Buffer; readonly mime: string }> {
+  const assets = new Map<string, { readonly body: Buffer; readonly mime: string }>();
+  const candidates = [
+    dir,
+    join(import.meta.dirname, 'web'),
+    resolve(import.meta.dirname, '../../../dist/web'),
+  ].filter((x): x is string => Boolean(x));
+
+  for (const root of candidates) {
+    if (!existsSync(join(root, 'index.html'))) continue;
+    const walk = (cur: string, relPrefix: string) => {
+      for (const entry of readdirSync(cur)) {
+        const full = join(cur, entry);
+        const rel = `${relPrefix}/${entry}`;
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          walk(full, rel);
+        } else {
+          const ext = extname(entry).toLowerCase();
+          assets.set(rel, {
+            body: readFileSync(full),
+            mime: MIME_MAP[ext] ?? 'application/octet-stream',
+          });
+        }
+      }
+    };
+    walk(root, '');
+    break;
+  }
+  return assets;
+}
+
+async function readBodyBuffer(req: IncomingMessage, maxBytes = 16 * 1024 * 1024): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw Object.assign(new Error('Payload too large'), { code: 'PAYLOAD_TOO_LARGE' });
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+function sniffBlobMime(bytes: Uint8Array): string {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  const head = Buffer.from(bytes.subarray(0, Math.min(256, bytes.length)))
+    .toString('utf8')
+    .trimStart();
+  if (head.startsWith('{') || head.startsWith('[')) return 'application/json; charset=utf-8';
+  if (head.startsWith('<svg')) return 'image/svg+xml';
+  if (!bytes.some((b) => b === 0)) return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const text = body === undefined ? '' : JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text),
+    'Cache-Control': 'no-store',
+  });
+  res.end(text);
+}
+
+function sendError(res: ServerResponse, status: number, error: StudioError): void {
+  sendJson(res, status, { error });
+}
+
+function sendResult<T>(res: ServerResponse, r: Result<T, StudioError>, okStatus = 200): void {
+  if (r.ok) {
+    if (r.value === undefined) {
+      res.writeHead(okStatus === 200 ? 204 : okStatus, { 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+    sendJson(res, okStatus, r.value);
+  } else {
+    sendError(res, httpStatusFromResult(r), r.error);
+  }
+}
+
+export interface StudioHttpDeps {
+  readonly instanceId: string;
+  readonly build: BuildInfo;
+  readonly auth: AuthManager;
+  readonly engine: StudioEngine;
+  readonly engines: DefaultEngineRegistry;
+  readonly cliManager: CliManager;
+  readonly configManager: ConfigManager;
+  readonly eventStore: SqliteEventStore;
+  readonly blobs: FsBlobStore;
+  readonly streamStore: JsonlStreamStore;
+  readonly processes: ProcessRegistry;
+  readonly workspaceOps: DefaultWorkspaceOps;
+  readonly review: ReviewService;
+  readonly assistantPlanner?: AssistantPlanner;
+  readonly federation: HubFederationService;
+  readonly runtimeDir: string;
+  readonly webDistDir?: string;
+  readonly onRequestRestart: (when: 'now' | 'idle') => { readonly pending: boolean };
+  readonly onCancelRestart: () => { readonly cancelled: boolean };
+  readonly onRequestShutdown: () => void;
+  readonly onAuditLog: (event: Record<string, unknown>) => void;
+}
+
+export class StudioHttpServer {
+  readonly server: Server;
+  private readonly webAssets: Map<string, { readonly body: Buffer; readonly mime: string }>;
+  private readonly idempotency = new Map<string, IdempotencyEntry>();
+  private readonly cleanupTimer: ReturnType<typeof setInterval>;
+
+  constructor(private readonly deps: StudioHttpDeps) {
+    this.webAssets = loadWebBundleIntoMemory(deps.webDistDir);
+    this.server = createServer((req, res) => {
+      void this.handleRequest(req, res).catch((cause) => {
+        if (!res.headersSent) {
+          sendError(
+            res,
+            500,
+            makeError('INTERNAL_ERROR', cause instanceof Error ? cause.message : String(cause)),
+          );
+        } else {
+          res.end();
+        }
+      });
+    });
+
+    this.cleanupTimer = setInterval(() => {
+      const cutoff = Date.now() - 10 * 60_000;
+      for (const [k, v] of this.idempotency) {
+        if (v.createdAtMs < cutoff) this.idempotency.delete(k);
+      }
+    }, 60_000);
+  }
+
+  close(): Promise<void> {
+    clearInterval(this.cleanupTimer);
+    return new Promise((resolveClose) => {
+      this.server.close(() => resolveClose());
+    });
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const path = url.pathname;
+
+    // Host / Origin CSRF guard on all requests
+    const hostErr = this.deps.auth.checkHostAndOrigin(req);
+    if (hostErr) {
+      sendError(res, 403, hostErr);
+      return;
+    }
+
+    // Browser one-time ticket redemption -> sets channel-isolated HttpOnly cookie
+    if (method === 'GET' && path === '/auth/redeem') {
+      const ticket = url.searchParams.get('ticket') ?? '';
+      const sid = this.deps.auth.redeemBrowserTicket(ticket);
+      if (!sid) {
+        res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Invalid or expired ticket');
+        return;
+      }
+      const nextTarget = url.searchParams.get('next') ?? '/';
+      res.writeHead(302, {
+        'Set-Cookie': `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/`,
+        Location: nextTarget.startsWith('/') ? nextTarget : '/',
+      });
+      res.end();
+      return;
+    }
+
+    // Static web assets (served from memory, loaded once at startup - D79)
+    if (method === 'GET' && !path.startsWith('/api/') && path !== '/ws') {
+      this.serveStatic(path, res);
+      return;
+    }
+
+    // Federation join authenticates via H7 joinToken inside body
+    if (method === 'POST' && path === '/api/federation/join') {
+      await this.handleFederationJoin(req, res);
+      return;
+    }
+
+    // All other /api/* endpoints require authentication
+    const subject = this.deps.auth.authenticate(req);
+    if (!subject) {
+      sendError(res, 401, makeError('UNAUTHENTICATED', 'Authentication required'));
+      return;
+    }
+
+    await this.routeAuthenticatedApi(method, url, path, req, res, subject);
+  }
+
+  private serveStatic(path: string, res: ServerResponse): void {
+    const cleanPath = path === '/' ? '/index.html' : path;
+    const hit = this.webAssets.get(cleanPath) ?? this.webAssets.get('/index.html');
+    if (hit) {
+      const isHashed = cleanPath.startsWith('/assets/');
+      res.writeHead(200, {
+        'Content-Type': hit.mime,
+        'Content-Length': hit.body.byteLength,
+        'Cache-Control': isHashed ? 'public, max-age=31536000, immutable' : 'no-store',
+      });
+      res.end(hit.body);
+      return;
+    }
+
+    const fallback = Buffer.from(
+      '<!doctype html><html><head><title>NaN-Studio</title></head><body><div id="root" data-nan-studio-placeholder="1">NaN-Studio Server Running (dist/web not built)</div></body></html>',
+      'utf8',
+    );
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': fallback.byteLength,
+      'Cache-Control': 'no-store',
+    });
+    res.end(fallback);
+  }
+
+  private async handleFederationJoin(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.deps.federation.isEnabled()) {
+      sendError(res, 403, makeError('FEDERATION_DISABLED', 'Federation is disabled'));
+      return;
+    }
+    const body = await this.parseJsonBody(req, res);
+    if (body === undefined) return;
+    const parsed = hubJoinSchema.safeParse(body);
+    if (!parsed.success) {
+      sendError(
+        res,
+        400,
+        makeError('INVALID_COMMAND_PAYLOAD', 'Invalid join request', parsed.error.issues as never),
+      );
+      return;
+    }
+    const r = this.deps.federation.acceptJoin({
+      ...(parsed.data.nodeId ? { nodeId: parsed.data.nodeId as never } : {}),
+      displayName: parsed.data.displayName,
+      baseUrl: parsed.data.baseUrl,
+      joinToken: parsed.data.joinToken,
+      channel: parsed.data.channel,
+      protocolMajor: parsed.data.protocolMajor,
+      buildId: parsed.data.buildId,
+      roles: parsed.data.roles,
+      workspaces: parsed.data.workspaces.map((w) => ({
+        workspaceId: asWorkspaceId(w.workspaceId),
+        title: w.title,
+        isolation: w.isolation,
+        ...(w.topologyKind ? { topologyKind: w.topologyKind } : {}),
+      })),
+    });
+    sendResult(res, r);
+  }
+
+  private async parseJsonBody(req: IncomingMessage, res: ServerResponse): Promise<unknown | undefined> {
+    try {
+      const buf = await readBodyBuffer(req);
+      if (buf.length === 0) return {};
+      return JSON.parse(buf.toString('utf8'));
+    } catch (cause) {
+      const status = (cause as { code?: string }).code === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+      sendError(
+        res,
+        status,
+        makeError('INVALID_COMMAND_PAYLOAD', cause instanceof Error ? cause.message : 'Invalid JSON body'),
+      );
+      return undefined;
+    }
+  }
+
+  private async routeAuthenticatedApi(
+    method: string,
+    url: URL,
+    path: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    subject: AuthSubject,
+  ): Promise<void> {
+    // 1. Hello & Auth
+    if (method === 'GET' && path === '/api/hello') {
+      const busy = this.deps.engine.host.getBusyReport();
+      const fedEnabled = this.deps.federation.isEnabled();
+      const nodeId = fedEnabled ? this.deps.federation.directory.getConfig().nodeId : undefined;
+      sendJson(res, 200, {
+        instanceId: this.deps.instanceId,
+        build: this.deps.build,
+        busy,
+        federationEnabled: fedEnabled,
+        ...(nodeId ? { nodeId } : {}),
+      });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/auth/ticket') {
+      if (subject.kind !== 'admin') {
+        sendError(res, 403, makeError('FORBIDDEN', 'Only admin token may issue browser tickets'));
+        return;
+      }
+      const ticket = this.deps.auth.issueBrowserTicket();
+      sendJson(res, 200, { ticket });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/auth/logout') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Set-Cookie': `${this.deps.auth.getCookieName()}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+      });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    // 2. Command Dispatch (with 10-minute Idempotency-Key deduplication)
+    if (method === 'POST' && path === '/api/commands') {
+      const rawBuf = await readBodyBuffer(req).catch(() => null);
+      if (!rawBuf) {
+        sendError(res, 413, makeError('INVALID_COMMAND_PAYLOAD', 'Command payload exceeds limit'));
+        return;
+      }
+      let parsedBody: unknown;
+      try {
+        parsedBody = JSON.parse(rawBuf.toString('utf8'));
+      } catch {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid JSON body'));
+        return;
+      }
+      const envCheck = commandEnvelopeSchema.safeParse(parsedBody);
+      if (!envCheck.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', 'Expected { command }', envCheck.error.issues as never),
+        );
+        return;
+      }
+      const cmdCheck = dispatchCommandSchema.safeParse(envCheck.data.command);
+      if (!cmdCheck.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', 'Unsupported command payload', cmdCheck.error.issues as never),
+        );
+        return;
+      }
+      const cmd = envCheck.data.command as AnyCommand;
+      if (!this.deps.auth.canAgentDispatchCommand(subject, cmd.type)) {
+        sendError(res, 403, makeError('FORBIDDEN', `Agent token is not permitted to dispatch "${cmd.type}"`));
+        return;
+      }
+
+      const idemKey = req.headers['idempotency-key'];
+      const idemHeader = typeof idemKey === 'string' && idemKey.trim() ? idemKey.trim() : undefined;
+      const bodyStr = JSON.stringify(cmd);
+      if (idemHeader) {
+        const prev = this.idempotency.get(idemHeader);
+        if (prev) {
+          if (prev.bodyHash !== bodyStr) {
+            sendError(
+              res,
+              422,
+              makeError('IDEMPOTENCY_MISMATCH', 'Idempotency-Key reused with different command payload'),
+            );
+            return;
+          }
+          sendJson(res, prev.status, prev.body);
+          return;
+        }
+      }
+
+      const result = await this.deps.engine.client.dispatch(cmd);
+      const status = httpStatusFromResult(result);
+      const respBody = result.ok
+        ? ({ ack: result.value } satisfies { ack: DispatchAck })
+        : { error: result.error };
+      if (idemHeader && status !== 409) {
+        this.idempotency.set(idemHeader, {
+          bodyHash: bodyStr,
+          status,
+          body: respBody,
+          createdAtMs: Date.now(),
+        });
+      }
+      this.deps.onAuditLog({ kind: 'command', type: cmd.type, ok: result.ok, by: subject.subjectId });
+      sendJson(res, status, respBody);
+      return;
+    }
+
+    // 3. Domain Read APIs
+    if (method === 'GET' && path === '/api/works') {
+      const r = await this.deps.engine.client.listWorks();
+      sendResult(res, r);
+      return;
+    }
+    const workMatch = /^\/api\/works\/([^/]+)$/.exec(path);
+    if (method === 'GET' && workMatch) {
+      const r = await this.deps.engine.client.getWork(asWorkId(decodeURIComponent(workMatch[1]!)));
+      sendResult(res, r);
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/runs') {
+      sendResult(res, await this.deps.engine.client.listRuns());
+      return;
+    }
+    const runMatch = /^\/api\/runs\/([^/]+)$/.exec(path);
+    if (method === 'GET' && runMatch) {
+      sendResult(res, await this.deps.engine.client.getRun(asRunId(decodeURIComponent(runMatch[1]!))));
+      return;
+    }
+    if (method === 'DELETE' && runMatch) {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权删除单聊会话'));
+        return;
+      }
+      const rid = asRunId(decodeURIComponent(runMatch[1]!));
+      if (!this.deps.engine.client.deleteRun) {
+        sendError(res, 501, makeError('INTERNAL_ERROR', 'deleteRun is not supported'));
+        return;
+      }
+      const r = await this.deps.engine.client.deleteRun(rid);
+      this.deps.onAuditLog({ kind: 'run.delete', runId: rid, ok: r.ok, by: subject.subjectId });
+      sendResult(res, r);
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/leases') {
+      sendResult(res, await this.deps.engine.client.listLeases());
+      return;
+    }
+    const leaseMatch = /^\/api\/leases\/([^/]+)$/.exec(path);
+    if (method === 'GET' && leaseMatch) {
+      sendResult(res, await this.deps.engine.client.getLease(asLeaseId(decodeURIComponent(leaseMatch[1]!))));
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/cases') {
+      sendResult(res, await this.deps.engine.client.listCases());
+      return;
+    }
+    const caseMatch = /^\/api\/cases\/([^/]+)$/.exec(path);
+    if (method === 'GET' && caseMatch) {
+      sendResult(res, await this.deps.engine.client.getCase(decodeURIComponent(caseMatch[1]!) as never));
+      return;
+    }
+    if (method === 'DELETE' && caseMatch) {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权删除工作规划图'));
+        return;
+      }
+      const cid = asCaseId(decodeURIComponent(caseMatch[1]!));
+      if (!this.deps.engine.client.deleteCase) {
+        sendError(res, 501, makeError('INTERNAL_ERROR', 'deleteCase is not supported'));
+        return;
+      }
+      const r = await this.deps.engine.client.deleteCase(cid);
+      this.deps.onAuditLog({ kind: 'case.delete', caseId: cid, ok: r.ok, by: subject.subjectId });
+      sendResult(res, r);
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/inbox') {
+      sendResult(res, await this.deps.engine.client.getInbox());
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/locks') {
+      sendJson(res, 200, this.deps.engine.host.getLocks());
+      return;
+    }
+
+    const streamEventsMatch = /^\/api\/streams\/([^/]+)\/events$/.exec(path);
+    if (method === 'GET' && streamEventsMatch) {
+      const sid = asStreamId(decodeURIComponent(streamEventsMatch[1]!));
+      const afterSeq = Number(url.searchParams.get('afterSeq') ?? '0');
+      sendResult(res, await this.deps.engine.client.getStreamEvents(sid as StreamId, afterSeq));
+      return;
+    }
+
+    const transcriptMatch = /^\/api\/turns\/([^/]+)\/transcript$/.exec(path);
+    if (method === 'GET' && transcriptMatch) {
+      const tid = asTurnId(decodeURIComponent(transcriptMatch[1]!));
+      sendResult(
+        res,
+        await readLocalTranscript(this.deps.engine, this.deps.blobs, this.deps.streamStore, tid as TurnId),
+      );
+      return;
+    }
+
+    // 4. Blobs
+    if (method === 'POST' && path === '/api/blobs') {
+      const bytes = await readBodyBuffer(req, IMAGE_LIMITS.MAX_BYTES_PER_IMAGE).catch(() => null);
+      if (!bytes) {
+        sendError(res, 413, makeError('INVALID_COMMAND_PAYLOAD', 'Blob exceeds 20MB limit'));
+        return;
+      }
+      const mimeHeader = req.headers['content-type'];
+      const mime =
+        typeof mimeHeader === 'string' && mimeHeader.trim()
+          ? mimeHeader.split(';')[0]!.trim()
+          : 'application/octet-stream';
+      const ref = await this.deps.blobs.put(new Uint8Array(bytes), mime);
+      sendJson(res, 201, ref);
+      return;
+    }
+
+    const blobMatch = /^\/api\/blobs\/([a-f0-9]{16,128})$/i.exec(path);
+    if (method === 'GET' && blobMatch) {
+      const sha = blobMatch[1]!.toLowerCase();
+      const bytes = await this.deps.blobs.get(sha);
+      if (!bytes) {
+        sendError(res, 404, makeError('BLOB_NOT_FOUND', `Blob ${sha} not found`));
+        return;
+      }
+      const queryMime = url.searchParams.get('mime');
+      const mime = queryMime || sniffBlobMime(bytes);
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': bytes.byteLength,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+      res.end(bytes);
+      return;
+    }
+
+    // 5. Two-Stage Review & Diff
+    const workDiffMatch = /^\/api\/works\/([^/]+)\/diff(?:\/summary)?$/.exec(path);
+    if (method === 'GET' && workDiffMatch) {
+      const wid = asWorkId(decodeURIComponent(workDiffMatch[1]!));
+      const wRes = await this.deps.engine.client.getWork(wid as WorkId);
+      if (!wRes.ok) {
+        sendResult(res, wRes);
+        return;
+      }
+      const leaseId = url.searchParams.get('leaseId') ?? undefined;
+      const leaseRes = leaseId ? await this.deps.engine.client.getLease(asLeaseId(leaseId)) : undefined;
+      const relPath = url.searchParams.get('relPath') ?? undefined;
+      const r = await this.deps.review.getWorkDiffSummary({
+        work: wRes.value,
+        ...(leaseRes?.ok ? { lease: leaseRes.value } : {}),
+        ...(relPath ? { relPath } : {}),
+      });
+      sendResult(res, r);
+      return;
+    }
+
+    const workDiffFileMatch = /^\/api\/works\/([^/]+)\/diff\/file$/.exec(path);
+    if (method === 'GET' && workDiffFileMatch) {
+      const wid = asWorkId(decodeURIComponent(workDiffFileMatch[1]!));
+      const filePath = url.searchParams.get('path');
+      if (!filePath) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Missing ?path query parameter'));
+        return;
+      }
+      const wRes = await this.deps.engine.client.getWork(wid as WorkId);
+      if (!wRes.ok) {
+        sendResult(res, wRes);
+        return;
+      }
+      const leaseId = url.searchParams.get('leaseId') ?? undefined;
+      const leaseRes = leaseId ? await this.deps.engine.client.getLease(asLeaseId(leaseId)) : undefined;
+      const relPath = url.searchParams.get('relPath') ?? undefined;
+      const r = await this.deps.review.getWorkDiffFile({
+        work: wRes.value,
+        path: filePath,
+        ...(leaseRes?.ok ? { lease: leaseRes.value } : {}),
+        ...(relPath ? { relPath } : {}),
+      });
+      sendResult(res, r);
+      return;
+    }
+
+    const leaseDiffMatch = /^\/api\/leases\/([^/]+)\/diff(?:\/summary)?$/.exec(path);
+    if (method === 'GET' && leaseDiffMatch) {
+      const lid = asLeaseId(decodeURIComponent(leaseDiffMatch[1]!));
+      const lRes = await this.deps.engine.client.getLease(lid);
+      if (!lRes.ok) {
+        sendResult(res, lRes);
+        return;
+      }
+      const relPath = url.searchParams.get('relPath') ?? undefined;
+      sendResult(res, await this.deps.review.getLeaseDiffSummary(lRes.value, relPath));
+      return;
+    }
+
+    const leaseDiffFileMatch = /^\/api\/leases\/([^/]+)\/diff\/file$/.exec(path);
+    if (method === 'GET' && leaseDiffFileMatch) {
+      const lid = asLeaseId(decodeURIComponent(leaseDiffFileMatch[1]!));
+      const filePath = url.searchParams.get('path');
+      if (!filePath) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Missing ?path query parameter'));
+        return;
+      }
+      const lRes = await this.deps.engine.client.getLease(lid);
+      if (!lRes.ok) {
+        sendResult(res, lRes);
+        return;
+      }
+      const relPath = url.searchParams.get('relPath') ?? undefined;
+      sendResult(res, await this.deps.review.getLeaseDiffFile(lRes.value, filePath, relPath));
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/diff/summary') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const q = body as DiffQuery;
+      sendResult(res, await this.deps.workspaceOps.diffSummary(q));
+      return;
+    }
+
+    const decisionChainMatch = /^\/api\/works\/([^/]+)\/decision-chain$/.exec(path);
+    if (method === 'GET' && decisionChainMatch) {
+      const wid = asWorkId(decodeURIComponent(decisionChainMatch[1]!));
+      const events = await this.deps.eventStore.read(asStreamId(`work:${wid}`), 0);
+      sendJson(res, 200, this.deps.review.getDecisionChain(events));
+      return;
+    }
+
+    // 6. Config APIs
+    if (method === 'GET' && (path === '/api/config' || path === '/api/config/snapshot')) {
+      sendJson(res, 200, this.toPublicConfigSnapshot());
+      return;
+    }
+
+    const configValidateMatch = /^\/api\/config(?:\/([^/]+))?\/validate$/.exec(path);
+    if (method === 'POST' && configValidateMatch) {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = validateConfigBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('CONFIG_INVALID', 'Invalid validate body'));
+        return;
+      }
+      const rawKind = configValidateMatch[1];
+      let validKind: ConfigKind | undefined;
+      if (rawKind !== undefined) {
+        const kp = configKindSchema.safeParse(rawKind);
+        if (!kp.success) {
+          sendError(res, 400, makeError('CONFIG_INVALID', 'Invalid config kind'));
+          return;
+        }
+        validKind = kp.data;
+      }
+      sendJson(res, 200, this.deps.configManager.validateConfigContent(validKind, parsed.data.content));
+      return;
+    }
+
+    const configItemMatch = /^\/api\/config\/([^/]+)\/(.+)$/.exec(path);
+    if (configItemMatch && (method === 'PUT' || method === 'DELETE')) {
+      const kindParse = configKindSchema.safeParse(configItemMatch[1]);
+      if (!kindParse.success) {
+        sendError(res, 400, makeError('CONFIG_INVALID', 'Invalid config kind'));
+        return;
+      }
+      const kind = kindParse.data;
+      const id = decodeURIComponent(configItemMatch[2]!);
+      if (!this.deps.auth.canWriteConfig(subject, kind)) {
+        sendError(res, 403, makeError('FORBIDDEN', `No write scope for config kind "${kind}"`));
+        return;
+      }
+      const ifMatch = typeof req.headers['if-match'] === 'string' ? req.headers['if-match'] : undefined;
+      if (method === 'PUT') {
+        const body = await this.parseJsonBody(req, res);
+        if (body === undefined) return;
+        const parsed = putConfigBodySchema.safeParse(body);
+        if (!parsed.success) {
+          sendError(res, 400, makeError('CONFIG_INVALID', 'Invalid config body'));
+          return;
+        }
+        const putRes = this.deps.configManager.putConfig({
+          kind,
+          id,
+          content: parsed.data.content,
+          ...(ifMatch !== undefined ? { ifMatch } : {}),
+          ...(parsed.data.layer ? { layer: parsed.data.layer } : {}),
+          by: subject.subjectId,
+        });
+        sendResult(res, putRes);
+        return;
+      }
+      const rawLayer = url.searchParams.get('layer');
+      const delLayer = rawLayer === 'global' || rawLayer === 'workspace' ? rawLayer : undefined;
+      const delRes = this.deps.configManager.deleteConfig({
+        kind,
+        id,
+        ...(ifMatch !== undefined ? { ifMatch } : {}),
+        ...(delLayer ? { layer: delLayer } : {}),
+        by: subject.subjectId,
+      });
+      sendResult(res, delRes);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/assets/cli/inspect') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliAssetInspectBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid CLI inspect body'));
+        return;
+      }
+      const snap = this.deps.configManager.getSnapshot();
+      const wsPath = this.resolveCliSyncWorkspacePath(snap, parsed.data.scope, parsed.data.workspaceId);
+      if (!wsPath.ok) {
+        sendError(res, 400, wsPath.error);
+        return;
+      }
+      const items = this.filterAssetsByKeys(snap.assets, parsed.data.keys);
+      const statuses: readonly CliAssetEngineStatus[] = inspectCliAssetSync(
+        items,
+        parsed.data.scope,
+        wsPath.value,
+      );
+      sendJson(res, 200, { statuses });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/assets/cli/preview') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliAssetPreviewBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid CLI preview body'));
+        return;
+      }
+      const snap = this.deps.configManager.getSnapshot();
+      const wsPath = this.resolveCliSyncWorkspacePath(snap, parsed.data.scope, parsed.data.workspaceId);
+      if (!wsPath.ok) {
+        sendError(res, 400, wsPath.error);
+        return;
+      }
+      const items = this.filterAssetsByKeys(snap.assets, parsed.data.keys);
+      const preview: CliAssetSyncPreviewResult = previewCliAssetSync(
+        items,
+        parsed.data.engines,
+        parsed.data.scope,
+        wsPath.value,
+      );
+      sendJson(res, 200, preview);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/assets/cli/apply') {
+      if (!this.deps.auth.canWriteConfig(subject, 'assets')) {
+        sendError(res, 403, makeError('FORBIDDEN', 'No write scope for config kind "assets"'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliAssetPreviewBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid CLI apply body'));
+        return;
+      }
+      const snap = this.deps.configManager.getSnapshot();
+      const wsPath = this.resolveCliSyncWorkspacePath(snap, parsed.data.scope, parsed.data.workspaceId);
+      if (!wsPath.ok) {
+        sendError(res, 400, wsPath.error);
+        return;
+      }
+      const items = this.filterAssetsByKeys(snap.assets, parsed.data.keys);
+      const applied: CliAssetSyncApplyResult = applyCliAssetSync(
+        items,
+        parsed.data.engines,
+        parsed.data.scope,
+        wsPath.value,
+      );
+      sendJson(res, 200, applied);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/assets/cli/scan') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliAssetScanBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid CLI scan body'));
+        return;
+      }
+      const snap = this.deps.configManager.getSnapshot();
+      const wsPath = this.resolveCliSyncWorkspacePath(snap, parsed.data.scope, parsed.data.workspaceId);
+      if (!wsPath.ok) {
+        sendError(res, 400, wsPath.error);
+        return;
+      }
+      const existing = parsed.data.targetLayer
+        ? (snap.assetLayers?.[parsed.data.targetLayer] ?? [])
+        : snap.assets;
+      const discovered: readonly CliDiscoveredAsset[] = scanCliAssets(
+        parsed.data.engine,
+        parsed.data.scope,
+        wsPath.value,
+        existing,
+      );
+      sendJson(res, 200, { items: discovered });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/assets/cli/import') {
+      if (!this.deps.auth.canWriteConfig(subject, 'assets')) {
+        sendError(res, 403, makeError('FORBIDDEN', 'No write scope for config kind "assets"'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliAssetImportBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid CLI import body'));
+        return;
+      }
+      const snap = this.deps.configManager.getSnapshot();
+      const wsPath = this.resolveCliSyncWorkspacePath(snap, parsed.data.scope, parsed.data.workspaceId);
+      if (!wsPath.ok) {
+        sendError(res, 400, wsPath.error);
+        return;
+      }
+      const discovered = scanCliAssets(parsed.data.engine, parsed.data.scope, wsPath.value, []);
+      const wanted = new Set(parsed.data.keys);
+      let importedCount = 0;
+      for (const item of discovered) {
+        if (!wanted.has(item.key)) continue;
+        const putRes = this.deps.configManager.putConfig({
+          kind: 'assets',
+          id: `${item.kind}/${item.id}`,
+          content: item.rawContent,
+          ifMatch: '*',
+          layer: parsed.data.targetLayer,
+          by: subject.subjectId,
+        });
+        if (!putRes.ok) {
+          sendResult(res, putRes);
+          return;
+        }
+        if (item.kind === 'skills' && item.extraFiles) {
+          for (const extra of item.extraFiles) {
+            const extraRes = this.deps.configManager.putConfig({
+              kind: 'assets',
+              id: `skills/${item.id}/${extra.relPath}`,
+              content: extra.content,
+              ifMatch: '*',
+              layer: parsed.data.targetLayer,
+              by: subject.subjectId,
+            });
+            if (!extraRes.ok) {
+              sendResult(res, extraRes);
+              return;
+            }
+          }
+        }
+        importedCount++;
+      }
+      sendJson(res, 200, { importedCount });
+      return;
+    }
+
+    if (method === 'POST' && (path === '/api/config/reload' || path === '/api/admin/config-reload')) {
+      this.deps.configManager.reload();
+      sendJson(res, 200, this.toPublicConfigSnapshot());
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/assistant/prompt-preview') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = assistantPromptPreviewBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            'Invalid prompt preview request',
+            parsed.error.issues as never,
+          ),
+        );
+        return;
+      }
+      if (!this.deps.assistantPlanner?.previewPrompt) {
+        sendError(res, 503, makeError('INTERNAL_ERROR', 'Assistant prompt preview is unavailable'));
+        return;
+      }
+
+      const snap = this.deps.configManager.getSnapshot();
+      let caseState: CaseState | undefined;
+      if (parsed.data.caseId) {
+        const cr = await this.deps.engine.client.getCase(asCaseId(parsed.data.caseId));
+        if (!cr.ok) {
+          sendResult(res, cr);
+          return;
+        }
+        caseState = cr.value;
+      }
+
+      let leaseMounted = parsed.data.simulateLeaseMounted ?? false;
+      if (caseState && parsed.data.simulateLeaseMounted === undefined) {
+        const leasesRes = await this.deps.engine.client.listLeases();
+        if (leasesRes.ok) {
+          leaseMounted = leasesRes.value.some(
+            (l) =>
+              l.status === 'mounted' && l.owner.kind === 'work' && caseState.workIds.includes(l.owner.workId),
+          );
+        }
+      }
+
+      const workTypeId = parsed.data.workTypeId ?? caseState?.workTypeId ?? 'code-feature';
+      const wtEntry = snap.workTypesById.get(workTypeId);
+      const wtDefault = wtEntry?.status === 'valid' ? wtEntry.config?.defaultSettings : undefined;
+      const baseSettings: WorkExecutionSettings =
+        caseState?.settings ?? wtDefault ?? DEFAULT_WORK_EXECUTION_SETTINGS;
+      const reqSettings = parsed.data.settings;
+      const mergedSettings: WorkExecutionSettings = reqSettings
+        ? {
+            isolation: reqSettings.isolation ?? baseSettings.isolation,
+            lockPolicy: reqSettings.lockPolicy ?? baseSettings.lockPolicy,
+            requiredLocks: reqSettings.requiredLocks ?? baseSettings.requiredLocks,
+            landingMode: reqSettings.landingMode ?? baseSettings.landingMode,
+            gatePolicy: reqSettings.gatePolicy ?? baseSettings.gatePolicy,
+            branchAssist: reqSettings.branchAssist ?? baseSettings.branchAssist,
+            joinAssist: reqSettings.joinAssist ?? baseSettings.joinAssist,
+            topologyEditAssist: reqSettings.topologyEditAssist ?? baseSettings.topologyEditAssist ?? 'off',
+            manualDrag: reqSettings.manualDrag ?? baseSettings.manualDrag ?? false,
+            autoConfirmDrafts: reqSettings.autoConfirmDrafts ?? baseSettings.autoConfirmDrafts,
+            ...(reqSettings.extraFacets !== undefined
+              ? { extraFacets: reqSettings.extraFacets }
+              : baseSettings.extraFacets !== undefined
+                ? { extraFacets: baseSettings.extraFacets }
+                : {}),
+          }
+        : baseSettings;
+
+      const reqWsId = parsed.data.workspaceId ? asWorkspaceId(parsed.data.workspaceId) : undefined;
+      const scope =
+        caseState?.scope ??
+        (reqWsId
+          ? { kind: 'workspace' as const, workspaceId: reqWsId }
+          : snap.activeWorkspaceId
+            ? { kind: 'workspace' as const, workspaceId: snap.activeWorkspaceId }
+            : { kind: 'global' as const });
+
+      const treeOverride = parsed.data.treeOverride
+        ? parsed.data.treeOverride
+            .map((rawNode, idx) => normalizeContributionNode(rawNode, `node_${idx + 1}`))
+            .filter((n): n is PromptContributionNode => n !== null)
+        : undefined;
+
+      const preview = this.deps.assistantPlanner.previewPrompt({
+        caseId: parsed.data.caseId ?? 'preview',
+        prompt: parsed.data.prompt ?? '',
+        scope,
+        workTypeId,
+        settings: mergedSettings,
+        leaseMounted,
+        ...(caseState?.brief ? { brief: caseState.brief } : {}),
+        hasTimeline: Boolean(caseState && caseState.timeline.length > 0),
+        hasDraftNodes: Boolean(caseState?.nodes.some((n) => n.draft)),
+        hasWaitNodes: Boolean(caseState?.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed')),
+        ...(caseState
+          ? {
+              nodesSummary: caseState.nodes.map((n) => ({
+                id: n.id,
+                kind: n.kind,
+                title: n.title,
+                status: n.status,
+                draft: n.draft,
+              })),
+            }
+          : {}),
+        branchAssist: mergedSettings.branchAssist,
+        joinAssist: mergedSettings.joinAssist,
+        ...(treeOverride !== undefined ? { treeOverride } : {}),
+      });
+
+      sendJson(res, 200, preview);
+      return;
+    }
+
+    // 7. Engines & Workspace Ops
+    if (method === 'GET' && path === '/api/engines') {
+      const probe = url.searchParams.get('probe') === '1' || url.searchParams.get('probe') === 'true';
+      const list = await this.deps.engines.list(probe);
+      const runsRes = await this.deps.engine.client.listRuns();
+      const runningCounts = new Map<string, number>();
+      if (runsRes.ok) {
+        for (const r of runsRes.value) {
+          if (r.status === 'running' || r.status === 'awaiting_permission') {
+            runningCounts.set(r.engine, (runningCounts.get(r.engine) ?? 0) + 1);
+          }
+        }
+      }
+      const snap = this.deps.configManager.getSnapshot();
+      const enriched = list.map((st) => {
+        const runningRunCount = runningCounts.get(st.id) ?? 0;
+        const defaults = snap.engineDefaults?.[st.id];
+        const base = {
+          ...st,
+          runningRunCount,
+          ...(defaults?.rawDefaultModel !== undefined
+            ? { configuredDefaultModel: defaults.rawDefaultModel }
+            : {}),
+          ...(defaults
+            ? { resolvedDefaultModel: defaults.resolvedDefaultModel, aliases: defaults.aliases }
+            : {}),
+        };
+        if (!isExternalCliEngine(st.id)) {
+          return base;
+        }
+        const cmds = this.deps.cliManager.getToolCommands(st.id, st.available);
+        const activeJobId = this.deps.cliManager.getActiveToolJobId(st.id);
+        return {
+          ...base,
+          ...(cmds.installCommand ? { installCommand: cmds.installCommand } : {}),
+          ...(cmds.updateCommand ? { updateCommand: cmds.updateCommand } : {}),
+          ...(activeJobId ? { activeJobId } : {}),
+        };
+      });
+      sendJson(res, 200, enriched);
+      return;
+    }
+
+    const engModelsMatch = /^\/api\/engines\/([^/]+)\/models$/.exec(path);
+    if (method === 'GET' && engModelsMatch) {
+      const eng = decodeURIComponent(engModelsMatch[1]!) as EngineId;
+      const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+      const r = await this.deps.engines.getModels(eng, refresh);
+      sendResult(res, r);
+      return;
+    }
+
+    const requireCliManageAccess = (): boolean => {
+      if (subject.kind === 'admin' || subject.kind === 'browser') return true;
+      sendError(res, 403, makeError('FORBIDDEN', '无权执行 CLI 引擎管理操作'));
+      return false;
+    };
+
+    if (path === '/api/engines/codebuddy/api-key') {
+      if (!requireCliManageAccess()) return;
+      if (method === 'PUT') {
+        const body = await this.parseJsonBody(req, res);
+        if (body === undefined) return;
+        const parsed = codebuddyApiKeyBodySchema.safeParse(body);
+        if (!parsed.success) {
+          sendError(
+            res,
+            400,
+            makeError('INVALID_COMMAND_PAYLOAD', '请填写有效的 API Key', parsed.error.issues as never),
+          );
+          return;
+        }
+        const r = await this.deps.cliManager.setCodebuddyApiKey(
+          parsed.data.apiKey,
+          parsed.data.environment ?? '',
+        );
+        if (!r.ok) {
+          sendResult(res, r);
+          return;
+        }
+        this.deps.onAuditLog({
+          kind: 'cli.codebuddy_api_key.set',
+          by: subject.subjectId,
+          environment: parsed.data.environment ?? '',
+        });
+        sendJson(res, 200, { ok: true, auth: r.value });
+        return;
+      }
+      if (method === 'DELETE') {
+        const r = await this.deps.cliManager.clearCodebuddyApiKey();
+        if (!r.ok) {
+          sendResult(res, r);
+          return;
+        }
+        this.deps.onAuditLog({
+          kind: 'cli.codebuddy_api_key.clear',
+          by: subject.subjectId,
+        });
+        sendJson(res, 200, { ok: true, auth: r.value });
+        return;
+      }
+    }
+
+    const engToolMatch = /^\/api\/engines\/([^/]+)\/tool$/.exec(path);
+    if (method === 'POST' && engToolMatch) {
+      if (!requireCliManageAccess()) return;
+      const eng = decodeURIComponent(engToolMatch[1]!);
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliToolBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', '无效的工具操作类型', parsed.error.issues as never),
+        );
+        return;
+      }
+      const r = this.deps.cliManager.startToolJob(eng, parsed.data.action);
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      this.deps.onAuditLog({
+        kind: 'cli.tool',
+        engine: eng,
+        action: parsed.data.action,
+        jobId: r.value.id,
+        by: subject.subjectId,
+      });
+      sendJson(res, 202, { job: r.value });
+      return;
+    }
+
+    const engAuthMatch = /^\/api\/engines\/([^/]+)\/auth$/.exec(path);
+    if (method === 'GET' && engAuthMatch) {
+      const eng = decodeURIComponent(engAuthMatch[1]!);
+      const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+      const r = await this.deps.cliManager.getAuthStatus(eng, refresh);
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      sendJson(res, 200, { auth: r.value });
+      return;
+    }
+
+    const engLoginMatch = /^\/api\/engines\/([^/]+)\/auth\/login$/.exec(path);
+    if (method === 'POST' && engLoginMatch) {
+      if (!requireCliManageAccess()) return;
+      const eng = decodeURIComponent(engLoginMatch[1]!);
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliLoginBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', '无效的登录参数', parsed.error.issues as never),
+        );
+        return;
+      }
+      const r = await this.deps.cliManager.startLogin(eng, parsed.data.method);
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      this.deps.onAuditLog({
+        kind: 'cli.login',
+        engine: eng,
+        ...(parsed.data.method ? { method: parsed.data.method } : {}),
+        jobId: r.value.id,
+        by: subject.subjectId,
+      });
+      sendJson(res, 202, { job: r.value });
+      return;
+    }
+
+    const engLogoutMatch = /^\/api\/engines\/([^/]+)\/auth\/logout$/.exec(path);
+    if (method === 'POST' && engLogoutMatch) {
+      if (!requireCliManageAccess()) return;
+      const eng = decodeURIComponent(engLogoutMatch[1]!);
+      const r = await this.deps.cliManager.logout(eng);
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      this.deps.onAuditLog({
+        kind: 'cli.logout',
+        engine: eng,
+        by: subject.subjectId,
+      });
+      sendJson(res, 200, { ok: true, auth: r.value });
+      return;
+    }
+
+    const cliJobInputMatch = /^\/api\/cli-jobs\/([^/]+)\/input$/.exec(path);
+    if (method === 'POST' && cliJobInputMatch) {
+      if (!requireCliManageAccess()) return;
+      const id = decodeURIComponent(cliJobInputMatch[1]!);
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = cliJobInputBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', '输入内容不能为空', parsed.error.issues as never),
+        );
+        return;
+      }
+      const r = this.deps.cliManager.writeJobInput(id, parsed.data.text);
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      sendJson(res, 200, { job: r.value });
+      return;
+    }
+
+    const cliJobCancelMatch = /^\/api\/cli-jobs\/([^/]+)\/cancel$/.exec(path);
+    if (method === 'POST' && cliJobCancelMatch) {
+      if (!requireCliManageAccess()) return;
+      const id = decodeURIComponent(cliJobCancelMatch[1]!);
+      const r = this.deps.cliManager.cancelJob(id);
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      sendJson(res, 200, { job: r.value });
+      return;
+    }
+
+    const cliJobMatch = /^\/api\/cli-jobs\/([^/]+)$/.exec(path);
+    if (method === 'GET' && cliJobMatch) {
+      const id = decodeURIComponent(cliJobMatch[1]!);
+      const r = this.deps.cliManager.getJob(id);
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      sendJson(res, 200, { job: r.value });
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/workspaces/browse') {
+      if (!this.deps.auth.canWriteConfig(subject, 'workspaces')) {
+        sendError(res, 403, makeError('FORBIDDEN', '无权浏览工作区目录'));
+        return;
+      }
+      const targetPath = url.searchParams.get('path') ?? undefined;
+      sendResult(res, browseLocalDirectories(targetPath));
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/workspaces/inspect') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = workspaceInspectBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('WORKSPACE_INVALID', '请输入有效的目录路径'));
+        return;
+      }
+      const result = await this.deps.workspaceOps.inspectDirectory(parsed.data.rootPath);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/workspaces/active') {
+      if (!this.deps.auth.canWriteConfig(subject, 'workspaces')) {
+        sendError(res, 403, makeError('FORBIDDEN', '无权修改工作区配置'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = workspaceActiveBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('WORKSPACE_INVALID', '无效的 workspaceId'));
+        return;
+      }
+      const snap = this.deps.configManager.getSnapshot();
+      const targetId = parsed.data.workspaceId ? asWorkspaceId(parsed.data.workspaceId) : undefined;
+      if (targetId && !snap.workspacesById.has(targetId)) {
+        sendError(res, 404, makeError('WORKSPACE_NOT_FOUND', `未找到工作区 "${targetId}"`));
+        return;
+      }
+      const nextDoc = {
+        schemaVersion: 1,
+        ...(targetId ? { activeWorkspaceId: targetId } : {}),
+        workspaces: snap.workspaces,
+      };
+      const putRes = this.deps.configManager.putConfig({
+        kind: 'workspaces',
+        id: 'workspaces',
+        content: JSON.stringify(nextDoc, null, 2),
+        ifMatch: snap.workspacesEtag,
+        by: subject.subjectId,
+      });
+      if (!putRes.ok) {
+        sendResult(res, putRes);
+        return;
+      }
+      const nextSnap = this.deps.configManager.setActiveWorkspaceId(targetId ?? null);
+      sendJson(res, 200, {
+        ...(nextSnap.activeWorkspaceId ? { activeWorkspaceId: nextSnap.activeWorkspaceId } : {}),
+      });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/workspaces') {
+      if (!this.deps.auth.canWriteConfig(subject, 'workspaces')) {
+        sendError(res, 403, makeError('FORBIDDEN', '无权修改工作区配置'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = workspaceRegisterBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('WORKSPACE_INVALID', '工作区参数无效'));
+        return;
+      }
+      const inspected = await this.deps.workspaceOps.inspectDirectory(parsed.data.rootPath);
+      if (!inspected.exists || !inspected.isDirectory) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'WORKSPACE_INVALID',
+            inspected.isolationWarning ?? `目录不存在或不可访问：${parsed.data.rootPath}`,
+          ),
+        );
+        return;
+      }
+
+      const snap = this.deps.configManager.getSnapshot();
+      const rawId =
+        (parsed.data.id?.trim() || inspected.suggestedId)
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'workspace';
+      const wsId = asWorkspaceId(rawId);
+      const existing = snap.workspacesById.get(wsId);
+      const requestedIso = parsed.data.isolation ?? inspected.recommendedIsolation;
+      let finalIso = requestedIso;
+      let warning: string | undefined;
+      if (
+        (requestedIso === 'worktree' || requestedIso === 'shadow') &&
+        inspected.topology.kind === 'non_git'
+      ) {
+        finalIso = 'serial';
+        warning = `所选目录为普通目录（non_git），不支持 ${requestedIso} 隔离，已自动降级为 serial 串行模式。`;
+      }
+
+      const nsInit = ensureWorkspaceNsDir(inspected.resolvedPath);
+      const nextCanvas =
+        parsed.data.canvas !== undefined
+          ? {
+              ...(existing?.canvas ?? {}),
+              ...(parsed.data.canvas.manualDrag !== undefined
+                ? { manualDrag: parsed.data.canvas.manualDrag }
+                : {}),
+              ...(parsed.data.canvas.topologyEditAssist !== undefined
+                ? { topologyEditAssist: parsed.data.canvas.topologyEditAssist }
+                : {}),
+            }
+          : existing?.canvas;
+      const rawAlias = parsed.data.alias !== undefined ? parsed.data.alias.trim() : existing?.alias?.trim();
+      const { alias: _dropAlias, ...existingRest } = existing ?? {};
+      const nextWs = {
+        ...existingRest,
+        id: wsId,
+        title: parsed.data.title?.trim() || existing?.title || inspected.suggestedTitle,
+        ...(rawAlias ? { alias: rawAlias } : {}),
+        rootPath: inspected.resolvedPath,
+        configMode: parsed.data.configMode ?? existing?.configMode ?? 'repo',
+        isolation: finalIso,
+        ...(nextCanvas ? { canvas: nextCanvas } : {}),
+        ...(finalIso === 'worktree' && !existing?.worktree
+          ? { worktree: { branchPrefix: 'nan/', carry: 'move' as const } }
+          : {}),
+      };
+
+      const nextList = existing
+        ? snap.workspaces.map((w) => (w.id === wsId ? nextWs : w))
+        : [...snap.workspaces, nextWs];
+      const nextActiveId =
+        parsed.data.setCurrent === true || !snap.activeWorkspaceId ? wsId : snap.activeWorkspaceId;
+
+      const putRes = this.deps.configManager.putConfig({
+        kind: 'workspaces',
+        id: 'workspaces',
+        content: JSON.stringify(
+          {
+            schemaVersion: 1,
+            activeWorkspaceId: nextActiveId,
+            workspaces: nextList,
+          },
+          null,
+          2,
+        ),
+        ifMatch: snap.workspacesEtag,
+        by: subject.subjectId,
+      });
+      if (!putRes.ok) {
+        sendResult(res, putRes);
+        return;
+      }
+      if (parsed.data.setCurrent === true || !snap.activeWorkspaceId) {
+        this.deps.configManager.setActiveWorkspaceId(nextActiveId);
+      }
+      const topoRes = await this.deps.workspaceOps.probeTopology(wsId);
+      const topology = topoRes.ok ? topoRes.value : { ...inspected.topology, workspaceId: wsId };
+      sendJson(res, 200, {
+        workspace: nextWs,
+        topology,
+        created: !existing,
+        ...(warning ? { warning } : {}),
+        etag: putRes.value.etag,
+        activeWorkspaceId: nextActiveId,
+        nsDirPath: nsInit.nsDirPath,
+        nsInitialized: nsInit.initialized,
+      });
+      return;
+    }
+
+    const wsDeleteMatch = /^\/api\/workspaces\/([^/]+)$/.exec(path);
+    if (method === 'DELETE' && wsDeleteMatch) {
+      if (!this.deps.auth.canWriteConfig(subject, 'workspaces')) {
+        sendError(res, 403, makeError('FORBIDDEN', '无权修改工作区配置'));
+        return;
+      }
+      const wsId = asWorkspaceId(decodeURIComponent(wsDeleteMatch[1]!));
+      const snap = this.deps.configManager.getSnapshot();
+      if (!snap.workspacesById.has(wsId)) {
+        sendError(res, 404, makeError('WORKSPACE_NOT_FOUND', `未找到工作区 "${wsId}"`));
+        return;
+      }
+      const nextList = snap.workspaces.filter((w) => w.id !== wsId);
+      const nextActiveId = snap.activeWorkspaceId === wsId ? nextList[0]?.id : snap.activeWorkspaceId;
+      const putRes = this.deps.configManager.putConfig({
+        kind: 'workspaces',
+        id: 'workspaces',
+        content: JSON.stringify(
+          {
+            schemaVersion: 1,
+            ...(nextActiveId ? { activeWorkspaceId: nextActiveId } : {}),
+            workspaces: nextList,
+          },
+          null,
+          2,
+        ),
+        ifMatch: snap.workspacesEtag,
+        by: subject.subjectId,
+      });
+      if (!putRes.ok) {
+        sendResult(res, putRes);
+        return;
+      }
+      this.deps.configManager.setActiveWorkspaceId(nextActiveId ?? null);
+      sendJson(res, 200, {
+        etag: putRes.value.etag,
+        ...(nextActiveId ? { activeWorkspaceId: nextActiveId } : {}),
+      });
+      return;
+    }
+
+    const wsTopoMatch = /^\/api\/workspaces\/([^/]+)\/topology$/.exec(path);
+    if (method === 'GET' && wsTopoMatch) {
+      const wsId = asWorkspaceId(decodeURIComponent(wsTopoMatch[1]!));
+      sendResult(res, await this.deps.workspaceOps.probeTopology(wsId as WorkspaceId));
+      return;
+    }
+
+    const wsOrphansScopedMatch = /^\/api\/workspaces\/([^/]+)\/orphans$/.exec(path);
+    if (method === 'GET' && (path === '/api/workspaces/orphans' || wsOrphansScopedMatch)) {
+      const wsIdParam = wsOrphansScopedMatch
+        ? decodeURIComponent(wsOrphansScopedMatch[1]!)
+        : url.searchParams.get('workspaceId');
+      const list = await this.deps.workspaceOps.scanOrphans(wsIdParam ? asWorkspaceId(wsIdParam) : undefined);
+      sendJson(res, 200, list);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/workspaces/orphans/gc') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = orphanGcBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid GC payload'));
+        return;
+      }
+      sendResult(res, await this.deps.workspaceOps.gcOrphan(parsed.data.path, parsed.data.mode));
+      return;
+    }
+
+    // 8. Hub Federation endpoints
+    if (path.startsWith('/api/federation/')) {
+      await this.routeFederation(method, url, path, req, res);
+      return;
+    }
+
+    // 9. Admin / Lifecycle
+    if (method === 'POST' && path === '/api/admin/restart') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = adminRestartBodySchema.safeParse(body);
+      const when = parsed.success ? parsed.data.when : 'now';
+      sendJson(res, 200, this.deps.onRequestRestart(when));
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/admin/restart/cancel') {
+      sendJson(res, 200, this.deps.onCancelRestart());
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/admin/shutdown') {
+      sendJson(res, 200, { shuttingDown: true });
+      this.deps.onRequestShutdown();
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/admin/backup') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = adminBackupBodySchema.safeParse(body);
+      const backupPath = this.deps.eventStore.createBackup(parsed.success ? parsed.data.path : undefined);
+      sendJson(res, 200, { path: backupPath });
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/admin/rebuild-projections') {
+      this.deps.eventStore.rebuildAllProjections();
+      sendJson(res, 200, { rebuilt: true });
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/admin/diagnostics') {
+      sendJson(res, 200, {
+        instanceId: this.deps.instanceId,
+        build: this.deps.build,
+        busy: this.deps.engine.host.getBusyReport(),
+        locks: this.deps.engine.host.getLocks(),
+        processes: this.deps.processes.listAll(),
+        configGeneration: this.deps.configManager.getSnapshot().generation,
+        federationEnabled: this.deps.federation.isEnabled(),
+      });
+      return;
+    }
+
+    const exportWorkMatch = /^\/api\/admin\/export-work\/([^/]+)$/.exec(path);
+    if (method === 'POST' && exportWorkMatch) {
+      const wid = decodeURIComponent(exportWorkMatch[1]!);
+      const outDir = join(this.deps.runtimeDir, 'exports');
+      const resExport = this.deps.eventStore.exportWorkBundle(wid, outDir);
+      sendJson(res, 200, resExport);
+      return;
+    }
+
+    sendError(res, 404, makeError('WORK_NOT_FOUND', `Route not found: ${method} ${path}`));
+  }
+
+  private async routeFederation(
+    method: string,
+    url: URL,
+    path: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (method === 'GET' && path === '/api/federation/status') {
+      sendJson(res, 200, this.deps.federation.getStatus());
+      return;
+    }
+
+    if (!this.deps.federation.isEnabled()) {
+      sendError(res, 403, makeError('FEDERATION_DISABLED', 'Federation is disabled in single-machine mode'));
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/federation/members') {
+      sendJson(res, 200, this.deps.federation.getMembers());
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/federation/workspaces') {
+      sendJson(res, 200, this.deps.federation.getWorkspaces());
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/federation/summary') {
+      sendJson(res, 200, this.deps.federation.buildLocalSummaryDto());
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/federation/summary-events') {
+      const afterPos = Number(url.searchParams.get('afterGlobalPos') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '200');
+      const rows = await this.deps.federation.readLocalSummaryEvents(afterPos, limit);
+      sendJson(res, 200, rows);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/federation/sync') {
+      const stats = await this.deps.federation.syncer.syncNow();
+      sendJson(res, 200, stats);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/federation/commands') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = federatedCommandSchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', 'Invalid FederatedCommand', parsed.error.issues as never),
+        );
+        return;
+      }
+      const r = await this.deps.federation.proxy.dispatchFederated(parsed.data);
+      if (r.ok) {
+        sendJson(res, 200, { ack: r.value });
+      } else {
+        sendError(res, httpStatusFromResult(r), r.error);
+      }
+      return;
+    }
+
+    const fedWorkMatch = /^\/api\/federation\/nodes\/([^/]+)\/works\/([^/]+)$/.exec(path);
+    if (method === 'GET' && fedWorkMatch) {
+      const nodeId = decodeURIComponent(fedWorkMatch[1]!) as never;
+      const workId = asWorkId(decodeURIComponent(fedWorkMatch[2]!));
+      sendResult(res, await this.deps.federation.proxy.getWork(nodeId, workId));
+      return;
+    }
+
+    const fedDiffMatch = /^\/api\/federation\/nodes\/([^/]+)\/works\/([^/]+)\/diff(?:\/summary)?$/.exec(path);
+    if (method === 'GET' && fedDiffMatch) {
+      const nodeId = decodeURIComponent(fedDiffMatch[1]!) as never;
+      const workId = asWorkId(decodeURIComponent(fedDiffMatch[2]!));
+      sendResult(res, await this.deps.federation.proxy.getDiffSummary(nodeId, workId, url.searchParams));
+      return;
+    }
+
+    const fedDiffFileMatch = /^\/api\/federation\/nodes\/([^/]+)\/works\/([^/]+)\/diff\/file$/.exec(path);
+    if (method === 'GET' && fedDiffFileMatch) {
+      const nodeId = decodeURIComponent(fedDiffFileMatch[1]!) as never;
+      const workId = asWorkId(decodeURIComponent(fedDiffFileMatch[2]!));
+      const filePath = url.searchParams.get('path');
+      if (!filePath) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Missing ?path parameter'));
+        return;
+      }
+      sendResult(
+        res,
+        await this.deps.federation.proxy.getDiffFile(nodeId, workId, filePath, url.searchParams),
+      );
+      return;
+    }
+
+    const fedTranscriptMatch = /^\/api\/federation\/nodes\/([^/]+)\/turns\/([^/]+)\/transcript$/.exec(path);
+    if (method === 'GET' && fedTranscriptMatch) {
+      const nodeId = decodeURIComponent(fedTranscriptMatch[1]!) as never;
+      const turnId = asTurnId(decodeURIComponent(fedTranscriptMatch[2]!));
+      sendResult(res, await this.deps.federation.proxy.getTranscript(nodeId, turnId as TurnId));
+      return;
+    }
+
+    const fedBlobMatch = /^\/api\/federation\/nodes\/([^/]+)\/blobs\/([a-f0-9]{16,128})$/i.exec(path);
+    if (method === 'GET' && fedBlobMatch) {
+      const nodeId = decodeURIComponent(fedBlobMatch[1]!) as never;
+      const sha = fedBlobMatch[2]!.toLowerCase();
+      const got = await this.deps.federation.proxy.fetchBlob(nodeId, sha);
+      if (!got.ok || !got.bytes) {
+        sendError(res, got.status, got.error ?? makeError('BLOB_NOT_FOUND', 'Blob unavailable'));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': got.mime ?? 'application/octet-stream',
+        'Content-Length': got.bytes.byteLength,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+      res.end(got.bytes);
+      return;
+    }
+
+    sendError(res, 404, makeError('FEDERATED_NODE_NOT_FOUND', `Unknown federation route: ${method} ${path}`));
+  }
+
+  private resolveCliSyncWorkspacePath(
+    snap: ConfigSnapshotPublic,
+    scope: 'workspace' | 'global',
+    workspaceId?: string,
+  ): Result<string | undefined, StudioError> {
+    if (scope === 'global') {
+      return { ok: true, value: undefined };
+    }
+    const targetId = workspaceId ?? snap.activeWorkspaceId ?? snap.workspaces[0]?.id;
+    const ws = targetId ? snap.workspaces.find((w) => w.id === targetId) : undefined;
+    if (!ws) {
+      return {
+        ok: false,
+        error: makeError('WORKSPACE_NOT_FOUND', '尚未配置或未选中工作区，无法执行工作区级 CLI 同步'),
+      };
+    }
+    return { ok: true, value: ws.rootPath };
+  }
+
+  private filterAssetsByKeys(
+    assets: ConfigSnapshotPublic['assets'],
+    keys?: readonly string[],
+  ): ConfigSnapshotPublic['assets'] {
+    if (!keys || keys.length === 0) return assets;
+    const set = new Set(keys);
+    return assets.filter((a) => set.has(`${a.kind}:${a.id}`));
+  }
+
+  private toPublicConfigSnapshot(): ConfigSnapshotPublic {
+    const snap = this.deps.configManager.getSnapshot();
+    const mapAgent = (a: ConfigSnapshotPublic['agents'][number]) => ({
+      id: a.id,
+      layer: a.layer,
+      ...(a.overridesLayers ? { overridesLayers: a.overridesLayers } : {}),
+      status: a.status,
+      etag: a.etag,
+      ...(a.config ? { config: a.config } : {}),
+      ...(a.rawMarkdown ? { rawMarkdown: a.rawMarkdown } : {}),
+      diagnostics: a.diagnostics,
+    });
+    return {
+      generation: snap.generation,
+      loadedAtMs: snap.loadedAtMs,
+      settings: snap.settings,
+      settingsEtag: snap.settingsEtag,
+      ...(snap.engineDefaults ? { engineDefaults: snap.engineDefaults } : {}),
+      ...(snap.activeWorkspaceId ? { activeWorkspaceId: snap.activeWorkspaceId } : {}),
+      workspaces: snap.workspaces,
+      workspacesEtag: snap.workspacesEtag,
+      ...(snap.workspaceNsReady ? { workspaceNsReady: snap.workspaceNsReady } : {}),
+      agents: snap.agents.map(mapAgent),
+      ...(snap.agentLayers
+        ? {
+            agentLayers: {
+              builtin: snap.agentLayers.builtin.map(mapAgent),
+              global: snap.agentLayers.global.map(mapAgent),
+              workspace: snap.agentLayers.workspace.map(mapAgent),
+            },
+          }
+        : {}),
+      flows: snap.flows.map((f) => ({
+        id: f.id,
+        ...(f.name ? { name: f.name } : {}),
+        ...(f.description ? { description: f.description } : {}),
+        ...(f.nodeCount !== undefined ? { nodeCount: f.nodeCount } : {}),
+        layer: f.layer,
+        ...(f.overridesLayers ? { overridesLayers: f.overridesLayers } : {}),
+        status: f.status,
+        etag: f.etag,
+        ...(f.profile ? { profile: f.profile } : {}),
+        ...(f.canvasEtag ? { canvasEtag: f.canvasEtag } : {}),
+        ...(f.rawJson ? { rawJson: f.rawJson } : {}),
+        ...(f.canvasJson ? { canvasJson: f.canvasJson } : {}),
+        diagnostics: f.diagnostics,
+      })),
+      ...(snap.flowLayers
+        ? {
+            flowLayers: {
+              builtin: snap.flowLayers.builtin,
+              global: snap.flowLayers.global,
+              workspace: snap.flowLayers.workspace,
+            },
+          }
+        : {}),
+      workTypes: snap.workTypes,
+      promptTrees: snap.promptTrees,
+      ...(snap.promptTreeLayers ? { promptTreeLayers: snap.promptTreeLayers } : {}),
+      assets: snap.assets,
+      ...(snap.assetLayers ? { assetLayers: snap.assetLayers } : {}),
+      ...(snap.themes ? { themes: snap.themes } : {}),
+      ...(snap.externalTheme ? { externalTheme: snap.externalTheme } : {}),
+      ...(snap.themeEnvOverridePath ? { themeEnvOverridePath: snap.themeEnvOverridePath } : {}),
+      ...(snap.paths ? { paths: snap.paths } : {}),
+      diagnostics: snap.diagnostics,
+    };
+  }
+}

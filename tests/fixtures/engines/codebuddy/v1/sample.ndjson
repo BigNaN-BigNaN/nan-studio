@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"cb-fix-1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Working on task"}]}}
+{"type":"tool_use","id":"cb1","name":"Bash","input":{"command":"pnpm test"}}
+{"type":"tool_result","id":"cb1","output":"all green","is_error":false}
+{"type":"result","subtype":"success","session_id":"cb-fix-1","result":"CodeBuddy completed analysis"}

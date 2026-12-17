@@ -1,0 +1,98 @@
+import { err, makeError, ok } from '@nan-studio/protocol';
+import { boolFlag, parseCliArgs } from '../args.js';
+import { checkAgentCredentialGuard, resolveCliTarget } from '../connect.js';
+import { emitResult } from '../output.js';
+import { runAdminCommand } from './admin.js';
+import { runCaseCommand } from './case.js';
+import { runConfigCommand } from './config.js';
+import { runDemoCommand } from './demo.js';
+import { runDogfoodCommand } from './dogfood.js';
+import { runEngineCommand } from './engine.js';
+import { runHubCommand } from './hub.js';
+import { runRunCommand } from './run.js';
+import { runServerCommand } from './server.js';
+import { runUpdateCommand } from './update/update.js';
+import { runWebCommand } from './web.js';
+import { runWorkCommand } from './work.js';
+import { runWorkspaceCommand } from './workspace.js';
+
+const HELP_TEXT = `NaN-Studio CLI (nan)
+
+Usage: nan <domain> [action] [args] [flags]
+
+Domains:
+  demo         Run an interactive sample workflow & case
+  dogfood      seed|new|templates (self-host workspace & rich seed)
+  work         create|list|show|start|approve|reject|retry|rerun|cancel|diff|export
+  run          create|list|show|send|decide|abort|close|handoff|transcript
+  case         create|list|show|claim-handoff|chat|branch-add|branch-confirm|join-add|wait-feed|isolation|assist|ask-next|close
+  config       snapshot|show|validate|reload|put|delete
+  workspace    register|topology|orphans|gc|lease list|mount|sync|land|release
+  engine       list|probe|models|default|alias|auth|install|update|login|logout|codebuddy-key
+  server       start|run|status|stop|restart|restart-cancel|logs
+  hub          init|join|status|members|workspaces|sync|dispatch|diff
+  admin        version|backup|rebuild|diagnostics
+  update       check|apply (prod channel only)
+  web          Mint one-time browser login ticket URL (--next|--view|--case)
+
+Global flags:
+  --channel prod|dev|test   --home <dir>   --server <url>   --token <tok>   --json   --help`;
+
+export async function runCli(argv: readonly string[]): Promise<number> {
+  const args = parseCliArgs(argv);
+  const json = boolFlag(args, 'json');
+  const domain = args.positionals[0];
+  const action = args.positionals[1];
+
+  if (!domain || domain === 'help' || boolFlag(args, 'help')) {
+    return emitResult('help', ok({ usage: HELP_TEXT }), json, () => HELP_TEXT);
+  }
+
+  const targetRes = resolveCliTarget(args);
+  if (!targetRes.ok) {
+    return emitResult(domain, targetRes, json);
+  }
+  const target = targetRes.value;
+
+  const guardErr = checkAgentCredentialGuard(target.channel, domain, action);
+  if (guardErr) {
+    return emitResult(domain, err(guardErr), json);
+  }
+
+  switch (domain) {
+    case 'demo':
+      return runDemoCommand(args, target, json);
+    case 'dogfood':
+      return runDogfoodCommand(args, action, target, json);
+    case 'work':
+      return runWorkCommand(args, action, target, json);
+    case 'run':
+      return runRunCommand(args, action, target, json);
+    case 'case':
+      return runCaseCommand(args, action, target, json);
+    case 'config':
+      return runConfigCommand(args, action, target, json);
+    case 'workspace':
+      return runWorkspaceCommand(args, action, target, json);
+    case 'engine':
+      return runEngineCommand(args, action, target, json);
+    case 'server':
+      return runServerCommand(args, action, target, json);
+    case 'hub':
+      return runHubCommand(args, action, target, json);
+    case 'admin':
+      return runAdminCommand(args, action, target, json);
+    case 'update':
+      return runUpdateCommand(args, action, target, json);
+    case 'web':
+      return runWebCommand(args, target, json);
+    case 'version':
+      return runAdminCommand(args, 'version', target, json);
+    default:
+      return emitResult(
+        domain,
+        err(makeError('INVALID_COMMAND_PAYLOAD', `Unknown command "${domain}". Run "nan --help".`)),
+        json,
+      );
+  }
+}

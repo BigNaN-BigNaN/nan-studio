@@ -1,0 +1,51 @@
+{
+  "name": "nan-studio-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.0.0",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "nanStudio": {
+    "dbSchema": 1,
+    "configSchema": {
+      "settings": 1,
+      "workspaces": 1,
+      "agents": 1,
+      "flows": 1,
+      "assets": 1,
+      "work-types": 1,
+      "themes": 1,
+      "prompt-trees": 1
+    },
+    "protocol": {
+      "major": 1,
+      "minor": 0
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -b",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "check:boundaries": "tsx scripts/check-core-purity.ts && tsx scripts/check-impact-map.ts",
+    "test:fast": "vitest run --passWithNoTests --project protocol --project core --project engine --project client --project native-loop",
+    "test:affected": "tsx scripts/test-affected.ts",
+    "test:module": "tsx scripts/test-affected.ts --module",
+    "test:all": "vitest run",
+    "check": "pnpm typecheck && pnpm lint && pnpm check:boundaries && pnpm test:fast",
+    "build:release": "tsx scripts/build-release.ts",
+    "nan": "tsx apps/cli/src/main.ts",
+    "dev:web": "pnpm --filter @nan-studio/web dev"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "@types/node": "^24.0.0",
+    "fast-check": "^3.23.2",
+    "playwright": "^1.52.0",
+    "tsdown": "^0.12.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
