@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -89,14 +89,13 @@ function runPackSmoke(
     const prefixDir = join(tmpRoot, 'prefix');
     mkdirSync(packDir, { recursive: true });
     mkdirSync(prefixDir, { recursive: true });
-    const packRes = runCommand('npm', ['pack', '--pack-destination', packDir, '--json'], false, releaseDir);
+    const packRes = runCommand('npm', ['pack', '--pack-destination', packDir], false, releaseDir);
     if (packRes.code !== 0) {
       throw new Error(`npm pack 失败: ${packRes.stderr || packRes.stdout}`);
     }
-    const packed = JSON.parse(packRes.stdout) as Array<{ filename: string }>;
-    const tgzName = packed[0]?.filename;
+    const tgzName = readdirSync(packDir).find((f) => f.endsWith('.tgz'));
     if (!tgzName) {
-      throw new Error('npm pack 未返回 tarball 文件名');
+      throw new Error(`npm pack 未生成 .tgz 文件 (stdout=${packRes.stdout.slice(0, 200)})`);
     }
     const tgzPath = join(packDir, tgzName);
     const installRes = runCommand('npm', ['install', '-g', '--prefix', prefixDir, tgzPath], false, tmpRoot, {
