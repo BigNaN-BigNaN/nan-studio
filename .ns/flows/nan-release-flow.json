@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "id": "nan-release-flow",
+  "name": "NaN-Studio 自动发版流",
+  "profile": "lite",
+  "description": "发版准备与版本审计 -> 本地门禁与 npm pack 冒烟预检 -> 人工发版门禁 -> 打标推送触发 GitHub Actions OIDC 发 npm",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "prepare",
+      "kind": "task",
+      "name": "发版准备与版本审计",
+      "autoMount": true,
+      "executor": {
+        "kind": "agent",
+        "agentRef": "release-preparer",
+        "prompt": {
+          "template": "发版目标：{{work.goal}}\n\n请审计本次变更、按目标更新根目录 package.json 的 version，并输出中文 Release Notes 与风险检查结论。\n驳回反馈（若有）：{{feedback}}"
+        }
+      }
+    },
+    {
+      "id": "preflight",
+      "kind": "task",
+      "name": "工程门禁与打包冒烟预检",
+      "locks": ["build"],
+      "executor": {
+        "kind": "sys_op",
+        "op": "proc.shellExec",
+        "args": {
+          "cmd": "pnpm release:preflight"
+        }
+      }
+    },
+    {
+      "id": "release-gate",
+      "kind": "gate",
+      "name": "人工发版确认门禁",
+      "gate": {
+        "form": "both"
+      }
+    },
+    {
+      "id": "publish-tag",
+      "kind": "task",
+      "name": "打标推送触发自动发版",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "release-publisher",
+        "prompt": {
+          "template": "人工门禁已批准本次发版。\n\n发版准备摘要：\n{{inputs.prepare.summary}}\n\n请核对版本号与工作区状态，提交版本变更、创建 v<version> 标签并推送至 origin main --tags 以触发 GitHub Actions OIDC 发版。"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "完成"
+    }
+  ],
+  "edges": [
+    { "id": "e1", "from": "start", "to": "prepare" },
+    { "id": "e2", "from": "prepare", "to": "preflight" },
+    { "id": "e3", "from": "preflight", "to": "release-gate" },
+    { "id": "e4", "from": "release-gate", "to": "publish-tag", "exit": "approve" },
+    { "id": "e-reject", "from": "release-gate", "to": "prepare", "back": { "kind": "reject" } },
+    { "id": "e5", "from": "publish-tag", "to": "end" }
+  ]
+}

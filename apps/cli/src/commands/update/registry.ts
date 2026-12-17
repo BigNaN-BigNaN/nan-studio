@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
 
 export const NPM_PACKAGE_NAME = 'nan-studio';
 export const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
@@ -124,17 +125,31 @@ export async function fetchRegistryVersion(opts: {
   }
 }
 
+export function detectNpmInstallPrefix(scriptPath: string): string | undefined {
+  if (!scriptPath) return undefined;
+  const normalized = resolve(scriptPath);
+  const marker = `${sep}node_modules${sep}${NPM_PACKAGE_NAME}${sep}`;
+  const idx = normalized.toLowerCase().lastIndexOf(marker.toLowerCase());
+  if (idx <= 0) return undefined;
+  const beforeNodeModules = normalized.slice(0, idx);
+  if (process.platform !== 'win32' && beforeNodeModules.endsWith(`${sep}lib`)) {
+    return dirname(beforeNodeModules);
+  }
+  return beforeNodeModules;
+}
+
 export function detectPackageManagerInstallSpec(
   targetVersion: string,
   registry?: string,
 ): PackageManagerInstallSpec {
   const pkgSpec = `${NPM_PACKAGE_NAME}@${targetVersion}`;
-  let scriptPath = '';
+  let realPath = '';
   try {
-    scriptPath = process.argv[1] ? realpathSync(process.argv[1]).toLowerCase() : '';
+    realPath = process.argv[1] ? realpathSync(process.argv[1]) : '';
   } catch {
-    scriptPath = (process.argv[1] ?? '').toLowerCase();
+    realPath = process.argv[1] ?? '';
   }
+  const scriptPath = realPath.toLowerCase();
   const ua = (process.env['npm_config_user_agent'] ?? '').toLowerCase();
 
   let manager: PackageManagerInstallSpec['manager'] = 'npm';
@@ -158,9 +173,12 @@ export function detectPackageManagerInstallSpec(
     case 'yarn':
       args = ['global', 'add', pkgSpec, ...registryArgs];
       break;
-    default:
-      args = ['install', '-g', pkgSpec, ...registryArgs];
+    default: {
+      const detectedPrefix = detectNpmInstallPrefix(realPath);
+      const prefixArgs = detectedPrefix ? ['--prefix', detectedPrefix] : [];
+      args = ['install', '-g', pkgSpec, ...prefixArgs, ...registryArgs];
       break;
+    }
   }
 
   return {

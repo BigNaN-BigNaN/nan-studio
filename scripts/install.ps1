@@ -4,7 +4,8 @@ $PackageName = if ($env:NAN_PACKAGE_NAME) { $env:NAN_PACKAGE_NAME } else { 'nan-
 $MinMajor = 24
 $MinMinor = 15
 $NodeInstallVersion = if ($env:NAN_NODE_VERSION) { $env:NAN_NODE_VERSION } else { '24.15.0' }
-$RuntimeNodeDir = Join-Path $HOME '.ns\runtime\node'
+$InstallDir = if ($env:NAN_INSTALL_DIR) { $env:NAN_INSTALL_DIR.Trim() } else { '' }
+$RuntimeNodeDir = if ($InstallDir) { Join-Path $InstallDir 'runtime\node' } else { Join-Path $HOME '.ns\runtime\node' }
 
 function Write-Log([string]$Message) {
   Write-Host "[nan-studio] $Message" -ForegroundColor Cyan
@@ -110,6 +111,10 @@ $registry = if ($env:NAN_NPM_REGISTRY) {
 
 Write-Log "正在安装 $PackageName..."
 $npmArgs = @('install', '-g', "$PackageName@latest")
+if ($InstallDir) {
+  New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+  $npmArgs += @('--prefix', $InstallDir)
+}
 if ($registry) {
   $npmArgs += @('--registry', $registry)
 }
@@ -118,7 +123,11 @@ if ($registry) {
 if ($LASTEXITCODE -ne 0) {
   if (-not $registry) {
     Write-Log '默认源安装失败，尝试切换国内镜像 (https://registry.npmmirror.com)...'
-    & npm install -g "$PackageName@latest" --registry https://registry.npmmirror.com
+    $fallbackArgs = @('install', '-g', "$PackageName@latest", '--registry', 'https://registry.npmmirror.com')
+    if ($InstallDir) {
+      $fallbackArgs += @('--prefix', $InstallDir)
+    }
+    & npm @fallbackArgs
     if ($LASTEXITCODE -ne 0) {
       throw "安装 $PackageName 失败"
     }
@@ -127,7 +136,7 @@ if ($LASTEXITCODE -ne 0) {
   }
 }
 
-$npmPrefix = (& npm prefix -g 2>$null).Trim()
+$npmPrefix = if ($InstallDir) { $InstallDir } else { (& npm prefix -g 2>$null).Trim() }
 if ($npmPrefix) {
   Add-ToUserPath $npmPrefix
 }

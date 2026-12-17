@@ -19,10 +19,14 @@ const shared = {
   dts: false,
   noExternal: [/^@nan-studio\//, 'yaml', 'zod', 'ws'],
   external: ['node:sqlite'],
-  define: {
-    __NAN_BUILD_CHANNEL__: JSON.stringify(process.env['NAN_BUILD_CHANNEL'] ?? 'prod'),
-    __NAN_BUILD_VERSION__: JSON.stringify(pkg.version),
-    __NAN_BUILD_ID__: JSON.stringify(`${pkg.version}-${gitSha}`),
+  inputOptions: {
+    transform: {
+      define: {
+        __NAN_BUILD_CHANNEL__: JSON.stringify(process.env['NAN_BUILD_CHANNEL'] ?? 'prod'),
+        __NAN_BUILD_VERSION__: JSON.stringify(pkg.version),
+        __NAN_BUILD_ID__: JSON.stringify(`${pkg.version}-${gitSha}`),
+      },
+    },
   },
 };
 

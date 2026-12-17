@@ -5,7 +5,12 @@ PACKAGE_NAME="${NAN_PACKAGE_NAME:-nan-studio}"
 MIN_NODE_MAJOR=24
 MIN_NODE_MINOR=15
 NODE_INSTALL_VERSION="${NAN_NODE_VERSION:-24.15.0}"
-RUNTIME_NODE_DIR="${HOME}/.ns/runtime/node"
+INSTALL_DIR="${NAN_INSTALL_DIR:-}"
+if [ -n "$INSTALL_DIR" ]; then
+  RUNTIME_NODE_DIR="${INSTALL_DIR%/}/runtime/node"
+else
+  RUNTIME_NODE_DIR="${HOME}/.ns/runtime/node"
+fi
 
 log() {
   printf '[nan-studio] %s\n' "$1"
@@ -115,19 +120,30 @@ elif [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then
   REGISTRY_ARGS="--registry=${NPM_CONFIG_REGISTRY}"
 fi
 
+PREFIX_ARGS=""
+if [ -n "$INSTALL_DIR" ]; then
+  mkdir -p "$INSTALL_DIR"
+  PREFIX_ARGS="--prefix=${INSTALL_DIR}"
+fi
+
 log "正在安装 ${PACKAGE_NAME}..."
 # shellcheck disable=SC2086
-if ! npm install -g "${PACKAGE_NAME}@latest" ${REGISTRY_ARGS}; then
+if ! npm install -g "${PACKAGE_NAME}@latest" ${PREFIX_ARGS} ${REGISTRY_ARGS}; then
   if [ -z "$REGISTRY_ARGS" ]; then
     log "默认源安装失败，尝试使用国内镜像 (https://registry.npmmirror.com)..."
-    npm install -g "${PACKAGE_NAME}@latest" --registry=https://registry.npmmirror.com \
+    # shellcheck disable=SC2086
+    npm install -g "${PACKAGE_NAME}@latest" ${PREFIX_ARGS} --registry=https://registry.npmmirror.com \
       || fail "npm 全局安装 ${PACKAGE_NAME} 失败"
   else
     fail "npm 全局安装 ${PACKAGE_NAME} 失败"
   fi
 fi
 
-NPM_PREFIX="$(npm prefix -g 2>/dev/null || true)"
+if [ -n "$INSTALL_DIR" ]; then
+  NPM_PREFIX="$INSTALL_DIR"
+else
+  NPM_PREFIX="$(npm prefix -g 2>/dev/null || true)"
+fi
 if [ -n "$NPM_PREFIX" ] && [ -d "${NPM_PREFIX}/bin" ]; then
   export PATH="${NPM_PREFIX}/bin:${PATH}"
   append_path_profile "${NPM_PREFIX}/bin"
