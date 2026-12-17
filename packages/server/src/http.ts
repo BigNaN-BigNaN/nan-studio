@@ -1,4 +1,12 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import type { AssistantPlanner, StudioEngine } from '@nan-studio/engine';
@@ -1653,6 +1661,106 @@ export class StudioHttpServer {
         processes: this.deps.processes.listAll(),
         configGeneration: this.deps.configManager.getSnapshot().generation,
         federationEnabled: this.deps.federation.isEnabled(),
+      });
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/admin/update-check') {
+      const homeDir = resolve(this.deps.runtimeDir, '..');
+      const cachePath = join(homeDir, 'version-check.json');
+      const currentVersion = this.deps.build.version;
+      const ttlMs = 24 * 60 * 60 * 1000;
+      const nowMs = Date.now();
+      let cached: {
+        checkedAtMs: number;
+        currentVersion: string;
+        latestVersion: string;
+        available: boolean;
+      } | null = null;
+      if (existsSync(cachePath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+            checkedAtMs?: number;
+            currentVersion?: string;
+            latestVersion?: string;
+            available?: boolean;
+          };
+          if (
+            typeof parsed.checkedAtMs === 'number' &&
+            nowMs - parsed.checkedAtMs <= ttlMs &&
+            typeof parsed.latestVersion === 'string' &&
+            parsed.currentVersion === currentVersion
+          ) {
+            cached = {
+              checkedAtMs: parsed.checkedAtMs,
+              currentVersion,
+              latestVersion: parsed.latestVersion,
+              available: Boolean(parsed.available),
+            };
+          }
+        } catch {
+          // ignore malformed cache
+        }
+      }
+
+      if (cached) {
+        sendJson(res, 200, { ...cached, channel: this.deps.build.channel, fromCache: true });
+        return;
+      }
+
+      const allowLiveCheck =
+        this.deps.build.channel === 'prod' &&
+        !process.env['CI'] &&
+        process.env['NAN_STUDIO_NO_UPDATE_CHECK'] !== '1';
+      let latestVersion = currentVersion;
+      if (allowLiveCheck) {
+        const registry = (
+          process.env['NPM_CONFIG_REGISTRY']?.trim() ||
+          process.env['npm_config_registry']?.trim() ||
+          'https://registry.npmjs.org'
+        ).replace(/\/+$/, '');
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1500);
+        try {
+          const r = await fetch(`${registry}/nan-studio`, {
+            headers: { Accept: 'application/vnd.npm.install-v1+json, application/json' },
+            signal: controller.signal,
+          });
+          if (r.ok) {
+            const payload = (await r.json()) as { 'dist-tags'?: Record<string, string> };
+            const latest = payload['dist-tags']?.['latest'];
+            if (latest) latestVersion = latest;
+          }
+        } catch {
+          // offline or timeout: silent fallback
+        } finally {
+          clearTimeout(timer);
+        }
+        const entry = {
+          checkedAtMs: nowMs,
+          currentVersion,
+          latestVersion,
+          available: latestVersion !== currentVersion,
+        };
+        try {
+          mkdirSync(homeDir, { recursive: true });
+          const tmp = `${cachePath}.tmp-${process.pid}`;
+          writeFileSync(tmp, JSON.stringify(entry, null, 2), 'utf8');
+          renameSync(tmp, cachePath);
+        } catch {
+          // ignore cache write failure
+        }
+        sendJson(res, 200, { ...entry, channel: this.deps.build.channel, fromCache: false });
+        return;
+      }
+
+      sendJson(res, 200, {
+        checkedAtMs: nowMs,
+        currentVersion,
+        latestVersion,
+        available: false,
+        channel: this.deps.build.channel,
+        fromCache: false,
       });
       return;
     }

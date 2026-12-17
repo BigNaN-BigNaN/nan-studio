@@ -10,15 +10,10 @@ try {
   gitSha = 'nogit';
 }
 
-export default defineConfig({
-  entry: {
-    cli: 'apps/cli/src/main.ts',
-    sys: 'packages/sys-ops/src/cli.ts',
-    server: 'packages/server/src/bin.ts',
-  },
-  format: ['esm'],
-  platform: 'node',
-  target: 'node24',
+const shared = {
+  format: ['esm'] as const,
+  platform: 'node' as const,
+  target: 'node24' as const,
   outDir: 'dist',
   clean: false,
   dts: false,
@@ -29,4 +24,10 @@ export default defineConfig({
     __NAN_BUILD_VERSION__: JSON.stringify(pkg.version),
     __NAN_BUILD_ID__: JSON.stringify(`${pkg.version}-${gitSha}`),
   },
-});
+};
+
+export default defineConfig([
+  { ...shared, entry: { cli: 'apps/cli/src/main.ts' } },
+  { ...shared, entry: { sys: 'packages/sys-ops/src/cli.ts' } },
+  { ...shared, entry: { server: 'packages/server/src/bin.ts' } },
+]);

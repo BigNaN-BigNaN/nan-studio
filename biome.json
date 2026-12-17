@@ -15,9 +15,12 @@
       "*.json",
       "*.ts",
       "!**/dist",
+      "!**/dist-release",
       "!**/dist-types",
       "!**/node_modules",
-      "!**/*.md"
+      "!**/*.md",
+      "!**/*.sh",
+      "!**/*.ps1"
     ]
   },
   "formatter": {

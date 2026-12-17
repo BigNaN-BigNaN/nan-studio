@@ -1,8 +1,11 @@
 node_modules/
 dist/
+dist-release/
 dist-types/
 *.tsbuildinfo
 .nan-studio/runtime/
 coverage/
 playwright-report/
 test-results/
+temp/
+docs/

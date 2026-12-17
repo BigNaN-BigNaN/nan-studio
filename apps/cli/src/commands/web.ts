@@ -1,7 +1,8 @@
 import { err, makeError, ok } from '@nan-studio/protocol';
-import { type ParsedArgs, strFlag } from '../args.js';
+import { boolFlag, type ParsedArgs, strFlag } from '../args.js';
 import { connectClient, type ResolvedTarget } from '../connect.js';
 import { emitResult } from '../output.js';
+import { openUrlInBrowser } from './start.js';
 
 export async function runWebCommand(
   args: ParsedArgs,
@@ -37,9 +38,10 @@ export async function runWebCommand(
     }
     const nextQuery = nextPath?.startsWith('/') ? `&next=${encodeURIComponent(nextPath)}` : '';
     const url = `${target.serverUrl}/auth/redeem?ticket=${encodeURIComponent(raw.ticket)}${nextQuery}`;
+    const opened = !json && boolFlag(args, 'open') ? openUrlInBrowser(url) : false;
     return emitResult(
       'web',
-      ok({ url, ticket: raw.ticket, ...(nextPath ? { next: nextPath } : {}) }),
+      ok({ url, ticket: raw.ticket, opened, ...(nextPath ? { next: nextPath } : {}) }),
       json,
       (v) => v.url,
     );

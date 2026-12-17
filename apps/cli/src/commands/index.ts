@@ -11,7 +11,8 @@ import { runEngineCommand } from './engine.js';
 import { runHubCommand } from './hub.js';
 import { runRunCommand } from './run.js';
 import { runServerCommand } from './server.js';
-import { runUpdateCommand } from './update/update.js';
+import { runStartCommand } from './start.js';
+import { consumeUpdateResultNotice, runUpdateCommand } from './update/update.js';
 import { runWebCommand } from './web.js';
 import { runWorkCommand } from './work.js';
 import { runWorkspaceCommand } from './workspace.js';
@@ -21,6 +22,7 @@ const HELP_TEXT = `NaN-Studio CLI (nan)
 Usage: nan <domain> [action] [args] [flags]
 
 Domains:
+  start        Ensure local server is running and open Web UI in browser (--no-open|--port|--view)
   demo         Run an interactive sample workflow & case
   dogfood      seed|new|templates (self-host workspace & rich seed)
   work         create|list|show|start|approve|reject|retry|rerun|cancel|diff|export
@@ -59,7 +61,13 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return emitResult(domain, err(guardErr), json);
   }
 
+  if (domain !== 'update') {
+    consumeUpdateResultNotice(target.homeDir, json);
+  }
+
   switch (domain) {
+    case 'start':
+      return runStartCommand(args, target, json);
     case 'demo':
       return runDemoCommand(args, target, json);
     case 'dogfood':
