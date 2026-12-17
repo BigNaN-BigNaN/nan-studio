@@ -68,6 +68,9 @@ describe('Assistant Prompt Assembler (Facet + when-Contribution + 3-layer Assets
     expect(hitIds.has('rule.isolation-direct')).toBe(false);
     expect(parallelRes.systemPrompt).toContain('parallel');
     expect(parallelRes.systemPrompt).toContain('Feature X');
+    expect(parallelRes.systemPrompt).toContain('严禁把存在先后依赖的步骤拆成并行分支');
+    expect(parallelRes.systemPrompt).toContain('避免为纯只读分析单独开 Worktree 分支');
+    expect(parallelRes.systemPrompt).toContain('flowId');
     expect(parallelRes.sections?.length).toBeGreaterThan(0);
     expect(parallelRes.estimatedTokens).toBeGreaterThan(0);
 

@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0.."
 
 rem 默认使用 dev 通道（端口 47220，配置目录 %%USERPROFILE%%\.ns-dev），绝不触碰 prod（%%USERPROFILE%%\.ns）。
@@ -47,8 +47,8 @@ if not defined WEB_URL (
   exit /b 1
 )
 
-echo [nan] 正在打开浏览器：%WEB_URL%
-start "" "%WEB_URL%"
+echo [nan] 正在打开浏览器：!WEB_URL!
+start "" "!WEB_URL!"
 echo [nan] 已就绪！请在浏览器按以下步骤使用：
 echo   1. 工作区：输入任意本地目录路径并初始化 .ns/，设为当前工作区
 echo   2. 智能体：浏览内置智能体与 prompts/rules/skills 资产，点击「新对话」

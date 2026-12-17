@@ -1654,6 +1654,55 @@ export class AggregateHost {
     return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
+  async deleteWork(workId: WorkId): Promise<CommandResult<void>> {
+    const mb = this.workMailboxes.get(workId);
+    const st = mb?.getState();
+    if (!mb || !st || st.lastSeq === 0) {
+      return err(makeError('WORK_NOT_FOUND', `Work "${workId}" not found`));
+    }
+    const link = this.caseWorkLinks.get(workId);
+    if (link && this.getCase(link.caseId)) {
+      return err(
+        makeError('INVALID_STATE_TRANSITION', '该轻度流隶属于工作规划图，请通过所属规划图管理或删除'),
+      );
+    }
+    for (const lmb of this.leaseMailboxes.values()) {
+      const lst = lmb.getState();
+      if (
+        lst.lastSeq > 0 &&
+        lst.owner.kind === 'work' &&
+        lst.owner.workId === workId &&
+        lst.status !== 'released'
+      ) {
+        return err(
+          makeError(
+            'ISOLATION_SWITCH_BLOCKED',
+            '该轻度流仍有未释放的 Worktree 租约，请先合回或释放租约后再删除',
+          ),
+        );
+      }
+    }
+    if (st.status !== 'completed' && st.status !== 'failed' && st.status !== 'cancelled') {
+      await this.dispatch({ type: 'work.cancel', workId, reason: 'work_deleted' });
+    }
+    const childRunIds: RunId[] = [];
+    for (const [rid, rmb] of this.runMailboxes.entries()) {
+      const rst = rmb.getState();
+      if (rst.lastSeq > 0 && rst.origin.kind === 'work' && rst.origin.workId === workId) {
+        childRunIds.push(rid);
+      }
+    }
+    for (const rid of childRunIds) {
+      await this.deleteRun(rid);
+    }
+    this.caseWorkLinks.delete(workId);
+    await this.ports.eventStore.deleteStream?.(makeStreamId('work', workId));
+    this.workMailboxes.delete(workId);
+    this.notifyList('works', 'remove', [{ id: workId }]);
+    this.notifyInbox();
+    return ok(undefined);
+  }
+
   getRun(runId: RunId): RunState | undefined {
     const mb = this.runMailboxes.get(runId);
     if (!mb) return undefined;
@@ -2113,6 +2162,10 @@ export class InProcessStudioClient implements StudioClient {
 
   async listWorks(): Promise<CommandResult<readonly WorkSummary[]>> {
     return ok(this.host.listWorks());
+  }
+
+  deleteWork(workId: WorkId): Promise<CommandResult<void>> {
+    return this.host.deleteWork(workId);
   }
 
   async getRun(runId: RunId): Promise<CommandResult<RunState>> {

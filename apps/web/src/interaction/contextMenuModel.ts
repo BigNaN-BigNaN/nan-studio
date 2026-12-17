@@ -24,6 +24,7 @@ export type ContextMenuItem =
     };
 
 export type ContextTargetInfo =
+  | { readonly kind: 'sidebar-task'; readonly taskKind: 'case' | 'work' | 'chat'; readonly id: string }
   | { readonly kind: 'chat-run'; readonly id: string }
   | { readonly kind: 'chat-turn'; readonly turnId: string; readonly role?: 'user' | 'assistant' }
   | { readonly kind: 'chat-stage' }

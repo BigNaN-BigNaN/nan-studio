@@ -12,6 +12,7 @@ export interface ConversationTranscriptProps {
   readonly engine: EngineId;
   readonly aliases?: Readonly<Record<string, string>>;
   readonly emptyHint?: string;
+  readonly parseOrchestratorOutput?: boolean;
 }
 
 const PIN_RELEASE_THRESHOLD_PX = 48;
@@ -25,6 +26,7 @@ export function ConversationTranscript({
   engine,
   aliases,
   emptyHint = '会话已就绪，请在下方输入问题或指令开始第一轮对话（同会话后续轮次将自动续聊）。',
+  parseOrchestratorOutput = false,
 }: ConversationTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
@@ -95,7 +97,13 @@ export function ConversationTranscript({
                 {...(userText !== undefined ? { text: userText } : {})}
                 {...(turn.images && turn.images.length > 0 ? { images: turn.images } : {})}
               />
-              <AssistantTurn turn={turn} engine={engine} parts={parts} {...(aliases ? { aliases } : {})} />
+              <AssistantTurn
+                turn={turn}
+                engine={engine}
+                parts={parts}
+                {...(aliases ? { aliases } : {})}
+                {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
+              />
             </div>
           );
         })}

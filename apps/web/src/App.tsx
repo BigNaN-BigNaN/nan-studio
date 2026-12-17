@@ -177,10 +177,10 @@ export function App() {
           )}
           {hello && (
             <>
-              <span className="pill accent">
+              <span className="pill mono topbar-meta-pill" title={`运行通道：${hello.build.channel}`}>
                 <span data-testid="channel-badge">{hello.build.channel}</span>
               </span>
-              <span className="pill mono">{hello.build.buildId}</span>
+              <span className="pill mono topbar-meta-pill">{hello.build.buildId}</span>
             </>
           )}
         </div>

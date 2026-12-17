@@ -201,10 +201,19 @@ export function buildUnifiedTaskItems(params: {
 
   // Index child works belonging to Cases so Case surfaces child gates/mounted leases as Case attention,
   // while strictly excluding child Works from top-level sidebar list items.
+  const childWorkGateCaseCounts = new Map<string, number>();
+  const childWorkLeaseCaseCounts = new Map<string, number>();
   const childWorkAttentionCaseIds = new Set<string>();
   for (const w of works) {
     if (!w.caseId) continue;
-    if (w.status === 'awaiting_approval' || gateWorkIds.has(w.id) || mountedLeaseWorkIds.has(w.id)) {
+    const hasGate = w.status === 'awaiting_approval' || gateWorkIds.has(w.id);
+    const hasMountedLease = mountedLeaseWorkIds.has(w.id);
+    if (hasGate) {
+      childWorkGateCaseCounts.set(w.caseId, (childWorkGateCaseCounts.get(w.caseId) ?? 0) + 1);
+      childWorkAttentionCaseIds.add(w.caseId);
+    }
+    if (hasMountedLease) {
+      childWorkLeaseCaseCounts.set(w.caseId, (childWorkLeaseCaseCounts.get(w.caseId) ?? 0) + 1);
       childWorkAttentionCaseIds.add(w.caseId);
     }
   }
@@ -213,6 +222,8 @@ export function buildUnifiedTaskItems(params: {
 
   for (const c of cases) {
     const isTerminal = c.status === 'done' || c.status === 'cancelled';
+    const gateCount = childWorkGateCaseCounts.get(c.id) ?? 0;
+    const leaseCount = childWorkLeaseCaseCounts.get(c.id) ?? 0;
     const hasAttention =
       !isTerminal &&
       ((c.pendingAttentionCount ?? 0) > 0 ||
@@ -241,7 +252,11 @@ export function buildUnifiedTaskItems(params: {
     const attentionText = hasAttention
       ? c.draftCount > 0
         ? `${c.draftCount} 个草稿待确认`
-        : '待处理节点'
+        : gateCount > 0
+          ? `${gateCount} 项门禁待审批`
+          : leaseCount > 0
+            ? `${leaseCount} 路变更待合回/释放`
+            : '待处理节点'
       : undefined;
 
     items.push({

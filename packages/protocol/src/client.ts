@@ -216,6 +216,7 @@ export interface StudioClient {
     readonly limit?: number;
     readonly cursor?: string;
   }): Promise<CommandResult<readonly WorkSummary[]>>;
+  deleteWork?(workId: WorkId): Promise<CommandResult<void>>;
   getRun?(runId: RunId): Promise<CommandResult<RunState>>;
   listRuns?(): Promise<CommandResult<readonly RunSummary[]>>;
   deleteRun?(runId: RunId): Promise<CommandResult<void>>;

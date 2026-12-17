@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0.."
 
 rem 重新签发一次性登录链接并打开中文 Web 界面（要求服务已启动）
@@ -23,6 +23,6 @@ if not defined WEB_URL (
   exit /b 1
 )
 
-echo [nan] 正在打开浏览器：%WEB_URL%
-start "" "%WEB_URL%"
+echo [nan] 正在打开浏览器：!WEB_URL!
+start "" "!WEB_URL!"
 exit /b 0

@@ -1,12 +1,14 @@
 import type { Part, StreamFrame } from '@nan-studio/protocol';
-import { asTurnId } from '@nan-studio/protocol';
+import { asCaseId, asTurnId } from '@nan-studio/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { AssistantTurn } from './AssistantTurn.js';
 import { extractEditDiff } from './extractEditDiff.js';
 import { coalesceParts, groupTurnParts } from './groupTurnParts.js';
 import { MarkdownView, parseMarkdownBlocks, renderInline } from './MarkdownView.js';
 import { normalizeLiveParts } from './normalizeLiveParts.js';
+import { formatOrchestratorPlanForCopy, parseOrchestratorPlanText } from './orchestratorPlanFormat.js';
 import { UserBubble } from './UserBubble.js';
 
 describe('conversation rendering helpers', () => {
@@ -232,5 +234,92 @@ describe('conversation rendering helpers', () => {
     expect(html).toContain('data-testid="conv-user-images"');
     expect(html).toContain(`/api/blobs/${'b'.repeat(64)}`);
     expect(html).toContain('请看这张图');
+  });
+
+  it('folds Case prompt Context JSON wrapper in UserBubble cleanly', () => {
+    const wrapped = [
+      'Case case-mxrjbh60 prompt:',
+      '两个工作完成了是不是可以合回主线了',
+      'Context:',
+      '{"brief":{"title":"优化工作台"},"nodeCount":3}',
+    ].join('\n');
+    const html = renderToStaticMarkup(
+      createElement(UserBubble, { index: 2, session: 'resumed', text: wrapped }),
+    );
+    expect(html).toContain('两个工作完成了是不是可以合回主线了');
+    expect(html).toContain('上下文快照');
+    expect(html).not.toContain('Case case-mxrjbh60 prompt:');
+  });
+
+  it('parses Orchestrator fenced JSON reply + propose_branch steps into readable Markdown and action cards', () => {
+    const raw = [
+      '```json',
+      JSON.stringify(
+        {
+          summary: '暂不建议直接合回主线，需先清理旧基线。',
+          steps: [
+            {
+              kind: 'reply',
+              markdown: '**请勿直接执行 Land**。\n\n1. 分支 1 无代码改动\n2. 分支 2 落后主线',
+            },
+            {
+              kind: 'propose_branch',
+              title: '干净迁移 UI 改动',
+              goal: '基于最新 main 迁移 OverviewView 与 styles.css',
+              agentId: 'ns-web-dev',
+              includeGate: true,
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      '```',
+    ].join('\n');
+
+    const parsed = parseOrchestratorPlanText(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.replies).toHaveLength(1);
+    expect(parsed?.actions).toHaveLength(1);
+    expect(parsed?.actions[0]?.label).toBe('规划分支');
+    expect(parsed?.actions[0]?.meta).toEqual(['@ns-web-dev', '含门禁']);
+
+    const copyText = formatOrchestratorPlanForCopy(parsed!);
+    expect(copyText).toContain('**请勿直接执行 Land**');
+    expect(copyText).toContain('[规划分支] 干净迁移 UI 改动');
+
+    const html = renderToStaticMarkup(
+      createElement(AssistantTurn, {
+        engine: 'agy',
+        parseOrchestratorOutput: true,
+        parts: [{ kind: 'text', text: raw }],
+        turn: {
+          turnId: asTurnId('turn_orch_1'),
+          index: 2,
+          session: 'resumed',
+          status: 'completed',
+          model: 'gemini-4-neon-medium',
+          origin: { kind: 'assistant', caseId: asCaseId('case-1') },
+          permission: { mode: 'ask' },
+          startedAtMs: 1,
+          endedAtMs: 2,
+          inputRef: { sha256: 'inline', size: 10, mime: 'text/plain' },
+        },
+      }),
+    );
+    expect(html).toContain('data-testid="orchestrator-plan-view"');
+    expect(html).toContain('<strong>请勿直接执行 Land</strong>');
+    expect(html).toContain('干净迁移 UI 改动');
+    expect(html).toContain('查看原始规划 JSON');
+  });
+
+  it('extracts partial streaming Orchestrator JSON fields without dumping raw escaped JSON', () => {
+    const streamingPartial =
+      '```json\n{\n  "summary": "正在核查分支状态",\n  "steps": [\n    {\n      "kind": "reply",\n      "markdown": "第一行结论\\n第二行建议';
+    const parsed = parseOrchestratorPlanText(streamingPartial, { isStreaming: true });
+    expect(parsed).not.toBeNull();
+    expect(parsed?.streaming).toBe(true);
+    expect(parsed?.summary).toBe('正在核查分支状态');
+    expect(parsed?.replies[0]).toBe('第一行结论\n第二行建议');
   });
 });

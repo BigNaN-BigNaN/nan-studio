@@ -1,10 +1,12 @@
 import {
   asAgentId,
   asCaseId,
+  asLeaseId,
   asRunId,
   asWorkId,
   asWorkspaceId,
   type CaseSummary,
+  type LeaseSummary,
   type RunSummary,
   type WorkSummary,
   type WorkspaceConfig,
@@ -191,5 +193,50 @@ describe('taskSidebarModel', () => {
       { tag: '发布', count: 1 },
     ]);
     expect(filterTasksByTag(items, '排障').map((i) => i.id)).toEqual(['work-standalone-done', 'run-chat-1']);
+  });
+
+  it('surfaces descriptive attentionText for Case child mounted leases and pending gates', () => {
+    const activeCase: CaseSummary = {
+      id: asCaseId('case-leases'),
+      title: '双分支已完成待合回',
+      status: 'active',
+      workspaceId: ws1.id,
+      canvasIsolation: 'parallel',
+      nodeCount: 3,
+      draftCount: 0,
+      lastSeq: 10,
+      updatedAtMs: 5000,
+    };
+    const childDoneWork: WorkSummary = {
+      id: asWorkId('work-child-done'),
+      title: 'UI 优化分支',
+      status: 'completed',
+      workspaceId: ws1.id,
+      caseId: activeCase.id,
+      flowProfile: 'lite',
+      activeNodeNames: [],
+      lastSeq: 6,
+      updatedAtMs: 4900,
+    };
+    const mountedLease: LeaseSummary = {
+      id: asLeaseId('lease-child-1'),
+      owner: { kind: 'work', workId: childDoneWork.id },
+      workspaceId: ws1.id,
+      strategy: 'worktree',
+      status: 'mounted',
+      lastSeq: 2,
+      updatedAtMs: 4900,
+    };
+
+    const items = buildUnifiedTaskItems({
+      cases: [activeCase],
+      works: [childDoneWork],
+      runs: [],
+      inbox: [],
+      leases: [mountedLease],
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]?.bucket).toBe('waiting');
+    expect(items[0]?.attentionText).toBe('1 路变更待合回/释放');
   });
 });

@@ -538,6 +538,21 @@ export class StudioHttpServer {
       sendResult(res, r);
       return;
     }
+    if (method === 'DELETE' && workMatch) {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权删除轻度流任务'));
+        return;
+      }
+      const wid = asWorkId(decodeURIComponent(workMatch[1]!));
+      if (!this.deps.engine.client.deleteWork) {
+        sendError(res, 501, makeError('INTERNAL_ERROR', 'deleteWork is not supported'));
+        return;
+      }
+      const r = await this.deps.engine.client.deleteWork(wid);
+      this.deps.onAuditLog({ kind: 'work.delete', workId: wid, ok: r.ok, by: subject.subjectId });
+      sendResult(res, r);
+      return;
+    }
 
     if (method === 'GET' && path === '/api/runs') {
       sendResult(res, await this.deps.engine.client.listRuns());

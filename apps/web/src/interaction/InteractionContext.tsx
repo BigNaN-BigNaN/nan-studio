@@ -155,6 +155,12 @@ function resolveContextTarget(el: Element | null): ContextTargetInfo {
   if (!marker) return { kind: 'global' };
   const cmType = marker.getAttribute('data-cm-type');
   const cmId = marker.getAttribute('data-cm-id') ?? '';
+  if (cmType === 'sidebar-task' && cmId) {
+    const taskKind = marker.getAttribute('data-cm-kind');
+    if (taskKind === 'case' || taskKind === 'work' || taskKind === 'chat') {
+      return { kind: 'sidebar-task', taskKind, id: cmId };
+    }
+  }
   if (cmType === 'chat-run' && cmId) return { kind: 'chat-run', id: cmId };
   if (cmType === 'chat-turn') {
     const turnId = marker.getAttribute('data-cm-turn-id') ?? cmId;

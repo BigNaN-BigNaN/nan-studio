@@ -7,6 +7,7 @@ import type {
   DecisionChainItem,
   FlowDocument,
   IsolationLatch,
+  WorkId,
 } from '@nan-studio/protocol';
 import {
   asAgentId,
@@ -90,7 +91,6 @@ export function RuntimeCanvasShell() {
     openWork,
     dispatch,
     dispatchResult,
-    deleteCase,
     refresh,
   } = useStudio();
 
@@ -119,8 +119,6 @@ export function RuntimeCanvasShell() {
   const [waitNotes, setWaitNotes] = useState<Record<string, string>>({});
   const [waitAttachments, setWaitAttachments] = useState<Record<string, readonly Attachment[]>>({});
   const [canvasOpError, setCanvasOpError] = useState<CanvasOpError | null>(null);
-  const [confirmDeleteCase, setConfirmDeleteCase] = useState(false);
-  const [deletingCase, setDeletingCase] = useState(false);
   const [busySeed, setBusySeed] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [assistantAnchorNodeId, setAssistantAnchorNodeId] = useState<string | null>(null);
@@ -149,7 +147,6 @@ export function RuntimeCanvasShell() {
     prevScopeRef.current = scopeKey;
     setSwitchLatchAttempt(null);
     setCanvasOpError(null);
-    setConfirmDeleteCase(false);
     setMultiSelectedIds([]);
   }, [activeCaseId, activeWorkId]);
 
@@ -414,6 +411,49 @@ export function RuntimeCanvasShell() {
     });
   };
 
+  const mountedWorkIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const l of leases) {
+      if (l.status === 'mounted' && l.owner.kind === 'work') {
+        ids.add(l.owner.workId);
+      }
+    }
+    return ids;
+  }, [leases]);
+
+  const caseMountedLeases = useMemo(() => {
+    if (!activeCase) return [];
+    const caseWorkIdSet = new Set<string>(activeCase.workIds);
+    for (const n of activeCase.nodes) {
+      if (n.kind === 'work' && n.workId) caseWorkIdSet.add(n.workId);
+    }
+    return leases.filter(
+      (l) => l.status === 'mounted' && l.owner.kind === 'work' && caseWorkIdSet.has(l.owner.workId),
+    );
+  }, [activeCase, leases]);
+
+  const allChildWorksCompleted = useMemo(() => {
+    if (!activeCase) return false;
+    const workNodes = activeCase.nodes.filter(
+      (n) => n.kind === 'work' && !n.draft && n.status !== 'archived' && n.status !== 'superseded',
+    );
+    return workNodes.length > 0 && workNodes.every((n) => n.status === 'completed');
+  }, [activeCase]);
+
+  const handleOpenWorkDiff = useCallback(
+    (nodeId: CaseNodeId, workId: WorkId) => {
+      setSelectedCaseNodeId(nodeId);
+      selectWork(workId);
+      const linkedLease = leases.find(
+        (l) => l.owner.kind === 'work' && l.owner.workId === workId && l.status === 'mounted',
+      );
+      if (linkedLease) selectLease(linkedLease.id);
+      setDrawerMode('diff');
+      setDrawerOpen(true);
+    },
+    [leases, selectLease, selectWork],
+  );
+
   const handleSelectCanvasNode = useCallback(
     (nodeId: string | null) => {
       setSelectedCaseNodeId(nodeId);
@@ -634,39 +674,6 @@ export function RuntimeCanvasShell() {
           >
             {drawerOpen ? '收起抽屉' : '展开抽屉'}
           </button>
-          {confirmDeleteCase ? (
-            <span className="row" style={{ gap: 4 }}>
-              <button
-                type="button"
-                className="danger"
-                data-testid="case-delete-confirm-btn"
-                disabled={deletingCase}
-                onClick={async () => {
-                  setDeletingCase(true);
-                  try {
-                    await deleteCase(activeCase.id);
-                    setConfirmDeleteCase(false);
-                  } finally {
-                    setDeletingCase(false);
-                  }
-                }}
-              >
-                确认删除
-              </button>
-              <button type="button" onClick={() => setConfirmDeleteCase(false)}>
-                取消
-              </button>
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="danger"
-              data-testid="case-delete-btn"
-              onClick={() => setConfirmDeleteCase(true)}
-            >
-              删除
-            </button>
-          )}
         </div>
       </header>
 
@@ -872,6 +879,8 @@ export function RuntimeCanvasShell() {
               manualDrag={effectiveManualDrag}
               showArchived={showArchived}
               manualPositions={manualPositions}
+              mountedWorkIds={mountedWorkIds}
+              allChildWorksCompleted={allChildWorksCompleted}
               onSelectNode={handleSelectCanvasNode}
               onToggleMultiSelect={(nodeId, checked) =>
                 setMultiSelectedIds((prev) =>
@@ -880,6 +889,7 @@ export function RuntimeCanvasShell() {
               }
               onToggleExpandWork={handleToggleExpandWork}
               onOpenChildWorkStage={(workId) => openWork(workId, { fromCaseId: activeCase.id })}
+              onOpenWorkDiff={handleOpenWorkDiff}
               onAddChildBranch={handleAddChildBranch}
               onConnectWire={handleConnectWire}
               onManualPositionsChange={(next) => {
@@ -896,7 +906,14 @@ export function RuntimeCanvasShell() {
           <div className="canvas-draft-bar" data-testid="canvas-draft-bar">
             <div className="row muted mono" style={{ fontSize: 12 }}>
               <span>
-                {draftNodes.length > 0 ? '草稿待确认' : '运行中拓扑'} · {activeCase.nodes.length} 个节点
+                {draftNodes.length > 0
+                  ? '草稿待确认'
+                  : allChildWorksCompleted && caseMountedLeases.length > 0
+                    ? `子工作已完成 · ${caseMountedLeases.length} 路变更待核对合回或释放`
+                    : allChildWorksCompleted
+                      ? '所有子工作已完成 · 可归档结束'
+                      : '运行中拓扑'}{' '}
+                · {activeCase.nodes.length} 个节点
                 {draftNodes.length > 0 ? ` · ${draftNodes.length} 个草稿` : ''}
                 {waitingNodesCount > 0 ? ` · ${waitingNodesCount} 个等待` : ''}
               </span>
@@ -936,6 +953,43 @@ export function RuntimeCanvasShell() {
                   <IconChevronRight />
                 </button>
               )}
+              {draftNodes.length === 0 && allChildWorksCompleted && caseMountedLeases.length > 0 && (
+                <button
+                  type="button"
+                  className="btn-amber-solid"
+                  data-testid="canvas-review-leases-btn"
+                  onClick={() => {
+                    const firstLease = caseMountedLeases[0];
+                    if (firstLease && firstLease.owner.kind === 'work') {
+                      selectWork(firstLease.owner.workId);
+                      selectLease(firstLease.id);
+                    }
+                    setDrawerMode('diff');
+                    setDrawerOpen(true);
+                  }}
+                >
+                  查看变更与合回 ({caseMountedLeases.length})
+                </button>
+              )}
+              {draftNodes.length === 0 &&
+                allChildWorksCompleted &&
+                caseMountedLeases.length === 0 &&
+                activeCase.status !== 'done' && (
+                  <button
+                    type="button"
+                    className="btn-amber-outline"
+                    data-testid="canvas-close-case-done-btn"
+                    onClick={() =>
+                      void runCaseCommand({
+                        type: 'case.close',
+                        caseId: activeCase.id,
+                        status: 'done',
+                      })
+                    }
+                  >
+                    标记规划图完成
+                  </button>
+                )}
             </div>
           </div>
         </section>
@@ -976,7 +1030,7 @@ export function RuntimeCanvasShell() {
                   className={drawerMode === 'diff' ? 'btn-amber-outline' : ''}
                   onClick={() => setDrawerMode('diff')}
                 >
-                  变更/门禁
+                  变更/门禁{caseMountedLeases.length > 0 ? ` (${caseMountedLeases.length})` : ''}
                 </button>
                 <button
                   type="button"
@@ -1603,6 +1657,56 @@ export function RuntimeCanvasShell() {
                             换路 B2 / 归档
                           </button>
                         )}
+                      </div>
+                    </div>
+                  )}
+                  {caseMountedLeases.length > 0 && (
+                    <div
+                      className="card-subtle col"
+                      style={{ gap: 6 }}
+                      data-testid="case-mounted-leases-list"
+                    >
+                      <div className="row" style={{ justifyContent: 'space-between' }}>
+                        <strong>未释放的 Worktree 租约 ({caseMountedLeases.length})</strong>
+                        <span className="muted" style={{ fontSize: 11 }}>
+                          删除规划图前需全部合回或释放
+                        </span>
+                      </div>
+                      <div className="col" style={{ gap: 4 }}>
+                        {caseMountedLeases.map((l) => {
+                          const ownerWorkId = l.owner.kind === 'work' ? l.owner.workId : null;
+                          const ownerNode = ownerWorkId
+                            ? activeCase.nodes.find((n) => n.kind === 'work' && n.workId === ownerWorkId)
+                            : undefined;
+                          const isCurrent = selectedLease?.id === l.id;
+                          return (
+                            <button
+                              key={l.id}
+                              type="button"
+                              className={isCurrent ? 'btn-amber-outline' : ''}
+                              data-testid={`case-lease-pick-${l.id}`}
+                              style={{ justifyContent: 'space-between', textAlign: 'left', fontSize: 12 }}
+                              onClick={() => {
+                                if (ownerNode) setSelectedCaseNodeId(ownerNode.id);
+                                if (ownerWorkId) selectWork(ownerWorkId);
+                                selectLease(l.id);
+                              }}
+                            >
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {ownerNode?.title ?? ownerWorkId ?? l.id}
+                              </span>
+                              <span className="mono muted" style={{ fontSize: 11, flexShrink: 0 }}>
+                                {l.id}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

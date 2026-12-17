@@ -44,10 +44,13 @@ export interface CaseTopologyCanvasProps {
   readonly manualDrag: boolean;
   readonly showArchived: boolean;
   readonly manualPositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+  readonly mountedWorkIds?: ReadonlySet<string>;
+  readonly allChildWorksCompleted?: boolean;
   readonly onSelectNode: (nodeId: string | null) => void;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
   readonly onOpenChildWorkStage?: (workId: WorkState['id']) => void;
+  readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
   readonly onAddChildBranch: (
     parentNodeId: CaseNodeId,
     kind: 'work' | 'wait' | 'join',
@@ -80,6 +83,17 @@ const NODE_STATUS_LABELS: Readonly<Record<string, string>> = {
   superseded: '已替代',
 };
 
+const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending: '待执行',
+  queued: '排队中',
+  running: '执行中',
+  awaiting_approval: '待审批',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  skipped: '已跳过',
+};
+
 let caseElkInstance: ElkLike | null = null;
 function getCaseElk(): ElkLike {
   if (!caseElkInstance) caseElkInstance = createElkInstance();
@@ -91,9 +105,12 @@ interface CaseRfNodeData extends Record<string, unknown> {
   readonly isExpanded: boolean;
   readonly expandedWorkState: WorkState | null;
   readonly isChecked: boolean;
+  readonly hasMountedLease: boolean;
+  readonly rootSettlingHint: boolean;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
   readonly onOpenChildWorkStage?: (workId: WorkState['id']) => void;
+  readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
   readonly onOpenAddMenu: (nodeId: CaseNodeId, anchorRect: DOMRect) => void;
 }
 
@@ -108,11 +125,19 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
     isExpanded,
     expandedWorkState,
     isChecked,
+    hasMountedLease,
+    rootSettlingHint,
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenChildWorkStage,
+    onOpenWorkDiff,
     onOpenAddMenu,
   } = data;
+
+  const statusText =
+    node.kind === 'root' && node.status === 'running' && rootSettlingHint
+      ? '子工作已完成'
+      : (NODE_STATUS_LABELS[node.status] ?? node.status);
 
   return (
     <div
@@ -154,9 +179,16 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
               待确认提议
             </span>
           )}
+          {hasMountedLease && (
+            <span className="pill wait" data-testid={`lease-mounted-badge-${node.id}`}>
+              待合回/释放
+            </span>
+          )}
         </div>
         <div className="row" style={{ gap: 4 }}>
-          <span className="pill">{NODE_STATUS_LABELS[node.status] ?? node.status}</span>
+          <span className={`pill ${node.kind === 'root' && rootSettlingHint ? 'green' : ''}`}>
+            {statusText}
+          </span>
           <button
             type="button"
             className="node-add-btn nodrag nopan"
@@ -200,6 +232,19 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
           >
             {isExpanded ? '收起步骤 ▲' : '展开步骤 ▼'}
           </button>
+          {node.workId && hasMountedLease && onOpenWorkDiff && (
+            <button
+              type="button"
+              className="case-node-inline-btn accent"
+              data-testid={`work-open-diff-${node.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenWorkDiff(node.id, node.workId!);
+              }}
+            >
+              查看变更
+            </button>
+          )}
           {node.workId && onOpenChildWorkStage && (
             <button
               type="button"
@@ -221,10 +266,13 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
           {expandedWorkState ? (
             expandedWorkState.plan.nodes.map((sn) => {
               const ns = expandedWorkState.nodes[sn.id];
+              const stepStatus = ns?.status ?? 'pending';
               return (
                 <div key={sn.id} className="expanded-step-row">
-                  <span className="mono">{sn.name}</span>
-                  <span className="pill">{ns?.status ?? 'pending'}</span>
+                  <span className="mono" title={sn.name}>
+                    {sn.name}
+                  </span>
+                  <span className="pill">{STEP_STATUS_LABELS[stepStatus] ?? stepStatus}</span>
                 </div>
               );
             })
@@ -373,10 +421,13 @@ export function CaseTopologyCanvas({
   manualDrag,
   showArchived,
   manualPositions,
+  mountedWorkIds,
+  allChildWorksCompleted = false,
   onSelectNode,
   onToggleMultiSelect,
   onToggleExpandWork,
   onOpenChildWorkStage,
+  onOpenWorkDiff,
   onAddChildBranch,
   onConnectWire,
   onManualPositionsChange,
@@ -400,11 +451,13 @@ export function CaseTopologyCanvas({
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenChildWorkStage,
+    onOpenWorkDiff,
   });
   callbacksRef.current = {
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenChildWorkStage,
+    onOpenWorkDiff,
   };
   const stableToggleMultiSelect = useCallback(
     (nodeId: CaseNodeId, checked: boolean) => callbacksRef.current.onToggleMultiSelect(nodeId, checked),
@@ -418,7 +471,12 @@ export function CaseTopologyCanvas({
     (workId: WorkState['id']) => callbacksRef.current.onOpenChildWorkStage?.(workId),
     [],
   );
+  const stableOpenWorkDiff = useCallback(
+    (nodeId: CaseNodeId, workId: WorkState['id']) => callbacksRef.current.onOpenWorkDiff?.(nodeId, workId),
+    [],
+  );
   const canOpenChildWorkStage = Boolean(onOpenChildWorkStage);
+  const canOpenWorkDiff = Boolean(onOpenWorkDiff);
 
   useEffect(() => {
     if (!addMenu) return;
@@ -510,9 +568,12 @@ export function CaseTopologyCanvas({
             isExpanded,
             expandedWorkState: isExpanded ? expandedWorkState : null,
             isChecked: multiSelectedIds.includes(node.id),
+            hasMountedLease: Boolean(node.kind === 'work' && node.workId && mountedWorkIds?.has(node.workId)),
+            rootSettlingHint: node.kind === 'root' && allChildWorksCompleted,
             onToggleMultiSelect: stableToggleMultiSelect,
             onToggleExpandWork: stableToggleExpandWork,
             ...(canOpenChildWorkStage ? { onOpenChildWorkStage: stableOpenChildWorkStage } : {}),
+            ...(canOpenWorkDiff ? { onOpenWorkDiff: stableOpenWorkDiff } : {}),
             onOpenAddMenu: handleOpenAddMenu,
           },
         };
@@ -567,10 +628,14 @@ export function CaseTopologyCanvas({
       manualPositions,
       selectedNodeId,
       multiSelectedIds,
+      mountedWorkIds,
+      allChildWorksCompleted,
       stableToggleMultiSelect,
       stableToggleExpandWork,
       canOpenChildWorkStage,
       stableOpenChildWorkStage,
+      canOpenWorkDiff,
+      stableOpenWorkDiff,
       handleOpenAddMenu,
     ],
   );

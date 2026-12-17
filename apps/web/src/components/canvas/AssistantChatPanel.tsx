@@ -216,6 +216,7 @@ export function AssistantChatPanel({
             liveFrames={liveFrames}
             inputTexts={inputTexts}
             engine={runDetail.config.engine}
+            parseOrchestratorOutput
             emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或灰卡分支。"
           />
         ) : (

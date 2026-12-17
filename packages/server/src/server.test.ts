@@ -8,6 +8,7 @@ import {
   asCaseId,
   asFederatedNodeId,
   asLeaseId,
+  asNodeId,
   asRunId,
   asWorkId,
   asWorkspaceId,
@@ -677,6 +678,68 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     const delCase = await client.deleteCase(caseId);
     expect(delCase.ok).toBe(true);
     expect((await client.getCase(caseId)).ok).toBe(false);
+
+    // 2b. Create standalone Work + Lease -> verify DELETE /api/works/:id refuses non-admin & active lease, then deletes
+    const standaloneWorkId = asWorkId('work_del_standalone');
+    expect(
+      (
+        await client.dispatch({
+          type: 'work.create',
+          workId: standaloneWorkId,
+          title: 'Standalone Work Delete Test',
+          goal: 'Verify work deletion & lease guard',
+          workspaceId: asWorkspaceId('ws_del'),
+          source: {
+            kind: 'linear',
+            steps: [{ kind: 'task', id: asNodeId('s1'), name: 'Sim', executor: { kind: 'simulated' } }],
+          },
+        })
+      ).ok,
+    ).toBe(true);
+
+    const agentClient2 = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: agentEnv['NAN_STUDIO_TOKEN']!,
+    });
+    const forbiddenDelWork = await agentClient2.deleteWork(standaloneWorkId);
+    expect(forbiddenDelWork.ok).toBe(false);
+    agentClient2.dispose();
+
+    const workLeaseId = asLeaseId('lease_work_del_1');
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.mount',
+          leaseId: workLeaseId,
+          owner: { kind: 'work', workId: standaloneWorkId },
+          workspaceId: asWorkspaceId('ws_del'),
+          strategy: 'shadow',
+        })
+      ).ok,
+    ).toBe(true);
+
+    const blockedWorkDel = await client.deleteWork(standaloneWorkId);
+    expect(blockedWorkDel.ok).toBe(false);
+    if (!blockedWorkDel.ok) {
+      expect(blockedWorkDel.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
+    }
+
+    const workLeaseState = await client.getLease(workLeaseId);
+    expect(workLeaseState.ok).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.release',
+          leaseId: workLeaseId,
+          seenSeq: workLeaseState.ok ? workLeaseState.value.lastSeq : 1,
+          dirty: 'discard',
+        })
+      ).ok,
+    ).toBe(true);
+
+    const delWork = await client.deleteWork(standaloneWorkId);
+    expect(delWork.ok).toBe(true);
+    expect((await client.getWork(standaloneWorkId)).ok).toBe(false);
 
     // 3. Prompt-trees CRUD + preview treeOverride
     const putPt = await client.putConfig(

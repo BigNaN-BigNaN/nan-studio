@@ -2,27 +2,26 @@ import type {
   AgentId,
   Attachment,
   EngineId,
-  FlowDocument,
-  JsonValue,
   WorkExecutionSettings,
   WorkspaceId,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
 import {
-  asAgentId,
+  ASSISTANT_AGENT_ID,
   asCaseId,
   asRunId,
-  asWorkId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   getWorkspaceDisplayName,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
-import { createBlankLiteFlow, parseFlowDocumentSafe } from '../components/flows/flowGraphLayout.js';
+import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 import { buildUnifiedTaskItems, type UnifiedTaskItem } from '../studio/taskSidebarModel.js';
 
-type HomeLaunchMode = 'chat' | 'work' | 'case';
+type HomeLaunchMode = 'chat' | 'case';
+type RecentKindFilter = 'all' | UnifiedTaskItem['kind'];
+type RecentStatusFilter = 'all' | 'waiting' | 'active';
 
 const KIND_ICON: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
   case: '🗺',
@@ -36,6 +35,19 @@ const KIND_LABEL: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
   chat: '对话',
 };
 
+const RECENT_KIND_OPTIONS: readonly { readonly id: RecentKindFilter; readonly label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'chat', label: '对话' },
+  { id: 'case', label: '规划图' },
+  { id: 'work', label: '轻度流' },
+];
+
+const RECENT_STATUS_OPTIONS: readonly { readonly id: RecentStatusFilter; readonly label: string }[] = [
+  { id: 'all', label: '全部状态' },
+  { id: 'waiting', label: '待处理' },
+  { id: 'active', label: '进行中' },
+];
+
 function formatRelativeTime(ts: number): string {
   if (!ts) return '';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -45,6 +57,15 @@ function formatRelativeTime(ts: number): string {
   const diffHour = Math.floor(diffMin / 60);
   if (diffHour < 24) return `${diffHour} 小时前`;
   return `${Math.floor(diffHour / 24)} 天前`;
+}
+
+function formatFullLocalTime(ts: number): string {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleString('zh-CN');
+  } catch {
+    return '';
+  }
 }
 
 export function OverviewView() {
@@ -63,7 +84,9 @@ export function OverviewView() {
     openWork,
     openCase,
     setView,
+    setSettingsSubTab,
   } = useStudio();
+  const { isMac } = useInteraction();
 
   const workspaces = config?.workspaces ?? [];
   const agents = useMemo(() => (config?.agents ?? []).filter((a) => a.status === 'valid'), [config]);
@@ -74,27 +97,27 @@ export function OverviewView() {
         .map((w) => w.config as WorkTypeConfig),
     [config],
   );
-  const flows = useMemo(
-    () =>
-      (config?.flows ?? []).map((f) => ({
-        entry: f,
-        doc: parseFlowDocumentSafe(f.rawJson),
-      })),
-    [config],
-  );
-
   const [mode, setMode] = useState<HomeLaunchMode>('chat');
   const [promptText, setPromptText] = useState('');
   const [attachments, setAttachments] = useState<readonly Attachment[]>([]);
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('researcher');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(ASSISTANT_AGENT_ID);
   const [selectedEngine, setSelectedEngine] = useState<EngineId | ''>('');
-  const [selectedFlowId, setSelectedFlowId] = useState<string>('');
   const [selectedWorkTypeId, setSelectedWorkTypeId] = useState<string>('code-feature');
+  const [recentKindFilter, setRecentKindFilter] = useState<RecentKindFilter>('all');
+  const [recentStatusFilter, setRecentStatusFilter] = useState<RecentStatusFilter>('all');
+  const [onlyActiveWs, setOnlyActiveWs] = useState(false);
+  const [showAllWaiting, setShowAllWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (agents.length > 0 && !agents.some((a) => a.id === selectedAgentId)) {
+    if (agents.length === 0) {
+      if (selectedAgentId !== ASSISTANT_AGENT_ID) {
+        setSelectedAgentId(ASSISTANT_AGENT_ID);
+      }
+      return;
+    }
+    if (!agents.some((a) => a.id === selectedAgentId)) {
       setSelectedAgentId(agents[0]!.id);
     }
   }, [agents, selectedAgentId]);
@@ -109,9 +132,19 @@ export function OverviewView() {
   const effectiveWsId = (activeWorkspaceId ?? workspaces[0]?.id ?? '') as WorkspaceId | '';
   const wsMap = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
 
-  const selectedAgent = agents.find((a) => a.id === selectedAgentId);
-  const effectiveEngine = (selectedEngine || selectedAgent?.config?.engine || 'codex') as EngineId;
+  const resolvedAgentId = (
+    agents.some((a) => a.id === selectedAgentId) ? selectedAgentId : (agents[0]?.id ?? ASSISTANT_AGENT_ID)
+  ) as AgentId;
+  const selectedAgent = agents.find((a) => a.id === resolvedAgentId);
+  const assistantDisplayName = config?.settings.assistant?.name?.trim() || '统筹助理';
+  const defaultEngineForAgent = (
+    resolvedAgentId === ASSISTANT_AGENT_ID
+      ? (config?.settings.assistant?.engine ?? config?.settings.defaultEngine ?? 'codex')
+      : (selectedAgent?.config?.engine ?? config?.settings.defaultEngine ?? 'codex')
+  ) as EngineId;
+  const effectiveEngine = (selectedEngine || defaultEngineForAgent) as EngineId;
   const effectiveEngineMeta = engines.find((e) => e.id === effectiveEngine);
+  const readyEnginesCount = useMemo(() => engines.filter((e) => e.available).length, [engines]);
 
   const allItems = useMemo(
     () =>
@@ -122,7 +155,56 @@ export function OverviewView() {
   );
 
   const waitingItems = useMemo(() => allItems.filter((item) => item.bucket === 'waiting'), [allItems]);
-  const recentItems = useMemo(() => allItems.slice(0, 6), [allItems]);
+  const activeCount = useMemo(() => allItems.filter((item) => item.bucket === 'active').length, [allItems]);
+
+  const scopedItems = useMemo(
+    () =>
+      onlyActiveWs && effectiveWsId
+        ? allItems.filter((item) => item.workspaceId === effectiveWsId)
+        : allItems,
+    [allItems, onlyActiveWs, effectiveWsId],
+  );
+
+  const statusFilteredItems = useMemo(() => {
+    if (recentStatusFilter === 'waiting') {
+      return scopedItems.filter((item) => item.bucket === 'waiting');
+    }
+    if (recentStatusFilter === 'active') {
+      return scopedItems.filter((item) => item.bucket === 'active');
+    }
+    return scopedItems;
+  }, [scopedItems, recentStatusFilter]);
+
+  const kindFilterCounts = useMemo<Readonly<Record<RecentKindFilter, number>>>(() => {
+    let chat = 0;
+    let caseCount = 0;
+    let work = 0;
+    for (const item of statusFilteredItems) {
+      if (item.kind === 'chat') chat += 1;
+      else if (item.kind === 'case') caseCount += 1;
+      else work += 1;
+    }
+    return {
+      all: statusFilteredItems.length,
+      chat,
+      case: caseCount,
+      work,
+    };
+  }, [statusFilteredItems]);
+
+  const recentItems = useMemo(
+    () =>
+      (recentKindFilter === 'all'
+        ? statusFilteredItems
+        : statusFilteredItems.filter((item) => item.kind === recentKindFilter)
+      ).slice(0, 8),
+    [statusFilteredItems, recentKindFilter],
+  );
+
+  const hasActiveFilters = recentKindFilter !== 'all' || recentStatusFilter !== 'all' || onlyActiveWs;
+  const needsWorkspaceForMode = mode !== 'case' && !effectiveWsId;
+  const sendShortcutLabel = isMac ? '⌘+Enter' : 'Ctrl+Enter';
+  const visibleWaitingItems = showAllWaiting ? waitingItems : waitingItems.slice(0, 4);
 
   const openTaskItem = (item: UnifiedTaskItem) => {
     if (item.kind === 'case') openCase(item.id);
@@ -147,7 +229,7 @@ export function OverviewView() {
         const createRes = await dispatchResult({
           type: 'run.create',
           runId: rid,
-          agentId: asAgentId(selectedAgentId) as AgentId,
+          agentId: resolvedAgentId,
           workspaceId: effectiveWsId as WorkspaceId,
           title: titleSource.slice(0, 48),
           ...(selectedEngine ? { engine: selectedEngine } : {}),
@@ -169,50 +251,6 @@ export function OverviewView() {
         setPromptText('');
         setAttachments([]);
         openChatRun(rid);
-        return;
-      }
-
-      if (mode === 'work') {
-        const flowDoc: FlowDocument | null = selectedFlowId
-          ? (flows.find((f) => f.entry.id === selectedFlowId)?.doc ?? null)
-          : null;
-        const cleanTitle = (cleanText || flowDoc?.name || '轻度流任务').slice(0, 48);
-        const cleanGoal = cleanText || cleanTitle;
-        const workId = asWorkId(`work-${Date.now().toString(36)}`);
-        const fallbackDoc = createBlankLiteFlow(
-          `inline-${Date.now().toString(36)}`,
-          cleanTitle,
-          selectedAgentId,
-        );
-        const source = flowDoc
-          ? ({ kind: 'template', ref: flowDoc.id } as const)
-          : ({ kind: 'document', document: fallbackDoc } as const);
-        const input: Record<string, JsonValue> = {
-          goal: cleanGoal,
-          ...(attachments.length > 0 ? { attachments: attachments as unknown as JsonValue } : {}),
-        };
-
-        const createRes = await dispatchResult({
-          type: 'work.create',
-          workId,
-          title: cleanTitle,
-          goal: cleanGoal,
-          workspaceId: effectiveWsId as WorkspaceId,
-          source,
-          input,
-        });
-        if (!createRes.ok) {
-          setErrorMsg(`创建轻度流失败：${createRes.error.message}`);
-          return;
-        }
-        const startRes = await dispatchResult({ type: 'work.start', workId });
-        if (!startRes.ok) {
-          setErrorMsg(`启动轻度流失败：${startRes.error.message}`);
-          return;
-        }
-        setPromptText('');
-        setAttachments([]);
-        openWork(workId);
         return;
       }
 
@@ -305,7 +343,56 @@ export function OverviewView() {
           )}
         </header>
 
+        {/* Compact overview metrics strip (AC-2) */}
+        <div className="home-metrics-strip" data-testid="home-metrics-strip">
+          <span className={`home-metric-item ${waitingItems.length > 0 ? 'is-wait' : ''}`}>
+            <span className="home-metric-label">待处理</span>
+            <strong className="home-metric-value">{waitingItems.length}</strong>
+          </span>
+          <span className="home-metric-sep" aria-hidden="true" />
+          <span className={`home-metric-item ${activeCount > 0 ? 'is-active' : ''}`}>
+            <span className="home-metric-label">进行中</span>
+            <strong className="home-metric-value">{activeCount}</strong>
+          </span>
+          <span className="home-metric-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="home-metric-link"
+            title="前往智能体中心管理智能体与资产"
+            onClick={() => setView('agents')}
+          >
+            <span className="home-metric-label">智能体</span>
+            <strong className="home-metric-value">
+              {agents.length > 0 ? `${agents.length} 个` : '内置助理'}
+            </strong>
+          </button>
+          <span className="home-metric-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="home-metric-link"
+            title="前往设置检查执行引擎状态"
+            onClick={() => {
+              setSettingsSubTab('engines');
+              setView('settings');
+            }}
+          >
+            <span className="home-metric-label">可用引擎</span>
+            <strong className="home-metric-value">
+              {engines.length > 0 ? `${readyEnginesCount}/${engines.length}` : '待检测'}
+            </strong>
+          </button>
+        </div>
+
         <section className="home-composer-section" data-testid="quick-chat-card">
+          {needsWorkspaceForMode && (
+            <div className="notice-banner warn home-readiness-banner" data-testid="home-readiness-banner">
+              <span>尚未配置本地工作区，请先添加并初始化目录后再发起对话。</span>
+              <button type="button" className="btn-amber-outline" onClick={() => setView('workspaces')}>
+                前往配置工作区
+              </button>
+            </div>
+          )}
+
           <PromptComposer
             variant="hero"
             value={promptText}
@@ -314,7 +401,7 @@ export function OverviewView() {
             onChangeAttachments={setAttachments}
             onSubmit={handleSubmit}
             rows={3}
-            disabled={busy}
+            disabled={busy || needsWorkspaceForMode}
             submitting={busy}
             testId="quick-chat-input"
             submitTestId="quick-chat-send-btn"
@@ -323,27 +410,16 @@ export function OverviewView() {
               : {})}
             placeholder={
               mode === 'chat'
-                ? '想让智能体做什么？支持 Ctrl+V 粘贴或拖拽图片（Ctrl+Enter 发送）...'
-                : mode === 'work'
-                  ? '描述本次轻度流目标，可附带截图作为输入参考（Ctrl+Enter 启动）...'
-                  : '描述多分支规划目标，可附带截图由助理自动拆解（Ctrl+Enter 创建）...'
+                ? '想让智能体做什么？支持粘贴或拖拽图片...'
+                : '描述多分支规划目标，可附带截图由助理自动拆解...'
             }
-            submitLabel={
-              busy
-                ? '处理中...'
-                : mode === 'chat'
-                  ? '开始对话'
-                  : mode === 'work'
-                    ? '启动轻度流'
-                    : '创建规划图'
-            }
+            submitLabel={busy ? '处理中...' : mode === 'chat' ? '开始对话' : '创建规划图'}
             topSlot={
               <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <div className="ns-seg-bar" role="tablist" aria-label="启动模式">
                   {(
                     [
                       ['chat', '💬 对话'],
-                      ['work', '⚡ 轻度流'],
                       ['case', '🗺 规划图'],
                     ] as const
                   ).map(([k, label]) => (
@@ -364,7 +440,7 @@ export function OverviewView() {
                   ))}
                 </div>
                 <span className="muted" style={{ fontSize: 11.5 }}>
-                  Ctrl+Enter 发送 · Enter 换行
+                  {sendShortcutLabel} 发送 · Enter 换行
                 </span>
               </div>
             }
@@ -375,9 +451,12 @@ export function OverviewView() {
                     <select
                       aria-label="选择智能体"
                       data-testid="home-chat-agent-select"
-                      value={selectedAgentId}
+                      value={resolvedAgentId}
                       onChange={(e) => setSelectedAgentId(e.target.value)}
                     >
+                      {agents.length === 0 && (
+                        <option value={ASSISTANT_AGENT_ID}>{assistantDisplayName}（内置）</option>
+                      )}
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.config?.name ?? a.id}
@@ -390,30 +469,14 @@ export function OverviewView() {
                       value={selectedEngine}
                       onChange={(e) => setSelectedEngine(e.target.value as EngineId | '')}
                     >
-                      <option value="">默认引擎 ({selectedAgent?.config?.engine ?? 'codex'})</option>
+                      <option value="">默认引擎（{defaultEngineForAgent}）</option>
                       {engines.map((eng) => (
                         <option key={eng.id} value={eng.id}>
-                          {eng.id}
+                          {eng.id}（{eng.available ? '已就绪' : '未就绪'}）
                         </option>
                       ))}
                     </select>
                   </>
-                )}
-
-                {mode === 'work' && (
-                  <select
-                    aria-label="选择轻度流模板"
-                    data-testid="home-work-flow-select"
-                    value={selectedFlowId}
-                    onChange={(e) => setSelectedFlowId(e.target.value)}
-                  >
-                    <option value="">快速流程（执行 → 验收）</option>
-                    {flows.map((f) => (
-                      <option key={f.entry.id} value={f.entry.id}>
-                        {f.doc?.name ?? f.entry.id}
-                      </option>
-                    ))}
-                  </select>
                 )}
 
                 {mode === 'case' && (
@@ -443,29 +506,84 @@ export function OverviewView() {
 
         {waitingItems.length > 0 && (
           <section className="home-attention-strip" data-testid="home-attention-strip">
-            <div className="home-attention-label">
-              <span className="pill ask">{waitingItems.length} 项待处理</span>
+            <div className="home-attention-head">
+              <div className="home-attention-label">
+                <span className="home-attention-dot" aria-hidden="true" />
+                <span className="home-attention-title">待处理事项</span>
+                <span className="pill wait">{waitingItems.length} 项</span>
+              </div>
+              {waitingItems.length > 4 && (
+                <div className="row" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className="home-view-all-btn"
+                    data-testid="home-attention-more-btn"
+                    onClick={() => setShowAllWaiting((prev) => !prev)}
+                  >
+                    {showAllWaiting ? '收起' : `+${waitingItems.length - 4} 项`}
+                  </button>
+                  <button
+                    type="button"
+                    className="home-view-all-btn"
+                    data-testid="home-attention-all-btn"
+                    onClick={() => setView('work')}
+                  >
+                    去工作区查看 →
+                  </button>
+                </div>
+              )}
             </div>
             <div className="home-attention-items">
-              {waitingItems.slice(0, 4).map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className="home-attention-chip"
-                  onClick={() => openTaskItem(item)}
-                >
-                  <span>{KIND_ICON[item.kind]}</span>
-                  <span className="home-attention-chip-title">{item.title}</span>
-                  <span className="muted">· {item.statusLabel}</span>
-                </button>
-              ))}
+              {visibleWaitingItems.map((item) => {
+                const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
+                const wsLabel = ws ? getWorkspaceDisplayName(ws) : '全局';
+                const detailText =
+                  item.attentionText && item.attentionText !== item.statusLabel
+                    ? item.attentionText
+                    : wsLabel;
+                const fullTitle = [item.title, item.attentionText, wsLabel].filter(Boolean).join(' · ');
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="home-attention-item"
+                    data-testid={`home-attention-${item.kind}-${item.id}`}
+                    title={fullTitle}
+                    onClick={() => openTaskItem(item)}
+                  >
+                    <span className="home-kind-badge">
+                      <span aria-hidden="true">{KIND_ICON[item.kind]}</span>
+                      <span>{KIND_LABEL[item.kind]}</span>
+                    </span>
+                    <span className="home-attention-item-main">
+                      <span className="home-attention-item-title">{item.title}</span>
+                      {detailText && <span className="home-attention-item-detail muted">{detailText}</span>}
+                    </span>
+                    <span className="home-attention-item-meta">
+                      <span className="ns-task-status-pill bucket-waiting">{item.statusLabel}</span>
+                      <span
+                        className="home-recent-time muted"
+                        title={formatFullLocalTime(item.sortTimestamp)}
+                      >
+                        {formatRelativeTime(item.sortTimestamp)}
+                      </span>
+                      <span className="home-attention-arrow" aria-hidden="true">
+                        →
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}
 
         <section className="home-recent-section" data-testid="home-recent-section">
           <div className="home-recent-head">
-            <span className="section-title">最近任务</span>
+            <div className="home-recent-title-row">
+              <span className="section-title">最近任务</span>
+              {allItems.length > 0 && <span className="home-count-badge">{allItems.length}</span>}
+            </div>
             <button
               type="button"
               className="home-view-all-btn"
@@ -476,9 +594,85 @@ export function OverviewView() {
             </button>
           </div>
 
-          {recentItems.length === 0 ? (
+          {allItems.length > 0 && (
+            <div className="home-recent-toolbar">
+              <div className="ns-seg-bar home-recent-filters" role="tablist" aria-label="筛选最近任务类型">
+                {RECENT_KIND_OPTIONS.map((opt) => {
+                  const count = kindFilterCounts[opt.id];
+                  const active = recentKindFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`home-recent-filter-${opt.id}`}
+                      className={`ns-seg-btn home-filter-btn ${active ? 'active' : ''}`}
+                      onClick={() => setRecentKindFilter(opt.id)}
+                    >
+                      <span>{opt.label}</span>
+                      <span className="home-filter-count">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <div className="ns-seg-bar" role="tablist" aria-label="筛选最近任务状态">
+                  {RECENT_STATUS_OPTIONS.map((opt) => {
+                    const active = recentStatusFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`home-recent-status-${opt.id}`}
+                        className={`ns-seg-btn ${active ? 'active' : ''}`}
+                        onClick={() => setRecentStatusFilter(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {workspaces.length > 1 && effectiveWsId && (
+                  <button
+                    type="button"
+                    aria-pressed={onlyActiveWs}
+                    data-testid="home-recent-ws-toggle"
+                    className={`home-ws-filter-btn ${onlyActiveWs ? 'active' : ''}`}
+                    onClick={() => setOnlyActiveWs((prev) => !prev)}
+                  >
+                    仅当前工作区
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {allItems.length === 0 ? (
             <div className="home-recent-empty muted">
-              暂无历史任务，直接在上方输入框发起第一条对话或流程吧。
+              暂无历史任务，直接在上方输入框发起第一条对话或规划图吧。
+            </div>
+          ) : recentItems.length === 0 ? (
+            <div className="home-recent-empty muted">
+              <span>当前筛选条件下暂无任务</span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="home-view-all-btn"
+                  data-testid="home-recent-reset-filter-btn"
+                  onClick={() => {
+                    setRecentKindFilter('all');
+                    setRecentStatusFilter('all');
+                    setOnlyActiveWs(false);
+                  }}
+                >
+                  重置筛选
+                </button>
+              )}
             </div>
           ) : (
             <div className="home-recent-list">
@@ -493,13 +687,18 @@ export function OverviewView() {
                     data-testid={`home-recent-${item.kind}-${item.id}`}
                     onClick={() => openTaskItem(item)}
                   >
-                    <span className="home-recent-icon" title={KIND_LABEL[item.kind]}>
-                      {KIND_ICON[item.kind]}
+                    <span className="home-kind-badge">
+                      <span aria-hidden="true">{KIND_ICON[item.kind]}</span>
+                      <span>{KIND_LABEL[item.kind]}</span>
                     </span>
                     <span className="home-recent-title">{item.title}</span>
-                    <span className="home-recent-ws muted">{wsLabel}</span>
+                    <span className="home-recent-ws" title={wsLabel}>
+                      {wsLabel}
+                    </span>
                     <span className={`ns-task-status-pill bucket-${item.bucket}`}>{item.statusLabel}</span>
-                    <span className="home-recent-time muted">{formatRelativeTime(item.sortTimestamp)}</span>
+                    <span className="home-recent-time muted" title={formatFullLocalTime(item.sortTimestamp)}>
+                      {formatRelativeTime(item.sortTimestamp)}
+                    </span>
                   </button>
                 );
               })}

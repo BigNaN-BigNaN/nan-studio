@@ -374,9 +374,15 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     await page.getByTestId('assistant-start-chat-btn').click();
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
-    await page.getByTestId('chat-delete-btn').click();
-    await page.getByTestId('chat-delete-confirm-btn').click();
-    await page.waitForTimeout(300);
+    const activeChatRow = page.locator('[data-testid^="sidebar-task-chat-"][data-active="true"]');
+    await activeChatRow.waitFor({ state: 'visible' });
+    await activeChatRow.click({ button: 'right', position: { x: 24, y: 14 } });
+    await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
+    await page.getByTestId('cm-item-sidebar-task-delete').click();
+    await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'visible' });
+    await page.keyboard.press('Enter');
+    await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(200);
 
     await ctx.close();
     client.dispose();

@@ -746,7 +746,13 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     readonly workspaceId: WorkspaceId;
     readonly dirty: 'snapshot' | 'discard';
   }): Promise<void> {
-    const mount = this.activeMounts.get(opts.leaseId);
+    let mount = this.activeMounts.get(opts.leaseId);
+    if (!mount) {
+      const verified = await this.verify({ leaseId: opts.leaseId, workspaceId: opts.workspaceId });
+      if (verified.intact && verified.mount) {
+        mount = verified.mount;
+      }
+    }
     const ws = this.getWs(opts.workspaceId);
     if (!mount || !ws) return;
     const baseDir = this.resolveWorktreeBase(ws);

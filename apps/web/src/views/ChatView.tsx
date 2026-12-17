@@ -1,13 +1,19 @@
 import type {
   Attachment,
   EngineId,
-  RunId,
   RunState,
   StreamFrame,
   Transcript,
   WorkspaceId,
 } from '@nan-studio/protocol';
-import { asAgentId, asCaseId, asRunId, getWorkspaceDisplayName, makeStreamId } from '@nan-studio/protocol';
+import {
+  ASSISTANT_AGENT_ID,
+  asAgentId,
+  asCaseId,
+  asRunId,
+  getWorkspaceDisplayName,
+  makeStreamId,
+} from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { ConversationTranscript } from '../components/conversation/ConversationTranscript.js';
@@ -45,19 +51,18 @@ export function ChatView() {
     selectRun,
     openCase,
     dispatchResult,
-    deleteRun,
     refreshEngineModels,
     setView,
   } = useStudio();
 
-  const { copyToClipboard, showToast } = useInteraction();
+  const { copyToClipboard } = useInteraction();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const permissionAllowRef = useRef<HTMLButtonElement | null>(null);
 
   const workspaces = config?.workspaces ?? [];
-  const agents = config?.agents ?? [];
+  const agents = useMemo(() => (config?.agents ?? []).filter((a) => a.status === 'valid'), [config]);
 
-  const [newAgentId, setNewAgentId] = useState<string>('researcher');
+  const [newAgentId, setNewAgentId] = useState<string>(ASSISTANT_AGENT_ID);
   const [newEngine, setNewEngine] = useState<EngineId | ''>('');
   const [newModel, setNewModel] = useState<string>('');
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -70,7 +75,6 @@ export function ChatView() {
   const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
   const [busyAction, setBusyAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<RunId | null>(null);
 
   const chatRuns = useMemo(
     () => [...runs].filter((r) => r.origin.kind === 'chat').sort((a, b) => b.updatedAtMs - a.updatedAtMs),
@@ -84,14 +88,29 @@ export function ChatView() {
 
   const effectiveRunId = activeRunId ?? chatRuns[0]?.id ?? null;
   const effectiveWsId = (activeWorkspaceId || workspaces[0]?.id || '') as WorkspaceId | '';
-  const selectedNewAgent = agents.find((a) => a.id === newAgentId);
-  const effectiveEngine = (newEngine || selectedNewAgent?.config?.engine || 'codex') as EngineId;
+  const resolvedNewAgentId = agents.some((a) => a.id === newAgentId)
+    ? newAgentId
+    : (agents[0]?.id ?? ASSISTANT_AGENT_ID);
+  const selectedNewAgent = agents.find((a) => a.id === resolvedNewAgentId);
+  const assistantDisplayName = config?.settings.assistant?.name?.trim() || '统筹助理';
+  const defaultEngineForAgent = (
+    resolvedNewAgentId === ASSISTANT_AGENT_ID
+      ? (config?.settings.assistant?.engine ?? config?.settings.defaultEngine ?? 'codex')
+      : (selectedNewAgent?.config?.engine ?? config?.settings.defaultEngine ?? 'codex')
+  ) as EngineId;
+  const effectiveEngine = (newEngine || defaultEngineForAgent) as EngineId;
   const effectiveEngineMeta = engines.find((e) => e.id === effectiveEngine);
   const effectiveEngineAliases = config?.settings.engines[effectiveEngine]?.aliases;
   const effectiveEngineDefaults = config?.engineDefaults?.[effectiveEngine];
 
   useEffect(() => {
-    if (agents.length > 0 && !agents.some((a) => a.id === newAgentId)) {
+    if (agents.length === 0) {
+      if (newAgentId !== ASSISTANT_AGENT_ID) {
+        setNewAgentId(ASSISTANT_AGENT_ID);
+      }
+      return;
+    }
+    if (!agents.some((a) => a.id === newAgentId)) {
       setNewAgentId(agents[0]!.id);
     }
   }, [agents, newAgentId]);
@@ -176,15 +195,19 @@ export function ChatView() {
       return null;
     }
     const rid = asRunId(`chat-${Date.now().toString(36)}`);
-    const agEntry = agents.find((a) => a.id === newAgentId);
-    const title = `${agEntry?.config?.name ?? newAgentId} 单聊`;
+    const agEntry = agents.find((a) => a.id === resolvedNewAgentId);
+    const agentLabel =
+      resolvedNewAgentId === ASSISTANT_AGENT_ID
+        ? assistantDisplayName
+        : (agEntry?.config?.name ?? resolvedNewAgentId);
+    const title = `${agentLabel} 单聊`;
     setBusyAction(true);
     setActionError(null);
     try {
       const res = await dispatchResult({
         type: 'run.create',
         runId: rid,
-        agentId: asAgentId(newAgentId),
+        agentId: asAgentId(resolvedNewAgentId),
         workspaceId: effectiveWsId,
         title,
         ...(newEngine ? { engine: newEngine } : {}),
@@ -258,23 +281,6 @@ export function ChatView() {
         setActionError(`关闭失败（${res.error.code}）：${res.error.message}`);
       }
       await fetchRunDetail(runDetail.id);
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleDeleteRun = async (runId: RunId) => {
-    setBusyAction(true);
-    setActionError(null);
-    try {
-      const res = await deleteRun(runId);
-      if (!res.ok) {
-        setActionError(`删除会话失败（${res.error.code}）：${res.error.message}`);
-        return;
-      }
-      setConfirmDeleteRunId(null);
-      if (runDetail?.id === runId) setRunDetail(null);
-      showToast('已删除单聊会话');
     } finally {
       setBusyAction(false);
     }
@@ -531,12 +537,15 @@ export function ChatView() {
                     <span className="muted">智能体</span>
                     <select
                       data-testid="chat-new-agent-select"
-                      value={newAgentId}
+                      value={resolvedNewAgentId}
                       onChange={(e) => {
                         setNewAgentId(e.target.value);
                         setNewModel('');
                       }}
                     >
+                      {agents.length === 0 && (
+                        <option value={ASSISTANT_AGENT_ID}>{assistantDisplayName} (内置)</option>
+                      )}
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.config?.name ?? a.id} ({a.config?.engine ?? a.status})
@@ -668,37 +677,6 @@ export function ChatView() {
                 >
                   关闭对话
                 </button>
-                {confirmDeleteRunId === runDetail.id ? (
-                  <>
-                    <button
-                      type="button"
-                      className="danger"
-                      data-testid="chat-delete-confirm-btn"
-                      disabled={busyAction}
-                      onClick={() => void handleDeleteRun(runDetail.id)}
-                    >
-                      确认删除
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="chat-delete-cancel-btn"
-                      disabled={busyAction}
-                      onClick={() => setConfirmDeleteRunId(null)}
-                    >
-                      取消
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="danger"
-                    data-testid="chat-delete-btn"
-                    disabled={busyAction}
-                    onClick={() => setConfirmDeleteRunId(runDetail.id)}
-                  >
-                    删除会话
-                  </button>
-                )}
               </div>
             </header>
 

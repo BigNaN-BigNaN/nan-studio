@@ -1,5 +1,6 @@
 import { getWorkspaceDisplayName, type WorkspaceConfig, type WorkspaceId } from '@nan-studio/protocol';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import {
   buildStatusGroupedSidebar,
@@ -55,7 +56,9 @@ export function UnifiedTaskSidebar({
   onOpenWorkspaceSettings,
   onCollapse,
 }: UnifiedTaskSidebarProps) {
-  const { cases, works, runs, inbox, leases, config, dispatchResult } = useStudio();
+  const { cases, works, runs, inbox, leases, config, dispatchResult, deleteRun, deleteWork, deleteCase } =
+    useStudio();
+  const { showToast } = useInteraction();
   const [prefs, setPrefs] = useState<SidebarPrefs>(loadSidebarPrefs);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedTag, setSelectedTag] = useState('');
@@ -63,7 +66,11 @@ export function UnifiedTaskSidebar({
   const [tagPickerKey, setTagPickerKey] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [pinningKeys, setPinningKeys] = useState<Record<string, boolean>>({});
+  const [pendingDeleteItem, setPendingDeleteItem] = useState<UnifiedTaskItem | null>(null);
+  const [deletingTask, setDeletingTask] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const settingsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const confirmDeleteBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const workspaces: readonly WorkspaceConfig[] = config?.workspaces ?? [];
   const wsMap = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
@@ -142,6 +149,115 @@ export function UnifiedTaskSidebar({
     }
   };
 
+  const handleConfirmDelete = useCallback(async () => {
+    if (!pendingDeleteItem || deletingTask) return;
+    const target = pendingDeleteItem;
+    setDeletingTask(true);
+    setDeleteError(null);
+    try {
+      const res =
+        target.kind === 'case'
+          ? await deleteCase(target.id)
+          : target.kind === 'work'
+            ? await deleteWork(target.id)
+            : await deleteRun(target.id);
+      if (!res.ok) {
+        setDeleteError(res.error.message);
+        showToast(`删除失败：${res.error.message}`);
+        return;
+      }
+      setPendingDeleteItem(null);
+      setDeleteError(null);
+      showToast(`已删除${KIND_TITLE[target.kind]}「${target.title}」`);
+    } finally {
+      setDeletingTask(false);
+    }
+  }, [pendingDeleteItem, deletingTask, deleteCase, deleteWork, deleteRun, showToast]);
+
+  const handleConfirmDeleteRef = useRef(handleConfirmDelete);
+  handleConfirmDeleteRef.current = handleConfirmDelete;
+
+  useEffect(() => {
+    if (!pendingDeleteItem) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        confirmDeleteBtnRef.current?.focus();
+      });
+    });
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.repeat) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!deletingTask) {
+          setPendingDeleteItem(null);
+          setDeleteError(null);
+        }
+        return;
+      }
+      if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!deletingTask) {
+          void handleConfirmDeleteRef.current();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+    };
+  }, [pendingDeleteItem, deletingTask]);
+
+  useRegisterContextMenuProvider('unified-task-sidebar', (req) => {
+    if (req.target.kind !== 'sidebar-task') return null;
+    const target = req.target;
+    const item = allItems.find((it) => it.kind === target.taskKind && it.id === target.id);
+    if (!item) return null;
+    return [
+      {
+        kind: 'item',
+        id: 'sidebar-task-open',
+        label: '打开',
+        onSelect: () => onSelectTask(item),
+      },
+      {
+        kind: 'item',
+        id: 'sidebar-task-rename',
+        label: '重命名',
+        onSelect: () => setEditingKey(item.key),
+      },
+      {
+        kind: 'item',
+        id: 'sidebar-task-pin',
+        label: item.pinned ? '取消持续关注' : '持续关注',
+        onSelect: () => {
+          void handleTogglePin(item);
+        },
+      },
+      {
+        kind: 'separator',
+        id: 'sidebar-task-sep-delete',
+      },
+      {
+        kind: 'item',
+        id: 'sidebar-task-delete',
+        label: `删除${KIND_TITLE[item.kind]}`,
+        danger: true,
+        onSelect: () => {
+          setDeleteError(null);
+          setPendingDeleteItem(item);
+        },
+      },
+    ];
+  });
+
   const toggleGroupCollapsed = (groupId: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
   };
@@ -156,6 +272,9 @@ export function UnifiedTaskSidebar({
       <div
         key={item.key}
         data-testid={`sidebar-task-${item.kind}-${item.id}`}
+        data-cm-type="sidebar-task"
+        data-cm-kind={item.kind}
+        data-cm-id={item.id}
         data-active={isActive ? 'true' : 'false'}
         data-bucket={item.bucket}
         className={`ns-task-row ${isActive ? 'active' : ''}`}
@@ -456,6 +575,64 @@ export function UnifiedTaskSidebar({
           工作区管理与别名 ({workspaces.length})
         </button>
       </div>
+
+      {pendingDeleteItem && (
+        <div className="modal-backdrop" data-testid="sidebar-delete-confirm-modal">
+          <button
+            type="button"
+            className="modal-scrim-btn"
+            aria-label="取消删除"
+            onClick={() => {
+              if (!deletingTask) {
+                setPendingDeleteItem(null);
+                setDeleteError(null);
+              }
+            }}
+          />
+          <div
+            className="card col"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`确认删除${KIND_TITLE[pendingDeleteItem.kind]}`}
+            style={{ width: 'min(420px, 92vw)', gap: 12, zIndex: 1 }}
+          >
+            <div className="section-title" style={{ fontSize: 15 }}>
+              确认删除{KIND_TITLE[pendingDeleteItem.kind]}
+            </div>
+            <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+              确定要删除「{pendingDeleteItem.title}」吗？删除后将无法恢复。
+            </div>
+            {deleteError && (
+              <div className="notice-banner error" data-testid="sidebar-delete-error">
+                {deleteError}
+              </div>
+            )}
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                data-testid="sidebar-delete-cancel-btn"
+                disabled={deletingTask}
+                onClick={() => {
+                  setPendingDeleteItem(null);
+                  setDeleteError(null);
+                }}
+              >
+                取消 (Esc)
+              </button>
+              <button
+                ref={confirmDeleteBtnRef}
+                type="button"
+                className="danger"
+                data-testid="sidebar-delete-confirm-btn"
+                disabled={deletingTask}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deletingTask ? '删除中...' : '确认删除 (Enter)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

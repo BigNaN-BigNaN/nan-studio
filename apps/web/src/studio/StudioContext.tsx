@@ -209,6 +209,7 @@ export interface StudioContextValue {
   dispatch(cmd: AnyCommand): Promise<boolean>;
   dispatchResult(cmd: AnyCommand): Promise<CommandResult<DispatchAck>>;
   deleteRun(runId: RunId): Promise<CommandResult<void>>;
+  deleteWork(workId: WorkId): Promise<CommandResult<void>>;
   deleteCase(caseId: CaseId): Promise<CommandResult<void>>;
   probeEngines(force?: boolean): Promise<readonly EngineStatus[]>;
   refreshEngineModels(engineId: EngineId): Promise<EngineModelsResult | null>;
@@ -653,6 +654,25 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     [refresh],
   );
 
+  const deleteWork = useCallback(
+    async (workId: WorkId): Promise<CommandResult<void>> => {
+      const c = clientRef.current;
+      if (!c?.deleteWork) {
+        return { ok: false, error: { code: 'STORE_UNAVAILABLE', message: '当前客户端不支持删除轻度流' } };
+      }
+      const res = await c.deleteWork(workId);
+      if (res.ok) {
+        setWorks((prev) => prev.filter((w) => w.id !== workId));
+        setActiveWorkId((cur) => (cur === workId ? null : cur));
+        setActiveWork((cur) => (cur?.id === workId ? null : cur));
+        setActiveTask((cur) => (cur?.kind === 'work' && cur.id === workId ? null : cur));
+        await refresh();
+      }
+      return res;
+    },
+    [refresh],
+  );
+
   const deleteCase = useCallback(
     async (caseId: CaseId): Promise<CommandResult<void>> => {
       const c = clientRef.current;
@@ -813,6 +833,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         dispatch,
         dispatchResult,
         deleteRun,
+        deleteWork,
         deleteCase,
         probeEngines,
         refreshEngineModels,

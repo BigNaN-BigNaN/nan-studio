@@ -3,6 +3,11 @@ import { useMemo, useState } from 'react';
 import { IconAlertTriangle } from '../Icons.js';
 import { coalesceParts, groupTurnParts } from './groupTurnParts.js';
 import { MarkdownView } from './MarkdownView.js';
+import {
+  formatOrchestratorPlanForCopy,
+  type ParsedOrchestratorPlan,
+  parseOrchestratorPlanText,
+} from './orchestratorPlanFormat.js';
 import { ThinkingBlock } from './ThinkingBlock.js';
 import { ToolCard } from './ToolCard.js';
 import { ToolGroupCard } from './ToolGroupCard.js';
@@ -20,9 +25,106 @@ export interface AssistantTurnProps {
   readonly engine: EngineId;
   readonly parts: readonly Part[];
   readonly aliases?: Readonly<Record<string, string>>;
+  readonly parseOrchestratorOutput?: boolean;
 }
 
-export function AssistantTurn({ turn, engine, parts, aliases }: AssistantTurnProps) {
+function OrchestratorPlanView({
+  plan,
+  isStreaming,
+}: {
+  readonly plan: ParsedOrchestratorPlan;
+  readonly isStreaming: boolean;
+}) {
+  const showSummaryBanner = Boolean(
+    plan.summary && (plan.actions.length > 0 || plan.replies.length === 0 || plan.streaming),
+  );
+
+  const keyedReplies = useMemo(() => {
+    const seen = new Map<string, number>();
+    return plan.replies.map((md) => {
+      const base = md.slice(0, 32);
+      const count = (seen.get(base) ?? 0) + 1;
+      seen.set(base, count);
+      return { key: `reply-${base}-${count}`, md };
+    });
+  }, [plan.replies]);
+
+  const keyedActions = useMemo(() => {
+    const seen = new Map<string, number>();
+    return plan.actions.map((act) => {
+      const base = `${act.kind}:${act.title}`;
+      const count = (seen.get(base) ?? 0) + 1;
+      seen.set(base, count);
+      return { key: `${base}-${count}`, act };
+    });
+  }, [plan.actions]);
+
+  return (
+    <div className="ns-orch-plan" data-testid="orchestrator-plan-view">
+      {plan.leadingProse && <MarkdownView text={plan.leadingProse} isStreaming={isStreaming} />}
+
+      {showSummaryBanner && plan.summary && (
+        <div className="ns-orch-summary" data-testid="orchestrator-plan-summary">
+          <span className="pill accent">规划结论</span>
+          <span className="ns-orch-summary-text">{plan.summary}</span>
+        </div>
+      )}
+
+      {keyedReplies.map(({ key, md }) => (
+        <MarkdownView key={key} text={md} isStreaming={isStreaming} />
+      ))}
+
+      {keyedActions.length > 0 && (
+        <div className="ns-orch-actions" data-testid="orchestrator-plan-actions">
+          {keyedActions.map(({ key, act }) => (
+            <div key={key} className="ns-orch-action-card">
+              <div className="ns-orch-action-head">
+                <span className="ns-orch-action-badge">
+                  <span aria-hidden="true">{act.icon}</span>
+                  <span>{act.label}</span>
+                </span>
+                <strong className="ns-orch-action-title">{act.title}</strong>
+                {act.meta && act.meta.length > 0 && (
+                  <span className="row" style={{ gap: 4, flexWrap: 'wrap', marginLeft: 'auto' }}>
+                    {act.meta.map((m) => (
+                      <span key={m} className="pill mono">
+                        {m}
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </div>
+              {act.detail && <div className="ns-orch-action-detail muted">{act.detail}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {plan.streaming && plan.replies.length === 0 && !plan.summary && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          正在整理规划方案...
+        </div>
+      )}
+
+      {plan.trailingProse && <MarkdownView text={plan.trailingProse} isStreaming={isStreaming} />}
+
+      {!plan.streaming && (
+        <details className="ns-conv-context-fold ns-orch-raw-fold" data-testid="orchestrator-raw-json-fold">
+          <summary>查看原始规划 JSON</summary>
+          <pre className="ns-conv-context-pre">{plan.rawJson}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
+
+export function AssistantTurn({
+  turn,
+  engine,
+  parts,
+  aliases,
+  parseOrchestratorOutput = false,
+}: AssistantTurnProps) {
   const [copied, setCopied] = useState(false);
   const isStreaming = turn.status === 'running';
 
@@ -32,11 +134,17 @@ export function AssistantTurn({ turn, engine, parts, aliases }: AssistantTurnPro
     const coalesced = coalesceParts(parts);
     const texts = coalesced
       .filter((p): p is Extract<Part, { readonly kind: 'text' }> => p.kind === 'text')
-      .map((p) => p.text)
+      .map((p) => {
+        if (parseOrchestratorOutput) {
+          const parsedPlan = parseOrchestratorPlanText(p.text, { isStreaming });
+          if (parsedPlan) return formatOrchestratorPlanForCopy(parsedPlan);
+        }
+        return p.text;
+      })
       .filter((t) => t.trim().length > 0);
     if (texts.length > 0) return texts.join('\n\n');
     return turn.summary ?? '';
-  }, [parts, turn.summary]);
+  }, [parts, turn.summary, parseOrchestratorOutput, isStreaming]);
 
   const aliasHint = useMemo(() => {
     if (!aliases || !turn.model) return null;
@@ -120,6 +228,12 @@ export function AssistantTurn({ turn, engine, parts, aliases }: AssistantTurnPro
           }
           if (p.kind === 'text') {
             if (!p.text.trim()) return null;
+            if (parseOrchestratorOutput) {
+              const parsedPlan = parseOrchestratorPlanText(p.text, { isStreaming });
+              if (parsedPlan) {
+                return <OrchestratorPlanView key={segKey} plan={parsedPlan} isStreaming={isStreaming} />;
+              }
+            }
             return <MarkdownView key={segKey} text={p.text} isStreaming={isStreaming} />;
           }
           if (p.kind === 'log') {

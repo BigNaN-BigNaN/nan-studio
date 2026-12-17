@@ -36,6 +36,19 @@ export function renderDiffLines(patchText: string) {
   });
 }
 
+const LEASE_STATUS_LABELS: Readonly<Record<string, string>> = {
+  requested: '申请中',
+  waiting_slot: '等待槽位',
+  mounting: '挂载中',
+  mounted: '已挂载',
+  syncing: '同步中',
+  landing: '合回中',
+  conflict: '合回冲突',
+  releasing: '释放中',
+  released: '已释放',
+  failed: '失败',
+};
+
 export interface DiffPanelSectionProps {
   readonly work: WorkState | null;
   readonly lease: LeaseSummary | null;
@@ -59,12 +72,23 @@ export function DiffPanelSection({
   const [diffError, setDiffError] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('需要调整');
   const [landConfirming, setLandConfirming] = useState(false);
+  const [releaseConfirming, setReleaseConfirming] = useState(false);
+  const [leaseBusy, setLeaseBusy] = useState(false);
   const [leaseOpError, setLeaseOpError] = useState<string | null>(null);
   const diffReqIdRef = useRef(0);
 
   const leaseId = lease?.id ?? null;
   const leaseStatus = lease?.status ?? null;
   const workId = work?.id ?? null;
+
+  const prevLeaseIdRef = useRef<LeaseId | null>(leaseId);
+  useEffect(() => {
+    if (prevLeaseIdRef.current === leaseId) return;
+    prevLeaseIdRef.current = leaseId;
+    setLandConfirming(false);
+    setReleaseConfirming(false);
+    setLeaseOpError(null);
+  }, [leaseId]);
 
   const loadDiffStage1 = useCallback(async () => {
     const reqId = ++diffReqIdRef.current;
@@ -129,20 +153,48 @@ export function DiffPanelSection({
 
   const handleConfirmLand = async () => {
     if (!leaseId) return;
+    setLeaseBusy(true);
     setLeaseOpError(null);
-    const lRes = await client.getLease(leaseId);
-    const seenSeq = lRes.ok ? lRes.value.lastSeq : 1;
-    const res = await client.dispatch({
-      type: 'lease.land',
-      leaseId,
-      seenSeq,
-      releaseAfter: true,
-    });
-    if (!res.ok) {
-      setLeaseOpError(res.error.message);
+    try {
+      const lRes = await client.getLease(leaseId);
+      const seenSeq = lRes.ok ? lRes.value.lastSeq : 1;
+      const res = await client.dispatch({
+        type: 'lease.land',
+        leaseId,
+        seenSeq,
+        releaseAfter: true,
+      });
+      if (!res.ok) {
+        setLeaseOpError(res.error.message);
+      }
+      setLandConfirming(false);
+      await refresh();
+    } finally {
+      setLeaseBusy(false);
     }
-    setLandConfirming(false);
-    await refresh();
+  };
+
+  const handleConfirmRelease = async () => {
+    if (!leaseId) return;
+    setLeaseBusy(true);
+    setLeaseOpError(null);
+    try {
+      const lRes = await client.getLease(leaseId);
+      const seenSeq = lRes.ok ? lRes.value.lastSeq : (lease?.lastSeq ?? 1);
+      const res = await client.dispatch({
+        type: 'lease.release',
+        leaseId,
+        seenSeq,
+        dirty: 'discard',
+      });
+      if (!res.ok) {
+        setLeaseOpError(res.error.message);
+      }
+      setReleaseConfirming(false);
+      await refresh();
+    } finally {
+      setLeaseBusy(false);
+    }
   };
 
   const awaitingGateNode = work
@@ -278,13 +330,15 @@ export function DiffPanelSection({
       {lease && (
         <div className="card-subtle col" data-testid="lease-panel">
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong className="mono">Lease: {lease.id}</strong>
-            <span className={`pill ${lease.status === 'mounted' ? 'accent' : ''}`}>{lease.status}</span>
+            <strong className="mono">Worktree 租约：{lease.id}</strong>
+            <span className={`pill ${lease.status === 'mounted' ? 'wait' : ''}`}>
+              {LEASE_STATUS_LABELS[lease.status] ?? lease.status}
+            </span>
           </div>
           {leaseOpError && <span className="pill red">{leaseOpError}</span>}
           <button
             type="button"
-            disabled={lease.status !== 'mounted'}
+            disabled={lease.status !== 'mounted' || leaseBusy}
             onClick={() =>
               void dispatch({
                 type: 'lease.sync',
@@ -299,8 +353,11 @@ export function DiffPanelSection({
             type="button"
             className="land-trigger"
             data-testid="lease-land-btn"
-            disabled={lease.status !== 'mounted'}
-            onClick={() => setLandConfirming(true)}
+            disabled={lease.status !== 'mounted' || leaseBusy}
+            onClick={() => {
+              setReleaseConfirming(false);
+              setLandConfirming(true);
+            }}
           >
             <IconAlertTriangle />
             <span>合回 Land...</span>
@@ -318,11 +375,52 @@ export function DiffPanelSection({
                   type="button"
                   className="danger"
                   data-testid="lease-land-confirm-btn"
+                  disabled={leaseBusy}
                   onClick={() => void handleConfirmLand()}
                 >
-                  确认合回 (Land)
+                  {leaseBusy ? '合回中...' : '确认合回 (Land)'}
                 </button>
-                <button type="button" onClick={() => setLandConfirming(false)}>
+                <button type="button" disabled={leaseBusy} onClick={() => setLandConfirming(false)}>
+                  取消
+                </button>
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            className="danger"
+            data-testid="lease-release-btn"
+            disabled={
+              lease.status === 'released' ||
+              lease.status === 'landing' ||
+              lease.status === 'syncing' ||
+              leaseBusy
+            }
+            onClick={() => {
+              setLandConfirming(false);
+              setReleaseConfirming(true);
+            }}
+          >
+            释放 Worktree（不合回）
+          </button>
+          {releaseConfirming && (
+            <div className="land-confirm-box" data-testid="lease-release-confirm-box">
+              <strong>确认释放 Worktree（不合回）</strong>
+              <span className="muted">
+                将直接丢弃 <span className="mono">{lease.id}</span> 中的未合回改动并移除该 Worktree
+                目录，不会修改主分支。
+              </span>
+              <div className="row">
+                <button
+                  type="button"
+                  className="danger"
+                  data-testid="lease-release-confirm-btn"
+                  disabled={leaseBusy}
+                  onClick={() => void handleConfirmRelease()}
+                >
+                  {leaseBusy ? '释放中...' : '确认释放并丢弃'}
+                </button>
+                <button type="button" disabled={leaseBusy} onClick={() => setReleaseConfirming(false)}>
                   取消
                 </button>
               </div>

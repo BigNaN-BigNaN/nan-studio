@@ -404,6 +404,12 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
+  async deleteWork(workId: WorkId): Promise<CommandResult<void>> {
+    const res = await this.requestRaw('DELETE', `/api/works/${encodeURIComponent(workId)}`);
+    if (!res.ok) return res;
+    return ok(undefined);
+  }
+
   getRun(runId: RunId): Promise<CommandResult<RunState>> {
     return this.requestJson('GET', `/api/runs/${encodeURIComponent(runId)}`, {
       map: (raw) => unwrapField<RunState>(raw, 'state'),

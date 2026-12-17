@@ -624,13 +624,19 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('assistant-chat-send-btn').click();
     await page.waitForTimeout(500);
 
-    // Delete active Case via Web toolbar button and verify removal
+    // Delete active Case via left sidebar right-click menu + Enter confirmation and verify removal
     const bugfixCid = (await client.listCases()).ok
       ? ((await client.listCases()) as { ok: true; value: readonly { id: string }[] }).value.at(0)?.id
       : undefined;
-    await page.getByTestId('case-delete-btn').click();
-    await page.getByTestId('case-delete-confirm-btn').click();
-    await page.waitForTimeout(400);
+    expect(bugfixCid).toBeTruthy();
+    await page
+      .getByTestId(`sidebar-task-case-${bugfixCid}`)
+      .click({ button: 'right', position: { x: 24, y: 14 } });
+    await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
+    await page.getByTestId('cm-item-sidebar-task-delete').click();
+    await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'visible' });
+    await page.keyboard.press('Enter');
+    await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'hidden' });
     const casesAfterDelete = await client.listCases();
     expect(casesAfterDelete.ok).toBe(true);
     if (casesAfterDelete.ok && bugfixCid) {
