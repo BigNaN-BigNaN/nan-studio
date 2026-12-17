@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-refactor-auto",
+  "name": "NaN-Studio 全自动定期重构流",
+  "profile": "lite",
+  "description": "无人工卡点：架构只读体检提案 → 核心/Web 小步重构 → pnpm check 硬门禁 → 架构复核 → 按需视觉走查",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "audit",
+      "kind": "task",
+      "name": "代码体检与小步重构提案",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-architect",
+        "prompt": {
+          "template": "请执行**模式 A-2（定期代码体检与小步重构提案）**，严禁修改任何业务源码。结合以下范围与侧重，仅输出 1–3 个高收益、低风险、可独立验证的小步重构提案及 AC-1..n（无需等待人工确认）。\n\n## 本轮体检指令\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "refactor_core",
+      "kind": "task",
+      "name": "核心包小步重构",
+      "contextFrom": ["audit"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "请严格按以下重构提案执行涉及 `packages/*`、`apps/cli`、`scripts/*` 的小步重构（严禁改无关代码或改变业务语义；无核心重构项则直接回复「无核心改动，跳过」），完成后运行 `pnpm test:affected` 与 `pnpm check`。\n\n## 重构提案\n{{inputs.audit.summary}}"
+        }
+      }
+    },
+    {
+      "id": "refactor_web",
+      "kind": "task",
+      "name": "Web 展示层小步重构",
+      "contextFrom": ["audit", "refactor_core"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "请严格按以下重构提案执行涉及 `apps/web` 的小步重构（无前端重构项则直接回复「无前端改动，跳过」），完成后运行 `pnpm check` 并用 `pnpm ux:shot` 核验界面无回归。\n\n## 重构提案\n{{inputs.audit.summary}}\n\n## 核心重构报告\n{{inputs.refactor_core.summary}}"
+        }
+      }
+    },
+    {
+      "id": "gate_check",
+      "kind": "task",
+      "name": "确定性工程门禁 (pnpm check)",
+      "executor": {
+        "kind": "sys_op",
+        "op": "proc.shellExec",
+        "args": {
+          "command": "pnpm check"
+        }
+      }
+    },
+    {
+      "id": "arch_recheck",
+      "kind": "task",
+      "name": "重构后架构与边界复核",
+      "contextFrom": ["audit", "refactor_core", "refactor_web"],
+      "session": {
+        "firstRun": {
+          "continueFrom": "audit"
+        }
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-architect",
+        "prompt": {
+          "template": "请执行**模式 B（重构后架构与边界复核）**，对照 `git diff` 核验改动是否严格收敛、7+3 边界与纯净度是否改善，并明确标注是否触及 `apps/web` 需要视觉走查，末行输出 VERDICT。\n\n## 原始提案\n{{inputs.audit.summary}}\n\n## 核心重构报告\n{{inputs.refactor_core.summary}}\n\n## Web 重构报告\n{{inputs.refactor_web.summary}}"
+        }
+      }
+    },
+    {
+      "id": "visual_spot_check",
+      "kind": "task",
+      "name": "按需视觉联动走查",
+      "contextFrom": ["audit", "refactor_web", "arch_recheck"],
+      "delivery": true,
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-visual-qa",
+        "prompt": {
+          "template": "请先核对重构报告与架构复核结论：若本次重构不涉及 `apps/web` 前端界面，直接回复「无前端改动，跳过视觉验收」并在末行输出 `VERDICT: APPROVE`；若涉及前端，运行 `pnpm ux:shot` 看图核验无视觉回归并输出 VERDICT。\n\n## 重构提案\n{{inputs.audit.summary}}\n\n## Web 重构报告\n{{inputs.refactor_web.summary}}\n\n## 架构复核结论\n{{inputs.arch_recheck.summary}}"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "结束"
+    }
+  ],
+  "edges": [
+    { "from": "start", "to": "audit" },
+    { "from": "audit", "to": "refactor_core" },
+    { "from": "refactor_core", "to": "refactor_web" },
+    { "from": "refactor_web", "to": "gate_check" },
+    { "from": "gate_check", "to": "arch_recheck" },
+    { "from": "arch_recheck", "to": "visual_spot_check" },
+    { "from": "visual_spot_check", "to": "end" }
+  ]
+}

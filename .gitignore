@@ -4,6 +4,9 @@ dist-release/
 dist-types/
 *.tsbuildinfo
 .nan-studio/runtime/
+.ns/ux-shots/
+.ns/synced-assets/
+.ns/attachments/
 coverage/
 playwright-report/
 test-results/

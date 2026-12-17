@@ -35,6 +35,8 @@
     "test:all": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm check:boundaries && pnpm test:fast",
     "build:release": "tsx scripts/build-release.ts",
+    "ux:shot": "tsx scripts/ux-shot.ts",
+    "git:commit": "tsx scripts/git-safe-commit.ts",
     "release:preflight": "tsx scripts/release-preflight.ts",
     "release:pack": "pnpm build:release && pnpm release:preflight --skip-check --skip-build",
     "nan": "tsx apps/cli/src/main.ts",

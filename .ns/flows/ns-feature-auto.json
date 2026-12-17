@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-feature-auto",
+  "name": "NaN-Studio 全自动日常开发流",
+  "profile": "lite",
+  "description": "无人工卡点：产品规划 → 架构契约 → 核心/Web 实现 → 代码审查 + 视觉验收 → 问题修复 → 视觉复核 → pnpm check 硬门禁",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "plan",
+      "kind": "task",
+      "name": "产品规格与 AC",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-product",
+        "prompt": {
+          "template": "请按角色规范将以下需求收敛为最小闭环产品规格与可客观验收的 AC-1..n（遇分歧直接按推荐默认值拍板，无人工确认环节）。\n\n## 原始需求\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "arch",
+      "kind": "task",
+      "name": "架构契约与分层落位",
+      "contextFrom": ["plan"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-architect",
+        "prompt": {
+          "template": "请执行**模式 A-1（新需求架构与契约设计）**，严禁修改任何业务源码。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}"
+        }
+      }
+    },
+    {
+      "id": "impl_core",
+      "kind": "task",
+      "name": "核心逻辑实现与单测",
+      "contextFrom": ["plan", "arch"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "请按产品规格与架构契约完成核心包/CLI 实现与单测（若无核心改动请直接回复「无核心改动，跳过」），完成后运行 `pnpm test:affected` 与 `pnpm check` 并输出交付报告。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约与改动清单\n{{inputs.arch.summary}}"
+        }
+      }
+    },
+    {
+      "id": "impl_web",
+      "kind": "task",
+      "name": "Web UI 实现与截图自检",
+      "contextFrom": ["plan", "arch", "impl_core"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "请按产品规格、架构契约与核心实现完成 `apps/web` 展示层实现与截图自检（若无前端改动请直接回复「无前端改动，跳过」）。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
+        }
+      }
+    },
+    {
+      "id": "code_review",
+      "kind": "task",
+      "name": "代码与契约审查",
+      "contextFrom": ["plan", "arch", "impl_core", "impl_web"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "请对照 `git diff`、产品 AC 与架构契约执行只读代码审查，严禁修改任何业务代码，输出问题清单 R-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心开发交付\n{{inputs.impl_core.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+        }
+      }
+    },
+    {
+      "id": "visual_qa",
+      "kind": "task",
+      "name": "视觉验收审计",
+      "contextFrom": ["plan", "impl_web"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-visual-qa",
+        "prompt": {
+          "template": "请审查本次前端改动（无 `apps/web` 改动直接跳过并在末行输出 `VERDICT: APPROVE`），基于 `pnpm ux:shot` 真实截图逐条判定前端 AC 并输出问题清单 V-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+        }
+      }
+    },
+    {
+      "id": "fix_core",
+      "kind": "task",
+      "name": "核心审查问题修复",
+      "contextFrom": ["code_review"],
+      "session": {
+        "firstRun": {
+          "continueFrom": "impl_core"
+        }
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "请检查代码审查结论：若存在涉及核心包/CLI 的阻塞或高优问题，逐条修复并重跑 `pnpm test:affected` 与 `pnpm check`；若已 `VERDICT: APPROVE` 或无核心问题，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}"
+        }
+      }
+    },
+    {
+      "id": "fix_web",
+      "kind": "task",
+      "name": "前端与视觉问题修复",
+      "contextFrom": ["code_review", "visual_qa"],
+      "session": {
+        "firstRun": {
+          "continueFrom": "impl_web"
+        }
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "请检查代码审查与视觉验收结论：若有涉及 `apps/web` 的代码缺陷或 P0/P1 视觉问题，逐条修复、重跑 `pnpm check` 与 `pnpm ux:shot` 并看图自检；若均已 `VERDICT: APPROVE` 或无前端待修项，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}\n\n## 视觉验收结论\n{{inputs.visual_qa.summary}}"
+        }
+      }
+    },
+    {
+      "id": "visual_recheck",
+      "kind": "task",
+      "name": "视觉修复复核",
+      "contextFrom": ["plan", "visual_qa", "fix_web"],
+      "session": {
+        "firstRun": {
+          "continueFrom": "visual_qa"
+        }
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-visual-qa",
+        "prompt": {
+          "template": "请执行视觉修复后复核：若上一轮已跳过/通过且本轮无前端改动，直接回复「无需复核，保持通过」并在末行输出 `VERDICT: APPROVE`；否则重新核验新截图，逐条核销 V-1..n 并检查有无回归，末行输出 VERDICT。\n\n## 产品 AC\n{{inputs.plan.summary}}\n\n## 上一轮视觉清单\n{{inputs.visual_qa.summary}}\n\n## Web 修复汇报\n{{inputs.fix_web.summary}}"
+        }
+      }
+    },
+    {
+      "id": "gate_check",
+      "kind": "task",
+      "name": "确定性工程门禁 (pnpm check)",
+      "delivery": true,
+      "executor": {
+        "kind": "sys_op",
+        "op": "proc.shellExec",
+        "args": {
+          "command": "pnpm check"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "结束"
+    }
+  ],
+  "edges": [
+    { "from": "start", "to": "plan" },
+    { "from": "plan", "to": "arch" },
+    { "from": "arch", "to": "impl_core" },
+    { "from": "impl_core", "to": "impl_web" },
+    { "from": "impl_web", "to": "code_review" },
+    { "from": "code_review", "to": "visual_qa" },
+    { "from": "visual_qa", "to": "fix_core" },
+    { "from": "fix_core", "to": "fix_web" },
+    { "from": "fix_web", "to": "visual_recheck" },
+    { "from": "visual_recheck", "to": "gate_check" },
+    { "from": "gate_check", "to": "end" }
+  ]
+}
