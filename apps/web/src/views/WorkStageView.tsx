@@ -324,7 +324,6 @@ export function WorkStageView() {
                 agents={config?.agents ?? EMPTY_AGENTS}
                 workState={activeWork}
                 selectedNodeId={selectedNodeId}
-                showDoubleClickHint
                 onSelectNode={(nid) => setSelectedNodeId(nid)}
                 onDoubleClickNode={(nid) => openNodeModal(nid, 'conversation')}
               />
@@ -341,11 +340,6 @@ export function WorkStageView() {
                         selectedNodeState?.status ??
                         'pending'}
                     </span>
-                    {(selectedPlanNode.kind === 'task' || selectedPlanNode.kind === 'gate') && (
-                      <span className="muted" style={{ fontSize: 11.5 }}>
-                        双击查看对话
-                      </span>
-                    )}
                   </div>
                   <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                     {selectedPlanNode.kind === 'gate' && selectedNodeState?.status === 'awaiting' && (
@@ -420,8 +414,7 @@ export function WorkStageView() {
                 <>
                   <div className="row muted mono" style={{ fontSize: 12, gap: 8, flexWrap: 'wrap' }}>
                     <span>
-                      步骤进度 {completedCount}/{totalStepCount} · 单击选中节点 ·
-                      双击任务/门禁节点查看对话与审批
+                      步骤进度 {completedCount}/{totalStepCount}
                     </span>
                   </div>
                   <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>

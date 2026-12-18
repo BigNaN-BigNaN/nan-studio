@@ -707,6 +707,7 @@ export function LiteFlowEditorModal({
                   setHasCustomLayout(true);
                 }}
                 onConnect={handleConnect}
+                onDeleteNode={handleDeleteNode}
                 onDeleteEdge={handleDeleteEdge}
                 onQuickAdd={handleQuickAdd}
                 onAutoLayout={() => {
@@ -758,7 +759,10 @@ export function LiteFlowEditorModal({
                   <strong>轻度流规则提示</strong>
                   <span className="muted">· 支持 start / end / task / gate / fork / join</span>
                   <span className="muted">· 支持 Gate 人工打回边（回跳到上游支配任务）</span>
-                  <span className="muted">· 拖拽节点右侧圆点到目标节点即可连线；点击连线可删除</span>
+                  <span className="muted">· 拖拽节点右侧圆点到目标节点即可连线</span>
+                  <span className="muted">
+                    · 右键画布空白处可新增节点或整理布局；右键节点/连线可编辑或删除
+                  </span>
                   <span className="muted">· 禁用 branch、loop 循环与黑板变量</span>
                 </div>
               </div>
