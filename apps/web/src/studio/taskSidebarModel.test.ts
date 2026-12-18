@@ -378,18 +378,419 @@ describe('taskSidebarModel', () => {
     expect(items.some((i) => i.id === childWorkId)).toBe(false);
     expect(items.map((i) => i.id)).toEqual([cid, standaloneWorkId]);
 
-    // Case deduplicates: 1 gate (pendingAttentionCount=1 & gateCount=1 -> max 1) + 1 permission + 1 lease = 3
+    // Case deduplicates: 1 gate (pendingAttentionCount=1 & gateCount=1 -> max 1) + 1 permission = 2.
+    // Mounted lease on awaiting_approval child work is NOT counted as pending merge.
     const caseItem = items.find((i) => i.id === cid);
     expect(caseItem?.bucket).toBe('waiting');
-    expect(caseItem?.attentionCount).toBe(3);
+    expect(caseItem?.attentionCount).toBe(2);
     expect(caseItem?.attentionText).toContain('1 项门禁待审批');
     expect(caseItem?.attentionText).toContain('1 项授权待确认');
-    expect(caseItem?.attentionText).toContain('1 个分支待合并');
+    expect(caseItem?.attentionText).not.toContain('分支待合并');
 
     // Standalone work surfaces awaiting_permission run cleanly
     const standaloneItem = items.find((i) => i.id === standaloneWorkId);
     expect(standaloneItem?.bucket).toBe('waiting');
     expect(standaloneItem?.statusLabel).toBe('待授权');
     expect(standaloneItem?.attentionCount).toBe(1);
+  });
+
+  it('keeps active Case with +0 ahead own lease and running child work in active with attentionCount=0', () => {
+    const cid = asCaseId('case-active-clean');
+    const childWorkId = asWorkId('work-child-running');
+    const activeCase: CaseSummary = {
+      id: cid,
+      title: '活跃推进中规划图',
+      status: 'active',
+      workspaceId: ws1.id,
+      canvasIsolation: 'parallel',
+      nodeCount: 2,
+      draftCount: 0,
+      lastSeq: 5,
+      updatedAtMs: 7000,
+    };
+    const runningChild: WorkSummary = {
+      id: childWorkId,
+      title: '执行中子工作',
+      status: 'running',
+      workspaceId: ws1.id,
+      caseId: cid,
+      flowProfile: 'lite',
+      activeNodeNames: ['implement'],
+      lastSeq: 3,
+      updatedAtMs: 7000,
+    };
+    const leasesList: readonly LeaseSummary[] = [
+      {
+        id: asLeaseId('lease-case-clean'),
+        owner: { kind: 'case', caseId: cid },
+        workspaceId: ws1.id,
+        strategy: 'worktree',
+        status: 'mounted',
+        ahead: 0,
+        dirty: false,
+        lastSeq: 1,
+        updatedAtMs: 7000,
+      },
+      {
+        id: asLeaseId('lease-child-running'),
+        owner: { kind: 'work', workId: childWorkId },
+        workspaceId: ws1.id,
+        strategy: 'worktree',
+        status: 'mounted',
+        ahead: 2,
+        dirty: true,
+        lastSeq: 2,
+        updatedAtMs: 7000,
+      },
+    ];
+
+    const items = buildUnifiedTaskItems({
+      cases: [activeCase],
+      works: [runningChild],
+      runs: [],
+      inbox: [],
+      leases: leasesList,
+    });
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.bucket).toBe('active');
+    expect(items[0]?.statusLabel).toBe('推进中');
+    expect(items[0]?.attentionCount).toBe(0);
+    expect(items[0]?.attentionText).toBeUndefined();
+  });
+
+  it('distinguishes completed child work mergeable lease, conflict/blocked leases, and transient lease statuses', () => {
+    const cidMerge = asCaseId('case-child-merge');
+    const cidConflict = asCaseId('case-conflict');
+    const cidTransient = asCaseId('case-transient');
+    const wDoneAhead = asWorkId('work-done-ahead');
+    const wDoneClean = asWorkId('work-done-clean');
+    const wRunningConflict = asWorkId('work-running-conflict');
+    const wDoneTransient = asWorkId('work-done-transient');
+
+    const items = buildUnifiedTaskItems({
+      cases: [
+        {
+          id: cidMerge,
+          title: '子工作已完成且领先',
+          status: 'active',
+          workspaceId: ws1.id,
+          canvasIsolation: 'parallel',
+          nodeCount: 2,
+          draftCount: 0,
+          lastSeq: 4,
+          updatedAtMs: 8000,
+        },
+        {
+          id: cidConflict,
+          title: '存在冲突分支',
+          status: 'active',
+          workspaceId: ws1.id,
+          canvasIsolation: 'parallel',
+          nodeCount: 2,
+          draftCount: 0,
+          lastSeq: 4,
+          updatedAtMs: 7900,
+        },
+        {
+          id: cidTransient,
+          title: '正在合回或释放中',
+          status: 'active',
+          workspaceId: ws1.id,
+          canvasIsolation: 'parallel',
+          nodeCount: 2,
+          draftCount: 0,
+          lastSeq: 4,
+          updatedAtMs: 7800,
+        },
+      ],
+      works: [
+        {
+          id: wDoneAhead,
+          title: '子工作领先',
+          status: 'completed',
+          workspaceId: ws1.id,
+          caseId: cidMerge,
+          activeNodeNames: [],
+          lastSeq: 2,
+          updatedAtMs: 8000,
+        },
+        {
+          id: wDoneClean,
+          title: '子工作干净无改动',
+          status: 'completed',
+          workspaceId: ws1.id,
+          caseId: cidMerge,
+          activeNodeNames: [],
+          lastSeq: 2,
+          updatedAtMs: 8000,
+        },
+        {
+          id: wRunningConflict,
+          title: '运行中但分支冲突',
+          status: 'running',
+          workspaceId: ws1.id,
+          caseId: cidConflict,
+          activeNodeNames: ['step'],
+          lastSeq: 2,
+          updatedAtMs: 7900,
+        },
+        {
+          id: wDoneTransient,
+          title: '已完成但正在 landing',
+          status: 'completed',
+          workspaceId: ws1.id,
+          caseId: cidTransient,
+          activeNodeNames: [],
+          lastSeq: 2,
+          updatedAtMs: 7800,
+        },
+      ],
+      runs: [],
+      inbox: [],
+      leases: [
+        {
+          id: asLeaseId('l-ahead'),
+          owner: { kind: 'work', workId: wDoneAhead },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'mounted',
+          ahead: 3,
+          dirty: false,
+          lastSeq: 1,
+          updatedAtMs: 8000,
+        },
+        {
+          id: asLeaseId('l-clean'),
+          owner: { kind: 'work', workId: wDoneClean },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'mounted',
+          ahead: 0,
+          dirty: false,
+          lastSeq: 1,
+          updatedAtMs: 8000,
+        },
+        {
+          id: asLeaseId('l-conflict'),
+          owner: { kind: 'work', workId: wRunningConflict },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'conflict',
+          lastSeq: 1,
+          updatedAtMs: 7900,
+        },
+        {
+          id: asLeaseId('l-blocked'),
+          owner: { kind: 'case', caseId: cidConflict },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'blocked',
+          lastSeq: 1,
+          updatedAtMs: 7900,
+        },
+        {
+          id: asLeaseId('l-landing'),
+          owner: { kind: 'work', workId: wDoneTransient },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'landing',
+          ahead: 2,
+          lastSeq: 1,
+          updatedAtMs: 7800,
+        },
+        {
+          id: asLeaseId('l-syncing'),
+          owner: { kind: 'case', caseId: cidTransient },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'syncing',
+          ahead: 1,
+          lastSeq: 1,
+          updatedAtMs: 7800,
+        },
+      ],
+    });
+
+    const mergeCase = items.find((i) => i.id === cidMerge);
+    expect(mergeCase?.bucket).toBe('waiting');
+    expect(mergeCase?.attentionCount).toBe(1);
+    expect(mergeCase?.attentionText).toBe('1 个分支待合并');
+
+    const conflictCase = items.find((i) => i.id === cidConflict);
+    expect(conflictCase?.bucket).toBe('waiting');
+    expect(conflictCase?.attentionCount).toBe(2);
+    expect(conflictCase?.attentionText).toBe('2 个分支冲突/受阻');
+
+    const transientCase = items.find((i) => i.id === cidTransient);
+    expect(transientCase?.bucket).toBe('active');
+    expect(transientCase?.attentionCount).toBe(0);
+    expect(transientCase?.attentionText).toBeUndefined();
+  });
+
+  it('does not flag running standalone work with mounted lease as waiting, and flags completed mergeable work', () => {
+    const wRunningId = asWorkId('work-standalone-mounted-running');
+    const wDoneDirtyId = asWorkId('work-standalone-mounted-done-dirty');
+    const wDoneCleanId = asWorkId('work-standalone-mounted-done-clean');
+
+    const items = buildUnifiedTaskItems({
+      cases: [],
+      works: [
+        {
+          id: wRunningId,
+          title: '运行中挂载分支',
+          status: 'running',
+          workspaceId: ws1.id,
+          flowProfile: 'lite',
+          activeNodeNames: ['implement'],
+          lastSeq: 2,
+          updatedAtMs: 9000,
+        },
+        {
+          id: wDoneDirtyId,
+          title: '已完成有改动待合并',
+          status: 'completed',
+          workspaceId: ws1.id,
+          flowProfile: 'lite',
+          activeNodeNames: [],
+          lastSeq: 3,
+          updatedAtMs: 8900,
+        },
+        {
+          id: wDoneCleanId,
+          title: '已完成且分支干净',
+          status: 'completed',
+          workspaceId: ws1.id,
+          flowProfile: 'lite',
+          activeNodeNames: [],
+          lastSeq: 3,
+          updatedAtMs: 8800,
+        },
+      ],
+      runs: [],
+      inbox: [],
+      leases: [
+        {
+          id: asLeaseId('l-standalone-run'),
+          owner: { kind: 'work', workId: wRunningId },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'mounted',
+          ahead: 2,
+          dirty: true,
+          lastSeq: 1,
+          updatedAtMs: 9000,
+        },
+        {
+          id: asLeaseId('l-standalone-done-dirty'),
+          owner: { kind: 'work', workId: wDoneDirtyId },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'mounted',
+          ahead: 1,
+          dirty: false,
+          lastSeq: 1,
+          updatedAtMs: 8900,
+        },
+        {
+          id: asLeaseId('l-standalone-done-clean'),
+          owner: { kind: 'work', workId: wDoneCleanId },
+          workspaceId: ws1.id,
+          strategy: 'worktree',
+          status: 'mounted',
+          ahead: 0,
+          dirty: false,
+          lastSeq: 1,
+          updatedAtMs: 8800,
+        },
+      ],
+    });
+
+    const runningItem = items.find((i) => i.id === wRunningId);
+    expect(runningItem?.bucket).toBe('active');
+    expect(runningItem?.statusLabel).toBe('执行中');
+    expect(runningItem?.attentionCount).toBe(0);
+    expect(runningItem?.attentionText).toBe('当前: implement');
+
+    const doneDirtyItem = items.find((i) => i.id === wDoneDirtyId);
+    expect(doneDirtyItem?.bucket).toBe('waiting');
+    expect(doneDirtyItem?.statusLabel).toBe('待拍板');
+    expect(doneDirtyItem?.attentionCount).toBe(1);
+    expect(doneDirtyItem?.attentionText).toBe('分支待合并');
+
+    const doneCleanItem = items.find((i) => i.id === wDoneCleanId);
+    expect(doneCleanItem?.bucket).toBe('history');
+    expect(doneCleanItem?.statusLabel).toBe('已完成');
+    expect(doneCleanItem?.attentionCount).toBe(0);
+  });
+
+  it('surfaces Case own mounted lease only when no child work is active and own lease has ahead/dirty changes', () => {
+    const cid = asCaseId('case-own-lease');
+    const childWorkId = asWorkId('work-child-for-own');
+    const caseSum: CaseSummary = {
+      id: cid,
+      title: 'Case 自身分支待合并',
+      status: 'active',
+      workspaceId: ws1.id,
+      canvasIsolation: 'parallel',
+      nodeCount: 2,
+      draftCount: 0,
+      lastSeq: 5,
+      updatedAtMs: 9500,
+    };
+    const ownLease: LeaseSummary = {
+      id: asLeaseId('lease-case-own-ahead'),
+      owner: { kind: 'case', caseId: cid },
+      workspaceId: ws1.id,
+      strategy: 'worktree',
+      status: 'mounted',
+      ahead: 2,
+      dirty: false,
+      lastSeq: 2,
+      updatedAtMs: 9500,
+    };
+
+    const whileRunning = buildUnifiedTaskItems({
+      cases: [caseSum],
+      works: [
+        {
+          id: childWorkId,
+          title: '运行中子工作',
+          status: 'running',
+          workspaceId: ws1.id,
+          caseId: cid,
+          activeNodeNames: ['step1'],
+          lastSeq: 2,
+          updatedAtMs: 9500,
+        },
+      ],
+      runs: [],
+      inbox: [],
+      leases: [ownLease],
+    });
+    expect(whileRunning[0]?.bucket).toBe('active');
+    expect(whileRunning[0]?.attentionCount).toBe(0);
+
+    const afterDone = buildUnifiedTaskItems({
+      cases: [caseSum],
+      works: [
+        {
+          id: childWorkId,
+          title: '已结束子工作',
+          status: 'completed',
+          workspaceId: ws1.id,
+          caseId: cid,
+          activeNodeNames: [],
+          lastSeq: 3,
+          updatedAtMs: 9500,
+        },
+      ],
+      runs: [],
+      inbox: [],
+      leases: [ownLease],
+    });
+    expect(afterDone[0]?.bucket).toBe('waiting');
+    expect(afterDone[0]?.attentionCount).toBe(1);
+    expect(afterDone[0]?.attentionText).toBe('1 个分支待合并');
   });
 });

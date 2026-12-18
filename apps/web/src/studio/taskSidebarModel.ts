@@ -190,6 +190,23 @@ export function buildCaseWorkLinkMap(activeCase: CaseState | null | undefined): 
   return map;
 }
 
+function isLeaseConflictOrBlocked(lease: LeaseSummary): boolean {
+  return lease.status === 'conflict' || lease.status === 'blocked';
+}
+
+function hasWorkLeasePendingChanges(lease: LeaseSummary): boolean {
+  if (lease.ahead === undefined && lease.dirty === undefined) return true;
+  return (lease.ahead ?? 0) > 0 || lease.dirty === true;
+}
+
+function isWorkLeaseMergeable(lease: LeaseSummary, workStatus: WorkSummary['status']): boolean {
+  return lease.status === 'mounted' && workStatus === 'completed' && hasWorkLeasePendingChanges(lease);
+}
+
+function isCaseLeaseMergeable(lease: LeaseSummary): boolean {
+  return lease.status === 'mounted' && ((lease.ahead ?? 0) > 0 || lease.dirty === true);
+}
+
 export function buildUnifiedTaskItems(params: {
   readonly cases: readonly CaseSummary[];
   readonly works: readonly WorkSummary[];
@@ -230,14 +247,17 @@ export function buildUnifiedTaskItems(params: {
     }
   }
 
-  const mountedLeaseCountByWork = new Map<string, number>();
-  const mountedLeaseCountByCase = new Map<string, number>();
+  const leasesByWork = new Map<string, LeaseSummary[]>();
+  const leasesByCase = new Map<string, LeaseSummary[]>();
   for (const l of leases) {
-    if (l.status === 'released') continue;
     if (l.owner.kind === 'work') {
-      mountedLeaseCountByWork.set(l.owner.workId, (mountedLeaseCountByWork.get(l.owner.workId) ?? 0) + 1);
+      const list = leasesByWork.get(l.owner.workId);
+      if (list) list.push(l);
+      else leasesByWork.set(l.owner.workId, [l]);
     } else if (l.owner.kind === 'case') {
-      mountedLeaseCountByCase.set(l.owner.caseId, (mountedLeaseCountByCase.get(l.owner.caseId) ?? 0) + 1);
+      const list = leasesByCase.get(l.owner.caseId);
+      if (list) list.push(l);
+      else leasesByCase.set(l.owner.caseId, [l]);
     }
   }
 
@@ -261,23 +281,32 @@ export function buildUnifiedTaskItems(params: {
     }
   }
 
-  // Index child works belonging to Cases so Case surfaces child gates/permissions/mounted leases
+  // Index child works belonging to Cases so Case surfaces child gates/permissions/mergeable leases
   // as aggregated Case attention, while excluding child Works from top-level lists.
   const caseGateCount = new Map<string, number>();
-  const caseLeaseCount = new Map<string, number>();
+  const caseConflictLeaseCount = new Map<string, number>();
+  const caseMergeLeaseCount = new Map<string, number>();
+  const caseHasActiveChildWork = new Set<string>();
   for (const w of works) {
     const cid = workToCaseId.get(w.id);
     if (!cid) continue;
     const isWorkTerminal = w.status === 'completed' || w.status === 'cancelled' || w.status === 'failed';
+    if (!isWorkTerminal) {
+      caseHasActiveChildWork.add(cid);
+    }
     const wGateCount = isWorkTerminal
       ? 0
       : (gateInboxCountByWork.get(w.id) ?? (w.status === 'awaiting_approval' ? 1 : 0));
-    const wLeaseCount = mountedLeaseCountByWork.get(w.id) ?? 0;
     if (wGateCount > 0) {
       caseGateCount.set(cid, (caseGateCount.get(cid) ?? 0) + wGateCount);
     }
-    if (wLeaseCount > 0) {
-      caseLeaseCount.set(cid, (caseLeaseCount.get(cid) ?? 0) + wLeaseCount);
+    const workLeases = leasesByWork.get(w.id) ?? [];
+    for (const l of workLeases) {
+      if (isLeaseConflictOrBlocked(l)) {
+        caseConflictLeaseCount.set(cid, (caseConflictLeaseCount.get(cid) ?? 0) + 1);
+      } else if (isWorkLeaseMergeable(l, w.status)) {
+        caseMergeLeaseCount.set(cid, (caseMergeLeaseCount.get(cid) ?? 0) + 1);
+      }
     }
   }
 
@@ -289,9 +318,25 @@ export function buildUnifiedTaskItems(params: {
     const waitCount = caseWaitInboxCounts.get(c.id) ?? 0;
     const gateCount = caseGateCount.get(c.id) ?? 0;
     const permCount = casePermCount.get(c.id) ?? 0;
-    const leaseCount = (caseLeaseCount.get(c.id) ?? 0) + (mountedLeaseCountByCase.get(c.id) ?? 0);
+
+    const caseOwnLeases = leasesByCase.get(c.id) ?? [];
+    const hasActiveChildWork = caseHasActiveChildWork.has(c.id);
+    let ownConflictLeaseCount = 0;
+    let ownMergeLeaseCount = 0;
+    for (const l of caseOwnLeases) {
+      if (isLeaseConflictOrBlocked(l)) {
+        ownConflictLeaseCount += 1;
+      } else if (!hasActiveChildWork && isCaseLeaseMergeable(l)) {
+        ownMergeLeaseCount += 1;
+      }
+    }
+    const conflictLeaseCount = (caseConflictLeaseCount.get(c.id) ?? 0) + ownConflictLeaseCount;
+    const mergeLeaseCount = (caseMergeLeaseCount.get(c.id) ?? 0) + ownMergeLeaseCount;
+
     const nodeAndGateCount = Math.max(draftCount + waitCount + gateCount, c.pendingAttentionCount ?? 0);
-    const attentionCount = isTerminal ? 0 : nodeAndGateCount + permCount + leaseCount;
+    const attentionCount = isTerminal
+      ? 0
+      : nodeAndGateCount + permCount + conflictLeaseCount + mergeLeaseCount;
     const hasAttention = !isTerminal && attentionCount > 0;
     const bucket: TaskStatusBucket = isTerminal
       ? 'history'
@@ -317,7 +362,8 @@ export function buildUnifiedTaskItems(params: {
     if (waitCount > 0) attentionSegments.push(`${waitCount} 项等待待投喂`);
     if (gateCount > 0) attentionSegments.push(`${gateCount} 项门禁待审批`);
     if (permCount > 0) attentionSegments.push(`${permCount} 项授权待确认`);
-    if (leaseCount > 0) attentionSegments.push(`${leaseCount} 个分支待合并`);
+    if (conflictLeaseCount > 0) attentionSegments.push(`${conflictLeaseCount} 个分支冲突/受阻`);
+    if (mergeLeaseCount > 0) attentionSegments.push(`${mergeLeaseCount} 个分支待合并`);
     const attentionText = hasAttention
       ? attentionSegments.length > 0
         ? attentionSegments.join(' · ')
@@ -352,40 +398,52 @@ export function buildUnifiedTaskItems(params: {
       ? 0
       : (gateInboxCountByWork.get(w.id) ?? (w.status === 'awaiting_approval' ? 1 : 0));
     const wPermCount = isTerminal ? 0 : (workPermCount.get(w.id) ?? 0);
-    const wLeaseCount = mountedLeaseCountByWork.get(w.id) ?? 0;
-    const attentionCount = wGateCount + wPermCount + wLeaseCount;
+
+    const workLeases = leasesByWork.get(w.id) ?? [];
+    let wConflictLeaseCount = 0;
+    let wMergeLeaseCount = 0;
+    for (const l of workLeases) {
+      if (isLeaseConflictOrBlocked(l)) {
+        wConflictLeaseCount += 1;
+      } else if (isWorkLeaseMergeable(l, w.status)) {
+        wMergeLeaseCount += 1;
+      }
+    }
+
+    const attentionCount = wGateCount + wPermCount + wConflictLeaseCount + wMergeLeaseCount;
     const hasAttention = attentionCount > 0;
-    const bucket: TaskStatusBucket = isTerminal
-      ? 'history'
-      : hasAttention
-        ? 'waiting'
+    const bucket: TaskStatusBucket = hasAttention
+      ? 'waiting'
+      : isTerminal
+        ? 'history'
         : w.status === 'draft'
           ? 'waitingRule'
           : 'active';
 
-    const statusLabel =
-      w.status === 'completed'
+    const statusLabel = hasAttention
+      ? wPermCount > 0 && wGateCount === 0 && wConflictLeaseCount === 0
+        ? '待授权'
+        : '待拍板'
+      : w.status === 'completed'
         ? '已完成'
         : w.status === 'failed'
           ? '失败'
           : w.status === 'cancelled'
             ? '已取消'
-            : hasAttention
-              ? wPermCount > 0 && wGateCount === 0
-                ? '待授权'
-                : '待拍板'
-              : w.status === 'draft'
-                ? '草稿'
-                : '执行中';
+            : w.status === 'draft'
+              ? '草稿'
+              : '执行中';
 
     const attentionText = hasAttention
-      ? wPermCount > 0 && wGateCount === 0
+      ? wPermCount > 0 && wGateCount === 0 && wConflictLeaseCount === 0
         ? '等待权限确认'
-        : wGateCount > 0
-          ? w.activeNodeNames[0]
-            ? `Gate: ${w.activeNodeNames[0]}`
-            : '待 Gate 拍板'
-          : '分支待合并'
+        : wConflictLeaseCount > 0 && wGateCount === 0
+          ? '分支冲突/受阻'
+          : wGateCount > 0
+            ? w.activeNodeNames[0]
+              ? `Gate: ${w.activeNodeNames[0]}`
+              : '待 Gate 拍板'
+            : '分支待合并'
       : w.activeNodeNames[0]
         ? `当前: ${w.activeNodeNames[0]}`
         : undefined;
