@@ -7,6 +7,7 @@ import type {
   DiffSummaryResult,
   IsolationStrategy,
   LandingStyle,
+  LandPreflightReport,
   LeaseId,
   LeaseMount,
   LeaseOwner,
@@ -1096,5 +1097,158 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
       rmSync(targetPath, { recursive: true, force: true });
     }
     return ok(undefined);
+  }
+
+  async preflightLand(opts: {
+    readonly workspaceId: WorkspaceId;
+    readonly leaseId?: LeaseId;
+    readonly branchName?: string;
+    readonly targetBranch?: string;
+    readonly worktreePath?: string;
+  }): Promise<LandPreflightReport> {
+    const checkedAtMs = Date.now();
+    const ws = this.getWs(opts.workspaceId);
+    if (!ws) {
+      return {
+        checkedAtMs,
+        ...(opts.branchName ? { sourceBranch: opts.branchName } : {}),
+        targetBranch: opts.targetBranch ?? 'main',
+        ready: false,
+        ahead: 0,
+        behind: 0,
+        targetDirty: false,
+        blockerCode: 'WORKSPACE_NOT_FOUND',
+        blockerMessage: `工作区 "${opts.workspaceId}" 不存在`,
+      };
+    }
+
+    const mount = opts.leaseId ? this.activeMounts.get(opts.leaseId) : undefined;
+    const repo0 = mount?.repos[0];
+    const mainRepo = ws.rootPath;
+    const mainBrRes = await git.currentBranch({ repo: mainRepo });
+    const targetBranch =
+      opts.targetBranch ??
+      repo0?.targetBranch ??
+      repo0?.baseBranch ??
+      ws.worktree?.defaultBaseBranch ??
+      mainBrRes.data?.branch ??
+      'main';
+    const branchName = opts.branchName ?? repo0?.branch;
+    const worktreePath = opts.worktreePath ?? repo0?.worktreePath ?? mount?.effectiveCwd;
+
+    const wtListRes = await git.worktreeList({ repo: mainRepo });
+    const checkedOutTargetWt = wtListRes.data?.worktrees.find(
+      (w) => !w.prunable && w.branch === targetBranch,
+    );
+    const targetCheckRepo =
+      checkedOutTargetWt?.path ?? (mainBrRes.data?.branch === targetBranch ? mainRepo : undefined);
+
+    let targetDirty = false;
+    let targetMergeInProgress = false;
+    let targetDirtyFiles: string[] = [];
+    if (targetCheckRepo && existsSync(targetCheckRepo)) {
+      const targetSt = await git.status({ repo: targetCheckRepo });
+      if (targetSt.ok && targetSt.data) {
+        targetDirty = targetSt.data.dirty;
+        targetMergeInProgress = targetSt.data.mergeInProgress;
+        targetDirtyFiles = Array.from(
+          new Set([
+            ...targetSt.data.unmerged,
+            ...targetSt.data.staged,
+            ...targetSt.data.modified,
+            ...targetSt.data.untracked,
+          ]),
+        ).slice(0, 50);
+      }
+    }
+
+    let ahead = 0;
+    let behind = 0;
+    if (branchName && branchName !== targetBranch) {
+      const countRes = await git.revListCount({
+        repo: mainRepo,
+        leftRef: targetBranch,
+        rightRef: branchName,
+      });
+      if (countRes.ok && countRes.data) {
+        ahead = countRes.data.ahead;
+        behind = countRes.data.behind;
+      }
+    }
+
+    let wtDirty = false;
+    let wtMergeInProgress = false;
+    let wtUnmerged: readonly string[] = [];
+    if (worktreePath && existsSync(worktreePath)) {
+      const wtSt = await git.status({ repo: worktreePath });
+      if (wtSt.ok && wtSt.data) {
+        wtDirty = wtSt.data.dirty;
+        wtMergeInProgress = wtSt.data.mergeInProgress;
+        wtUnmerged = wtSt.data.unmerged;
+      }
+    }
+
+    if (wtMergeInProgress || wtUnmerged.length > 0) {
+      return {
+        checkedAtMs,
+        ...(branchName ? { sourceBranch: branchName } : {}),
+        targetBranch,
+        ready: false,
+        ahead,
+        behind,
+        targetDirty,
+        ...(targetDirtyFiles.length > 0 ? { targetDirtyFiles } : {}),
+        ...(targetMergeInProgress ? { targetMergeInProgress } : {}),
+        conflictFiles: wtUnmerged,
+        blockerCode: 'LANDING_CONFLICT',
+        blockerMessage: '规划分支工作区尚有未解决的合并冲突',
+        hint: '请先在规划分支中解决冲突文件并提交，然后再重新体检。',
+      };
+    }
+
+    if (targetMergeInProgress) {
+      return {
+        checkedAtMs,
+        ...(branchName ? { sourceBranch: branchName } : {}),
+        targetBranch,
+        ready: false,
+        ahead,
+        behind,
+        targetDirty: true,
+        ...(targetDirtyFiles.length > 0 ? { targetDirtyFiles } : {}),
+        targetMergeInProgress: true,
+        blockerCode: 'LANDING_BLOCKED_DIRTY',
+        blockerMessage: `目标分支 "${targetBranch}" 所在主工作区正处于未完成的合并状态`,
+        hint: '请先在主仓库完成或中止正在进行的合并（如 git merge --abort）。',
+      };
+    }
+
+    if (targetDirty) {
+      return {
+        checkedAtMs,
+        ...(branchName ? { sourceBranch: branchName } : {}),
+        targetBranch,
+        ready: false,
+        ahead,
+        behind,
+        targetDirty: true,
+        ...(targetDirtyFiles.length > 0 ? { targetDirtyFiles } : {}),
+        blockerCode: 'LANDING_BLOCKED_DIRTY',
+        blockerMessage: `目标分支 "${targetBranch}" 所在工作目录存在 ${targetDirtyFiles.length || '若干'} 个未提交或未跟踪改动`,
+        hint: '请先在主仓库提交或暂存改动（例如：git stash push -u -m "wip"），再点击「重新体检」。',
+      };
+    }
+
+    const alreadyLanded = !branchName || branchName === targetBranch || (ahead === 0 && !wtDirty);
+    return {
+      checkedAtMs,
+      ...(branchName ? { sourceBranch: branchName } : {}),
+      targetBranch,
+      ready: true,
+      alreadyLanded,
+      ahead,
+      behind,
+      targetDirty: false,
+    };
   }
 }

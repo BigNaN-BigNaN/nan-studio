@@ -1,6 +1,8 @@
 import type { AnyEnvelope, StreamFrame } from '@nan-studio/protocol';
 import {
+  ASSISTANT_AGENT_ID,
   asAgentId,
+  asAgentRef,
   asCaseId,
   asNodeId,
   asRunId,
@@ -11,6 +13,7 @@ import {
   initialWorkState,
   makeAssistantNodeRunId,
   makeStreamId,
+  STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { createStudioEngine } from './factory.js';
@@ -646,7 +649,7 @@ describe('StudioEngine (T1)', () => {
     expect((await engine.client.getRun(branchRunId)).ok).toBe(false);
   });
 
-  it('runs full 10-branch parallel Plan end-to-end: auto-mounts parent plan/* branch, executes via assistant engine fallback, serially merges 10/10, and only then launches overall delivery Join', async () => {
+  it('runs full 10-branch parallel Plan end-to-end: auto-mounts parent plan/* branch, skips studio-guide to dispatch to worker agent, forbids assistant from executing work, serially merges 10/10, and launches overall delivery Join', async () => {
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
     const blobStore = new InMemoryBlobStore();
@@ -661,7 +664,6 @@ describe('StudioEngine (T1)', () => {
     const landedCalls: { readonly leaseId: string; readonly targetBranch?: string }[] = [];
     let activeLands = 0;
     let maxConcurrentLands = 0;
-    let mergedCountAtJoinLaunch = -1;
 
     const driver: EngineDriver = {
       id: 'codex',
@@ -682,9 +684,6 @@ describe('StudioEngine (T1)', () => {
       },
       async runTurn(req: TurnRequest): Promise<TurnOutcome> {
         executedTaskPrompts.push(req.prompt);
-        if (req.prompt.includes('### 整体交付验收要求')) {
-          mergedCountAtJoinLaunch = landedCalls.length;
-        }
         return {
           kind: 'completed',
           finalText: `交付完成: ${req.prompt.slice(0, 40)}`,
@@ -695,11 +694,70 @@ describe('StudioEngine (T1)', () => {
     };
     registry.register(driver);
 
-    // Zero custom .ns/agents configured — verifies fallback to assistant engine!
+    const workerAgentId = asAgentId('dev-worker');
+    const agentsCatalog = {
+      [STUDIO_GUIDE_AGENT_ID]: {
+        schemaVersion: 1 as const,
+        id: STUDIO_GUIDE_AGENT_ID,
+        name: 'Studio 配置与答疑',
+        layer: 'builtin' as const,
+        engine: 'codex' as const,
+        permission: { mode: 'auto' as const },
+        timeouts: { idleSec: 600, hardSec: null },
+        persona: 'Config guide only',
+        personaRef: { sha256: 'guide-sha', size: 17, mime: 'text/markdown' },
+        studioAccess: ['config.write:agents'],
+        requiredLocks: [],
+      },
+      [workerAgentId]: {
+        schemaVersion: 1 as const,
+        id: workerAgentId,
+        name: '开发执行智能体',
+        layer: 'workspace' as const,
+        engine: 'codex' as const,
+        permission: { mode: 'auto' as const },
+        timeouts: { idleSec: 600, hardSec: null },
+        persona: 'You implement code changes.',
+        personaRef: { sha256: 'worker-sha', size: 27, mime: 'text/markdown' },
+        studioAccess: [],
+        requiredLocks: [],
+      },
+    };
     const compileEnv: InMemoryCompileEnvReader = {
       getCompileEnv: () => ({
         configGeneration: 1,
-        agents: {},
+        agents: {
+          [STUDIO_GUIDE_AGENT_ID]: {
+            id: asAgentRef(STUDIO_GUIDE_AGENT_ID),
+            status: 'valid' as const,
+            engine: 'codex' as const,
+            permission: { mode: 'auto' as const },
+            capabilities: {
+              resume: true,
+              permissionModes: ['read_only' as const, 'auto' as const],
+              toolFilter: 'none' as const,
+              systemPrompt: 'fold_into_prompt' as const,
+              images: 'via_file' as const,
+              mcp: 'via_assets_sync' as const,
+            },
+            requiredLocks: [],
+          },
+          [workerAgentId]: {
+            id: asAgentRef(workerAgentId),
+            status: 'valid' as const,
+            engine: 'codex' as const,
+            permission: { mode: 'auto' as const },
+            capabilities: {
+              resume: true,
+              permissionModes: ['read_only' as const, 'auto' as const],
+              toolFilter: 'none' as const,
+              systemPrompt: 'fold_into_prompt' as const,
+              images: 'via_file' as const,
+              mcp: 'via_assets_sync' as const,
+            },
+            requiredLocks: [],
+          },
+        },
         workspaces: {
           [wsId]: {
             id: wsId,
@@ -710,7 +768,7 @@ describe('StudioEngine (T1)', () => {
           },
         },
       }),
-      getAgent: () => undefined,
+      getAgent: (id: string) => agentsCatalog[id as keyof typeof agentsCatalog],
       getWorkspace: (id: string) =>
         id === wsId
           ? {
@@ -822,6 +880,46 @@ describe('StudioEngine (T1)', () => {
       },
     });
 
+    // 0. Assistant (__assistant__) is strictly forbidden from executing Work or running with auto permission
+    const illegalWork = await engine.client.dispatch({
+      type: 'work.create',
+      workId: asWorkId('w_illegal_asst'),
+      title: 'Illegal assistant work',
+      goal: 'Should reject',
+      workspaceId: wsId,
+      source: {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('n1'),
+            name: 'Illegal step',
+            executor: {
+              kind: 'agent',
+              agentRef: asAgentRef(ASSISTANT_AGENT_ID),
+              prompt: { template: 'do work' },
+            },
+          },
+        ],
+      },
+    });
+    expect(illegalWork.ok).toBe(false);
+    if (!illegalWork.ok) {
+      expect(illegalWork.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+    }
+
+    const illegalAutoRun = await engine.client.dispatch({
+      type: 'run.create',
+      runId: asRunId('r_illegal_auto_asst'),
+      agentId: ASSISTANT_AGENT_ID,
+      workspaceId: wsId,
+      permission: { mode: 'auto' },
+    });
+    expect(illegalAutoRun.ok).toBe(false);
+    if (!illegalAutoRun.ok) {
+      expect(illegalAutoRun.error.code).toBe('PERMISSION_UNSUPPORTED');
+    }
+
     // 1. User creates Plan "优化 X" WITHOUT manually mounting any parent branch first
     const cid = asCaseId('c_opt_x_10');
     await engine.client.dispatch({
@@ -861,17 +959,13 @@ describe('StudioEngine (T1)', () => {
       caseNodeIds: draftIds,
     });
 
-    // Wait for 10 branches to execute, serially merge into plan/opt-x, and launch Join up to Final Gate
+    // Wait for 10 branches to execute, serially merge into plan/opt-x, and complete pure-barrier Join
     for (let i = 0; i < 80; i++) {
       await new Promise((r) => setTimeout(r, 15));
       const c = await engine.client.getCase(cid);
       if (c.ok) {
         const joinNode = c.value.nodes.find((n) => n.kind === 'join');
-        if (
-          joinNode?.kind === 'join' &&
-          joinNode.integrateWorkId &&
-          joinNode.status === 'awaiting_approval'
-        ) {
+        if (joinNode?.kind === 'join' && joinNode.status === 'completed') {
           break;
         }
       }
@@ -894,15 +988,13 @@ describe('StudioEngine (T1)', () => {
     expect(landedCalls).toHaveLength(10);
     expect(landedCalls.every((c) => c.targetBranch === 'plan/opt-x')).toBe(true);
 
-    // Join node waited until ALL 10 branches had merged into plan/opt-x before launching!
-    expect(mergedCountAtJoinLaunch).toBe(10);
-    expect(joinNode?.status).toBe('awaiting_approval');
-
-    // Child prompts carried parallel file-boundary guard, and Join received Chinese overall delivery prompt
-    expect(executedTaskPrompts.filter((p) => p.includes('[并行分支执行边界]'))).toHaveLength(10);
-    const joinPrompt = executedTaskPrompts.find((p) => p.includes('### 整体交付验收要求'));
-    expect(joinPrompt).toBeDefined();
-    expect(joinPrompt).toContain('上游 10 个并行工作节点均已完成并按序合入当前规划集成分支');
+    // Join node acted as a pure sync barrier: completed with aggregated summary and did NOT spawn an extra CLI!
+    expect(joinNode?.status).toBe('completed');
+    expect(joinNode?.deliverySummary).toContain('已汇合上游 10 项任务');
+    expect(executedTaskPrompts).toHaveLength(10);
+    expect(
+      executedTaskPrompts.filter((p) => p.includes('[执行环境与 Git 上下文]') && p.includes('plan/opt-x')),
+    ).toHaveLength(10);
   });
 
   it('strips template autoMount: true when parent case runs in direct isolation mode without a case branch', async () => {
@@ -1086,6 +1178,269 @@ describe('StudioEngine (T1)', () => {
         const prepareNode = work.value.plan.nodes.find((n) => n.id === 'prepare');
         expect(prepareNode?.autoMount).toBe(false);
         expect(work.value.workspaces[wsId]?.leaseId).toBeNull();
+      }
+    }
+  });
+
+  it('chains parallel works -> Join -> Land Gate -> target_direct release flow without mounting release worktree', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(7000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const wsId = asWorkspaceId('ws_chain_rel');
+    const registry = new InMemoryEngineRegistry();
+
+    const mountedOwners: string[] = [];
+    const landCalls: { readonly leaseId: string; readonly targetBranch?: string }[] = [];
+    let preflightReady = false;
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'ReleaseChainWS',
+            rootPath: '/repo-rel',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 6, baseBranch: 'main' },
+          },
+        },
+        templates: {
+          'nan-release-flow': {
+            schemaVersion: 1,
+            id: 'nan-release-flow',
+            name: '自动发版流',
+            profile: 'lite' as const,
+            executionMode: 'target_direct' as const,
+            nodes: [
+              { id: 'start', kind: 'start' as const, name: '开始' },
+              {
+                id: 'prepare',
+                kind: 'task' as const,
+                name: '发版准备',
+                workspace: wsId,
+                autoMount: true,
+                executor: { kind: 'simulated' as const },
+              },
+              { id: 'end', kind: 'end' as const, name: '完成' },
+            ],
+            edges: [
+              { id: 'e1', from: 'start', to: 'prepare' },
+              { id: 'e2', from: 'prepare', to: 'end' },
+            ],
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'ReleaseChainWS',
+              rootPath: '/repo-rel',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: 'worktree' as const,
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 7000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => {
+          mountedOwners.push(req.owner.kind);
+          return {
+            ok: true as const,
+            value: {
+              effectiveCwd: `/repo-rel/.worktrees/${req.leaseId}`,
+              repos: [
+                {
+                  relPath: '.',
+                  worktreePath: `/repo-rel/.worktrees/${req.leaseId}`,
+                  branch: req.owner.kind === 'case' ? 'case/c_chain_rel' : `work/${req.leaseId}`,
+                  baseCommit: 'head0',
+                  baseBranch: req.parentBranch ?? 'main',
+                  targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
+                  ...(req.parentBranch ? { parentBranch: req.parentBranch } : {}),
+                },
+              ],
+            },
+          };
+        },
+        sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/repo-rel', repos: [] } }),
+        land: async (req) => {
+          landCalls.push({
+            leaseId: req.leaseId,
+            ...(req.targetBranch ? { targetBranch: req.targetBranch } : {}),
+          });
+          return { ok: true as const };
+        },
+        preflightLand: async (opts) => ({
+          checkedAtMs: clock.nowMs(),
+          ...(opts.branchName ? { sourceBranch: opts.branchName } : {}),
+          targetBranch: opts.targetBranch ?? 'main',
+          ready: preflightReady,
+          alreadyLanded: false,
+          ahead: 2,
+          behind: 0,
+          targetDirty: !preflightReady,
+          ...(!preflightReady
+            ? {
+                targetDirtyFiles: ['dirty.txt'],
+                blockerCode: 'LANDING_BLOCKED_DIRTY',
+                blockerMessage: '目标分支 main 存在未提交改动',
+              }
+            : {}),
+        }),
+        abortLanding: async () => {},
+        release: async () => {},
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    const cid = asCaseId('c_chain_rel');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId: cid,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'v0.1.6 发布链路',
+      goal: '并行改完 -> 捆扎 -> 合入 main -> 直跑发版流',
+      canvasIsolation: 'parallel',
+      settings: { gatePolicy: 'optional', autoMergeToParentBranch: true },
+    });
+
+    const created = await engine.client.getCase(cid);
+    const rootId = created.ok ? created.value.nodes.find((n) => n.kind === 'root')!.id : ('' as never);
+
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      parentNodeId: rootId,
+      kind: 'work',
+      title: '改动 A',
+      includeGate: false,
+      draft: true,
+    });
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      parentNodeId: rootId,
+      kind: 'work',
+      title: '改动 B',
+      includeGate: false,
+      draft: true,
+    });
+    const withWorks = await engine.client.getCase(cid);
+    const workNodes = withWorks.ok ? withWorks.value.nodes.filter((n) => n.kind === 'work') : [];
+    expect(workNodes).toHaveLength(2);
+
+    await engine.client.dispatch({
+      type: 'case.join_add',
+      caseId: cid,
+      title: '汇合捆扎',
+      dependsOn: workNodes.map((n) => n.id),
+      draft: true,
+    });
+    const withJoin = await engine.client.getCase(cid);
+    const joinId = withJoin.ok ? withJoin.value.nodes.find((n) => n.kind === 'join')!.id : ('' as never);
+
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      parentNodeId: joinId,
+      kind: 'land',
+      title: '合入 main',
+      targetBranch: 'main',
+      draft: true,
+    });
+    const withLand = await engine.client.getCase(cid);
+    const landId = withLand.ok ? withLand.value.nodes.find((n) => n.kind === 'land')!.id : ('' as never);
+
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      parentNodeId: landId,
+      kind: 'work',
+      title: '发布 v0.1.6',
+      flowId: 'nan-release-flow',
+      executionMode: 'target_direct',
+      draft: true,
+    });
+
+    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+
+    // Wait until Join completes and Land Gate finishes initial preflight (blocked because dirty)
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      const c = await engine.client.getCase(cid);
+      const ln = c.ok ? c.value.nodes.find((n) => n.id === landId) : undefined;
+      if (ln?.kind === 'land' && ln.status === 'awaiting_approval' && ln.preflight) break;
+    }
+
+    const blockedCase = await engine.client.getCase(cid);
+    expect(blockedCase.ok).toBe(true);
+    if (!blockedCase.ok) return;
+    const landBefore = blockedCase.value.nodes.find((n) => n.id === landId);
+    expect(landBefore?.kind).toBe('land');
+    if (landBefore?.kind === 'land') {
+      expect(landBefore.preflight?.ready).toBe(false);
+      expect(landBefore.preflight?.targetDirtyFiles).toEqual(['dirty.txt']);
+    }
+
+    // User cleans main repo and re-runs preflight + approves land
+    preflightReady = true;
+    await engine.client.dispatch({ type: 'case.land_preflight', caseId: cid, caseNodeId: landId });
+    await flushMicrotasks(8);
+    await engine.client.dispatch({ type: 'case.land_approve', caseId: cid, caseNodeId: landId });
+
+    // Wait for release work to complete
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      const c = await engine.client.getCase(cid);
+      const rel = c.ok ? c.value.nodes.find((n) => n.title === '发布 v0.1.6') : undefined;
+      if (rel?.status === 'completed') break;
+    }
+
+    const doneCase = await engine.client.getCase(cid);
+    expect(doneCase.ok).toBe(true);
+    if (!doneCase.ok) return;
+    expect(doneCase.value.nodes.find((n) => n.id === landId)?.status).toBe('completed');
+    const relNode = doneCase.value.nodes.find((n) => n.title === '发布 v0.1.6');
+    expect(relNode?.status).toBe('completed');
+    // Only 1 case mount + 2 feature work mounts; release work MUST NOT mount a worktree!
+    expect(mountedOwners).toHaveLength(3);
+    expect(landCalls.some((c) => c.targetBranch === 'main')).toBe(true);
+    if (relNode?.kind === 'work' && relNode.workId) {
+      const relWork = await engine.client.getWork(relNode.workId);
+      expect(relWork.ok).toBe(true);
+      if (relWork.ok) {
+        expect(relWork.value.plan.nodes.find((n) => n.id === 'prepare')?.autoMount).toBe(false);
+        expect(relWork.value.workspaces[wsId]?.leaseId).toBeNull();
+        expect(relWork.value.goal).toContain('target_direct');
       }
     }
   });

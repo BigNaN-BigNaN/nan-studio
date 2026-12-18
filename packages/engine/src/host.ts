@@ -40,8 +40,10 @@ import type {
   EngineCapabilities,
   EventEnvelope,
   FederatedNodeId,
+  FlowDocument,
   FrozenAgent,
   InboxItem,
+  LandPreflightReport,
   LeaseCommand,
   LeaseId,
   LeaseState,
@@ -73,7 +75,6 @@ import type {
 import {
   ASSISTANT_AGENT_ID,
   asAgentId,
-  asAgentRef,
   asNodeId,
   asRequestId,
   asRunId,
@@ -84,6 +85,7 @@ import {
   ok,
   parseStreamId,
   routeCommand,
+  STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { Mailbox } from './mailbox.js';
 import type { AssistantFormalTurnSpec, StudioEnginePorts, TurnOutcome } from './ports/index.js';
@@ -430,14 +432,6 @@ export class AggregateHost {
     return promise;
   }
 
-  private async canFallbackToAssistantExecutor(workspaceId?: WorkspaceId): Promise<boolean> {
-    if (!this.ports.assistantPlanner?.resolveRuntimeConfig) return false;
-    const res = await this.ports.assistantPlanner.resolveRuntimeConfig(
-      workspaceId ? { workspaceId } : undefined,
-    );
-    return Boolean(res.ok && this.ports.engines.get(res.value.engine));
-  }
-
   private async validateTargetBranchExists(
     workspaceId: WorkspaceId,
     branchName: string,
@@ -609,58 +603,31 @@ export class AggregateHost {
   ): Promise<Result<PreprocessedWorkCreate, StudioError>> {
     const defaultWs = this.ports.compileEnv.getDefaultWorkspaceId();
     const resolvedWsId = cmd.workspaceId ?? defaultWs;
-    let env: CompileEnv = this.ports.compileEnv.getCompileEnv(resolvedWsId);
-    let fallbackAssistantFrozen: FrozenAgent | undefined;
+    const env: CompileEnv = this.ports.compileEnv.getCompileEnv(resolvedWsId);
     const usesBuiltinAssistantExecutor =
-      'kind' in cmd.source &&
-      cmd.source.kind === 'linear' &&
-      cmd.source.steps.some(
-        (s) =>
-          s.kind === 'task' &&
-          s.executor.kind === 'agent' &&
-          s.executor.agentRef === (ASSISTANT_AGENT_ID as unknown as never),
+      ('kind' in cmd.source &&
+        cmd.source.kind === 'linear' &&
+        cmd.source.steps.some(
+          (s) =>
+            s.kind === 'task' &&
+            s.executor.kind === 'agent' &&
+            (s.executor.agentRef as string) === (ASSISTANT_AGENT_ID as string),
+        )) ||
+      ('kind' in cmd.source &&
+        cmd.source.kind === 'document' &&
+        cmd.source.document.nodes.some(
+          (n) =>
+            n.kind === 'task' &&
+            n.executor?.kind === 'agent' &&
+            (n.executor.agentRef as string) === (ASSISTANT_AGENT_ID as string),
+        ));
+    if (usesBuiltinAssistantExecutor) {
+      return err(
+        makeError(
+          'INVALID_COMMAND_PAYLOAD',
+          '统筹助理仅负责只读规划与拆解指派，不能作为工作流或分支节点的执行人',
+        ),
       );
-    if (
-      usesBuiltinAssistantExecutor &&
-      !env.agents[ASSISTANT_AGENT_ID] &&
-      this.ports.assistantPlanner?.resolveRuntimeConfig
-    ) {
-      const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig(
-        resolvedWsId ? { workspaceId: resolvedWsId } : undefined,
-      );
-      if (cfgRes.ok) {
-        const drv = this.ports.engines.get(cfgRes.value.engine);
-        const st = drv ? await drv.probe() : undefined;
-        const caps = st?.capabilities ?? DEFAULT_EXT_CAPS;
-        const autoPerm: PermissionPolicy = caps.permissionModes.includes('auto')
-          ? { mode: 'auto' }
-          : { mode: 'read_only' };
-        env = {
-          ...env,
-          agents: {
-            ...env.agents,
-            [ASSISTANT_AGENT_ID]: {
-              id: asAgentRef(ASSISTANT_AGENT_ID),
-              status: 'valid',
-              engine: cfgRes.value.engine,
-              model: cfgRes.value.model,
-              permission: autoPerm,
-              capabilities: caps,
-              requiredLocks: [],
-            },
-          },
-        };
-        fallbackAssistantFrozen = {
-          id: ASSISTANT_AGENT_ID,
-          layer: 'builtin',
-          engine: cfgRes.value.engine,
-          model: cfgRes.value.model,
-          permission: autoPerm,
-          timeouts: cfgRes.value.timeouts,
-          personaRef: { sha256: 'assistant-fallback', size: 0, mime: 'text/markdown' },
-          studioAccess: [],
-        };
-      }
     }
     const profile =
       'kind' in cmd.source && cmd.source.kind === 'document'
@@ -721,11 +688,6 @@ export class AggregateHost {
             personaRef: ag.personaRef,
             studioAccess: ag.studioAccess,
           };
-        } else if (
-          (n.executor.agentRef as string) === (ASSISTANT_AGENT_ID as string) &&
-          fallbackAssistantFrozen
-        ) {
-          agents[ASSISTANT_AGENT_ID] = fallbackAssistantFrozen;
         }
       }
     }
@@ -746,22 +708,34 @@ export class AggregateHost {
     };
 
     const parentCaseId = cmd.workId ? this.findCaseIdForWork(cmd.workId) : undefined;
-    const parentCaseIsolation = parentCaseId
-      ? this.caseMailboxes.get(parentCaseId)?.getState().canvasIsolation
-      : undefined;
+    const parentCaseState = parentCaseId ? this.caseMailboxes.get(parentCaseId)?.getState() : undefined;
+    const parentCaseIsolation = parentCaseState?.canvasIsolation;
+    const linkedCaseNodeId = cmd.workId ? this.caseWorkLinks.get(cmd.workId)?.caseNodeId : undefined;
+    const linkedCaseNode =
+      linkedCaseNodeId && parentCaseState
+        ? parentCaseState.nodes.find((n) => n.id === linkedCaseNodeId)
+        : undefined;
+    const templateDoc =
+      'kind' in cmd.source && cmd.source.kind === 'template'
+        ? (env.templates?.[cmd.source.ref] as FlowDocument | undefined)
+        : undefined;
+    const effectiveExecMode =
+      (linkedCaseNode?.kind === 'work' ? linkedCaseNode.executionMode : undefined) ??
+      templateDoc?.executionMode ??
+      'inherit';
     const finalPlan =
       parentCaseId !== undefined
         ? {
             ...compiled.value,
             nodes: compiled.value.nodes.map((n) => {
               if (n.kind !== 'task') return n;
+              if (effectiveExecMode === 'target_direct' || parentCaseIsolation === 'direct') {
+                return n.autoMount ? { ...n, autoMount: false } : n;
+              }
               const nodeWs = n.workspace ?? resolvedWsId;
               const parentCaseLease = nodeWs ? this.findActiveCaseLease(parentCaseId, nodeWs) : undefined;
               if (parentCaseLease && nodeWs) {
                 return { ...n, workspace: nodeWs, autoMount: true };
-              }
-              if (parentCaseIsolation === 'direct' && n.autoMount) {
-                return { ...n, autoMount: false };
               }
               return n;
             }),
@@ -784,6 +758,11 @@ export class AggregateHost {
     const ws = this.ports.compileEnv.getWorkspace(cmd.workspaceId);
 
     if (cmd.agentId === ASSISTANT_AGENT_ID) {
+      if (cmd.permission && cmd.permission.mode !== 'read_only') {
+        return err(
+          makeError('PERMISSION_UNSUPPORTED', '统筹助理仅支持只读模式 (read_only)，不直接执行修改操作'),
+        );
+      }
       if (!this.ports.assistantPlanner?.resolveRuntimeConfig) {
         return err(makeError('AGENT_NOT_FOUND', '助理规划器尚未就绪'));
       }
@@ -791,7 +770,6 @@ export class AggregateHost {
         workspaceId: cmd.workspaceId,
         ...(cmd.engine ? { engineOverride: cmd.engine } : {}),
         ...(cmd.model?.trim() ? { modelOverride: cmd.model.trim() } : {}),
-        ...(cmd.permission ? { permissionOverride: cmd.permission } : {}),
       });
       if (!cfgRes.ok) return cfgRes;
       const cfg = cfgRes.value;
@@ -801,15 +779,6 @@ export class AggregateHost {
       }
       const status = await driver.probe();
       const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
-      let permission: PermissionPolicy = cfg.permission;
-      if (cmd.permission && !caps.permissionModes.includes(cmd.permission.mode)) {
-        return err(
-          makeError('PERMISSION_UNSUPPORTED', `引擎 "${cfg.engine}" 不支持权限模式 "${cmd.permission.mode}"`),
-        );
-      }
-      if (!cmd.permission && !caps.permissionModes.includes(permission.mode)) {
-        permission = { mode: 'read_only' };
-      }
       return ok({
         ...cmd,
         openConfig: {
@@ -819,7 +788,7 @@ export class AggregateHost {
           systemPrompt: { sha256: 'assistant-tree', size: 0, mime: 'text/markdown' },
           workspaceId: cmd.workspaceId,
           model: cfg.model,
-          permission,
+          permission: { mode: 'read_only' },
         },
       });
     }
@@ -837,12 +806,24 @@ export class AggregateHost {
       }
       return err(makeError('AGENT_NOT_FOUND', `未找到智能体 "${cmd.agentId}"`));
     }
-    const engine = cmd.engine ?? ag.engine;
-    const driver = this.ports.engines.get(engine);
+    let engine = cmd.engine ?? ag.engine;
+    let driver = this.ports.engines.get(engine);
     if (!driver) {
       return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
     }
-    const status = await driver.probe();
+    let status = await driver.probe();
+    if (!cmd.engine && ag.layer === 'builtin' && status && !status.available) {
+      const listed = await this.ports.engines.list(false).catch(() => []);
+      const firstAvail = listed.find((e) => e.available && this.ports.engines.get(e.id));
+      if (firstAvail) {
+        const fallbackDriver = this.ports.engines.get(firstAvail.id);
+        if (fallbackDriver) {
+          engine = firstAvail.id;
+          driver = fallbackDriver;
+          status = await fallbackDriver.probe();
+        }
+      }
+    }
     const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
     let permission: PermissionPolicy = cmd.permission ?? ag.permission;
     if (cmd.permission && !caps.permissionModes.includes(cmd.permission.mode)) {
@@ -898,14 +879,9 @@ export class AggregateHost {
         ...(wsId ? { workspaceId: wsId } : {}),
         engineOverride: state.config.engine,
         ...(state.config.model ? { modelOverride: state.config.model } : {}),
-        ...(state.config.permission ? { permissionOverride: state.config.permission } : {}),
       });
       if (!cfgRes.ok) return cfgRes;
       const cfg = cfgRes.value;
-      const fallbackPermission = state.config.permission ?? cfg.permission;
-      const resolvedPermission = state.config.capabilities.permissionModes.includes(fallbackPermission.mode)
-        ? fallbackPermission
-        : { mode: 'read_only' as const };
       const preview = this.ports.assistantPlanner.previewPrompt({
         caseId: state.id,
         prompt: cmd.text,
@@ -921,13 +897,13 @@ export class AggregateHost {
         prompt: cmd.text,
         ...(preview.systemPrompt ? { systemPrompt: preview.systemPrompt } : {}),
         ...(cmd.images ? { images: cmd.images } : {}),
-        permission: resolvedPermission,
+        permission: { mode: 'read_only' },
         timeouts: {
           idleMs: cfg.timeouts.idleSec * 1000,
           hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
         },
         origin: state.origin,
-        studioAccess: cfg.studioAccess,
+        studioAccess: [],
       };
       this.pendingRunSendSpecs.set(state.id, driveSpec);
       return ok({
@@ -948,9 +924,12 @@ export class AggregateHost {
       : { mode: 'read_only' as const };
     let resolvedPersona = ag?.persona;
     if (resolvedPersona && this.ports.promptAssembler.expandPersona) {
+      const wsId =
+        state.config.workspaceId ?? (state.origin.kind === 'chat' ? state.origin.workspaceId : undefined);
       const expanded = this.ports.promptAssembler.expandPersona(resolvedPersona, {
         cwd: state.config.cwd,
         input: cmd.text,
+        ...(wsId ? { workspaceId: wsId } : {}),
       });
       if (!expanded.ok) {
         return expanded;
@@ -1577,35 +1556,80 @@ export class AggregateHost {
         const workId = this.ports.ids.next('work');
         const cEnv = this.ports.compileEnv.getCompileEnv(eff.workspaceId);
         const useTemplate = Boolean(eff.flowId && cEnv.templates && eff.flowId in cEnv.templates);
-        const firstValidAgent = Object.values(cEnv.agents).find((a) => a.status === 'valid')?.id;
+        const firstValidWorkerAgent = Object.values(cEnv.agents).find(
+          (a) => a.status === 'valid' && (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
+        )?.id;
         const requestedAgent = eff.agentId;
         const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
-        let resolvedAgentId: string | undefined =
-          requestedAgent && cEnv.agents[requestedAgent]?.status === 'valid'
+        const resolvedAgentId: string | undefined =
+          requestedAgent &&
+          requestedAgent !== ASSISTANT_AGENT_ID &&
+          cEnv.agents[requestedAgent]?.status === 'valid'
             ? requestedAgent
-            : firstValidAgent;
-        if (!resolvedAgentId && (await this.canFallbackToAssistantExecutor(resolvedSpawnWsId))) {
-          resolvedAgentId = ASSISTANT_AGENT_ID;
-        }
+            : firstValidWorkerAgent;
         const caseState = this.caseMailboxes.get(eff.caseId)?.getState();
+        const templateDoc = eff.flowId
+          ? (cEnv.templates?.[eff.flowId] as FlowDocument | undefined)
+          : undefined;
+        const effectiveExecMode = eff.executionMode ?? templateDoc?.executionMode ?? 'inherit';
+        const isTargetDirect = effectiveExecMode === 'target_direct' || eff.canvasIsolation === 'direct';
         if (
+          !isTargetDirect &&
           resolvedSpawnWsId &&
           eff.canvasIsolation === 'parallel' &&
           caseState?.settings.autoMergeToParentBranch !== false
         ) {
           await this.ensureParentCaseLeaseMounted(eff.caseId, resolvedSpawnWsId);
         }
-        const hasParentCaseBranch = Boolean(
-          resolvedSpawnWsId && this.findActiveCaseLease(eff.caseId, resolvedSpawnWsId),
-        );
+        const caseLease = resolvedSpawnWsId
+          ? this.findActiveCaseLease(eff.caseId, resolvedSpawnWsId)
+          : undefined;
+        const hasParentCaseBranch = Boolean(!isTargetDirect && caseLease);
+        const wsCfg = resolvedSpawnWsId ? this.ports.compileEnv.getWorkspace(resolvedSpawnWsId) : undefined;
+        const targetBranch =
+          caseLease?.targetBranch ??
+          caseLease?.mount?.repos[0]?.targetBranch ??
+          wsCfg?.worktree?.defaultBaseBranch ??
+          'main';
+        const caseBranch = caseLease?.branchName ?? caseLease?.mount?.repos[0]?.branch;
+
+        const upstreamNotes: string[] = [];
+        if (caseState) {
+          const incomingEdges = caseState.edges.filter((e) => e.to === eff.caseNodeId && e.kind !== 'join');
+          for (const edge of incomingEdges) {
+            const pNode = caseState.nodes.find((n) => n.id === edge.from);
+            if (!pNode || pNode.kind === 'root') continue;
+            if (pNode.deliverySummary?.trim()) {
+              const clipped =
+                pNode.deliverySummary.trim().length > 600
+                  ? `${pNode.deliverySummary.trim().slice(0, 600)}…`
+                  : pNode.deliverySummary.trim();
+              upstreamNotes.push(`- 上游节点【${pNode.title}】摘要：\n${clipped}`);
+            }
+          }
+          const mergedChildren = caseState.nodes.filter(
+            (n) => n.kind === 'work' && n.mergeStatus === 'merged' && n.id !== eff.caseNodeId,
+          );
+          if (mergedChildren.length > 0) {
+            upstreamNotes.push(`- 已合入规划分支的子工作：${mergedChildren.map((m) => m.title).join('、')}`);
+          }
+        }
+        const gitContextLines: string[] = [
+          '[执行环境与 Git 上下文]',
+          `- 目标主线分支：${targetBranch}`,
+          ...(caseBranch ? [`- 所属规划分支：${caseBranch}`] : []),
+          isTargetDirect
+            ? `- 执行模式：target_direct（直接在目标分支 ${targetBranch} 主工作区执行，非独立 worktree；请勿自行切分支或执行 lease.land）`
+            : eff.canvasIsolation === 'parallel'
+              ? `- 执行模式：parallel（独立子工作区，完成后由平台自动合入规划分支 ${caseBranch ?? targetBranch}；勿自行修改无关公共文件或直接合回 ${targetBranch}）`
+              : `- 执行模式：${eff.canvasIsolation}`,
+          ...upstreamNotes,
+        ];
         const planTitle = caseState?.brief.title.trim();
-        const parallelGuard =
-          eff.canvasIsolation === 'parallel'
-            ? '\n\n[并行分支执行边界]：你正在独立子分支 worktree 中执行。请严格仅修改本任务职责范围内的文件，勿越界修改无关公共模块，避免合入父规划分支时产生冲突。'
-            : '';
+        const contextBlock = `\n\n${gitContextLines.join('\n')}`;
         const branchTaskPrompt = planTitle
-          ? `[所属规划：${planTitle}]\n任务目标（${eff.title}）：\n${eff.goal}${parallelGuard}`
-          : `${eff.goal}${parallelGuard}`;
+          ? `[所属规划：${planTitle}]\n任务目标（${eff.title}）：\n${eff.goal}${contextBlock}`
+          : `${eff.goal}${contextBlock}`;
         const steps: LinearSource['steps'][number][] = [
           {
             kind: 'task',
@@ -1619,7 +1643,9 @@ export class AggregateHost {
                 }
               : { kind: 'simulated' },
             ...(resolvedSpawnWsId ? { workspace: resolvedSpawnWsId } : {}),
-            ...(eff.canvasIsolation === 'parallel' || hasParentCaseBranch ? { autoMount: true } : {}),
+            ...(!isTargetDirect && (eff.canvasIsolation === 'parallel' || hasParentCaseBranch)
+              ? { autoMount: true }
+              : {}),
           },
           ...(eff.includeGate !== false
             ? [{ kind: 'gate' as const, id: asNodeId('g1'), name: 'Review' }]
@@ -1671,89 +1697,164 @@ export class AggregateHost {
         return;
       }
 
-      case 'spawn_integration_work': {
-        const workId = this.ports.ids.next('work');
-        const caseState = this.caseMailboxes.get(eff.caseId)?.getState();
-        const planHeader = caseState?.brief.title.trim() ? `所属规划：${caseState.brief.title.trim()}\n` : '';
-        const summaryText = eff.dependsOnSummaries
-          .map((d, idx) => {
-            const raw = (d.summary ?? '已完成').trim();
-            const clipped = raw.length > 500 ? `${raw.slice(0, 500)}…（已截断）` : raw || '已完成';
-            return `${idx + 1}. 【${d.title}】：${clipped}`;
-          })
-          .join('\n');
-        const cEnv = this.ports.compileEnv.getCompileEnv(eff.integrateWorkspaceId);
-        const resolvedIntegrateWsId =
-          eff.integrateWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
-        let integrateAgentId: string | undefined = Object.values(cEnv.agents).find(
-          (a) => a.status === 'valid',
-        )?.id;
-        if (!integrateAgentId && (await this.canFallbackToAssistantExecutor(resolvedIntegrateWsId))) {
-          integrateAgentId = ASSISTANT_AGENT_ID;
-        }
-        const hasParentCaseBranch = Boolean(
-          resolvedIntegrateWsId && this.findActiveCaseLease(eff.caseId, resolvedIntegrateWsId),
-        );
-        const integrationPrompt =
-          `${planHeader}上游 ${eff.dependsOnSummaries.length} 个并行工作节点均已完成` +
-          (hasParentCaseBranch ? '并按序合入当前规划集成分支' : '') +
-          `。\n\n### 各分支交付摘要\n${summaryText}\n\n` +
-          '### 整体交付验收要求\n' +
-          '1. 核对上述各部分改动在当前分支中是否完整协同、无遗漏或接口断层；\n' +
-          '2. 运行项目验证/检查命令确认整体构建健康；\n' +
-          '3. 输出简洁的整体交付验收汇总报告，供人工终审合回主干。';
-        const cmd: AnyCommand = {
-          type: 'work.create',
-          workId,
-          title: eff.title,
-          goal: integrationPrompt,
-          source: {
-            kind: 'linear',
-            steps: [
-              {
-                kind: 'task',
-                id: asNodeId('integrate'),
-                name: '整体交付验证',
-                executor: integrateAgentId
-                  ? {
-                      kind: 'agent',
-                      agentRef: asAgentId(integrateAgentId) as never,
-                      prompt: { template: integrationPrompt },
-                    }
-                  : { kind: 'simulated' },
-                ...(resolvedIntegrateWsId ? { workspace: resolvedIntegrateWsId } : {}),
-                ...(eff.canvasIsolation === 'parallel' || hasParentCaseBranch ? { autoMount: true } : {}),
-              },
-              { kind: 'gate', id: asNodeId('gate'), name: '整体交付终审' },
-            ],
-          },
-        };
-        if (eff.integrateNodeId && this.ports.federationRouter?.isRemoteNode(eff.integrateNodeId)) {
-          const res = await this.ports.federationRouter.dispatchRemote({
-            targetNodeId: eff.integrateNodeId,
-            command: cmd,
-            idempotencyKey: `case-join-${eff.caseNodeId}-${workId}`,
+      case 'preflight_land': {
+        const mb = this.getOrCreateCaseMailbox(eff.caseId);
+        const caseState = mb.getState();
+        const wsId =
+          eff.workspaceId ?? caseState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
+        const caseLease = wsId ? this.findActiveCaseLease(eff.caseId, wsId) : undefined;
+        const targetBranch =
+          eff.targetBranch ??
+          caseLease?.targetBranch ??
+          caseLease?.mount?.repos[0]?.targetBranch ??
+          wsCfg?.worktree?.defaultBaseBranch ??
+          'main';
+        const branchName = caseLease?.branchName ?? caseLease?.mount?.repos[0]?.branch;
+        const worktreePath = caseLease?.mount?.repos[0]?.worktreePath ?? caseLease?.mount?.effectiveCwd;
+        let report: LandPreflightReport;
+        if (this.ports.workspaceOps?.preflightLand && wsId) {
+          report = await this.ports.workspaceOps.preflightLand({
+            workspaceId: wsId,
+            ...(caseLease ? { leaseId: caseLease.id } : {}),
+            ...(branchName ? { branchName } : {}),
+            targetBranch,
+            ...(worktreePath ? { worktreePath } : {}),
           });
-          if (res.ok) {
-            await this.ports.federationRouter.dispatchRemote({
-              targetNodeId: eff.integrateNodeId,
-              command: { type: 'work.start', workId },
-              idempotencyKey: `case-join-start-${eff.caseNodeId}-${workId}`,
-            });
-          }
+        } else {
+          report = {
+            checkedAtMs: this.ports.clock.nowMs(),
+            ...(branchName ? { sourceBranch: branchName } : {}),
+            targetBranch,
+            ready: true,
+            alreadyLanded: !caseLease,
+            ahead: 0,
+            behind: 0,
+            targetDirty: false,
+          };
+        }
+        await mb.enqueueSignal({
+          type: 'land.preflight_result',
+          caseNodeId: eff.caseNodeId,
+          report,
+        });
+        return;
+      }
+
+      case 'execute_land': {
+        const mb = this.getOrCreateCaseMailbox(eff.caseId);
+        const caseState = mb.getState();
+        const wsId =
+          eff.workspaceId ?? caseState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
+        const caseLease = wsId ? this.findActiveCaseLease(eff.caseId, wsId) : undefined;
+        const targetBranch =
+          eff.targetBranch ??
+          caseLease?.targetBranch ??
+          caseLease?.mount?.repos[0]?.targetBranch ??
+          wsCfg?.worktree?.defaultBaseBranch ??
+          'main';
+        const branchName = caseLease?.branchName ?? caseLease?.mount?.repos[0]?.branch;
+        const worktreePath = caseLease?.mount?.repos[0]?.worktreePath ?? caseLease?.mount?.effectiveCwd;
+
+        if (!caseLease) {
+          await mb.enqueueSignal({
+            type: 'land.completed',
+            caseNodeId: eff.caseNodeId,
+            targetBranch,
+            note: `当前规划图无独立工作分支，改动已在目标分支 ${targetBranch} 中`,
+          });
           return;
         }
-        this.caseWorkLinks.set(workId, { caseId: eff.caseId, caseNodeId: eff.caseNodeId });
-        const created = await this.dispatch(cmd);
-        if (created.ok) {
-          await this.dispatch({ type: 'work.start', workId });
-          await this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
-            type: 'work.linked_status',
-            caseNodeId: eff.caseNodeId,
-            workId,
-            workStatus: this.workMailboxes.get(workId)?.getState().status ?? 'running',
+
+        if (this.ports.workspaceOps?.preflightLand && wsId) {
+          const preflight = await this.ports.workspaceOps.preflightLand({
+            workspaceId: wsId,
+            leaseId: caseLease.id,
+            ...(branchName ? { branchName } : {}),
+            targetBranch,
+            ...(worktreePath ? { worktreePath } : {}),
           });
+          await mb.enqueueSignal({
+            type: 'land.preflight_result',
+            caseNodeId: eff.caseNodeId,
+            report: preflight,
+          });
+          if (!preflight.ready) {
+            await mb.enqueueSignal({
+              type: 'land.failed',
+              caseNodeId: eff.caseNodeId,
+              errorCode: preflight.blockerCode ?? 'LANDING_BLOCKED_DIRTY',
+              errorMessage: preflight.blockerMessage ?? '目标分支或当前工作区尚未满足合入条件',
+              ...(preflight.conflictFiles ? { conflictFiles: preflight.conflictFiles } : {}),
+              preflight,
+            });
+            return;
+          }
+          if (preflight.alreadyLanded) {
+            if (eff.releaseAfter && caseLease.status === 'mounted') {
+              await this.dispatch({
+                type: 'lease.release',
+                leaseId: caseLease.id,
+                seenSeq: caseLease.lastSeq,
+                dirty: 'discard',
+              });
+            }
+            await mb.enqueueSignal({
+              type: 'land.completed',
+              caseNodeId: eff.caseNodeId,
+              targetBranch,
+              ...(branchName ? { sourceBranch: branchName } : {}),
+              note: `规划分支${branchName ? ` ${branchName}` : ''} 与 ${targetBranch} 已无未合入提交`,
+            });
+            return;
+          }
         }
+
+        const settled = new Promise<LeaseState>((resolve) => {
+          this.leaseLandWaiters.set(caseLease.id, resolve);
+        });
+        const landRes = await this.dispatch({
+          type: 'lease.land',
+          leaseId: caseLease.id,
+          seenSeq: caseLease.lastSeq,
+          style: eff.style,
+          releaseAfter: eff.releaseAfter,
+          targetBranch,
+        });
+        if (!landRes.ok) {
+          this.leaseLandWaiters.delete(caseLease.id);
+          await mb.enqueueSignal({
+            type: 'land.failed',
+            caseNodeId: eff.caseNodeId,
+            errorCode: landRes.error.code,
+            errorMessage: landRes.error.message,
+          });
+          return;
+        }
+        const finalLease = await settled;
+        if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
+          await mb.enqueueSignal({
+            type: 'land.failed',
+            caseNodeId: eff.caseNodeId,
+            errorCode: finalLease.landing?.conflictFiles?.length ? 'LANDING_CONFLICT' : 'LANDING_BLOCKED',
+            errorMessage:
+              finalLease.landing?.blockedError?.message ??
+              finalLease.error?.message ??
+              (finalLease.landing?.conflictFiles?.length
+                ? `合入 ${targetBranch} 存在冲突：${finalLease.landing.conflictFiles.join(', ')}`
+                : `合入 ${targetBranch} 被阻塞`),
+            ...(finalLease.landing?.conflictFiles ? { conflictFiles: finalLease.landing.conflictFiles } : {}),
+          });
+          return;
+        }
+        await mb.enqueueSignal({
+          type: 'land.completed',
+          caseNodeId: eff.caseNodeId,
+          targetBranch,
+          ...(branchName ? { sourceBranch: branchName } : {}),
+          note: `已将 ${branchName ?? '规划分支'} 合入 ${targetBranch}`,
+        });
         return;
       }
 
@@ -1847,10 +1948,48 @@ export class AggregateHost {
           isScopedSubNode && anchorNodeFound?.kind === 'work' && anchorNodeFound.workId
             ? this.findActiveWorkLease(anchorNodeFound.workId)
             : undefined;
+        const activeCaseLease = scopeWsId ? this.findActiveCaseLease(state.id, scopeWsId) : undefined;
+        const wsCfg = scopeWsId ? this.ports.compileEnv.getWorkspace(scopeWsId) : undefined;
+        const caseBranch = activeCaseLease?.branchName ?? activeCaseLease?.mount?.repos[0]?.branch;
+        const targetBranch =
+          activeCaseLease?.targetBranch ??
+          subNodeWorkLease?.targetBranch ??
+          activeCaseLease?.mount?.repos[0]?.targetBranch ??
+          wsCfg?.worktree?.defaultBaseBranch ??
+          'main';
+        const currentBranch =
+          (anchorNodeFound?.kind === 'work' && anchorNodeFound.executionMode === 'target_direct') ||
+          state.canvasIsolation === 'direct'
+            ? targetBranch
+            : (subNodeWorkLease?.branchName ??
+              subNodeWorkLease?.mount?.repos[0]?.branch ??
+              caseBranch ??
+              targetBranch);
+        const repo0 = activeCaseLease?.mount?.repos[0];
+        const mergedNodes = state.nodes
+          .filter((n) => n.mergeStatus === 'merged')
+          .map((n) => ({
+            id: n.id,
+            title: n.title,
+            ...(n.deliverySummary ? { summary: n.deliverySummary.slice(0, 200) } : {}),
+          }));
+        const gitContext = {
+          ...(currentBranch ? { currentBranch } : {}),
+          ...(caseBranch ? { caseBranch } : {}),
+          ...(targetBranch ? { targetBranch } : {}),
+          ...(anchorNodeFound?.kind === 'work' && anchorNodeFound.executionMode
+            ? { executionMode: anchorNodeFound.executionMode }
+            : {}),
+          ...(repo0?.ahead !== undefined ? { ahead: repo0.ahead } : {}),
+          ...(repo0?.behind !== undefined ? { behind: repo0.behind } : {}),
+          ...(mergedNodes.length > 0 ? { mergedNodes } : {}),
+        };
         const effectiveTurnCwd =
           subNodeWorkLease?.mount?.effectiveCwd ??
-          (isScopedSubNode
-            ? this.findActiveCaseLease(state.id, scopeWsId)?.mount?.effectiveCwd
+          (isScopedSubNode &&
+          anchorNodeFound?.kind === 'work' &&
+          anchorNodeFound.executionMode !== 'target_direct'
+            ? activeCaseLease?.mount?.effectiveCwd
             : undefined) ??
           scopedCwd;
         const targetAssistantRunId = makeAssistantNodeRunId(eff.caseId, eff.anchorNodeId, rootNodeId);
@@ -1876,6 +2015,7 @@ export class AggregateHost {
             nodesSummary,
             ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
             ...(anchorNode ? { anchorNode } : {}),
+            gitContext,
             ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
             branchAssist: state.branchAssist,
             joinAssist: state.joinAssist,
@@ -2552,6 +2692,16 @@ export class AggregateHost {
             caseNodeId: n.id,
             label: n.waitArm.label,
             reason: n.waitArm.reason,
+            createdAtMs: cs.updatedAtMs,
+          });
+        } else if (n.kind === 'land' && n.status === 'awaiting_approval') {
+          items.push({
+            kind: 'wait',
+            id: `land:${cs.id}:${n.id}`,
+            caseId: cs.id,
+            caseNodeId: n.id,
+            label: `[合入主线] ${n.title}`,
+            reason: n.preflight?.blockerMessage ?? `等待人工确认合入 ${n.targetBranch ?? 'main'}`,
             createdAtMs: cs.updatedAtMs,
           });
         }

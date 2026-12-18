@@ -11,6 +11,7 @@ import type {
   WorkspaceId,
 } from '../kernel/brand.js';
 import type { CanvasIsolation } from '../workspace/config.js';
+import type { CaseNodeExecutionMode } from './state.js';
 
 export type CaseCommand =
   | {
@@ -34,18 +35,22 @@ export type CaseCommand =
       readonly type: 'case.branch_add';
       readonly caseId: CaseId;
       readonly parentNodeId?: CaseNodeId;
-      readonly kind: 'work' | 'run' | 'wait';
+      readonly kind: 'work' | 'run' | 'wait' | 'land';
       readonly title: string;
       readonly goal?: string;
       readonly draft?: boolean;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly executionMode?: CaseNodeExecutionMode;
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;
       readonly workspaceId?: WorkspaceId;
       readonly waitReason?: string;
       readonly wakeAtMs?: number;
       readonly blocks?: readonly CaseNodeId[];
+      readonly targetBranch?: string;
+      readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
+      readonly releaseAfter?: boolean;
       readonly by?: 'human' | 'assistant';
     }
   | {
@@ -56,12 +61,16 @@ export type CaseCommand =
       readonly goal?: string;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly executionMode?: CaseNodeExecutionMode;
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;
       readonly workspaceId?: WorkspaceId;
       readonly folded?: boolean;
       readonly blocks?: readonly CaseNodeId[];
       readonly parentNodeId?: CaseNodeId;
+      readonly targetBranch?: string;
+      readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
+      readonly releaseAfter?: boolean;
     }
   | {
       readonly type: 'case.branch_confirm';
@@ -133,6 +142,25 @@ export type CaseCommand =
       readonly caseNodeId: CaseNodeId;
       readonly note: string;
       readonly attachments?: readonly Attachment[];
+    }
+  | {
+      readonly type: 'case.land_preflight';
+      readonly caseId: CaseId;
+      readonly caseNodeId: CaseNodeId;
+    }
+  | {
+      readonly type: 'case.land_approve';
+      readonly caseId: CaseId;
+      readonly caseNodeId: CaseNodeId;
+      readonly style?: 'merge' | 'squash' | 'ff_only';
+      readonly targetBranch?: string;
+      readonly releaseAfter?: boolean;
+    }
+  | {
+      readonly type: 'case.land_confirm_manual';
+      readonly caseId: CaseId;
+      readonly caseNodeId: CaseNodeId;
+      readonly note?: string;
     }
   | {
       readonly type: 'case.set_isolation';

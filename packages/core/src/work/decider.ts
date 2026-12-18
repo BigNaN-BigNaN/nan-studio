@@ -506,10 +506,14 @@ function advanceFlow(
         eventsOut.push(aEv);
       } else if (node.kind === 'task') {
         const missingWaits: WaitReason[] = [];
-        if (node.autoMount && node.workspace && !cur.workspaces[node.workspace]?.leaseId) {
+        const needsLease = Boolean(
+          node.autoMount && node.workspace && !cur.workspaces[node.workspace]?.leaseId,
+        );
+        if (needsLease && node.workspace) {
           missingWaits.push({ kind: 'lease', workspaceId: node.workspace });
         }
         for (const reqLock of getRequiredLocksForNode(cur, node)) {
+          if (needsLease && reqLock.bucket.startsWith('serial:')) continue;
           if (!cur.heldLocks.includes(reqLock.bucket)) {
             missingWaits.push({ kind: 'lock', bucket: reqLock.bucket });
           }
@@ -1264,6 +1268,16 @@ export const workDecider: Decider<
       }
 
       case 'lock.granted': {
+        if (state.status === 'failed') {
+          return ok([
+            makeEnvelope(
+              state,
+              state.lastSeq + 1,
+              { type: 'lock.released', payload: { bucket: sig.bucket, reason: 'already_terminal' } },
+              ctx,
+            ),
+          ]);
+        }
         const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
         let seq = state.lastSeq + 1;
         const gEv = makeEnvelope(
@@ -1275,13 +1289,18 @@ export const workDecider: Decider<
         events.push(gEv);
         let cur = evolveWork(state, gEv);
         // Unqueue any node whose waits are now satisfied
+        let usedGrantedBucket = false;
         for (const ns of Object.values(cur.nodes)) {
           if (ns.status !== 'queued') continue;
           const nDef = cur.plan.nodes.find((n) => n.id === ns.id);
           if (!nDef) continue;
+          const reqLocks = getRequiredLocksForNode(cur, nDef);
+          if (reqLocks.some((l) => l.bucket === sig.bucket)) {
+            usedGrantedBucket = true;
+          }
           const stillMissing =
             (nDef.autoMount && nDef.workspace && !cur.workspaces[nDef.workspace]?.leaseId) ||
-            getRequiredLocksForNode(cur, nDef).some((l) => !cur.heldLocks.includes(l.bucket));
+            reqLocks.some((l) => !cur.heldLocks.includes(l.bucket));
           if (!stillMissing) {
             const turnId = ctx.newId('turn');
             const session = resolveSessionTarget(cur, nDef, 'initial', ctx);
@@ -1311,6 +1330,16 @@ export const workDecider: Decider<
             events.push(sEv);
             cur = evolveWork(cur, sEv);
           }
+        }
+        if (!usedGrantedBucket && sig.bucket.startsWith('serial:')) {
+          events.push(
+            makeEnvelope(
+              cur,
+              seq++,
+              { type: 'lock.released', payload: { bucket: sig.bucket, reason: 'no_longer_needed' } },
+              ctx,
+            ),
+          );
         }
         return ok(events);
       }

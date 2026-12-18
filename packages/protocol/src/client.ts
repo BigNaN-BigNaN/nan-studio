@@ -190,6 +190,9 @@ export function routeCommand(
     case 'case.join_patch':
     case 'case.join_remove':
     case 'case.wait_feed':
+    case 'case.land_preflight':
+    case 'case.land_approve':
+    case 'case.land_confirm_manual':
     case 'case.set_isolation':
     case 'case.set_assist':
     case 'case.set_settings':

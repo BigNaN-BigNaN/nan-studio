@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import type { TurnRequest } from '@nan-studio/engine';
 import type {
   EngineAuthInfo,
@@ -84,6 +84,39 @@ function isFile(filePath: string): boolean {
     return statSync(filePath).isFile();
   } catch {
     return false;
+  }
+}
+
+export interface WorktreeGitDirs {
+  readonly gitDir: string;
+  readonly commonDir: string;
+}
+
+/**
+ * Resolve the underlying `.git` worktree directory and common git directory when `cwd`
+ * is a git worktree whose `.git` entry is a `gitdir: ...` pointer file.
+ * Allowing external CLIs read/dir access to `commonDir` prevents sandbox denials on git commands.
+ */
+export function resolveWorktreeGitDirs(cwd: string): WorktreeGitDirs | null {
+  try {
+    const dotGitPath = join(cwd, '.git');
+    if (!existsSync(dotGitPath) || !statSync(dotGitPath).isFile()) return null;
+    const raw = readFileSync(dotGitPath, 'utf8');
+    const m = /^gitdir:\s*(.+)$/im.exec(raw);
+    if (!m?.[1]) return null;
+    const gitDir = resolve(cwd, m[1].trim());
+    let commonDir = gitDir;
+    const commonDirFile = join(gitDir, 'commondir');
+    if (existsSync(commonDirFile) && statSync(commonDirFile).isFile()) {
+      const relCommon = readFileSync(commonDirFile, 'utf8').trim();
+      if (relCommon) {
+        commonDir = resolve(gitDir, relCommon);
+      }
+    }
+    if (!existsSync(commonDir)) return null;
+    return { gitDir, commonDir };
+  } catch {
+    return null;
   }
 }
 
@@ -564,10 +597,17 @@ export const agyAdapter: ExternalCliAdapter = {
   },
   buildInvocation(req, prompt) {
     const args: string[] = ['--output-format', 'stream-json', '--disable-slash-commands'];
+    const wtGit = resolveWorktreeGitDirs(req.cwd);
+    if (wtGit) {
+      args.push('--add-dir', wtGit.commonDir);
+      if (wtGit.gitDir !== wtGit.commonDir && !wtGit.gitDir.startsWith(`${wtGit.commonDir}${sep}`)) {
+        args.push('--add-dir', wtGit.gitDir);
+      }
+    }
     if (req.permission.mode === 'auto') {
       args.push('--dangerously-skip-permissions');
     } else {
-      args.push('--settings', AGY_READONLY_SETTINGS_JSON);
+      args.push('--mode', 'plan', '--settings', AGY_READONLY_SETTINGS_JSON);
     }
     if (req.model && req.model !== 'default') {
       args.push('--model', req.model);
@@ -749,6 +789,10 @@ export const codebuddyAdapter: ExternalCliAdapter = {
   },
   buildInvocation(req, prompt) {
     const args: string[] = ['-p'];
+    const wtGit = resolveWorktreeGitDirs(req.cwd);
+    if (wtGit) {
+      args.push('--add-dir', wtGit.commonDir);
+    }
     if (req.permission.mode === 'auto') {
       args.push('-y');
     } else {
@@ -833,10 +877,13 @@ export const codexAdapter: ExternalCliAdapter = {
   },
   buildInvocation(req, prompt, imagePaths) {
     const args: string[] = ['exec'];
+    const wtGit = resolveWorktreeGitDirs(req.cwd);
     if (req.session.mode === 'resume') {
       args.push('resume', '--json', '--skip-git-repo-check');
       if (req.permission.mode === 'auto') {
         args.push('--dangerously-bypass-approvals-and-sandbox');
+      } else if (wtGit) {
+        args.push('-c', 'sandbox_permissions=["disk-full-read-access"]');
       }
       if (req.model && req.model !== 'default') args.push('-m', req.model);
       for (const img of imagePaths) {
@@ -849,6 +896,12 @@ export const codexAdapter: ExternalCliAdapter = {
         args.push('--dangerously-bypass-approvals-and-sandbox');
       } else {
         args.push('-s', 'read-only');
+        if (wtGit) {
+          args.push('-c', 'sandbox_permissions=["disk-full-read-access"]');
+        }
+      }
+      if (wtGit) {
+        args.push('--add-dir', wtGit.commonDir);
       }
       if (req.model && req.model !== 'default') args.push('-m', req.model);
       for (const img of imagePaths) {

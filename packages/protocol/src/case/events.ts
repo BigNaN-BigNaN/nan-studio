@@ -20,9 +20,11 @@ import type {
   CaseBrief,
   CaseEdge,
   CaseNode,
+  CaseNodeExecutionMode,
   CaseNodeMergeStatus,
   CaseNodeProposal,
   IsolationLatch,
+  LandPreflightReport,
   PendingFlowDraft,
   TimelineEntry,
 } from './state.js';
@@ -62,6 +64,7 @@ export type CaseEvent =
         readonly goal?: string;
         readonly agentId?: AgentId;
         readonly flowId?: string;
+        readonly executionMode?: CaseNodeExecutionMode;
         readonly includeGate?: boolean;
         readonly nodeId?: FederatedNodeId;
         readonly workspaceId?: WorkspaceId;
@@ -69,6 +72,9 @@ export type CaseEvent =
         readonly blocks?: readonly CaseNodeId[];
         readonly parentNodeId?: CaseNodeId;
         readonly newParentEdgeId?: CaseEdgeId;
+        readonly targetBranch?: string;
+        readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
+        readonly releaseAfter?: boolean;
       };
     }
   | {
@@ -139,6 +145,68 @@ export type CaseEvent =
       readonly type: 'case.join_removed';
       readonly payload: {
         readonly caseNodeId: CaseNodeId;
+      };
+    }
+  | {
+      readonly type: 'case.join_completed';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+        readonly deliverySummary: string;
+        readonly artifactRefs?: readonly ArtifactTransferRef[];
+      };
+    }
+  | {
+      readonly type: 'case.node_ready';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+      };
+    }
+  | {
+      readonly type: 'case.land_ready';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+      };
+    }
+  | {
+      readonly type: 'case.land_preflight_requested';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+      };
+    }
+  | {
+      readonly type: 'case.land_preflight_updated';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+        readonly report: LandPreflightReport;
+      };
+    }
+  | {
+      readonly type: 'case.land_approved';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+        readonly style: 'merge' | 'squash' | 'ff_only';
+        readonly targetBranch?: string;
+        readonly releaseAfter: boolean;
+      };
+    }
+  | {
+      readonly type: 'case.land_completed';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+        readonly targetBranch: string;
+        readonly sourceBranch?: string;
+        readonly landedCommit?: string;
+        readonly note?: string;
+      };
+    }
+  | {
+      readonly type: 'case.land_failed';
+      readonly payload: {
+        readonly caseNodeId: CaseNodeId;
+        readonly errorCode: string;
+        readonly errorMessage: string;
+        readonly conflictFiles?: readonly string[];
+        readonly preflight?: LandPreflightReport;
       };
     }
   | {

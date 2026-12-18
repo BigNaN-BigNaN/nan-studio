@@ -114,10 +114,12 @@ export function evolveCase(
       const target = state.nodes.find((n) => n.id === p.caseNodeId);
       let nextEdges = state.edges;
       if (p.parentNodeId !== undefined && p.newParentEdgeId !== undefined && target) {
-        const edgeKind: CaseEdge['kind'] = target.kind === 'wait' ? 'wait' : 'branch';
+        const edgeKind: CaseEdge['kind'] =
+          target.kind === 'wait' ? 'wait' : target.kind === 'land' ? 'land' : 'branch';
         nextEdges = [
           ...state.edges.filter(
-            (e) => !(e.to === p.caseNodeId && (e.kind === 'branch' || e.kind === 'wait')),
+            (e) =>
+              !(e.to === p.caseNodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land')),
           ),
           {
             id: p.newParentEdgeId,
@@ -153,11 +155,20 @@ export function evolveCase(
             return {
               ...restWork,
               ...(nextFlowId !== undefined ? { flowId: nextFlowId } : {}),
+              ...(p.executionMode !== undefined ? { executionMode: p.executionMode } : {}),
               ...(p.folded !== undefined ? { folded: p.folded } : {}),
             };
           }
           if (patched.kind === 'wait' && p.blocks !== undefined) {
             return { ...patched, blocks: p.blocks };
+          }
+          if (patched.kind === 'land') {
+            return {
+              ...patched,
+              ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+              ...(p.landingStyle !== undefined ? { landingStyle: p.landingStyle } : {}),
+              ...(p.releaseAfter !== undefined ? { releaseAfter: p.releaseAfter } : {}),
+            };
           }
           return patched;
         }),
@@ -193,6 +204,9 @@ export function evolveCase(
               status: p.runId ? 'running' : 'pending',
               ...(p.runId !== undefined ? { runId: p.runId } : {}),
             };
+          }
+          if (n.kind === 'land') {
+            return { ...n, draft: false, status: 'pending' };
           }
           return { ...n, draft: false, status: 'waiting' };
         }),
@@ -356,6 +370,190 @@ export function evolveCase(
         ...state,
         nodes: state.nodes.filter((n) => n.id !== p.caseNodeId),
         edges: state.edges.filter((e) => e.from !== p.caseNodeId && e.to !== p.caseNodeId),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.join_completed': {
+      const p = ev.payload;
+      const joinNode = state.nodes.find((n) => n.id === p.caseNodeId);
+      return {
+        ...state,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== p.caseNodeId) return n;
+          return {
+            ...n,
+            draft: false,
+            status: 'completed',
+            deliverySummary: p.deliverySummary,
+            ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
+          };
+        }),
+        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'note',
+            at: now,
+            text: `汇合捆扎完成：${joinNode?.title ?? p.caseNodeId}`,
+            by: 'assistant',
+            anchorNodeId: p.caseNodeId,
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.node_ready': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) =>
+          n.id === p.caseNodeId
+            ? { ...n, draft: false, status: n.kind === 'work' ? 'running' : n.status }
+            : n,
+        ),
+        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.land_ready': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) =>
+          n.id === p.caseNodeId && n.kind === 'land'
+            ? { ...n, draft: false, status: 'awaiting_approval' }
+            : n,
+        ),
+        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.land_preflight_requested': {
+      return {
+        ...state,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.land_preflight_updated': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) =>
+          n.id === p.caseNodeId && n.kind === 'land'
+            ? { ...n, preflight: p.report, targetBranch: n.targetBranch ?? p.report.targetBranch }
+            : n,
+        ),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.land_approved': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) =>
+          n.id === p.caseNodeId && n.kind === 'land'
+            ? {
+                ...n,
+                draft: false,
+                status: 'running',
+                landingStyle: p.style,
+                releaseAfter: p.releaseAfter,
+                ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+              }
+            : n,
+        ),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.land_completed': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) =>
+          n.id === p.caseNodeId && n.kind === 'land'
+            ? {
+                ...n,
+                draft: false,
+                status: 'completed',
+                targetBranch: p.targetBranch,
+                landedAtMs: now,
+                ...(p.landedCommit !== undefined ? { landedCommit: p.landedCommit } : {}),
+                deliverySummary: p.note ?? `已合入 ${p.targetBranch}`,
+              }
+            : n,
+        ),
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'decision',
+            at: now,
+            summary: `已合入目标分支 ${p.targetBranch}${p.sourceBranch ? `（来源 ${p.sourceBranch}）` : ''}`,
+            actions: ['land_to_target'],
+          },
+        ],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'case.land_failed': {
+      const p = ev.payload;
+      return {
+        ...state,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== p.caseNodeId || n.kind !== 'land') return n;
+          const nextPreflight =
+            p.preflight ??
+            (n.preflight
+              ? {
+                  ...n.preflight,
+                  checkedAtMs: now,
+                  ready: false,
+                  blockerCode: p.errorCode,
+                  blockerMessage: p.errorMessage,
+                  ...(p.conflictFiles !== undefined ? { conflictFiles: p.conflictFiles } : {}),
+                }
+              : {
+                  checkedAtMs: now,
+                  targetBranch: n.targetBranch ?? 'main',
+                  ready: false,
+                  ahead: 0,
+                  behind: 0,
+                  targetDirty: false,
+                  blockerCode: p.errorCode,
+                  blockerMessage: p.errorMessage,
+                  ...(p.conflictFiles !== undefined ? { conflictFiles: p.conflictFiles } : {}),
+                });
+          return {
+            ...n,
+            status: 'awaiting_approval',
+            preflight: nextPreflight,
+          };
+        }),
+        timeline: [
+          ...state.timeline,
+          {
+            kind: 'note',
+            at: now,
+            text: `合入目标分支受阻：${p.errorMessage}`,
+            by: 'assistant',
+            anchorNodeId: p.caseNodeId,
+          },
+        ],
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };

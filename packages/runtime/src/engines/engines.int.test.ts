@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import type { TurnRequest } from '@nan-studio/engine';
@@ -8,7 +8,13 @@ import type { EngineId } from '@nan-studio/protocol';
 import { asRunId, asTurnId } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfigSnapshot } from '../config/loader.js';
-import { agyAdapter, codebuddyAdapter, codexAdapter, cursorAdapter } from '../engines/external/adapters.js';
+import {
+  agyAdapter,
+  codebuddyAdapter,
+  codexAdapter,
+  cursorAdapter,
+  resolveWorktreeGitDirs,
+} from '../engines/external/adapters.js';
 import { ExternalCliDriver } from '../engines/external/driver.js';
 import { NativeDriverAdapter } from '../engines/native-adapter.js';
 import { UnifiedStreamParser } from '../engines/stream-parser.js';
@@ -291,5 +297,92 @@ describe('M1 external 4 engines & native driver integration', () => {
     if (askOut.kind === 'completed') {
       expect(askOut.finalText).toBe('授权后已完成写入');
     }
+  });
+
+  it('enforces read-only CLI flags (--mode plan / -s read-only) when permission.mode is read_only', () => {
+    const mkReq = (
+      mode: 'read_only' | 'auto',
+      session: TurnRequest['session'] = { mode: 'new' },
+    ): TurnRequest => ({
+      runId: asRunId('r1'),
+      turnId: asTurnId('t1'),
+      cwd: '/repo',
+      model: 'default',
+      prompt: 'analyze bug',
+      session,
+      permission: { mode },
+      timeouts: { idleMs: 5000, hardMs: 10000 },
+    });
+
+    const agyRo = agyAdapter.buildInvocation(mkReq('read_only'), 'analyze bug', [], '/runtime');
+    expect(agyRo.args).toContain('--mode');
+    expect(agyRo.args[agyRo.args.indexOf('--mode') + 1]).toBe('plan');
+    expect(agyRo.args).not.toContain('--dangerously-skip-permissions');
+
+    const agyRoResume = agyAdapter.buildInvocation(
+      mkReq('read_only', { mode: 'resume', sessionId: 'conv-1' }),
+      'follow up',
+      [],
+      '/runtime',
+    );
+    expect(agyRoResume.args).toContain('--mode');
+    expect(agyRoResume.args[agyRoResume.args.indexOf('--mode') + 1]).toBe('plan');
+    expect(agyRoResume.args).toContain('--resume');
+    expect(agyRoResume.args).not.toContain('--dangerously-skip-permissions');
+
+    const agyAuto = agyAdapter.buildInvocation(mkReq('auto'), 'fix bug', [], '/runtime');
+    expect(agyAuto.args).toContain('--dangerously-skip-permissions');
+    expect(agyAuto.args).not.toContain('--mode');
+
+    const cursorRo = cursorAdapter.buildInvocation(mkReq('read_only'), 'analyze bug', [], '/runtime');
+    expect(cursorRo.args).toContain('--mode');
+    expect(cursorRo.args[cursorRo.args.indexOf('--mode') + 1]).toBe('plan');
+    expect(cursorRo.args).not.toContain('--force');
+
+    const cbRo = codebuddyAdapter.buildInvocation(mkReq('read_only'), 'analyze bug', [], '/runtime');
+    expect(cbRo.args).toContain('--permission-mode');
+    expect(cbRo.args).not.toContain('-y');
+
+    const codexRo = codexAdapter.buildInvocation(mkReq('read_only'), 'analyze bug', [], '/runtime');
+    expect(codexRo.args).toContain('read-only');
+    expect(codexRo.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+  });
+
+  it('resolves worktree .git pointer files and grants external CLIs read/dir access to commonDir', () => {
+    const tmp = makeTmpDir();
+    const mainGitDir = join(tmp, 'main-repo', '.git');
+    const wtGitDir = join(mainGitDir, 'worktrees', 'lease_1');
+    const wtCwd = join(tmp, 'wt-lease-1');
+    mkdirSync(wtGitDir, { recursive: true });
+    mkdirSync(wtCwd, { recursive: true });
+    writeFileSync(join(wtGitDir, 'commondir'), '../..\n', 'utf8');
+    writeFileSync(join(wtCwd, '.git'), `gitdir: ${wtGitDir}\n`, 'utf8');
+
+    const resolved = resolveWorktreeGitDirs(wtCwd);
+    expect(resolved).toEqual({ gitDir: wtGitDir, commonDir: mainGitDir });
+
+    const req: TurnRequest = {
+      runId: asRunId('r_wt'),
+      turnId: asTurnId('t_wt'),
+      cwd: wtCwd,
+      model: 'default',
+      prompt: 'check git status',
+      session: { mode: 'new' },
+      permission: { mode: 'read_only' },
+      timeouts: { idleMs: 5000, hardMs: 10000 },
+    };
+
+    const agyInv = agyAdapter.buildInvocation(req, 'check git status', [], '/runtime');
+    expect(agyInv.args).toContain('--add-dir');
+    expect(agyInv.args).toContain(mainGitDir);
+
+    const cbInv = codebuddyAdapter.buildInvocation(req, 'check git status', [], '/runtime');
+    expect(cbInv.args).toContain('--add-dir');
+    expect(cbInv.args).toContain(mainGitDir);
+
+    const codexInv = codexAdapter.buildInvocation(req, 'check git status', [], '/runtime');
+    expect(codexInv.args).toContain('--add-dir');
+    expect(codexInv.args).toContain(mainGitDir);
+    expect(codexInv.args).toContain('sandbox_permissions=["disk-full-read-access"]');
   });
 });

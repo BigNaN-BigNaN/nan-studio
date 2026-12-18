@@ -21,6 +21,7 @@ import type {
   IdOf,
   JsonValue,
   LandingStyle,
+  LandPreflightReport,
   LeaseId,
   LeaseMount,
   LeaseOwner,
@@ -179,7 +180,7 @@ export interface PromptAssembler {
   }>;
   expandPersona?(
     persona: string,
-    opts?: { readonly cwd?: string; readonly input?: string },
+    opts?: { readonly cwd?: string; readonly input?: string; readonly workspaceId?: WorkspaceId },
   ): Result<string, StudioError>;
 }
 
@@ -263,6 +264,13 @@ export interface WorkspaceOps {
   }): Promise<Result<void, StudioError>>;
   diffSummary?(query: DiffQuery, relPath?: string): Promise<Result<DiffSummaryResult, StudioError>>;
   diffFile?(query: DiffQuery, path: string, relPath?: string): Promise<Result<DiffFileResult, StudioError>>;
+  preflightLand?(opts: {
+    readonly workspaceId: WorkspaceId;
+    readonly leaseId?: LeaseId;
+    readonly branchName?: string;
+    readonly targetBranch?: string;
+    readonly worktreePath?: string;
+  }): Promise<LandPreflightReport>;
 }
 
 export interface AssistantFormalTurnSpec {
@@ -290,6 +298,20 @@ export interface AssistantNodeSummaryItem {
   readonly mergeConflictFiles?: readonly string[];
 }
 
+export interface AssistantGitContext {
+  readonly currentBranch?: string;
+  readonly caseBranch?: string;
+  readonly targetBranch?: string;
+  readonly executionMode?: 'inherit' | 'target_direct';
+  readonly ahead?: number;
+  readonly behind?: number;
+  readonly mergedNodes?: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly summary?: string;
+  }[];
+}
+
 export interface AssistantContext {
   readonly caseId: string;
   readonly prompt: string;
@@ -315,6 +337,7 @@ export interface AssistantContext {
   readonly joinAssist?: AssistMode;
   readonly topologyEditAssist?: AssistMode;
   readonly anchorNode?: AssistantNodeSummaryItem;
+  readonly gitContext?: AssistantGitContext;
   readonly treeOverride?: readonly PromptContributionNode[];
   readonly executeFormalTurn?: (spec: AssistantFormalTurnSpec, signal: AbortSignal) => Promise<TurnOutcome>;
 }

@@ -10,7 +10,7 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
-import { type CaseInput, caseDecider } from './decider.js';
+import { type CaseEffect, type CaseInput, caseDecider } from './decider.js';
 
 function makeCtx(): DecideContext {
   let i = 0;
@@ -1394,7 +1394,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       ctx,
     );
 
-    // b2 finishes merging -> Join fires now!
+    // b2 finishes merging -> Join completes as a pure sync barrier without spawning CLI!
     const res2Merged = caseDecider.decide(
       s,
       {
@@ -1414,9 +1414,269 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(
       res2Merged.value.some(
         (e) =>
-          e.type === 'case.branch_confirmed' &&
+          e.type === 'case.join_completed' &&
           (e.payload as { readonly caseNodeId?: string }).caseNodeId === joinNode.id,
       ),
     ).toBe(true);
+    for (const ev of res2Merged.value) {
+      s = caseDecider.evolve(s, ev);
+      const effs = caseDecider.react(s, ev);
+      expect(effs.some((ef) => (ef as { kind: string }).kind === 'spawn_integration_work')).toBe(false);
+    }
+    const doneJoin = s.nodes.find((n) => n.id === joinNode.id);
+    expect(doneJoin?.status).toBe('completed');
+    expect(doneJoin?.deliverySummary).toContain('已汇合上游 2 项任务');
+  });
+
+  it('orchestrates [Work A, Work B] -> Join -> Land Gate -> target_direct Release Work', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_land_release'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'v0.1.6 研发到发布',
+          goal: '并行开发 -> 捆扎 -> 合入 main -> 发布',
+          canvasIsolation: 'parallel',
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: rootId,
+          kind: 'work',
+          title: '功能 A',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: rootId,
+          kind: 'work',
+          title: '功能 B',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const works = s.nodes.filter((n) => n.kind === 'work');
+    expect(works).toHaveLength(2);
+    const [wA, wB] = works as [(typeof works)[0], (typeof works)[0]];
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.join_add',
+          caseId: s.id,
+          title: '捆扎汇总',
+          dependsOn: [wA.id, wB.id],
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const joinNode = s.nodes.find((n) => n.kind === 'join')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: joinNode.id,
+          kind: 'land',
+          title: '合入 main',
+          targetBranch: 'main',
+          landingStyle: 'merge',
+          releaseAfter: true,
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const landNode = s.nodes.find((n) => n.kind === 'land')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: landNode.id,
+          kind: 'work',
+          title: '自动发版 v0.1.6',
+          flowId: 'nan-release-flow',
+          executionMode: 'target_direct',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const releaseNode = s.nodes.find((n) => n.kind === 'work' && n.title === '自动发版 v0.1.6')!;
+
+    // Confirm all drafts -> ONLY wA & wB should spawn; releaseNode must wait behind Land Gate
+    const confirmRes = caseDecider.decide(
+      s,
+      { source: 'command', command: { type: 'case.branch_confirm', caseId: s.id } },
+      ctx,
+    );
+    expect(confirmRes.ok).toBe(true);
+    if (!confirmRes.ok) return;
+    const confirmEffects: CaseEffect[] = [];
+    for (const ev of confirmRes.value) {
+      s = caseDecider.evolve(s, ev);
+      confirmEffects.push(...caseDecider.react(s, ev));
+    }
+    const initialSpawns = confirmEffects.filter((e) => e.kind === 'spawn_work');
+    expect(initialSpawns.map((e) => e.caseNodeId)).toEqual([wA.id, wB.id]);
+
+    // Complete & merge wA and wB -> Join auto-completes and Land Gate transitions to awaiting_approval + preflight_land
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          caseNodeId: wA.id,
+          workId: asWorkId('w_a'),
+          workStatus: 'completed',
+          deliverySummary: 'A 已完成',
+          mergeStatus: 'merged',
+        },
+      },
+      ctx,
+    );
+    const bDoneRes = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          caseNodeId: wB.id,
+          workId: asWorkId('w_b'),
+          workStatus: 'completed',
+          deliverySummary: 'B 已完成',
+          mergeStatus: 'merged',
+        },
+      },
+      ctx,
+    );
+    expect(bDoneRes.ok).toBe(true);
+    if (!bDoneRes.ok) return;
+    const bDoneEffects: CaseEffect[] = [];
+    for (const ev of bDoneRes.value) {
+      s = caseDecider.evolve(s, ev);
+      bDoneEffects.push(...caseDecider.react(s, ev));
+    }
+    expect(s.nodes.find((n) => n.id === joinNode.id)?.status).toBe('completed');
+    expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('awaiting_approval');
+    expect(bDoneEffects.some((e) => e.kind === 'preflight_land' && e.caseNodeId === landNode.id)).toBe(true);
+    expect(bDoneEffects.some((e) => e.kind === 'spawn_work')).toBe(false);
+
+    // Approve Land Gate -> emits execute_land
+    const approveRes = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.land_approve', caseId: s.id, caseNodeId: landNode.id },
+      },
+      ctx,
+    );
+    expect(approveRes.ok).toBe(true);
+    if (!approveRes.ok) return;
+    const approveEffects: CaseEffect[] = [];
+    for (const ev of approveRes.value) {
+      s = caseDecider.evolve(s, ev);
+      approveEffects.push(...caseDecider.react(s, ev));
+    }
+    expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('running');
+    expect(approveEffects).toEqual([
+      expect.objectContaining({
+        kind: 'execute_land',
+        caseNodeId: landNode.id,
+        style: 'merge',
+        releaseAfter: true,
+      }),
+    ]);
+
+    // If landing fails -> stays awaiting_approval and does NOT spawn release work
+    const failRes = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'land.failed',
+          caseNodeId: landNode.id,
+          errorCode: 'LANDING_BLOCKED_DIRTY',
+          errorMessage: 'main has uncommitted changes',
+        },
+      },
+      ctx,
+    );
+    expect(failRes.ok).toBe(true);
+    if (!failRes.ok) return;
+    for (const ev of failRes.value) {
+      s = caseDecider.evolve(s, ev);
+      expect(caseDecider.react(s, ev)).toEqual([]);
+    }
+    expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('awaiting_approval');
+
+    // Re-approve & complete landing -> Land Gate completes and spawns target_direct release work!
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.land_approve', caseId: s.id, caseNodeId: landNode.id },
+      },
+      ctx,
+    );
+    const landedRes = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'land.completed',
+          caseNodeId: landNode.id,
+          targetBranch: 'main',
+          sourceBranch: 'case/c_land_release',
+        },
+      },
+      ctx,
+    );
+    expect(landedRes.ok).toBe(true);
+    if (!landedRes.ok) return;
+    const landedEffects: CaseEffect[] = [];
+    for (const ev of landedRes.value) {
+      s = caseDecider.evolve(s, ev);
+      landedEffects.push(...caseDecider.react(s, ev));
+    }
+    expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('completed');
+    const relSpawn = landedEffects.find((e) => e.kind === 'spawn_work');
+    expect(relSpawn).toMatchObject({
+      kind: 'spawn_work',
+      caseNodeId: releaseNode.id,
+      executionMode: 'target_direct',
+    });
   });
 });

@@ -287,5 +287,51 @@ describe('workspace ops & two-stage review (T2)', () => {
     );
     expect((await git.headCommit({ repo })).data?.commit).toBe(mainHeadBefore);
     expect(existsSync(join(repo, 'unwanted.txt'))).toBe(false);
+
+    // 5. preflightLand detects dirty target repo and clean target repo accurately
+    const pfLeaseId = asLeaseId('lease_pf');
+    const pfMount = await ops.mount({
+      leaseId: pfLeaseId,
+      owner: { kind: 'case', caseId: 'case_pf' as never },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'case/pf-check',
+      targetBranch: 'main',
+    });
+    expect(pfMount.ok).toBe(true);
+    if (!pfMount.ok) return;
+    writeFileSync(join(pfMount.value.effectiveCwd, 'feature.txt'), 'ok\n');
+    await git.snapshotCommit({ repo: pfMount.value.effectiveCwd, message: 'feat: ready' });
+
+    writeFileSync(join(repo, 'uncommitted.txt'), 'dirty\n');
+    const pfDirty = await ops.preflightLand({
+      workspaceId: asWorkspaceId('ws1'),
+      leaseId: pfLeaseId,
+      branchName: 'case/pf-check',
+      targetBranch: 'main',
+      worktreePath: pfMount.value.effectiveCwd,
+    });
+    expect(pfDirty.ready).toBe(false);
+    expect(pfDirty.targetDirty).toBe(true);
+    expect(pfDirty.targetDirtyFiles).toContain('uncommitted.txt');
+
+    rmSync(join(repo, 'uncommitted.txt'), { force: true });
+    const pfClean = await ops.preflightLand({
+      workspaceId: asWorkspaceId('ws1'),
+      leaseId: pfLeaseId,
+      branchName: 'case/pf-check',
+      targetBranch: 'main',
+      worktreePath: pfMount.value.effectiveCwd,
+    });
+    expect(pfClean.ready).toBe(true);
+    expect(pfClean.alreadyLanded).toBe(false);
+    expect(pfClean.ahead).toBe(1);
+
+    await ops.release({
+      leaseId: pfLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
   });
 });

@@ -72,7 +72,26 @@ export type CaseNodeProposal =
 
 export type CaseNodeMergeStatus = 'idle' | 'queued' | 'merging' | 'merged' | 'conflict';
 
-export type CaseNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join';
+export type CaseNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join' | 'land';
+
+export type CaseNodeExecutionMode = 'inherit' | 'target_direct';
+
+export interface LandPreflightReport {
+  readonly checkedAtMs: number;
+  readonly sourceBranch?: string;
+  readonly targetBranch: string;
+  readonly ready: boolean;
+  readonly alreadyLanded?: boolean;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly targetDirty: boolean;
+  readonly targetDirtyFiles?: readonly string[];
+  readonly targetMergeInProgress?: boolean;
+  readonly conflictFiles?: readonly string[];
+  readonly blockerCode?: string;
+  readonly blockerMessage?: string;
+  readonly hint?: string;
+}
 
 interface CaseNodeBase {
   readonly id: CaseNodeId;
@@ -109,6 +128,7 @@ export type CaseNode =
       readonly kind: 'work';
       readonly workId?: WorkId;
       readonly flowId?: string;
+      readonly executionMode?: CaseNodeExecutionMode;
       readonly folded: boolean;
       readonly workStatus?: WorkStatus;
       readonly stepProgress?: string;
@@ -128,13 +148,22 @@ export type CaseNode =
       readonly integrateNodeId?: FederatedNodeId;
       readonly integrateWorkspaceId?: WorkspaceId;
       readonly integrateWorkId?: WorkId;
+    })
+  | (CaseNodeBase & {
+      readonly kind: 'land';
+      readonly targetBranch?: string;
+      readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
+      readonly releaseAfter?: boolean;
+      readonly preflight?: LandPreflightReport;
+      readonly landedCommit?: string;
+      readonly landedAtMs?: number;
     });
 
 export interface CaseEdge {
   readonly id: CaseEdgeId;
   readonly from: CaseNodeId;
   readonly to: CaseNodeId;
-  readonly kind: 'branch' | 'wait' | 'join';
+  readonly kind: 'branch' | 'wait' | 'join' | 'land';
   readonly draft: boolean;
 }
 

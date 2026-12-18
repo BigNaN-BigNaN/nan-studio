@@ -9,12 +9,14 @@ import type {
   CaseEvent,
   CaseId,
   CaseNode,
+  CaseNodeExecutionMode,
   CaseNodeId,
   CaseNodeMergeStatus,
   CaseState,
   EventEnvelope,
   FederatedNodeId,
   IsolationLatch,
+  LandPreflightReport,
   PlanSource,
   Result,
   StudioError,
@@ -68,6 +70,27 @@ export type CaseSignal =
       readonly plan: AssistantPlan;
       readonly anchorNodeId?: CaseNodeId;
     }
+  | {
+      readonly type: 'land.preflight_result';
+      readonly caseNodeId: CaseNodeId;
+      readonly report: LandPreflightReport;
+    }
+  | {
+      readonly type: 'land.completed';
+      readonly caseNodeId: CaseNodeId;
+      readonly targetBranch: string;
+      readonly sourceBranch?: string;
+      readonly landedCommit?: string;
+      readonly note?: string;
+    }
+  | {
+      readonly type: 'land.failed';
+      readonly caseNodeId: CaseNodeId;
+      readonly errorCode: string;
+      readonly errorMessage: string;
+      readonly conflictFiles?: readonly string[];
+      readonly preflight?: LandPreflightReport;
+    }
   | { readonly type: 'host.recovered' };
 
 export type CaseInput = AggregateInput<CaseCommand, CaseSignal>;
@@ -81,6 +104,7 @@ export type CaseEffect =
       readonly goal: string;
       readonly source: PlanSource;
       readonly flowId?: string;
+      readonly executionMode?: CaseNodeExecutionMode;
       readonly agentId?: string;
       readonly includeGate?: boolean;
       readonly workspaceId?: WorkspaceId;
@@ -88,19 +112,20 @@ export type CaseEffect =
       readonly canvasIsolation: CanvasIsolation;
     }
   | {
-      readonly kind: 'spawn_integration_work';
+      readonly kind: 'preflight_land';
       readonly caseId: CaseId;
       readonly caseNodeId: CaseNodeId;
-      readonly title: string;
-      readonly dependsOnSummaries: readonly {
-        readonly caseNodeId: CaseNodeId;
-        readonly title: string;
-        readonly summary?: string;
-        readonly artifacts?: readonly ArtifactTransferRef[];
-      }[];
-      readonly integrateNodeId?: FederatedNodeId;
-      readonly integrateWorkspaceId?: WorkspaceId;
-      readonly canvasIsolation: CanvasIsolation;
+      readonly workspaceId?: WorkspaceId;
+      readonly targetBranch?: string;
+    }
+  | {
+      readonly kind: 'execute_land';
+      readonly caseId: CaseId;
+      readonly caseNodeId: CaseNodeId;
+      readonly workspaceId?: WorkspaceId;
+      readonly targetBranch?: string;
+      readonly style: 'merge' | 'squash' | 'ff_only';
+      readonly releaseAfter: boolean;
     }
   | {
       readonly kind: 'cancel_work';
@@ -249,7 +274,7 @@ function collectDraftDescendants(state: CaseState, rootNodeId: CaseNodeId): read
     const cur = queue.shift()!;
     for (const edge of state.edges) {
       if (edge.from !== cur) continue;
-      if (edge.kind !== 'branch' && edge.kind !== 'wait') continue;
+      if (edge.kind !== 'branch' && edge.kind !== 'wait' && edge.kind !== 'land') continue;
       if (visited.has(edge.to)) continue;
       const child = byId.get(edge.to);
       if (!child || child.kind === 'join' || !child.draft) continue;
@@ -265,7 +290,7 @@ function hasCommittedBranchDescendants(state: CaseState, nodeId: CaseNodeId): bo
   const byId = new Map<CaseNodeId, CaseNode>(state.nodes.map((n) => [n.id, n]));
   return state.edges.some((edge) => {
     if (edge.from !== nodeId) return false;
-    if (edge.kind !== 'branch' && edge.kind !== 'wait') return false;
+    if (edge.kind !== 'branch' && edge.kind !== 'wait' && edge.kind !== 'land') return false;
     const child = byId.get(edge.to);
     return Boolean(child && child.kind !== 'join' && !child.draft && child.status !== 'archived');
   });
@@ -290,7 +315,9 @@ function isAncestor(state: CaseState, maybeAncestorId: CaseNodeId, nodeId: CaseN
 }
 
 function findParentNodeId(state: CaseState, nodeId: CaseNodeId): CaseNodeId {
-  const incoming = state.edges.find((e) => e.to === nodeId && (e.kind === 'branch' || e.kind === 'wait'));
+  const incoming = state.edges.find(
+    (e) => e.to === nodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land'),
+  );
   if (incoming && state.nodes.some((n) => n.id === incoming.from)) {
     return incoming.from;
   }
@@ -612,6 +639,168 @@ function isBlockedByUnfedWait(state: CaseState, nodeId: CaseNodeId): boolean {
   return state.nodes.some((n) => n.kind === 'wait' && n.status !== 'completed' && n.blocks.includes(nodeId));
 }
 
+function areUpstreamParentsReady(state: CaseState, nodeId: CaseNodeId): boolean {
+  const incoming = state.edges.filter((e) => e.to === nodeId && e.kind !== 'join');
+  for (const e of incoming) {
+    const parent = state.nodes.find((n) => n.id === e.from);
+    if (!parent) continue;
+    if (
+      (parent.kind === 'join' || parent.kind === 'land' || parent.kind === 'wait') &&
+      parent.status !== 'completed'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areLandDependenciesReady(state: CaseState, landNode: Extract<CaseNode, { kind: 'land' }>): boolean {
+  const incoming = state.edges.filter((e) => e.to === landNode.id);
+  const checkAllNonDescendantWorks = () => {
+    const works = state.nodes.filter(
+      (n) =>
+        n.kind === 'work' &&
+        !n.draft &&
+        n.status !== 'archived' &&
+        n.status !== 'superseded' &&
+        !isAncestor(state, n.id, landNode.id),
+    );
+    return works.every(
+      (w) =>
+        w.status === 'completed' &&
+        w.mergeStatus !== 'queued' &&
+        w.mergeStatus !== 'merging' &&
+        w.mergeStatus !== 'conflict',
+    );
+  };
+  if (incoming.length === 0) {
+    return checkAllNonDescendantWorks();
+  }
+  for (const e of incoming) {
+    const parent = state.nodes.find((n) => n.id === e.from);
+    if (!parent) continue;
+    if (parent.kind === 'root') {
+      if (!checkAllNonDescendantWorks()) return false;
+      continue;
+    }
+    if (parent.status !== 'completed') return false;
+    if (
+      parent.mergeStatus === 'queued' ||
+      parent.mergeStatus === 'merging' ||
+      parent.mergeStatus === 'conflict'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildJoinAggregatedSummary(
+  state: CaseState,
+  joinNode: Extract<CaseNode, { kind: 'join' }>,
+): { readonly deliverySummary: string; readonly artifactRefs: readonly ArtifactTransferRef[] } {
+  const lines: string[] = [];
+  const artifactRefs: ArtifactTransferRef[] = [];
+  joinNode.dependsOn.forEach((depId, idx) => {
+    const dep = state.nodes.find((n) => n.id === depId);
+    const title = dep?.title ?? depId;
+    const raw = (dep?.deliverySummary ?? '已完成').trim();
+    const clipped = raw.length > 500 ? `${raw.slice(0, 500)}…` : raw || '已完成';
+    lines.push(`${idx + 1}. 【${title}】：${clipped}`);
+    if (dep?.artifactRefs) {
+      artifactRefs.push(...dep.artifactRefs);
+    }
+  });
+  return {
+    deliverySummary: `已汇合上游 ${joinNode.dependsOn.length} 项任务：\n${lines.join('\n')}`,
+    artifactRefs,
+  };
+}
+
+function isUnblockedByCompletedIds(
+  state: CaseState,
+  nodeId: CaseNodeId,
+  completedIds: ReadonlySet<CaseNodeId>,
+): boolean {
+  if (completedIds.size === 0) return false;
+  if (state.edges.some((e) => e.to === nodeId && completedIds.has(e.from))) {
+    return true;
+  }
+  return state.nodes.some((n) => n.kind === 'wait' && completedIds.has(n.id) && n.blocks.includes(nodeId));
+}
+
+function buildReadyCascadeEvents(
+  stateAfter: CaseState,
+  ctx: DecideContext,
+  startSeq: number,
+  opts?: {
+    readonly initialCompletedIds?: ReadonlySet<CaseNodeId>;
+    readonly excludeWorkNodeIds?: ReadonlySet<CaseNodeId>;
+  },
+): readonly EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] {
+  const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [];
+  const completedIds = new Set<CaseNodeId>(opts?.initialCompletedIds);
+  let cur = stateAfter;
+  let seq = startSeq;
+  for (let iter = 0; iter < cur.nodes.length + 2; iter++) {
+    let progressed = false;
+    for (const n of cur.nodes) {
+      if (
+        n.kind === 'join' &&
+        !n.draft &&
+        (n.status === 'pending' || n.status === 'waiting') &&
+        areJoinDependenciesReady(cur, n)
+      ) {
+        const agg = buildJoinAggregatedSummary(cur, n);
+        const ev = makeEnv(
+          cur.id,
+          seq++,
+          {
+            type: 'case.join_completed',
+            payload: {
+              caseNodeId: n.id,
+              deliverySummary: agg.deliverySummary,
+              ...(agg.artifactRefs.length > 0 ? { artifactRefs: agg.artifactRefs } : {}),
+            },
+          },
+          ctx,
+        );
+        events.push(ev);
+        cur = evolveCase(cur, ev);
+        completedIds.add(n.id);
+        progressed = true;
+      } else if (
+        n.kind === 'land' &&
+        !n.draft &&
+        n.status === 'pending' &&
+        !isBlockedByUnfedWait(cur, n.id) &&
+        areLandDependenciesReady(cur, n)
+      ) {
+        const ev = makeEnv(cur.id, seq++, { type: 'case.land_ready', payload: { caseNodeId: n.id } }, ctx);
+        events.push(ev);
+        cur = evolveCase(cur, ev);
+        progressed = true;
+      } else if (
+        n.kind === 'work' &&
+        !n.draft &&
+        n.status === 'pending' &&
+        !n.workId &&
+        !opts?.excludeWorkNodeIds?.has(n.id) &&
+        !isBlockedByUnfedWait(cur, n.id) &&
+        areUpstreamParentsReady(cur, n.id) &&
+        isUnblockedByCompletedIds(cur, n.id, completedIds)
+      ) {
+        const ev = makeEnv(cur.id, seq++, { type: 'case.node_ready', payload: { caseNodeId: n.id } }, ctx);
+        events.push(ev);
+        cur = evolveCase(cur, ev);
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+  return events;
+}
+
 export const caseDecider: Decider<
   CaseState,
   CaseInput,
@@ -852,6 +1041,20 @@ export const caseDecider: Decider<
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
             };
+          } else if (cmd.kind === 'land') {
+            node = {
+              id: cnId,
+              kind: 'land',
+              title: cmd.title,
+              ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
+              draft: isDraft,
+              status: isDraft ? 'draft' : 'pending',
+              ...(nodeId !== undefined ? { nodeId } : {}),
+              ...(workspaceId !== undefined ? { workspaceId } : {}),
+              ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
+              landingStyle: cmd.landingStyle ?? 'merge',
+              releaseAfter: cmd.releaseAfter ?? true,
+            };
           } else {
             const includeGate =
               cmd.includeGate !== undefined ? cmd.includeGate : state.settings.gatePolicy === 'required';
@@ -867,6 +1070,7 @@ export const caseDecider: Decider<
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
               ...(cmd.flowId?.trim() ? { flowId: cmd.flowId.trim() } : {}),
+              ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
               includeGate,
             };
           }
@@ -874,17 +1078,22 @@ export const caseDecider: Decider<
             id: ceId,
             from: parentId,
             to: cnId,
-            kind: cmd.kind === 'wait' ? 'wait' : 'branch',
+            kind: cmd.kind === 'wait' ? 'wait' : cmd.kind === 'land' ? 'land' : 'branch',
             draft: isDraft,
           };
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              { type: 'case.branch_added', payload: { node, edge, by } },
-              ctx,
-            ),
-          ]);
+          const addedEv = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            { type: 'case.branch_added', payload: { node, edge, by } },
+            ctx,
+          );
+          if (isDraft) return ok([addedEv]);
+          const afterAdd = evolveCase(state, addedEv);
+          const excl = new Set<CaseNodeId>(cmd.kind === 'work' ? [cnId] : []);
+          const cascade = buildReadyCascadeEvents(afterAdd, ctx, addedEv.seq + 1, {
+            excludeWorkNodeIds: excl,
+          });
+          return ok([addedEv, ...cascade]);
         }
 
         case 'case.branch_patch': {
@@ -930,6 +1139,7 @@ export const caseDecider: Decider<
                   ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
                   ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
                   ...(cmd.flowId !== undefined ? { flowId: cmd.flowId } : {}),
+                  ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
                   ...(cmd.includeGate !== undefined ? { includeGate: cmd.includeGate } : {}),
                   ...(cmd.nodeId !== undefined ? { nodeId: cmd.nodeId } : {}),
                   ...(cmd.workspaceId !== undefined ? { workspaceId: cmd.workspaceId } : {}),
@@ -938,6 +1148,9 @@ export const caseDecider: Decider<
                   ...(cmd.parentNodeId !== undefined && newParentEdgeId !== undefined
                     ? { parentNodeId: cmd.parentNodeId, newParentEdgeId }
                     : {}),
+                  ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
+                  ...(cmd.landingStyle !== undefined ? { landingStyle: cmd.landingStyle } : {}),
+                  ...(cmd.releaseAfter !== undefined ? { releaseAfter: cmd.releaseAfter } : {}),
                 },
               },
               ctx,
@@ -954,13 +1167,35 @@ export const caseDecider: Decider<
           );
           if (targets.length === 0) return ok([]);
           const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [];
+          let cur = state;
           let seq = state.lastSeq + 1;
           for (const t of targets) {
-            events.push(
-              makeEnv(state.id, seq++, { type: 'case.branch_confirmed', payload: { caseNodeId: t.id } }, ctx),
+            const ev = makeEnv(
+              state.id,
+              seq++,
+              { type: 'case.branch_confirmed', payload: { caseNodeId: t.id } },
+              ctx,
             );
+            events.push(ev);
+            cur = evolveCase(cur, ev);
           }
-          return ok(events);
+          const spawningAtConfirm = new Set<CaseNodeId>();
+          for (const t of targets) {
+            const n = cur.nodes.find((x) => x.id === t.id);
+            if (
+              n &&
+              n.kind === 'work' &&
+              !n.workId &&
+              !isBlockedByUnfedWait(cur, n.id) &&
+              areUpstreamParentsReady(cur, n.id)
+            ) {
+              spawningAtConfirm.add(n.id);
+            }
+          }
+          const cascade = buildReadyCascadeEvents(cur, ctx, seq, {
+            excludeWorkNodeIds: spawningAtConfirm,
+          });
+          return ok([...events, ...cascade]);
         }
 
         case 'case.branch_remove': {
@@ -1144,14 +1379,15 @@ export const caseDecider: Decider<
             kind: 'join',
             draft: isDraft,
           }));
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              { type: 'case.join_added', payload: { node, edges, by } },
-              ctx,
-            ),
-          ]);
+          const addedEv = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            { type: 'case.join_added', payload: { node, edges, by } },
+            ctx,
+          );
+          if (isDraft) return ok([addedEv]);
+          const afterAdd = evolveCase(state, addedEv);
+          return ok([addedEv, ...buildReadyCascadeEvents(afterAdd, ctx, addedEv.seq + 1)]);
         }
 
         case 'case.join_patch': {
@@ -1168,26 +1404,27 @@ export const caseDecider: Decider<
                 draft: target.draft,
               }))
             : undefined;
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              {
-                type: 'case.join_patched',
-                payload: {
-                  caseNodeId: cmd.caseNodeId,
-                  ...(cmd.dependsOn !== undefined ? { dependsOn: cmd.dependsOn } : {}),
-                  ...(newEdges !== undefined ? { newEdges } : {}),
-                  ...(cmd.integrateNodeId !== undefined ? { integrateNodeId: cmd.integrateNodeId } : {}),
-                  ...(cmd.integrateWorkspaceId !== undefined
-                    ? { integrateWorkspaceId: cmd.integrateWorkspaceId }
-                    : {}),
-                  ...(cmd.title !== undefined ? { title: cmd.title } : {}),
-                },
+          const patchedEv = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'case.join_patched',
+              payload: {
+                caseNodeId: cmd.caseNodeId,
+                ...(cmd.dependsOn !== undefined ? { dependsOn: cmd.dependsOn } : {}),
+                ...(newEdges !== undefined ? { newEdges } : {}),
+                ...(cmd.integrateNodeId !== undefined ? { integrateNodeId: cmd.integrateNodeId } : {}),
+                ...(cmd.integrateWorkspaceId !== undefined
+                  ? { integrateWorkspaceId: cmd.integrateWorkspaceId }
+                  : {}),
+                ...(cmd.title !== undefined ? { title: cmd.title } : {}),
               },
-              ctx,
-            ),
-          ]);
+            },
+            ctx,
+          );
+          if (target.draft) return ok([patchedEv]);
+          const afterPatch = evolveCase(state, patchedEv);
+          return ok([patchedEv, ...buildReadyCascadeEvents(afterPatch, ctx, patchedEv.seq + 1)]);
         }
 
         case 'case.join_remove': {
@@ -1235,22 +1472,118 @@ export const caseDecider: Decider<
               ctx,
             ),
           ];
-          const afterFeed = evolveCase(state, events[0]!);
+          let afterFeed = evolveCase(state, events[0]!);
           let seq = events[0]!.seq + 1;
+          const spawningOnConfirm = new Set<CaseNodeId>();
           for (const blockedId of target.blocks) {
             const bNode = afterFeed.nodes.find((n) => n.id === blockedId);
             if (bNode?.draft && !isBlockedByUnfedWait(afterFeed, bNode.id)) {
-              events.push(
-                makeEnv(
-                  afterFeed.id,
-                  seq++,
-                  { type: 'case.branch_confirmed', payload: { caseNodeId: bNode.id } },
-                  ctx,
-                ),
+              const ev = makeEnv(
+                afterFeed.id,
+                seq++,
+                { type: 'case.branch_confirmed', payload: { caseNodeId: bNode.id } },
+                ctx,
               );
+              events.push(ev);
+              afterFeed = evolveCase(afterFeed, ev);
+              if (bNode.kind === 'work' && areUpstreamParentsReady(afterFeed, bNode.id)) {
+                spawningOnConfirm.add(bNode.id);
+              }
             }
           }
+          events.push(
+            ...buildReadyCascadeEvents(afterFeed, ctx, seq, {
+              initialCompletedIds: new Set([cmd.caseNodeId]),
+              excludeWorkNodeIds: spawningOnConfirm,
+            }),
+          );
           return ok(events);
+        }
+
+        case 'case.land_preflight': {
+          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'land');
+          if (!target) {
+            return err(makeError('CASE_NODE_NOT_FOUND', `Land node "${cmd.caseNodeId}" not found`));
+          }
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              { type: 'case.land_preflight_requested', payload: { caseNodeId: cmd.caseNodeId } },
+              ctx,
+            ),
+          ]);
+        }
+
+        case 'case.land_approve': {
+          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'land');
+          if (target?.kind !== 'land') {
+            return err(makeError('CASE_NODE_NOT_FOUND', `Land node "${cmd.caseNodeId}" not found`));
+          }
+          if (target.draft) {
+            return err(makeError('INVALID_STATE_TRANSITION', 'Confirm land draft before approving'));
+          }
+          if (target.status !== 'awaiting_approval' && target.status !== 'pending') {
+            return err(
+              makeError(
+                'INVALID_STATE_TRANSITION',
+                `Land node "${cmd.caseNodeId}" is "${target.status}", cannot approve`,
+              ),
+            );
+          }
+          const style = cmd.style ?? target.landingStyle ?? 'merge';
+          const targetBranch = cmd.targetBranch ?? target.targetBranch;
+          const releaseAfter = cmd.releaseAfter ?? target.releaseAfter ?? true;
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              {
+                type: 'case.land_approved',
+                payload: {
+                  caseNodeId: cmd.caseNodeId,
+                  style,
+                  ...(targetBranch !== undefined ? { targetBranch } : {}),
+                  releaseAfter,
+                },
+              },
+              ctx,
+            ),
+          ]);
+        }
+
+        case 'case.land_confirm_manual': {
+          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'land');
+          if (target?.kind !== 'land') {
+            return err(makeError('CASE_NODE_NOT_FOUND', `Land node "${cmd.caseNodeId}" not found`));
+          }
+          if (target.draft) {
+            return err(makeError('INVALID_STATE_TRANSITION', 'Confirm land draft before completing'));
+          }
+          if (target.status === 'completed') {
+            return ok([]);
+          }
+          const targetBranch = target.targetBranch ?? target.preflight?.targetBranch ?? 'main';
+          const doneEv = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'case.land_completed',
+              payload: {
+                caseNodeId: cmd.caseNodeId,
+                targetBranch,
+                note: cmd.note?.trim() || `已人工确认合入 ${targetBranch}`,
+              },
+            },
+            ctx,
+          );
+          const next = evolveCase(state, doneEv);
+          return ok([
+            doneEv,
+            ...buildReadyCascadeEvents(next, ctx, doneEv.seq + 1, {
+              initialCompletedIds: new Set([cmd.caseNodeId]),
+            }),
+          ]);
         }
 
         case 'case.set_isolation': {
@@ -1475,22 +1808,8 @@ export const caseDecider: Decider<
           ),
         ];
         const next = evolveCase(state, events[0]!);
-        let seq = events[0]!.seq + 1;
-        // Check if any Join node is now ready to integrate
-        for (const n of next.nodes) {
-          if (
-            n.kind === 'join' &&
-            !n.draft &&
-            !n.integrateWorkId &&
-            (n.status === 'pending' || n.status === 'waiting') &&
-            areJoinDependenciesReady(next, n)
-          ) {
-            events.push(
-              makeEnv(next.id, seq++, { type: 'case.branch_confirmed', payload: { caseNodeId: n.id } }, ctx),
-            );
-          }
-        }
-        return ok(events);
+        const seq = events[0]!.seq + 1;
+        return ok([...events, ...buildReadyCascadeEvents(next, ctx, seq)]);
       }
 
       case 'work.merge_status': {
@@ -1539,21 +1858,73 @@ export const caseDecider: Decider<
         for (const ev of events) {
           next = evolveCase(next, ev);
         }
-        let seq = next.lastSeq + 1;
-        for (const n of next.nodes) {
-          if (
-            n.kind === 'join' &&
-            !n.draft &&
-            !n.integrateWorkId &&
-            (n.status === 'pending' || n.status === 'waiting') &&
-            areJoinDependenciesReady(next, n)
-          ) {
-            events.push(
-              makeEnv(next.id, seq++, { type: 'case.branch_confirmed', payload: { caseNodeId: n.id } }, ctx),
-            );
-          }
-        }
-        return ok(events);
+        const seq = next.lastSeq + 1;
+        return ok([...events, ...buildReadyCascadeEvents(next, ctx, seq)]);
+      }
+
+      case 'land.preflight_result': {
+        const node = state.nodes.find((n) => n.id === sig.caseNodeId && n.kind === 'land');
+        if (!node) return ok([]);
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'case.land_preflight_updated',
+              payload: { caseNodeId: sig.caseNodeId, report: sig.report },
+            },
+            ctx,
+          ),
+        ]);
+      }
+
+      case 'land.completed': {
+        const node = state.nodes.find((n) => n.id === sig.caseNodeId && n.kind === 'land');
+        if (!node) return ok([]);
+        const ev = makeEnv(
+          state.id,
+          state.lastSeq + 1,
+          {
+            type: 'case.land_completed',
+            payload: {
+              caseNodeId: sig.caseNodeId,
+              targetBranch: sig.targetBranch,
+              ...(sig.sourceBranch !== undefined ? { sourceBranch: sig.sourceBranch } : {}),
+              ...(sig.landedCommit !== undefined ? { landedCommit: sig.landedCommit } : {}),
+              ...(sig.note !== undefined ? { note: sig.note } : {}),
+            },
+          },
+          ctx,
+        );
+        const next = evolveCase(state, ev);
+        return ok([
+          ev,
+          ...buildReadyCascadeEvents(next, ctx, ev.seq + 1, {
+            initialCompletedIds: new Set([sig.caseNodeId]),
+          }),
+        ]);
+      }
+
+      case 'land.failed': {
+        const node = state.nodes.find((n) => n.id === sig.caseNodeId && n.kind === 'land');
+        if (!node) return ok([]);
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'case.land_failed',
+              payload: {
+                caseNodeId: sig.caseNodeId,
+                errorCode: sig.errorCode,
+                errorMessage: sig.errorMessage,
+                ...(sig.conflictFiles !== undefined ? { conflictFiles: sig.conflictFiles } : {}),
+                ...(sig.preflight !== undefined ? { preflight: sig.preflight } : {}),
+              },
+            },
+            ctx,
+          ),
+        ]);
       }
 
       case 'wake.fired': {
@@ -1970,77 +2341,86 @@ export const caseDecider: Decider<
     const ev = { type: envelope.type, payload: envelope.payload } as CaseEvent;
     const effects: CaseEffect[] = [];
 
+    const buildSpawnWorkEffect = (node: Extract<CaseNode, { kind: 'work' }>): CaseEffect => {
+      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+      const nodeId = node.nodeId ?? stateAfter.defaultNodeId;
+      return {
+        kind: 'spawn_work',
+        caseId: stateAfter.id,
+        caseNodeId: node.id,
+        title: node.title,
+        goal: node.goal ?? node.title,
+        source: node.flowId
+          ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
+          : { kind: 'inline', profile: 'linear' },
+        ...(node.flowId !== undefined ? { flowId: node.flowId } : {}),
+        ...(node.executionMode !== undefined ? { executionMode: node.executionMode } : {}),
+        agentId: node.agentId ?? asAgentId('developer'),
+        ...(node.includeGate !== undefined ? { includeGate: node.includeGate } : {}),
+        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+        ...(nodeId !== undefined ? { nodeId } : {}),
+        canvasIsolation: stateAfter.canvasIsolation,
+      };
+    };
+
     if (ev.type === 'case.branch_confirmed') {
       const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
-      if (node && node.kind === 'work' && !node.workId && !isBlockedByUnfedWait(stateAfter, node.id)) {
-        const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-        const nodeId = node.nodeId ?? stateAfter.defaultNodeId;
-        const agentRef = node.agentId ?? asAgentId('developer');
-        effects.push({
-          kind: 'spawn_work',
-          caseId: stateAfter.id,
-          caseNodeId: node.id,
-          title: node.title,
-          goal: node.goal ?? node.title,
-          source: node.flowId
-            ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
-            : { kind: 'inline', profile: 'linear' },
-          ...(node.flowId !== undefined ? { flowId: node.flowId } : {}),
-          agentId: agentRef,
-          ...(node.includeGate !== undefined ? { includeGate: node.includeGate } : {}),
-          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-          ...(nodeId !== undefined ? { nodeId } : {}),
-          canvasIsolation: stateAfter.canvasIsolation,
-        });
-      } else if (
+      if (
         node &&
-        node.kind === 'join' &&
-        !node.integrateWorkId &&
-        areJoinDependenciesReady(stateAfter, node)
+        node.kind === 'work' &&
+        !node.workId &&
+        !isBlockedByUnfedWait(stateAfter, node.id) &&
+        areUpstreamParentsReady(stateAfter, node.id)
       ) {
-        const dependsOnSummaries = node.dependsOn.map((depId) => {
-          const dep = stateAfter.nodes.find((d) => d.id === depId);
-          return {
-            caseNodeId: depId,
-            title: dep?.title ?? depId,
-            ...(dep?.deliverySummary !== undefined ? { summary: dep.deliverySummary } : {}),
-            ...(dep?.artifactRefs !== undefined ? { artifacts: dep.artifactRefs } : {}),
-          };
-        });
-        const integrateNodeId = node.integrateNodeId ?? stateAfter.defaultNodeId;
-        const integrateWorkspaceId = node.integrateWorkspaceId ?? stateAfter.defaultWorkspaceId;
+        effects.push(buildSpawnWorkEffect(node));
+      }
+    } else if (ev.type === 'case.node_ready') {
+      const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
+      if (
+        node &&
+        node.kind === 'work' &&
+        !node.draft &&
+        !node.workId &&
+        !isBlockedByUnfedWait(stateAfter, node.id) &&
+        areUpstreamParentsReady(stateAfter, node.id)
+      ) {
+        effects.push(buildSpawnWorkEffect(node));
+      }
+    } else if (ev.type === 'case.land_ready' || ev.type === 'case.land_preflight_requested') {
+      const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
+      if (node && node.kind === 'land' && !node.draft) {
+        const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
         effects.push({
-          kind: 'spawn_integration_work',
+          kind: 'preflight_land',
           caseId: stateAfter.id,
           caseNodeId: node.id,
-          title: node.title,
-          dependsOnSummaries,
-          ...(integrateNodeId !== undefined ? { integrateNodeId } : {}),
-          ...(integrateWorkspaceId !== undefined ? { integrateWorkspaceId } : {}),
-          canvasIsolation: stateAfter.canvasIsolation,
+          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+          ...(node.targetBranch !== undefined ? { targetBranch: node.targetBranch } : {}),
+        });
+      }
+    } else if (ev.type === 'case.land_approved') {
+      const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
+      if (node && node.kind === 'land') {
+        const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+        effects.push({
+          kind: 'execute_land',
+          caseId: stateAfter.id,
+          caseNodeId: node.id,
+          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+          ...(ev.payload.targetBranch !== undefined ? { targetBranch: ev.payload.targetBranch } : {}),
+          style: ev.payload.style,
+          releaseAfter: ev.payload.releaseAfter,
         });
       }
     } else if (ev.type === 'case.branch_added') {
       const node = ev.payload.node;
-      if (!node.draft && node.kind === 'work' && !isBlockedByUnfedWait(stateAfter, node.id)) {
-        const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-        const nodeId = node.nodeId ?? stateAfter.defaultNodeId;
-        effects.push({
-          kind: 'spawn_work',
-          caseId: stateAfter.id,
-          caseNodeId: node.id,
-          title: node.title,
-          goal: node.goal ?? node.title,
-          source: node.flowId
-            ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
-            : { kind: 'inline', profile: 'linear' },
-          ...(node.flowId !== undefined ? { flowId: node.flowId } : {}),
-          agentId: node.agentId ?? asAgentId('developer'),
-          ...(node.includeGate !== undefined ? { includeGate: node.includeGate } : {}),
-          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-          ...(nodeId !== undefined ? { nodeId } : {}),
-          canvasIsolation: stateAfter.canvasIsolation,
-        });
+      if (
+        !node.draft &&
+        node.kind === 'work' &&
+        !isBlockedByUnfedWait(stateAfter, node.id) &&
+        areUpstreamParentsReady(stateAfter, node.id)
+      ) {
+        effects.push(buildSpawnWorkEffect(node));
       } else if (node.kind === 'wait' && node.waitArm.wakeAtMs !== undefined) {
         effects.push({
           kind: 'schedule_wake',
@@ -2068,25 +2448,13 @@ export const caseDecider: Decider<
         });
       }
       const newNode = ev.payload.newNode;
-      if (!newNode.draft && newNode.kind === 'work' && !isBlockedByUnfedWait(stateAfter, newNode.id)) {
-        const wsId = newNode.workspaceId ?? stateAfter.defaultWorkspaceId;
-        const nodeId = newNode.nodeId ?? stateAfter.defaultNodeId;
-        effects.push({
-          kind: 'spawn_work',
-          caseId: stateAfter.id,
-          caseNodeId: newNode.id,
-          title: newNode.title,
-          goal: newNode.goal ?? newNode.title,
-          source: newNode.flowId
-            ? { kind: 'template', flowId: newNode.flowId, version: '1', profile: 'lite' }
-            : { kind: 'inline', profile: 'linear' },
-          ...(newNode.flowId !== undefined ? { flowId: newNode.flowId } : {}),
-          agentId: newNode.agentId ?? asAgentId('developer'),
-          ...(newNode.includeGate !== undefined ? { includeGate: newNode.includeGate } : {}),
-          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-          ...(nodeId !== undefined ? { nodeId } : {}),
-          canvasIsolation: stateAfter.canvasIsolation,
-        });
+      if (
+        !newNode.draft &&
+        newNode.kind === 'work' &&
+        !isBlockedByUnfedWait(stateAfter, newNode.id) &&
+        areUpstreamParentsReady(stateAfter, newNode.id)
+      ) {
+        effects.push(buildSpawnWorkEffect(newNode));
       }
     } else if (
       ev.type === 'case.timeline_appended' &&

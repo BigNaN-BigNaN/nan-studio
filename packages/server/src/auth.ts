@@ -27,6 +27,8 @@ const AGENT_DENIED_COMMANDS = new Set([
   'lease.abort_landing',
   'permission.decide',
   'blackboard.patch',
+  'case.land_approve',
+  'case.land_confirm_manual',
 ]);
 
 export class InMemoryTurnCredentialIssuer implements TurnCredentialIssuer {

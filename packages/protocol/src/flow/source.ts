@@ -1,3 +1,4 @@
+import type { CaseNodeExecutionMode } from '../case/state.js';
 import type { EdgeId, NodeId } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
 import type { ExecutorSpec, SessionSpec } from './ir.js';
@@ -110,6 +111,7 @@ export interface FlowDocument {
   readonly id: string;
   readonly name: string;
   readonly profile: 'lite' | 'blueprint';
+  readonly executionMode?: CaseNodeExecutionMode;
   readonly description?: string;
   readonly inputSchema?: InputSchema;
   readonly blackboard?: BlackboardSchema;
