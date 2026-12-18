@@ -77,6 +77,7 @@ export interface RunNodeRequest {
   readonly turnId: TurnId;
   readonly attempt: number;
   readonly input: RunNodeInput;
+  readonly cwd?: string;
 }
 
 export type NodeOutcome =

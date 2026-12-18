@@ -972,6 +972,11 @@ export class AggregateHost {
         const ac = new AbortController();
         this.abortControllers.set(eff.turnId, ac);
         const sink = this.streamHub.createSink(eff.turnId);
+        const workState = this.workMailboxes.get(eff.workId)?.getState();
+        const wsId = workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace;
+        const cwd =
+          (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ??
+          (workState ? Object.values(workState.workspaces)[0]?.cwd : undefined);
         try {
           const outcome = await this.ports.nodeRunner.execute(
             {
@@ -980,6 +985,7 @@ export class AggregateHost {
               turnId: eff.turnId,
               attempt: eff.attempt,
               input: eff.input,
+              ...(cwd ? { cwd } : {}),
             },
             ac.signal,
             sink,
