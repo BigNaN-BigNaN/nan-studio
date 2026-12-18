@@ -62,7 +62,7 @@ export interface SelectedSubflowNode {
 export interface CaseTopologyCanvasProps {
   readonly nodes: readonly CaseNode[];
   readonly edges: readonly CaseEdge[];
-  readonly expandedWorkNodeId: string | null;
+  readonly expandedWorkNodeIds: readonly string[];
   readonly workStatesById: Readonly<Record<string, WorkState>>;
   readonly flows?: readonly FlowCatalogEntry[];
   readonly agents?: readonly AgentCatalogEntry[];
@@ -553,6 +553,23 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
       {node.kind !== 'root' && (
         <Handle type="target" position={Position.Left} id="in" className="case-rf-handle" />
       )}
+      {canExpandSubflow && (
+        <button
+          type="button"
+          className={`case-work-expand-btn nodrag nopan ${isExpanded ? 'is-expanded' : ''}`}
+          data-testid={`work-expand-${node.id}`}
+          title={isExpanded ? '收起子流' : '展开子流'}
+          aria-label={isExpanded ? '收起子流' : '展开子流'}
+          aria-expanded={isExpanded}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleExpandWork(node.id);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <span aria-hidden="true">{isExpanded ? '▾' : '▸'}</span>
+        </button>
+      )}
 
       <div className={isExpanded ? 'case-subflow-header' : 'case-rf-node-inner-head'}>
         <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
@@ -720,20 +737,6 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
                 onDoubleClick={(e) => e.stopPropagation()}
               >
                 检查并合入
-              </button>
-            )}
-            {canExpandSubflow && (
-              <button
-                type="button"
-                className="case-node-inline-btn"
-                data-testid={`work-expand-${node.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleExpandWork(node.id);
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                {isExpanded ? '收起子流 ▲' : '展开子流 ▼'}
               </button>
             )}
             {node.kind === 'work' && node.workId && (hasMountedLease || branchSummary) && onOpenWorkDiff && (
@@ -1124,12 +1127,12 @@ function estimateCaseBoxSize(
 function collectCaseMeasured(
   instance: ReactFlowInstance<Node<AnyCaseCanvasNodeData>, Edge<CaseRfEdgeData>> | null,
   nodeInputs: readonly GenericGraphNodeInput[],
-  expandedWorkNodeId: string | null,
+  expandedWorkNodeIdSet: ReadonlySet<string>,
 ): Map<string, NodeGeometry> {
   const map = new Map<string, NodeGeometry>();
   if (!instance) return map;
   for (const n of nodeInputs) {
-    if (n.id === expandedWorkNodeId) continue;
+    if (expandedWorkNodeIdSet.has(n.id)) continue;
     const internal = instance.getInternalNode(n.id);
     const m = internal?.measured;
     if (!internal || !m?.width || !m?.height) continue;
@@ -1156,7 +1159,7 @@ function collectCaseMeasured(
 export function CaseTopologyCanvas({
   nodes,
   edges,
-  expandedWorkNodeId,
+  expandedWorkNodeIds,
   workStatesById,
   flows = EMPTY_FLOWS,
   agents = EMPTY_AGENTS,
@@ -1202,7 +1205,7 @@ export function CaseTopologyCanvas({
 
   const positionsRef = useRef<Record<string, { x: number; y: number }>>({});
   const routesRef = useRef<Record<string, EdgeRoute | undefined>>({});
-  const subLayoutRef = useRef<SubflowLayoutSnapshot | null>(null);
+  const subLayoutsRef = useRef<Map<string, SubflowLayoutSnapshot>>(new Map());
   const layoutSeqRef = useRef(0);
   const lastTopoKeyRef = useRef('');
 
@@ -1290,41 +1293,54 @@ export function CaseTopologyCanvas({
     [visibleNodes, edges, visibleIds],
   );
 
-  const expandedCaseNode = useMemo(
-    () =>
-      expandedWorkNodeId
-        ? (visibleNodes.find((n) => n.id === expandedWorkNodeId && n.kind === 'work') ?? null)
-        : null,
-    [visibleNodes, expandedWorkNodeId],
+  const expandedIdSet = useMemo(() => new Set(expandedWorkNodeIds), [expandedWorkNodeIds]);
+
+  const expandedWorkNodes = useMemo(
+    () => visibleNodes.filter((n) => n.kind === 'work' && expandedIdSet.has(n.id)),
+    [visibleNodes, expandedIdSet],
   );
 
-  const expandedSubGraph = useMemo(
-    () => (expandedCaseNode ? resolveSubflowGraph(expandedCaseNode, workStatesById, flows) : null),
-    [expandedCaseNode, workStatesById, flows],
-  );
-
-  const syncSubLayout = useMemo(() => {
-    if (!expandedCaseNode || !expandedSubGraph) return null;
-    return computeSyncSubflowLayout(expandedCaseNode.id, expandedSubGraph);
-  }, [expandedCaseNode, expandedSubGraph]);
-
-  const activeSubLayout = useMemo(() => {
-    if (!expandedCaseNode || !expandedSubGraph) return null;
-    if (
-      subLayoutRef.current &&
-      subLayoutRef.current.caseNodeId === expandedCaseNode.id &&
-      expandedSubGraph.nodes.every((sn) => subLayoutRef.current!.positions[sn.id] !== undefined)
-    ) {
-      return subLayoutRef.current;
+  const expandedSubGraphsById = useMemo(() => {
+    const map = new Map<string, ResolvedSubflowGraph>();
+    for (const node of expandedWorkNodes) {
+      const sub = resolveSubflowGraph(node, workStatesById, flows);
+      if (sub) map.set(node.id, sub);
     }
-    return syncSubLayout;
-  }, [expandedCaseNode, expandedSubGraph, syncSubLayout]);
+    return map;
+  }, [expandedWorkNodes, workStatesById, flows]);
+
+  const syncSubLayoutsById = useMemo(() => {
+    const map = new Map<string, SubflowLayoutSnapshot>();
+    for (const [id, sub] of expandedSubGraphsById) {
+      map.set(id, computeSyncSubflowLayout(id, sub));
+    }
+    return map;
+  }, [expandedSubGraphsById]);
+
+  const activeSubLayoutsById = useMemo(() => {
+    const map = new Map<string, SubflowLayoutSnapshot>();
+    for (const [id, sub] of expandedSubGraphsById) {
+      const cached = subLayoutsRef.current.get(id);
+      if (
+        cached &&
+        cached.caseNodeId === id &&
+        sub.nodes.every((sn) => cached.positions[sn.id] !== undefined)
+      ) {
+        map.set(id, cached);
+      } else {
+        const syncSnap = syncSubLayoutsById.get(id);
+        if (syncSnap) map.set(id, syncSnap);
+      }
+    }
+    return map;
+  }, [expandedSubGraphsById, syncSubLayoutsById]);
 
   const buildOuterInputs = useCallback(
-    (subSnap: SubflowLayoutSnapshot | null) => {
+    (subSnapMap: ReadonlyMap<string, SubflowLayoutSnapshot>) => {
       const gNodes: GenericGraphNodeInput[] = visibleNodes.map((n) => {
-        const isExp = n.kind === 'work' && expandedCaseNode?.id === n.id;
-        const sz = estimateCaseBoxSize(n, isExp, isExp ? subSnap : null);
+        const isExp = n.kind === 'work' && expandedIdSet.has(n.id);
+        const subSnap = isExp ? (subSnapMap.get(n.id) ?? null) : null;
+        const sz = estimateCaseBoxSize(n, isExp, subSnap);
         return {
           id: n.id,
           defaultWidth: sz.width,
@@ -1349,20 +1365,30 @@ export function CaseTopologyCanvas({
       }));
       return { gNodes, gEdges };
     },
-    [visibleNodes, renderEdges, expandedCaseNode],
+    [visibleNodes, renderEdges, expandedIdSet],
   );
 
   const topologyKey = useMemo(() => {
     const np = visibleNodes
-      .map((n) => `${n.id}:${n.kind}:${expandedCaseNode?.id === n.id ? 'exp' : 'col'}`)
+      .map((n) => `${n.id}:${n.kind}:${expandedIdSet.has(n.id) ? 'exp' : 'col'}`)
       .join(',');
     const ep = renderEdges.map((e) => `${e.id}:${e.from}->${e.to}`).join(',');
-    const subNp = expandedSubGraph ? expandedSubGraph.nodes.map((sn) => `${sn.id}:${sn.kind}`).join(',') : '';
-    const subEp = expandedSubGraph
-      ? expandedSubGraph.edges.map((se) => `${se.from}->${se.to}:${Boolean(se.back)}`).join(',')
-      : '';
+    const subNp = expandedWorkNodes
+      .map((n) => {
+        const sub = expandedSubGraphsById.get(n.id);
+        return sub ? `${n.id}=[${sub.nodes.map((sn) => `${sn.id}:${sn.kind}`).join(',')}]` : `${n.id}=[]`;
+      })
+      .join(';');
+    const subEp = expandedWorkNodes
+      .map((n) => {
+        const sub = expandedSubGraphsById.get(n.id);
+        return sub
+          ? `${n.id}=[${sub.edges.map((se) => `${se.from}->${se.to}:${Boolean(se.back)}`).join(',')}]`
+          : `${n.id}=[]`;
+      })
+      .join(';');
     return `${np}|${ep}|${subNp}|${subEp}`;
-  }, [visibleNodes, renderEdges, expandedCaseNode, expandedSubGraph]);
+  }, [visibleNodes, renderEdges, expandedIdSet, expandedWorkNodes, expandedSubGraphsById]);
 
   const handleOpenAddMenu = useCallback((nodeId: CaseNodeId, anchorRect: DOMRect) => {
     const menuWidth = 186;
@@ -1377,9 +1403,9 @@ export function CaseTopologyCanvas({
     (
       posMap: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
       routeMap: Readonly<Record<string, EdgeRoute | undefined>>,
-      subSnap: SubflowLayoutSnapshot | null,
+      subSnapMap: ReadonlyMap<string, SubflowLayoutSnapshot>,
     ) => {
-      const outerInputs = buildOuterInputs(subSnap);
+      const outerInputs = buildOuterInputs(subSnapMap);
       const syncFallback = layoutGenericGraphSync(outerInputs.gNodes, outerInputs.gEdges).positions;
 
       const activeNonRootNodes = nodes.filter(
@@ -1397,7 +1423,9 @@ export function CaseTopologyCanvas({
       const containerPosById = new Map<string, { readonly x: number; readonly y: number }>();
 
       for (const node of visibleNodes) {
-        const isExpanded = node.kind === 'work' && expandedCaseNode?.id === node.id;
+        const isExpanded = node.kind === 'work' && expandedIdSet.has(node.id);
+        const subSnap = isExpanded ? (subSnapMap.get(node.id) ?? null) : null;
+        const subGraph = isExpanded ? (expandedSubGraphsById.get(node.id) ?? null) : null;
         const customPos = manualDrag ? manualPositions[node.id] : undefined;
         const pos = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
         containerPosById.set(node.id, pos);
@@ -1420,8 +1448,8 @@ export function CaseTopologyCanvas({
             ...(isExpanded && subSnap
               ? { containerWidth: subSnap.containerWidth, containerHeight: subSnap.containerHeight }
               : {}),
-            subflowNodeCount: isExpanded && expandedSubGraph ? expandedSubGraph.nodes.length : 0,
-            isBlueprintPreview: isExpanded && Boolean(expandedSubGraph?.isBlueprintPreview),
+            subflowNodeCount: isExpanded && subGraph ? subGraph.nodes.length : 0,
+            isBlueprintPreview: isExpanded && Boolean(subGraph?.isBlueprintPreview),
             isChecked: multiSelectedIds.includes(node.id),
             hasMountedLease: Boolean(
               branchSummary || (node.kind === 'work' && node.workId && mountedWorkIds?.has(node.workId)),
@@ -1481,13 +1509,17 @@ export function CaseTopologyCanvas({
         };
       });
 
-      if (expandedCaseNode && expandedSubGraph && subSnap && expandedSubGraph.nodes.length > 0) {
-        const ws = expandedSubGraph.workState;
-        const containerPos = containerPosById.get(expandedCaseNode.id) ?? { x: 36, y: 36 };
+      for (const expandedNode of expandedWorkNodes) {
+        const subGraph = expandedSubGraphsById.get(expandedNode.id);
+        const subSnap = subSnapMap.get(expandedNode.id);
+        if (!subGraph || !subSnap || subGraph.nodes.length === 0) continue;
+
+        const ws = subGraph.workState;
+        const containerPos = containerPosById.get(expandedNode.id) ?? { x: 36, y: 36 };
         const offsetX = containerPos.x + SUBFLOW_PAD_X;
         const offsetY = containerPos.y + SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP;
 
-        for (const innerNode of expandedSubGraph.nodes) {
+        for (const innerNode of subGraph.nodes) {
           const innerPos = subSnap.positions[innerNode.id] ?? { x: 0, y: 0 };
           const rt = ws?.nodes[innerNode.id as never];
           const status = rt?.status;
@@ -1510,19 +1542,19 @@ export function CaseTopologyCanvas({
 
           const rejectTargets =
             innerNode.kind === 'gate'
-              ? expandedSubGraph.edges
+              ? subGraph.edges
                   .filter((e) => e.from === innerNode.id && e.back?.kind === 'reject')
-                  .map((e) => expandedSubGraph.nodes.find((n) => n.id === e.to))
+                  .map((e) => subGraph.nodes.find((n) => n.id === e.to))
                   .filter((n): n is SubflowNodeLike => Boolean(n))
               : [];
 
           const isSubSelected =
-            selectedSubNode?.caseNodeId === expandedCaseNode.id && selectedSubNode.nodeId === innerNode.id;
+            selectedSubNode?.caseNodeId === expandedNode.id && selectedSubNode.nodeId === innerNode.id;
 
           subNodesOut.push({
-            id: subNodeRfId(expandedCaseNode.id, innerNode.id),
+            id: subNodeRfId(expandedNode.id, innerNode.id),
             type: 'subflowNode',
-            parentId: expandedCaseNode.id,
+            parentId: expandedNode.id,
             extent: 'parent',
             draggable: false,
             zIndex: 10,
@@ -1533,7 +1565,7 @@ export function CaseTopologyCanvas({
             },
             data: {
               kindTag: 'subflowNode',
-              caseNodeId: expandedCaseNode.id,
+              caseNodeId: expandedNode.id,
               workState: ws,
               innerNode,
               ...(status !== undefined ? { status } : {}),
@@ -1546,17 +1578,17 @@ export function CaseTopologyCanvas({
           });
         }
 
-        const { gEdges } = buildSubflowInputs(expandedSubGraph);
+        const { gEdges } = buildSubflowInputs(subGraph);
         for (const ge of gEdges) {
           const srcRt = ws?.nodes[ge.source as never];
           const isWalked = Boolean(srcRt && (srcRt.status === 'completed' || srcRt.status === 'running'));
           const stroke = ge.loopback ? 'var(--danger)' : isWalked ? 'var(--ok)' : 'var(--edge-default)';
           const translatedRoute = translateEdgeRoute(subSnap.routes[ge.id], offsetX, offsetY);
           nextEdges.push({
-            id: subEdgeRfId(expandedCaseNode.id, ge.id),
-            source: subNodeRfId(expandedCaseNode.id, ge.source),
+            id: subEdgeRfId(expandedNode.id, ge.id),
+            source: subNodeRfId(expandedNode.id, ge.source),
             sourceHandle: ge.sourceHandle ?? 'out',
-            target: subNodeRfId(expandedCaseNode.id, ge.target),
+            target: subNodeRfId(expandedNode.id, ge.target),
             targetHandle: ge.targetHandle ?? 'in',
             type: 'orthogonal',
             zIndex: 5,
@@ -1588,8 +1620,9 @@ export function CaseTopologyCanvas({
       nodes,
       edges,
       visibleNodes,
-      expandedCaseNode,
-      expandedSubGraph,
+      expandedIdSet,
+      expandedWorkNodes,
+      expandedSubGraphsById,
       manualDrag,
       manualPositions,
       selectedNodeId,
@@ -1621,36 +1654,44 @@ export function CaseTopologyCanvas({
       const seq = ++layoutSeqRef.current;
       setLayouting(true);
       try {
-        let nextSubSnap: SubflowLayoutSnapshot | null = null;
-        if (expandedCaseNode && expandedSubGraph) {
-          if (expandedSubGraph.nodes.length > 0) {
-            const { gNodes, gEdges } = buildSubflowInputs(expandedSubGraph);
-            const subLaid = await layoutGenericGraphWithElk(gNodes, gEdges, getCaseElk(), {
-              origin: 0,
-              layoutOptions: SUBFLOW_ELK_OPTIONS,
-              measureLabel: estimateLabelSize,
-            });
-            if (seq !== layoutSeqRef.current) return;
-            const bw = subLaid.bounds?.width ?? 320;
-            const bh = subLaid.bounds?.height ?? 120;
-            nextSubSnap = {
-              caseNodeId: expandedCaseNode.id,
-              containerWidth: Math.max(380, Math.ceil(bw + SUBFLOW_PAD_X * 2)),
-              containerHeight: Math.max(
-                210,
-                Math.ceil(SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM),
-              ),
-              positions: subLaid.positions,
-              routes: subLaid.routes,
-            };
-          } else {
-            nextSubSnap = computeSyncSubflowLayout(expandedCaseNode.id, expandedSubGraph);
-          }
+        const nextSubSnaps = new Map<string, SubflowLayoutSnapshot>();
+        const entries = [...expandedSubGraphsById.entries()];
+        const computedSnaps = await Promise.all(
+          entries.map(async ([nodeId, subGraph]): Promise<readonly [string, SubflowLayoutSnapshot]> => {
+            if (subGraph.nodes.length > 0) {
+              const { gNodes, gEdges } = buildSubflowInputs(subGraph);
+              const subLaid = await layoutGenericGraphWithElk(gNodes, gEdges, getCaseElk(), {
+                origin: 0,
+                layoutOptions: SUBFLOW_ELK_OPTIONS,
+                measureLabel: estimateLabelSize,
+              });
+              const bw = subLaid.bounds?.width ?? 320;
+              const bh = subLaid.bounds?.height ?? 120;
+              return [
+                nodeId,
+                {
+                  caseNodeId: nodeId,
+                  containerWidth: Math.max(380, Math.ceil(bw + SUBFLOW_PAD_X * 2)),
+                  containerHeight: Math.max(
+                    210,
+                    Math.ceil(SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM),
+                  ),
+                  positions: subLaid.positions,
+                  routes: subLaid.routes,
+                },
+              ];
+            }
+            return [nodeId, computeSyncSubflowLayout(nodeId, subGraph)];
+          }),
+        );
+        if (seq !== layoutSeqRef.current) return;
+        for (const [nodeId, snap] of computedSnaps) {
+          nextSubSnaps.set(nodeId, snap);
         }
-        subLayoutRef.current = nextSubSnap;
+        subLayoutsRef.current = nextSubSnaps;
 
-        const outerInputs = buildOuterInputs(nextSubSnap);
-        const measured = collectCaseMeasured(rfRef.current, outerInputs.gNodes, expandedCaseNode?.id ?? null);
+        const outerInputs = buildOuterInputs(nextSubSnaps);
+        const measured = collectCaseMeasured(rfRef.current, outerInputs.gNodes, expandedIdSet);
         const laid = await layoutGenericGraphWithElk(outerInputs.gNodes, outerInputs.gEdges, getCaseElk(), {
           measured,
           measureLabel: estimateLabelSize,
@@ -1658,7 +1699,7 @@ export function CaseTopologyCanvas({
         if (seq !== layoutSeqRef.current) return;
         positionsRef.current = laid.positions;
         routesRef.current = laid.routes;
-        const { nextNodes, nextEdges } = buildRfElements(laid.positions, laid.routes, nextSubSnap);
+        const { nextNodes, nextEdges } = buildRfElements(laid.positions, laid.routes, nextSubSnaps);
         setRfNodes((prev) => mergeCaseNodesPreservingMeasured(prev, nextNodes));
         setRfEdges(nextEdges);
         if (fitAfter) {
@@ -1676,7 +1717,7 @@ export function CaseTopologyCanvas({
         if (seq === layoutSeqRef.current) setLayouting(false);
       }
     },
-    [expandedCaseNode, expandedSubGraph, buildOuterInputs, buildRfElements, setRfNodes],
+    [expandedIdSet, expandedSubGraphsById, buildOuterInputs, buildRfElements, setRfNodes],
   );
 
   const runElkLayoutRef = useRef(runElkLayout);
@@ -1686,11 +1727,11 @@ export function CaseTopologyCanvas({
     const { nextNodes, nextEdges } = buildRfElements(
       positionsRef.current,
       routesRef.current,
-      activeSubLayout,
+      activeSubLayoutsById,
     );
     setRfNodes((prev) => mergeCaseNodesPreservingMeasured(prev, nextNodes));
     setRfEdges(nextEdges);
-  }, [activeSubLayout, buildRfElements, setRfNodes]);
+  }, [activeSubLayoutsById, buildRfElements, setRfNodes]);
 
   useEffect(() => {
     if (topologyKey === lastTopoKeyRef.current) return undefined;

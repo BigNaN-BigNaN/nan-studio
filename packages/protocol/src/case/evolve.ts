@@ -134,9 +134,6 @@ export function evolveCase(
         ...state,
         nodes: state.nodes.map((n) => {
           if (n.id !== p.caseNodeId) {
-            if (p.folded === false && n.kind === 'work' && !n.folded) {
-              return { ...n, folded: true };
-            }
             return n;
           }
           const patched = {

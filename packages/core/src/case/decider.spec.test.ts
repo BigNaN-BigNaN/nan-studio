@@ -311,7 +311,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const findWork = (st: CaseState, id: string) =>
       st.nodes.find((n): n is Extract<CaseNode, { kind: 'work' }> => n.id === id && n.kind === 'work');
 
-    // M5: unfolding A then unfolding B leaves only B unfolded
+    // Unfolding A then unfolding B keeps both unfolded; folding A leaves B unfolded
     s = step(
       s,
       {
@@ -327,6 +327,17 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: branchB.id, folded: false },
+      },
+      ctx,
+    );
+    expect(findWork(s, branchA.id)?.folded).toBe(false);
+    expect(findWork(s, branchB.id)?.folded).toBe(false);
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: branchA.id, folded: true },
       },
       ctx,
     );

@@ -599,10 +599,10 @@ export function RuntimeCanvasShell() {
     [activeCase, dispatchResult],
   );
 
-  // Single expanded Work subflow container at a time on Canvas
-  const expandedWorkNodeId = useMemo(() => {
-    if (!activeCase) return null;
-    return activeCase.nodes.find((n) => n.kind === 'work' && !n.folded)?.id ?? null;
+  // All expanded Work subflow containers on Canvas
+  const expandedWorkNodeIds = useMemo<readonly string[]>(() => {
+    if (!activeCase) return [];
+    return activeCase.nodes.filter((n) => n.kind === 'work' && !n.folded).map((n) => n.id);
   }, [activeCase]);
 
   const handleToggleExpandWork = useCallback(
@@ -1500,7 +1500,7 @@ export function RuntimeCanvasShell() {
             <CaseTopologyCanvas
               nodes={activeCase.nodes}
               edges={activeCase.edges}
-              expandedWorkNodeId={expandedWorkNodeId}
+              expandedWorkNodeIds={expandedWorkNodeIds}
               workStatesById={mergedWorkStatesById}
               flows={config?.flows ?? []}
               agents={config?.agents ?? []}
