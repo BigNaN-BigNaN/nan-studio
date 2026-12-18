@@ -78,6 +78,8 @@ export class InMemoryTurnCredentialIssuer implements TurnCredentialIssuer {
   }
 }
 
+const BROWSER_TICKET_TTL_MS = 24 * 60 * 60 * 1000;
+
 export class AuthManager {
   private readonly tickets = new Map<string, number>();
   private readonly sessions = new Set<string>();
@@ -99,7 +101,7 @@ export class AuthManager {
 
   issueBrowserTicket(): string {
     const ticket = randomBytes(24).toString('base64url');
-    this.tickets.set(ticket, Date.now() + 60_000);
+    this.tickets.set(ticket, Date.now() + BROWSER_TICKET_TTL_MS);
     return ticket;
   }
 
