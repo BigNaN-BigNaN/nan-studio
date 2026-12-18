@@ -129,6 +129,8 @@ export function RuntimeCanvasShell() {
     activeLeaseId,
     activeCase,
     activeWork,
+    pendingRootChatCaseId,
+    consumePendingRootChatCaseId,
     selectCase,
     selectWork,
     selectLease,
@@ -148,8 +150,14 @@ export function RuntimeCanvasShell() {
   const [assistantOpen, setAssistantOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth > 900 : true,
   );
+  const [assistantFocusSeq, setAssistantFocusSeq] = useState(0);
   const [assistantWidth, setAssistantWidth] = useState<number>(loadAssistantWidth);
   const [resizingAssistant, setResizingAssistant] = useState(false);
+  const [bubbleOffset, setBubbleOffset] = useState<{
+    readonly right: number;
+    readonly bottom: number;
+  } | null>(null);
+  const [draggingBubble, setDraggingBubble] = useState(false);
 
   const [caseModal, setCaseModal] = useState<CaseModalKind>(null);
   const [convModalState, setConvModalState] = useState<{
@@ -184,9 +192,20 @@ export function RuntimeCanvasShell() {
   const [workStatesById, setWorkStatesById] = useState<Record<string, WorkState>>({});
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const bubbleCardRef = useRef<HTMLElement | null>(null);
   const resizeDragRef = useRef<{
     readonly startX: number;
     readonly startWidth: number;
+  } | null>(null);
+  const bubbleDragRef = useRef<{
+    readonly startX: number;
+    readonly startY: number;
+    readonly origRight: number;
+    readonly origBottom: number;
+    readonly cardW: number;
+    readonly cardH: number;
+    readonly stageW: number;
+    readonly stageH: number;
   } | null>(null);
 
   const pendingAutoSelectRef = useRef<{
@@ -216,11 +235,23 @@ export function RuntimeCanvasShell() {
   useEffect(() => {
     setManualPositions(loadManualPositions(activeCaseId));
     setAssistantAnchorNodeId(null);
+    setBubbleOffset(null);
     setSelectedCaseNodeId(null);
     setSelectedSubNode(null);
     setCaseModal(null);
     setConvModalState({ open: false, caseNodeId: null });
   }, [activeCaseId]);
+
+  useEffect(() => {
+    if (!activeCase || pendingRootChatCaseId !== activeCase.id) return;
+    const rootId = activeCase.nodes.find((n) => n.kind === 'root')?.id ?? null;
+    if (rootId) setSelectedCaseNodeId(rootId);
+    setSelectedSubNode(null);
+    setAssistantAnchorNodeId(null);
+    setAssistantOpen(true);
+    setAssistantFocusSeq((n) => n + 1);
+    consumePendingRootChatCaseId();
+  }, [activeCase, pendingRootChatCaseId, consumePendingRootChatCaseId]);
 
   useEffect(() => {
     if (!activeCaseId) return;
@@ -321,6 +352,44 @@ export function RuntimeCanvasShell() {
       window.removeEventListener('mouseup', onUp);
     };
   }, [resizingAssistant]);
+
+  // Drag move handlers for floating assistant bubble
+  useEffect(() => {
+    if (!draggingBubble) return;
+    const onMove = (ev: MouseEvent) => {
+      const drag = bubbleDragRef.current;
+      if (!drag) return;
+      const dx = ev.clientX - drag.startX;
+      const dy = ev.clientY - drag.startY;
+      const maxRight = Math.max(12, drag.stageW - drag.cardW - 12);
+      const maxBottom = Math.max(12, drag.stageH - drag.cardH - 12);
+      const right = Math.max(12, Math.min(maxRight, drag.origRight - dx));
+      const bottom = Math.max(12, Math.min(maxBottom, drag.origBottom - dy));
+      setBubbleOffset({ right, bottom });
+    };
+    const onUp = () => {
+      bubbleDragRef.current = null;
+      setDraggingBubble(false);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [draggingBubble]);
+
+  // Esc collapses floating assistant bubble when no modal is open
+  useEffect(() => {
+    if (!assistantOpen || caseModal || convModalState.open || createModalOpen || runFlowModal.open) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setAssistantOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [assistantOpen, caseModal, convModalState.open, createModalOpen, runFlowModal.open]);
 
   // Esc closes secondary modals (settings / draft / wait / join / fork / leases)
   useEffect(() => {
@@ -501,10 +570,25 @@ export function RuntimeCanvasShell() {
     return activeCase.nodes.find((n) => n.id === selectedCaseNodeId) ?? null;
   }, [activeCase, selectedCaseNodeId]);
 
+  const rootCaseNodeId = useMemo(
+    () => activeCase?.nodes.find((n) => n.kind === 'root')?.id ?? null,
+    [activeCase],
+  );
+
   const assistantAnchorNode = useMemo(() => {
     if (!activeCase || !assistantAnchorNodeId) return null;
     return activeCase.nodes.find((n) => n.id === assistantAnchorNodeId) ?? null;
   }, [activeCase, assistantAnchorNodeId]);
+
+  const handleOpenNodeChat = useCallback(
+    (nodeId: CaseNodeId) => {
+      setSelectedCaseNodeId(nodeId);
+      setSelectedSubNode(null);
+      setAssistantAnchorNodeId(nodeId === rootCaseNodeId ? null : nodeId);
+      setAssistantOpen(true);
+    },
+    [rootCaseNodeId],
+  );
 
   useEffect(() => {
     if (selectedCaseNode?.kind === 'join') {
@@ -572,11 +656,14 @@ export function RuntimeCanvasShell() {
 
   const handleConfirmAllDrafts = async () => {
     if (!activeCase || draftNodes.length === 0) return;
-    await dispatch({
+    const res = await dispatchResult({
       type: 'case.branch_confirm',
       caseId: activeCase.id,
       caseNodeIds: draftNodes.map((n) => n.id),
     });
+    if (res.ok) {
+      setAssistantOpen(false);
+    }
   };
 
   const mountedWorkIds = useMemo(() => {
@@ -1228,6 +1315,9 @@ export function RuntimeCanvasShell() {
               mountedWorkIds={mountedWorkIds}
               branchByWorkId={branchByWorkId}
               allChildWorksCompleted={allChildWorksCompleted}
+              caseStatus={activeCase.status}
+              anchoredChatNodeId={assistantAnchorNodeId ?? rootCaseNodeId}
+              onOpenNodeChat={handleOpenNodeChat}
               onSelectNode={handleSelectCanvasNode}
               onSelectSubNode={handleSelectSubNode}
               onDoubleClickCaseNode={handleDoubleClickCaseNode}
@@ -1252,6 +1342,165 @@ export function RuntimeCanvasShell() {
                 saveManualPositions(activeCase.id, {});
               }}
             />
+
+            {/* Screen-space floating assistant bubble inside canvas */}
+            {!assistantOpen && (
+              <div className="canvas-assistant-bubble-anchor">
+                <button
+                  type="button"
+                  className="canvas-assistant-pill"
+                  data-testid="assistant-bubble-pill"
+                  title="展开规划助理对话气泡"
+                  onClick={() => setAssistantOpen(true)}
+                >
+                  <span className="canvas-assistant-avatar">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2V3.5z"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span className="canvas-assistant-pulse-dot" />
+                  </span>
+                  <span className="canvas-assistant-pill-text">
+                    <span className="canvas-assistant-pill-title">规划助理</span>
+                    <span className="canvas-assistant-pill-sub">
+                      独立会话 ·{' '}
+                      {assistantAnchorNode && assistantAnchorNode.id !== rootCaseNodeId
+                        ? assistantAnchorNode.title
+                        : '根节点'}
+                    </span>
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {assistantOpen && (
+              <aside
+                ref={bubbleCardRef}
+                className={`canvas-assistant-floating-card ${draggingBubble ? 'is-dragging' : ''}`}
+                data-testid="canvas-drawer"
+                onWheel={(e) => e.stopPropagation()}
+                style={
+                  {
+                    '--assistant-pane-width': `${assistantWidth}px`,
+                    ...(bubbleOffset ? { right: bubbleOffset.right, bottom: bubbleOffset.bottom } : {}),
+                  } as React.CSSProperties
+                }
+              >
+                <hr
+                  aria-orientation="vertical"
+                  aria-label="拖拽调整助理气泡宽度（双击恢复默认）"
+                  aria-valuemin={MIN_ASSISTANT_WIDTH}
+                  aria-valuenow={assistantWidth}
+                  tabIndex={0}
+                  data-testid="assistant-resize-handle"
+                  className={`canvas-resize-handle canvas-bubble-resize-handle ${resizingAssistant ? 'is-dragging' : ''}`}
+                  title="左右拖拽调整助理气泡宽度，双击恢复默认宽度"
+                  onMouseDown={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    resizeDragRef.current = { startX: ev.clientX, startWidth: assistantWidth };
+                    setResizingAssistant(true);
+                  }}
+                  onDoubleClick={() => {
+                    const splitW = splitContainerRef.current?.getBoundingClientRect().width;
+                    const resetW = clampAssistantWidth(DEFAULT_ASSISTANT_WIDTH, splitW);
+                    setAssistantWidth(resetW);
+                    saveAssistantWidth(resetW);
+                  }}
+                  onKeyDown={(ev) => {
+                    const splitW = splitContainerRef.current?.getBoundingClientRect().width;
+                    if (ev.key === 'ArrowLeft') {
+                      ev.preventDefault();
+                      const next = clampAssistantWidth(assistantWidth + 24, splitW);
+                      setAssistantWidth(next);
+                      saveAssistantWidth(next);
+                    } else if (ev.key === 'ArrowRight') {
+                      ev.preventDefault();
+                      const next = clampAssistantWidth(assistantWidth - 24, splitW);
+                      setAssistantWidth(next);
+                      saveAssistantWidth(next);
+                    }
+                  }}
+                />
+                <div
+                  role="toolbar"
+                  aria-label="助理对话气泡标题栏"
+                  className="canvas-assistant-floating-head"
+                  title="拖拽移动对话气泡位置"
+                  onMouseDown={(ev) => {
+                    if ((ev.target as HTMLElement | null)?.closest('button')) return;
+                    const cardEl = bubbleCardRef.current;
+                    const stageEl = cardEl?.offsetParent as HTMLElement | null;
+                    if (!cardEl || !stageEl) return;
+                    ev.preventDefault();
+                    const cardRect = cardEl.getBoundingClientRect();
+                    const stageRect = stageEl.getBoundingClientRect();
+                    bubbleDragRef.current = {
+                      startX: ev.clientX,
+                      startY: ev.clientY,
+                      origRight: stageRect.right - cardRect.right,
+                      origBottom: stageRect.bottom - cardRect.bottom,
+                      cardW: cardRect.width,
+                      cardH: cardRect.height,
+                      stageW: stageRect.width,
+                      stageH: stageRect.height,
+                    };
+                    setDraggingBubble(true);
+                  }}
+                >
+                  <div className="col" style={{ gap: 2, minWidth: 0 }}>
+                    <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                      <span className="canvas-assistant-avatar is-sm">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <path
+                            d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2V3.5z"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </span>
+                      <span>规划助理</span>
+                      <span className="pill accent mono" style={{ fontSize: 10.5 }}>
+                        {assistantAnchorNode && assistantAnchorNode.id !== rootCaseNodeId
+                          ? assistantAnchorNode.title
+                          : '根节点'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      data-testid="assistant-open-settings-btn"
+                      onClick={() => setCaseModal('settings')}
+                    >
+                      执行设置
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="assistant-collapse-btn"
+                      onClick={() => setAssistantOpen(false)}
+                    >
+                      收起
+                    </button>
+                  </div>
+                </div>
+
+                <div className="canvas-assistant-floating-body col" style={{ gap: 10 }}>
+                  <AssistantChatPanel
+                    activeCase={activeCase}
+                    onOpenSettings={() => setCaseModal('settings')}
+                    anchorNode={assistantAnchorNode}
+                    onClearAnchor={() => setAssistantAnchorNodeId(null)}
+                    autoFocusSignal={assistantFocusSeq}
+                  />
+                </div>
+              </aside>
+            )}
           </div>
 
           {/* Single-click lightweight selection action bar */}
@@ -1499,77 +1748,6 @@ export function RuntimeCanvasShell() {
             </div>
           </div>
         </section>
-
-        {assistantOpen && (
-          <>
-            <hr
-              aria-orientation="vertical"
-              aria-label="拖拽调整助理栏宽度（双击恢复默认）"
-              aria-valuemin={MIN_ASSISTANT_WIDTH}
-              aria-valuenow={assistantWidth}
-              tabIndex={0}
-              data-testid="assistant-resize-handle"
-              className={`canvas-resize-handle ${resizingAssistant ? 'is-dragging' : ''}`}
-              title="左右拖拽调整助理栏宽度，双击恢复默认宽度"
-              onMouseDown={(ev) => {
-                ev.preventDefault();
-                resizeDragRef.current = { startX: ev.clientX, startWidth: assistantWidth };
-                setResizingAssistant(true);
-              }}
-              onDoubleClick={() => {
-                const splitW = splitContainerRef.current?.getBoundingClientRect().width;
-                const resetW = clampAssistantWidth(DEFAULT_ASSISTANT_WIDTH, splitW);
-                setAssistantWidth(resetW);
-                saveAssistantWidth(resetW);
-              }}
-              onKeyDown={(ev) => {
-                const splitW = splitContainerRef.current?.getBoundingClientRect().width;
-                if (ev.key === 'ArrowLeft') {
-                  ev.preventDefault();
-                  const next = clampAssistantWidth(assistantWidth + 24, splitW);
-                  setAssistantWidth(next);
-                  saveAssistantWidth(next);
-                } else if (ev.key === 'ArrowRight') {
-                  ev.preventDefault();
-                  const next = clampAssistantWidth(assistantWidth - 24, splitW);
-                  setAssistantWidth(next);
-                  saveAssistantWidth(next);
-                }
-              }}
-            />
-
-            <aside
-              className="canvas-pane canvas-pane-right"
-              data-testid="canvas-drawer"
-              style={{ '--assistant-pane-width': `${assistantWidth}px` } as React.CSSProperties}
-            >
-              <div className="pane-head">
-                <div className="col" style={{ gap: 2, minWidth: 0 }}>
-                  <span>规划助理 · Orchestrator</span>
-                  <span className="muted mono" style={{ fontSize: 11, fontWeight: 400 }}>
-                    {activeCase.brief.title}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  data-testid="assistant-open-settings-btn"
-                  onClick={() => setCaseModal('settings')}
-                >
-                  执行设置
-                </button>
-              </div>
-
-              <div className="pane-body col" style={{ gap: 10 }}>
-                <AssistantChatPanel
-                  activeCase={activeCase}
-                  onOpenSettings={() => setCaseModal('settings')}
-                  anchorNode={assistantAnchorNode}
-                  onClearAnchor={() => setAssistantAnchorNodeId(null)}
-                />
-              </div>
-            </aside>
-          </>
-        )}
       </div>
 
       {/* Double-click node conversation & diff full-height modal */}

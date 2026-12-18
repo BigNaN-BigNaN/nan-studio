@@ -180,6 +180,8 @@ export interface StudioContextValue {
   readonly activeLeaseId: LeaseId | null;
   readonly activeCase: CaseState | null;
   readonly activeWork: WorkState | null;
+  readonly pendingRootChatCaseId: CaseId | null;
+  readonly consumePendingRootChatCaseId: () => void;
   readonly activeTask: ActiveTaskSelection;
   readonly fromCaseId: CaseId | null;
   readonly settingsSubTab: SettingsSubTab;
@@ -195,7 +197,7 @@ export interface StudioContextValue {
   selectWorkspace(workspaceId: WorkspaceId | null): Promise<boolean>;
   selectRun(runId: RunId | null): void;
   openTask(task: ActiveTaskSelection): void;
-  openCase(caseId: CaseId): void;
+  openCase(caseId: CaseId, opts?: { readonly openRootChat?: boolean }): void;
   openWork(workId: WorkId, opts?: { readonly fromCaseId?: CaseId | null }): void;
   openChatRun(runId?: RunId | null): void;
   selectCase(caseId: CaseId | null): void;
@@ -257,7 +259,12 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [activeLeaseId, setActiveLeaseId] = useState<LeaseId | null>(null);
   const [activeCase, setActiveCase] = useState<CaseState | null>(null);
   const [activeWork, setActiveWork] = useState<WorkState | null>(null);
+  const [pendingRootChatCaseId, setPendingRootChatCaseId] = useState<CaseId | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => getSystemPrefersDark());
+
+  const consumePendingRootChatCaseId = useCallback(() => {
+    setPendingRootChatCaseId(null);
+  }, []);
 
   const openTask = useCallback((task: ActiveTaskSelection) => {
     explicitRouteRef.current = true;
@@ -270,7 +277,10 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   }, []);
 
   const openCase = useCallback(
-    (caseId: CaseId) => {
+    (caseId: CaseId, opts?: { readonly openRootChat?: boolean }) => {
+      if (opts?.openRootChat) {
+        setPendingRootChatCaseId(caseId);
+      }
       openTask({ kind: 'case', id: caseId });
     },
     [openTask],
@@ -806,6 +816,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         activeLeaseId,
         activeCase,
         activeWork,
+        pendingRootChatCaseId,
+        consumePendingRootChatCaseId,
         activeTask,
         fromCaseId,
         settingsSubTab,

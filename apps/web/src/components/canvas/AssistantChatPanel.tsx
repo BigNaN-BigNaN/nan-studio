@@ -6,7 +6,7 @@ import type {
   StreamFrame,
   Transcript,
 } from '@nan-studio/protocol';
-import { asRunId, makeStreamId } from '@nan-studio/protocol';
+import { makeAssistantNodeRunId, makeStreamId } from '@nan-studio/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { keyAttachments } from '../common/attachmentKeys.js';
@@ -19,6 +19,7 @@ export interface AssistantChatPanelProps {
   readonly onOpenSettings: () => void;
   readonly anchorNode?: CaseNode | null;
   readonly onClearAnchor?: () => void;
+  readonly autoFocusSignal?: number;
 }
 
 const QUICK_PROMPTS = [
@@ -32,11 +33,22 @@ export function AssistantChatPanel({
   onOpenSettings,
   anchorNode,
   onClearAnchor,
+  autoFocusSignal,
 }: AssistantChatPanelProps) {
   const { client, config, runs, dispatchResult, setView } = useStudio();
-  const assistantRunId = asRunId(`assistant_${activeCase.id}`);
+  const rootNodeId = activeCase.nodes.find((n) => n.kind === 'root')?.id ?? null;
+  const assistantRunId = makeAssistantNodeRunId(activeCase.id, anchorNode?.id ?? null, rootNodeId);
+  const isScopedSubNode = Boolean(anchorNode && anchorNode.id !== rootNodeId);
   const hasAssistantRun = runs.some((r) => r.id === assistantRunId);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!autoFocusSignal) return;
+    const raf = window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [autoFocusSignal]);
 
   const [runDetail, setRunDetail] = useState<RunState | null>(null);
   const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
@@ -58,8 +70,9 @@ export function AssistantChatPanel({
 
   useEffect(() => {
     setImages([]);
+    setSendError(null);
+    setRunDetail(null);
     if (!hasAssistantRun) {
-      setRunDetail(null);
       return;
     }
     let cancelled = false;
@@ -166,6 +179,9 @@ export function AssistantChatPanel({
             <span className="pill accent">{workTypeLabel}</span>
             <span className="pill mono">{activeCase.canvasIsolation}</span>
             <span className="pill mono">lock:{activeCase.settings.lockPolicy}</span>
+            <span className="pill mono" data-testid="assistant-session-pill">
+              独立会话 · {isScopedSubNode && anchorNode ? anchorNode.title : '根节点'}
+            </span>
           </div>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <button
@@ -229,61 +245,68 @@ export function AssistantChatPanel({
             <div className="muted" style={{ fontSize: 12 }}>
               向助理（编排师）发送规划指令。当前设置会自动拼接为专项提示词并驱动分支/汇合提议。
             </div>
-            {activeCase.timeline.slice(-6).map((entry) => {
-              const entryKey = `${entry.at}-${entry.kind}-${
-                entry.kind === 'note'
-                  ? entry.text.slice(0, 24)
-                  : entry.kind === 'decision'
-                    ? entry.summary.slice(0, 24)
-                    : entry.kind === 'settings_changed'
-                      ? entry.changedKeys.join(',')
-                      : entry.kind === 'isolation_changed'
-                        ? entry.to
-                        : ''
-              }`;
-              return (
-                <div key={entryKey} className="card-subtle" style={{ padding: '6px 8px', fontSize: 12 }}>
-                  {entry.kind === 'note' && (
-                    <div className="col" style={{ gap: 4 }}>
-                      <span>
-                        <span className="pill mono" style={{ marginRight: 6 }}>
-                          {entry.by}
+            {activeCase.timeline
+              .filter((entry) => {
+                if (entry.kind !== 'note') return !isScopedSubNode;
+                if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
+                return !entry.anchorNodeId || entry.anchorNodeId === rootNodeId;
+              })
+              .slice(-6)
+              .map((entry) => {
+                const entryKey = `${entry.at}-${entry.kind}-${
+                  entry.kind === 'note'
+                    ? entry.text.slice(0, 24)
+                    : entry.kind === 'decision'
+                      ? entry.summary.slice(0, 24)
+                      : entry.kind === 'settings_changed'
+                        ? entry.changedKeys.join(',')
+                        : entry.kind === 'isolation_changed'
+                          ? entry.to
+                          : ''
+                }`;
+                return (
+                  <div key={entryKey} className="card-subtle" style={{ padding: '6px 8px', fontSize: 12 }}>
+                    {entry.kind === 'note' && (
+                      <div className="col" style={{ gap: 4 }}>
+                        <span>
+                          <span className="pill mono" style={{ marginRight: 6 }}>
+                            {entry.by}
+                          </span>
+                          {entry.text}
                         </span>
-                        {entry.text}
+                        {entry.images && entry.images.length > 0 && (
+                          <div className="ns-conv-user-images">
+                            {keyAttachments(entry.images).map(({ att, key, order }) => (
+                              <img
+                                key={key}
+                                className="ns-conv-user-img-thumb"
+                                src={client.getBlobUrl(att.blob.sha256)}
+                                alt={att.name ?? `图片 ${order}`}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {entry.kind === 'decision' && (
+                      <span>
+                        <span className="pill accent" style={{ marginRight: 6 }}>
+                          规划提议
+                        </span>
+                        {entry.summary}
                       </span>
-                      {entry.images && entry.images.length > 0 && (
-                        <div className="ns-conv-user-images">
-                          {keyAttachments(entry.images).map(({ att, key, order }) => (
-                            <img
-                              key={key}
-                              className="ns-conv-user-img-thumb"
-                              src={client.getBlobUrl(att.blob.sha256)}
-                              alt={att.name ?? `图片 ${order}`}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {entry.kind === 'decision' && (
-                    <span>
-                      <span className="pill accent" style={{ marginRight: 6 }}>
-                        规划提议
+                    )}
+                    {entry.kind === 'settings_changed' && (
+                      <span className="muted">执行设置更新：{entry.changedKeys.join(', ') || '已保存'}</span>
+                    )}
+                    {entry.kind === 'isolation_changed' && (
+                      <span className="muted">
+                        隔离模式切换：{entry.from} → {entry.to} ({entry.latch})
                       </span>
-                      {entry.summary}
-                    </span>
-                  )}
-                  {entry.kind === 'settings_changed' && (
-                    <span className="muted">执行设置更新：{entry.changedKeys.join(', ') || '已保存'}</span>
-                  )}
-                  {entry.kind === 'isolation_changed' && (
-                    <span className="muted">
-                      隔离模式切换：{entry.from} → {entry.to} ({entry.latch})
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+                    )}
+                  </div>
+                );
+              })}
           </div>
         )}
       </div>

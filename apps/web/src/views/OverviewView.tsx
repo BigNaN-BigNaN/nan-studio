@@ -2,7 +2,6 @@ import type {
   AgentId,
   Attachment,
   EngineId,
-  JsonValue,
   WorkExecutionSettings,
   WorkspaceId,
   WorkTypeConfig,
@@ -11,14 +10,13 @@ import {
   ASSISTANT_AGENT_ID,
   asCaseId,
   asRunId,
-  asWorkId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   getWorkspaceDisplayName,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
-import { createBlankLiteFlow } from '../components/flows/flowGraphLayout.js';
 import { ModelSelect } from '../components/ModelSelect.js';
+import { PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 import {
@@ -26,19 +24,7 @@ import {
   buildUnifiedTaskItems,
   type UnifiedTaskItem,
 } from '../studio/taskSidebarModel.js';
-import { OverviewCockpitSidebar } from './OverviewCockpitSidebar.js';
-import {
-  buildFlowOptions,
-  filterRecentTasks,
-  type HomeLaunchMode,
-  type ParsedFlowOption,
-  pickQuickLaunchAgents,
-  pickQuickLaunchFlows,
-  type RecentKindFilter,
-  type RecentStatusFilter,
-  resolveFlowSourceWithIsolation,
-  type WorkIsolationChoice,
-} from './overviewModel.js';
+import { type HomeLaunchMode, partitionHomeTasks } from './overviewModel.js';
 
 const KIND_ICON: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
   case: '🗺',
@@ -47,24 +33,10 @@ const KIND_ICON: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
 };
 
 const KIND_LABEL: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  case: '规划图',
+  case: '规划',
   work: '轻度流',
-  chat: '对话',
+  chat: '单聊',
 };
-
-const RECENT_KIND_OPTIONS: readonly { readonly id: RecentKindFilter; readonly label: string }[] = [
-  { id: 'all', label: '全部' },
-  { id: 'chat', label: '对话' },
-  { id: 'case', label: '规划图' },
-  { id: 'work', label: '轻度流' },
-];
-
-const RECENT_STATUS_OPTIONS: readonly { readonly id: RecentStatusFilter; readonly label: string }[] = [
-  { id: 'all', label: '全部状态' },
-  { id: 'waiting', label: '待处理' },
-  { id: 'active', label: '进行中' },
-  { id: 'history', label: '已完成' },
-];
 
 function formatRelativeTime(ts: number): string {
   if (!ts) return '';
@@ -88,7 +60,6 @@ function formatFullLocalTime(ts: number): string {
 
 export function OverviewView() {
   const {
-    hello,
     config,
     engines,
     works,
@@ -105,11 +76,10 @@ export function OverviewView() {
     openWork,
     openCase,
     setView,
-    setAgentsSubTab,
-    setSettingsSubTab,
   } = useStudio();
   const { isMac } = useInteraction();
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const planTitleInputRef = useRef<HTMLInputElement | null>(null);
 
   const workspaces = config?.workspaces ?? [];
   const agents = useMemo(() => (config?.agents ?? []).filter((a) => a.status === 'valid'), [config]);
@@ -120,11 +90,8 @@ export function OverviewView() {
         .map((w) => w.config as WorkTypeConfig),
     [config],
   );
-  const flowOptions = useMemo(() => buildFlowOptions(config?.flows ?? []), [config?.flows]);
-  const quickFlows = useMemo(() => pickQuickLaunchFlows(flowOptions, 4), [flowOptions]);
-  const quickAgents = useMemo(() => pickQuickLaunchAgents(agents, 4), [agents]);
 
-  const [mode, setMode] = useState<HomeLaunchMode>('chat');
+  const [mode, setMode] = useState<HomeLaunchMode>('launch');
   const [promptText, setPromptText] = useState('');
   const [attachments, setAttachments] = useState<readonly Attachment[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(ASSISTANT_AGENT_ID);
@@ -132,14 +99,16 @@ export function OverviewView() {
   const [selectedModel, setSelectedModel] = useState('');
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [selectedWorkTypeId, setSelectedWorkTypeId] = useState<string>('code-feature');
-  const [selectedFlowId, setSelectedFlowId] = useState<string>('');
-  const [workIsolation, setWorkIsolation] = useState<WorkIsolationChoice>('default');
-  const [recentKindFilter, setRecentKindFilter] = useState<RecentKindFilter>('all');
-  const [recentStatusFilter, setRecentStatusFilter] = useState<RecentStatusFilter>('all');
-  const [onlyActiveWs, setOnlyActiveWs] = useState(false);
-  const [showAllWaiting, setShowAllWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pinningKeys, setPinningKeys] = useState<Record<string, boolean>>({});
+
+  // Lightweight "新建规划" modal state
+  const [planModalOpen, setPlanModalOpen] = useState(false);
+  const [planTitle, setPlanTitle] = useState('');
+  const [planWorkTypeId, setPlanWorkTypeId] = useState<string>('code-feature');
+  const [planSubmitting, setPlanSubmitting] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
 
   useEffect(() => {
     if (agents.length === 0) {
@@ -161,16 +130,12 @@ export function OverviewView() {
   }, [workTypes, selectedWorkTypeId]);
 
   useEffect(() => {
-    if (flowOptions.length === 0) {
-      if (selectedFlowId !== '') setSelectedFlowId('');
-      return;
-    }
-    if (!flowOptions.some((f) => f.doc.id === selectedFlowId)) {
-      const first = flowOptions[0]!;
-      setSelectedFlowId(first.doc.id);
-      setWorkIsolation('default');
-    }
-  }, [flowOptions, selectedFlowId]);
+    if (!planModalOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      planTitleInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [planModalOpen]);
 
   const effectiveWsId = (activeWorkspaceId ?? workspaces[0]?.id ?? '') as WorkspaceId | '';
   const wsMap = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
@@ -190,9 +155,6 @@ export function OverviewView() {
   const effectiveEngineMeta = engines.find((e) => e.id === effectiveEngine);
   const effectiveEngineAliases = config?.settings.engines[effectiveEngine]?.aliases;
   const effectiveEngineDefaults = config?.engineDefaults?.[effectiveEngine];
-  const readyEnginesCount = useMemo(() => engines.filter((e) => e.available).length, [engines]);
-
-  const selectedFlowOption = flowOptions.find((f) => f.doc.id === selectedFlowId) ?? null;
 
   const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
 
@@ -204,26 +166,10 @@ export function OverviewView() {
     [cases, works, runs, inbox, leases, extraCaseWorkMap],
   );
 
-  const waitingItems = useMemo(() => allItems.filter((item) => item.bucket === 'waiting'), [allItems]);
-  const activeCount = useMemo(() => allItems.filter((item) => item.bucket === 'active').length, [allItems]);
+  const { waitingItems, focusItems } = useMemo(() => partitionHomeTasks(allItems), [allItems]);
 
-  const { kindFilterCounts, visibleItems: recentItems } = useMemo(
-    () =>
-      filterRecentTasks({
-        items: allItems,
-        kindFilter: recentKindFilter,
-        statusFilter: recentStatusFilter,
-        onlyActiveWs,
-        activeWorkspaceId: effectiveWsId,
-        limit: 8,
-      }),
-    [allItems, recentKindFilter, recentStatusFilter, onlyActiveWs, effectiveWsId],
-  );
-
-  const hasActiveFilters = recentKindFilter !== 'all' || recentStatusFilter !== 'all' || onlyActiveWs;
-  const needsWorkspaceForMode = mode !== 'case' && !effectiveWsId;
+  const needsWorkspaceForMode = mode === 'chat' && !effectiveWsId;
   const sendShortcutLabel = isMac ? '⌘+Enter' : 'Ctrl+Enter';
-  const visibleWaitingItems = showAllWaiting ? waitingItems : waitingItems.slice(0, 4);
 
   const openTaskItem = (item: UnifiedTaskItem) => {
     if (item.kind === 'case') openCase(item.id);
@@ -231,26 +177,86 @@ export function OverviewView() {
     else openChatRun(item.id);
   };
 
-  const handlePickQuickFlow = (item: ParsedFlowOption) => {
-    setMode('work');
-    setSelectedFlowId(item.doc.id);
-    setWorkIsolation('default');
-    setErrorMsg(null);
-    composerInputRef.current?.focus();
+  const handleTogglePin = async (item: UnifiedTaskItem) => {
+    if (pinningKeys[item.key]) return;
+    setPinningKeys((prev) => ({ ...prev, [item.key]: true }));
+    try {
+      const patch = { pinned: !item.pinned };
+      if (item.kind === 'case') {
+        await dispatchResult({ type: 'case.update_meta', caseId: item.id, ...patch });
+      } else if (item.kind === 'work') {
+        await dispatchResult({ type: 'work.update_meta', workId: item.id, ...patch });
+      } else {
+        await dispatchResult({ type: 'run.update_meta', runId: item.id, ...patch });
+      }
+    } finally {
+      setPinningKeys((prev) => {
+        const next = { ...prev };
+        delete next[item.key];
+        return next;
+      });
+    }
   };
 
-  const handlePickQuickAgent = (agentId: string) => {
-    setMode('chat');
-    setSelectedAgentId(agentId);
-    setSelectedModel('');
-    setErrorMsg(null);
-    composerInputRef.current?.focus();
+  const buildCaseSettings = (workTypeId: string): WorkExecutionSettings => {
+    const wt = workTypes.find((w) => w.id === workTypeId) ?? workTypes[0];
+    const baseSettings = wt?.defaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
+    return {
+      ...baseSettings,
+      manualDrag: activeWorkspace?.canvas?.manualDrag ?? baseSettings.manualDrag ?? false,
+      topologyEditAssist:
+        activeWorkspace?.canvas?.topologyEditAssist ?? baseSettings.topologyEditAssist ?? 'off',
+    };
+  };
+
+  const handleOpenPlanModal = () => {
+    const preferred = workTypes.find((w) => w.id === selectedWorkTypeId) ?? workTypes[0];
+    setPlanTitle('');
+    setPlanWorkTypeId(preferred?.id ?? 'code-feature');
+    setPlanError(null);
+    setPlanModalOpen(true);
+  };
+
+  const handleCreatePlan = async () => {
+    if (planSubmitting) return;
+    const cleanTitle = planTitle.trim() || `工作规划 ${cases.length + 1}`;
+    const wt = workTypes.find((w) => w.id === planWorkTypeId) ?? workTypes[0];
+    const settings = buildCaseSettings(wt?.id ?? planWorkTypeId);
+    const cid = asCaseId(`case-${Date.now().toString(36)}`);
+
+    setPlanSubmitting(true);
+    setPlanError(null);
+    try {
+      const createRes = await dispatchResult({
+        type: 'case.create',
+        caseId: cid,
+        scope: effectiveWsId
+          ? { kind: 'workspace', workspaceId: effectiveWsId as WorkspaceId }
+          : { kind: 'global' },
+        title: cleanTitle.slice(0, 48),
+        goal: cleanTitle,
+        workTypeId: wt?.id ?? planWorkTypeId,
+        settings,
+        canvasIsolation: settings.isolation,
+        branchAssist: settings.branchAssist,
+        joinAssist: settings.joinAssist,
+        ...(effectiveWsId ? { defaultWorkspaceId: effectiveWsId as WorkspaceId } : {}),
+      });
+      if (!createRes.ok) {
+        setPlanError(`创建规划失败：${createRes.error.message}`);
+        return;
+      }
+      setPlanModalOpen(false);
+      openCase(cid, { openRootChat: true });
+    } finally {
+      setPlanSubmitting(false);
+    }
   };
 
   const handleSubmit = async () => {
     const cleanText = promptText.trim();
     if (!cleanText && attachments.length === 0) return;
-    if (mode !== 'case' && !effectiveWsId) {
+    if (mode === 'chat' && !effectiveWsId) {
       setErrorMsg('请先前往「设置 → 工作区」添加并初始化一个本地目录。');
       return;
     }
@@ -272,7 +278,7 @@ export function OverviewView() {
           ...(cleanModel ? { model: cleanModel } : {}),
         });
         if (!createRes.ok) {
-          setErrorMsg(`创建对话失败：${createRes.error.message}`);
+          setErrorMsg(`创建单聊失败：${createRes.error.message}`);
           return;
         }
         const sendRes = await dispatchResult({
@@ -291,65 +297,11 @@ export function OverviewView() {
         return;
       }
 
-      if (mode === 'work') {
-        const isTemplate = selectedFlowOption !== null;
-        const flowDoc =
-          selectedFlowOption?.doc ??
-          createBlankLiteFlow(
-            `inline-${Date.now().toString(36)}`,
-            (cleanText || '轻度流任务').slice(0, 32),
-            resolvedAgentId,
-          );
-        const cleanTitle = (cleanText || flowDoc.name || '轻度流任务').slice(0, 48);
-        const cleanGoal = cleanText || cleanTitle;
-        const input: Record<string, JsonValue> = {
-          goal: cleanGoal,
-          ...(attachments.length > 0 ? { attachments: attachments as unknown as JsonValue } : {}),
-        };
-        for (const [k, schema] of Object.entries(flowDoc.inputSchema?.fields ?? {})) {
-          if (schema.default !== undefined && input[k] === undefined) {
-            input[k] = schema.default;
-          }
-        }
-        const workId = asWorkId(`work-${Date.now().toString(36)}`);
-        const source = resolveFlowSourceWithIsolation(flowDoc, workIsolation, { isTemplate });
-        const createRes = await dispatchResult({
-          type: 'work.create',
-          workId,
-          title: cleanTitle,
-          goal: cleanGoal,
-          workspaceId: effectiveWsId as WorkspaceId,
-          source,
-          input,
-        });
-        if (!createRes.ok) {
-          setErrorMsg(`创建轻度流失败：${createRes.error.message}`);
-          return;
-        }
-        const startRes = await dispatchResult({
-          type: 'work.start',
-          workId,
-        });
-        if (!startRes.ok) {
-          setErrorMsg(`启动轻度流失败：${startRes.error.message}`);
-          return;
-        }
-        setPromptText('');
-        setAttachments([]);
-        openWork(workId);
-        return;
-      }
-
+      // 发车：对标老插件走 Case（创建 Case 并立即发消息给主理人/助理）
       const wt = workTypes.find((w) => w.id === selectedWorkTypeId) ?? workTypes[0];
-      const ws = workspaces.find((w) => w.id === effectiveWsId);
-      const baseSettings = wt?.defaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
-      const settings: WorkExecutionSettings = {
-        ...baseSettings,
-        manualDrag: ws?.canvas?.manualDrag ?? baseSettings.manualDrag ?? false,
-        topologyEditAssist: ws?.canvas?.topologyEditAssist ?? baseSettings.topologyEditAssist ?? 'off',
-      };
+      const settings = buildCaseSettings(wt?.id ?? selectedWorkTypeId);
       const cid = asCaseId(`case-${Date.now().toString(36)}`);
-      const cleanTitle = (cleanText || `规划图 ${cases.length + 1}`).slice(0, 48);
+      const cleanTitle = (cleanText || `发车任务 ${cases.length + 1}`).slice(0, 48);
       const cleanGoal = cleanText || cleanTitle;
 
       const createRes = await dispatchResult({
@@ -368,71 +320,124 @@ export function OverviewView() {
         ...(effectiveWsId ? { defaultWorkspaceId: effectiveWsId as WorkspaceId } : {}),
       });
       if (!createRes.ok) {
-        setErrorMsg(`创建规划图失败：${createRes.error.message}`);
+        setErrorMsg(`发车失败：${createRes.error.message}`);
         return;
       }
-      if (cleanText || attachments.length > 0) {
-        await dispatchResult({
-          type: 'assistant.chat',
-          caseId: cid,
-          text: cleanText || '请结合附带图片拆解规划',
-          ...(attachments.length > 0 ? { images: attachments } : {}),
-        });
-      }
+      await dispatchResult({
+        type: 'assistant.chat',
+        caseId: cid,
+        text: cleanText || '请结合附带图片开始推进',
+        ...(attachments.length > 0 ? { images: attachments } : {}),
+      });
       setPromptText('');
       setAttachments([]);
-      openCase(cid);
+      openCase(cid, { openRootChat: true });
     } finally {
       setBusy(false);
     }
   };
 
-  const placeholderText =
-    mode === 'chat'
-      ? '想让智能体做什么？支持粘贴或拖拽图片...'
-      : mode === 'work'
-        ? '输入轻度流执行目标，支持粘贴或拖拽参考截图...'
-        : '描述多分支规划目标，可附带截图由助理自动拆解...';
+  const renderTaskRow = (item: UnifiedTaskItem, variant: 'waiting' | 'focus') => {
+    const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
+    const wsLabel = ws ? getWorkspaceDisplayName(ws) : '全局';
+    const detailText =
+      item.attentionText && item.attentionText !== item.statusLabel ? item.attentionText : '';
+    const fullTitle = [item.title, item.attentionText, wsLabel].filter(Boolean).join(' · ');
 
-  const submitLabelText = busy
-    ? '处理中...'
-    : mode === 'chat'
-      ? '开始对话'
-      : mode === 'work'
-        ? '启动轻度流'
-        : '创建规划图';
+    return (
+      <div
+        key={item.key}
+        className={`home-task-row ${variant === 'waiting' ? 'is-waiting' : ''}`}
+        data-testid={`home-${variant}-${item.kind}-${item.id}`}
+      >
+        <PinToggleButton
+          pinned={item.pinned}
+          busy={Boolean(pinningKeys[item.key])}
+          size="sm"
+          testId={`home-pin-${item.kind}-${item.id}`}
+          onToggle={() => void handleTogglePin(item)}
+        />
+        <button
+          type="button"
+          className="home-task-row-btn"
+          title={fullTitle}
+          onClick={() => openTaskItem(item)}
+        >
+          <span className="home-kind-badge">
+            <span aria-hidden="true">{KIND_ICON[item.kind]}</span>
+            <span>{KIND_LABEL[item.kind]}</span>
+          </span>
+          <span className="home-task-row-main">
+            <span className="home-task-row-title">{item.title}</span>
+            {detailText && <span className="home-task-row-detail muted">{detailText}</span>}
+          </span>
+          <span className="home-task-row-meta">
+            <span className="home-recent-ws" title={wsLabel}>
+              {wsLabel}
+            </span>
+            <span className={`ns-task-status-pill bucket-${item.bucket}`}>{item.statusLabel}</span>
+            {item.attentionCount > 0 && (
+              <span
+                className="ns-task-attn-badge"
+                data-testid={`home-attention-badge-${item.kind}-${item.id}`}
+              >
+                {item.attentionCount}
+              </span>
+            )}
+            <span className="home-recent-time muted" title={formatFullLocalTime(item.sortTimestamp)}>
+              {formatRelativeTime(item.sortTimestamp)}
+            </span>
+          </span>
+        </button>
+      </div>
+    );
+  };
+
+  const placeholderText =
+    mode === 'launch'
+      ? '描述需求目标，直接发车由主理人/助理接手推进（支持粘贴或拖拽截图）...'
+      : '想让智能体做什么？支持粘贴或拖拽截图...';
+
+  const submitLabelText = busy ? '处理中...' : mode === 'launch' ? '立即发车' : '开始单聊';
 
   return (
     <div className="home-view" data-testid="desk-view">
-      <div className="home-container">
+      {/* Top Header */}
+      <div className="home-header-wrap">
         <header className="home-header">
-          <div className="col" style={{ gap: 2 }}>
-            <h1 className="home-title">工作台</h1>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              输入目标、粘贴截图，一键发起对话、规划图或轻度流
-            </span>
-          </div>
+          <h1 className="home-title">工作台</h1>
 
-          <div className="home-header-actions">
+          <div className="home-ws-block">
             {workspaces.length > 0 ? (
-              <label className="home-ws-picker">
-                <span className="muted">工作区</span>
-                <select
-                  aria-label="切换当前工作区"
-                  data-testid="home-workspace-select"
-                  value={effectiveWsId}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    void selectWorkspace((next || null) as WorkspaceId | null);
-                  }}
-                >
-                  {workspaces.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {getWorkspaceDisplayName(w)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <>
+                <label className="home-ws-picker">
+                  <span className="muted">工作区</span>
+                  <select
+                    aria-label="切换当前工作区"
+                    data-testid="home-workspace-select"
+                    value={effectiveWsId}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      void selectWorkspace((next || null) as WorkspaceId | null);
+                    }}
+                  >
+                    {workspaces.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {getWorkspaceDisplayName(w)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {activeWorkspace && (
+                  <div
+                    className="home-ws-path mono muted"
+                    data-testid="home-workspace-path"
+                    title={activeWorkspace.rootPath}
+                  >
+                    {activeWorkspace.rootPath}
+                  </div>
+                )}
+              </>
             ) : (
               <button
                 type="button"
@@ -445,486 +450,319 @@ export function OverviewView() {
             )}
           </div>
         </header>
+      </div>
 
-        <div className="home-metrics-strip" data-testid="home-metrics-strip">
-          <span className={`home-metric-item ${waitingItems.length > 0 ? 'is-wait' : ''}`}>
-            <span className="home-metric-label">待处理</span>
-            <strong className="home-metric-value">{waitingItems.length}</strong>
-          </span>
-          <span className="home-metric-sep" aria-hidden="true" />
-          <span className={`home-metric-item ${activeCount > 0 ? 'is-active' : ''}`}>
-            <span className="home-metric-label">进行中</span>
-            <strong className="home-metric-value">{activeCount}</strong>
-          </span>
-          <span className="home-metric-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="home-metric-link"
-            title="前往智能体中心管理智能体与资产"
-            onClick={() => setView('agents')}
-          >
-            <span className="home-metric-label">智能体</span>
-            <strong className="home-metric-value">
-              {agents.length > 0 ? `${agents.length} 个` : '内置助理'}
-            </strong>
-          </button>
-          <span className="home-metric-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="home-metric-link"
-            title="前往设置检查执行引擎状态"
-            onClick={() => {
-              setSettingsSubTab('engines');
-              setView('settings');
-            }}
-          >
-            <span className="home-metric-label">可用引擎</span>
-            <strong className="home-metric-value">
-              {engines.length > 0 ? `${readyEnginesCount}/${engines.length}` : '待检测'}
-            </strong>
-          </button>
-        </div>
-
-        <div className="home-cockpit-grid">
-          <div className="home-main-col">
-            <section className="home-composer-section" data-testid="quick-chat-card">
-              {needsWorkspaceForMode && (
-                <div className="notice-banner warn home-readiness-banner" data-testid="home-readiness-banner">
-                  <span>
-                    {mode === 'work'
-                      ? '尚未配置本地工作区，请先添加并初始化目录后再启动轻度流。'
-                      : '尚未配置本地工作区，请先添加并初始化目录后再发起对话。'}
-                  </span>
-                  <button type="button" className="btn-amber-outline" onClick={() => setView('workspaces')}>
-                    前往配置工作区
-                  </button>
-                </div>
-              )}
-
-              <PromptComposer
-                variant="hero"
-                textareaRef={composerInputRef}
-                value={promptText}
-                onChange={setPromptText}
-                attachments={attachments}
-                onChangeAttachments={setAttachments}
-                onSubmit={handleSubmit}
-                rows={3}
-                disabled={busy || needsWorkspaceForMode}
-                submitting={busy}
-                testId="quick-chat-input"
-                submitTestId="quick-chat-send-btn"
-                {...(mode === 'chat' && effectiveEngineMeta?.capabilities.images === 'none'
-                  ? { imageCapabilityNote: '当前引擎暂不支持图片' }
-                  : {})}
-                placeholder={placeholderText}
-                submitLabel={submitLabelText}
-                topSlot={
-                  <div className="home-composer-top-row">
-                    <div className="ns-seg-bar" role="tablist" aria-label="启动模式">
-                      {(
-                        [
-                          ['chat', '💬 对话'],
-                          ['case', '🗺 规划图'],
-                          ['work', '⚡ 轻度流'],
-                        ] as const
-                      ).map(([k, label]) => (
-                        <button
-                          key={k}
-                          type="button"
-                          role="tab"
-                          aria-selected={mode === k}
-                          data-testid={`home-mode-${k}`}
-                          className={`ns-seg-btn ${mode === k ? 'active' : ''}`}
-                          onClick={() => {
-                            setMode(k);
-                            setErrorMsg(null);
-                          }}
-                        >
-                          {label}
-                        </button>
-                      ))}
+      {/* Middle Scrollable Lists: 待办 & 关注 */}
+      <div className="home-scroll">
+        <div className="home-lists-wrap">
+          {waitingItems.length === 0 && focusItems.length === 0 ? (
+            <div className="home-empty-card" data-testid="home-empty-state">
+              <span className="muted">
+                当前没有待办或关注的任务，可以在下方直接发车、发起单聊或新建规划。
+              </span>
+              <button
+                type="button"
+                className="home-view-all-btn"
+                data-testid="home-view-all-btn"
+                onClick={() => setView('work')}
+              >
+                全部任务 →
+              </button>
+            </div>
+          ) : (
+            <>
+              {waitingItems.length > 0 && (
+                <section className="home-list-section" data-testid="home-todo-section">
+                  <div className="home-list-head">
+                    <div className="home-list-title-row">
+                      <span className="home-attention-dot" aria-hidden="true" />
+                      <span className="section-title">待办</span>
+                      <span className="pill wait">{waitingItems.length}</span>
                     </div>
-                    <span className="muted home-shortcut-hint">{sendShortcutLabel} 发送 · Enter 换行</span>
-                  </div>
-                }
-                leftSlot={
-                  <div className="home-composer-controls">
-                    {mode === 'chat' && (
-                      <>
-                        <select
-                          aria-label="选择智能体"
-                          data-testid="home-chat-agent-select"
-                          value={resolvedAgentId}
-                          onChange={(e) => {
-                            setSelectedAgentId(e.target.value);
-                            setSelectedModel('');
-                          }}
-                        >
-                          {agents.length === 0 && (
-                            <option value={ASSISTANT_AGENT_ID}>{assistantDisplayName}（内置）</option>
-                          )}
-                          {agents.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.config?.name ?? a.id}
-                            </option>
-                          ))}
-                        </select>
-                        <select
-                          aria-label="选择引擎"
-                          data-testid="home-chat-engine-select"
-                          value={selectedEngine}
-                          onChange={(e) => {
-                            setSelectedEngine(e.target.value as EngineId | '');
-                            setSelectedModel('');
-                          }}
-                        >
-                          <option value="">默认引擎（{defaultEngineForAgent}）</option>
-                          {engines.map((eng) => (
-                            <option key={eng.id} value={eng.id}>
-                              {eng.id}（{eng.available ? '已就绪' : '未就绪'}）
-                            </option>
-                          ))}
-                        </select>
-                        <div className="home-model-select-wrap">
-                          <ModelSelect
-                            testId="home-chat-model-select"
-                            {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
-                            {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
-                            {...(effectiveEngineDefaults
-                              ? { configuredDefault: effectiveEngineDefaults }
-                              : {})}
-                            value={selectedModel}
-                            onChange={setSelectedModel}
-                            disabled={busy}
-                            refreshing={refreshingModels}
-                            onRefreshModels={() => {
-                              setRefreshingModels(true);
-                              void refreshEngineModels(effectiveEngine).finally(() =>
-                                setRefreshingModels(false),
-                              );
-                            }}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {mode === 'case' && (
-                      <select
-                        aria-label="选择工作类型"
-                        data-testid="home-case-worktype-select"
-                        value={selectedWorkTypeId}
-                        onChange={(e) => setSelectedWorkTypeId(e.target.value)}
-                      >
-                        {workTypes.map((wt) => (
-                          <option key={wt.id} value={wt.id}>
-                            {wt.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {mode === 'work' && (
-                      <>
-                        <select
-                          aria-label="选择轻度流模板"
-                          data-testid="home-work-flow-select"
-                          value={selectedFlowId}
-                          onChange={(e) => {
-                            setSelectedFlowId(e.target.value);
-                            setWorkIsolation('default');
-                          }}
-                        >
-                          {flowOptions.length === 0 ? (
-                            <option value="">临时单步轻度流</option>
-                          ) : (
-                            flowOptions.map((item) => (
-                              <option key={item.doc.id} value={item.doc.id}>
-                                {item.doc.name}（{item.doc.id}）
-                              </option>
-                            ))
-                          )}
-                        </select>
-                        <select
-                          aria-label="选择隔离模式"
-                          data-testid="home-work-isolation-select"
-                          value={workIsolation}
-                          onChange={(e) => setWorkIsolation(e.target.value as WorkIsolationChoice)}
-                        >
-                          <option value="default">
-                            {selectedFlowOption
-                              ? `跟随模板（${selectedFlowOption.defaultIsolationLabel}）`
-                              : '默认（主目录直跑）'}
-                          </option>
-                          <option value="worktree">Worktree 隔离</option>
-                          <option value="direct">主目录直跑</option>
-                        </select>
-                      </>
-                    )}
-                  </div>
-                }
-              />
-
-              {errorMsg && (
-                <div className="notice-banner error" data-testid="home-error-banner">
-                  {errorMsg}
-                </div>
-              )}
-            </section>
-
-            {waitingItems.length > 0 && (
-              <section className="home-attention-strip" data-testid="home-attention-strip">
-                <div className="home-attention-head">
-                  <div className="home-attention-label">
-                    <span className="home-attention-dot" aria-hidden="true" />
-                    <span className="home-attention-title">待处理事项</span>
-                    <span className="pill wait">{waitingItems.length} 项</span>
-                  </div>
-                  {waitingItems.length > 4 && (
-                    <div className="row" style={{ gap: 6 }}>
-                      <button
-                        type="button"
-                        className="home-view-all-btn"
-                        data-testid="home-attention-more-btn"
-                        onClick={() => setShowAllWaiting((prev) => !prev)}
-                      >
-                        {showAllWaiting ? '收起' : `+${waitingItems.length - 4} 项`}
-                      </button>
-                      <button
-                        type="button"
-                        className="home-view-all-btn"
-                        data-testid="home-attention-all-btn"
-                        onClick={() => setView('work')}
-                      >
-                        去工作区查看 →
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <div className="home-attention-items">
-                  {visibleWaitingItems.map((item) => {
-                    const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
-                    const wsLabel = ws ? getWorkspaceDisplayName(ws) : '全局';
-                    const detailText =
-                      item.attentionText && item.attentionText !== item.statusLabel
-                        ? item.attentionText
-                        : wsLabel;
-                    const fullTitle = [item.title, item.attentionText, wsLabel].filter(Boolean).join(' · ');
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        className="home-attention-item"
-                        data-testid={`home-attention-${item.kind}-${item.id}`}
-                        title={fullTitle}
-                        onClick={() => openTaskItem(item)}
-                      >
-                        <span className="home-kind-badge">
-                          <span aria-hidden="true">{KIND_ICON[item.kind]}</span>
-                          <span>{KIND_LABEL[item.kind]}</span>
-                        </span>
-                        <span className="home-attention-item-main">
-                          <span className="home-attention-item-title">{item.title}</span>
-                          {detailText && (
-                            <span className="home-attention-item-detail muted">{detailText}</span>
-                          )}
-                        </span>
-                        <span className="home-attention-item-meta">
-                          <span className="ns-task-status-pill bucket-waiting">{item.statusLabel}</span>
-                          {item.attentionCount > 0 && (
-                            <span
-                              className="ns-task-attn-badge"
-                              data-testid={`home-attention-badge-${item.kind}-${item.id}`}
-                            >
-                              {item.attentionCount}
-                            </span>
-                          )}
-                          <span
-                            className="home-recent-time muted"
-                            title={formatFullLocalTime(item.sortTimestamp)}
-                          >
-                            {formatRelativeTime(item.sortTimestamp)}
-                          </span>
-                          <span className="home-attention-arrow" aria-hidden="true">
-                            →
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            <section className="home-recent-section" data-testid="home-recent-section">
-              <div className="home-recent-head">
-                <div className="home-recent-title-row">
-                  <span className="section-title">最近任务</span>
-                  {allItems.length > 0 && <span className="home-count-badge">{allItems.length}</span>}
-                </div>
-                <button
-                  type="button"
-                  className="home-view-all-btn"
-                  data-testid="home-view-all-btn"
-                  onClick={() => setView('work')}
-                >
-                  全部任务 →
-                </button>
-              </div>
-
-              {allItems.length > 0 && (
-                <div className="home-recent-toolbar">
-                  <div
-                    className="ns-seg-bar home-recent-filters"
-                    role="tablist"
-                    aria-label="筛选最近任务类型"
-                  >
-                    {RECENT_KIND_OPTIONS.map((opt) => {
-                      const count = kindFilterCounts[opt.id];
-                      const active = recentKindFilter === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          data-testid={`home-recent-filter-${opt.id}`}
-                          className={`ns-seg-btn home-filter-btn ${active ? 'active' : ''}`}
-                          onClick={() => setRecentKindFilter(opt.id)}
-                        >
-                          <span>{opt.label}</span>
-                          <span className="home-filter-count">{count}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    <div
-                      className="ns-seg-bar home-recent-status-filters"
-                      role="tablist"
-                      aria-label="筛选最近任务状态"
-                    >
-                      {RECENT_STATUS_OPTIONS.map((opt) => {
-                        const active = recentStatusFilter === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            data-testid={`home-recent-status-${opt.id}`}
-                            className={`ns-seg-btn ${active ? 'active' : ''}`}
-                            onClick={() => setRecentStatusFilter(opt.id)}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {workspaces.length > 1 && effectiveWsId && (
-                      <button
-                        type="button"
-                        aria-pressed={onlyActiveWs}
-                        data-testid="home-recent-ws-toggle"
-                        className={`home-ws-filter-btn ${onlyActiveWs ? 'active' : ''}`}
-                        onClick={() => setOnlyActiveWs((prev) => !prev)}
-                      >
-                        仅当前工作区
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {allItems.length === 0 ? (
-                <div className="home-recent-empty muted">
-                  暂无历史任务，直接在上方输入框发起第一条对话、规划图或轻度流吧。
-                </div>
-              ) : recentItems.length === 0 ? (
-                <div className="home-recent-empty muted">
-                  <span>当前筛选条件下暂无任务</span>
-                  {hasActiveFilters && (
                     <button
                       type="button"
                       className="home-view-all-btn"
-                      data-testid="home-recent-reset-filter-btn"
-                      onClick={() => {
-                        setRecentKindFilter('all');
-                        setRecentStatusFilter('all');
-                        setOnlyActiveWs(false);
-                      }}
+                      data-testid="home-view-all-btn"
+                      onClick={() => setView('work')}
                     >
-                      重置筛选
+                      全部任务 →
+                    </button>
+                  </div>
+                  <div className="home-task-list">
+                    {waitingItems.map((item) => renderTaskRow(item, 'waiting'))}
+                  </div>
+                </section>
+              )}
+
+              <section className="home-list-section" data-testid="home-focus-section">
+                <div className="home-list-head">
+                  <div className="home-list-title-row">
+                    <span className="section-title">关注</span>
+                    <span className="home-count-badge">{focusItems.length}</span>
+                  </div>
+                  {waitingItems.length === 0 && (
+                    <button
+                      type="button"
+                      className="home-view-all-btn"
+                      data-testid="home-view-all-btn"
+                      onClick={() => setView('work')}
+                    >
+                      全部任务 →
                     </button>
                   )}
                 </div>
-              ) : (
-                <div className="home-recent-list">
-                  {recentItems.map((item) => {
-                    const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
-                    const wsLabel = ws ? getWorkspaceDisplayName(ws) : '全局';
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        className="home-recent-row"
-                        data-testid={`home-recent-${item.kind}-${item.id}`}
-                        onClick={() => openTaskItem(item)}
-                      >
-                        <span className="home-kind-badge">
-                          <span aria-hidden="true">{KIND_ICON[item.kind]}</span>
-                          <span>{KIND_LABEL[item.kind]}</span>
-                        </span>
-                        <span className="home-recent-title">{item.title}</span>
-                        <span className="home-recent-ws" title={wsLabel}>
-                          {wsLabel}
-                        </span>
-                        <span className={`ns-task-status-pill bucket-${item.bucket}`}>
-                          {item.statusLabel}
-                        </span>
-                        {item.attentionCount > 0 && (
-                          <span className="ns-task-attn-badge">{item.attentionCount}</span>
-                        )}
-                        <span
-                          className="home-recent-time muted"
-                          title={formatFullLocalTime(item.sortTimestamp)}
-                        >
-                          {formatRelativeTime(item.sortTimestamp)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
-
-          <OverviewCockpitSidebar
-            quickFlows={quickFlows}
-            quickAgents={quickAgents}
-            assistantDisplayName={assistantDisplayName}
-            activeWorkspace={activeWorkspace}
-            engines={engines}
-            hello={hello}
-            onPickFlow={handlePickQuickFlow}
-            onPickAgent={handlePickQuickAgent}
-            onManageFlows={() => {
-              setAgentsSubTab('flows');
-              setView('agents');
-            }}
-            onManageAgents={() => {
-              setAgentsSubTab('agents');
-              setView('agents');
-            }}
-            onOpenEngineSettings={() => {
-              setSettingsSubTab('engines');
-              setView('settings');
-            }}
-          />
+                {focusItems.length === 0 ? (
+                  <div className="home-empty-card is-compact muted">
+                    <span>暂无关注或进行中的任务</span>
+                  </div>
+                ) : (
+                  <div className="home-task-list">
+                    {focusItems.map((item) => renderTaskRow(item, 'focus'))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
         </div>
       </div>
+
+      {/* Bottom-Docked Composer: 默认发车 / 单聊 + 独立新建规划按钮 */}
+      <div className="home-composer-dock">
+        <div className="home-composer-inner">
+          <section className="home-composer-section" data-testid="quick-chat-card">
+            {needsWorkspaceForMode && (
+              <div className="notice-banner warn home-readiness-banner" data-testid="home-readiness-banner">
+                <span>尚未配置本地工作区，请先添加并初始化目录后再发起单聊。</span>
+                <button type="button" className="btn-amber-outline" onClick={() => setView('workspaces')}>
+                  前往配置工作区
+                </button>
+              </div>
+            )}
+
+            <PromptComposer
+              variant="hero"
+              textareaRef={composerInputRef}
+              value={promptText}
+              onChange={setPromptText}
+              attachments={attachments}
+              onChangeAttachments={setAttachments}
+              onSubmit={handleSubmit}
+              rows={3}
+              disabled={busy || needsWorkspaceForMode}
+              submitting={busy}
+              testId="quick-chat-input"
+              submitTestId="quick-chat-send-btn"
+              {...(mode === 'chat' && effectiveEngineMeta?.capabilities.images === 'none'
+                ? { imageCapabilityNote: '当前引擎暂不支持图片' }
+                : {})}
+              placeholder={placeholderText}
+              submitLabel={submitLabelText}
+              topSlot={
+                <div className="home-composer-top-row">
+                  <div className="ns-seg-bar" role="tablist" aria-label="启动模式">
+                    {(
+                      [
+                        ['launch', '🚀 发车'],
+                        ['chat', '💬 单聊'],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === k}
+                        data-testid={`home-mode-${k}`}
+                        className={`ns-seg-btn ${mode === k ? 'active' : ''}`}
+                        onClick={() => {
+                          setMode(k);
+                          setErrorMsg(null);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="home-composer-top-right">
+                    <span className="muted home-shortcut-hint">{sendShortcutLabel} 发送 · Enter 换行</span>
+                    <button
+                      type="button"
+                      className="btn-amber-outline home-plan-btn"
+                      data-testid="home-new-plan-btn"
+                      onClick={handleOpenPlanModal}
+                    >
+                      🗺 + 新建规划
+                    </button>
+                  </div>
+                </div>
+              }
+              leftSlot={
+                <div className="home-composer-controls">
+                  {mode === 'launch' && (
+                    <select
+                      aria-label="选择工作类型"
+                      data-testid="home-launch-worktype-select"
+                      value={selectedWorkTypeId}
+                      onChange={(e) => setSelectedWorkTypeId(e.target.value)}
+                    >
+                      {workTypes.map((wt) => (
+                        <option key={wt.id} value={wt.id}>
+                          {wt.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {mode === 'chat' && (
+                    <>
+                      <select
+                        aria-label="选择智能体"
+                        data-testid="home-chat-agent-select"
+                        value={resolvedAgentId}
+                        onChange={(e) => {
+                          setSelectedAgentId(e.target.value);
+                          setSelectedModel('');
+                        }}
+                      >
+                        {agents.length === 0 && (
+                          <option value={ASSISTANT_AGENT_ID}>{assistantDisplayName}（内置）</option>
+                        )}
+                        {agents.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.config?.name ?? a.id}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="选择引擎"
+                        data-testid="home-chat-engine-select"
+                        value={selectedEngine}
+                        onChange={(e) => {
+                          setSelectedEngine(e.target.value as EngineId | '');
+                          setSelectedModel('');
+                        }}
+                      >
+                        <option value="">默认引擎（{defaultEngineForAgent}）</option>
+                        {engines.map((eng) => (
+                          <option key={eng.id} value={eng.id}>
+                            {eng.id}（{eng.available ? '已就绪' : '未就绪'}）
+                          </option>
+                        ))}
+                      </select>
+                      <div className="home-model-select-wrap">
+                        <ModelSelect
+                          testId="home-chat-model-select"
+                          {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
+                          {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
+                          {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
+                          value={selectedModel}
+                          onChange={setSelectedModel}
+                          disabled={busy}
+                          refreshing={refreshingModels}
+                          onRefreshModels={() => {
+                            setRefreshingModels(true);
+                            void refreshEngineModels(effectiveEngine).finally(() =>
+                              setRefreshingModels(false),
+                            );
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              }
+            />
+
+            {errorMsg && (
+              <div className="notice-banner error" data-testid="home-error-banner">
+                {errorMsg}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+
+      {/* Lightweight "新建规划" Modal: 标题 + 工作类型 */}
+      {planModalOpen && (
+        <div className="modal-backdrop" data-testid="home-new-plan-modal">
+          <button
+            type="button"
+            className="modal-scrim-btn"
+            aria-label="关闭新建规划弹窗"
+            onClick={() => !planSubmitting && setPlanModalOpen(false)}
+          />
+          <div className="card col home-plan-modal" role="dialog" aria-modal="true" aria-label="新建规划">
+            <div className="col" style={{ gap: 2 }}>
+              <span className="section-title">新建规划</span>
+              <span className="muted" style={{ fontSize: 12 }}>
+                创建后直接进入规划画布并自动打开 Root 助理对话
+              </span>
+            </div>
+
+            <label className="col" style={{ gap: 5 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
+                规划标题
+              </span>
+              <input
+                ref={planTitleInputRef}
+                data-testid="home-new-plan-title-input"
+                placeholder="例如：主界面极简化重构"
+                value={planTitle}
+                disabled={planSubmitting}
+                onChange={(e) => setPlanTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleCreatePlan();
+                  } else if (e.key === 'Escape' && !planSubmitting) {
+                    setPlanModalOpen(false);
+                  }
+                }}
+              />
+            </label>
+
+            <label className="col" style={{ gap: 5 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
+                工作类型
+              </span>
+              <select
+                data-testid="home-new-plan-worktype-select"
+                value={planWorkTypeId}
+                disabled={planSubmitting}
+                onChange={(e) => setPlanWorkTypeId(e.target.value)}
+              >
+                {workTypes.map((wt) => (
+                  <option key={wt.id} value={wt.id}>
+                    {wt.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {planError && <span className="pill red">{planError}</span>}
+
+            <div className="home-plan-modal-foot">
+              <span className="muted mono" style={{ fontSize: 11.5 }}>
+                {activeWorkspace ? `工作区：${getWorkspaceDisplayName(activeWorkspace)}` : '工作区：全局'}
+              </span>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" disabled={planSubmitting} onClick={() => setPlanModalOpen(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn-amber-solid"
+                  data-testid="home-new-plan-submit-btn"
+                  disabled={planSubmitting}
+                  onClick={() => void handleCreatePlan()}
+                >
+                  {planSubmitting ? '创建中...' : '创建并进入规划'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
