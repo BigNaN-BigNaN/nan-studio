@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import type { AssistantGitContext } from '@nan-studio/engine';
 import type {
   AgentConfig,
@@ -95,6 +98,55 @@ export interface BuildAssistantRuntimeSlotsOptions {
   readonly cwd?: string;
 }
 
+export type ReadGitExecFn = (args: readonly string[], cwd: string) => string;
+
+const defaultReadGitExec: ReadGitExecFn = (args, cwd) =>
+  execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 800,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+
+export function readWorkspaceGitSummary(
+  cwd: string,
+  execGit: ReadGitExecFn = defaultReadGitExec,
+): string | null {
+  if (!cwd || !existsSync(join(cwd, '.git'))) return null;
+  try {
+    const statusOut = execGit(['status', '--porcelain=v1', '-b'], cwd);
+    const lines = statusOut.split(/\r?\n/).filter((l) => l.length > 0);
+    const header = lines[0] ?? '';
+    let branch = 'HEAD';
+    if (header.startsWith('## ')) {
+      const rest = header.slice(3).trim();
+      const headPart = rest.split('...')[0]?.trim() ?? rest;
+      if (headPart.startsWith('No commits yet on ')) {
+        branch = headPart.slice('No commits yet on '.length).trim() || 'HEAD';
+      } else if (headPart.startsWith('HEAD ')) {
+        branch = 'HEAD';
+      } else {
+        branch = headPart.split(/\s+/)[0] || 'HEAD';
+      }
+    }
+    const dirtyCount = Math.max(0, lines.length - (header.startsWith('## ') ? 1 : 0));
+
+    let latestTag = '';
+    try {
+      latestTag = execGit(['describe', '--tags', '--abbrev=0'], cwd).trim();
+    } catch {
+      // Repo has no tags yet
+    }
+
+    const cleanPart = dirtyCount === 0 ? '工作区干净' : `有 ${dirtyCount} 项未提交变更`;
+    const tagPart = latestTag ? `，最新 tag \`${latestTag}\`` : '';
+    return `- 仓库状态：分支 \`${branch}\`，${cleanPart}${tagPart}`;
+  } catch {
+    return null;
+  }
+}
+
 export function buildAssistantRuntimeSlots(
   configSnapshot: ConfigSnapshot,
   scope: { readonly kind: 'workspace'; readonly workspaceId: string } | { readonly kind: 'global' },
@@ -123,9 +175,11 @@ export function buildAssistantRuntimeSlots(
   }
 
   if (mode === 'plan_root') {
-    const wsLine = targetWs
+    const wsBaseLine = targetWs
       ? `- 目标工作区：**${targetWs.title}**（id: \`${targetWs.id}\`，根目录：\`${effectiveRootPath ?? targetWs.rootPath}\`）`
       : '- 当前作用域：全局（未指定单个工作区）';
+    const gitSummaryLine = effectiveRootPath ? readWorkspaceGitSummary(effectiveRootPath) : null;
+    const wsLine = gitSummaryLine ? `${wsBaseLine}\n${gitSummaryLine}` : wsBaseLine;
 
     if (opts?.branchAssist === 'off') {
       return {

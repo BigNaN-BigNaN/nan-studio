@@ -8,6 +8,7 @@ import {
   assembleAssistantPrompt,
   buildAssistantFacetSnapshot,
   buildAssistantRuntimeSlots,
+  readWorkspaceGitSummary,
 } from './assistant-prompt-assembler.js';
 
 const temps: string[] = [];
@@ -377,5 +378,52 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(gitNodeRes.systemPrompt).toContain('case/mxsigvng');
     expect(gitNodeRes.systemPrompt).toContain('target_direct');
     expect(gitNodeRes.systemPrompt).toContain('修复弹窗遮挡');
+  });
+
+  it('formats lightweight read-only git summary and injects it into plan_root workspaceContext', () => {
+    const fakeRepo = mkdtempSync(join(tmpdir(), 'nan-prompt-git-'));
+    temps.push(fakeRepo);
+    expect(readWorkspaceGitSummary(fakeRepo)).toBeNull();
+
+    mkdirSync(join(fakeRepo, '.git'), { recursive: true });
+    const cleanSummary = readWorkspaceGitSummary(fakeRepo, (args) => {
+      if (args[0] === 'status') return '## main...origin/main\n';
+      if (args[0] === 'describe') return 'v0.1.6\n';
+      return '';
+    });
+    expect(cleanSummary).toBe('- 仓库状态：分支 `main`，工作区干净，最新 tag `v0.1.6`');
+
+    const dirtySummary = readWorkspaceGitSummary(fakeRepo, (args) => {
+      if (args[0] === 'status') return '## feat/demo...origin/feat/demo\n M a.ts\n?? b.ts\n';
+      throw new Error('no tags');
+    });
+    expect(dirtySummary).toBe('- 仓库状态：分支 `feat/demo`，有 2 项未提交变更');
+
+    // Also verify real git repo integration via current workspace root
+    const home = makeTempHome();
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws-git',
+        workspaces: [
+          {
+            id: 'ws-git',
+            title: 'Repo WS',
+            rootPath: process.cwd(),
+            configMode: 'repo',
+            isolation: 'worktree',
+          },
+        ],
+      }),
+    );
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
+    const slots = buildAssistantRuntimeSlots(
+      snap,
+      { kind: 'workspace', workspaceId: asWorkspaceId('ws-git') },
+      undefined,
+      { interactionMode: 'plan_root', branchAssist: 'propose' },
+    );
+    expect(slots.workspaceContext).toContain('- 仓库状态：分支 `');
   });
 });

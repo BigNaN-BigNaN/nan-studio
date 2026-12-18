@@ -499,6 +499,14 @@ export const AGY_READONLY_SETTINGS_JSON = JSON.stringify({
       'command(git show*)',
       'command(git branch*)',
       'command(git rev-parse*)',
+      'command(git rev-list*)',
+      'command(git tag*)',
+      'command(git describe*)',
+      'command(git remote*)',
+      'command(git ls-files*)',
+      'command(git stash list*)',
+      'command(git config --get*)',
+      'command(git config --list*)',
       'command(rg *)',
       'command(Get-ChildItem*)',
       'command(Select-Object*)',
@@ -607,7 +615,9 @@ export const agyAdapter: ExternalCliAdapter = {
     if (req.permission.mode === 'auto') {
       args.push('--dangerously-skip-permissions');
     } else {
-      args.push('--mode', 'plan', '--settings', AGY_READONLY_SETTINGS_JSON);
+      // Headless AGY without `--dangerously-skip-permissions` stays in `request-review` (blocking writes);
+      // omit `--mode plan` (matches legacy plugin) so `--settings` read-only allow-rules take effect cleanly.
+      args.push('--settings', AGY_READONLY_SETTINGS_JSON);
     }
     if (req.model && req.model !== 'default') {
       args.push('--model', req.model);

@@ -315,8 +315,14 @@ describe('M1 external 4 engines & native driver integration', () => {
     });
 
     const agyRo = agyAdapter.buildInvocation(mkReq('read_only'), 'analyze bug', [], '/runtime');
-    expect(agyRo.args).toContain('--mode');
-    expect(agyRo.args[agyRo.args.indexOf('--mode') + 1]).toBe('plan');
+    expect(agyRo.args).toContain('--settings');
+    const agyRoSettings = JSON.parse(agyRo.args[agyRo.args.indexOf('--settings') + 1]!) as {
+      permissions: { allow: string[] };
+    };
+    expect(agyRoSettings.permissions.allow).toContain('command(git status*)');
+    expect(agyRoSettings.permissions.allow).toContain('command(git tag*)');
+    expect(agyRoSettings.permissions.allow).toContain('command(git describe*)');
+    expect(agyRo.args).not.toContain('--mode');
     expect(agyRo.args).not.toContain('--dangerously-skip-permissions');
 
     const agyRoResume = agyAdapter.buildInvocation(
@@ -325,8 +331,8 @@ describe('M1 external 4 engines & native driver integration', () => {
       [],
       '/runtime',
     );
-    expect(agyRoResume.args).toContain('--mode');
-    expect(agyRoResume.args[agyRoResume.args.indexOf('--mode') + 1]).toBe('plan');
+    expect(agyRoResume.args).toContain('--settings');
+    expect(agyRoResume.args).not.toContain('--mode');
     expect(agyRoResume.args).toContain('--resume');
     expect(agyRoResume.args).not.toContain('--dangerously-skip-permissions');
 
