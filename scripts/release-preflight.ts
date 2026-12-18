@@ -8,6 +8,7 @@ interface PreflightOptions {
   readonly skipBuild: boolean;
   readonly skipSmoke: boolean;
   readonly requireClean: boolean;
+  readonly requireBranch: string | null;
   readonly json: boolean;
 }
 
@@ -18,18 +19,21 @@ function parseArgs(argv: readonly string[]): PreflightOptions {
   let skipBuild = false;
   let skipSmoke = false;
   let requireClean = false;
+  let requireBranch: string | null = null;
   let json = false;
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     if (arg === '--help' || arg === '-h') {
       console.log(
         [
           '用法: pnpm release:preflight [选项]',
-          '  --skip-check       跳过 pnpm check',
-          '  --skip-build       跳过 pnpm build:release',
-          '  --skip-smoke       跳过 npm pack 临时全局安装冒烟',
-          '  --require-clean    要求工作区 git status 完全干净，否则退出码非 0',
-          '  --json             输出 JSON 报告',
+          '  --skip-check            跳过 pnpm check',
+          '  --skip-build            跳过 pnpm build:release',
+          '  --skip-smoke            跳过 npm pack 临时全局安装冒烟',
+          '  --require-clean         要求工作区 git status 完全干净，否则退出码非 0',
+          '  --require-branch <name> 要求当前处于指定分支（例如 main），否则退出码非 0',
+          '  --json                  输出 JSON 报告',
         ].join('\n'),
       );
       process.exit(0);
@@ -38,10 +42,11 @@ function parseArgs(argv: readonly string[]): PreflightOptions {
     else if (arg === '--skip-build') skipBuild = true;
     else if (arg === '--skip-smoke') skipSmoke = true;
     else if (arg === '--require-clean') requireClean = true;
+    else if (arg === '--require-branch' && argv[i + 1]) requireBranch = argv[++i]!;
     else if (arg === '--json') json = true;
   }
 
-  return { skipCheck, skipBuild, skipSmoke, requireClean, json };
+  return { skipCheck, skipBuild, skipSmoke, requireClean, requireBranch, json };
 }
 
 function runCommand(
@@ -145,6 +150,10 @@ function main(): void {
   const headSha = runCommand('git', ['rev-parse', '--short', 'HEAD'], false).stdout || 'unknown';
   const statusOut = runCommand('git', ['status', '--porcelain=v1'], false).stdout;
   const dirtyCount = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0;
+
+  if (opts.requireBranch && branch !== opts.requireBranch) {
+    throw new Error(`当前分支为 "${branch}"，与 --require-branch ${opts.requireBranch} 不一致，已阻断预检。`);
+  }
 
   if (opts.requireClean && dirtyCount > 0) {
     throw new Error(`工作区存在 ${dirtyCount} 项未提交变更，已按 --require-clean 阻断预检。`);
