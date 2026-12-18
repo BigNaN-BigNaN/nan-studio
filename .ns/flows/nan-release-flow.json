@@ -32,7 +32,7 @@
         "kind": "sys_op",
         "op": "proc.shellExec",
         "args": {
-          "cmd": "pnpm release:preflight"
+          "command": "pnpm release:preflight"
         }
       }
     },
