@@ -278,7 +278,7 @@ export function AssistantSettingsView() {
       const doc: AssistantPromptTreeConfig = {
         schemaVersion: 1,
         id: 'assistant',
-        baseBuiltinVersion: builtinTreeEntry?.config?.baseBuiltinVersion ?? 2,
+        baseBuiltinVersion: builtinTreeEntry?.config?.baseBuiltinVersion ?? 3,
         nodes: draftNodes,
         updatedAtMs: Date.now(),
       };

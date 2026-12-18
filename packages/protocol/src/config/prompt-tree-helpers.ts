@@ -169,6 +169,8 @@ export function validateContributionTree(
           });
         }
         if (
+          n.assetKey === 'orchestrator-chat-spec' ||
+          n.assetKey === 'orchestrator-plan-root' ||
           n.assetKey === 'orchestrator-agent-planning' ||
           n.assetKey === 'orchestrator-liteflow-planning' ||
           n.assetKey === 'orchestrator-planning'

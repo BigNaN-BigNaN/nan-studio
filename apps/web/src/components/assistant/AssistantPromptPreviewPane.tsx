@@ -1,4 +1,5 @@
 import type {
+  AssistantInteractionMode,
   AssistantPromptPreview,
   ConfigSnapshotPublic,
   PromptContributionNode,
@@ -24,6 +25,7 @@ export function AssistantPromptPreviewPane({
   const { client } = useStudio();
   const { copyToClipboard } = useInteraction();
 
+  const [interactionMode, setInteractionMode] = useState<AssistantInteractionMode>('plan_root');
   const [previewWorkspaceId, setPreviewWorkspaceId] = useState<string>(
     activeWorkspaceId ?? config?.workspaces[0]?.id ?? '',
   );
@@ -53,9 +55,10 @@ export function AssistantPromptPreviewPane({
     setError(null);
     try {
       const res = await client.previewAssistantPrompt({
+        interactionMode,
         ...(previewWorkspaceId ? { workspaceId: asWorkspaceId(previewWorkspaceId) } : {}),
-        ...(workTypeId ? { workTypeId } : {}),
-        simulateLeaseMounted,
+        ...(interactionMode === 'plan_root' && workTypeId ? { workTypeId } : {}),
+        ...(interactionMode === 'plan_root' ? { simulateLeaseMounted } : {}),
         treeOverride: treeNodes,
       });
       if (!res.ok) {
@@ -66,7 +69,7 @@ export function AssistantPromptPreviewPane({
     } finally {
       setLoading(false);
     }
-  }, [client, previewWorkspaceId, simulateLeaseMounted, treeNodes, workTypeId]);
+  }, [client, interactionMode, previewWorkspaceId, simulateLeaseMounted, treeNodes, workTypeId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -135,7 +138,36 @@ export function AssistantPromptPreviewPane({
       </div>
 
       {/* Simulation Context Bar */}
-      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="nan-seg" role="tablist" aria-label="交互场景模拟">
+          <button
+            type="button"
+            role="tab"
+            data-testid="assistant-preview-mode-plan-root"
+            className={`nan-seg-btn ${interactionMode === 'plan_root' ? 'active' : ''}`}
+            onClick={() => setInteractionMode('plan_root')}
+          >
+            Plan 根节点
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="assistant-preview-mode-plan-node"
+            className={`nan-seg-btn ${interactionMode === 'plan_node' ? 'active' : ''}`}
+            onClick={() => setInteractionMode('plan_node')}
+          >
+            Plan 子节点
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="assistant-preview-mode-chat"
+            className={`nan-seg-btn ${interactionMode === 'chat' ? 'active' : ''}`}
+            onClick={() => setInteractionMode('chat')}
+          >
+            普通单聊
+          </button>
+        </div>
         <label className="row" style={{ gap: 4 }}>
           <span className="muted" style={{ fontSize: 11.5 }}>
             目标工作区
@@ -153,27 +185,31 @@ export function AssistantPromptPreviewPane({
             ))}
           </select>
         </label>
-        <label className="row" style={{ gap: 4 }}>
-          <span className="muted" style={{ fontSize: 11.5 }}>
-            工作类型
-          </span>
-          <select value={workTypeId} onChange={(e) => setWorkTypeId(e.target.value)}>
-            <option value="">默认 ({preview?.workTypeId ?? 'code-feature'})</option>
-            {workTypes.map((wt) => (
-              <option key={wt.id} value={wt.id}>
-                {wt.name} ({wt.id})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="row" style={{ gap: 4, cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={simulateLeaseMounted}
-            onChange={(e) => setSimulateLeaseMounted(e.target.checked)}
-          />
-          <span style={{ fontSize: 12 }}>模拟活跃工作分支</span>
-        </label>
+        {interactionMode === 'plan_root' && (
+          <>
+            <label className="row" style={{ gap: 4 }}>
+              <span className="muted" style={{ fontSize: 11.5 }}>
+                工作类型
+              </span>
+              <select value={workTypeId} onChange={(e) => setWorkTypeId(e.target.value)}>
+                <option value="">默认 ({preview?.workTypeId ?? 'code-feature'})</option>
+                {workTypes.map((wt) => (
+                  <option key={wt.id} value={wt.id}>
+                    {wt.name} ({wt.id})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="row" style={{ gap: 4, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={simulateLeaseMounted}
+                onChange={(e) => setSimulateLeaseMounted(e.target.checked)}
+              />
+              <span style={{ fontSize: 12 }}>模拟活跃工作分支</span>
+            </label>
+          </>
+        )}
       </div>
 
       {error && <div className="notice-banner red">{error}</div>}

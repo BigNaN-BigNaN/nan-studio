@@ -55,6 +55,8 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       const title = asNonEmptyString(step['title']) ?? '新分支';
       const goal = asNonEmptyString(step['goal']);
       const meta: string[] = [];
+      const tempId = asNonEmptyString(step['tempId']);
+      if (tempId) meta.push(`#${tempId}`);
       const agentId = asNonEmptyString(step['agentId']);
       if (agentId) meta.push(`@${agentId}`);
       const wsId = asNonEmptyString(step['workspaceId']);
@@ -148,13 +150,14 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       return { kind, icon: '✓', label: '采纳草稿', title: workId };
     }
     case 'suggest_land': {
-      const target = asNonEmptyString(step['leaseId']) ?? '工作分支';
+      const target = asNonEmptyString(step['caseNodeId']) ?? asNonEmptyString(step['leaseId']) ?? '工作分支';
+      const reason = asNonEmptyString(step['reason']);
       return {
         kind,
         icon: '🚀',
         label: '建议合并分支',
         title: target,
-        detail: '需由你在分支操作条或「分支对比」视图中显式确认合并',
+        detail: reason ?? '需由你在分支操作条或「分支对比」视图中显式确认合并',
       };
     }
     case 'request_human': {

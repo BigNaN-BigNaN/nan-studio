@@ -40,11 +40,18 @@ const KNOWN_FACET_PRESETS: readonly {
   readonly label: string;
   readonly examples: string;
 }[] = [
+  { key: 'interactionMode', label: '交互模式 (interactionMode)', examples: 'plan_root, plan_node, chat' },
   { key: 'isolation', label: '隔离模式 (isolation)', examples: 'parallel, shared, direct' },
+  {
+    key: 'autoMergeToParentBranch',
+    label: '自动合入父分支 (autoMergeToParentBranch)',
+    examples: 'true, false',
+  },
   { key: 'lockPolicy', label: '资源锁策略 (lockPolicy)', examples: 'strict, advisory, none' },
   { key: 'gatePolicy', label: '门禁策略 (gatePolicy)', examples: 'required, optional, none' },
   { key: 'branchAssist', label: '分支协助 (branchAssist)', examples: 'propose, auto, off' },
   { key: 'joinAssist', label: '汇合协助 (joinAssist)', examples: 'propose, auto, off' },
+  { key: 'topologyEditAssist', label: '节点删改协助 (topologyEditAssist)', examples: 'propose, auto, off' },
   { key: 'leaseMounted', label: '存在活跃工作分支 (leaseMounted)', examples: 'true, false' },
   { key: 'hasRequiredLocks', label: '已声明资源锁 (hasRequiredLocks)', examples: 'true, false' },
   { key: 'hasDraftNodes', label: '存在灰卡草稿 (hasDraftNodes)', examples: 'true, false' },

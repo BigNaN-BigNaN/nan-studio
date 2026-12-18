@@ -25,14 +25,42 @@ afterEach(() => {
   }
 });
 
-describe('Assistant Prompt Assembler (Facet + when-Contribution + 3-layer Assets)', () => {
-  it('switches hit/skip trace cleanly when changing isolation, leaseMounted, lockPolicy, and branchAssist with zero builtin agents', () => {
+describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Safe Expansion)', () => {
+  it('strictly isolates plan_root, plan_node, and chat modes with lean budgets and branchAssist=off pruning', () => {
     const home = makeTempHome();
+    const wsRoot = mkdtempSync(join(tmpdir(), 'nan-prompt-v3-ws-'));
+    temps.push(wsRoot);
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws-1',
+        workspaces: [
+          { id: 'ws-1', title: 'Main WS', rootPath: wsRoot, configMode: 'repo', isolation: 'worktree' },
+          {
+            id: 'ws-other',
+            title: 'Unrelated WS',
+            rootPath: '/other',
+            configMode: 'repo',
+            isolation: 'direct',
+          },
+        ],
+      }),
+    );
+
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
     expect(snap.agents).toHaveLength(0);
 
-    const parallelFacet = buildAssistantFacetSnapshot({
+    // 1. plan_root mode (N0)
+    const rootSlots = buildAssistantRuntimeSlots(
+      snap,
+      { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      undefined,
+      { interactionMode: 'plan_root', branchAssist: 'propose' },
+    );
+    const rootFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-1' },
+      interactionMode: 'plan_root',
       workTypeId: 'code-feature',
       settings: {
         isolation: 'parallel',
@@ -43,90 +71,203 @@ describe('Assistant Prompt Assembler (Facet + when-Contribution + 3-layer Assets
         branchAssist: 'propose',
         joinAssist: 'propose',
         autoConfirmDrafts: false,
+        autoMergeToParentBranch: true,
       },
-      leaseMounted: true,
-      brief: { title: 'Feature X', goal: 'Build X', revision: 1 },
+      brief: { title: 'Feature X', goal: 'Polish 10 UI areas', revision: 1 },
+      extraSlots: {
+        workspaceContext: rootSlots.workspaceContext,
+        roster: rootSlots.roster,
+      },
     });
-
     const parallelWt = snap.workTypesById.get('code-feature')?.config;
-    const parallelRes = assembleAssistantPrompt({
+    const rootRes = assembleAssistantPrompt({
       caseId: 'c1',
       workTypeId: 'code-feature',
       ...(parallelWt ? { workType: parallelWt } : {}),
-      snapshot: parallelFacet,
+      snapshot: rootFacet,
       configSnapshot: snap,
     });
 
-    const hitIds = new Set(parallelRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
-    expect(hitIds.has('base.agent-planning')).toBe(true);
-    expect(hitIds.has('base.liteflow-planning')).toBe(true);
-    expect(hitIds.has('rule.isolation-parallel')).toBe(true);
-    expect(hitIds.has('rule.lease-mounted')).toBe(true);
-    expect(hitIds.has('rule.branch-propose')).toBe(true);
-    expect(hitIds.has('worktype.worktype-code-feature')).toBe(true);
-    expect(hitIds.has('slot.case-brief')).toBe(true);
-    expect(hitIds.has('rule.isolation-direct')).toBe(false);
-    expect(parallelRes.systemPrompt).toContain('parallel');
-    expect(parallelRes.systemPrompt).toContain('Feature X');
-    expect(parallelRes.systemPrompt).toContain('严禁把存在先后依赖的步骤拆成并行分支');
-    expect(parallelRes.systemPrompt).toContain('避免为纯只读分析单独开 Worktree 分支');
-    expect(parallelRes.systemPrompt).toContain('flowId');
-    expect(parallelRes.sections?.length).toBeGreaterThan(0);
-    expect(parallelRes.estimatedTokens).toBeGreaterThan(0);
+    const rootHits = new Set(rootRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
+    expect(rootHits.has('base.persona')).toBe(true);
+    expect(rootHits.has('plan.root-protocol')).toBe(true);
+    expect(rootHits.has('worktype.worktype-code-feature')).toBe(true);
+    expect(rootHits.has('slot.plan-context')).toBe(true);
+    expect(rootHits.has('chat.qa-and-ns-spec')).toBe(false);
+    expect(rootHits.has('plan.node-focus')).toBe(false);
+    expect(rootRes.systemPrompt).toContain('propose_branch');
+    expect(rootRes.systemPrompt).toContain('tempId');
+    expect(rootRes.systemPrompt).toContain('Feature X');
+    expect(rootRes.systemPrompt).not.toContain('Unrelated WS');
+    expect(rootRes.totalChars).toBeLessThan(2000);
 
-    // Switch to direct + strict lock + branchAssist=off without touching assembler branches
-    const directFacet = buildAssistantFacetSnapshot({
+    // 2. plan_root with branchAssist=off (research) drops JSON split protocol & roster
+    const researchSlots = buildAssistantRuntimeSlots(
+      snap,
+      { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      undefined,
+      { interactionMode: 'plan_root', branchAssist: 'off' },
+    );
+    const researchFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-1' },
-      workTypeId: 'bugfix',
+      interactionMode: 'plan_root',
+      workTypeId: 'research',
       settings: {
         isolation: 'direct',
-        lockPolicy: 'strict',
+        lockPolicy: 'none',
         requiredLocks: ['build'],
-        landingMode: 'merge_local',
-        gatePolicy: 'required',
+        landingMode: 'keep_branch',
+        gatePolicy: 'none',
         branchAssist: 'off',
         joinAssist: 'off',
         autoConfirmDrafts: false,
       },
-      leaseMounted: false,
+      extraSlots: {
+        workspaceContext: researchSlots.workspaceContext,
+        roster: researchSlots.roster,
+      },
     });
-
-    const bugfixWt = snap.workTypesById.get('bugfix')?.config;
-    const directRes = assembleAssistantPrompt({
+    const researchWt = snap.workTypesById.get('research')?.config;
+    const researchRes = assembleAssistantPrompt({
       caseId: 'c1',
-      workTypeId: 'bugfix',
-      ...(bugfixWt ? { workType: bugfixWt } : {}),
-      snapshot: directFacet,
+      workTypeId: 'research',
+      ...(researchWt ? { workType: researchWt } : {}),
+      snapshot: researchFacet,
       configSnapshot: snap,
     });
+    const researchHits = new Set(researchRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
+    expect(researchHits.has('plan.root-protocol')).toBe(false);
+    expect(researchHits.has('slot.roster')).toBe(false);
+    expect(researchHits.has('worktype.worktype-research')).toBe(true);
+    expect(researchRes.systemPrompt).toContain('build');
+    expect(researchRes.systemPrompt).not.toContain('propose_branch');
 
-    const directHits = new Set(directRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
-    expect(directHits.has('rule.isolation-direct')).toBe(true);
-    expect(directHits.has('rule.locks-strict')).toBe(true);
-    expect(directHits.has('rule.branch-off')).toBe(true);
-    expect(directHits.has('slot.required-locks')).toBe(true);
-    expect(directHits.has('worktype.worktype-bugfix')).toBe(true);
-    expect(directHits.has('rule.isolation-parallel')).toBe(false);
-    expect(directHits.has('rule.lease-mounted')).toBe(false);
-    expect(directRes.systemPrompt).toContain('build');
+    // 3. plan_node mode (scoped child work node session with merge conflict)
+    const nodeSlots = buildAssistantRuntimeSlots(
+      snap,
+      { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      undefined,
+      { interactionMode: 'plan_node', cwd: `${wsRoot}/.worktrees/node_4` },
+    );
+    const nodeFacet = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'ws-1' },
+      workTypeId: 'code-feature',
+      brief: { title: 'Feature X', goal: 'Polish 10 UI areas', revision: 1 },
+      anchorNode: {
+        id: 'case_node_4',
+        kind: 'work',
+        title: '卡片密度收敛',
+        status: 'completed',
+        draft: false,
+        goal: '仅修改 CaseTopologyCanvas.tsx 卡片内边距',
+        stepProgress: '2/2',
+        mergeStatus: 'conflict',
+        mergeConflictFiles: ['apps/web/src/styles.css'],
+      },
+      extraSlots: {
+        workspaceContext: nodeSlots.workspaceContext,
+        roster: nodeSlots.roster,
+      },
+    });
+    expect(nodeFacet.facets['interactionMode']).toBe('plan_node');
+    const nodeRes = assembleAssistantPrompt({
+      caseId: 'c1',
+      workTypeId: 'code-feature',
+      ...(parallelWt ? { workType: parallelWt } : {}),
+      snapshot: nodeFacet,
+      configSnapshot: snap,
+    });
+    const nodeHits = new Set(nodeRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
+    expect(nodeHits.has('plan.node-focus')).toBe(true);
+    expect(nodeHits.has('slot.plan-context')).toBe(true);
+    expect(nodeHits.has('plan.root-protocol')).toBe(false);
+    expect(nodeHits.has('chat.qa-and-ns-spec')).toBe(false);
+    expect(nodeHits.has('slot.roster')).toBe(false);
+    expect(nodeHits.has('worktype.worktype-code-feature')).toBe(false);
+    expect(nodeRes.systemPrompt).toContain('卡片密度收敛');
+    expect(nodeRes.systemPrompt).toContain('apps/web/src/styles.css');
+    expect(nodeRes.totalChars).toBeLessThan(1000);
+
+    // 4. chat mode (workbench single-chat: zero canvas pollution + real engine status)
+    const chatSlots = buildAssistantRuntimeSlots(
+      snap,
+      { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      [
+        {
+          id: 'codex',
+          available: true,
+          models: ['gpt-5-codex'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        },
+      ],
+      { interactionMode: 'chat' },
+    );
+    const chatFacet = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'ws-1' },
+      interactionMode: 'chat',
+      extraSlots: {
+        workspaceContext: chatSlots.workspaceContext,
+        roster: chatSlots.roster,
+      },
+    });
+    const chatRes = assembleAssistantPrompt({
+      workTypeId: 'code-feature',
+      ...(parallelWt ? { workType: parallelWt } : {}),
+      snapshot: chatFacet,
+      configSnapshot: snap,
+      ...(chatSlots.workspacePath ? { workspacePath: chatSlots.workspacePath } : {}),
+    });
+    const chatHits = new Set(chatRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
+    expect(chatHits.has('chat.qa-and-ns-spec')).toBe(true);
+    expect(chatHits.has('slot.roster')).toBe(true);
+    expect(chatHits.has('plan.root-protocol')).toBe(false);
+    expect(chatHits.has('slot.plan-context')).toBe(false);
+    expect(chatHits.has('worktype.worktype-code-feature')).toBe(false);
+    expect(chatRes.systemPrompt).toContain('`codex`：可用');
+    expect(chatRes.systemPrompt).not.toContain('propose_branch');
   });
 
-  it('supports workspace asset override and custom frontmatter `when` matching extraFacets', () => {
+  it('supports workspace asset override, custom frontmatter `when`, and skips Markdown code spans during expansion', () => {
     const home = makeTempHome();
     const wsRoot = mkdtempSync(join(tmpdir(), 'nan-prompt-ws-'));
     temps.push(wsRoot);
     mkdirSync(join(wsRoot, '.ns', 'assets', 'prompts'), { recursive: true });
 
-    // Override builtin orchestrator-isolation-parallel
+    // Override builtin orchestrator-plan-root
     writeFileSync(
-      join(wsRoot, '.ns', 'assets', 'prompts', 'orchestrator-isolation-parallel.md'),
-      `---\nschemaVersion: 1\nname: Workspace Parallel Override\nkind: prompt\n---\nCUSTOM WORKSPACE PARALLEL RULE\n`,
+      join(wsRoot, '.ns', 'assets', 'prompts', 'orchestrator-plan-root.md'),
+      `---\nschemaVersion: 1\nname: Workspace Plan Root Override\nkind: prompt\n---\nCUSTOM PLAN ROOT RULE\n`,
       'utf8',
     );
-    // Add a custom facet-driven prompt asset without changing code
+    // Add a real prompt asset to test dynamic ref expansion
+    writeFileSync(
+      join(wsRoot, '.ns', 'assets', 'prompts', 'team-rule.md'),
+      `---\nschemaVersion: 1\nname: 团队规范\nkind: prompt\n---\nEXPANDED_TEAM_RULE_BODY\n`,
+      'utf8',
+    );
+    // Add a custom facet-driven prompt asset carrying both code-span doc syntax and a real ref
     writeFileSync(
       join(wsRoot, '.ns', 'assets', 'prompts', 'canary-deploy.md'),
-      `---\nschemaVersion: 1\nname: 金丝雀发布护栏\nkind: prompt\nwhen:\n  facets:\n    deployMode:\n      - canary\n---\nCANARY DEPLOYMENT GUARDRAIL\n`,
+      [
+        '---',
+        'schemaVersion: 1',
+        'name: 金丝雀发布护栏',
+        'kind: prompt',
+        'when:',
+        '  facets:',
+        '    deployMode:',
+        '      - canary',
+        '---',
+        '教学示例：`{{prompt:<id>}}` 与 `{{workspace.path}}` 在行内代码里不应被替换。',
+        '真实引用：{{prompt:team-rule}} | 真实路径：{{workspace.path}}',
+      ].join('\n'),
       'utf8',
     );
 
@@ -151,6 +292,7 @@ describe('Assistant Prompt Assembler (Facet + when-Contribution + 3-layer Assets
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
     const facetSnap = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-ov' },
+      interactionMode: 'plan_root',
       workTypeId: 'code-feature',
       settings: {
         isolation: 'parallel',
@@ -165,84 +307,37 @@ describe('Assistant Prompt Assembler (Facet + when-Contribution + 3-layer Assets
       ...(codeWt ? { workType: codeWt } : {}),
       snapshot: facetSnap,
       configSnapshot: snap,
+      workspacePath: wsRoot,
     });
 
-    const parallelTrace = res.trace.find((t) => t.id === 'rule.isolation-parallel');
-    expect(parallelTrace?.status).toBe('hit');
-    expect(parallelTrace?.layer).toBe('workspace');
-    expect(res.systemPrompt).toContain('CUSTOM WORKSPACE PARALLEL RULE');
+    const planRootTrace = res.trace.find((t) => t.id === 'plan.root-protocol');
+    expect(planRootTrace?.status).toBe('hit');
+    expect(planRootTrace?.layer).toBe('workspace');
+    expect(res.systemPrompt).toContain('CUSTOM PLAN ROOT RULE');
 
-    const canaryTrace = res.trace.find((t) => t.id === 'custom.canary-deploy');
-    expect(canaryTrace?.status).toBe('hit');
-    expect(canaryTrace?.layer).toBe('workspace');
-    expect(res.systemPrompt).toContain('CANARY DEPLOYMENT GUARDRAIL');
-  });
+    // Code spans stay untouched, real ref & workspace.path outside code spans expand cleanly!
+    expect(res.systemPrompt).toContain('`{{prompt:<id>}}`');
+    expect(res.systemPrompt).toContain('`{{workspace.path}}`');
+    expect(res.systemPrompt).toContain('EXPANDED_TEAM_RULE_BODY');
+    expect(res.systemPrompt).toContain(`真实路径：${wsRoot}`);
 
-  it('activates manualDrag, topologyEditAssist, anchorNode, workspaceContext, roster slots & treeOverride', () => {
-    const home = makeTempHome();
-    const wsRoot = mkdtempSync(join(tmpdir(), 'nan-prompt-slots-'));
-    temps.push(wsRoot);
-    writeFileSync(
-      join(home, 'config', 'workspaces.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        activeWorkspaceId: 'ws-1',
-        workspaces: [
-          { id: 'ws-1', title: 'Slot WS', rootPath: wsRoot, configMode: 'repo', isolation: 'parallel' },
-        ],
-      }),
-    );
-    const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
-    const slots = buildAssistantRuntimeSlots(snap, { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') });
-
-    const facetSnap = buildAssistantFacetSnapshot({
-      scope: { kind: 'workspace', workspaceId: 'ws-1' },
-      workTypeId: 'code-feature',
-      settings: {
-        manualDrag: true,
-        topologyEditAssist: 'propose',
-      },
-      anchorNode: {
-        id: 'node_anchor_1',
-        kind: 'work',
-        title: 'Backend API',
-        status: 'running',
-        draft: false,
-      },
-      extraSlots: {
-        workspaceContext: slots.workspaceContext,
-        roster: slots.roster,
-      },
-    });
-
-    const wt = snap.workTypesById.get('code-feature')?.config;
-    const res = assembleAssistantPrompt({
-      caseId: 'c-anchor',
-      workTypeId: 'code-feature',
-      ...(wt ? { workType: wt } : {}),
-      snapshot: facetSnap,
-      configSnapshot: snap,
-      ...(slots.workspacePath ? { workspacePath: slots.workspacePath } : {}),
-    });
-
-    const hitIds = new Set(res.trace.filter((t) => t.status === 'hit').map((t) => t.id));
-    expect(hitIds.has('slot.workspace-context')).toBe(true);
-    expect(hitIds.has('slot.roster')).toBe(true);
-    expect(hitIds.has('rule.topology-edit-propose')).toBe(true);
-    expect(hitIds.has('rule.manual-drag-on')).toBe(true);
-    expect(hitIds.has('slot.anchor-node')).toBe(true);
-    expect(res.systemPrompt).toContain('node_anchor_1');
-    expect(res.systemPrompt).toContain('Backend API');
-    expect(res.systemPrompt).toContain(wsRoot);
-
-    // Zero-token live treeOverride disables persona and produces warning
+    // Broken prompt ref outside code span surfaces `broken_prompt_ref` warning instead of silent swallow
     const overrideRes = assembleAssistantPrompt({
       workTypeId: 'code-feature',
       snapshot: facetSnap,
       configSnapshot: snap,
-      treeOverride: [{ id: 'custom.inline', kind: 'inline', title: 'Custom Block', text: 'OVERRIDE_BODY' }],
+      workspacePath: wsRoot,
+      treeOverride: [
+        {
+          id: 'custom.inline',
+          kind: 'inline',
+          title: 'Broken Ref Block',
+          text: '坏引用 {{prompt:does-not-exist}} 但路径仍展开 {{workspace.path}}',
+        },
+      ],
     });
-    expect(overrideRes.systemPrompt).toContain('OVERRIDE_BODY');
+    expect(overrideRes.systemPrompt).toContain(`但路径仍展开 ${wsRoot}`);
+    expect(overrideRes.warnings?.some((w) => w.code === 'broken_prompt_ref')).toBe(true);
     expect(overrideRes.warnings?.some((w) => w.code === 'missing_persona')).toBe(true);
   });
 });

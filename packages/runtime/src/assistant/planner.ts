@@ -8,17 +8,20 @@ import type {
   TurnOutcome,
 } from '@nan-studio/engine';
 import type {
+  AssistantInteractionMode,
   AssistantPlan,
   AssistantPromptPreview,
   AssistantStep,
   AssistMode,
   EngineId,
+  EngineStatus,
   PermissionPolicy,
   Result,
   StudioError,
+  WorkExecutionSettings,
   WorkspaceId,
 } from '@nan-studio/protocol';
-import { asAgentId, err, makeError, ok } from '@nan-studio/protocol';
+import { asAgentId, DEFAULT_WORK_EXECUTION_SETTINGS, err, makeError, ok } from '@nan-studio/protocol';
 import {
   assembleAssistantPrompt,
   buildAssistantFacetSnapshot,
@@ -36,13 +39,8 @@ export interface AssistantPlannerPorts {
 
 const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
   'reply',
-  'draft_agent',
   'draft_lite_flow',
-  'draft_assets_ref',
-  'propose_config_write',
   'spawn_work',
-  'start_work',
-  'adopt_draft',
   'arm_wait',
   'propose_branch',
   'propose_join',
@@ -51,7 +49,6 @@ const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
   'propose_fork_alternative',
   'suggest_land',
   'request_human',
-  'close_case',
 ]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -65,7 +62,11 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
     case 'reply':
       return typeof step['markdown'] === 'string';
     case 'propose_branch':
-      return typeof step['title'] === 'string' && typeof step['goal'] === 'string';
+      return (
+        typeof step['title'] === 'string' &&
+        typeof step['goal'] === 'string' &&
+        (step['tempId'] === undefined || typeof step['tempId'] === 'string')
+      );
     case 'propose_join':
       return typeof step['title'] === 'string' && Array.isArray(step['dependsOn']);
     case 'propose_patch_node':
@@ -86,14 +87,9 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
     case 'request_human':
       return typeof step['prompt'] === 'string';
     case 'suggest_land':
-      return typeof step['leaseId'] === 'string';
-    case 'close_case':
-      return typeof step['reason'] === 'string';
-    case 'draft_agent':
       return (
-        (step['layer'] === 'workspace' || step['layer'] === 'global') &&
-        typeof step['agentMarkdown'] === 'string' &&
-        typeof step['id'] === 'string'
+        (typeof step['leaseId'] === 'string' && step['leaseId'].trim().length > 0) ||
+        (typeof step['caseNodeId'] === 'string' && step['caseNodeId'].trim().length > 0)
       );
     case 'draft_lite_flow':
       return (
@@ -101,13 +97,6 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
         step['flowJson'] !== undefined &&
         typeof step['id'] === 'string'
       );
-    case 'draft_assets_ref':
-      return typeof step['agentId'] === 'string' && isRecord(step['assets']);
-    case 'propose_config_write':
-      return Array.isArray(step['paths']);
-    case 'start_work':
-    case 'adopt_draft':
-      return typeof step['workId'] === 'string';
     default:
       return false;
   }
@@ -178,12 +167,144 @@ export function parseAssistantPlan(
   };
 }
 
+interface SessionContextDigest {
+  readonly policySummary: string;
+  readonly nodesSummaryText: string;
+}
+
 export class DefaultAssistantPlanner implements AssistantPlanner {
+  private cachedEngines: readonly EngineStatus[] | undefined;
+  private readonly lastSessionDigestByKey = new Map<string, SessionContextDigest>();
+
   constructor(
     private readonly getSnapshot: () => ConfigSnapshot,
     private readonly engines: EngineRegistry,
     private readonly ports: AssistantPlannerPorts,
   ) {}
+
+  private resolveInteractionMode(ctx: Omit<AssistantContext, 'executeFormalTurn'>): AssistantInteractionMode {
+    if (ctx.interactionMode) return ctx.interactionMode;
+    const isSubNode = Boolean(
+      ctx.anchorNode &&
+        ctx.anchorNode.kind !== 'root' &&
+        (!ctx.rootNodeId || ctx.anchorNode.id !== ctx.rootNodeId),
+    );
+    return isSubNode ? 'plan_node' : 'plan_root';
+  }
+
+  private resolveMergedSettings(
+    ctx: Omit<AssistantContext, 'executeFormalTurn'>,
+    snap: ConfigSnapshot,
+  ): { readonly workTypeId: string; readonly mergedSettings: WorkExecutionSettings } {
+    const asst = snap.settings.assistant;
+    const workTypeId = ctx.workTypeId ?? 'code-feature';
+    const workTypeEntry = snap.workTypesById.get(workTypeId);
+    const workType = workTypeEntry?.status === 'valid' ? workTypeEntry.config : undefined;
+    const baseDefaults: WorkExecutionSettings = workType?.defaultSettings ?? {
+      ...DEFAULT_WORK_EXECUTION_SETTINGS,
+      branchAssist: asst?.branchAssist ?? DEFAULT_WORK_EXECUTION_SETTINGS.branchAssist,
+      joinAssist: asst?.joinAssist ?? DEFAULT_WORK_EXECUTION_SETTINGS.joinAssist,
+    };
+    const applyGlobalAssistFallback =
+      !workType || (ctx.workTypeId === undefined && workTypeId === 'code-feature');
+    const mergedSettings = normalizeWorkExecutionSettings(baseDefaults, {
+      ...(applyGlobalAssistFallback && asst?.branchAssist !== undefined
+        ? { branchAssist: asst.branchAssist }
+        : {}),
+      ...(applyGlobalAssistFallback && asst?.joinAssist !== undefined ? { joinAssist: asst.joinAssist } : {}),
+      ...(ctx.settings ?? {}),
+      ...(ctx.branchAssist !== undefined ? { branchAssist: ctx.branchAssist } : {}),
+      ...(ctx.joinAssist !== undefined ? { joinAssist: ctx.joinAssist } : {}),
+      ...(ctx.topologyEditAssist !== undefined ? { topologyEditAssist: ctx.topologyEditAssist } : {}),
+    });
+    return { workTypeId, mergedSettings };
+  }
+
+  private buildSessionDigest(
+    ctx: AssistantContext,
+    interactionMode: AssistantInteractionMode,
+    workTypeId: string,
+    settings: WorkExecutionSettings,
+  ): SessionContextDigest {
+    if (interactionMode === 'plan_node' && ctx.anchorNode) {
+      const n = ctx.anchorNode;
+      const policySummary = `status=${n.draft ? 'draft' : n.status}${n.stepProgress ? ` (${n.stepProgress})` : ''}`;
+      const nodeDetails: string[] = [];
+      if (n.goal?.trim()) nodeDetails.push(`本节点目标：${n.goal.trim()}`);
+      if (n.mergeStatus && n.mergeStatus !== 'idle') {
+        nodeDetails.push(`自动合入规划分支状态：${n.mergeStatus}`);
+      }
+      if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
+        nodeDetails.push(`冲突文件：${n.mergeConflictFiles.join(', ')}`);
+      }
+      return {
+        policySummary,
+        nodesSummaryText: nodeDetails.join('\n'),
+      };
+    }
+
+    const autoMerge = settings.autoMergeToParentBranch ?? true;
+    const policySummary =
+      `workType=${workTypeId} | isolation=${settings.isolation}` +
+      (settings.isolation === 'parallel' ? `(autoMerge=${autoMerge})` : '') +
+      ` | lock=${settings.lockPolicy}${settings.requiredLocks.length > 0 ? `(${settings.requiredLocks.join(',')})` : ''}` +
+      ` | gate=${settings.gatePolicy} | branchAssist=${settings.branchAssist}`;
+    const nonRoot = (ctx.nodesSummary ?? []).filter((n) => n.kind !== 'root');
+    const nodesSummaryText =
+      nonRoot.length === 0
+        ? '（尚无子工作节点）'
+        : nonRoot
+            .map((n) => {
+              const mergePart =
+                n.mergeStatus && n.mergeStatus !== 'idle' ? ` (合入状态:${n.mergeStatus})` : '';
+              return `- id=${n.id} | [${n.kind}] ${n.title} | ${n.draft ? 'draft' : n.status}${mergePart}`;
+            })
+            .join('\n');
+    return { policySummary, nodesSummaryText };
+  }
+
+  private buildDrivePromptForTurn(
+    ctx: AssistantContext,
+    interactionMode: AssistantInteractionMode,
+    workTypeId: string,
+    settings: WorkExecutionSettings,
+  ): string {
+    const isSubNode = interactionMode === 'plan_node' && ctx.anchorNode;
+    const sessionKey =
+      ctx.sessionKey ??
+      (isSubNode ? `assistant_${ctx.caseId}_${ctx.anchorNode!.id}` : `assistant_${ctx.caseId}`);
+    const currentDigest = this.buildSessionDigest(ctx, interactionMode, workTypeId, settings);
+    const prevDigest = this.lastSessionDigestByKey.get(sessionKey);
+    this.lastSessionDigestByKey.set(sessionKey, currentDigest);
+
+    // First turn of a session: initial context is already in systemPrompt — send pure user prompt
+    if (!ctx.isContinuation) {
+      return ctx.prompt;
+    }
+
+    // Continuation turn: if nothing changed since last turn in this session, inject 0 extra chars
+    if (
+      prevDigest &&
+      prevDigest.policySummary === currentDigest.policySummary &&
+      prevDigest.nodesSummaryText === currentDigest.nodesSummaryText
+    ) {
+      return ctx.prompt;
+    }
+
+    const deltaLines: string[] = [
+      interactionMode === 'plan_node' ? '[当前节点最新状态更新]' : '[画布最新状态更新]',
+    ];
+    if (!prevDigest || prevDigest.policySummary !== currentDigest.policySummary) {
+      deltaLines.push(`最新策略/状态：${currentDigest.policySummary}（若与前序轮次不同，以本轮为准）`);
+    }
+    if (
+      currentDigest.nodesSummaryText &&
+      (!prevDigest || prevDigest.nodesSummaryText !== currentDigest.nodesSummaryText)
+    ) {
+      deltaLines.push(currentDigest.nodesSummaryText);
+    }
+    return `${deltaLines.join('\n')}\n---\n${ctx.prompt}`;
+  }
 
   async resolveRuntimeConfig(opts?: {
     readonly workspaceId?: WorkspaceId;
@@ -198,8 +319,11 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
 
     let engine: EngineId | undefined =
       opts?.engineOverride ?? asst?.engine ?? customOrch?.engine ?? snap.settings.defaultEngine;
+    const listed = await this.engines.list(false).catch(() => []);
+    if (listed.length > 0) {
+      this.cachedEngines = listed;
+    }
     if (!engine) {
-      const listed = await this.engines.list(false).catch(() => []);
       const firstAvail = listed.find((e) => e.available && this.engines.get(e.id));
       engine = firstAvail?.id ?? VALID_ENGINE_IDS.find((id) => Boolean(this.engines.get(id))) ?? 'codex';
     }
@@ -251,30 +375,26 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const orchestrator = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
     const asst = snap.settings.assistant;
     const effectiveEngine = asst?.engine ?? orchestrator?.engine ?? snap.settings.defaultEngine;
-    const workTypeId = ctx.workTypeId ?? 'code-feature';
+    const interactionMode = this.resolveInteractionMode(ctx);
+    const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
     const workTypeEntry = snap.workTypesById.get(workTypeId);
-    const workType = workTypeEntry?.status === 'valid' ? workTypeEntry.config : undefined;
-    const mergedSettings = normalizeWorkExecutionSettings(
-      workType?.defaultSettings ?? {
-        isolation: 'parallel',
-        lockPolicy: 'advisory',
-        requiredLocks: [],
-        landingMode: 'merge_local',
-        gatePolicy: 'required',
-        branchAssist: asst?.branchAssist ?? 'propose',
-        joinAssist: asst?.joinAssist ?? 'propose',
-        autoConfirmDrafts: false,
-      },
+    const workType =
+      interactionMode === 'plan_root' && workTypeEntry?.status === 'valid' ? workTypeEntry.config : undefined;
+
+    const knownEngines = this.engines.listCached?.() ?? this.cachedEngines;
+    const runtimeSlots = buildAssistantRuntimeSlots(
+      snap,
+      ctx.scope,
+      knownEngines && knownEngines.length > 0 ? knownEngines : this.cachedEngines,
       {
-        ...(ctx.settings ?? {}),
-        ...(ctx.branchAssist !== undefined ? { branchAssist: ctx.branchAssist } : {}),
-        ...(ctx.joinAssist !== undefined ? { joinAssist: ctx.joinAssist } : {}),
+        interactionMode,
+        branchAssist: mergedSettings.branchAssist,
+        ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
       },
     );
-
-    const runtimeSlots = buildAssistantRuntimeSlots(snap, ctx.scope);
     const facetSnapshot = buildAssistantFacetSnapshot({
       scope: ctx.scope,
+      interactionMode,
       workTypeId,
       settings: mergedSettings,
       ...(workType?.defaultSettings ? { workTypeDefaultSettings: workType.defaultSettings } : {}),
@@ -332,11 +452,13 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       });
     }
 
-    const preview = this.previewPrompt(ctx);
+    const interactionMode = this.resolveInteractionMode(ctx);
+    const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
+    const preview = this.previewPrompt({ ...ctx, interactionMode });
     const systemPrompt = preview.systemPrompt;
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
-    const prompt = `Case ${ctx.caseId} prompt:\n${ctx.prompt}\nContext:\n${JSON.stringify(ctx.summarySnapshot ?? {})}`;
+    const prompt = this.buildDrivePromptForTurn(ctx, interactionMode, workTypeId, mergedSettings);
     const timeouts = {
       idleMs: cfg.timeouts.idleSec * 1000,
       hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
@@ -350,6 +472,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           engine: cfg.engine,
           model: cfg.model,
           prompt,
+          displayPrompt: ctx.prompt,
           systemPrompt,
           ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
           permission: cfg.permission,
@@ -389,11 +512,19 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       return ok({ summary: 'Aborted', steps: [] });
     }
 
+    // Scoped sub-node sessions are strictly focused natural-language helpers (never mutate global topology)
+    if (interactionMode === 'plan_node') {
+      return ok({
+        summary: outcome.finalText.trim().slice(0, 200) || 'Assistant response',
+        steps: [{ kind: 'reply', markdown: outcome.finalText }],
+      });
+    }
+
     return ok(
       parseAssistantPlan(outcome.finalText, {
-        ...(ctx.branchAssist !== undefined ? { branchAssist: ctx.branchAssist } : {}),
-        ...(ctx.joinAssist !== undefined ? { joinAssist: ctx.joinAssist } : {}),
-        ...(ctx.topologyEditAssist !== undefined ? { topologyEditAssist: ctx.topologyEditAssist } : {}),
+        branchAssist: mergedSettings.branchAssist,
+        joinAssist: mergedSettings.joinAssist,
+        topologyEditAssist: mergedSettings.topologyEditAssist ?? 'off',
       }),
     );
   }

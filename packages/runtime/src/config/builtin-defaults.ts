@@ -2,222 +2,68 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { AssistantPromptTreeConfig, PromptContributionNode } from '@nan-studio/protocol';
 
-export const BUILTIN_ASSISTANT_PROMPT_TREE_VERSION = 2;
+export const BUILTIN_ASSISTANT_PROMPT_TREE_VERSION = 3;
 
 export const DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE: readonly PromptContributionNode[] = [
   {
     id: 'group.base',
     kind: 'group',
-    title: '基座人设与通用编排能力',
+    title: '角色与场景协议',
     autoHeading: false,
     children: [
-      { id: 'base.persona', kind: 'persona', title: '助理人设', autoHeading: false },
-      { id: 'base.qa', kind: 'asset', title: '平台问答规范', assetKey: 'orchestrator-qa' },
+      { id: 'base.persona', kind: 'persona', title: '助理基础人设', autoHeading: false },
       {
-        id: 'base.agent-planning',
+        id: 'chat.qa-and-ns-spec',
         kind: 'asset',
-        title: '智能体与 Prompt 资产规划规范',
-        assetKey: 'orchestrator-agent-planning',
+        title: '问答与 .ns 配置速查',
+        assetKey: 'orchestrator-chat-spec',
+        when: { facets: { interactionMode: ['chat'] } },
       },
       {
-        id: 'base.liteflow-planning',
+        id: 'plan.root-protocol',
         kind: 'asset',
-        title: '轻量流（Lite Flow）编排规范',
-        assetKey: 'orchestrator-liteflow-planning',
+        title: 'Plan 规划对话与拆分支契约',
+        assetKey: 'orchestrator-plan-root',
+        when: { facets: { interactionMode: ['plan_root'], branchAssist: ['propose', 'auto'] } },
       },
       {
-        id: 'base.case-topology',
+        id: 'plan.node-focus',
         kind: 'asset',
-        title: 'Case 拓扑规划原则',
-        assetKey: 'orchestrator-case-topology',
-      },
-    ],
-  },
-  {
-    id: 'group.isolation',
-    kind: 'group',
-    title: '隔离策略与租约约束',
-    autoHeading: true,
-    headingLevel: 2,
-    children: [
-      {
-        id: 'rule.isolation-parallel',
-        kind: 'asset',
-        title: '并行 Worktree 隔离',
-        assetKey: 'orchestrator-isolation-parallel',
-        when: { facets: { isolation: ['parallel'] } },
-      },
-      {
-        id: 'rule.isolation-shared',
-        kind: 'asset',
-        title: '共享 Worktree 串行',
-        assetKey: 'orchestrator-isolation-shared',
-        when: { facets: { isolation: ['shared'] } },
-      },
-      {
-        id: 'rule.isolation-direct',
-        kind: 'asset',
-        title: '主目录直跑模式',
-        assetKey: 'orchestrator-isolation-direct',
-        when: { facets: { isolation: ['direct'] } },
-      },
-      {
-        id: 'rule.lease-mounted',
-        kind: 'asset',
-        title: '活跃租约操作约束',
-        assetKey: 'orchestrator-lease-mounted',
-        when: { facets: { leaseMounted: [true] } },
-      },
-    ],
-  },
-  {
-    id: 'group.locks-gate',
-    kind: 'group',
-    title: '资源锁与验收门禁',
-    autoHeading: true,
-    headingLevel: 2,
-    children: [
-      {
-        id: 'rule.locks-strict',
-        kind: 'asset',
-        title: '严格资源锁互斥',
-        assetKey: 'orchestrator-locks-strict',
-        when: { facets: { lockPolicy: ['strict'] } },
-      },
-      {
-        id: 'rule.locks-advisory',
-        kind: 'asset',
-        title: '建议型资源锁提示',
-        assetKey: 'orchestrator-locks-advisory',
-        when: { facets: { lockPolicy: ['advisory'] } },
-      },
-      {
-        id: 'rule.gate-required',
-        kind: 'asset',
-        title: '强制人工门禁',
-        assetKey: 'orchestrator-gate-required',
-        when: { facets: { gatePolicy: ['required'] } },
-      },
-    ],
-  },
-  {
-    id: 'group.assist',
-    kind: 'group',
-    title: '助理协同开关',
-    autoHeading: true,
-    headingLevel: 2,
-    children: [
-      {
-        id: 'rule.branch-propose',
-        kind: 'asset',
-        title: '分支建议（灰卡草稿）',
-        assetKey: 'orchestrator-assist-branch-propose',
-        when: { facets: { branchAssist: ['propose'] } },
-      },
-      {
-        id: 'rule.branch-auto',
-        kind: 'asset',
-        title: '分支自动拉起',
-        assetKey: 'orchestrator-assist-branch-auto',
-        when: { facets: { branchAssist: ['auto'] } },
-      },
-      {
-        id: 'rule.branch-off',
-        kind: 'asset',
-        title: '分支协助已关闭',
-        assetKey: 'orchestrator-assist-branch-off',
-        when: { facets: { branchAssist: ['off'] } },
-      },
-      {
-        id: 'rule.join-enabled',
-        kind: 'asset',
-        title: '汇合节点协同',
-        assetKey: 'orchestrator-assist-join-enabled',
-        when: { facets: { joinAssist: ['propose', 'auto'] } },
-      },
-      {
-        id: 'rule.topology-edit-propose',
-        kind: 'asset',
-        title: '助理删改：画布提议模式',
-        assetKey: 'orchestrator-assist-topology-edit-propose',
-        when: { facets: { topologyEditAssist: ['propose'] } },
-      },
-      {
-        id: 'rule.topology-edit-auto',
-        kind: 'asset',
-        title: '助理删改：自动改草稿模式',
-        assetKey: 'orchestrator-assist-topology-edit-auto',
-        when: { facets: { topologyEditAssist: ['auto'] } },
-      },
-      {
-        id: 'rule.topology-edit-off',
-        kind: 'asset',
-        title: '助理删改：已关闭',
-        assetKey: 'orchestrator-assist-topology-edit-off',
-        when: { facets: { topologyEditAssist: ['off'] } },
-      },
-      {
-        id: 'rule.manual-drag-on',
-        kind: 'asset',
-        title: '画布全手拉模式已开启',
-        assetKey: 'orchestrator-canvas-manual-drag',
-        when: { facets: { manualDrag: [true] } },
+        title: 'Plan 节点独立会话边界',
+        assetKey: 'orchestrator-plan-node',
+        when: { facets: { interactionMode: ['plan_node'] } },
       },
     ],
   },
   {
     id: 'group.slots',
     kind: 'group',
-    title: '当前工作上下文槽位',
+    title: '按需上下文槽位',
     autoHeading: false,
     children: [
       {
         id: 'slot.workspace-context',
         kind: 'slot',
-        title: '工作区与配置环境',
+        title: '当前工作区环境',
         slotKey: 'workspaceContext',
-        prefix: '## 当前工作区与配置环境',
+        prefix: '## 当前工作区',
         when: { hasSlots: ['workspaceContext'] },
       },
       {
         id: 'slot.roster',
         kind: 'slot',
-        title: '环境名册',
+        title: '可用执行资源名册',
         slotKey: 'roster',
-        prefix: '## 当前环境名册（智能体 / 提示词资产 / 轻度流 / 引擎）',
+        prefix: '## 可用执行资源',
         when: { hasSlots: ['roster'] },
       },
       {
-        id: 'slot.anchor-node',
+        id: 'slot.plan-context',
         kind: 'slot',
-        title: '锚定规划节点',
-        slotKey: 'anchorNode',
-        prefix: '## 锚定规划上下文',
-        when: { hasSlots: ['anchorNode'] },
-      },
-      {
-        id: 'slot.case-brief',
-        kind: 'slot',
-        title: '工作摘要（Brief）',
-        slotKey: 'caseBrief',
-        prefix: '## 当前工作摘要（Brief）',
-        when: { hasSlots: ['caseBrief'] },
-      },
-      {
-        id: 'slot.required-locks',
-        kind: 'slot',
-        title: '显式声明的资源锁',
-        slotKey: 'requiredLocks',
-        prefix: '## 显式声明的资源锁',
-        when: { hasSlots: ['requiredLocks'] },
-      },
-      {
-        id: 'slot.topology-summary',
-        kind: 'slot',
-        title: '规划图当前节点',
-        slotKey: 'topologySummary',
-        prefix: '## 规划图当前节点状态',
-        when: { hasSlots: ['topologySummary'] },
+        title: '当前 Plan 与节点状态',
+        slotKey: 'planContext',
+        prefix: '## 当前规划图（Plan）状态',
+        when: { hasSlots: ['planContext'] },
       },
     ],
   },
@@ -232,11 +78,7 @@ export function getDefaultAssistantPromptTreeConfig(): AssistantPromptTreeConfig
   };
 }
 
-export const DEFAULT_ASSISTANT_PERSONA = `你是 NaN-Studio 的内置系统助理（Assistant），负责：
-1. 回答平台架构与工作流用法咨询（只读咨询不修改业务代码）。
-2. 为目标工作区或全局沉淀 Prompt 提示词资产、规划并创建最小闭环的原子智能体（\`Agent\`）与轻量流（\`Lite Flow\`）。
-3. 在工作规划图（\`Case\`）中拆解任务分支、挂载等待节点（\`Wait\`）与集成汇合节点（\`Join\`）。
-所有高风险落地操作（如 \`lease.land\` 或绕过人工 \`Gate\` 审批）严禁静默执行。`;
+export const DEFAULT_ASSISTANT_PERSONA = `你是 NaN-Studio 的内置系统助理（{{assistant.name}}）。回答简洁直接，修改或创建配置前先核实工作区现状；所有高风险落地操作（如合回主干 \`lease.land\` 或绕过人工 \`Gate\` 审批）严禁静默执行。`;
 
 export const EMBEDDED_BUILTIN_AGENTS: Readonly<Record<string, string>> = {};
 
@@ -382,23 +224,51 @@ kind: prompt
 2. 若在 Case 规划中起草，也可输出 \`draft_lite_flow\` 步骤等待人工确认。
 3. 交付时简明汇总：流程 ID、节点拓扑顺序、引用的智能体、资源锁与人工门禁设置。
 `,
-    'orchestrator-planning': `---
+    'orchestrator-chat-spec': `---
 schemaVersion: 1
-name: Orchestrator Agent and Lite Flow Planning
+name: 平台问答与 .ns 配置创建速查
 kind: prompt
 ---
-When drafting an Agent or Lite Flow (轻度流):
-- Emit a structured JSON plan with \`summary\` and \`steps\` containing \`draft_agent\` or \`draft_lite_flow\` for human confirmation (never silently write files).
-- \`draft_lite_flow\` step format:
-  \`{ "kind": "draft_lite_flow", "layer": "workspace" | "global", "id": "<kebab-case-id>", "flowJson": { ...FlowDocument } }\`
-- Lite \`FlowDocument\` rules (\`profile: "lite"\`):
-  - Required top-level fields: \`schemaVersion: 1\`, \`id\`, \`name\`, \`profile: "lite"\`, \`nodes\`, \`edges\`. Optional: \`description\`, \`inputSchema\`.
-  - Allowed node kinds ONLY: \`start\`, \`end\`, \`task\`, \`gate\`, \`fork\`, \`join\`. Must have exactly 1 \`start\` and at least 1 reachable \`end\`.
-  - Forbidden in lite: \`branch\` nodes, \`loop\` back-edges, \`blackboard\`, and \`vars.*\` / \`files.*\` references.
-  - \`task\` nodes use \`executor: { "kind": "agent", "agentRef": "<agentId>", "prompt": { "template": "..." } }\` or \`{ "kind": "sys_op", "op": "git.status" | "git.diffSummary" | "proc.shellExec", "args": {} }\`.
-  - Use \`contextFrom: ["<upstreamNodeId>"]\` (or \`contextFromOptional\`) to pass upstream task outputs; use \`session: { "firstRun": { "continueFrom": "<dominatingTaskId>" }, "onRestart": "continue" }\` for session continuity; mark final delivery tasks with \`delivery: true\`.
-  - \`gate\` nodes support \`gate: { "form": "both" | "diff" | "report" | "plain" }\`, forward edge \`exit: "approve"\`, and reject back-edge \`{ "from": "<gateId>", "to": "<dominatingTaskId>", "back": { "kind": "reject" } }\`.
-- Never generate \`.canvas.json\` layout sidecars.
+## 平台问答与 .ns 配置创建速查
+1. **只读咨询与核心红线**：
+   - 准确说明单聊会话（\`AgentRun\`）、轻度流（\`Lite Flow\`）、工作树租约（\`Lease\`）与规划图（\`Plan\`）的机制；只读问答阶段严禁擅自写入配置文件或改动业务代码。
+   - 为项目沉淀配置时，优先将业务规范写为 \`.ns/assets/prompts/<id>.md\`，由智能体正文通过 \`{{prompt:<id>}}\` 动态引用；严禁擅自在业务仓库新建 \`.agent/skills/\`、\`.cursor/skills/\`、\`.codebuddy/skills/\` 等侵入目录。
+   - 所有配置 ID 仅允许 \`/^[a-z0-9][a-z0-9_-]{0,63}$/\`；常规项目规划 2–4 个职责正交的核心角色即可。
+2. **文件结构契约**：
+   - **Prompt 资产**（\`.ns/assets/prompts/<id>.md\`）：Frontmatter 含 \`schemaVersion: 1, name, kind: "prompt", description?\`，正文支持 \`{{workspace.path}}\` 与占位符 \`{{:参数名}}\`。
+   - **原子智能体**（\`.ns/agents/<id>.md\`，严禁写 \`.json\`）：Frontmatter 仅限 \`schemaVersion: 1, name, engine (agy|cursor|codebuddy|codex|native), model (@假名或模型ID), permission (read_only|auto|ask), description?, requiredLocks?, assets?, tags?, timeouts?, studioAccess?\`。
+   - **轻度流**（\`.ns/flows/<id>.json\`）：\`schemaVersion: 1, id, name, profile: "lite", nodes, edges\`；节点 \`kind\` 仅限 \`start | end | task | gate | fork | join\`（禁用 \`branch / loop / blackboard\`，禁生 \`.canvas.json\`）；\`task\` 执行器为 \`agent\`（\`agentRef\` 必须引用名册中真实有效 ID）或白名单 \`sys_op\`（\`git.status | git.diffSummary | proc.shellExec\`）。
+3. **原子落盘与强校验**：
+   - 若环境已注入 \`NAN_STUDIO_URL\` / \`NAN_STUDIO_TOKEN\`，优先调用 \`PUT $NAN_STUDIO_URL/api/config/<assets|agents|flows>/<id>\`（Headers: \`Authorization: Bearer $NAN_STUDIO_TOKEN\`, \`If-Match: *\`, Body JSON: \`{ "content": "...", "layer": "workspace" }\`）；若直接写 \`.ns/\` 文件，写后必须调用 \`POST $NAN_STUDIO_URL/api/config/reload\` 并确认 \`diagnostics\` 无错误。
+`,
+    'orchestrator-plan-root': `---
+schemaVersion: 1
+name: Plan 规划对话与拆分支契约
+kind: prompt
+---
+## Plan 规划对话与拆分支规范
+你正在 Plan（规划图）的根节点（N0）协助用户梳理需求。请严格遵守「先聊透、按令拆」：
+1. **日常讨论直接用自然语言回复**：当用户沟通想法、分析参考图、讨论方案或未明确下令拉分支时，直接输出清晰的 Markdown 回复，**不要包裹 JSON**。
+2. **仅在用户明确下令“拆分支 / 拉需求 / 挂到图上”时输出单个 JSON 代码块**：
+   \`\`\`json
+   {"summary":"一句话规划摘要","steps":[...]}
+   \`\`\`
+   允许的 \`step\` 仅限：
+   - 新增工作大节点：\`{"kind":"propose_branch","tempId":"b1","title":"工作标题","goal":"独立可执行目标（必须写清负责修改的文件/目录范围、禁止越界触碰的其他模块及验收标准）","agentId":"可选真实AgentID","flowId":"可选真实FlowID","parentNodeId":"可选父节点ID或同轮tempId"}\`
+   - 新增末端汇合交付节点（仅当 >=2 个并行工作需要整体联调验收时）：\`{"kind":"propose_join","title":"整体交付验收标题","dependsOn":["b1","b2"]}\`（可引用同轮 \`tempId\` 或已有节点 \`id\`）
+   - 补充说明（可选）：\`{"kind":"reply","markdown":"给用户的简短说明"}\`
+3. **并行防撞与两级分支合回机制**：
+   - **文件边界防撞（硬要求）**：拆多个并行修改同一仓库的分支时，每个 \`goal\` 必须明确划定各自负责的文件/目录范围并声明勿改无关公共模块，防止合入冲突；强先后依赖的步骤收进同一工作节点（可绑 \`flowId\`），不为纯只读探讨单开空分支。
+   - 并行 worktree 模式下，各工作节点完成后引擎会自动串行排队合入规划集成分支（\`plan/*\`）并插上小红旗，无需你发合回指令；全部合齐后自动唤醒末端汇合节点做整体验收，最终由人在终节点审阅总 Diff 显式合回主干。
+`,
+    'orchestrator-plan-node': `---
+schemaVersion: 1
+name: Plan 节点独立会话边界
+kind: prompt
+---
+## 当前工作节点专属会话规范
+- 你正处于单个 Plan 工作大节点的独立会话中（与其他兄弟节点及 N0 根会话完全隔离，互不互通）。
+- 请始终使用自然语言直接回答，只聚焦**本节点**的目标细化、代码实现排查、阶段卡点或合入父规划分支（\`plan/*\`）的冲突消解；不要输出跨节点拓扑修改 JSON。
 `,
     'orchestrator-case-topology': `---
 schemaVersion: 1

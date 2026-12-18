@@ -3,6 +3,7 @@ import type {
   CaseEdge,
   CaseNode,
   CaseNodeId,
+  CaseStatus,
   FlowCatalogEntry,
   FlowEdge,
   FlowNode,
@@ -74,6 +75,9 @@ export interface CaseTopologyCanvasProps {
   readonly mountedWorkIds?: ReadonlySet<string>;
   readonly branchByWorkId?: Readonly<Record<string, LeaseSummary>>;
   readonly allChildWorksCompleted?: boolean;
+  readonly caseStatus?: CaseStatus;
+  readonly anchoredChatNodeId?: string | null;
+  readonly onOpenNodeChat?: (nodeId: CaseNodeId) => void;
   readonly onSelectNode: (nodeId: string | null) => void;
   readonly onSelectSubNode?: (sel: SelectedSubflowNode | null) => void;
   readonly onDoubleClickCaseNode?: (nodeId: CaseNodeId) => void;
@@ -292,6 +296,9 @@ interface CaseRfNodeData extends Record<string, unknown> {
   readonly hasMountedLease: boolean;
   readonly branchSummary?: LeaseSummary;
   readonly rootSettlingHint: boolean;
+  readonly isTerminalFlagged?: boolean;
+  readonly isChatAnchored?: boolean;
+  readonly onOpenNodeChat?: (nodeId: CaseNodeId) => void;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
   readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
@@ -338,11 +345,20 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
     hasMountedLease,
     branchSummary,
     rootSettlingHint,
+    isTerminalFlagged = false,
+    isChatAnchored = false,
+    onOpenNodeChat,
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenWorkDiff,
     onOpenAddMenu,
   } = data;
+
+  const isBranchFlagged =
+    !isTerminalFlagged &&
+    node.kind !== 'root' &&
+    !node.draft &&
+    (node.status === 'completed' || node.mergeStatus === 'merged');
 
   const statusText =
     node.kind === 'root' && node.status === 'running' && rootSettlingHint
@@ -354,7 +370,7 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
 
   return (
     <div
-      className={`canvas-node-card case-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''}`}
+      className={`canvas-node-card case-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isTerminalFlagged ? 'is-terminal-flagged' : ''} ${isBranchFlagged ? 'is-branch-flagged' : ''}`}
       style={
         isExpanded && containerWidth && containerHeight
           ? { width: containerWidth, height: containerHeight }
@@ -368,6 +384,163 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
       data-superseded={node.status === 'superseded' ? 'true' : 'false'}
       data-expanded={node.kind === 'work' ? (isExpanded ? 'true' : 'false') : undefined}
     >
+      {isTerminalFlagged && (
+        <div className="case-pin-flag-terminal" data-testid="terminal-ceremonial-flag" title="最终节点已完成">
+          <span className="case-pin-impact-ring" aria-hidden="true" />
+          <svg
+            className="case-pin-flag-svg"
+            width="44"
+            height="48"
+            viewBox="0 0 44 48"
+            fill="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id={`pinMetal_${node.id}`} x1="0" y1="0" x2="1" y2="0.4">
+                <stop offset="0%" stopColor="#f3f5f8" />
+                <stop offset="45%" stopColor="#9ca6b8" />
+                <stop offset="100%" stopColor="#48505e" />
+              </linearGradient>
+              <linearGradient id={`baseRim_${node.id}`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#4a371b" />
+                <stop offset="28%" stopColor="#e9c478" />
+                <stop offset="58%" stopColor="#9e7430" />
+                <stop offset="100%" stopColor="#3a2a14" />
+              </linearGradient>
+              <linearGradient id={`baseTop_${node.id}`} x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#3d4352" />
+                <stop offset="50%" stopColor="#222630" />
+                <stop offset="100%" stopColor="#13161d" />
+              </linearGradient>
+              <linearGradient id={`pinRed_${node.id}`} x1="0" y1="0" x2="1" y2="0.7">
+                <stop offset="0%" stopColor="#ff6257" />
+                <stop offset="45%" stopColor="#dc2626" />
+                <stop offset="85%" stopColor="#991b1b" />
+                <stop offset="100%" stopColor="#c82323" />
+              </linearGradient>
+              <linearGradient id={`pinGloss_${node.id}`} x1="0.1" y1="0" x2="0.8" y2="1">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.42" />
+                <stop offset="42%" stopColor="#ffffff" stopOpacity="0" />
+                <stop offset="100%" stopColor="#000000" stopOpacity="0.32" />
+              </linearGradient>
+            </defs>
+            <ellipse cx="12" cy="45.2" rx="9.2" ry="3" fill="rgba(0,0,0,0.62)" />
+            <path
+              d="M3.6 43.2 C3.6 45.2, 20.4 45.2, 20.4 43.2 L19.4 40.6 C19.4 42.2, 4.6 42.2, 4.6 40.6 Z"
+              fill={`url(#baseRim_${node.id})`}
+            />
+            <ellipse
+              cx="12"
+              cy="40.6"
+              rx="7.4"
+              ry="2.4"
+              fill={`url(#baseTop_${node.id})`}
+              stroke="rgba(246,213,142,0.55)"
+              strokeWidth="0.7"
+            />
+            <ellipse cx="12" cy="40.2" rx="4.4" ry="1.45" fill={`url(#baseRim_${node.id})`} />
+            <ellipse cx="11.6" cy="40" rx="2.3" ry="0.85" fill="#0b0d12" />
+            <g transform="rotate(18 11.6 40)">
+              <path d="M10.5 8.5 L12.7 8.5 L12.1 40.2 L11.1 40.2 Z" fill={`url(#pinMetal_${node.id})`} />
+              <circle cx="11.6" cy="7" r="3" fill={`url(#pinMetal_${node.id})`} />
+              <circle cx="10.6" cy="6" r="1.05" fill="#ffffff" opacity="0.85" />
+              <g className="case-flag-pennant">
+                <path
+                  d="M12.7 8.8 C18.6 6.2, 25.8 11.2, 35.8 8.4 L32 16.8 L36.2 23.8 C26.2 27, 18.8 21.8, 12.7 24.4 Z"
+                  fill={`url(#pinRed_${node.id})`}
+                />
+                <path
+                  d="M12.7 8.8 C18.6 6.2, 25.8 11.2, 35.8 8.4 L32 16.8 L36.2 23.8 C26.2 27, 18.8 21.8, 12.7 24.4 Z"
+                  fill={`url(#pinGloss_${node.id})`}
+                />
+                <path
+                  d="M20.6 8.8 C22.8 13.1, 22.2 19.2, 20.8 23.4"
+                  stroke="rgba(75,8,8,0.42)"
+                  strokeWidth="1.6"
+                  fill="none"
+                />
+                <path
+                  d="M12.7 8.8 C18.6 6.2, 25.8 11.2, 35.8 8.4"
+                  stroke="rgba(255,215,210,0.55)"
+                  strokeWidth="0.8"
+                  fill="none"
+                />
+              </g>
+            </g>
+          </svg>
+        </div>
+      )}
+
+      {isBranchFlagged && (
+        <div
+          className="case-pin-flag-branch"
+          data-testid={`branch-flag-${node.id}`}
+          title={node.mergeStatus === 'merged' ? '该分支已完成并合入规划分支' : '该分支已完成'}
+        >
+          <svg
+            className="case-pin-flag-svg"
+            width="30"
+            height="32"
+            viewBox="0 0 30 32"
+            fill="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id={`miniMetal_${node.id}`} x1="0" y1="0" x2="1" y2="0.4">
+                <stop offset="0%" stopColor="#f1f4f8" />
+                <stop offset="55%" stopColor="#9aa4b5" />
+                <stop offset="100%" stopColor="#474f5d" />
+              </linearGradient>
+              <linearGradient id={`miniBase_${node.id}`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#47341a" />
+                <stop offset="35%" stopColor="#e5be72" />
+                <stop offset="100%" stopColor="#3c2b15" />
+              </linearGradient>
+              <linearGradient id={`miniRed_${node.id}`} x1="0" y1="0" x2="1" y2="0.7">
+                <stop offset="0%" stopColor="#ff6257" />
+                <stop offset="50%" stopColor="#dc2626" />
+                <stop offset="100%" stopColor="#991b1b" />
+              </linearGradient>
+            </defs>
+            <ellipse cx="8.4" cy="29.8" rx="6.2" ry="2" fill="rgba(0,0,0,0.56)" />
+            <path
+              d="M2.8 28.4 C2.8 29.8, 14 29.8, 14 28.4 L13.2 26.6 C13.2 27.7, 3.6 27.7, 3.6 26.6 Z"
+              fill={`url(#miniBase_${node.id})`}
+            />
+            <ellipse
+              cx="8.4"
+              cy="26.6"
+              rx="4.8"
+              ry="1.55"
+              fill="#232732"
+              stroke="rgba(246,213,142,0.5)"
+              strokeWidth="0.55"
+            />
+            <ellipse cx="8.2" cy="26.4" rx="1.7" ry="0.65" fill="#0b0d12" />
+            <g transform="rotate(20 8.2 26.4)">
+              <path d="M7.4 6.2 L9 6.2 L8.5 26.5 L7.9 26.5 Z" fill={`url(#miniMetal_${node.id})`} />
+              <circle cx="8.2" cy="5.2" r="2.1" fill={`url(#miniMetal_${node.id})`} />
+              <circle cx="7.5" cy="4.5" r="0.7" fill="#ffffff" opacity="0.85" />
+              <path
+                d="M9 6.4 C13.4 4.6, 18.4 8.2, 25 6.2 L22.4 11.8 L25.2 16.4 C18.4 18.6, 13.6 15, 9 16.8 Z"
+                fill={`url(#miniRed_${node.id})`}
+              />
+              <path
+                d="M14.6 6.5 C16 9.2, 15.6 13.4, 14.6 16.1"
+                stroke="rgba(75,8,8,0.38)"
+                strokeWidth="1.2"
+                fill="none"
+              />
+              <path
+                d="M9 6.4 C13.4 4.6, 18.4 8.2, 25 6.2"
+                stroke="rgba(255,215,210,0.5)"
+                strokeWidth="0.65"
+                fill="none"
+              />
+            </g>
+          </svg>
+        </div>
+      )}
       {node.kind !== 'root' && (
         <Handle type="target" position={Position.Left} id="in" className="case-rf-handle" />
       )}
@@ -413,6 +586,34 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
                 {branchSummary?.branchName ?? '工作分支'}
                 {(branchSummary?.ahead ?? 0) > 0 ? ` +${branchSummary?.ahead}` : ''}
                 {(branchSummary?.behind ?? 0) > 0 ? ` -${branchSummary?.behind}` : ''}
+              </span>
+            )}
+            {node.mergeStatus === 'queued' && (
+              <span className="pill wait mono" data-testid={`merge-status-${node.id}`}>
+                排队合入规划分支
+              </span>
+            )}
+            {node.mergeStatus === 'merging' && (
+              <span className="pill accent mono" data-testid={`merge-status-${node.id}`}>
+                合入规划分支中…
+              </span>
+            )}
+            {node.mergeStatus === 'merged' && (
+              <span className="pill green mono" data-testid={`merge-status-${node.id}`}>
+                已合入规划分支
+              </span>
+            )}
+            {node.mergeStatus === 'conflict' && (
+              <span
+                className="pill red mono"
+                data-testid={`merge-status-${node.id}`}
+                title={
+                  node.mergeConflictFiles?.length
+                    ? `冲突文件：${node.mergeConflictFiles.join(', ')}`
+                    : '合入规划分支存在冲突，需处理'
+                }
+              >
+                合入冲突
               </span>
             )}
           </div>
@@ -497,6 +698,30 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
             </div>
           )}
         </div>
+      )}
+
+      {onOpenNodeChat && (
+        <button
+          type="button"
+          className={`case-node-chat-trigger nodrag nopan ${isChatAnchored ? 'is-anchored' : ''}`}
+          data-testid={`node-chat-btn-${node.id}`}
+          title="打开该节点的独立会话气泡"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenNodeChat(node.id);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2V3.5z"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>聊</span>
+        </button>
       )}
 
       <Handle type="source" position={Position.Right} id="out" className="case-rf-handle" />
@@ -873,6 +1098,9 @@ export function CaseTopologyCanvas({
   mountedWorkIds,
   branchByWorkId,
   allChildWorksCompleted = false,
+  caseStatus,
+  anchoredChatNodeId = null,
+  onOpenNodeChat,
   onSelectNode,
   onSelectSubNode,
   onDoubleClickCaseNode,
@@ -909,6 +1137,7 @@ export function CaseTopologyCanvas({
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenWorkDiff,
+    onOpenNodeChat,
     onApproveSubGate,
     onRejectSubGate,
   });
@@ -916,6 +1145,7 @@ export function CaseTopologyCanvas({
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenWorkDiff,
+    onOpenNodeChat,
     onApproveSubGate,
     onRejectSubGate,
   };
@@ -931,6 +1161,11 @@ export function CaseTopologyCanvas({
     (nodeId: CaseNodeId, workId: WorkState['id']) => callbacksRef.current.onOpenWorkDiff?.(nodeId, workId),
     [],
   );
+  const stableOpenNodeChat = useCallback(
+    (nodeId: CaseNodeId) => callbacksRef.current.onOpenNodeChat?.(nodeId),
+    [],
+  );
+  const canOpenNodeChat = Boolean(onOpenNodeChat);
   const stableApproveSubGate = useCallback(
     (workId: WorkId, nodeId: string, attempt: number) =>
       callbacksRef.current.onApproveSubGate?.(workId, nodeId, attempt),
@@ -1059,6 +1294,16 @@ export function CaseTopologyCanvas({
       const outerInputs = buildOuterInputs(subSnap);
       const syncFallback = layoutGenericGraphSync(outerInputs.gNodes, outerInputs.gEdges).positions;
 
+      const activeNonRootNodes = nodes.filter(
+        (n) => n.kind !== 'root' && !n.draft && n.status !== 'archived' && n.status !== 'superseded',
+      );
+      const outgoingSources = new Set(edges.filter((e) => !e.draft).map((e) => e.from));
+      const leafNodes = activeNonRootNodes.filter((n) => !outgoingSources.has(n.id));
+      const terminalJoin =
+        leafNodes.find((n) => n.kind === 'join') ?? activeNonRootNodes.find((n) => n.kind === 'join');
+      const terminalNodeId = terminalJoin?.id ?? (leafNodes.length === 1 ? leafNodes[0]?.id : undefined);
+      const isPlanTerminalDone = Boolean(terminalNodeId && (caseStatus === 'done' || allChildWorksCompleted));
+
       const caseNodesOut: Array<Node<AnyCaseCanvasNodeData>> = [];
       const subNodesOut: Array<Node<AnyCaseCanvasNodeData>> = [];
       const containerPosById = new Map<string, { readonly x: number; readonly y: number }>();
@@ -1092,6 +1337,9 @@ export function CaseTopologyCanvas({
             ),
             ...(branchSummary ? { branchSummary } : {}),
             rootSettlingHint: node.kind === 'root' && allChildWorksCompleted,
+            isTerminalFlagged: Boolean(isPlanTerminalDone && node.id === terminalNodeId),
+            isChatAnchored: anchoredChatNodeId === node.id,
+            ...(canOpenNodeChat ? { onOpenNodeChat: stableOpenNodeChat } : {}),
             onToggleMultiSelect: stableToggleMultiSelect,
             onToggleExpandWork: stableToggleExpandWork,
             ...(canOpenWorkDiff ? { onOpenWorkDiff: stableOpenWorkDiff } : {}),
@@ -1242,6 +1490,8 @@ export function CaseTopologyCanvas({
     },
     [
       buildOuterInputs,
+      nodes,
+      edges,
       visibleNodes,
       expandedCaseNode,
       expandedSubGraph,
@@ -1253,6 +1503,10 @@ export function CaseTopologyCanvas({
       mountedWorkIds,
       branchByWorkId,
       allChildWorksCompleted,
+      caseStatus,
+      anchoredChatNodeId,
+      canOpenNodeChat,
+      stableOpenNodeChat,
       stableToggleMultiSelect,
       stableToggleExpandWork,
       canOpenWorkDiff,

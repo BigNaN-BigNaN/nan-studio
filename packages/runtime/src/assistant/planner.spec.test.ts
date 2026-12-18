@@ -318,4 +318,133 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
     });
     expect(preview.systemPrompt).toContain('Hub Repo');
   });
+
+  it('sends 0 extra chars on unchanged continuation turns, injects compact delta only when canvas changes, and stores pure displayPrompt in inputRef', async () => {
+    const drivePrompts: string[] = [];
+    const fakeDriver: EngineDriver = {
+      id: 'codex',
+      async probe(): Promise<EngineStatus> {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['default'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req, _signal, _sink, hooks) {
+        drivePrompts.push(req.prompt);
+        hooks.onSession(`sess_${req.runId}`);
+        return {
+          kind: 'completed',
+          sessionId: `sess_${req.runId}`,
+          finalText: '自然语言讨论回复',
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: '自然语言讨论回复' }] },
+        };
+      },
+    };
+
+    const snap = makeSnapshot();
+    const engines: EngineRegistry = {
+      get: (id) => (id === 'codex' ? fakeDriver : undefined),
+      list: async () => [await fakeDriver.probe()],
+    };
+    let seqId = 0;
+    const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
+    const clock = { nowMs: () => 50_000 };
+    const planner = new DefaultAssistantPlanner(() => snap, engines, {
+      clock,
+      ids,
+      defaultCwd: '/injected/fallback-home',
+    });
+    const blobs = new InMemoryBlobStore();
+    const compileEnv: CompileEnvReader = {
+      getCompileEnv: () => ({ configGeneration: 1, agents: {}, workspaces: {}, templates: {} }),
+      getAgent: (id) => snap.agentsById.get(asAgentId(id))?.config,
+      getWorkspace: (id) => snap.workspacesById.get(id),
+      getDefaultWorkspaceId: () => asWorkspaceId('ws-hub'),
+    };
+    const engine = createStudioEngine({
+      eventStore: new InMemoryEventStore(),
+      streamStore: new InMemoryStreamStore(),
+      blobStore: blobs,
+      clock,
+      ids,
+      timer: { schedule: () => () => {} },
+      nodeRunner: new DefaultNodeRunner({
+        engines,
+        compileEnv,
+        promptAssembler: {
+          async assemble(req) {
+            const ref = await blobs.put(new TextEncoder().encode(req.input.node.name), 'text/plain');
+            return { prompt: req.input.node.name, inputRef: ref };
+          },
+        },
+        credentials: { issue: () => ({}), revoke: () => {} },
+      }),
+      engines,
+      compileEnv,
+      promptAssembler: {
+        async assemble(req) {
+          const ref = await blobs.put(new TextEncoder().encode(req.input.node.name), 'text/plain');
+          return { prompt: req.input.node.name, inputRef: ref };
+        },
+      },
+      credentials: { issue: () => ({}), revoke: () => {} },
+      assistantPlanner: planner,
+    });
+
+    const caseId = asCaseId('case-delta-1');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+      title: 'UI Plan',
+      goal: 'Optimize UI',
+    });
+
+    const waitTurns = async (count: number) => {
+      for (let i = 0; i < 40; i++) {
+        const r = await engine.client.getRun(asRunId(`assistant_${caseId}`));
+        if (r.ok && r.value.turns.length === count && r.value.status === 'idle') return r.value;
+        await new Promise((res) => setTimeout(res, 15));
+      }
+      throw new Error(`Timed out waiting for ${count} turns`);
+    };
+
+    // Turn 1: pure user prompt (no Context JSON bloat)
+    await engine.client.dispatch({ type: 'assistant.chat', caseId, text: '先聊聊怎么分块' });
+    await waitTurns(1);
+    expect(drivePrompts[0]).toBe('先聊聊怎么分块');
+
+    // Turn 2 (canvas unchanged): 0 extra chars injected!
+    await engine.client.dispatch({ type: 'assistant.chat', caseId, text: '把顶栏单独拆一块合理吗' });
+    await waitTurns(2);
+    expect(drivePrompts[1]).toBe('把顶栏单独拆一块合理吗');
+
+    // External canvas change: human adds a branch node
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId,
+      kind: 'work',
+      title: '手拉分支A',
+      draft: true,
+    });
+
+    // Turn 3 (canvas changed): compact delta prepended to drive.prompt, while inputRef stays pure user text!
+    await engine.client.dispatch({ type: 'assistant.chat', caseId, text: '在这个节点后面补个测试分支' });
+    const runAfter3 = await waitTurns(3);
+    expect(drivePrompts[2]).toContain('[画布最新状态更新]');
+    expect(drivePrompts[2]).toContain('手拉分支A');
+    expect(drivePrompts[2]).toContain('在这个节点后面补个测试分支');
+
+    const turn3Blob = await blobs.get(runAfter3.turns[2]!.inputRef.sha256);
+    expect(new TextDecoder().decode(turn3Blob!)).toBe('在这个节点后面补个测试分支');
+  });
 });

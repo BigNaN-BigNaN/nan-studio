@@ -1,13 +1,18 @@
 import type {
   AgentConfig,
+  AssistantInteractionMode,
   AssistantPromptPreview,
+  AssistMode,
   CaseBrief,
+  CaseNodeMergeStatus,
   EngineId,
   EngineStatus,
   FacetKey,
   FacetSnapshot,
   FacetValue,
+  PromptAssetLike,
   PromptContributionNode,
+  PromptHealthWarning,
   PromptPreviewSection,
   PromptTraceItem,
   PromptWhen,
@@ -16,7 +21,9 @@ import type {
 } from '@nan-studio/protocol';
 import {
   DEFAULT_WORK_EXECUTION_SETTINGS,
+  expandDynamicPromptRefs,
   extractPromptPlaceholders,
+  findDynamicPromptRefs,
   serializeDynamicPromptRef,
   validateContributionTree,
 } from '@nan-studio/protocol';
@@ -26,12 +33,24 @@ import {
 } from '../config/builtin-defaults.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { resolveWorkspaceConfigDir } from '../config/loader.js';
-import { expandAgentPersona } from './prompt-assembler.js';
 
 export { DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE };
 
+export interface FacetNodeSummaryItem {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly status: string;
+  readonly draft: boolean;
+  readonly goal?: string;
+  readonly stepProgress?: string;
+  readonly mergeStatus?: CaseNodeMergeStatus;
+  readonly mergeConflictFiles?: readonly string[];
+}
+
 export interface BuildFacetSnapshotInput {
   readonly scope: { readonly kind: 'workspace'; readonly workspaceId: string } | { readonly kind: 'global' };
+  readonly interactionMode?: AssistantInteractionMode;
   readonly workTypeId?: string;
   readonly settings?: Partial<WorkExecutionSettings>;
   readonly workTypeDefaultSettings?: WorkExecutionSettings;
@@ -41,26 +60,14 @@ export interface BuildFacetSnapshotInput {
   readonly hasTimeline?: boolean;
   readonly hasDraftNodes?: boolean;
   readonly hasWaitNodes?: boolean;
-  readonly nodesSummary?: readonly {
-    readonly id: string;
-    readonly kind: string;
-    readonly title: string;
-    readonly status: string;
-    readonly draft: boolean;
-  }[];
-  readonly anchorNode?: {
-    readonly id: string;
-    readonly kind: string;
-    readonly title: string;
-    readonly status: string;
-    readonly draft: boolean;
-  };
+  readonly nodesSummary?: readonly FacetNodeSummaryItem[];
+  readonly anchorNode?: FacetNodeSummaryItem;
   readonly extraSlots?: Readonly<Record<string, string>>;
 }
 
 export function normalizeWorkExecutionSettings(
   base: WorkExecutionSettings,
-  patch?: Partial<WorkExecutionSettings>,
+  patch?: { readonly [K in keyof WorkExecutionSettings]?: WorkExecutionSettings[K] | undefined },
 ): WorkExecutionSettings {
   const extraFacets = patch?.extraFacets !== undefined ? patch.extraFacets : base.extraFacets;
   return {
@@ -74,15 +81,24 @@ export function normalizeWorkExecutionSettings(
     topologyEditAssist: patch?.topologyEditAssist ?? base.topologyEditAssist ?? 'off',
     manualDrag: patch?.manualDrag ?? base.manualDrag ?? false,
     autoConfirmDrafts: patch?.autoConfirmDrafts ?? base.autoConfirmDrafts,
+    autoMergeToParentBranch: patch?.autoMergeToParentBranch ?? base.autoMergeToParentBranch ?? true,
     ...(extraFacets !== undefined ? { extraFacets } : {}),
   };
+}
+
+export interface BuildAssistantRuntimeSlotsOptions {
+  readonly interactionMode?: AssistantInteractionMode;
+  readonly branchAssist?: AssistMode;
+  readonly cwd?: string;
 }
 
 export function buildAssistantRuntimeSlots(
   configSnapshot: ConfigSnapshot,
   scope: { readonly kind: 'workspace'; readonly workspaceId: string } | { readonly kind: 'global' },
   engines?: readonly EngineStatus[],
+  opts?: BuildAssistantRuntimeSlotsOptions,
 ): { readonly workspaceContext: string; readonly roster: string; readonly workspacePath?: string } {
+  const mode: AssistantInteractionMode = opts?.interactionMode ?? 'chat';
   const targetWs =
     scope.kind === 'workspace'
       ? configSnapshot.workspacesById.get(scope.workspaceId as never)
@@ -90,6 +106,70 @@ export function buildAssistantRuntimeSlots(
         ? configSnapshot.workspacesById.get(configSnapshot.activeWorkspaceId)
         : configSnapshot.workspaces[0];
 
+  const effectiveRootPath = opts?.cwd ?? targetWs?.rootPath;
+
+  if (mode === 'plan_node') {
+    const dirLine = effectiveRootPath
+      ? `- 工作目录：\`${effectiveRootPath}\``
+      : '- 当前作用域：全局（未指定工作目录）';
+    return {
+      workspaceContext: dirLine,
+      roster: '',
+      ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
+    };
+  }
+
+  if (mode === 'plan_root') {
+    const wsLine = targetWs
+      ? `- 目标工作区：**${targetWs.title}**（id: \`${targetWs.id}\`，根目录：\`${effectiveRootPath ?? targetWs.rootPath}\`）`
+      : '- 当前作用域：全局（未指定单个工作区）';
+
+    if (opts?.branchAssist === 'off') {
+      return {
+        workspaceContext: wsLine,
+        roster: '',
+        ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
+      };
+    }
+
+    const compactRosterLines: string[] = [];
+    const validAgents = configSnapshot.agents.filter((a) => a.status === 'valid' && a.config);
+    if (validAgents.length > 0) {
+      const items = validAgents.map((a) => {
+        const cfg = a.config!;
+        const desc = cfg.description ? `：${cfg.description}` : '';
+        return `\`${cfg.id}\` (${cfg.name}${desc})`;
+      });
+      compactRosterLines.push(`- Agents：${items.join(' | ')}`);
+    } else {
+      compactRosterLines.push('- Agents：（未配置自定义智能体，子工作将默认复用当前助理引擎执行）');
+    }
+
+    const validFlows = configSnapshot.flows.filter((f) => f.status === 'valid');
+    if (validFlows.length > 0) {
+      const fItems = validFlows.map((f) => {
+        let name = f.id;
+        if (f.rawJson) {
+          try {
+            const parsed = JSON.parse(f.rawJson) as { name?: string };
+            if (typeof parsed.name === 'string' && parsed.name.trim()) name = parsed.name.trim();
+          } catch {
+            // ignore
+          }
+        }
+        return `\`${f.id}\` (${name})`;
+      });
+      compactRosterLines.push(`- Flows：${fItems.join(' | ')}`);
+    }
+
+    return {
+      workspaceContext: wsLine,
+      roster: compactRosterLines.join('\n'),
+      ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
+    };
+  }
+
+  // mode === 'chat'
   const homeDir = configSnapshot.paths?.homeDir ?? '~/.ns-dev';
   const globalConfigDir = configSnapshot.paths?.globalConfigDir ?? `${homeDir}/config`;
   const targetWsConfigDir = targetWs ? resolveWorkspaceConfigDir(homeDir, targetWs) : undefined;
@@ -97,34 +177,30 @@ export function buildAssistantRuntimeSlots(
   const wsLines: string[] = [];
   if (targetWs) {
     wsLines.push(
-      `- 目标工作区：**${targetWs.title}**（id: \`${targetWs.id}\`，默认隔离: \`${targetWs.isolation}\`）`,
+      `- 目标工作区：**${targetWs.title}**（id: \`${targetWs.id}\`，根目录：\`${targetWs.rootPath}\`）`,
     );
-    wsLines.push(`- 工作区根目录：\`${targetWs.rootPath}\``);
-    wsLines.push(`- 工作区配置目录（\`.ns\`）：\`${targetWsConfigDir}\``);
+    wsLines.push(
+      `- 工作区配置目录（\`.ns\`）：\`${targetWsConfigDir}\` | 全局配置目录：\`${globalConfigDir}\``,
+    );
   } else {
-    wsLines.push('- 当前作用域：全局（未指定单个工作区）');
-  }
-  wsLines.push(`- 全局配置目录：\`${globalConfigDir}\``);
-  if (configSnapshot.workspaces.length > 0) {
-    const others = configSnapshot.workspaces
-      .map((w) => `\`${w.id}\` (${w.title} -> \`${w.rootPath}\`, ${w.isolation})`)
-      .join('；');
-    wsLines.push(`- 已注册工作区清单：${others}`);
-  } else {
-    wsLines.push('- 已注册工作区清单：（暂无已注册工作区）');
+    wsLines.push(`- 当前作用域：全局（全局配置目录：\`${globalConfigDir}\`）`);
+    if (configSnapshot.workspaces.length > 0) {
+      const others = configSnapshot.workspaces
+        .map((w) => `\`${w.id}\` (${w.title} -> \`${w.rootPath}\`)`)
+        .join('；');
+      wsLines.push(`- 已注册工作区清单：${others}`);
+    }
   }
   wsLines.push(
-    '- 平台配置接口（若环境已注入 `NAN_STUDIO_URL` / `NAN_STUDIO_TOKEN`）：`PUT $NAN_STUDIO_URL/api/config/<kind>/<id>`（`If-Match: *`）、`POST $NAN_STUDIO_URL/api/config/reload`、`GET $NAN_STUDIO_URL/api/config/snapshot`。',
+    '- 平台配置接口（若已注入 `NAN_STUDIO_URL` / `NAN_STUDIO_TOKEN`）：`PUT $NAN_STUDIO_URL/api/config/<kind>/<id>`（`If-Match: *`）、`POST $NAN_STUDIO_URL/api/config/reload`、`GET $NAN_STUDIO_URL/api/config/snapshot`。',
   );
 
-  // Roster slot
+  // Roster slot for single-chat
   const rosterSections: string[] = [];
 
   const validAgents = configSnapshot.agents.filter((a) => a.status === 'valid' && a.config);
   if (validAgents.length === 0) {
-    rosterSections.push(
-      '### 已有智能体（Agents）\n（当前环境尚无已配置的智能体，请按智能体规划规范按需为工作区或全局创建。）',
-    );
+    rosterSections.push('### 已有智能体（Agents）\n（暂无已配置智能体，可按需为工作区或全局创建。）');
   } else {
     const agentLines = validAgents.map((a) => {
       const cfg = a.config!;
@@ -139,11 +215,10 @@ export function buildAssistantRuntimeSlots(
     (p) => !p.id.startsWith('orchestrator-') && !p.id.startsWith('worktype-'),
   );
   if (userPrompts.length === 0) {
-    rosterSections.push(
-      '### 可用自定义 Prompt 资产\n（暂无自定义 Prompt 资产，建议先为工作区沉淀 Prompt 资产。）',
-    );
+    rosterSections.push('### 可用自定义 Prompt 资产\n（暂无自定义 Prompt 资产。）');
   } else {
-    const pLines = userPrompts.slice(0, 30).map((p) => {
+    const limit = 30;
+    const pLines = userPrompts.slice(0, limit).map((p) => {
       const title = typeof p.meta?.['name'] === 'string' ? p.meta['name'] : p.id;
       const slots = extractPromptPlaceholders(p.content);
       const token =
@@ -155,11 +230,14 @@ export function buildAssistantRuntimeSlots(
             );
       return `- \`${token}\` | **${title}** | [${p.layer}]`;
     });
+    if (userPrompts.length > limit) {
+      pLines.push(`- …（其余 ${userPrompts.length - limit} 个自定义 Prompt 资产已省略，可通过配置快照查询）`);
+    }
     rosterSections.push(`### 可用自定义 Prompt 资产（共 ${userPrompts.length} 个）\n${pLines.join('\n')}`);
   }
 
   if (configSnapshot.flows.length === 0) {
-    rosterSections.push('### 已有轻量流 / 蓝图（Flows）\n（当前环境暂无已配置的流程。）');
+    rosterSections.push('### 已有轻度流（Flows）\n（暂无已配置流程。）');
   } else {
     const flowLines = configSnapshot.flows.map((f) => {
       let name = f.id;
@@ -178,7 +256,7 @@ export function buildAssistantRuntimeSlots(
       return `- \`${f.id}\` | **${name}** | ${f.profile ?? 'lite'} | [${f.layer}]${desc}`;
     });
     rosterSections.push(
-      `### 已有轻量流 / 蓝图（Flows，共 ${configSnapshot.flows.length} 个）\n${flowLines.join('\n')}`,
+      `### 已有轻度流（Flows，共 ${configSnapshot.flows.length} 个）\n${flowLines.join('\n')}`,
     );
   }
 
@@ -200,17 +278,43 @@ export function buildAssistantRuntimeSlots(
   return {
     workspaceContext: wsLines.join('\n'),
     roster: rosterSections.join('\n\n'),
-    ...(targetWs?.rootPath ? { workspacePath: targetWs.rootPath } : {}),
+    ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
   };
+}
+
+function buildPlanExecutionPolicyLine(settings: WorkExecutionSettings): string {
+  const autoMerge = settings.autoMergeToParentBranch ?? true;
+  const isoDesc =
+    settings.isolation === 'parallel'
+      ? `parallel（并行 worktree，子工作完成自动排队合入 plan 分支: ${autoMerge ? '开启' : '关闭'}）`
+      : settings.isolation === 'shared'
+        ? 'shared（整图共用单工作树，写操作需串行）'
+        : 'direct（主目录直跑）';
+  const lockDesc =
+    settings.requiredLocks.length > 0
+      ? `${settings.lockPolicy} (协调锁: ${settings.requiredLocks.join(', ')})`
+      : settings.lockPolicy;
+  const parts = [`isolation=${isoDesc}`, `lock=${lockDesc}`, `gate=${settings.gatePolicy}`];
+  if (settings.branchAssist === 'off') {
+    parts.push('branchAssist=off（仅自然语言讨论，由人工手动管理画布节点）');
+  }
+  if (settings.manualDrag) {
+    parts.push('manualDrag=true');
+  }
+  return parts.join(' | ');
 }
 
 export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): FacetSnapshot {
   const base = input.workTypeDefaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
   const settings = normalizeWorkExecutionSettings(base, input.settings);
   const workTypeId = input.workTypeId ?? 'code-feature';
+  const interactionMode: AssistantInteractionMode =
+    input.interactionMode ??
+    (input.anchorNode && input.anchorNode.kind !== 'root' ? 'plan_node' : 'plan_root');
 
   const facets: Partial<Record<FacetKey, FacetValue>> = {
     ...(settings.extraFacets ?? {}),
+    interactionMode,
     scope: input.scope.kind,
     workType: workTypeId,
     isolation: settings.isolation,
@@ -223,6 +327,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     topologyEditAssist: settings.topologyEditAssist ?? 'off',
     manualDrag: settings.manualDrag ?? false,
     autoConfirmDrafts: settings.autoConfirmDrafts,
+    autoMergeToParentBranch: settings.autoMergeToParentBranch ?? true,
     leaseMounted: input.leaseMounted ?? false,
     ...(input.engineId !== undefined ? { engineId: input.engineId } : {}),
     hasBrief: Boolean(input.brief?.goal?.trim() || input.brief?.title?.trim()),
@@ -234,28 +339,79 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
   const slots: Record<string, string> = {
     ...(input.extraSlots ?? {}),
   };
-  if (input.brief && (input.brief.title.trim() || input.brief.goal.trim())) {
-    const lines = [`标题：${input.brief.title}`, `目标：${input.brief.goal}`];
-    if (input.brief.constraints?.trim()) {
-      lines.push(`约束：${input.brief.constraints.trim()}`);
+
+  if (interactionMode === 'plan_node') {
+    const nodeLines: string[] = [];
+    if (input.brief && (input.brief.title.trim() || input.brief.goal.trim())) {
+      nodeLines.push(
+        `- 所属规划图：${input.brief.title.trim() || '未命名规划'}${input.brief.goal.trim() ? `（总目标：${input.brief.goal.trim()}）` : ''}`,
+      );
     }
-    slots['caseBrief'] = lines.join('\n');
-  }
+    if (input.anchorNode) {
+      const n = input.anchorNode;
+      const progressPart = n.stepProgress ? `，阶段进度：\`${n.stepProgress}\`` : '';
+      nodeLines.push(
+        `- 当前节点：**${n.title}**（\`id=${n.id}\`，状态：\`${n.draft ? 'draft' : n.status}\`${progressPart}）`,
+      );
+      if (n.goal?.trim()) {
+        nodeLines.push(`- 本节点目标（Goal）：${n.goal.trim()}`);
+      }
+      if (n.mergeStatus && n.mergeStatus !== 'idle') {
+        const conflictHint =
+          n.mergeStatus === 'conflict' ? '（串行合入父规划分支时发生冲突，worktree 已保留，请协助排查）' : '';
+        nodeLines.push(`- 自动合入规划分支状态：\`${n.mergeStatus}\`${conflictHint}`);
+      }
+      if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
+        nodeLines.push(`- 冲突文件清单：${n.mergeConflictFiles.map((f) => `\`${f}\``).join(', ')}`);
+      }
+    }
+    if (nodeLines.length > 0) {
+      slots['planContext'] = nodeLines.join('\n');
+    }
+  } else if (interactionMode === 'plan_root') {
+    const planLines: string[] = [];
+    if (input.brief && (input.brief.title.trim() || input.brief.goal.trim())) {
+      const briefLines = [`标题：${input.brief.title}`, `目标：${input.brief.goal}`];
+      if (input.brief.constraints?.trim()) {
+        briefLines.push(`约束：${input.brief.constraints.trim()}`);
+      }
+      slots['caseBrief'] = briefLines.join('\n');
+      planLines.push(`- 标题：${input.brief.title}`);
+      planLines.push(`- 目标：${input.brief.goal}`);
+      if (input.brief.constraints?.trim()) {
+        planLines.push(`- 约束：${input.brief.constraints.trim()}`);
+      }
+    }
 
-  if (settings.requiredLocks.length > 0) {
-    slots['requiredLocks'] = `以下资源锁必须在相关分支目标中显式协调：${settings.requiredLocks.join(', ')}`;
-  }
+    planLines.push(`- 执行策略：${buildPlanExecutionPolicyLine(settings)}`);
 
-  if (input.nodesSummary && input.nodesSummary.length > 0) {
-    slots['topologySummary'] = input.nodesSummary
-      .map((n) => `- [${n.kind}] ${n.title} (${n.draft ? 'draft' : n.status}, id=${n.id})`)
-      .join('\n');
-  }
+    if (settings.requiredLocks.length > 0) {
+      slots['requiredLocks'] = `以下资源锁必须在相关分支目标中显式协调：${settings.requiredLocks.join(', ')}`;
+    }
 
-  if (input.anchorNode) {
-    slots['anchorNode'] =
-      `当前用户锚定节点：${input.anchorNode.title} (id=${input.anchorNode.id}, kind=${input.anchorNode.kind}, status=${input.anchorNode.draft ? 'draft' : input.anchorNode.status})。` +
-      `若使用 propose_branch 提出新分支，请通过 parentNodeId="${input.anchorNode.id}" 接在该节点之后。`;
+    const nonRootNodes = (input.nodesSummary ?? []).filter((n) => n.kind !== 'root');
+    if (nonRootNodes.length > 0) {
+      const nodeRows = nonRootNodes.map((n) => {
+        const mergePart = n.mergeStatus && n.mergeStatus !== 'idle' ? `, merge=${n.mergeStatus}` : '';
+        return `  - id=${n.id} | [${n.kind}] ${n.title} (${n.draft ? 'draft' : n.status}${mergePart})`;
+      });
+      planLines.push(`- 已有子节点（共 ${nonRootNodes.length} 个）：\n${nodeRows.join('\n')}`);
+    } else {
+      planLines.push('- 已有子节点：（当前仅 N0 根节点，尚无子工作节点）');
+    }
+
+    if (input.nodesSummary && input.nodesSummary.length > 0) {
+      slots['topologySummary'] = input.nodesSummary
+        .map((n) => `- [${n.kind}] ${n.title} (${n.draft ? 'draft' : n.status}, id=${n.id})`)
+        .join('\n');
+    }
+
+    if (input.anchorNode) {
+      slots['anchorNode'] =
+        `当前用户锚定节点：${input.anchorNode.title} (id=${input.anchorNode.id}, kind=${input.anchorNode.kind}, status=${input.anchorNode.draft ? 'draft' : input.anchorNode.status})。`;
+    }
+
+    slots['planContext'] = planLines.join('\n');
   }
 
   return { facets, slots };
@@ -331,18 +487,94 @@ function collectStaticAssetKeys(nodes: readonly PromptContributionNode[], out: S
   }
 }
 
+const MARKDOWN_CODE_SPAN_RE = /(```[\s\S]*?```|`[^`\r\n]+`)/g;
+
+function expandNonCodeSegment(
+  segment: string,
+  prompts: readonly PromptAssetLike[],
+  assistantName: string,
+  nodeId: string,
+  warningsOut: PromptHealthWarning[],
+  workspacePath?: string,
+): string {
+  let text = segment.replace(/\{\{\s*assistant\.name\s*\}\}/g, assistantName);
+  const refs = findDynamicPromptRefs(text);
+  if (refs.length > 0) {
+    let out = '';
+    let cursor = 0;
+    for (const m of refs) {
+      if (m.start > cursor) {
+        out += text.slice(cursor, m.start);
+      }
+      const single = expandDynamicPromptRefs(m.raw, prompts);
+      if (single.ok) {
+        out += single.value;
+      } else {
+        out += m.raw;
+        warningsOut.push({
+          code: 'broken_prompt_ref',
+          nodeId,
+          message: single.error.message,
+        });
+      }
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      out += text.slice(cursor);
+    }
+    text = out;
+  }
+  if (workspacePath) {
+    text = text.replace(/\{\{\s*workspace\.path\s*\}\}/g, workspacePath);
+  }
+  return text;
+}
+
 function expandBlockText(
   rawText: string,
   configSnapshot: ConfigSnapshot,
   assistantName: string,
+  nodeId: string,
+  warningsOut: PromptHealthWarning[],
   workspacePath?: string,
 ): string {
-  let text = rawText.replace(/\{\{\s*assistant\.name\s*\}\}/g, assistantName);
-  const exp = expandAgentPersona(text, configSnapshot, workspacePath ? { cwd: workspacePath } : undefined);
-  if (exp.ok) {
-    text = exp.value;
+  const prompts: PromptAssetLike[] = [...configSnapshot.assetsByKind.prompts.values()].map((p) => ({
+    id: p.id,
+    title: typeof p.meta?.['name'] === 'string' && p.meta['name'].trim() ? p.meta['name'].trim() : p.id,
+    content: p.content,
+    layer: p.layer,
+  }));
+
+  let out = '';
+  let lastIndex = 0;
+  MARKDOWN_CODE_SPAN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = MARKDOWN_CODE_SPAN_RE.exec(rawText);
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      out += expandNonCodeSegment(
+        rawText.slice(lastIndex, match.index),
+        prompts,
+        assistantName,
+        nodeId,
+        warningsOut,
+        workspacePath,
+      );
+    }
+    out += match[0];
+    lastIndex = match.index + match[0].length;
+    match = MARKDOWN_CODE_SPAN_RE.exec(rawText);
   }
-  return text.trim();
+  if (lastIndex < rawText.length) {
+    out += expandNonCodeSegment(
+      rawText.slice(lastIndex),
+      prompts,
+      assistantName,
+      nodeId,
+      warningsOut,
+      workspacePath,
+    );
+  }
+  return out.trim();
 }
 
 export interface AssembleAssistantPromptOptions {
@@ -369,8 +601,10 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
   const staticAssetKeys = new Set<string>();
   collectStaticAssetKeys(tree, staticAssetKeys);
 
-  // Add WorkType-bound prompt assets declaratively
-  const workTypeAssets = opts.workType?.promptAssets ?? [];
+  // Add WorkType-bound prompt assets declaratively (only in plan_root mode)
+  const interactionMode = opts.snapshot.facets['interactionMode'];
+  const workTypeAssets =
+    interactionMode === 'chat' || interactionMode === 'plan_node' ? [] : (opts.workType?.promptAssets ?? []);
   if (workTypeAssets.length > 0) {
     tree.push({
       id: 'group.worktype',
@@ -419,6 +653,7 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
   const trace: PromptTraceItem[] = [];
   const sectionsMeta: PromptPreviewSection[] = [];
   const sections: string[] = [];
+  const expansionWarnings: PromptHealthWarning[] = [];
 
   const headingFor = (node: PromptContributionNode, depth: number, body: string): string => {
     if (node.autoHeading !== true || !body) return body;
@@ -487,7 +722,14 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
         opts.configSnapshot.settings.assistant?.persona?.trim() ||
         opts.orchestrator?.persona.trim() ||
         DEFAULT_ASSISTANT_PERSONA;
-      const expanded = expandBlockText(rawPersona, opts.configSnapshot, assistantName, opts.workspacePath);
+      const expanded = expandBlockText(
+        rawPersona,
+        opts.configSnapshot,
+        assistantName,
+        node.id,
+        expansionWarnings,
+        opts.workspacePath,
+      );
       if (!expanded) {
         trace.push({
           id: node.id,
@@ -538,7 +780,14 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
         });
         return [];
       }
-      const expanded = expandBlockText(rawText, opts.configSnapshot, assistantName, opts.workspacePath);
+      const expanded = expandBlockText(
+        rawText,
+        opts.configSnapshot,
+        assistantName,
+        node.id,
+        expansionWarnings,
+        opts.workspacePath,
+      );
       const text = headingFor(node, depth, expanded);
       trace.push({
         id: node.id,
@@ -607,7 +856,14 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
       });
       return [];
     }
-    const expanded = expandBlockText(rawInline, opts.configSnapshot, assistantName, opts.workspacePath);
+    const expanded = expandBlockText(
+      rawInline,
+      opts.configSnapshot,
+      assistantName,
+      node.id,
+      expansionWarnings,
+      opts.workspacePath,
+    );
     const text = headingFor(node, depth, expanded);
     trace.push({
       id: node.id,
@@ -632,10 +888,11 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
   }
 
   const systemPrompt = sections.join('\n\n');
-  const warnings = validateContributionTree(
+  const treeWarnings = validateContributionTree(
     baseNodes,
     new Set(opts.configSnapshot.assetsByKind.prompts.keys()),
   );
+  const warnings = [...treeWarnings, ...expansionWarnings];
 
   return {
     ...(opts.caseId !== undefined ? { caseId: opts.caseId } : {}),

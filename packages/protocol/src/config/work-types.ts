@@ -4,10 +4,12 @@ import type { AssistMode, ConfigDiagnostic, ConfigLayer } from './types.js';
 
 export type LockPolicy = 'none' | 'advisory' | 'strict';
 export type GatePolicy = 'required' | 'optional' | 'none';
+export type AssistantInteractionMode = 'chat' | 'plan_root' | 'plan_node';
 
 export type FacetValue = string | boolean | number | null;
 
 export type KnownFacetKey =
+  | 'interactionMode'
   | 'scope'
   | 'workType'
   | 'isolation'
@@ -20,6 +22,7 @@ export type KnownFacetKey =
   | 'topologyEditAssist'
   | 'manualDrag'
   | 'autoConfirmDrafts'
+  | 'autoMergeToParentBranch'
   | 'leaseMounted'
   | 'engineId'
   | 'hasBrief'
@@ -40,6 +43,7 @@ export interface WorkExecutionSettings {
   readonly topologyEditAssist?: AssistMode;
   readonly manualDrag?: boolean;
   readonly autoConfirmDrafts: boolean;
+  readonly autoMergeToParentBranch?: boolean;
   readonly extraFacets?: Readonly<Record<string, FacetValue>>;
 }
 
@@ -54,6 +58,7 @@ export const DEFAULT_WORK_EXECUTION_SETTINGS: WorkExecutionSettings = {
   topologyEditAssist: 'off',
   manualDrag: false,
   autoConfirmDrafts: false,
+  autoMergeToParentBranch: true,
 };
 
 export interface WorkTypeConfig {
@@ -171,7 +176,12 @@ export interface PromptPreviewSection {
 }
 
 export interface PromptHealthWarning {
-  readonly code: 'missing_asset' | 'missing_persona' | 'missing_planning_prompt' | 'missing_roster';
+  readonly code:
+    | 'missing_asset'
+    | 'missing_persona'
+    | 'missing_planning_prompt'
+    | 'missing_roster'
+    | 'broken_prompt_ref';
   readonly nodeId?: string;
   readonly message: string;
 }
@@ -188,6 +198,12 @@ export const ASSISTANT_SLOT_META: readonly {
   readonly description: string;
   readonly defaultPrefix?: string;
 }[] = [
+  {
+    key: 'planContext',
+    label: '规划图与节点状态',
+    description: '当前 Plan 摘要、一行执行策略及已有节点（或当前独立子节点上下文）',
+    defaultPrefix: '## 当前规划图（Plan）状态',
+  },
   {
     key: 'workspaceContext',
     label: '工作区与配置环境',
@@ -250,7 +266,9 @@ export interface AssistantPromptPreview {
 }
 
 export interface AssistantPromptPreviewRequest {
+  readonly interactionMode?: AssistantInteractionMode;
   readonly caseId?: string;
+  readonly anchorNodeId?: string;
   readonly workspaceId?: WorkspaceId;
   readonly workTypeId?: string;
   readonly settings?: Partial<WorkExecutionSettings>;

@@ -417,6 +417,17 @@ export function WorkSettingsAndPromptPanel({
           <span>人工创建分支时默认跳过草稿确认（autoConfirmDrafts）</span>
         </label>
 
+        <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={draftSettings.autoMergeToParentBranch !== false}
+            onChange={(e) =>
+              setDraftSettings((prev) => ({ ...prev, autoMergeToParentBranch: e.target.checked }))
+            }
+          />
+          <span>子分支完成后自动排队合入规划图分支（autoMergeToParentBranch）</span>
+        </label>
+
         {/* Extensible Custom Facets */}
         <div className="col" style={{ gap: 6, paddingTop: 4, borderTop: '1px solid var(--border)' }}>
           <span className="muted" style={{ fontSize: 11.5 }}>
