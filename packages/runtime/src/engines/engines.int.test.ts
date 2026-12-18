@@ -385,4 +385,60 @@ describe('M1 external 4 engines & native driver integration', () => {
     expect(codexInv.args).toContain(mainGitDir);
     expect(codexInv.args).toContain('sandbox_permissions=["disk-full-read-access"]');
   });
+
+  it('fails instead of silently completing when CLI exits 0 with empty text after headless permission auto-deny', async () => {
+    const home = makeTmpDir();
+    const cwd = makeTmpDir();
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const blobs = new InMemoryBlobStore();
+
+    const script = [
+      `console.log(JSON.stringify({ event: 'init', conversation_id: 'agy-denied-1' }));`,
+      `console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, step_type: 'tool_call', tool_name: 'run_command', tool_args: { CommandLine: 'rg -n foo bar' }, tool_result: 'permission check failed', status: 'ERROR' } }));`,
+      `console.error('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.');`,
+      `console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'agy-denied-1', status: 'SUCCESS', response: '', usage: { input_tokens: 100, output_tokens: 10 } } }));`,
+    ].join('\n');
+
+    const driver = new ExternalCliDriver(
+      {
+        ...agyAdapter,
+        resolveLaunch: () => ({
+          command: process.execPath,
+          baseArgs: ['-e', script],
+          displayPath: process.execPath,
+        }),
+        buildInvocation: () => ({ args: [] }),
+      },
+      {
+        runtimeDir: home,
+        blobs,
+        getSnapshot: () => snap,
+      },
+    );
+
+    const out = await driver.runTurn(
+      {
+        runId: asRunId('run_denied'),
+        turnId: asTurnId('turn_denied'),
+        cwd,
+        model: 'default',
+        prompt: 'check lease',
+        session: { mode: 'new' },
+        permission: { mode: 'read_only' },
+        timeouts: { idleMs: 10_000, hardMs: 20_000 },
+      },
+      new AbortController().signal,
+      { write: () => {} },
+      { onSession: () => {} },
+    );
+
+    expect(out.kind).toBe('failed');
+    if (out.kind === 'failed') {
+      expect(out.error.code).toBe('ENGINE_EXIT_NONZERO');
+      expect(out.error.message).toContain('权限被自动拦截');
+      expect(
+        out.transcript?.parts.some((p) => p.kind === 'log' && p.text.includes('no output produced')),
+      ).toBe(true);
+    }
+  });
 });

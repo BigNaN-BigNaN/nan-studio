@@ -41,6 +41,9 @@ const MAX_STDERR_TAIL = 4096;
 const AUTH_ERROR_RE =
   /not\s+logged\s+in|unauthenticated|unauthorized|auth(?:entication)?\s+required|please\s+sign\s+in|sign\s+in\s+required|login\s+required|invalid[_\s-]?api[_\s-]?key|missing[_\s-]?api[_\s-]?key|api[_\s-]?key\s+(?:not\s+found|missing|invalid|required)|expired\s+token|\b401\b|\b403\b|未登录|请先登录|凭据已失效|缺少\s*api\s*key/i;
 
+const HEADLESS_DENIED_OR_EMPTY_RE =
+  /no\s+output\s+produced|auto-denied|cannot\s+prompt\s+for|permission\s+check\s+failed/i;
+
 export function isAuthErrorText(text: string): boolean {
   return AUTH_ERROR_RE.test(text);
 }
@@ -448,7 +451,7 @@ export class ExternalCliDriver implements EngineDriver {
         const text = chunk.toString('utf8');
         stderrTail = (stderrTail + text).slice(-MAX_STDERR_TAIL);
         for (const line of text.split(/\r?\n/)) {
-          if (line.length > 0) sink.write('log', line);
+          if (line.length > 0) parser.recordLog(line);
         }
       });
 
@@ -468,11 +471,12 @@ export class ExternalCliDriver implements EngineDriver {
           return;
         }
         const parsed = parser.buildResult();
+        const emptyText = !parsed.finalText.trim();
         const hasAuthFailure =
           isAuthErrorText(parsed.errorText ?? '') ||
           isAuthErrorText(stderrTail) ||
           (code !== 0 && isAuthErrorText(parsed.finalText));
-        if (parsed.isError || code !== 0 || (hasAuthFailure && !parsed.finalText.trim())) {
+        if (parsed.isError || code !== 0 || (hasAuthFailure && emptyText)) {
           finish({
             kind: 'failed',
             error: classifyExternalCliError(
@@ -482,6 +486,31 @@ export class ExternalCliDriver implements EngineDriver {
               stderrTail,
               parsed.finalText,
             ),
+            transcript: parsed.transcript,
+          });
+          return;
+        }
+        const hasHeadlessDenied = emptyText && HEADLESS_DENIED_OR_EMPTY_RE.test(stderrTail);
+        const hasToolErrorWithEmptyText =
+          emptyText && parsed.transcript.parts.some((p) => p.kind === 'tool' && p.status === 'error');
+        if (hasHeadlessDenied || hasToolErrorWithEmptyText) {
+          const detailLine =
+            stripAnsi(stderrTail)
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter((l) => l.length > 0 && !l.startsWith('warning:'))
+              .at(-1)
+              ?.slice(0, 260) ?? '';
+          const message = hasHeadlessDenied
+            ? `${this.adapter.label} 无头模式因权限被自动拦截而提前终止，未产生回复${detailLine ? `：${detailLine}` : ''}`
+            : `${this.adapter.label} 在工具调用失败后提前退出且未返回文本回复，请展开工具详情查看或重试`;
+          finish({
+            kind: 'failed',
+            error: makeError('ENGINE_EXIT_NONZERO', message, {
+              exitCode: code,
+              stderrTail,
+              emptyOutput: true,
+            }),
             transcript: parsed.transcript,
           });
           return;

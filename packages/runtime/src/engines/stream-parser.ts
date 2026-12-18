@@ -476,6 +476,12 @@ export class UnifiedStreamParser {
     }
   }
 
+  recordLog(line: string): void {
+    if (line.length === 0) return;
+    this.parts.push({ kind: 'log', stream: 'stderr', text: line });
+    this.sink.write('log', line);
+  }
+
   private emitText(text: string, lineSeparated = true): void {
     if (lineSeparated) {
       this.textChunks.push(text);

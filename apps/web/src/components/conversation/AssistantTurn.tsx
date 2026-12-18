@@ -152,6 +152,10 @@ export function AssistantTurn({
     return hit ? hit[0] : null;
   }, [aliases, turn.model]);
 
+  const hasTextOutput = segments.some(
+    (s) => s.kind === 'part' && s.part.kind === 'text' && s.part.text.trim().length > 0,
+  );
+
   const hasRenderableBody = segments.some(
     (s) =>
       s.kind === 'tool' ||
@@ -263,6 +267,21 @@ export function AssistantTurn({
               <strong>失败原因（{turn.error.code}）</strong>
             </div>
             <div>{turn.error.message}</div>
+          </div>
+        </div>
+      )}
+
+      {turn.status === 'completed' && !hasTextOutput && !turn.summary && (
+        <div className="notice-banner warning" data-testid="chat-turn-empty-reply" style={{ marginTop: 8 }}>
+          <div className="col" style={{ gap: 4 }}>
+            <div className="row">
+              <IconAlertTriangle />
+              <strong>本轮未产生文本回复</strong>
+            </div>
+            <div>
+              引擎已结束运行但未返回正文（常见于工具调用失败或无头模式权限被拦截）。可展开上方工具结果或
+              stderr 日志查看详情，或重新发送指令。
+            </div>
           </div>
         </div>
       )}
