@@ -327,7 +327,14 @@ export const leaseDecider: Decider<
       }
 
       case 'ws_op.mounted': {
-        if (state.status !== 'mounting' && state.status !== 'mounted') return ok([]);
+        if (
+          state.status !== 'mounting' &&
+          state.status !== 'mounted' &&
+          state.status !== 'landing' &&
+          state.status !== 'syncing'
+        ) {
+          return ok([]);
+        }
         if (sig.ok) {
           return ok([
             makeEnv(
@@ -337,6 +344,9 @@ export const leaseDecider: Decider<
               ctx,
             ),
           ]);
+        }
+        if (state.status !== 'mounting' && state.status !== 'mounted') {
+          return ok([]);
         }
         return ok([
           makeEnv(
@@ -543,7 +553,13 @@ export const leaseDecider: Decider<
   rehydrate(state): readonly LeaseEffect[] {
     if (state.status === 'released') return [];
     const effects: LeaseEffect[] = [];
-    if (state.status === 'mounted' || state.status === 'conflict' || state.status === 'blocked') {
+    if (
+      state.status === 'mounted' ||
+      state.status === 'conflict' ||
+      state.status === 'blocked' ||
+      state.status === 'landing' ||
+      state.status === 'syncing'
+    ) {
       if (!state.parent) {
         effects.push({
           kind: 'lock_request',
@@ -560,18 +576,23 @@ export const leaseDecider: Decider<
         workspaceId: state.workspaceId,
         strategy: state.strategy,
       });
-    } else if (
-      state.status === 'mounting' ||
-      state.status === 'syncing' ||
-      state.status === 'landing' ||
-      state.status === 'releasing'
-    ) {
+    } else if (state.status === 'mounting') {
       effects.push({
         kind: 'ws_op',
         op: 'verify',
         leaseId: state.id,
         workspaceId: state.workspaceId,
         strategy: state.strategy,
+      });
+    } else if (state.status === 'releasing') {
+      effects.push({
+        kind: 'ws_op',
+        op: 'release',
+        leaseId: state.id,
+        workspaceId: state.workspaceId,
+        strategy: state.strategy,
+        dirty: 'discard',
+        deleteBranch: true,
       });
     } else if (state.status === 'waiting_slot') {
       effects.push({

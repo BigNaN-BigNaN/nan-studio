@@ -275,4 +275,107 @@ describe('leaseDecider (T0)', () => {
     expect(blockedBypassLand.ok).toBe(false);
     if (!blockedBypassLand.ok) expect(blockedBypassLand.error.code).toBe('TARGET_BRANCH_LOCKED');
   });
+
+  it('rehydrates landing/syncing back to mounted (clearing landing) and finishes releasing to released', () => {
+    const ctx = makeCtx();
+    const mount = {
+      effectiveCwd: '/wt/recover',
+      repos: [{ relPath: '.', worktreePath: '/wt/recover', branch: 'nan/recover', baseCommit: 'abc' }],
+    };
+
+    // 1. Mount lease and enter landing state
+    let s = step(
+      leaseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.mount',
+          leaseId: asLeaseId('l_rec'),
+          owner: { kind: 'work', workId: asWorkId('w_rec') },
+          workspaceId: asWorkspaceId('ws1'),
+        },
+      },
+      ctx,
+    );
+    s = step(s, { source: 'signal', signal: { type: 'lock.granted', bucket: 'slot:ws1' as never } }, ctx);
+    s = step(s, { source: 'signal', signal: { type: 'ws_op.mounted', ok: true, mount } }, ctx);
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.land',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          style: 'merge',
+          releaseAfter: true,
+        },
+      },
+      ctx,
+    );
+    expect(s.status).toBe('landing');
+    expect(s.landing).toBeDefined();
+
+    // landing rehydrate -> lock_request(reclaim: true) followed by ws_op: verify
+    const landingEffects = leaseDecider.rehydrate?.(s) ?? [];
+    expect(landingEffects).toHaveLength(2);
+    expect(landingEffects[0]).toMatchObject({ kind: 'lock_request', reclaim: true });
+    expect(landingEffects[1]).toMatchObject({ kind: 'ws_op', op: 'verify' });
+
+    // ws_op.mounted(ok: true) recovers landing -> mounted and clears landing
+    const recoveredFromLanding = step(
+      s,
+      { source: 'signal', signal: { type: 'ws_op.mounted', ok: true, mount } },
+      ctx,
+    );
+    expect(recoveredFromLanding.status).toBe('mounted');
+    expect(recoveredFromLanding.landing).toBeUndefined();
+
+    // 2. syncing state rehydrate + ws_op.mounted(ok: true) -> mounted and clears stale landing
+    const syncingState: LeaseState = {
+      ...s,
+      status: 'syncing',
+    };
+    const syncingEffects = leaseDecider.rehydrate?.(syncingState) ?? [];
+    expect(syncingEffects).toHaveLength(2);
+    expect(syncingEffects[0]).toMatchObject({ kind: 'lock_request', reclaim: true });
+    expect(syncingEffects[1]).toMatchObject({ kind: 'ws_op', op: 'verify' });
+
+    const recoveredFromSyncing = step(
+      syncingState,
+      { source: 'signal', signal: { type: 'ws_op.mounted', ok: true, mount } },
+      ctx,
+    );
+    expect(recoveredFromSyncing.status).toBe('mounted');
+    expect(recoveredFromSyncing.landing).toBeUndefined();
+
+    // 3. releasing state rehydrate -> ws_op: release(dirty: 'discard', deleteBranch: true) -> released
+    const releasingState = step(
+      recoveredFromLanding,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.release',
+          leaseId: recoveredFromLanding.id,
+          seenSeq: recoveredFromLanding.lastSeq,
+        },
+      },
+      ctx,
+    );
+    expect(releasingState.status).toBe('releasing');
+
+    const releasingEffects = leaseDecider.rehydrate?.(releasingState) ?? [];
+    expect(releasingEffects).toHaveLength(1);
+    expect(releasingEffects[0]).toMatchObject({
+      kind: 'ws_op',
+      op: 'release',
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+
+    const releasedState = step(releasingState, { source: 'signal', signal: { type: 'ws_op.released' } }, ctx);
+    expect(releasedState.status).toBe('released');
+    expect(releasedState.mount).toBeUndefined();
+    expect(releasedState.landing).toBeUndefined();
+  });
 });

@@ -1,6 +1,8 @@
 import type { EngineId, Part, TurnRecord } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
 import { IconAlertTriangle } from '../Icons.js';
+import { DecisionCard } from './DecisionCard.js';
+import { extractFallbackDecisionOptions } from './decisionReply.js';
 import { coalesceParts, groupTurnParts } from './groupTurnParts.js';
 import { MarkdownView } from './MarkdownView.js';
 import {
@@ -26,14 +28,26 @@ export interface AssistantTurnProps {
   readonly parts: readonly Part[];
   readonly aliases?: Readonly<Record<string, string>>;
   readonly parseOrchestratorOutput?: boolean;
+  readonly compact?: boolean;
+  readonly isLatestTurn?: boolean;
+  readonly nextUserReply?: string;
+  readonly onQuickReply?: (text: string) => void | Promise<void>;
 }
 
 function OrchestratorPlanView({
   plan,
   isStreaming,
+  compact = false,
+  isActiveDecision = false,
+  nextUserReply,
+  onQuickReply,
 }: {
   readonly plan: ParsedOrchestratorPlan;
   readonly isStreaming: boolean;
+  readonly compact?: boolean;
+  readonly isActiveDecision?: boolean;
+  readonly nextUserReply?: string;
+  readonly onQuickReply?: (text: string) => void | Promise<void>;
 }) {
   const showSummaryBanner = Boolean(
     plan.summary && (plan.actions.length > 0 || plan.replies.length === 0 || plan.streaming),
@@ -108,7 +122,42 @@ function OrchestratorPlanView({
 
       {plan.trailingProse && <MarkdownView text={plan.trailingProse} isStreaming={isStreaming} />}
 
-      {!plan.streaming && (
+      {(() => {
+        const seenDec = new Map<string, number>();
+        return plan.decisions.map((dec) => {
+          const base = dec.prompt.slice(0, 24);
+          const count = (seenDec.get(base) ?? 0) + 1;
+          seenDec.set(base, count);
+          return (
+            <DecisionCard
+              key={`dec-${base}-${count}`}
+              request={dec}
+              isActive={isActiveDecision}
+              {...(nextUserReply !== undefined ? { nextUserReply } : {})}
+              {...(onQuickReply ? { onSubmit: onQuickReply } : {})}
+            />
+          );
+        });
+      })()}
+
+      {!plan.streaming &&
+        plan.decisions.length === 0 &&
+        plan.actions.length === 0 &&
+        plan.replies.length > 0 &&
+        (() => {
+          const fallbackOpts = extractFallbackDecisionOptions(plan.replies.join('\n\n'));
+          if (fallbackOpts.length < 2) return null;
+          return (
+            <DecisionCard
+              request={{ prompt: '请选择推进方案', options: fallbackOpts }}
+              isActive={isActiveDecision}
+              {...(nextUserReply !== undefined ? { nextUserReply } : {})}
+              {...(onQuickReply ? { onSubmit: onQuickReply } : {})}
+            />
+          );
+        })()}
+
+      {!plan.streaming && !compact && (
         <details className="ns-conv-context-fold ns-orch-raw-fold" data-testid="orchestrator-raw-json-fold">
           <summary>查看原始规划 JSON</summary>
           <pre className="ns-conv-context-pre">{plan.rawJson}</pre>
@@ -124,9 +173,16 @@ export function AssistantTurn({
   parts,
   aliases,
   parseOrchestratorOutput = false,
+  compact = false,
+  isLatestTurn = true,
+  nextUserReply,
+  onQuickReply,
 }: AssistantTurnProps) {
   const [copied, setCopied] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
   const isStreaming = turn.status === 'running';
+  const isActiveDecision =
+    isLatestTurn && !isStreaming && turn.status !== 'failed' && turn.status !== 'aborted';
 
   const segments = useMemo(() => groupTurnParts(parts), [parts]);
 
@@ -165,6 +221,17 @@ export function AssistantTurn({
       (s.part.kind === 'text' && s.part.text.trim().length > 0),
   );
 
+  const rawPlanJsonForDetail = useMemo(() => {
+    if (!parseOrchestratorOutput || isStreaming) return null;
+    for (const seg of segments) {
+      if (seg.kind === 'part' && seg.part.kind === 'text' && seg.part.text.trim()) {
+        const parsedPlan = parseOrchestratorPlanText(seg.part.text, { isStreaming: false });
+        if (parsedPlan) return parsedPlan.rawJson;
+      }
+    }
+    return null;
+  }, [segments, parseOrchestratorOutput, isStreaming]);
+
   const handleCopyReply = () => {
     if (!replyTextForCopy) return;
     const markCopied = () => {
@@ -178,50 +245,100 @@ export function AssistantTurn({
 
   return (
     <div
-      className="ns-conv-bubble ns-conv-assistant"
+      className={`ns-conv-bubble ns-conv-assistant${compact ? ' is-compact' : ''}`}
       data-testid="conv-assistant-turn"
       data-cm-role="assistant"
     >
-      <div className="ns-conv-turn-head">
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <strong>智能体</strong>
-          <span className="pill accent mono">{engine}</span>
-          <span className="pill mono" title={aliasHint ? `✦ ${aliasHint} → ${turn.model}` : turn.model}>
-            {turn.model}
-          </span>
-        </div>
+      {!compact ? (
+        <div className="ns-conv-turn-head">
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <strong>智能体</strong>
+            <span className="pill accent mono">{engine}</span>
+            <span className="pill mono" title={aliasHint ? `✦ ${aliasHint} → ${turn.model}` : turn.model}>
+              {turn.model}
+            </span>
+          </div>
 
-        <div className="row" style={{ gap: 6 }}>
-          <span
-            className={`pill ${
-              turn.status === 'completed'
-                ? 'green'
-                : turn.status === 'failed'
-                  ? 'red'
-                  : turn.status === 'aborted'
-                    ? 'yellow'
-                    : 'accent'
-            }`}
-          >
-            {TURN_STATUS_LABELS[turn.status] ?? turn.status}
-          </span>
-          <button
-            type="button"
-            className="ns-conv-copy-btn"
-            data-testid={`conv-copy-turn-${turn.turnId}`}
-            disabled={!replyTextForCopy}
-            onClick={handleCopyReply}
-          >
-            {copied ? '已复制' : '复制回复'}
-          </button>
+          <div className="row" style={{ gap: 6 }}>
+            <span
+              className={`pill ${
+                turn.status === 'completed'
+                  ? 'green'
+                  : turn.status === 'failed'
+                    ? 'red'
+                    : turn.status === 'aborted'
+                      ? 'yellow'
+                      : 'accent'
+              }`}
+            >
+              {TURN_STATUS_LABELS[turn.status] ?? turn.status}
+            </span>
+            <button
+              type="button"
+              className="ns-conv-copy-btn"
+              data-testid={`conv-copy-turn-${turn.turnId}`}
+              disabled={!replyTextForCopy}
+              onClick={handleCopyReply}
+            >
+              {copied ? '已复制' : '复制回复'}
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        !isStreaming && (
+          <div className="ns-conv-compact-actions" data-testid={`conv-compact-actions-${turn.turnId}`}>
+            <button
+              type="button"
+              className="ns-conv-compact-action-btn"
+              data-testid={`conv-copy-turn-${turn.turnId}`}
+              disabled={!replyTextForCopy}
+              onClick={handleCopyReply}
+            >
+              {copied ? '已复制' : '复制'}
+            </button>
+            <button
+              type="button"
+              className="ns-conv-compact-action-btn"
+              aria-expanded={detailOpen}
+              onClick={() => setDetailOpen((v) => !v)}
+            >
+              {detailOpen ? '收起详情' : '详情'}
+            </button>
+          </div>
+        )
+      )}
+
+      {compact && detailOpen && !isStreaming && (
+        <div className="ns-conv-compact-detail" data-testid={`conv-compact-detail-${turn.turnId}`}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <span className="pill accent mono">{engine}</span>
+            <span className="pill mono">{turn.model}</span>
+            <span className="pill">{TURN_STATUS_LABELS[turn.status] ?? turn.status}</span>
+            {turn.usage && (
+              <span className="mono muted" style={{ fontSize: 11 }}>
+                Token：{turn.usage.inputTokens ?? 0} / {turn.usage.outputTokens ?? 0}
+                {turn.usage.totalTokens !== undefined ? ` (${turn.usage.totalTokens})` : ''}
+              </span>
+            )}
+          </div>
+          {rawPlanJsonForDetail && <pre className="ns-conv-context-pre">{rawPlanJsonForDetail}</pre>}
+        </div>
+      )}
+
+      {compact && isStreaming && (
+        <div className="ns-conv-compact-streaming-hint" data-testid="conv-compact-streaming-hint">
+          <span className="ns-conv-compact-dot" aria-hidden="true" />
+          <span>思考与规划中…</span>
+        </div>
+      )}
 
       <div className="ns-conv-turn-body col">
         {segments.map((seg, idx) => {
           const segKey = `${turn.turnId}-seg-${idx}`;
           if (seg.kind === 'tool_group') {
-            return <ToolGroupCard key={segKey} tools={seg.tools} isStreaming={isStreaming} />;
+            return (
+              <ToolGroupCard key={segKey} tools={seg.tools} isStreaming={isStreaming} compact={compact} />
+            );
           }
           if (seg.kind === 'tool') {
             return <ToolCard key={`${segKey}-${seg.tool.id}`} tool={seg.tool} />;
@@ -235,7 +352,33 @@ export function AssistantTurn({
             if (parseOrchestratorOutput) {
               const parsedPlan = parseOrchestratorPlanText(p.text, { isStreaming });
               if (parsedPlan) {
-                return <OrchestratorPlanView key={segKey} plan={parsedPlan} isStreaming={isStreaming} />;
+                return (
+                  <OrchestratorPlanView
+                    key={segKey}
+                    plan={parsedPlan}
+                    isStreaming={isStreaming}
+                    compact={compact}
+                    isActiveDecision={isActiveDecision}
+                    {...(nextUserReply !== undefined ? { nextUserReply } : {})}
+                    {...(onQuickReply ? { onQuickReply } : {})}
+                  />
+                );
+              }
+              if (!isStreaming) {
+                const fallbackOpts = extractFallbackDecisionOptions(p.text);
+                if (fallbackOpts.length >= 2) {
+                  return (
+                    <div key={segKey} className="col" style={{ gap: 8 }}>
+                      <MarkdownView text={p.text} isStreaming={false} />
+                      <DecisionCard
+                        request={{ prompt: '请选择推进方案', options: fallbackOpts }}
+                        isActive={isActiveDecision}
+                        {...(nextUserReply !== undefined ? { nextUserReply } : {})}
+                        {...(onQuickReply ? { onSubmit: onQuickReply } : {})}
+                      />
+                    </div>
+                  );
+                }
               }
             }
             return <MarkdownView key={segKey} text={p.text} isStreaming={isStreaming} />;
@@ -286,7 +429,7 @@ export function AssistantTurn({
         </div>
       )}
 
-      {turn.usage && (
+      {!compact && turn.usage && (
         <div className="mono muted ns-conv-usage">
           Token：输入 {turn.usage.inputTokens ?? 0} / 输出 {turn.usage.outputTokens ?? 0}
           {turn.usage.totalTokens !== undefined ? ` / 合计 ${turn.usage.totalTokens}` : ''}

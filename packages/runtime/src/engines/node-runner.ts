@@ -35,23 +35,46 @@ export class DefaultNodeRunner implements NodeRunner {
     }
 
     if (exec.kind === 'sys_op') {
-      const ws = this.resolveWorkspace();
-      const cwd = ws?.rootPath ?? process.cwd();
+      const cwd = this.resolveCwd(req.cwd);
       if (exec.op === 'proc.shellExec') {
         const command = typeof exec.args['command'] === 'string' ? exec.args['command'] : '';
-        const res = await proc.shellExec({ command, cwd });
+        let streamedStdout = '';
+        let streamedStderr = '';
+        const res = await proc.shellExec({
+          command,
+          cwd,
+          signal,
+          onOutput: (chunk) => {
+            if (chunk.data.length === 0) return;
+            if (chunk.stream === 'stdout') {
+              streamedStdout += chunk.data;
+            } else {
+              streamedStderr += chunk.data;
+            }
+            sink.write('text', chunk.data);
+          },
+        });
         if (!res.ok) {
+          writeMissingOutput(sink, streamedStdout, res.data?.stdout);
+          writeMissingOutput(sink, streamedStderr, res.data?.stderr);
+          if (signal.aborted || res.status === 'aborted') {
+            return { kind: 'aborted' };
+          }
           return {
             kind: 'failed',
-            error: makeError('NODE_EXECUTION_FAILED', res.message ?? 'shellExec failed'),
+            error: makeError('NODE_EXECUTION_FAILED', formatShellFailureMessage(res)),
           };
         }
         const out = res.data?.stdout ?? '';
-        sink.write('text', out);
+        writeMissingOutput(sink, streamedStdout, out);
+        writeMissingOutput(sink, streamedStderr, res.data?.stderr);
         return { kind: 'completed', output: { summary: out.slice(0, 2000) } };
       }
       if (exec.op === 'git.status') {
-        const res = await git.status({ repo: cwd });
+        const res = await git.status({ repo: cwd, signal });
+        if (signal.aborted || res.status === 'aborted') {
+          return { kind: 'aborted' };
+        }
         if (!res.ok) {
           return {
             kind: 'failed',
@@ -67,7 +90,11 @@ export class DefaultNodeRunner implements NodeRunner {
           repo: cwd,
           left: { kind: 'commit', sha: 'HEAD' },
           right: { kind: 'worktree', cwd },
+          signal,
         });
+        if (signal.aborted || res.status === 'aborted') {
+          return { kind: 'aborted' };
+        }
         if (!res.ok) {
           return {
             kind: 'failed',
@@ -104,8 +131,7 @@ export class DefaultNodeRunner implements NodeRunner {
       ...(agent ? { agent } : {}),
     });
 
-    const ws = this.resolveWorkspace();
-    const cwd = ws?.rootPath ?? process.cwd();
+    const cwd = this.resolveCwd(req.cwd);
     const model = exec.overrides?.model ?? agent?.model ?? 'default';
     const permission: PermissionPolicy = exec.overrides?.permission ?? agent?.permission ?? { mode: 'auto' };
     const idleSec = exec.overrides?.timeouts?.idleSec ?? agent?.timeouts.idleSec ?? 1800;
@@ -166,6 +192,13 @@ export class DefaultNodeRunner implements NodeRunner {
     }
   }
 
+  private resolveCwd(reqCwd?: string): string {
+    if (reqCwd !== undefined && reqCwd.trim().length > 0) {
+      return reqCwd;
+    }
+    return this.resolveWorkspace()?.rootPath ?? process.cwd();
+  }
+
   private resolveWorkspace(): WorkspaceConfig | undefined {
     const defId = this.opts.compileEnv.getDefaultWorkspaceId();
     if (defId) return this.opts.compileEnv.getWorkspace(defId);
@@ -173,4 +206,38 @@ export class DefaultNodeRunner implements NodeRunner {
     const firstId = Object.keys(env.workspaces)[0];
     return firstId ? this.opts.compileEnv.getWorkspace(asWorkspaceId(firstId)) : undefined;
   }
+}
+
+const SHELL_ERROR_TAIL_MAX_CHARS = 2000;
+
+function writeMissingOutput(sink: StreamSink, streamed: string, full: string | undefined): void {
+  if (!full || full.length === 0) return;
+  if (streamed.length === 0) {
+    sink.write('text', full);
+    return;
+  }
+  if (full === streamed) return;
+  if (full.startsWith(streamed)) {
+    const rest = full.slice(streamed.length);
+    if (rest.length > 0) sink.write('text', rest);
+    return;
+  }
+  if (full.length > streamed.length) {
+    sink.write('text', full);
+  }
+}
+
+function formatShellFailureMessage(res: Awaited<ReturnType<typeof proc.shellExec>>): string {
+  const base = res.message ?? 'shellExec failed';
+  const exitCode = res.data?.exitCode ?? res.diagnostics?.exitCode;
+  const header =
+    exitCode !== undefined && exitCode !== null && !base.includes(String(exitCode))
+      ? `${base} (exit code ${exitCode})`
+      : base;
+  const rawTail =
+    res.diagnostics?.stderrTail?.trim() || res.data?.stderr?.trim() || res.data?.stdout?.trim() || '';
+  if (!rawTail) return header;
+  const tail =
+    rawTail.length > SHELL_ERROR_TAIL_MAX_CHARS ? rawTail.slice(-SHELL_ERROR_TAIL_MAX_CHARS) : rawTail;
+  return `${header}\n${tail}`;
 }

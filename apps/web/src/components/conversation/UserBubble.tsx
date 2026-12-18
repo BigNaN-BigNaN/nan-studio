@@ -8,6 +8,7 @@ export interface UserBubbleProps {
   readonly text?: string;
   readonly images?: readonly Attachment[];
   readonly getBlobUrl?: (sha256: string) => string;
+  readonly compact?: boolean;
 }
 
 const defaultGetBlobUrl = (sha256: string) => `/api/blobs/${encodeURIComponent(sha256)}`;
@@ -34,6 +35,7 @@ export function UserBubble({
   text,
   images,
   getBlobUrl = defaultGetBlobUrl,
+  compact = false,
 }: UserBubbleProps) {
   const [preview, setPreview] = useState<Attachment | null>(null);
   const parsed = parseCasePromptText(text);
@@ -49,11 +51,17 @@ export function UserBubble({
 
   return (
     <>
-      <div className="ns-conv-bubble ns-conv-user" data-testid="conv-user-bubble" data-cm-role="user">
-        <div className="ns-conv-turn-head">
-          <strong>你 · 第 {index} 轮</strong>
-          <span className="pill mono">{session === 'resumed' ? '续聊' : '新会话'}</span>
-        </div>
+      <div
+        className={`ns-conv-bubble ns-conv-user${compact ? ' is-compact' : ''}`}
+        data-testid="conv-user-bubble"
+        data-cm-role="user"
+      >
+        {!compact && (
+          <div className="ns-conv-turn-head">
+            <strong>你 · 第 {index} 轮</strong>
+            <span className="pill mono">{session === 'resumed' ? '续聊' : '新会话'}</span>
+          </div>
+        )}
         {images && images.length > 0 && (
           <div className="ns-conv-user-images" data-testid="conv-user-images">
             {keyAttachments(images).map(({ att, key, order }) => (

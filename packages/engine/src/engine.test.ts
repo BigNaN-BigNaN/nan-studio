@@ -4,6 +4,7 @@ import {
   asAgentId,
   asAgentRef,
   asCaseId,
+  asLeaseId,
   asNodeId,
   asRunId,
   asTurnId,
@@ -1606,5 +1607,295 @@ describe('StudioEngine (T1)', () => {
         expect(relWork.value.goal).toContain('target_direct');
       }
     }
+  });
+
+  it('transitions lease from landing to blocked with INTERNAL_ERROR when workspaceOps.land throws', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(9000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    const wsId = asWorkspaceId('ws_land_throw');
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'LandThrowWS',
+            rootPath: '/repo-land-throw',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'LandThrowWS',
+              rootPath: '/repo-land-throw',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 9000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => ({
+          ok: true as const,
+          value: {
+            effectiveCwd: `/repo-land-throw/.worktrees/${req.leaseId}`,
+            repos: [
+              {
+                relPath: '.',
+                worktreePath: `/repo-land-throw/.worktrees/${req.leaseId}`,
+                branch: `work/${req.leaseId}`,
+                baseCommit: 'abc123',
+                baseBranch: 'main',
+                targetBranch: 'main',
+              },
+            ],
+          },
+        }),
+        sync: async () => {
+          throw new Error('sync exploded');
+        },
+        land: async () => {
+          throw new Error('land exploded');
+        },
+        abortLanding: async () => {},
+        release: async () => {
+          throw new Error('release exploded');
+        },
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    const leaseId = asLeaseId('l_land_throw');
+    await engine.client.dispatch({
+      type: 'lease.mount',
+      leaseId,
+      owner: { kind: 'work', workId: asWorkId('w_land_throw') },
+      workspaceId: wsId,
+      strategy: 'worktree',
+      targetBranch: 'main',
+    });
+    await flushMicrotasks(12);
+
+    const mountedRes = await engine.client.getLease(leaseId);
+    expect(mountedRes.ok).toBe(true);
+    if (!mountedRes.ok) return;
+    expect(mountedRes.value.status).toBe('mounted');
+
+    await engine.client.dispatch({
+      type: 'lease.land',
+      leaseId,
+      seenSeq: mountedRes.value.lastSeq,
+      style: 'merge',
+      targetBranch: 'main',
+    });
+    await flushMicrotasks(12);
+
+    const blockedRes = await engine.client.getLease(leaseId);
+    expect(blockedRes.ok).toBe(true);
+    if (!blockedRes.ok) return;
+    expect(blockedRes.value.status).toBe('blocked');
+    expect(blockedRes.value.error?.code).toBe('INTERNAL_ERROR');
+    expect(blockedRes.value.error?.message).toContain('land exploded');
+    expect(blockedRes.value.landing?.blockedError?.code).toBe('INTERNAL_ERROR');
+    expect(blockedRes.value.landing?.blockedError?.message).toContain('land exploded');
+
+    // Also verify release throwing still transitions lease to released instead of getting stuck
+    await engine.client.dispatch({
+      type: 'lease.release',
+      leaseId,
+      seenSeq: blockedRes.value.lastSeq,
+      dirty: 'discard',
+    });
+    await flushMicrotasks(12);
+
+    const releasedRes = await engine.client.getLease(leaseId);
+    expect(releasedRes.ok).toBe(true);
+    if (releasedRes.ok) {
+      expect(releasedRes.value.status).toBe('released');
+    }
+  });
+
+  it('forwards mounted worktree cwd to nodeRunner.execute for run_node effects', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(7000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    const wsId = asWorkspaceId('ws_wt_run_node');
+
+    const executedReqs: { readonly nodeId: string; readonly cwd?: string }[] = [];
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'WtRunNodeWS',
+            rootPath: '/repo-wt',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'WtRunNodeWS',
+              rootPath: '/repo-wt',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: {
+        async execute(req, _signal, sink) {
+          executedReqs.push({ nodeId: req.nodeId, ...(req.cwd !== undefined ? { cwd: req.cwd } : {}) });
+          sink.write('text', `ran ${req.nodeId} in ${req.cwd ?? 'unset'}`);
+          return { kind: 'completed', output: { summary: 'ok' } };
+        },
+      },
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 7000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => ({
+          ok: true as const,
+          value: {
+            effectiveCwd: `/repo-wt/.worktrees/${req.leaseId}`,
+            repos: [
+              {
+                relPath: '.',
+                worktreePath: `/repo-wt/.worktrees/${req.leaseId}`,
+                branch: `work/${req.leaseId}`,
+                baseCommit: 'abc123',
+                baseBranch: 'main',
+                targetBranch: 'main',
+              },
+            ],
+          },
+        }),
+        sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/repo-wt', repos: [] } }),
+        land: async () => ({ ok: true as const }),
+        abortLanding: async () => {},
+        release: async () => {},
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    const wid = asWorkId('w_wt_run_node');
+    const createRes = await engine.client.dispatch({
+      type: 'work.create',
+      workId: wid,
+      workspaceId: wsId,
+      title: 'Worktree sys_op test',
+      goal: 'Run sys_op inside worktree',
+      source: {
+        kind: 'document',
+        document: {
+          schemaVersion: 1,
+          id: 'doc_wt_sysop',
+          name: 'WT SysOp',
+          profile: 'lite',
+          nodes: [
+            { id: 'start', kind: 'start', name: 'Start' },
+            {
+              id: 'check_explicit',
+              kind: 'task',
+              name: 'Check Explicit WS',
+              workspace: wsId,
+              autoMount: true,
+              executor: { kind: 'sys_op', op: 'proc.shellExec', args: { command: 'echo hi' } },
+            },
+            {
+              id: 'check_fallback',
+              kind: 'task',
+              name: 'Check Fallback WS',
+              executor: { kind: 'sys_op', op: 'proc.shellExec', args: { command: 'echo bye' } },
+            },
+            { id: 'end', kind: 'end', name: 'End' },
+          ],
+          edges: [
+            { id: 'e1', from: 'start', to: 'check_explicit' },
+            { id: 'e2', from: 'check_explicit', to: 'check_fallback' },
+            { id: 'e3', from: 'check_fallback', to: 'end' },
+          ],
+        },
+      },
+    });
+    expect(createRes.ok).toBe(true);
+
+    await engine.client.dispatch({ type: 'work.start', workId: wid });
+    await flushMicrotasks(20);
+
+    const workRes = await engine.client.getWork(wid);
+    expect(workRes.ok).toBe(true);
+    if (!workRes.ok) return;
+    expect(workRes.value.status).toBe('completed');
+
+    const boundCwd = workRes.value.workspaces[wsId]?.cwd;
+    expect(boundCwd).toMatch(/^\/repo-wt\/\.worktrees\//);
+    expect(executedReqs).toEqual([
+      { nodeId: 'check_explicit', cwd: boundCwd },
+      { nodeId: 'check_fallback', cwd: boundCwd },
+    ]);
   });
 });

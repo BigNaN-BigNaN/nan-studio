@@ -176,7 +176,7 @@ export function detectPackageManagerInstallSpec(
     default: {
       const detectedPrefix = detectNpmInstallPrefix(realPath);
       const prefixArgs = detectedPrefix ? ['--prefix', detectedPrefix] : [];
-      args = ['install', '-g', pkgSpec, ...prefixArgs, ...registryArgs];
+      args = ['install', '-g', pkgSpec, '--prefer-online', ...prefixArgs, ...registryArgs];
       break;
     }
   }

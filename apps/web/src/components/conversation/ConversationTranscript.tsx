@@ -1,6 +1,7 @@
 import type { EngineId, Part, StreamFrame, Transcript, TurnRecord } from '@nan-studio/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AssistantTurn } from './AssistantTurn.js';
+import { unwrapUserReplyText } from './decisionReply.js';
 import { normalizeLiveParts } from './normalizeLiveParts.js';
 import { UserBubble } from './UserBubble.js';
 
@@ -13,6 +14,8 @@ export interface ConversationTranscriptProps {
   readonly aliases?: Readonly<Record<string, string>>;
   readonly emptyHint?: string;
   readonly parseOrchestratorOutput?: boolean;
+  readonly compact?: boolean;
+  readonly onQuickReply?: (text: string) => void | Promise<void>;
 }
 
 const PIN_RELEASE_THRESHOLD_PX = 48;
@@ -27,6 +30,8 @@ export function ConversationTranscript({
   aliases,
   emptyHint = '会话已就绪，请在下方输入问题或指令开始第一轮对话（同会话后续轮次将自动续聊）。',
   parseOrchestratorOutput = false,
+  compact = false,
+  onQuickReply,
 }: ConversationTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
@@ -69,7 +74,7 @@ export function ConversationTranscript({
   }, [turns.length, lastTurnFramesLen, scrollSignal]);
 
   return (
-    <div className="ns-conv-root">
+    <div className={`ns-conv-root${compact ? ' is-compact' : ''}`}>
       <div ref={scrollRef} className="ns-conv-scroll" data-testid="chat-messages" onScroll={handleScroll}>
         {turns.length === 0 && (
           <div className="muted" style={{ padding: 12 }}>
@@ -77,11 +82,15 @@ export function ConversationTranscript({
           </div>
         )}
 
-        {turns.map((turn) => {
+        {turns.map((turn, idx) => {
           const userText = inputTexts[turn.inputRef.sha256];
           const tr = transcripts[turn.turnId];
           const frames = liveFrames[turn.turnId] ?? [];
           const parts: readonly Part[] = tr && tr.parts.length > 0 ? tr.parts : normalizeLiveParts(frames);
+          const nextTurn = idx < turns.length - 1 ? turns[idx + 1] : undefined;
+          const nextUserRaw = nextTurn ? inputTexts[nextTurn.inputRef.sha256] : undefined;
+          const nextUserReply = nextUserRaw !== undefined ? unwrapUserReplyText(nextUserRaw) : undefined;
+          const isLatestTurn = idx === turns.length - 1;
 
           return (
             <div
@@ -94,6 +103,7 @@ export function ConversationTranscript({
               <UserBubble
                 index={turn.index}
                 session={turn.session}
+                compact={compact}
                 {...(userText !== undefined ? { text: userText } : {})}
                 {...(turn.images && turn.images.length > 0 ? { images: turn.images } : {})}
               />
@@ -101,6 +111,10 @@ export function ConversationTranscript({
                 turn={turn}
                 engine={engine}
                 parts={parts}
+                compact={compact}
+                isLatestTurn={isLatestTurn}
+                {...(nextUserReply !== undefined ? { nextUserReply } : {})}
+                {...(onQuickReply ? { onQuickReply } : {})}
                 {...(aliases ? { aliases } : {})}
                 {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
               />

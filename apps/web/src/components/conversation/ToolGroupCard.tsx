@@ -6,9 +6,10 @@ import { TOOL_CATEGORY_LABELS, ToolCard, type ToolPart } from './ToolCard.js';
 export interface ToolGroupCardProps {
   readonly tools: readonly ToolPart[];
   readonly isStreaming: boolean;
+  readonly compact?: boolean;
 }
 
-export function ToolGroupCard({ tools, isStreaming }: ToolGroupCardProps) {
+export function ToolGroupCard({ tools, isStreaming, compact = false }: ToolGroupCardProps) {
   const [expanded, setExpanded] = useState(false);
 
   const stats = useMemo(() => {
@@ -25,10 +26,13 @@ export function ToolGroupCard({ tools, isStreaming }: ToolGroupCardProps) {
     return { okCount, errCount, runningCount, cats: [...cats] };
   }, [tools]);
 
-  const pinnedTail = !expanded && (isStreaming || stats.runningCount > 0) ? tools.slice(-2) : [];
+  const pinnedTail = !compact && !expanded && (isStreaming || stats.runningCount > 0) ? tools.slice(-2) : [];
 
   return (
-    <div className={`ns-conv-tool-group ${expanded ? 'is-open' : ''}`} data-testid="conv-tool-group">
+    <div
+      className={`ns-conv-tool-group ${expanded ? 'is-open' : ''}${compact ? ' is-compact' : ''}`}
+      data-testid="conv-tool-group"
+    >
       <button
         type="button"
         className="ns-conv-tool-group-head"
@@ -42,13 +46,15 @@ export function ToolGroupCard({ tools, isStreaming }: ToolGroupCardProps) {
           {stats.errCount > 0 ? ` / ${stats.errCount} 失败` : ''}
           {stats.runningCount > 0 ? ` / ${stats.runningCount} 进行中` : ''}
         </span>
-        <div className="ns-conv-tool-group-cats">
-          {stats.cats.map((c) => (
-            <span key={c} className={`pill ns-conv-tool-cat cat-${c}`}>
-              {TOOL_CATEGORY_LABELS[c] ?? c}
-            </span>
-          ))}
-        </div>
+        {!compact && (
+          <div className="ns-conv-tool-group-cats">
+            {stats.cats.map((c) => (
+              <span key={c} className={`pill ns-conv-tool-cat cat-${c}`}>
+                {TOOL_CATEGORY_LABELS[c] ?? c}
+              </span>
+            ))}
+          </div>
+        )}
       </button>
 
       {expanded ? (

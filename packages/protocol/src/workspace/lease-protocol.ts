@@ -185,7 +185,7 @@ export function evolveLease(
     }
 
     case 'lease.mounted': {
-      const { error: _e, ...rest } = state;
+      const { error: _e, landing: _l, ...rest } = state;
       const firstRepo = ev.payload.mount.repos[0];
       const branchName = firstRepo?.branch ?? state.branchName;
       const targetBranch = state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
