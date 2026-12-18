@@ -12,6 +12,7 @@ import {
   findDynamicPromptRefs,
   getWorkspaceDisplayName,
   resolvePromptAssetById,
+  STUDIO_GUIDE_AGENT_ID,
   validatePromptFormatArgs,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -457,23 +458,20 @@ export function AgentCenterView() {
           <div className="card nan-table-card">
             {filteredAgents.length === 0 ? (
               <div className="empty-state-box" data-testid="agents-empty-state">
-                <strong>
-                  {mergedAgents.length === 0 ? '当前尚未配置自定义智能体' : '该视图下暂无智能体'}
-                </strong>
+                <strong>该作用域下暂无智能体</strong>
                 <p className="muted" style={{ margin: '6px 0 10px' }}>
-                  {mergedAgents.length === 0
-                    ? '本版本不再预置固定智能体；你可以在此手动新建，或前往「助理」与规划助理对话，让助理结合当前项目帮助你规划专属智能体与轻度流。'
-                    : '可切换作用域视图，或点击右上角「+ 新建智能体」。'}
+                  可切换至「实际生效 / 内置」使用内置的「Studio
+                  配置与答疑（studio-guide）」自动为当前工作区规划并创建专属智能体与轻度流，或点击右上角「+
+                  新建智能体」。
                 </p>
-                {mergedAgents.length === 0 && (
+                {scopeMode !== 'effective' && (
                   <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
                     <button
                       type="button"
-                      className="btn-amber-solid"
-                      data-testid="agents-empty-goto-assistant-btn"
-                      onClick={() => setView('assistant')}
+                      className="btn-amber-outline"
+                      onClick={() => setScopeMode('effective')}
                     >
-                      打开助理与积木设置
+                      查看内置配置智能体
                     </button>
                   </div>
                 )}
@@ -931,7 +929,16 @@ export function AgentCenterView() {
       )}
 
       {/* TAB 4: ASSISTANT SETTINGS */}
-      {mainTab === 'assistant' && <AssistantSettingsView />}
+      {mainTab === 'assistant' && (
+        <AssistantSettingsView
+          onOpenStudioGuide={() => {
+            setScopeMode('effective');
+            setQuery('');
+            setSelectedAgentId(STUDIO_GUIDE_AGENT_ID);
+            setMainTab('agents');
+          }}
+        />
+      )}
 
       {/* Modals */}
       {config && (

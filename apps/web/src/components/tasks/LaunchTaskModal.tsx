@@ -13,13 +13,13 @@ import type {
   WorkTypeConfig,
 } from '@nan-studio/protocol';
 import {
-  ASSISTANT_AGENT_ID,
   asAgentId,
   asCaseId,
   asRunId,
   asWorkId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   getWorkspaceDisplayName,
+  STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -120,10 +120,8 @@ export function LaunchTaskModal({
     setErrorMsg(null);
 
     // Chat defaults
-    const firstAgent = agents[0]?.id ?? ASSISTANT_AGENT_ID;
-    setAgentId((prev) =>
-      prev === ASSISTANT_AGENT_ID || agents.some((a) => a.id === prev) ? prev : firstAgent,
-    );
+    const firstAgent = agents[0]?.id ?? STUDIO_GUIDE_AGENT_ID;
+    setAgentId((prev) => (agents.some((a) => a.id === prev) ? prev : firstAgent));
     setEngine('');
     setModel('');
     setChatFirstPrompt('');
@@ -269,8 +267,19 @@ export function LaunchTaskModal({
       }
     }
 
+    const workerAgent = agents.find((a) => a.id !== STUDIO_GUIDE_AGENT_ID);
+    if (!selectedFlowDoc && !workerAgent) {
+      setErrorMsg(
+        '当前工作区尚未配置开发执行智能体（内置「Studio 配置与答疑」仅负责配置与答疑）。请先切换到「对话」找 Studio 配置与答疑为项目创建开发智能体，或选择已有轻度流模板。',
+      );
+      return;
+    }
     const workId = asWorkId(`work-${Date.now().toString(36)}`);
-    const fallbackDoc = createBlankLiteFlow(`inline-${Date.now().toString(36)}`, cleanTitle, agentId);
+    const fallbackDoc = createBlankLiteFlow(
+      `inline-${Date.now().toString(36)}`,
+      cleanTitle,
+      workerAgent?.id ?? agentId,
+    );
     const source = selectedFlowDoc
       ? ({ kind: 'template', ref: selectedFlowDoc.id } as const)
       : ({ kind: 'document', document: fallbackDoc } as const);
@@ -495,7 +504,9 @@ export function LaunchTaskModal({
                     setModel('');
                   }}
                 >
-                  {agents.length === 0 && <option value={ASSISTANT_AGENT_ID}>统筹助理 (builtin)</option>}
+                  {agents.length === 0 && (
+                    <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑 (builtin)</option>
+                  )}
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.config?.name ?? a.id} ({a.config?.engine ?? a.status})

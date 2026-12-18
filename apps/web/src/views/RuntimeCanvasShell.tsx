@@ -3,6 +3,7 @@ import type {
   AssistMode,
   Attachment,
   CanvasIsolation,
+  CaseNodeExecutionMode,
   CaseNodeId,
   DecisionChainItem,
   FlowDocument,
@@ -46,7 +47,7 @@ import {
   collectUnifiedTags,
 } from '../studio/taskSidebarModel.js';
 
-type CaseModalKind = 'settings' | 'draft' | 'wait' | 'join' | 'fork' | 'leases' | null;
+type CaseModalKind = 'settings' | 'draft' | 'wait' | 'join' | 'land' | 'fork' | 'leases' | null;
 
 interface CanvasOpError {
   readonly message: string;
@@ -173,8 +174,14 @@ export function RuntimeCanvasShell() {
   const [draftGoalEdits, setDraftGoalEdits] = useState<Record<string, string>>({});
   const [draftAgentEdits, setDraftAgentEdits] = useState<Record<string, string>>({});
   const [draftFlowEdits, setDraftFlowEdits] = useState<Record<string, string>>({});
+  const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, CaseNodeExecutionMode>>({});
   const [draftGateEdits, setDraftGateEdits] = useState<Record<string, boolean>>({});
   const [draftParentEdits, setDraftParentEdits] = useState<Record<string, string>>({});
+  const [draftLandTargetEdits, setDraftLandTargetEdits] = useState<Record<string, string>>({});
+  const [draftLandStyleEdits, setDraftLandStyleEdits] = useState<
+    Record<string, 'merge' | 'squash' | 'ff_only'>
+  >({});
+  const [draftLandReleaseEdits, setDraftLandReleaseEdits] = useState<Record<string, boolean>>({});
   const [joinTitleEdit, setJoinTitleEdit] = useState('');
   const [joinDepsEdit, setJoinDepsEdit] = useState<readonly CaseNodeId[]>([]);
   const [forkTitle, setForkTitle] = useState('');
@@ -622,7 +629,7 @@ export function RuntimeCanvasShell() {
     (nodeId: string): string => {
       if (!activeCase) return '';
       const edge = activeCase.edges.find(
-        (e) => e.to === nodeId && (e.kind === 'branch' || e.kind === 'wait'),
+        (e) => e.to === nodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land'),
       );
       if (edge) return edge.from;
       return activeCase.nodes.find((n) => n.kind === 'root')?.id ?? '';
@@ -823,6 +830,17 @@ export function RuntimeCanvasShell() {
         setCaseModal('join');
         return;
       }
+      if (node.kind === 'land') {
+        setCaseModal('land');
+        if (!node.draft && node.status !== 'completed') {
+          void runCaseCommand({
+            type: 'case.land_preflight',
+            caseId: activeCase.id,
+            caseNodeId: node.id,
+          });
+        }
+        return;
+      }
       if (node.kind === 'work') {
         openWorkNodeModal(node.id, node.workId, null, 'conversation');
         return;
@@ -836,7 +854,7 @@ export function RuntimeCanvasShell() {
         });
       }
     },
-    [activeCase, openWorkNodeModal],
+    [activeCase, openWorkNodeModal, runCaseCommand],
   );
 
   const handleDoubleClickSubNode = useCallback(
@@ -904,7 +922,7 @@ export function RuntimeCanvasShell() {
   );
 
   const handleAddChildBranch = useCallback(
-    async (parentNodeId: CaseNodeId, kind: 'work' | 'wait' | 'join') => {
+    async (parentNodeId: CaseNodeId, kind: 'work' | 'wait' | 'join' | 'land') => {
       if (!activeCase) return;
       if (kind === 'work') {
         await runCaseCommand(
@@ -931,12 +949,28 @@ export function RuntimeCanvasShell() {
           },
           {},
         );
+      } else if (kind === 'land') {
+        await runCaseCommand(
+          {
+            type: 'case.branch_add',
+            caseId: activeCase.id,
+            parentNodeId,
+            kind: 'land',
+            title: '合入主线',
+            targetBranch:
+              caseLease?.targetBranch ?? defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main',
+            landingStyle: 'merge',
+            releaseAfter: true,
+            draft: true,
+          },
+          {},
+        );
       } else {
         await runCaseCommand(
           {
             type: 'case.join_add',
             caseId: activeCase.id,
-            title: `汇合节点 ${activeCase.nodes.length}`,
+            title: `汇合捆扎 ${activeCase.nodes.length}`,
             dependsOn: [parentNodeId],
             draft: true,
           },
@@ -944,8 +978,89 @@ export function RuntimeCanvasShell() {
         );
       }
     },
+    [activeCase, caseLease?.targetBranch, defaultMountWorkspace?.worktree?.defaultBaseBranch, runCaseCommand],
+  );
+
+  const handleOpenLandGate = useCallback(
+    (nodeId: CaseNodeId) => {
+      if (!activeCase) return;
+      setSelectedCaseNodeId(nodeId);
+      setSelectedSubNode(null);
+      const targetNode = activeCase.nodes.find((n) => n.id === nodeId);
+      if (targetNode?.draft) {
+        setCaseModal('draft');
+        return;
+      }
+      setCaseModal('land');
+      if (targetNode?.kind === 'land' && targetNode.status !== 'completed') {
+        void runCaseCommand({
+          type: 'case.land_preflight',
+          caseId: activeCase.id,
+          caseNodeId: nodeId,
+        });
+      }
+    },
     [activeCase, runCaseCommand],
   );
+
+  const handleCreateJoinFromSelection = useCallback(async () => {
+    if (!activeCase || multiSelectedIds.length < 2) return;
+    const deps = [...multiSelectedIds];
+    setMultiSelectedIds([]);
+    await runCaseCommand(
+      {
+        type: 'case.join_add',
+        caseId: activeCase.id,
+        title: `汇合捆扎 ${activeCase.nodes.length}`,
+        dependsOn: deps,
+        draft: true,
+      },
+      {},
+    );
+  }, [activeCase, multiSelectedIds, runCaseCommand]);
+
+  const handleCreateJoinAndLandFromSelection = useCallback(async () => {
+    if (!activeCase || multiSelectedIds.length < 2) return;
+    const deps = [...multiSelectedIds];
+    const prevIds = new Set(activeCase.nodes.map((n) => n.id));
+    setMultiSelectedIds([]);
+    const okJoin = await runCaseCommand(
+      {
+        type: 'case.join_add',
+        caseId: activeCase.id,
+        title: `汇合捆扎 ${activeCase.nodes.length}`,
+        dependsOn: deps,
+        draft: true,
+      },
+      {},
+    );
+    if (!okJoin) return;
+    const latest = await client.getCase?.(activeCase.id);
+    const createdJoin = latest?.ok
+      ? latest.value.nodes.find((n) => n.kind === 'join' && !prevIds.has(n.id))
+      : undefined;
+    await runCaseCommand(
+      {
+        type: 'case.branch_add',
+        caseId: activeCase.id,
+        ...(createdJoin ? { parentNodeId: createdJoin.id } : {}),
+        kind: 'land',
+        title: '合入主线',
+        targetBranch: caseLease?.targetBranch ?? defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main',
+        landingStyle: 'merge',
+        releaseAfter: true,
+        draft: true,
+      },
+      {},
+    );
+  }, [
+    activeCase,
+    caseLease?.targetBranch,
+    client,
+    defaultMountWorkspace?.worktree?.defaultBaseBranch,
+    multiSelectedIds,
+    runCaseCommand,
+  ]);
 
   const updateCaseMeta = async (patch: {
     readonly title?: string;
@@ -1242,7 +1357,7 @@ export function RuntimeCanvasShell() {
                       {
                         type: 'case.join_add',
                         caseId: activeCase.id,
-                        title: '集成合流节点',
+                        title: '汇合捆扎节点',
                         dependsOn: activeCaseWorkIds.slice(-2),
                         draft: true,
                       },
@@ -1250,9 +1365,37 @@ export function RuntimeCanvasShell() {
                     )
                   }
                 >
-                  + 合流 Join
+                  + 合流捆扎
                 </button>
               )}
+              <button
+                type="button"
+                data-testid="add-land-btn"
+                onClick={() => {
+                  const joinLeaf = [...activeCase.nodes]
+                    .reverse()
+                    .find((n) => n.kind === 'join' && n.status !== 'archived');
+                  void runCaseCommand(
+                    {
+                      type: 'case.branch_add',
+                      caseId: activeCase.id,
+                      ...(joinLeaf ? { parentNodeId: joinLeaf.id } : {}),
+                      kind: 'land',
+                      title: '合入主线',
+                      targetBranch:
+                        caseLease?.targetBranch ??
+                        defaultMountWorkspace?.worktree?.defaultBaseBranch ??
+                        'main',
+                      landingStyle: 'merge',
+                      releaseAfter: true,
+                      draft: true,
+                    },
+                    {},
+                  );
+                }}
+              >
+                + 合入主线
+              </button>
 
               <span className="pill" data-testid="canvas-drag-mode-pill">
                 {effectiveManualDrag ? '手拉模式' : 'ELK 自动正交'}
@@ -1331,6 +1474,10 @@ export function RuntimeCanvasShell() {
               }
               onToggleExpandWork={handleToggleExpandWork}
               onOpenWorkDiff={handleOpenWorkDiff}
+              onOpenLandGate={handleOpenLandGate}
+              onCreateJoinFromSelection={() => void handleCreateJoinFromSelection()}
+              onCreateJoinAndLandFromSelection={() => void handleCreateJoinAndLandFromSelection()}
+              onClearMultiSelection={() => setMultiSelectedIds([])}
               onAddChildBranch={handleAddChildBranch}
               onConnectWire={handleConnectWire}
               onManualPositionsChange={(next) => {
@@ -1610,6 +1757,16 @@ export function RuntimeCanvasShell() {
                           编辑依赖
                         </button>
                       )}
+                      {selectedCaseNode.kind === 'land' && !selectedCaseNode.draft && (
+                        <button
+                          type="button"
+                          className="btn-amber-solid"
+                          data-testid="selection-open-land-btn"
+                          onClick={() => handleOpenLandGate(selectedCaseNode.id)}
+                        >
+                          检查并合入
+                        </button>
+                      )}
                       {selectedCaseNode.kind === 'work' && !selectedCaseNode.draft && (
                         <button type="button" onClick={() => handleToggleExpandWork(selectedCaseNode.id)}>
                           {selectedCaseNode.folded ? '展开子流' : '收起子流'}
@@ -1675,29 +1832,6 @@ export function RuntimeCanvasShell() {
               </span>
             </div>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              {multiSelectedIds.length >= 2 && (
-                <button
-                  type="button"
-                  className="btn-amber-outline"
-                  data-testid="join-from-selection-btn"
-                  onClick={() => {
-                    const deps = [...multiSelectedIds];
-                    setMultiSelectedIds([]);
-                    void runCaseCommand(
-                      {
-                        type: 'case.join_add',
-                        caseId: activeCase.id,
-                        title: `汇合节点 ${activeCase.nodes.length}`,
-                        dependsOn: deps,
-                        draft: true,
-                      },
-                      {},
-                    );
-                  }}
-                >
-                  已选 {multiSelectedIds.length} 个 · + 汇合为 Join
-                </button>
-              )}
               {draftNodes.length > 0 && (
                 <button
                   type="button"
@@ -2009,77 +2143,180 @@ export function RuntimeCanvasShell() {
                             }
                           />
                         </label>
-                        {selectedCaseNode.kind !== 'wait' && selectedCaseNode.kind !== 'join' && (
+                        {selectedCaseNode.kind === 'join' && (
+                          <div className="muted" style={{ fontSize: 12 }}>
+                            纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合摘要并放行下游节点（不会额外启动
+                            CLI 执行）。
+                          </div>
+                        )}
+                        {selectedCaseNode.kind === 'land' && (
                           <>
                             <label className="col" style={{ gap: 3 }}>
-                              <span className="muted">执行智能体（Agent）</span>
-                              <select
-                                data-testid="drawer-draft-agent-select"
+                              <span className="muted">目标主线分支</span>
+                              <input
+                                data-testid="drawer-draft-land-target-input"
                                 value={
-                                  draftAgentEdits[selectedCaseNode.id] ??
-                                  selectedCaseNode.agentId ??
-                                  validAgents[0]?.id ??
-                                  ''
+                                  draftLandTargetEdits[selectedCaseNode.id] ??
+                                  selectedCaseNode.targetBranch ??
+                                  caseLease?.targetBranch ??
+                                  'main'
                                 }
                                 onChange={(e) =>
-                                  setDraftAgentEdits((p) => ({
+                                  setDraftLandTargetEdits((p) => ({
                                     ...p,
                                     [selectedCaseNode.id]: e.target.value,
                                   }))
                                 }
+                              />
+                            </label>
+                            <label className="col" style={{ gap: 3 }}>
+                              <span className="muted">合入方式</span>
+                              <select
+                                data-testid="drawer-draft-land-style-select"
+                                value={
+                                  draftLandStyleEdits[selectedCaseNode.id] ??
+                                  selectedCaseNode.landingStyle ??
+                                  'merge'
+                                }
+                                onChange={(e) =>
+                                  setDraftLandStyleEdits((p) => ({
+                                    ...p,
+                                    [selectedCaseNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
+                                  }))
+                                }
                               >
-                                {validAgents.map((a) => (
-                                  <option key={a.id} value={a.id}>
-                                    {a.config?.name ?? a.id} ({a.id})
-                                  </option>
-                                ))}
-                                {validAgents.length === 0 && (
-                                  <option value="">（未定义智能体，将由默认/模拟执行）</option>
-                                )}
+                                <option value="merge">保留提交合并 (--no-ff)</option>
+                                <option value="squash">压平单提交合并 (squash)</option>
+                                <option value="ff_only">仅快进合并 (ff-only)</option>
                               </select>
                             </label>
-                            {selectedCaseNode.kind === 'work' && (
-                              <label className="col" style={{ gap: 3 }}>
-                                <span className="muted">绑定轻度流模板（可选，留空按单步执行）</span>
-                                <select
-                                  data-testid="drawer-draft-flow-select"
-                                  value={draftFlowEdits[selectedCaseNode.id] ?? selectedCaseNode.flowId ?? ''}
-                                  onChange={(e) =>
-                                    setDraftFlowEdits((p) => ({
-                                      ...p,
-                                      [selectedCaseNode.id]: e.target.value,
-                                    }))
-                                  }
-                                >
-                                  <option value="">（默认单步任务 + 可选 Gate）</option>
-                                  {validFlows.map((f) => (
-                                    <option key={f.id} value={f.id}>
-                                      {f.name ?? f.id} ({f.id})
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                            )}
                             <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
                               <input
                                 type="checkbox"
-                                data-testid="drawer-draft-gate-checkbox"
                                 checked={
-                                  draftGateEdits[selectedCaseNode.id] ??
-                                  selectedCaseNode.includeGate ??
-                                  activeCase.settings.gatePolicy === 'required'
+                                  draftLandReleaseEdits[selectedCaseNode.id] ??
+                                  selectedCaseNode.releaseAfter ??
+                                  true
                                 }
                                 onChange={(e) =>
-                                  setDraftGateEdits((p) => ({
+                                  setDraftLandReleaseEdits((p) => ({
                                     ...p,
                                     [selectedCaseNode.id]: e.target.checked,
                                   }))
                                 }
                               />
-                              <span>交付前需要人工 Gate 拍板</span>
+                              <span>合入后自动清理规划分支 worktree</span>
                             </label>
                           </>
                         )}
+                        {selectedCaseNode.kind !== 'wait' &&
+                          selectedCaseNode.kind !== 'join' &&
+                          selectedCaseNode.kind !== 'land' && (
+                            <>
+                              <label className="col" style={{ gap: 3 }}>
+                                <span className="muted">执行智能体（Agent）</span>
+                                <select
+                                  data-testid="drawer-draft-agent-select"
+                                  value={
+                                    draftAgentEdits[selectedCaseNode.id] ??
+                                    selectedCaseNode.agentId ??
+                                    validAgents[0]?.id ??
+                                    ''
+                                  }
+                                  onChange={(e) =>
+                                    setDraftAgentEdits((p) => ({
+                                      ...p,
+                                      [selectedCaseNode.id]: e.target.value,
+                                    }))
+                                  }
+                                >
+                                  {validAgents.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.config?.name ?? a.id} ({a.id})
+                                    </option>
+                                  ))}
+                                  {validAgents.length === 0 && (
+                                    <option value="">（未定义智能体，将由默认/模拟执行）</option>
+                                  )}
+                                </select>
+                              </label>
+                              {selectedCaseNode.kind === 'work' && (
+                                <>
+                                  <label className="col" style={{ gap: 3 }}>
+                                    <span className="muted">绑定轻度流模板（可选，留空按单步执行）</span>
+                                    <select
+                                      data-testid="drawer-draft-flow-select"
+                                      value={
+                                        draftFlowEdits[selectedCaseNode.id] ?? selectedCaseNode.flowId ?? ''
+                                      }
+                                      onChange={(e) => {
+                                        const nextFlowId = e.target.value;
+                                        setDraftFlowEdits((p) => ({
+                                          ...p,
+                                          [selectedCaseNode.id]: nextFlowId,
+                                        }));
+                                        const flowEntry = validFlows.find((f) => f.id === nextFlowId);
+                                        if (flowEntry?.executionMode === 'target_direct') {
+                                          setDraftExecModeEdits((p) => ({
+                                            ...p,
+                                            [selectedCaseNode.id]: 'target_direct',
+                                          }));
+                                        }
+                                      }}
+                                    >
+                                      <option value="">（默认单步任务 + 可选 Gate）</option>
+                                      {validFlows.map((f) => (
+                                        <option key={f.id} value={f.id}>
+                                          {f.name ?? f.id} ({f.id})
+                                          {f.executionMode === 'target_direct' ? ' · 目标分支直跑' : ''}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <label className="col" style={{ gap: 3 }}>
+                                    <span className="muted">执行模式</span>
+                                    <select
+                                      data-testid="drawer-draft-exec-mode-select"
+                                      value={
+                                        draftExecModeEdits[selectedCaseNode.id] ??
+                                        selectedCaseNode.executionMode ??
+                                        'inherit'
+                                      }
+                                      onChange={(e) =>
+                                        setDraftExecModeEdits((p) => ({
+                                          ...p,
+                                          [selectedCaseNode.id]: e.target.value as CaseNodeExecutionMode,
+                                        }))
+                                      }
+                                    >
+                                      <option value="inherit">跟随规划图隔离 (inherit)</option>
+                                      <option value="target_direct">
+                                        合入后在目标分支直跑 (target_direct · 不拉 worktree)
+                                      </option>
+                                    </select>
+                                  </label>
+                                </>
+                              )}
+                              <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  data-testid="drawer-draft-gate-checkbox"
+                                  checked={
+                                    draftGateEdits[selectedCaseNode.id] ??
+                                    selectedCaseNode.includeGate ??
+                                    activeCase.settings.gatePolicy === 'required'
+                                  }
+                                  onChange={(e) =>
+                                    setDraftGateEdits((p) => ({
+                                      ...p,
+                                      [selectedCaseNode.id]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <span>交付前需要人工 Gate 拍板</span>
+                              </label>
+                            </>
+                          )}
                         {selectedCaseNode.kind !== 'join' && (
                           <label className="col" style={{ gap: 3 }}>
                             <span className="muted">挂接父节点</span>
@@ -2112,9 +2349,13 @@ export function RuntimeCanvasShell() {
                             onClick={() => {
                               const nextAgent = draftAgentEdits[selectedCaseNode.id];
                               const nextFlow = draftFlowEdits[selectedCaseNode.id];
+                              const nextExecMode = draftExecModeEdits[selectedCaseNode.id];
                               const nextGate = draftGateEdits[selectedCaseNode.id];
                               const curParent = getParentNodeIdOf(selectedCaseNode.id);
                               const nextParent = draftParentEdits[selectedCaseNode.id];
+                              const nextLandTarget = draftLandTargetEdits[selectedCaseNode.id];
+                              const nextLandStyle = draftLandStyleEdits[selectedCaseNode.id];
+                              const nextLandRelease = draftLandReleaseEdits[selectedCaseNode.id];
                               void runCaseCommand({
                                 type: 'case.branch_patch',
                                 caseId: activeCase.id,
@@ -2125,10 +2366,14 @@ export function RuntimeCanvasShell() {
                                   : {}),
                                 ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
                                 ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
+                                ...(nextExecMode !== undefined ? { executionMode: nextExecMode } : {}),
                                 ...(nextGate !== undefined ? { includeGate: nextGate } : {}),
                                 ...(nextParent && nextParent !== curParent
                                   ? { parentNodeId: asCaseNodeId(nextParent) }
                                   : {}),
+                                ...(nextLandTarget !== undefined ? { targetBranch: nextLandTarget } : {}),
+                                ...(nextLandStyle !== undefined ? { landingStyle: nextLandStyle } : {}),
+                                ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
                               });
                             }}
                           >
@@ -2143,15 +2388,23 @@ export function RuntimeCanvasShell() {
                               const nextGoal = draftGoalEdits[selectedCaseNode.id];
                               const nextAgent = draftAgentEdits[selectedCaseNode.id];
                               const nextFlow = draftFlowEdits[selectedCaseNode.id];
+                              const nextExecMode = draftExecModeEdits[selectedCaseNode.id];
                               const nextGate = draftGateEdits[selectedCaseNode.id];
                               const curParent = getParentNodeIdOf(selectedCaseNode.id);
                               const nextParent = draftParentEdits[selectedCaseNode.id];
+                              const nextLandTarget = draftLandTargetEdits[selectedCaseNode.id];
+                              const nextLandStyle = draftLandStyleEdits[selectedCaseNode.id];
+                              const nextLandRelease = draftLandReleaseEdits[selectedCaseNode.id];
                               if (
                                 nextTitle !== undefined ||
                                 nextGoal !== undefined ||
                                 nextAgent !== undefined ||
                                 nextFlow !== undefined ||
+                                nextExecMode !== undefined ||
                                 nextGate !== undefined ||
+                                nextLandTarget !== undefined ||
+                                nextLandStyle !== undefined ||
+                                nextLandRelease !== undefined ||
                                 (nextParent && nextParent !== curParent)
                               ) {
                                 await runCaseCommand({
@@ -2162,10 +2415,14 @@ export function RuntimeCanvasShell() {
                                   ...(nextGoal !== undefined ? { goal: nextGoal } : {}),
                                   ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
                                   ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
+                                  ...(nextExecMode !== undefined ? { executionMode: nextExecMode } : {}),
                                   ...(nextGate !== undefined ? { includeGate: nextGate } : {}),
                                   ...(nextParent && nextParent !== curParent
                                     ? { parentNodeId: asCaseNodeId(nextParent) }
                                     : {}),
+                                  ...(nextLandTarget !== undefined ? { targetBranch: nextLandTarget } : {}),
+                                  ...(nextLandStyle !== undefined ? { landingStyle: nextLandStyle } : {}),
+                                  ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
                                 });
                               }
                               const ok = await runCaseCommand({
@@ -2204,6 +2461,15 @@ export function RuntimeCanvasShell() {
               {caseModal === 'join' && selectedCaseNode?.kind === 'join' && (
                 <div className="card-subtle col drawer-panel" data-testid="drawer-join-panel">
                   <strong>汇合节点 Join: {selectedCaseNode.title}</strong>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合交付摘要并放行下游节点（不会启动额外
+                    CLI）。
+                  </span>
+                  {selectedCaseNode.deliverySummary && (
+                    <pre className="mono" style={{ fontSize: 11.5, whiteSpace: 'pre-wrap', margin: 0 }}>
+                      {selectedCaseNode.deliverySummary}
+                    </pre>
+                  )}
                   <label className="col" style={{ gap: 3 }}>
                     <span className="muted">汇合名称</span>
                     <input value={joinTitleEdit} onChange={(e) => setJoinTitleEdit(e.target.value)} />
@@ -2286,6 +2552,233 @@ export function RuntimeCanvasShell() {
                       拆除汇合点
                     </button>
                   </div>
+                </div>
+              )}
+
+              {caseModal === 'land' && selectedCaseNode?.kind === 'land' && (
+                <div className="card-subtle col drawer-panel" data-testid="drawer-land-panel">
+                  <strong>合入目标分支（Land Gate）：{selectedCaseNode.title}</strong>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    将规划分支（{caseLease?.branchName ?? '当前分支'}
+                    ）经人工核验后正式合入目标分支，完成后自动放行下游发版等直跑节点。
+                  </span>
+                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
+                      <span className="muted">目标分支</span>
+                      <input
+                        data-testid="drawer-land-target-input"
+                        disabled={
+                          selectedCaseNode.status === 'completed' || selectedCaseNode.status === 'running'
+                        }
+                        value={
+                          draftLandTargetEdits[selectedCaseNode.id] ??
+                          selectedCaseNode.targetBranch ??
+                          caseLease?.targetBranch ??
+                          'main'
+                        }
+                        onChange={(e) =>
+                          setDraftLandTargetEdits((p) => ({
+                            ...p,
+                            [selectedCaseNode.id]: e.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="col" style={{ gap: 3, flex: 1, minWidth: 160 }}>
+                      <span className="muted">合入方式</span>
+                      <select
+                        data-testid="drawer-land-style-select"
+                        disabled={
+                          selectedCaseNode.status === 'completed' || selectedCaseNode.status === 'running'
+                        }
+                        value={
+                          draftLandStyleEdits[selectedCaseNode.id] ?? selectedCaseNode.landingStyle ?? 'merge'
+                        }
+                        onChange={(e) =>
+                          setDraftLandStyleEdits((p) => ({
+                            ...p,
+                            [selectedCaseNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
+                          }))
+                        }
+                      >
+                        <option value="merge">保留提交合并 (--no-ff)</option>
+                        <option value="squash">压平单提交合并 (squash)</option>
+                        <option value="ff_only">仅快进合并 (ff-only)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12.5 }}>
+                    <input
+                      type="checkbox"
+                      disabled={
+                        selectedCaseNode.status === 'completed' || selectedCaseNode.status === 'running'
+                      }
+                      checked={
+                        draftLandReleaseEdits[selectedCaseNode.id] ?? selectedCaseNode.releaseAfter ?? true
+                      }
+                      onChange={(e) =>
+                        setDraftLandReleaseEdits((p) => ({
+                          ...p,
+                          [selectedCaseNode.id]: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>合入后自动清理规划分支 worktree</span>
+                  </label>
+
+                  {(() => {
+                    const pf = selectedCaseNode.preflight;
+                    const targetBr =
+                      draftLandTargetEdits[selectedCaseNode.id] ??
+                      selectedCaseNode.targetBranch ??
+                      pf?.targetBranch ??
+                      caseLease?.targetBranch ??
+                      'main';
+                    const styleVal =
+                      draftLandStyleEdits[selectedCaseNode.id] ?? selectedCaseNode.landingStyle ?? 'merge';
+                    const releaseVal =
+                      draftLandReleaseEdits[selectedCaseNode.id] ?? selectedCaseNode.releaseAfter ?? true;
+                    return (
+                      <>
+                        <div
+                          className={`land-preflight-card ${pf ? (pf.ready ? 'is-ready' : 'is-blocked') : ''}`}
+                          data-testid="drawer-land-preflight-card"
+                        >
+                          {selectedCaseNode.status === 'completed' ? (
+                            <div className="col" style={{ gap: 4 }}>
+                              <strong>已完成合入：{selectedCaseNode.targetBranch ?? targetBr}</strong>
+                              <span className="muted" style={{ fontSize: 12 }}>
+                                {selectedCaseNode.deliverySummary ?? '已合入目标分支，下游节点已放行。'}
+                              </span>
+                            </div>
+                          ) : !pf ? (
+                            <span className="muted">
+                              点击「重新体检」检查目标分支工作区是否干净、是否存在冲突。
+                            </span>
+                          ) : pf.ready ? (
+                            <div className="col" style={{ gap: 4 }}>
+                              <strong>
+                                {pf.alreadyLanded
+                                  ? `目标分支 ${pf.targetBranch} 已包含全部改动`
+                                  : `主线干净，可合入 ${pf.targetBranch}`}
+                              </strong>
+                              <span className="mono muted" style={{ fontSize: 12 }}>
+                                {pf.sourceBranch
+                                  ? `${pf.sourceBranch} → ${pf.targetBranch}`
+                                  : pf.targetBranch}{' '}
+                                · +{pf.ahead} 领先 / -{pf.behind} 落后
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="col" style={{ gap: 5 }}>
+                              <strong>合入前置体检受阻：{pf.blockerMessage ?? '目标分支暂不可合入'}</strong>
+                              {pf.hint && <span style={{ fontSize: 12 }}>{pf.hint}</span>}
+                              {pf.targetDirtyFiles && pf.targetDirtyFiles.length > 0 && (
+                                <ul className="land-dirty-files-list mono">
+                                  {pf.targetDirtyFiles.map((f) => (
+                                    <li key={f}>{f}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              {pf.conflictFiles && pf.conflictFiles.length > 0 && (
+                                <ul className="land-dirty-files-list mono">
+                                  {pf.conflictFiles.map((f) => (
+                                    <li key={f}>冲突: {f}</li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                          {selectedCaseNode.status !== 'completed' && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="drawer-land-preflight-btn"
+                                onClick={() =>
+                                  void runCaseCommand({
+                                    type: 'case.land_preflight',
+                                    caseId: activeCase.id,
+                                    caseNodeId: selectedCaseNode.id,
+                                  })
+                                }
+                              >
+                                重新体检
+                              </button>
+                              {caseLease && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    selectLease(caseLease.id);
+                                    setCaseModal('leases');
+                                  }}
+                                >
+                                  查看分支 Diff
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn-amber-solid"
+                                data-testid="drawer-land-approve-btn"
+                                disabled={
+                                  selectedCaseNode.status === 'running' ||
+                                  selectedCaseNode.status === 'pending' ||
+                                  Boolean(pf && !pf.ready)
+                                }
+                                onClick={() =>
+                                  void runCaseCommand({
+                                    type: 'case.land_approve',
+                                    caseId: activeCase.id,
+                                    caseNodeId: selectedCaseNode.id,
+                                    targetBranch: targetBr,
+                                    style: styleVal,
+                                    releaseAfter: releaseVal,
+                                  })
+                                }
+                              >
+                                {selectedCaseNode.status === 'running' ? '正在合入…' : `确认合入 ${targetBr}`}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="drawer-land-manual-btn"
+                                disabled={selectedCaseNode.status === 'running'}
+                                onClick={() =>
+                                  void runCaseCommand({
+                                    type: 'case.land_confirm_manual',
+                                    caseId: activeCase.id,
+                                    caseNodeId: selectedCaseNode.id,
+                                  }).then((ok) => {
+                                    if (ok) setCaseModal(null);
+                                  })
+                                }
+                              >
+                                已手动合入，标记完成
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            className="danger"
+                            data-testid="drawer-land-remove-btn"
+                            onClick={() =>
+                              void runCaseCommand({
+                                type: 'case.branch_remove',
+                                caseId: activeCase.id,
+                                caseNodeId: selectedCaseNode.id,
+                                by: 'human',
+                              }).then((ok) => {
+                                if (ok) setCaseModal(null);
+                              })
+                            }
+                          >
+                            {selectedCaseNode.draft ? '删除虚线' : '移除/归档'}
+                          </button>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               )}
 

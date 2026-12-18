@@ -12,7 +12,7 @@ export interface CaseRenderEdge {
   readonly id: string;
   readonly from: CaseNodeId;
   readonly to: CaseNodeId;
-  readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks';
+  readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks' | 'land';
   readonly dashed: boolean;
 }
 
@@ -145,7 +145,7 @@ export function layoutCaseGraph(
   // Cycle / disconnected fallback: preserve kind hierarchy
   for (const n of visibleNodes) {
     if (!visited.has(n.id)) {
-      layer.set(n.id, n.kind === 'root' ? 0 : n.kind === 'join' ? 2 : 1);
+      layer.set(n.id, n.kind === 'root' ? 0 : n.kind === 'join' ? 2 : n.kind === 'land' ? 3 : 1);
     }
   }
 

@@ -293,6 +293,19 @@ export function BranchStatusBar({
               <span>锁定父分支</span>
             </span>
           )}
+          {owner?.kind === 'case' && isMounted && (
+            <span
+              className={`pill mono ${ahead > 0 ? 'ask' : 'green'}`}
+              data-testid="case-branch-pending-land-pill"
+              title={
+                ahead > 0
+                  ? `规划分支已有 ${ahead} 个提交等待合回目标分支 ${targetBranch}`
+                  : `规划分支已与目标分支 ${targetBranch} 保持同步`
+              }
+            >
+              {ahead > 0 ? `规划分支 · 待合入 ${targetBranch}` : `规划分支 · 已与 ${targetBranch} 同步`}
+            </span>
+          )}
           <span className="branch-ahead-behind mono" data-testid="branch-ahead-behind">
             <span className={`pill ${ahead > 0 ? 'green' : ''}`}>+{ahead} 领先</span>
             <span className={`pill ${behind > 0 ? 'wait' : ''}`}>-{behind} 落后</span>

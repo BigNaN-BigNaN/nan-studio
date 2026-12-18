@@ -40,7 +40,7 @@ const KNOWN_FACET_PRESETS: readonly {
   readonly label: string;
   readonly examples: string;
 }[] = [
-  { key: 'interactionMode', label: '交互模式 (interactionMode)', examples: 'plan_root, plan_node, chat' },
+  { key: 'interactionMode', label: '交互模式 (interactionMode)', examples: 'plan_root, plan_node' },
   { key: 'isolation', label: '隔离模式 (isolation)', examples: 'parallel, shared, direct' },
   {
     key: 'autoMergeToParentBranch',

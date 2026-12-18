@@ -93,9 +93,13 @@ export interface CaseTopologyCanvasProps {
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
   readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
+  readonly onOpenLandGate?: (nodeId: CaseNodeId) => void;
+  readonly onCreateJoinFromSelection?: () => void;
+  readonly onCreateJoinAndLandFromSelection?: () => void;
+  readonly onClearMultiSelection?: () => void;
   readonly onAddChildBranch: (
     parentNodeId: CaseNodeId,
-    kind: 'work' | 'wait' | 'join',
+    kind: 'work' | 'wait' | 'join' | 'land',
   ) => void | Promise<void>;
   readonly onConnectWire: (fromId: CaseNodeId, toId: CaseNodeId) => void | Promise<void>;
   readonly onManualPositionsChange: (
@@ -136,6 +140,7 @@ const NODE_KIND_LABELS: Readonly<Record<CaseNode['kind'], string>> = {
   run: '单聊',
   wait: '等待',
   join: '汇合',
+  land: '合入主线',
 };
 
 const NODE_STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -297,11 +302,13 @@ interface CaseRfNodeData extends Record<string, unknown> {
   readonly branchSummary?: LeaseSummary;
   readonly rootSettlingHint: boolean;
   readonly isTerminalFlagged?: boolean;
+  readonly hasConflictUpstream?: boolean;
   readonly isChatAnchored?: boolean;
   readonly onOpenNodeChat?: (nodeId: CaseNodeId) => void;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
   readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
+  readonly onOpenLandGate?: (nodeId: CaseNodeId) => void;
   readonly onOpenAddMenu: (nodeId: CaseNodeId, anchorRect: DOMRect) => void;
 }
 
@@ -346,11 +353,13 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
     branchSummary,
     rootSettlingHint,
     isTerminalFlagged = false,
+    hasConflictUpstream = false,
     isChatAnchored = false,
     onOpenNodeChat,
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenWorkDiff,
+    onOpenLandGate,
     onOpenAddMenu,
   } = data;
 
@@ -552,7 +561,7 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
               <input
                 type="checkbox"
                 className="nodrag nopan"
-                title="多选以创建 Join 汇合"
+                title="多选以创建汇合捆扎或合入主线"
                 data-testid={`node-select-${node.id}`}
                 checked={isChecked}
                 onClick={(e) => e.stopPropagation()}
@@ -562,6 +571,34 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
             )}
             <span className="pill mono">{NODE_KIND_LABELS[node.kind]}</span>
             {node.draft && <span className="pill draft">草稿</span>}
+            {node.kind === 'work' && node.executionMode === 'target_direct' && (
+              <span className="pill accent mono" data-testid={`exec-mode-badge-${node.id}`}>
+                目标分支直跑
+              </span>
+            )}
+            {node.kind === 'join' && hasConflictUpstream && (
+              <span className="pill red mono" data-testid={`join-conflict-badge-${node.id}`}>
+                上游存在冲突
+              </span>
+            )}
+            {node.kind === 'land' && (
+              <span className="pill mono" data-testid={`land-target-badge-${node.id}`}>
+                → {node.targetBranch ?? 'main'}
+              </span>
+            )}
+            {node.kind === 'land' && node.preflight && (
+              <span
+                className={`pill mono ${node.preflight.ready ? 'green' : 'red'}`}
+                data-testid={`land-preflight-badge-${node.id}`}
+                title={node.preflight.blockerMessage ?? '目标分支体检结果'}
+              >
+                {node.preflight.ready
+                  ? node.preflight.alreadyLanded
+                    ? '已与主线同步'
+                    : `主线可合入${node.preflight.ahead > 0 ? ` (+${node.preflight.ahead})` : ''}`
+                  : '主线阻塞'}
+              </span>
+            )}
             {isExpanded && isBlueprintPreview && <span className="pill">蓝图预览</span>}
             {node.status === 'superseded' && (
               <span className="pill red" data-testid={`superseded-badge-${node.id}`}>
@@ -643,9 +680,11 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
 
         <div className="row" style={{ justifyContent: 'space-between', fontSize: 11, gap: 6 }}>
           <div className="row" style={{ gap: 6, minWidth: 0 }}>
-            <span className="muted mono">
-              {node.agentId ? `@${node.agentId}` : node.nodeId ? node.nodeId : 'local'}
-            </span>
+            {node.kind !== 'join' && node.kind !== 'land' && (
+              <span className="muted mono">
+                {node.agentId ? `@${node.agentId}` : node.nodeId ? node.nodeId : 'local'}
+              </span>
+            )}
             {node.kind === 'work' && (
               <span className="mono accent-text">
                 {node.stepProgress ??
@@ -653,11 +692,36 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
               </span>
             )}
             {node.kind === 'wait' && <span className="mono">{node.waitArm.status}</span>}
-            {node.kind === 'join' && <span className="mono">{node.dependsOn.length} 路汇合</span>}
+            {node.kind === 'join' && (
+              <span className="mono muted">{node.dependsOn.length} 路汇合 · 捆扎同步</span>
+            )}
+            {node.kind === 'land' && (
+              <span className="mono muted">
+                {node.landingStyle === 'squash'
+                  ? '压平合入'
+                  : node.landingStyle === 'ff_only'
+                    ? '快进合入'
+                    : '保留提交合并'}
+              </span>
+            )}
           </div>
 
           <div className="row nodrag nopan" style={{ gap: 5 }}>
             {showDoubleClickHint && <span className="node-dblclick-hint">双击查看对话</span>}
+            {node.kind === 'land' && !node.draft && node.status === 'awaiting_approval' && onOpenLandGate && (
+              <button
+                type="button"
+                className="case-node-inline-btn accent"
+                data-testid={`land-open-gate-${node.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenLandGate(node.id);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                检查并合入
+              </button>
+            )}
             {canExpandSubflow && (
               <button
                 type="button"
@@ -944,7 +1008,14 @@ function CaseOrthogonalEdge({
   const edgeKind = data?.renderEdge?.kind;
   const isBack = Boolean(data?.isBack);
   const labelText =
-    data?.label ?? (edgeKind === 'wait_blocks' ? '阻塞' : edgeKind === 'join' ? '汇合' : undefined);
+    data?.label ??
+    (edgeKind === 'wait_blocks'
+      ? '阻塞'
+      : edgeKind === 'join'
+        ? '汇合'
+        : edgeKind === 'land'
+          ? '合入'
+          : undefined);
 
   if (routeMatches(route, sourceX, sourceY, targetX, targetY)) {
     const lb = route!.label;
@@ -1110,6 +1181,10 @@ export function CaseTopologyCanvas({
   onToggleMultiSelect,
   onToggleExpandWork,
   onOpenWorkDiff,
+  onOpenLandGate,
+  onCreateJoinFromSelection,
+  onCreateJoinAndLandFromSelection,
+  onClearMultiSelection,
   onAddChildBranch,
   onConnectWire,
   onManualPositionsChange,
@@ -1137,6 +1212,7 @@ export function CaseTopologyCanvas({
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenWorkDiff,
+    onOpenLandGate,
     onOpenNodeChat,
     onApproveSubGate,
     onRejectSubGate,
@@ -1145,6 +1221,7 @@ export function CaseTopologyCanvas({
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenWorkDiff,
+    onOpenLandGate,
     onOpenNodeChat,
     onApproveSubGate,
     onRejectSubGate,
@@ -1161,6 +1238,11 @@ export function CaseTopologyCanvas({
     (nodeId: CaseNodeId, workId: WorkState['id']) => callbacksRef.current.onOpenWorkDiff?.(nodeId, workId),
     [],
   );
+  const stableOpenLandGate = useCallback(
+    (nodeId: CaseNodeId) => callbacksRef.current.onOpenLandGate?.(nodeId),
+    [],
+  );
+  const canOpenLandGate = Boolean(onOpenLandGate);
   const stableOpenNodeChat = useCallback(
     (nodeId: CaseNodeId) => callbacksRef.current.onOpenNodeChat?.(nodeId),
     [],
@@ -1257,7 +1339,13 @@ export function CaseTopologyCanvas({
         sourceHandle: 'out',
         target: e.to,
         targetHandle: 'in',
-        ...(e.kind === 'wait_blocks' ? { label: '阻塞' } : e.kind === 'join' ? { label: '汇合' } : {}),
+        ...(e.kind === 'wait_blocks'
+          ? { label: '阻塞' }
+          : e.kind === 'join'
+            ? { label: '汇合' }
+            : e.kind === 'land'
+              ? { label: '合入' }
+              : {}),
       }));
       return { gNodes, gEdges };
     },
@@ -1277,8 +1365,8 @@ export function CaseTopologyCanvas({
   }, [visibleNodes, renderEdges, expandedCaseNode, expandedSubGraph]);
 
   const handleOpenAddMenu = useCallback((nodeId: CaseNodeId, anchorRect: DOMRect) => {
-    const menuWidth = 176;
-    const menuHeight = 128;
+    const menuWidth = 186;
+    const menuHeight = 168;
     const margin = 8;
     const left = Math.max(margin, Math.min(anchorRect.right + 6, window.innerWidth - menuWidth - margin));
     const top = Math.max(margin, Math.min(anchorRect.top, window.innerHeight - menuHeight - margin));
@@ -1314,6 +1402,9 @@ export function CaseTopologyCanvas({
         const pos = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
         containerPosById.set(node.id, pos);
         const branchSummary = node.kind === 'work' && node.workId ? branchByWorkId?.[node.workId] : undefined;
+        const hasConflictUpstream =
+          node.kind === 'join' &&
+          node.dependsOn.some((depId) => nodes.find((n) => n.id === depId)?.mergeStatus === 'conflict');
 
         caseNodesOut.push({
           id: node.id,
@@ -1338,11 +1429,13 @@ export function CaseTopologyCanvas({
             ...(branchSummary ? { branchSummary } : {}),
             rootSettlingHint: node.kind === 'root' && allChildWorksCompleted,
             isTerminalFlagged: Boolean(isPlanTerminalDone && node.id === terminalNodeId),
+            hasConflictUpstream,
             isChatAnchored: anchoredChatNodeId === node.id,
             ...(canOpenNodeChat ? { onOpenNodeChat: stableOpenNodeChat } : {}),
             onToggleMultiSelect: stableToggleMultiSelect,
             onToggleExpandWork: stableToggleExpandWork,
             ...(canOpenWorkDiff ? { onOpenWorkDiff: stableOpenWorkDiff } : {}),
+            ...(canOpenLandGate ? { onOpenLandGate: stableOpenLandGate } : {}),
             onOpenAddMenu: handleOpenAddMenu,
           },
         });
@@ -1356,9 +1449,11 @@ export function CaseTopologyCanvas({
           ? 'var(--accent)'
           : isWaitEdge
             ? 'var(--wait)'
-            : re.dashed
-              ? 'var(--border-dashed)'
-              : 'var(--edge-default)';
+            : re.kind === 'land'
+              ? 'var(--gate)'
+              : re.dashed
+                ? 'var(--border-dashed)'
+                : 'var(--edge-default)';
         const route = routeMap[re.id];
         return {
           id: re.id,
@@ -1511,6 +1606,8 @@ export function CaseTopologyCanvas({
       stableToggleExpandWork,
       canOpenWorkDiff,
       stableOpenWorkDiff,
+      canOpenLandGate,
+      stableOpenLandGate,
       handleOpenAddMenu,
       renderEdges,
       agentById,
@@ -1662,6 +1759,36 @@ export function CaseTopologyCanvas({
       </div>
 
       <div className="case-rf-stage">
+        {multiSelectedIds.length >= 2 && (
+          <div className="case-multiselect-floating-bar" data-testid="canvas-multiselect-bar">
+            <span className="mono">已选 {multiSelectedIds.length} 个节点</span>
+            {onCreateJoinFromSelection && (
+              <button
+                type="button"
+                className="btn-amber-outline"
+                data-testid="join-from-selection-btn"
+                onClick={onCreateJoinFromSelection}
+              >
+                汇合为捆扎点
+              </button>
+            )}
+            {onCreateJoinAndLandFromSelection && (
+              <button
+                type="button"
+                className="btn-amber-solid"
+                data-testid="join-and-land-from-selection-btn"
+                onClick={onCreateJoinAndLandFromSelection}
+              >
+                汇合并合入主线
+              </button>
+            )}
+            {onClearMultiSelection && (
+              <button type="button" onClick={onClearMultiSelection}>
+                清空选择
+              </button>
+            )}
+          </div>
+        )}
         <ReactFlow<Node<AnyCaseCanvasNodeData>, Edge<CaseRfEdgeData>>
           nodes={rfNodes}
           edges={rfEdges}
@@ -1761,7 +1888,18 @@ export function CaseTopologyCanvas({
               void onAddChildBranch(pid, 'join');
             }}
           >
-            + 汇合节点 (Join)
+            + 汇合捆扎 (Join)
+          </button>
+          <button
+            type="button"
+            data-testid={`node-add-land-${addMenu.nodeId}`}
+            onClick={() => {
+              const pid = addMenu.nodeId;
+              setAddMenu(null);
+              void onAddChildBranch(pid, 'land');
+            }}
+          >
+            + 合入主线 (Land Gate)
           </button>
         </div>
       )}

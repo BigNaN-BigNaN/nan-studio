@@ -5028,6 +5028,63 @@ body.is-resizing-col {
   flex-shrink: 0;
 }
 
+.case-multiselect-floating-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border: 1px solid var(--accent-border);
+  box-shadow: 0 8px 24px var(--shadow-color);
+  backdrop-filter: blur(8px);
+  font-size: 12px;
+}
+
+.case-rf-node[data-kind="join"] {
+  border-left-color: var(--ok);
+}
+
+.case-rf-node[data-kind="land"] {
+  border-left-color: var(--gate);
+}
+
+.land-preflight-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  font-size: 12.5px;
+}
+
+.land-preflight-card.is-ready {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface));
+}
+
+.land-preflight-card.is-blocked {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+}
+
+.land-dirty-files-list {
+  margin: 4px 0 0;
+  padding: 6px 10px 6px 22px;
+  max-height: 120px;
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .case-rf-node {
   position: relative;
   padding: 10px 12px;

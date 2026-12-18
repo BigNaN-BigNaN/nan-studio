@@ -7,11 +7,11 @@ import type {
   WorkTypeConfig,
 } from '@nan-studio/protocol';
 import {
-  ASSISTANT_AGENT_ID,
   asCaseId,
   asRunId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   getWorkspaceDisplayName,
+  STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
@@ -94,7 +94,7 @@ export function OverviewView() {
   const [mode, setMode] = useState<HomeLaunchMode>('launch');
   const [promptText, setPromptText] = useState('');
   const [attachments, setAttachments] = useState<readonly Attachment[]>([]);
-  const [selectedAgentId, setSelectedAgentId] = useState<string>(ASSISTANT_AGENT_ID);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(STUDIO_GUIDE_AGENT_ID);
   const [selectedEngine, setSelectedEngine] = useState<EngineId | ''>('');
   const [selectedModel, setSelectedModel] = useState('');
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -112,8 +112,8 @@ export function OverviewView() {
 
   useEffect(() => {
     if (agents.length === 0) {
-      if (selectedAgentId !== ASSISTANT_AGENT_ID) {
-        setSelectedAgentId(ASSISTANT_AGENT_ID);
+      if (selectedAgentId !== STUDIO_GUIDE_AGENT_ID) {
+        setSelectedAgentId(STUDIO_GUIDE_AGENT_ID);
       }
       return;
     }
@@ -142,15 +142,12 @@ export function OverviewView() {
   const activeWorkspace = effectiveWsId ? (wsMap.get(effectiveWsId) ?? null) : null;
 
   const resolvedAgentId = (
-    agents.some((a) => a.id === selectedAgentId) ? selectedAgentId : (agents[0]?.id ?? ASSISTANT_AGENT_ID)
+    agents.some((a) => a.id === selectedAgentId) ? selectedAgentId : (agents[0]?.id ?? STUDIO_GUIDE_AGENT_ID)
   ) as AgentId;
   const selectedAgent = agents.find((a) => a.id === resolvedAgentId);
-  const assistantDisplayName = config?.settings.assistant?.name?.trim() || '统筹助理';
-  const defaultEngineForAgent = (
-    resolvedAgentId === ASSISTANT_AGENT_ID
-      ? (config?.settings.assistant?.engine ?? config?.settings.defaultEngine ?? 'codex')
-      : (selectedAgent?.config?.engine ?? config?.settings.defaultEngine ?? 'codex')
-  ) as EngineId;
+  const defaultEngineForAgent = (selectedAgent?.config?.engine ??
+    config?.settings.defaultEngine ??
+    'codex') as EngineId;
   const effectiveEngine = (selectedEngine || defaultEngineForAgent) as EngineId;
   const effectiveEngineMeta = engines.find((e) => e.id === effectiveEngine);
   const effectiveEngineAliases = config?.settings.engines[effectiveEngine]?.aliases;
@@ -625,7 +622,7 @@ export function OverviewView() {
                         }}
                       >
                         {agents.length === 0 && (
-                          <option value={ASSISTANT_AGENT_ID}>{assistantDisplayName}（内置）</option>
+                          <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑（内置）</option>
                         )}
                         {agents.map((a) => (
                           <option key={a.id} value={a.id}>

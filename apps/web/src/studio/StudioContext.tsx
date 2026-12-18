@@ -261,6 +261,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [activeWork, setActiveWork] = useState<WorkState | null>(null);
   const [pendingRootChatCaseId, setPendingRootChatCaseId] = useState<CaseId | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => getSystemPrefersDark());
+  const worksFetchSeqRef = useRef(0);
+  const runsFetchSeqRef = useRef(0);
+  const casesFetchSeqRef = useRef(0);
 
   const consumePendingRootChatCaseId = useCallback(() => {
     setPendingRootChatCaseId(null);
@@ -387,6 +390,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       setAuthError(null);
       setHello(h.value);
 
+      const wSeq = ++worksFetchSeqRef.current;
+      const rSeq = ++runsFetchSeqRef.current;
+      const cSeq = ++casesFetchSeqRef.current;
       const [wRes, rRes, lRes, cRes, iRes, cfgRes, engRes] = await Promise.all([
         c.listWorks(),
         c.listRuns(),
@@ -403,11 +409,11 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       const nextCases = cRes.ok ? cRes.value : [];
       const nextInbox = iRes.ok ? iRes.value : [];
 
-      if (wRes.ok) {
+      if (wRes.ok && wSeq === worksFetchSeqRef.current) {
         setWorks(nextWorks);
         setActiveWorkId((prev) => prev ?? nextWorks[0]?.id ?? null);
       }
-      if (rRes.ok) {
+      if (rRes.ok && rSeq === runsFetchSeqRef.current) {
         setRuns(nextRuns);
         setActiveRunId((prev) =>
           prev && nextRuns.some((r) => r.id === prev)
@@ -421,7 +427,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           prev && nextLeases.some((l) => l.id === prev) ? prev : (nextLeases[0]?.id ?? null),
         );
       }
-      if (cRes.ok) {
+      if (cRes.ok && cSeq === casesFetchSeqRef.current) {
         setCases(nextCases);
         const preferredCase = nextCases.find((cs) => cs.status === 'active') ?? nextCases[0];
         setActiveCaseId((prev) =>
@@ -543,15 +549,17 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       if (cancelled) return;
       unsubs.push(
         c.subscribeList('works', () => {
+          const wSeq = ++worksFetchSeqRef.current;
           void c.listWorks().then((r) => {
-            if (!cancelled && r.ok) setWorks(r.value);
+            if (!cancelled && r.ok && wSeq === worksFetchSeqRef.current) setWorks(r.value);
           });
         }),
       );
       unsubs.push(
         c.subscribeList('runs', () => {
+          const rSeq = ++runsFetchSeqRef.current;
           void c.listRuns().then((r) => {
-            if (!cancelled && r.ok) {
+            if (!cancelled && r.ok && rSeq === runsFetchSeqRef.current) {
               setRuns(r.value);
               setActiveRunId((prev) =>
                 prev && r.value.some((item) => item.id === prev)
@@ -571,8 +579,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       );
       unsubs.push(
         c.subscribeList('cases', () => {
+          const cSeq = ++casesFetchSeqRef.current;
           void c.listCases().then((r) => {
-            if (!cancelled && r.ok) {
+            if (!cancelled && r.ok && cSeq === casesFetchSeqRef.current) {
               setCases(r.value);
               const preferred = r.value.find((cs) => cs.status === 'active') ?? r.value[0];
               setActiveCaseId((prev) =>

@@ -4,17 +4,16 @@ import type {
   AssistMode,
   ConfigLayer,
   EngineId,
-  PermissionMode,
   PromptContributionNode,
 } from '@nan-studio/protocol';
 import {
   ASSISTANT_AGENT_ID,
   appendContributionNode,
-  asRunId,
   diffMissingBuiltinNodes,
   findContributionNode,
   moveContributionNodeSibling,
   removeContributionNode,
+  STUDIO_GUIDE_AGENT_ID,
   updateContributionNode,
   validateContributionTree,
 } from '@nan-studio/protocol';
@@ -63,16 +62,19 @@ function createNewNode(
   }
 }
 
-export function AssistantSettingsView() {
+export interface AssistantSettingsViewProps {
+  readonly onOpenStudioGuide?: () => void;
+}
+
+export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsViewProps = {}) {
   const {
     client,
     config,
     engines,
     activeWorkspaceId,
     reloadConfig,
-    dispatchResult,
-    openChatRun,
     refreshEngineModels,
+    setAgentsSubTab,
     setView,
   } = useStudio();
   const { showToast } = useInteraction();
@@ -80,29 +82,26 @@ export function AssistantSettingsView() {
   const personaEditorRef = useRef<PromptCapsuleEditorHandle | null>(null);
   const personaCardRef = useRef<HTMLDivElement | null>(null);
 
-  // Top card: Assistant basic settings
+  // Top card: Assistant basic settings (strictly read-only Plan orchestrator)
   const curAssistant = config?.settings.assistant;
-  const [name, setName] = useState(curAssistant?.name ?? 'NaN Studio 助理');
+  const [name, setName] = useState(curAssistant?.name ?? '统筹助理');
   const [engine, setEngine] = useState<EngineId>(
     curAssistant?.engine ?? config?.settings.defaultEngine ?? 'codex',
   );
   const [model, setModel] = useState(curAssistant?.model ?? '');
-  const [permission, setPermission] = useState<PermissionMode>(curAssistant?.permission ?? 'ask');
   const [branchAssist, setBranchAssist] = useState<AssistMode>(curAssistant?.branchAssist ?? 'propose');
   const [joinAssist, setJoinAssist] = useState<AssistMode>(curAssistant?.joinAssist ?? 'propose');
   const [persona, setPersona] = useState(curAssistant?.persona ?? '');
   const [savingSettings, setSavingSettings] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [personaInsertOpen, setPersonaInsertOpen] = useState(false);
-  const [startingChat, setStartingChat] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
 
   useEffect(() => {
     const a = config?.settings.assistant;
-    setName(a?.name ?? 'NaN Studio 助理');
+    setName(a?.name ?? '统筹助理');
     setEngine(a?.engine ?? config?.settings.defaultEngine ?? 'codex');
     setModel(a?.model ?? '');
-    setPermission(a?.permission ?? 'ask');
     setBranchAssist(a?.branchAssist ?? 'propose');
     setJoinAssist(a?.joinAssist ?? 'propose');
     setPersona(a?.persona ?? '');
@@ -184,12 +183,11 @@ export function AssistantSettingsView() {
     setStatusError(null);
     try {
       const nextAssistant: AssistantSettings = {
-        name: name.trim() || 'NaN Studio 助理',
+        name: name.trim() || '统筹助理',
         engine,
         ...(model.trim() ? { model: model.trim() } : {}),
-        permission,
+        permission: 'read_only',
         persona,
-        ...(curAssistant?.studioAccess ? { studioAccess: curAssistant.studioAccess } : {}),
         branchAssist,
         joinAssist,
       };
@@ -211,32 +209,6 @@ export function AssistantSettingsView() {
       showToast('已保存助理配置');
     } finally {
       setSavingSettings(false);
-    }
-  };
-
-  const handleStartAssistantChat = async () => {
-    if (!activeWorkspace) {
-      setStatusError('尚未初始化工作区，请先到「工作区」页面添加项目目录。');
-      return;
-    }
-    setStartingChat(true);
-    setStatusError(null);
-    try {
-      const rid = asRunId(`assistant-chat-${Date.now().toString(36)}`);
-      const res = await dispatchResult({
-        type: 'run.create',
-        runId: rid,
-        agentId: ASSISTANT_AGENT_ID,
-        workspaceId: activeWorkspace.id,
-        title: `${name.trim() || 'NaN Studio 助理'} 单聊`,
-      });
-      if (!res.ok) {
-        setStatusError(`发起单聊失败（${res.error.code}）：${res.error.message}`);
-        return;
-      }
-      openChatRun(rid);
-    } finally {
-      setStartingChat(false);
     }
   };
 
@@ -422,30 +394,39 @@ export function AssistantSettingsView() {
         <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div className="col" style={{ gap: 2 }}>
             <div className="row" style={{ gap: 8 }}>
-              <strong style={{ fontSize: 15 }}>助理基础配置与规划能力</strong>
+              <strong style={{ fontSize: 15 }}>规划统筹助理基础配置</strong>
               <span className="pill accent mono">{ASSISTANT_AGENT_ID}</span>
+              <span className="pill" data-testid="assistant-readonly-badge">
+                只读统筹（只拉人、不干活）
+              </span>
             </div>
             <span className="muted" style={{ fontSize: 12 }}>
-              助理同时服务于「单聊」自我开发引导与「规划图」自动编排；默认内建智能体规划、轻度流编写与环境名册探测能力。
+              统筹助理仅在「规划图（Plan）」中负责只读代码分析、需求对齐与拆分支点将指派，绝不直接修改任何文件；平台问答与智能体/轻度流/Prompt
+              创建请使用内置智能体 <code className="mono">{STUDIO_GUIDE_AGENT_ID}</code>。
             </span>
           </div>
           <div className="row" style={{ gap: 8 }}>
             <button
               type="button"
+              data-testid="assistant-open-studio-guide-btn"
+              onClick={() => {
+                if (onOpenStudioGuide) {
+                  onOpenStudioGuide();
+                } else {
+                  setAgentsSubTab('agents');
+                }
+              }}
+            >
+              查看内置配置智能体
+            </button>
+            <button
+              type="button"
+              className="btn-amber-solid"
               data-testid="assistant-save-settings-btn"
               disabled={savingSettings || !config}
               onClick={() => void handleSaveAssistantSettings()}
             >
               {savingSettings ? '保存中...' : '保存助理配置'}
-            </button>
-            <button
-              type="button"
-              className="btn-amber-solid"
-              data-testid="assistant-start-chat-btn"
-              disabled={startingChat}
-              onClick={() => void handleStartAssistantChat()}
-            >
-              {startingChat ? '发起中...' : '与助理开始单聊'}
             </button>
           </div>
         </div>
@@ -499,18 +480,12 @@ export function AssistantSettingsView() {
               }}
             />
           </div>
-          <label className="col" style={{ gap: 3, minWidth: 130 }}>
-            <span className="muted">权限策略</span>
-            <select
-              data-testid="assistant-permission-select"
-              value={permission}
-              onChange={(e) => setPermission(e.target.value as PermissionMode)}
-            >
-              <option value="ask">逐次询问 (ask)</option>
-              <option value="auto">全自动 (auto)</option>
-              <option value="read_only">只读 (read_only)</option>
-            </select>
-          </label>
+          <div className="col" style={{ gap: 3, minWidth: 140 }}>
+            <span className="muted">权限策略（硬件锁定）</span>
+            <span className="pill" style={{ height: 32, display: 'inline-flex', alignItems: 'center' }}>
+              只读 (read_only)
+            </span>
+          </div>
           <label className="col" style={{ gap: 3, minWidth: 120 }}>
             <span className="muted">分支协助</span>
             <select value={branchAssist} onChange={(e) => setBranchAssist(e.target.value as AssistMode)}>

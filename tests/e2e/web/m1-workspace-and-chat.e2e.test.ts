@@ -362,17 +362,23 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('cli-sync-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
 
-    // 10. Assistant Settings & Prompt Assembly Blocks inside Agent Center -> preview includes planning blocks & workspace context -> start chat & delete run in UI
+    // 10. Read-only Assistant Settings (v4 Plan tree) + builtin studio-guide agent for .ns config & QA -> start chat & delete run in UI
     await page.getByTestId('nav-agents').click();
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
     await page.getByTestId('hub-tab-assistant').click();
     await page.getByTestId('assistant-settings-view').waitFor({ state: 'visible' });
+    await page.getByTestId('assistant-readonly-badge').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-preview-sections').waitFor({ state: 'visible', timeout: 10_000 });
     const previewSectionsText = await page.getByTestId('assistant-preview-sections').textContent();
-    expect(previewSectionsText).toContain('智能体与 Prompt 资产规划规范');
-    expect(previewSectionsText).toContain('轻量流');
+    expect(previewSectionsText).toContain('Plan 规划对话与拆分支契约');
+    expect(previewSectionsText).not.toContain('智能体与 Prompt 资产规划规范');
 
-    await page.getByTestId('assistant-start-chat-btn').click();
+    await page.getByTestId('assistant-open-studio-guide-btn').click();
+    await page.getByTestId('agent-item-studio-guide').click();
+    const guideExpandedText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
+    expect(guideExpandedText).toContain('智能体与 Prompt 资产规划规范');
+    expect(guideExpandedText).toContain('轻量流');
+    await page.getByTestId('agent-start-chat-btn').click();
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
     const activeChatRow = page.locator('[data-testid^="sidebar-task-chat-"][data-active="true"]');
     await activeChatRow.waitFor({ state: 'visible' });
@@ -577,6 +583,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     const page = await ctx.newPage();
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
+    await page.getByTestId('nav-work').click();
     await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
 
     // Child work inside a Case must NEVER appear in the sidebar (even though it exists in listWorks)
@@ -638,6 +645,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
+    await page.getByTestId('nav-work').click();
     await page.locator('[data-testid^="sidebar-task-chat-"]', { hasText: '已重命名对话' }).click();
     expect(await page.getByTestId('stage-chat-title-text').textContent()).toBe('已重命名对话');
     expect(await page.getByTestId('stage-chat-pin-btn').getAttribute('aria-pressed')).toBe('true');
@@ -649,9 +657,17 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     expect(await page.getByTestId('sidebar-groupby-status').isChecked()).toBe(true);
     expect(await page.getByTestId('sidebar-show-completed').isChecked()).toBe(false);
     await page.getByTestId('sidebar-show-completed').check();
+    await page.keyboard.press('Escape');
     await page.getByTestId(`sidebar-task-work-${doneWorkId}`).waitFor({ state: 'visible' });
-    await page.getByTestId(`task-pin-work-${doneWorkId}`).click();
-    await page.waitForTimeout(200);
+    await page.getByTestId(`sidebar-task-work-${doneWorkId}`).hover();
+    await page.getByTestId(`task-pin-work-${doneWorkId}`).click({ force: true });
+    await page.waitForFunction(
+      (wid) =>
+        document.querySelector(`[data-testid="task-pin-work-${wid}"]`)?.getAttribute('aria-pressed') ===
+        'true',
+      doneWorkId,
+      { timeout: 5000 },
+    );
     await page.getByTestId('sidebar-settings-btn').click();
     await page.getByTestId('sidebar-settings-popover').waitFor({ state: 'visible' });
     await page.getByTestId('sidebar-show-completed').uncheck();

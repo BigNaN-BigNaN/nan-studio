@@ -739,7 +739,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('case-settings-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-settings-panel').waitFor({ state: 'visible' });
     await page.getByTestId('prompt-trace-list').waitFor({ state: 'visible' });
-    expect(await page.getByTestId('prompt-trace-item-rule.locks-strict').getAttribute('data-status')).toBe(
+    expect(await page.getByTestId('prompt-trace-item-plan.root-protocol').getAttribute('data-status')).toBe(
       'hit',
     );
     expect(
@@ -755,8 +755,11 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.waitForFunction(
       () =>
         document
-          .querySelector('[data-testid="prompt-trace-item-rule.isolation-parallel"]')
-          ?.getAttribute('data-status') === 'hit',
+          .querySelector('[data-testid="prompt-facet-snapshot"]')
+          ?.textContent?.includes('isolation=parallel') &&
+        document
+          .querySelector('[data-testid="prompt-facet-snapshot"]')
+          ?.textContent?.includes('envTier=staging'),
       undefined,
       { timeout: 10_000 },
     );

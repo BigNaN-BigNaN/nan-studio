@@ -259,11 +259,12 @@ describe('T3 E2E: Single-card Chat C0 -> in-place Case upgrade, topological bran
       expect(p1.value.workTypeId).toBe('bugfix');
       expect(p1.value.snapshot.facets['isolation']).toBe('shared');
       expect(p1.value.snapshot.facets['lockPolicy']).toBe('strict');
-      expect(p1.value.trace.some((t) => t.id === 'rule.isolation-shared' && t.status === 'hit')).toBe(true);
-      expect(p1.value.trace.some((t) => t.id === 'rule.locks-strict' && t.status === 'hit')).toBe(true);
+      expect(p1.value.trace.some((t) => t.id === 'plan.root-protocol' && t.status === 'hit')).toBe(true);
       expect(p1.value.trace.some((t) => t.id === 'worktype.worktype-bugfix' && t.status === 'hit')).toBe(
         true,
       );
+      expect(p1.value.trace.some((t) => t.id === 'plan.node-focus' && t.status === 'skip')).toBe(true);
+      expect(p1.value.systemPrompt).toContain('build');
     }
 
     // Update settings to parallel + extraFacet -> preview reflects change immediately
@@ -287,9 +288,11 @@ describe('T3 E2E: Single-card Chat C0 -> in-place Case upgrade, topological bran
       expect(p2.value.workTypeId).toBe('code-feature');
       expect(p2.value.snapshot.facets['isolation']).toBe('parallel');
       expect(p2.value.snapshot.facets['releaseTrack']).toBe('canary');
-      expect(p2.value.trace.some((t) => t.id === 'rule.isolation-parallel' && t.status === 'hit')).toBe(true);
-      expect(p2.value.trace.some((t) => t.id === 'rule.branch-auto' && t.status === 'hit')).toBe(true);
-      expect(p2.value.trace.some((t) => t.id === 'rule.isolation-shared' && t.status === 'skip')).toBe(true);
+      expect(p2.value.trace.some((t) => t.id === 'plan.root-protocol' && t.status === 'hit')).toBe(true);
+      expect(
+        p2.value.trace.some((t) => t.id === 'worktype.worktype-code-feature' && t.status === 'hit'),
+      ).toBe(true);
+      expect(p2.value.systemPrompt).toContain('parallel');
     }
 
     // Delete Case via HTTP API and confirm removal

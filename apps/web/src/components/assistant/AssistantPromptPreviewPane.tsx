@@ -158,15 +158,6 @@ export function AssistantPromptPreviewPane({
           >
             Plan 子节点
           </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="assistant-preview-mode-chat"
-            className={`nan-seg-btn ${interactionMode === 'chat' ? 'active' : ''}`}
-            onClick={() => setInteractionMode('chat')}
-          >
-            普通单聊
-          </button>
         </div>
         <label className="row" style={{ gap: 4 }}>
           <span className="muted" style={{ fontSize: 11.5 }}>

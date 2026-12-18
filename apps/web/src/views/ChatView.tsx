@@ -7,12 +7,12 @@ import type {
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
-  ASSISTANT_AGENT_ID,
   asAgentId,
   asCaseId,
   asRunId,
   getWorkspaceDisplayName,
   makeStreamId,
+  STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
@@ -62,7 +62,7 @@ export function ChatView() {
   const workspaces = config?.workspaces ?? [];
   const agents = useMemo(() => (config?.agents ?? []).filter((a) => a.status === 'valid'), [config]);
 
-  const [newAgentId, setNewAgentId] = useState<string>(ASSISTANT_AGENT_ID);
+  const [newAgentId, setNewAgentId] = useState<string>(STUDIO_GUIDE_AGENT_ID);
   const [newEngine, setNewEngine] = useState<EngineId | ''>('');
   const [newModel, setNewModel] = useState<string>('');
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -90,14 +90,11 @@ export function ChatView() {
   const effectiveWsId = (activeWorkspaceId || workspaces[0]?.id || '') as WorkspaceId | '';
   const resolvedNewAgentId = agents.some((a) => a.id === newAgentId)
     ? newAgentId
-    : (agents[0]?.id ?? ASSISTANT_AGENT_ID);
+    : (agents[0]?.id ?? STUDIO_GUIDE_AGENT_ID);
   const selectedNewAgent = agents.find((a) => a.id === resolvedNewAgentId);
-  const assistantDisplayName = config?.settings.assistant?.name?.trim() || '统筹助理';
-  const defaultEngineForAgent = (
-    resolvedNewAgentId === ASSISTANT_AGENT_ID
-      ? (config?.settings.assistant?.engine ?? config?.settings.defaultEngine ?? 'codex')
-      : (selectedNewAgent?.config?.engine ?? config?.settings.defaultEngine ?? 'codex')
-  ) as EngineId;
+  const defaultEngineForAgent = (selectedNewAgent?.config?.engine ??
+    config?.settings.defaultEngine ??
+    'codex') as EngineId;
   const effectiveEngine = (newEngine || defaultEngineForAgent) as EngineId;
   const effectiveEngineMeta = engines.find((e) => e.id === effectiveEngine);
   const effectiveEngineAliases = config?.settings.engines[effectiveEngine]?.aliases;
@@ -105,8 +102,8 @@ export function ChatView() {
 
   useEffect(() => {
     if (agents.length === 0) {
-      if (newAgentId !== ASSISTANT_AGENT_ID) {
-        setNewAgentId(ASSISTANT_AGENT_ID);
+      if (newAgentId !== STUDIO_GUIDE_AGENT_ID) {
+        setNewAgentId(STUDIO_GUIDE_AGENT_ID);
       }
       return;
     }
@@ -196,10 +193,7 @@ export function ChatView() {
     }
     const rid = asRunId(`chat-${Date.now().toString(36)}`);
     const agEntry = agents.find((a) => a.id === resolvedNewAgentId);
-    const agentLabel =
-      resolvedNewAgentId === ASSISTANT_AGENT_ID
-        ? assistantDisplayName
-        : (agEntry?.config?.name ?? resolvedNewAgentId);
+    const agentLabel = agEntry?.config?.name ?? resolvedNewAgentId;
     const title = `${agentLabel} 单聊`;
     setBusyAction(true);
     setActionError(null);
@@ -544,7 +538,7 @@ export function ChatView() {
                       }}
                     >
                       {agents.length === 0 && (
-                        <option value={ASSISTANT_AGENT_ID}>{assistantDisplayName} (内置)</option>
+                        <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑 (内置)</option>
                       )}
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
