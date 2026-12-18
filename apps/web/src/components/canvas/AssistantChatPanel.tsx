@@ -13,6 +13,7 @@ import { keyAttachments } from '../common/attachmentKeys.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
+import { getAssistantAnchorCopy } from './assistantAnchorCopy.js';
 
 export interface AssistantChatPanelProps {
   readonly activeCase: CaseState;
@@ -27,6 +28,7 @@ export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: 
   const rootNodeId = activeCase.nodes.find((n) => n.kind === 'root')?.id ?? null;
   const assistantRunId = makeAssistantNodeRunId(activeCase.id, anchorNode?.id ?? null, rootNodeId);
   const isScopedSubNode = Boolean(anchorNode && anchorNode.id !== rootNodeId);
+  const anchorCopy = getAssistantAnchorCopy(anchorNode?.title, isScopedSubNode);
   const hasAssistantRun = runs.some((r) => r.id === assistantRunId);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -264,12 +266,18 @@ export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: 
         testId="assistant-chat-input"
         submitTestId="assistant-chat-send-btn"
         submitLabel={sending ? '规划中...' : '发送'}
-        placeholder={
-          anchorNode
-            ? `基于「${anchorNode.title}」描述下一步分支、并行或等待规划...`
-            : '告诉助理你想如何拆解、调整分支或评估风险...'
-        }
+        placeholder={anchorCopy.placeholder}
       />
+
+      {anchorCopy.bottomScopeHint && (
+        <div
+          className="muted"
+          data-testid="assistant-anchor-scope-hint"
+          style={{ fontSize: 11, lineHeight: 1.4, padding: '0 2px', flexShrink: 0 }}
+        >
+          {anchorCopy.bottomScopeHint}
+        </div>
+      )}
     </div>
   );
 }

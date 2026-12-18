@@ -132,6 +132,32 @@ export function stripAnsi(s: string): string {
     .replace(/\r/g, '');
 }
 
+export const READ_ONLY_HEADLESS_COMMAND_DISABLED_HINT = '当前为只读模式，平台已禁用命令执行（无审批弹窗）';
+
+const HEADLESS_PERMISSION_DENIED_RE =
+  /no\s+output\s+produced|auto-denied|cannot\s+prompt\s+for|permission\s+check\s+failed|disallowed\s+tool|tool\s+is\s+not\s+allowed|not\s+allowed\s+in\s+(?:plan|read[-_\s]?only)\s+mode/i;
+
+export function isHeadlessPermissionDeniedText(text: string): boolean {
+  return HEADLESS_PERMISSION_DENIED_RE.test(stripAnsi(text));
+}
+
+export function formatReadOnlyHeadlessDeniedLog(adapterLabel: string): string {
+  return `[${adapterLabel}] ${READ_ONLY_HEADLESS_COMMAND_DISABLED_HINT}；headless 拦截日志属预期行为，请改用只读文件工具或在可控工作分支执行。`;
+}
+
+export function formatHeadlessPermissionDeniedMessage(opts: {
+  readonly adapterLabel: string;
+  readonly permissionMode: TurnRequest['permission']['mode'];
+  readonly detailLine?: string;
+  readonly emptyOutput?: boolean;
+}): string {
+  const modeNote =
+    opts.permissionMode === 'read_only' ? `（${READ_ONLY_HEADLESS_COMMAND_DISABLED_HINT}）` : '';
+  const emptyNote = opts.emptyOutput ? '，未产生回复' : '';
+  const detail = opts.detailLine?.trim() ? `：${opts.detailLine.trim()}` : '';
+  return `${opts.adapterLabel} 无头模式因权限被自动拦截而提前终止${modeNote}${emptyNote}${detail}`;
+}
+
 export function extractCliVersion(raw: string): string {
   const firstLine =
     stripAnsi(raw)

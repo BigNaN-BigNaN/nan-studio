@@ -442,8 +442,78 @@ describe('M1 external 4 engines & native driver integration', () => {
     if (out.kind === 'failed') {
       expect(out.error.code).toBe('ENGINE_EXIT_NONZERO');
       expect(out.error.message).toContain('权限被自动拦截');
+      expect(out.error.message).toContain('当前为只读模式，平台已禁用命令执行（无审批弹窗）');
       expect(
         out.transcript?.parts.some((p) => p.kind === 'log' && p.text.includes('no output produced')),
+      ).toBe(true);
+      expect(
+        out.transcript?.parts.some(
+          (p) => p.kind === 'log' && p.text.includes('当前为只读模式，平台已禁用命令执行（无审批弹窗）'),
+        ),
+      ).toBe(true);
+    }
+
+    // Distinguishes non-read_only headless denial vs read_only non-zero exit denial
+    const autoOut = await driver.runTurn(
+      {
+        runId: asRunId('run_denied_auto'),
+        turnId: asTurnId('turn_denied_auto'),
+        cwd,
+        model: 'default',
+        prompt: 'check lease',
+        session: { mode: 'new' },
+        permission: { mode: 'auto' },
+        timeouts: { idleMs: 10_000, hardMs: 20_000 },
+      },
+      new AbortController().signal,
+      { write: () => {} },
+      { onSession: () => {} },
+    );
+    expect(autoOut.kind).toBe('failed');
+    if (autoOut.kind === 'failed') {
+      expect(autoOut.error.message).toContain('权限被自动拦截');
+      expect(autoOut.error.message).not.toContain('当前为只读模式');
+    }
+
+    const nonZeroDriver = new ExternalCliDriver(
+      {
+        ...agyAdapter,
+        resolveLaunch: () => ({
+          command: process.execPath,
+          baseArgs: ['-e', `${script}\nprocess.exitCode = 1;`],
+          displayPath: process.execPath,
+        }),
+        buildInvocation: () => ({ args: [] }),
+      },
+      {
+        runtimeDir: home,
+        blobs,
+        getSnapshot: () => snap,
+      },
+    );
+    const nonZeroOut = await nonZeroDriver.runTurn(
+      {
+        runId: asRunId('run_denied_nz'),
+        turnId: asTurnId('turn_denied_nz'),
+        cwd,
+        model: 'default',
+        prompt: 'check lease',
+        session: { mode: 'new' },
+        permission: { mode: 'read_only' },
+        timeouts: { idleMs: 10_000, hardMs: 20_000 },
+      },
+      new AbortController().signal,
+      { write: () => {} },
+      { onSession: () => {} },
+    );
+    expect(nonZeroOut.kind).toBe('failed');
+    if (nonZeroOut.kind === 'failed') {
+      expect(nonZeroOut.error.code).toBe('ENGINE_EXIT_NONZERO');
+      expect(nonZeroOut.error.message).toContain('当前为只读模式，平台已禁用命令执行（无审批弹窗）');
+      expect(
+        nonZeroOut.transcript?.parts.some(
+          (p) => p.kind === 'log' && p.text.includes('当前为只读模式，平台已禁用命令执行（无审批弹窗）'),
+        ),
       ).toBe(true);
     }
   });

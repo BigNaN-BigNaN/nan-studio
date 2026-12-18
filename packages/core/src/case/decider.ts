@@ -1978,10 +1978,27 @@ export const caseDecider: Decider<
         cur = evolveCase(cur, pEv);
 
         const root = cur.nodes.find((n) => n.kind === 'root');
+        const anchorNode = sig.anchorNodeId ? cur.nodes.find((n) => n.id === sig.anchorNodeId) : undefined;
+        const hasMissingAnchor = sig.anchorNodeId !== undefined && !anchorNode;
+        const isAnchoredSubNode = Boolean(anchorNode && anchorNode.kind !== 'root');
+        const anchorId = isAnchoredSubNode ? anchorNode!.id : undefined;
         const tempNodeMap = new Map<string, CaseNodeId>();
+        const downstreamNodeIds = new Set<CaseNodeId>();
+
+        const resolveAnchoredParent = (rawParent?: CaseNodeId): CaseNodeId | null => {
+          const trimmed = rawParent?.trim();
+          if (!trimmed) return anchorId ?? null;
+          const resolved = (tempNodeMap.get(trimmed) ?? trimmed) as CaseNodeId;
+          if (resolved === anchorId || downstreamNodeIds.has(resolved)) {
+            return resolved;
+          }
+          return null;
+        };
+
         for (const step of sig.plan.steps) {
           // Enforce Workspace scope boundary (AC-S4)
           if (step.kind === 'propose_branch') {
+            if (hasMissingAnchor) continue;
             if (cur.branchAssist === 'off') continue;
             if (
               cur.scope.kind === 'workspace' &&
@@ -1992,6 +2009,22 @@ export const caseDecider: Decider<
             }
             const cnId = ctx.newId('case_node');
             const ceId = ctx.newId('case_edge');
+            let parentFrom: CaseNodeId;
+            if (isAnchoredSubNode) {
+              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
+              if (!anchoredParent) continue;
+              parentFrom = anchoredParent;
+            } else {
+              const resolvedParentId = step.parentNodeId
+                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
+                : undefined;
+              parentFrom =
+                resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
+                  ? resolvedParentId
+                  : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
+                    ? sig.anchorNodeId
+                    : (root?.id ?? cnId);
+            }
             const isDraft = cur.branchAssist !== 'auto';
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
@@ -2017,18 +2050,9 @@ export const caseDecider: Decider<
                   ? { workspaceId: cur.defaultWorkspaceId }
                   : {}),
             };
-            const resolvedParentId = step.parentNodeId
-              ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-              : undefined;
-            const parentFrom =
-              resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
-                ? resolvedParentId
-                : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
-                  ? sig.anchorNodeId
-                  : (root?.id ?? cnId);
             const edge: CaseEdge = {
               id: ceId,
-              from: parentFrom,
+              from: parentFrom || cnId,
               to: cnId,
               kind: 'branch',
               draft: isDraft,
@@ -2041,21 +2065,42 @@ export const caseDecider: Decider<
             );
             events.push(bEv);
             cur = evolveCase(cur, bEv);
-            if (step.tempId?.trim()) {
-              tempNodeMap.set(step.tempId.trim(), cnId);
+            downstreamNodeIds.add(cnId);
+            const trimmedTemp = step.tempId?.trim();
+            if (trimmedTemp && trimmedTemp !== anchorId) {
+              tempNodeMap.set(trimmedTemp, cnId);
             }
           } else if (step.kind === 'propose_join') {
+            if (hasMissingAnchor) continue;
             if (cur.joinAssist === 'off') continue;
             const resolvedDeps: CaseNodeId[] = [];
             const seenDeps = new Set<CaseNodeId>();
+            let hasUnauthorizedDep = false;
             for (const rawDep of step.dependsOn) {
-              const resolved = tempNodeMap.get(rawDep) ?? rawDep;
-              if (!seenDeps.has(resolved) && cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')) {
+              const trimmedDep = rawDep.trim();
+              if (!trimmedDep) {
+                hasUnauthorizedDep = true;
+                break;
+              }
+              const resolved = (tempNodeMap.get(trimmedDep) ?? trimmedDep) as CaseNodeId;
+              if (isAnchoredSubNode) {
+                if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
+                  hasUnauthorizedDep = true;
+                  break;
+                }
+                if (!seenDeps.has(resolved)) {
+                  seenDeps.add(resolved);
+                  resolvedDeps.push(resolved);
+                }
+              } else if (
+                !seenDeps.has(resolved) &&
+                cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')
+              ) {
                 seenDeps.add(resolved);
                 resolvedDeps.push(resolved);
               }
             }
-            if (resolvedDeps.length === 0) continue;
+            if (hasUnauthorizedDep || resolvedDeps.length === 0) continue;
             const jId = ctx.newId('case_node');
             const isDraft = cur.joinAssist !== 'auto';
             const node: CaseNode = {
@@ -2088,6 +2133,7 @@ export const caseDecider: Decider<
             events.push(jEv);
             cur = evolveCase(cur, jEv);
           } else if (step.kind === 'spawn_work') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             if (cur.scope.kind === 'workspace' && step.workspaceId !== cur.scope.workspaceId) {
               continue;
             }
@@ -2126,15 +2172,23 @@ export const caseDecider: Decider<
             events.push(bEv);
             cur = evolveCase(cur, bEv);
           } else if (step.kind === 'arm_wait') {
+            if (hasMissingAnchor) continue;
+            let waitFrom: CaseNodeId | undefined;
+            if (isAnchoredSubNode) {
+              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
+              if (!anchoredParent) continue;
+              waitFrom = anchoredParent;
+            } else {
+              const resolvedWaitParent = step.parentNodeId
+                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
+                : undefined;
+              waitFrom =
+                resolvedWaitParent && cur.nodes.some((n) => n.id === resolvedWaitParent)
+                  ? resolvedWaitParent
+                  : root?.id;
+            }
             const cnId = ctx.newId('case_node');
             const ceId = ctx.newId('case_edge');
-            const resolvedWaitParent = step.parentNodeId
-              ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-              : undefined;
-            const waitFrom =
-              resolvedWaitParent && cur.nodes.some((n) => n.id === resolvedWaitParent)
-                ? resolvedWaitParent
-                : (root?.id ?? cnId);
             const node: CaseNode = {
               id: cnId,
               kind: 'wait',
@@ -2146,7 +2200,7 @@ export const caseDecider: Decider<
             };
             const edge: CaseEdge = {
               id: ceId,
-              from: waitFrom,
+              from: waitFrom ?? cnId,
               to: cnId,
               kind: 'wait',
               draft: false,
@@ -2159,7 +2213,9 @@ export const caseDecider: Decider<
             );
             events.push(wEv);
             cur = evolveCase(cur, wEv);
+            downstreamNodeIds.add(cnId);
           } else if (step.kind === 'propose_patch_node') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') continue;
             const target = cur.nodes.find((n) => n.id === step.caseNodeId);
@@ -2207,6 +2263,7 @@ export const caseDecider: Decider<
               cur = evolveCase(cur, propEv);
             }
           } else if (step.kind === 'propose_remove_node') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') continue;
             const target = cur.nodes.find((n) => n.id === step.caseNodeId);
@@ -2241,6 +2298,7 @@ export const caseDecider: Decider<
               cur = evolveCase(cur, propEv);
             }
           } else if (step.kind === 'propose_fork_alternative') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') continue;
             const target = cur.nodes.find((n) => n.id === step.caseNodeId);
@@ -2290,6 +2348,7 @@ export const caseDecider: Decider<
               cur = evolveCase(cur, propEv);
             }
           } else if (step.kind === 'draft_lite_flow') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             // Enforce workspace ACL (AC-S4): workspace-scoped Case cannot propose global layer
             if (cur.scope.kind === 'workspace' && step.layer === 'global') {
               continue;
@@ -2339,6 +2398,7 @@ export const caseDecider: Decider<
             events.push(tEv);
             cur = evolveCase(cur, tEv);
           } else if (step.kind === 'suggest_land') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             // 'suggest_land' NEVER emits lease.land — only records timeline suggestion (AC-S5)
             const targetRef = step.caseNodeId ?? step.leaseId ?? '当前分支';
             const noteText = step.reason?.trim()

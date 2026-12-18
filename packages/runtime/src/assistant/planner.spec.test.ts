@@ -855,4 +855,213 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
     const sanitizedPlan = parseAssistantPlan(invalidRaw);
     expect(sanitizedPlan.steps).toEqual([{ kind: 'reply', markdown: 'Fallback guidance' }]);
   });
+
+  it('enforces plan_node downward-only append in parseAssistantPlan (filters edits, cross-branch parents, and out-of-scope joins)', () => {
+    const raw = JSON.stringify({
+      summary: 'Anchored child split',
+      steps: [
+        { kind: 'propose_branch', tempId: 'b1', title: 'Child 1', goal: 'Do 1' },
+        {
+          kind: 'propose_branch',
+          tempId: 'b2',
+          title: 'Child 2',
+          goal: 'Do 2',
+          parentNodeId: 'anchor_1',
+        },
+        {
+          kind: 'propose_branch',
+          tempId: 'b3',
+          title: 'Chained Child 3',
+          goal: 'Do 3',
+          parentNodeId: 'b1',
+        },
+        {
+          kind: 'propose_branch',
+          tempId: 'b_bad',
+          title: 'Cross-branch hijack',
+          goal: 'Mount onto sibling',
+          parentNodeId: 'sibling_9',
+        },
+        {
+          kind: 'propose_branch',
+          title: 'Depends on rejected b_bad',
+          goal: 'Should also be filtered',
+          parentNodeId: 'b_bad',
+        },
+        {
+          kind: 'propose_join',
+          title: 'Valid downward join',
+          dependsOn: ['b2', 'b3'],
+        },
+        {
+          kind: 'propose_join',
+          title: 'Anchor + child join',
+          dependsOn: ['anchor_1', 'b1'],
+        },
+        {
+          kind: 'propose_join',
+          title: 'Cross-branch join',
+          dependsOn: ['b1', 'sibling_9'],
+        },
+        {
+          kind: 'arm_wait',
+          wait: { waitId: 'w1', label: 'Wait QA', reason: 'Manual verify', status: 'armed' },
+          parentNodeId: 'b1',
+        },
+        {
+          kind: 'arm_wait',
+          wait: { waitId: 'w_bad', label: 'Bad Wait', reason: 'Cross branch', status: 'armed' },
+          parentNodeId: 'root',
+        },
+        { kind: 'propose_patch_node', caseNodeId: 'anchor_1', title: 'Hijack' },
+        { kind: 'propose_remove_node', caseNodeId: 'sibling_9' },
+        { kind: 'propose_fork_alternative', caseNodeId: 'anchor_1', title: 'Fork' },
+        { kind: 'suggest_land', caseNodeId: 'anchor_1' },
+        { kind: 'reply', markdown: '向下拆分完成' },
+        { kind: 'request_human', prompt: '请确认子分支' },
+      ],
+    });
+
+    // Even if topologyEditAssist='auto' is passed, plan_node forces topologyEditAssist='off'
+    const plan = parseAssistantPlan(raw, {
+      interactionMode: 'plan_node',
+      anchorNodeId: 'anchor_1',
+      branchAssist: 'propose',
+      joinAssist: 'propose',
+      topologyEditAssist: 'auto',
+    });
+
+    expect(plan.steps.map((s) => s.kind)).toEqual([
+      'propose_branch',
+      'propose_branch',
+      'propose_branch',
+      'propose_join',
+      'propose_join',
+      'arm_wait',
+      'reply',
+      'request_human',
+    ]);
+    expect(
+      plan.steps
+        .filter(
+          (s): s is Extract<(typeof plan.steps)[number], { kind: 'propose_branch' }> =>
+            s.kind === 'propose_branch',
+        )
+        .map((s) => s.title),
+    ).toEqual(['Child 1', 'Child 2', 'Chained Child 3']);
+  });
+
+  it('runs DefaultAssistantPlanner.propose() in plan_node mode through parseAssistantPlan with roster and anchor guard', async () => {
+    const baseSnap = makeSnapshot();
+    const devCfg: AgentConfig = {
+      ...makeOrchestratorAgent(),
+      id: asAgentId('core-dev'),
+      name: '核心开发',
+      permission: { mode: 'auto' },
+    };
+    const snap: ConfigSnapshot = {
+      ...baseSnap,
+      agents: [
+        ...baseSnap.agents,
+        { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+      ],
+      agentsById: new Map([
+        ...baseSnap.agentsById,
+        [
+          devCfg.id,
+          { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+        ],
+      ]),
+    };
+
+    const capturedSystemPrompts: string[] = [];
+    const fakeDriver: EngineDriver = {
+      id: 'codex',
+      async probe(): Promise<EngineStatus> {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['default'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req) {
+        if (req.systemPrompt) capturedSystemPrompts.push(req.systemPrompt);
+        return {
+          kind: 'completed',
+          finalText: [
+            '```json',
+            JSON.stringify({
+              summary: 'Sub-node downstream split',
+              steps: [
+                {
+                  kind: 'propose_branch',
+                  tempId: 'sub1',
+                  title: '子任务 A',
+                  goal: '在 anchor_1 下补充单测',
+                  agentId: 'core-dev',
+                },
+                {
+                  kind: 'propose_branch',
+                  title: '越权跨分支任务',
+                  goal: '不应该挂到 sibling_1',
+                  parentNodeId: 'sibling_1',
+                },
+                { kind: 'propose_remove_node', caseNodeId: 'anchor_1' },
+                { kind: 'reply', markdown: '已挂载到当前节点下游' },
+              ],
+            }),
+            '```',
+          ].join('\n'),
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'ok' }] },
+        };
+      },
+    };
+
+    let seqId = 0;
+    const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
+    const planner = new DefaultAssistantPlanner(
+      () => snap,
+      {
+        get: (id) => (id === 'codex' ? fakeDriver : undefined),
+        list: async () => [await fakeDriver.probe()],
+      },
+      { clock: { nowMs: () => 80_000 }, ids, defaultCwd: '/repo' },
+    );
+
+    const res = await planner.propose(
+      {
+        caseId: 'c-plan-node',
+        prompt: '在这个节点下拆分一个补单测分支',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        branchAssist: 'propose',
+        joinAssist: 'propose',
+        topologyEditAssist: 'auto',
+        anchorNode: {
+          id: 'anchor_1',
+          kind: 'work',
+          title: '核心实现',
+          status: 'completed',
+          draft: false,
+        },
+      },
+      new AbortController().signal,
+    );
+
+    expect(res.ok).toBe(true);
+    expect(capturedSystemPrompts[0]).toContain('core-dev');
+    expect(capturedSystemPrompts[0]).toContain('anchor_1');
+    if (res.ok) {
+      expect(res.value.steps.map((s) => s.kind)).toEqual(['propose_branch', 'reply']);
+      expect(res.value.steps[0]?.kind === 'propose_branch' ? res.value.steps[0].title : '').toBe('子任务 A');
+    }
+  });
 });

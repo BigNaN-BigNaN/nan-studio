@@ -1939,4 +1939,170 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(reparentEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([b2.id]);
     expect(s.nodes.find((n) => n.id === b2.id)?.status).toBe('running');
   });
+
+  it('guards anchored sub-node planner.proposed against mutating existing nodes or mounting outside anchor subtree even when topologyEditAssist is auto', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_anchor_guard'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Anchor Guard',
+          goal: 'Ensure anchored sub-node cannot mutate sibling or root',
+          settings: {
+            branchAssist: 'propose',
+            joinAssist: 'propose',
+            topologyEditAssist: 'auto',
+          },
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Anchor Node', draft: false },
+      },
+      ctx,
+    );
+    const anchorNode = s.nodes.find((n) => n.title === 'Anchor Node')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Sibling Node', draft: true },
+      },
+      ctx,
+    );
+    const siblingNode = s.nodes.find((n) => n.title === 'Sibling Node')!;
+
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: anchorNode.id,
+          plan: {
+            summary: 'Mixed valid downward and unauthorized steps',
+            steps: [
+              { kind: 'propose_branch', tempId: 'c1', title: 'Downstream 1', goal: 'Attached to anchor' },
+              {
+                kind: 'propose_branch',
+                tempId: 'c2',
+                title: 'Downstream 2',
+                goal: 'Explicit anchor parent',
+                parentNodeId: anchorNode.id,
+              },
+              {
+                kind: 'propose_branch',
+                tempId: 'c3',
+                title: 'Chained Downstream 3',
+                goal: 'Attached to c1',
+                parentNodeId: 'c1' as never,
+              },
+              {
+                kind: 'propose_branch',
+                tempId: 'bad_b',
+                title: 'Unauthorized Root Child',
+                goal: 'Should be blocked',
+                parentNodeId: rootId,
+              },
+              {
+                kind: 'propose_branch',
+                title: 'Unauthorized Sibling Child',
+                goal: 'Should be blocked',
+                parentNodeId: siblingNode.id,
+              },
+              {
+                kind: 'propose_branch',
+                title: 'Unauthorized Missing Temp Parent',
+                goal: 'Should be blocked because bad_b was rejected',
+                parentNodeId: 'bad_b' as never,
+              },
+              {
+                kind: 'propose_join',
+                title: 'Downstream Join',
+                dependsOn: ['c2' as never, 'c3' as never],
+              },
+              {
+                kind: 'propose_join',
+                title: 'Cross-Branch Join',
+                dependsOn: ['c1' as never, siblingNode.id],
+              },
+              {
+                kind: 'arm_wait',
+                wait: { waitId: 'w_ok', label: 'Wait Under Anchor', reason: 'Verify', status: 'armed' },
+              },
+              {
+                kind: 'arm_wait',
+                wait: { waitId: 'w_bad', label: 'Wait Under Sibling', reason: 'Hijack', status: 'armed' },
+                parentNodeId: siblingNode.id,
+              },
+              { kind: 'propose_patch_node', caseNodeId: siblingNode.id, title: 'Hijacked Sibling' },
+              { kind: 'propose_remove_node', caseNodeId: siblingNode.id },
+              { kind: 'propose_fork_alternative', caseNodeId: anchorNode.id, title: 'Hijack Fork' },
+              { kind: 'reply', markdown: 'Anchored reply kept' },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+
+    const d1 = s.nodes.find((n) => n.title === 'Downstream 1')!;
+    const d2 = s.nodes.find((n) => n.title === 'Downstream 2')!;
+    const d3 = s.nodes.find((n) => n.title === 'Chained Downstream 3')!;
+    const joinOk = s.nodes.find((n) => n.title === 'Downstream Join')!;
+    const waitOk = s.nodes.find((n) => n.title === 'Wait Under Anchor')!;
+    expect(d1).toBeDefined();
+    expect(d2).toBeDefined();
+    expect(d3).toBeDefined();
+    expect(joinOk).toBeDefined();
+    expect(waitOk).toBeDefined();
+
+    // Edges attach strictly inside anchorNode subtree
+    expect(s.edges.some((e) => e.from === anchorNode.id && e.to === d1.id)).toBe(true);
+    expect(s.edges.some((e) => e.from === anchorNode.id && e.to === d2.id)).toBe(true);
+    expect(s.edges.some((e) => e.from === d1.id && e.to === d3.id)).toBe(true);
+    expect(s.edges.some((e) => e.from === anchorNode.id && e.to === waitOk.id)).toBe(true);
+
+    // Blocked steps produced zero nodes/proposals/mutations
+    expect(s.nodes.some((n) => n.title === 'Unauthorized Root Child')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Unauthorized Sibling Child')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Unauthorized Missing Temp Parent')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Cross-Branch Join')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Wait Under Sibling')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Hijack Fork')).toBe(false);
+    expect(s.nodes.find((n) => n.id === siblingNode.id)?.title).toBe('Sibling Node');
+    expect(s.nodes.find((n) => n.id === siblingNode.id)?.pendingProposal).toBeUndefined();
+    expect(s.nodes.find((n) => n.id === anchorNode.id)?.pendingProposal).toBeUndefined();
+    expect(s.timeline.some((e) => e.kind === 'note' && e.text === 'Anchored reply kept')).toBe(true);
+
+    // Missing/deleted anchorNodeId blocks topology mutation fallback to root
+    const nodeCountBefore = s.nodes.length;
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: 'deleted_node_id' as never,
+          plan: {
+            summary: 'Missing anchor fallback guard',
+            steps: [{ kind: 'propose_branch', title: 'Should Not Attach To Root', goal: 'Blocked' }],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.length).toBe(nodeCountBefore);
+  });
 });
