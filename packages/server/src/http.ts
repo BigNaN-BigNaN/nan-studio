@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import type { AssistantPlanner, StudioEngine } from '@nan-studio/engine';
@@ -57,6 +49,7 @@ import {
   inspectCliAssetSync,
   isExternalCliEngine,
   type JsonlStreamStore,
+  normalizeWorkExecutionSettings,
   type ProcessRegistry,
   previewCliAssetSync,
   type ReviewService,
@@ -65,6 +58,10 @@ import {
 } from '@nan-studio/runtime';
 import type { AuthManager, AuthSubject } from './auth.js';
 import { type HubFederationService, httpStatusFromResult, readLocalTranscript } from './federation/index.js';
+import { checkSelfUpdate, compareSemverVersions, triggerSelfUpdate } from './self-update.js';
+
+export { compareSemverVersions };
+
 import {
   adminBackupBodySchema,
   adminRestartBodySchema,
@@ -241,6 +238,12 @@ export interface StudioHttpDeps {
   readonly onCancelRestart: () => { readonly cancelled: boolean };
   readonly onRequestShutdown: () => void;
   readonly onAuditLog: (event: Record<string, unknown>) => void;
+  readonly getSelfServerTarget?: () => {
+    readonly baseUrl: string;
+    readonly host: string;
+    readonly port: number;
+    readonly token: string;
+  };
 }
 
 export class StudioHttpServer {
@@ -1099,31 +1102,17 @@ export class StudioHttpServer {
         }
       }
 
+      await this.deps.engines.list(false).catch(() => []);
+
       const workTypeId = parsed.data.workTypeId ?? caseState?.workTypeId ?? 'code-feature';
       const wtEntry = snap.workTypesById.get(workTypeId);
       const wtDefault = wtEntry?.status === 'valid' ? wtEntry.config?.defaultSettings : undefined;
       const baseSettings: WorkExecutionSettings =
         caseState?.settings ?? wtDefault ?? DEFAULT_WORK_EXECUTION_SETTINGS;
-      const reqSettings = parsed.data.settings;
-      const mergedSettings: WorkExecutionSettings = reqSettings
-        ? {
-            isolation: reqSettings.isolation ?? baseSettings.isolation,
-            lockPolicy: reqSettings.lockPolicy ?? baseSettings.lockPolicy,
-            requiredLocks: reqSettings.requiredLocks ?? baseSettings.requiredLocks,
-            landingMode: reqSettings.landingMode ?? baseSettings.landingMode,
-            gatePolicy: reqSettings.gatePolicy ?? baseSettings.gatePolicy,
-            branchAssist: reqSettings.branchAssist ?? baseSettings.branchAssist,
-            joinAssist: reqSettings.joinAssist ?? baseSettings.joinAssist,
-            topologyEditAssist: reqSettings.topologyEditAssist ?? baseSettings.topologyEditAssist ?? 'off',
-            manualDrag: reqSettings.manualDrag ?? baseSettings.manualDrag ?? false,
-            autoConfirmDrafts: reqSettings.autoConfirmDrafts ?? baseSettings.autoConfirmDrafts,
-            ...(reqSettings.extraFacets !== undefined
-              ? { extraFacets: reqSettings.extraFacets }
-              : baseSettings.extraFacets !== undefined
-                ? { extraFacets: baseSettings.extraFacets }
-                : {}),
-          }
-        : baseSettings;
+      const mergedSettings: WorkExecutionSettings = normalizeWorkExecutionSettings(
+        baseSettings,
+        parsed.data.settings,
+      );
 
       const reqWsId = parsed.data.workspaceId ? asWorkspaceId(parsed.data.workspaceId) : undefined;
       const scope =
@@ -1140,14 +1129,57 @@ export class StudioHttpServer {
             .filter((n): n is PromptContributionNode => n !== null)
         : undefined;
 
+      const rootNodeId = caseState?.nodes.find((n) => n.kind === 'root')?.id;
+      const foundAnchor = parsed.data.anchorNodeId
+        ? caseState?.nodes.find((n) => n.id === parsed.data.anchorNodeId)
+        : undefined;
+      const simulatedNodeForPreview =
+        parsed.data.interactionMode === 'plan_node' && !foundAnchor
+          ? {
+              id: 'case_node_sample',
+              kind: 'work',
+              title: '示例工作节点',
+              status: 'running',
+              draft: false,
+              goal: '在独立 worktree 中完成本模块功能实现并通过门禁自检',
+              stepProgress: '1/2',
+            }
+          : undefined;
+      const previewAnchorNode = foundAnchor
+        ? {
+            id: foundAnchor.id,
+            kind: foundAnchor.kind,
+            title: foundAnchor.title,
+            status: foundAnchor.status,
+            draft: foundAnchor.draft,
+            ...(foundAnchor.goal !== undefined ? { goal: foundAnchor.goal } : {}),
+            ...(foundAnchor.kind === 'work' && foundAnchor.stepProgress !== undefined
+              ? { stepProgress: foundAnchor.stepProgress }
+              : {}),
+            ...(foundAnchor.mergeStatus !== undefined ? { mergeStatus: foundAnchor.mergeStatus } : {}),
+            ...(foundAnchor.mergeConflictFiles !== undefined
+              ? { mergeConflictFiles: foundAnchor.mergeConflictFiles }
+              : {}),
+          }
+        : simulatedNodeForPreview;
+      const previewBrief =
+        caseState?.brief ??
+        (parsed.data.interactionMode === 'plan_node'
+          ? { title: '示例规划图', goal: '多分支并行推进与整体合回', revision: 1 }
+          : undefined);
+
       const preview = this.deps.assistantPlanner.previewPrompt({
         caseId: parsed.data.caseId ?? 'preview',
         prompt: parsed.data.prompt ?? '',
         scope,
+        ...(parsed.data.interactionMode !== undefined
+          ? { interactionMode: parsed.data.interactionMode }
+          : {}),
+        ...(rootNodeId ? { rootNodeId } : {}),
         workTypeId,
         settings: mergedSettings,
         leaseMounted,
-        ...(caseState?.brief ? { brief: caseState.brief } : {}),
+        ...(previewBrief ? { brief: previewBrief } : {}),
         hasTimeline: Boolean(caseState && caseState.timeline.length > 0),
         hasDraftNodes: Boolean(caseState?.nodes.some((n) => n.draft)),
         hasWaitNodes: Boolean(caseState?.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed')),
@@ -1159,11 +1191,19 @@ export class StudioHttpServer {
                 title: n.title,
                 status: n.status,
                 draft: n.draft,
+                ...(n.goal !== undefined ? { goal: n.goal } : {}),
+                ...(n.kind === 'work' && n.stepProgress !== undefined
+                  ? { stepProgress: n.stepProgress }
+                  : {}),
+                ...(n.mergeStatus !== undefined ? { mergeStatus: n.mergeStatus } : {}),
+                ...(n.mergeConflictFiles !== undefined ? { mergeConflictFiles: n.mergeConflictFiles } : {}),
               })),
             }
           : {}),
+        ...(previewAnchorNode ? { anchorNode: previewAnchorNode } : {}),
         branchAssist: mergedSettings.branchAssist,
         joinAssist: mergedSettings.joinAssist,
+        topologyEditAssist: mergedSettings.topologyEditAssist ?? 'off',
         ...(treeOverride !== undefined ? { treeOverride } : {}),
       });
 
@@ -1730,101 +1770,59 @@ export class StudioHttpServer {
 
     if (method === 'GET' && path === '/api/admin/update-check') {
       const homeDir = resolve(this.deps.runtimeDir, '..');
-      const cachePath = join(homeDir, 'version-check.json');
-      const currentVersion = this.deps.build.version;
-      const ttlMs = 24 * 60 * 60 * 1000;
-      const nowMs = Date.now();
-      let cached: {
-        checkedAtMs: number;
-        currentVersion: string;
-        latestVersion: string;
-        available: boolean;
-      } | null = null;
-      if (existsSync(cachePath)) {
-        try {
-          const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
-            checkedAtMs?: number;
-            currentVersion?: string;
-            latestVersion?: string;
-            available?: boolean;
-          };
-          if (
-            typeof parsed.checkedAtMs === 'number' &&
-            nowMs - parsed.checkedAtMs <= ttlMs &&
-            typeof parsed.latestVersion === 'string' &&
-            parsed.currentVersion === currentVersion
-          ) {
-            cached = {
-              checkedAtMs: parsed.checkedAtMs,
-              currentVersion,
-              latestVersion: parsed.latestVersion,
-              available: Boolean(parsed.available),
-            };
-          }
-        } catch {
-          // ignore malformed cache
-        }
-      }
-
-      if (cached) {
-        sendJson(res, 200, { ...cached, channel: this.deps.build.channel, fromCache: true });
-        return;
-      }
-
-      const allowLiveCheck =
-        this.deps.build.channel === 'prod' &&
-        !process.env['CI'] &&
-        process.env['NAN_STUDIO_NO_UPDATE_CHECK'] !== '1';
-      let latestVersion = currentVersion;
-      if (allowLiveCheck) {
-        const registry = (
-          process.env['NPM_CONFIG_REGISTRY']?.trim() ||
-          process.env['npm_config_registry']?.trim() ||
-          'https://registry.npmjs.org'
-        ).replace(/\/+$/, '');
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 1500);
-        try {
-          const r = await fetch(`${registry}/nan-studio`, {
-            headers: { Accept: 'application/vnd.npm.install-v1+json, application/json' },
-            signal: controller.signal,
-          });
-          if (r.ok) {
-            const payload = (await r.json()) as { 'dist-tags'?: Record<string, string> };
-            const latest = payload['dist-tags']?.['latest'];
-            if (latest) latestVersion = latest;
-          }
-        } catch {
-          // offline or timeout: silent fallback
-        } finally {
-          clearTimeout(timer);
-        }
-        const entry = {
-          checkedAtMs: nowMs,
-          currentVersion,
-          latestVersion,
-          available: latestVersion !== currentVersion,
-        };
-        try {
-          mkdirSync(homeDir, { recursive: true });
-          const tmp = `${cachePath}.tmp-${process.pid}`;
-          writeFileSync(tmp, JSON.stringify(entry, null, 2), 'utf8');
-          renameSync(tmp, cachePath);
-        } catch {
-          // ignore cache write failure
-        }
-        sendJson(res, 200, { ...entry, channel: this.deps.build.channel, fromCache: false });
-        return;
-      }
-
-      sendJson(res, 200, {
-        checkedAtMs: nowMs,
-        currentVersion,
-        latestVersion,
-        available: false,
-        channel: this.deps.build.channel,
-        fromCache: false,
+      const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      const busy = this.deps.engine.host.getBusyReport();
+      const runningTaskCount = busy.runningNodes.length + busy.runningRuns.length;
+      const result = await checkSelfUpdate({
+        homeDir,
+        build: this.deps.build,
+        force,
+        runningTaskCount,
       });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/admin/update') {
+      const homeDir = resolve(this.deps.runtimeDir, '..');
+      const body = (await this.parseJsonBody(req, res)) as {
+        force?: boolean;
+        version?: string;
+      } | null;
+      if (body === undefined) return;
+      const busy = this.deps.engine.host.getBusyReport();
+      const runningTaskCount = busy.runningNodes.length + busy.runningRuns.length;
+      let target = this.deps.getSelfServerTarget?.();
+      if (!target) {
+        const addr = this.server.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        const host = '127.0.0.1';
+        let token = '';
+        try {
+          const sjPath = join(homeDir, 'server.json');
+          if (existsSync(sjPath)) {
+            const sj = JSON.parse(readFileSync(sjPath, 'utf8')) as { token?: string };
+            if (typeof sj.token === 'string') token = sj.token;
+          }
+        } catch {
+          // ignore
+        }
+        target = { baseUrl: `http://${host}:${port}`, host, port, token };
+      }
+      const resUpdate = await triggerSelfUpdate({
+        homeDir,
+        build: this.deps.build,
+        runningTaskCount,
+        serverUrl: target.baseUrl,
+        host: target.host,
+        port: target.port,
+        token: target.token,
+        ...(typeof body?.force === 'boolean' ? { force: body.force } : {}),
+        ...(typeof body?.version === 'string' && body.version.trim()
+          ? { requestedVersion: body.version.trim() }
+          : {}),
+      });
+      sendResult(res, resUpdate);
       return;
     }
 

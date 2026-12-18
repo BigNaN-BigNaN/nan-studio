@@ -4,32 +4,33 @@ import { useInteraction } from '../../interaction/InteractionContext.js';
 import { formatBindingForDisplay, getPrimaryDisplayShortcut } from '../../interaction/keymapModel.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import { buildUnifiedTaskItems } from '../../studio/taskSidebarModel.js';
+import {
+  broadcastUpdateHint,
+  fetchUpdateCheck,
+  requestOpenUpdateModal,
+  subscribeUpdateHint,
+  toUpdateHint,
+  type UpdateHint,
+} from '../../studio/updateCheck.js';
 
 export function StatusBar() {
   const { hello, config, activeWorkspaceId, inbox, cases, works, runs, leases, openTask, setView } =
     useStudio();
-  const { prefs, isMac, pendingChord, toast, showToast, openPalette, executeAction } = useInteraction();
-  const [updateHint, setUpdateHint] = useState<{
-    readonly currentVersion: string;
-    readonly latestVersion: string;
-  } | null>(null);
+  const { prefs, isMac, pendingChord, toast, openPalette, executeAction } = useInteraction();
+  const [updateHint, setUpdateHint] = useState<UpdateHint | null>(null);
+
+  useEffect(() => subscribeUpdateHint(setUpdateHint), []);
 
   useEffect(() => {
     if (hello?.build.channel !== 'prod') return;
     let cancelled = false;
-    void fetch('/api/admin/update-check')
-      .then((res) =>
-        res.ok
-          ? (res.json() as Promise<{
-              available?: boolean;
-              currentVersion?: string;
-              latestVersion?: string;
-            }>)
-          : null,
-      )
+    void fetchUpdateCheck()
       .then((data) => {
-        if (cancelled || !data?.available || !data.latestVersion || !data.currentVersion) return;
-        setUpdateHint({ currentVersion: data.currentVersion, latestVersion: data.latestVersion });
+        if (cancelled) return;
+        const hint = toUpdateHint(data);
+        if (!hint) return;
+        setUpdateHint(hint);
+        broadcastUpdateHint(hint);
       })
       .catch(() => {});
     return () => {
@@ -69,11 +70,8 @@ export function StatusBar() {
             type="button"
             className="statusbar-btn warn"
             data-testid="statusbar-update-hint"
-            title={`当前 v${updateHint.currentVersion}，最新版本 v${updateHint.latestVersion}。点击复制更新命令`}
-            onClick={() => {
-              void navigator.clipboard?.writeText('nan update').catch(() => {});
-              showToast(`发现新版本 v${updateHint.latestVersion}：已复制 "nan update"，请在终端运行升级`);
-            }}
+            title={`当前 v${updateHint.currentVersion}，最新版本 v${updateHint.latestVersion}。点击立即更新`}
+            onClick={() => requestOpenUpdateModal(updateHint)}
           >
             发现新版本 v{updateHint.latestVersion}
           </button>

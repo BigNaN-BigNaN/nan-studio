@@ -1,0 +1,768 @@
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import type { BuildInfo, Result, StudioError } from '@nan-studio/protocol';
+import { err, makeError, ok } from '@nan-studio/protocol';
+import { ExclusiveFileLock } from '@nan-studio/runtime';
+
+const NPM_PACKAGE_NAME = 'nan-studio';
+const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
+const VERSION_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
+const REGISTRY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let cachedRegistry: { readonly atMs: number; readonly url: string } | null = null;
+
+export interface UpdateResultRecord {
+  readonly ok: boolean;
+  readonly fromVersion: string;
+  readonly toVersion: string;
+  readonly channel: string;
+  readonly finishedAtMs: number;
+  readonly message?: string;
+}
+
+export interface SelfUpdateCheckResult {
+  readonly checkedAtMs: number;
+  readonly currentVersion: string;
+  readonly latestVersion: string;
+  readonly available: boolean;
+  readonly canUpdate: boolean;
+  readonly cannotUpdateReason?: string;
+  readonly updateCommand?: string;
+  readonly runningTaskCount: number;
+  readonly updating: boolean;
+  readonly channel: BuildInfo['channel'];
+  readonly registry?: string;
+  readonly fromCache: boolean;
+  readonly checkFailed?: boolean;
+  readonly error?: string;
+  readonly lastUpdateResult?: UpdateResultRecord | null;
+}
+
+export interface PackageManagerInstallSpec {
+  readonly manager: 'npm' | 'pnpm' | 'yarn' | 'bun';
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly displayCommand: string;
+}
+
+export interface SelfUpdateTriggerResult {
+  readonly status: 'scheduled' | 'up_to_date';
+  readonly fromVersion: string;
+  readonly toVersion: string;
+  readonly command?: string;
+  readonly registry?: string;
+  readonly startedAtMs: number;
+}
+
+export function compareSemverVersions(a: string, b: string): number {
+  const parse = (v: string) => {
+    const clean = v.replace(/^v/i, '');
+    const [core = '0.0.0', pre = ''] = clean.split('-', 2);
+    const nums = core.split('.').map((n) => Number.parseInt(n, 10) || 0);
+    return {
+      major: nums[0] ?? 0,
+      minor: nums[1] ?? 0,
+      patch: nums[2] ?? 0,
+      pre,
+    };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre > pb.pre ? 1 : -1;
+}
+
+export function resolveNpmRegistry(explicit?: string): string {
+  const fromArg = explicit?.trim();
+  if (fromArg) return fromArg.replace(/\/+$/, '');
+
+  const fromEnv = process.env['NPM_CONFIG_REGISTRY']?.trim() || process.env['npm_config_registry']?.trim();
+  if (fromEnv) return fromEnv.replace(/\/+$/, '');
+
+  if (cachedRegistry && Date.now() - cachedRegistry.atMs <= REGISTRY_CACHE_TTL_MS) {
+    return cachedRegistry.url;
+  }
+
+  try {
+    const isWin = process.platform === 'win32';
+    const cmd = isWin ? (process.env['ComSpec'] ?? 'cmd.exe') : 'npm';
+    const args = isWin
+      ? ['/d', '/s', '/c', 'npm', 'config', 'get', 'registry']
+      : ['config', 'get', 'registry'];
+    const res = spawnSync(cmd, args, {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: 'pipe',
+      shell: false,
+      windowsHide: true,
+    });
+    const out = (res.stdout ?? '').trim();
+    if (res.status === 0 && /^https?:\/\//i.test(out)) {
+      const url = out.replace(/\/+$/, '');
+      cachedRegistry = { atMs: Date.now(), url };
+      return url;
+    }
+  } catch {
+    // fallback to default registry
+  }
+  return DEFAULT_NPM_REGISTRY;
+}
+
+function queryNpmViewLatestVersion(registry?: string): string | null {
+  try {
+    const isWin = process.platform === 'win32';
+    const npmArgs = ['view', NPM_PACKAGE_NAME, 'version', ...(registry ? ['--registry', registry] : [])];
+    const cmd = isWin ? (process.env['ComSpec'] ?? 'cmd.exe') : 'npm';
+    const args = isWin ? ['/d', '/s', '/c', 'npm', ...npmArgs] : npmArgs;
+    const res = spawnSync(cmd, args, {
+      encoding: 'utf8',
+      timeout: 12_000,
+      stdio: 'pipe',
+      shell: false,
+      windowsHide: true,
+    });
+    if (res.status !== 0) return null;
+    const v =
+      String(res.stdout ?? '')
+        .trim()
+        .split(/\r?\n/)
+        .pop()
+        ?.trim() ?? '';
+    return /^\d+\.\d+\.\d+/.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function detectNpmInstallPrefix(scriptPath: string): string | undefined {
+  if (!scriptPath) return undefined;
+  const normalized = resolve(scriptPath);
+  const marker = `${sep}node_modules${sep}${NPM_PACKAGE_NAME}${sep}`;
+  const idx = normalized.toLowerCase().lastIndexOf(marker.toLowerCase());
+  if (idx <= 0) return undefined;
+  const beforeNodeModules = normalized.slice(0, idx);
+  if (process.platform !== 'win32' && beforeNodeModules.endsWith(`${sep}lib`)) {
+    return dirname(beforeNodeModules);
+  }
+  return beforeNodeModules;
+}
+
+export function detectSelfPackageManagerInstallSpec(
+  targetVersion: string,
+  registry?: string,
+): PackageManagerInstallSpec {
+  const pkgSpec = `${NPM_PACKAGE_NAME}@${targetVersion}`;
+  let realPath = '';
+  try {
+    realPath = process.argv[1] ? realpathSync(process.argv[1]) : '';
+  } catch {
+    realPath = process.argv[1] ?? '';
+  }
+  const scriptPath = realPath.toLowerCase();
+  const ua = (process.env['npm_config_user_agent'] ?? '').toLowerCase();
+
+  let manager: PackageManagerInstallSpec['manager'] = 'npm';
+  if (scriptPath.includes('pnpm') || ua.startsWith('pnpm/')) {
+    manager = 'pnpm';
+  } else if (scriptPath.includes('bun') || ua.startsWith('bun/')) {
+    manager = 'bun';
+  } else if (scriptPath.includes('yarn') || ua.startsWith('yarn/')) {
+    manager = 'yarn';
+  }
+
+  const registryArgs = registry ? ['--registry', registry] : [];
+  let args: string[];
+  switch (manager) {
+    case 'pnpm':
+      args = ['add', '-g', pkgSpec, ...registryArgs];
+      break;
+    case 'bun':
+      args = ['add', '-g', pkgSpec, ...registryArgs];
+      break;
+    case 'yarn':
+      args = ['global', 'add', pkgSpec, ...registryArgs];
+      break;
+    default: {
+      const detectedPrefix = detectNpmInstallPrefix(realPath);
+      const prefixArgs = detectedPrefix ? ['--prefix', detectedPrefix] : [];
+      args = ['install', '-g', pkgSpec, ...prefixArgs, ...registryArgs];
+      break;
+    }
+  }
+
+  return {
+    manager,
+    command: manager,
+    args,
+    displayCommand: `${manager} ${args.join(' ')}`,
+  };
+}
+
+const UPDATE_IN_PROGRESS_STALE_MS = 15 * 60 * 1000;
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isSelfUpdateInProgress(homeDir: string): boolean {
+  const markerPath = join(homeDir, 'runtime', 'update-in-progress.json');
+  if (!existsSync(markerPath)) return false;
+  try {
+    const raw = JSON.parse(readFileSync(markerPath, 'utf8')) as {
+      pid?: number;
+      startedAtMs?: number;
+    };
+    if (
+      typeof raw.pid === 'number' &&
+      typeof raw.startedAtMs === 'number' &&
+      Date.now() - raw.startedAtMs < UPDATE_IN_PROGRESS_STALE_MS &&
+      isPidAlive(raw.pid)
+    ) {
+      return true;
+    }
+    try {
+      unlinkSync(markerPath);
+    } catch {
+      // ignore stale cleanup failure
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function readLastUpdateResult(homeDir: string): UpdateResultRecord | null {
+  const resultPath = join(homeDir, 'update-result.json');
+  if (!existsSync(resultPath)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(resultPath, 'utf8')) as Partial<UpdateResultRecord>;
+    if (
+      typeof raw.ok === 'boolean' &&
+      typeof raw.fromVersion === 'string' &&
+      typeof raw.toVersion === 'string' &&
+      typeof raw.finishedAtMs === 'number'
+    ) {
+      return {
+        ok: raw.ok,
+        fromVersion: raw.fromVersion,
+        toVersion: raw.toVersion,
+        channel: typeof raw.channel === 'string' ? raw.channel : 'prod',
+        finishedAtMs: raw.finishedAtMs,
+        ...(typeof raw.message === 'string' ? { message: raw.message } : {}),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function buildUpdateCapability(opts: {
+  readonly channel: BuildInfo['channel'];
+  readonly available: boolean;
+  readonly latestVersion: string;
+  readonly registry?: string;
+}): {
+  readonly canUpdate: boolean;
+  readonly cannotUpdateReason?: string;
+  readonly updateCommand?: string;
+} {
+  const allowOverride = process.env['NAN_ALLOW_TEST_UPDATE'] === '1';
+  const spec = detectSelfPackageManagerInstallSpec(
+    opts.latestVersion,
+    opts.registry && opts.registry !== DEFAULT_NPM_REGISTRY ? opts.registry : undefined,
+  );
+  if (!opts.available) {
+    return {
+      canUpdate: false,
+      cannotUpdateReason: '当前已是最新版本',
+      updateCommand: spec.displayCommand,
+    };
+  }
+  if (opts.channel !== 'prod' && !allowOverride) {
+    return {
+      canUpdate: false,
+      cannotUpdateReason: `当前为 ${opts.channel} 通道，Web 一键更新仅支持正式版 (prod)；源码开发环境请使用 git pull && pnpm build:release`,
+      updateCommand: spec.displayCommand,
+    };
+  }
+  return {
+    canUpdate: true,
+    updateCommand: spec.displayCommand,
+  };
+}
+
+export async function checkSelfUpdate(opts: {
+  readonly homeDir: string;
+  readonly build: BuildInfo;
+  readonly force: boolean;
+  readonly runningTaskCount: number;
+}): Promise<SelfUpdateCheckResult> {
+  const { homeDir, build, force, runningTaskCount } = opts;
+  const cachePath = join(homeDir, 'version-check.json');
+  const currentVersion = build.version;
+  const nowMs = Date.now();
+  const updating = isSelfUpdateInProgress(homeDir);
+  const lastUpdateResult = readLastUpdateResult(homeDir);
+
+  if (!force && existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+        checkedAtMs?: number;
+        currentVersion?: string;
+        latestVersion?: string;
+        registry?: string;
+      };
+      if (
+        typeof parsed.checkedAtMs === 'number' &&
+        nowMs - parsed.checkedAtMs <= VERSION_CHECK_TTL_MS &&
+        typeof parsed.latestVersion === 'string' &&
+        parsed.currentVersion === currentVersion
+      ) {
+        const available = compareSemverVersions(parsed.latestVersion, currentVersion) > 0;
+        const cap = buildUpdateCapability({
+          channel: build.channel,
+          available,
+          latestVersion: parsed.latestVersion,
+          ...(parsed.registry ? { registry: parsed.registry } : {}),
+        });
+        return {
+          checkedAtMs: parsed.checkedAtMs,
+          currentVersion,
+          latestVersion: parsed.latestVersion,
+          available,
+          ...cap,
+          runningTaskCount,
+          updating,
+          channel: build.channel,
+          ...(parsed.registry ? { registry: parsed.registry } : {}),
+          fromCache: true,
+          lastUpdateResult,
+        };
+      }
+    } catch {
+      // ignore malformed cache
+    }
+  }
+
+  const allowLiveCheck =
+    (build.channel === 'prod' || force) &&
+    !process.env['CI'] &&
+    process.env['NAN_STUDIO_NO_UPDATE_CHECK'] !== '1';
+
+  if (!allowLiveCheck) {
+    const cap = buildUpdateCapability({
+      channel: build.channel,
+      available: false,
+      latestVersion: currentVersion,
+    });
+    return {
+      checkedAtMs: nowMs,
+      currentVersion,
+      latestVersion: currentVersion,
+      available: false,
+      ...cap,
+      runningTaskCount,
+      updating,
+      channel: build.channel,
+      fromCache: false,
+      lastUpdateResult,
+    };
+  }
+
+  const envRegistry =
+    process.env['NPM_CONFIG_REGISTRY']?.trim() || process.env['npm_config_registry']?.trim();
+  const registry = resolveNpmRegistry();
+  let latestVersion = currentVersion;
+  let fetchError: string | undefined;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), force ? 6000 : 1500);
+  try {
+    const r = await fetch(`${registry}/${encodeURIComponent(NPM_PACKAGE_NAME)}`, {
+      headers: { Accept: 'application/vnd.npm.install-v1+json, application/json' },
+      signal: controller.signal,
+    });
+    if (!r.ok) {
+      fetchError = `Registry HTTP ${r.status}`;
+    } else {
+      const payload = (await r.json()) as { 'dist-tags'?: Record<string, string> };
+      const latest = payload['dist-tags']?.['latest'];
+      if (latest) {
+        latestVersion = latest;
+      } else {
+        fetchError = 'Registry 未返回 latest 版本号';
+      }
+    }
+  } catch (cause) {
+    fetchError =
+      cause instanceof Error && cause.name === 'AbortError'
+        ? '请求 npm registry 超时'
+        : cause instanceof Error
+          ? cause.message
+          : '网络请求失败';
+  } finally {
+    clearTimeout(timer);
+  }
+
+  // Align with CLI engine discovery: if direct fetch failed on manual check (e.g. .npmrc proxy),
+  // fall back to `npm view nan-studio version` which inherits full .npmrc & proxy settings.
+  if (fetchError && force && !envRegistry) {
+    const viaNpmView = queryNpmViewLatestVersion(registry);
+    if (viaNpmView) {
+      latestVersion = viaNpmView;
+      fetchError = undefined;
+    }
+  }
+
+  if (fetchError) {
+    const cap = buildUpdateCapability({
+      channel: build.channel,
+      available: false,
+      latestVersion: currentVersion,
+      registry,
+    });
+    return {
+      checkedAtMs: nowMs,
+      currentVersion,
+      latestVersion: currentVersion,
+      available: false,
+      ...cap,
+      runningTaskCount,
+      updating,
+      channel: build.channel,
+      registry,
+      fromCache: false,
+      checkFailed: true,
+      error: fetchError,
+      lastUpdateResult,
+    };
+  }
+
+  const available = compareSemverVersions(latestVersion, currentVersion) > 0;
+  const cacheEntry = {
+    checkedAtMs: nowMs,
+    currentVersion,
+    latestVersion,
+    available,
+    registry,
+  };
+  try {
+    mkdirSync(homeDir, { recursive: true });
+    const tmp = `${cachePath}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(cacheEntry, null, 2), 'utf8');
+    renameSync(tmp, cachePath);
+  } catch {
+    // ignore cache write failure
+  }
+
+  const cap = buildUpdateCapability({
+    channel: build.channel,
+    available,
+    latestVersion,
+    registry,
+  });
+  return {
+    checkedAtMs: nowMs,
+    currentVersion,
+    latestVersion,
+    available,
+    ...cap,
+    runningTaskCount,
+    updating,
+    channel: build.channel,
+    registry,
+    fromCache: false,
+    lastUpdateResult,
+  };
+}
+
+function resolveSelfSuccessorSpawn(opts: {
+  readonly channel: BuildInfo['channel'];
+  readonly homeDir: string;
+  readonly host?: string;
+  readonly port?: number;
+  readonly oldPid: number;
+}): { readonly execPath: string; readonly args: readonly string[] } | null {
+  const entry = process.argv[1] ? resolve(process.argv[1]) : '';
+  if (!entry) return null;
+  const extra: string[] = ['--channel', opts.channel, '--home', opts.homeDir];
+  if (opts.port !== undefined) extra.push('--port', String(opts.port));
+  if (opts.host) extra.push('--host', opts.host);
+  extra.push('--successor-of', String(opts.oldPid));
+
+  if (entry.endsWith('server.js')) {
+    return { execPath: process.execPath, args: [entry, ...extra] };
+  }
+  const siblingServer = resolve(entry, '..', 'server.js');
+  if (entry.endsWith('cli.js') && existsSync(siblingServer)) {
+    return { execPath: process.execPath, args: [siblingServer, ...extra] };
+  }
+  return {
+    execPath: process.execPath,
+    args: [...process.execArgv, entry, 'server', 'run', ...extra],
+  };
+}
+
+export async function triggerSelfUpdate(opts: {
+  readonly homeDir: string;
+  readonly build: BuildInfo;
+  readonly runningTaskCount: number;
+  readonly serverUrl: string;
+  readonly host?: string;
+  readonly port?: number;
+  readonly token: string;
+  readonly force?: boolean;
+  readonly requestedVersion?: string;
+}): Promise<Result<SelfUpdateTriggerResult, StudioError>> {
+  const { homeDir, build, runningTaskCount, serverUrl, host, port, token, force, requestedVersion } = opts;
+
+  if (build.channel !== 'prod' && process.env['NAN_ALLOW_TEST_UPDATE'] !== '1') {
+    return err(
+      makeError(
+        'FORBIDDEN',
+        `Web 一键更新仅允许在正式版 (prod) 通道执行，当前通道为 "${build.channel}"。源码开发环境请使用 git pull && pnpm build:release。`,
+      ),
+    );
+  }
+
+  mkdirSync(homeDir, { recursive: true });
+  const lockPath = join(homeDir, 'update.lock');
+  const lockRes = ExclusiveFileLock.acquire(lockPath);
+  if (!lockRes.ok) {
+    return err(makeError('LOCKED', '已有另一个更新任务正在进行，请稍候'));
+  }
+
+  try {
+    if (isSelfUpdateInProgress(homeDir)) {
+      return err(makeError('LOCKED', '已有另一个更新任务正在进行，请稍候'));
+    }
+
+    const check = await checkSelfUpdate({
+      homeDir,
+      build,
+      force: true,
+      runningTaskCount,
+    });
+    if (check.checkFailed && !requestedVersion) {
+      return err(makeError('STORE_UNAVAILABLE', `无法查询 npm registry: ${check.error ?? '未知错误'}`));
+    }
+
+    const toVersion = requestedVersion ?? check.latestVersion;
+    if (compareSemverVersions(toVersion, build.version) <= 0 && !force) {
+      return ok({
+        status: 'up_to_date',
+        fromVersion: build.version,
+        toVersion,
+        ...(check.registry ? { registry: check.registry } : {}),
+        startedAtMs: Date.now(),
+      });
+    }
+
+    const installSpec = detectSelfPackageManagerInstallSpec(
+      toVersion,
+      check.registry && check.registry !== DEFAULT_NPM_REGISTRY ? check.registry : undefined,
+    );
+    const successor = resolveSelfSuccessorSpawn({
+      channel: build.channel,
+      homeDir,
+      ...(host ? { host } : {}),
+      ...(port !== undefined ? { port } : {}),
+      oldPid: process.pid,
+    });
+
+    const updatesDir = join(homeDir, 'runtime');
+    mkdirSync(updatesDir, { recursive: true });
+    const scriptPath = join(updatesDir, `web-updater-${process.pid}.mjs`);
+    const markerPath = join(updatesDir, 'update-in-progress.json');
+    const resultPath = join(homeDir, 'update-result.json');
+    const versionCachePath = join(homeDir, 'version-check.json');
+    const startedAtMs = Date.now();
+
+    const specJson = JSON.stringify({
+      markerPath,
+      resultPath,
+      versionCachePath,
+      fromVersion: build.version,
+      toVersion,
+      latestVersion: check.latestVersion,
+      registry: check.registry ?? null,
+      channel: build.channel,
+      managerCommand: installSpec.command,
+      managerArgs: installSpec.args,
+      serverUrl,
+      serverPid: process.pid,
+      token,
+      force: Boolean(force),
+      successorExecPath: successor?.execPath ?? null,
+      successorArgs: successor ? [...successor.args] : null,
+    });
+
+    const scriptSource = `
+import { spawn, spawnSync } from 'node:child_process';
+import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
+
+const spec = ${specJson};
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function main() {
+  try {
+    await sleep(300);
+
+    const isWin = process.platform === 'win32';
+    const cmd = isWin ? (process.env.ComSpec || 'cmd.exe') : spec.managerCommand;
+    const args = isWin
+      ? ['/d', '/s', '/c', spec.managerCommand, ...spec.managerArgs]
+      : [...spec.managerArgs];
+
+    const res = spawnSync(cmd, args, {
+      encoding: 'utf8',
+      stdio: 'pipe',
+      shell: false,
+      windowsHide: true,
+    });
+
+    const ok = res.status === 0;
+    if (ok) {
+      try {
+        const cacheEntry = {
+          checkedAtMs: Date.now(),
+          currentVersion: spec.toVersion,
+          latestVersion: spec.latestVersion,
+          available: false,
+          ...(spec.registry ? { registry: spec.registry } : {}),
+        };
+        const cacheTmp = spec.versionCachePath + '.tmp-' + process.pid;
+        writeFileSync(cacheTmp, JSON.stringify(cacheEntry, null, 2), 'utf8');
+        renameSync(cacheTmp, spec.versionCachePath);
+      } catch {
+        // ignore cache write failure
+      }
+    }
+
+    const summary = {
+      ok,
+      fromVersion: spec.fromVersion,
+      toVersion: spec.toVersion,
+      channel: spec.channel,
+      finishedAtMs: Date.now(),
+      ...(ok ? {} : { message: (res.stderr || res.stdout || '安装失败').trim().slice(0, 400) }),
+    };
+    const tmp = spec.resultPath + '.tmp-' + process.pid;
+    writeFileSync(tmp, JSON.stringify(summary, null, 2), 'utf8');
+    renameSync(tmp, spec.resultPath);
+
+    if (ok && spec.serverUrl) {
+      let pendingRestart = false;
+      try {
+        const restartRes = await fetch(spec.serverUrl + '/api/admin/restart', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(spec.token ? { Authorization: 'Bearer ' + spec.token } : {}),
+          },
+          body: JSON.stringify({ when: spec.force ? 'now' : 'idle' }),
+        });
+        if (restartRes.ok) {
+          const body = await restartRes.json().catch(() => null);
+          pendingRestart = Boolean(body && body.pending);
+        }
+      } catch {
+        // server might already be stopping
+      }
+
+      if (spec.successorExecPath && Array.isArray(spec.successorArgs)) {
+        if (typeof spec.serverPid === 'number') {
+          const waitMs = pendingRestart ? 10 * 60 * 1000 : 10_000;
+          const stopDeadline = Date.now() + waitMs;
+          while (Date.now() < stopDeadline && pidAlive(spec.serverPid)) {
+            await sleep(150);
+          }
+        }
+        try {
+          const nextSrv = spawn(spec.successorExecPath, spec.successorArgs, {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+          nextSrv.unref();
+        } catch {
+          // ignore successor spawn failure
+        }
+      }
+    }
+  } finally {
+    try {
+      unlinkSync(spec.markerPath);
+    } catch {}
+    try {
+      unlinkSync(new URL(import.meta.url));
+    } catch {}
+  }
+}
+
+void main();
+`;
+
+    writeFileSync(scriptPath, scriptSource, 'utf8');
+    const child = spawn(process.execPath, [scriptPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    if (child.pid !== undefined) {
+      try {
+        writeFileSync(
+          markerPath,
+          JSON.stringify({ pid: child.pid, startedAtMs, toVersion }, null, 2),
+          'utf8',
+        );
+      } catch {
+        // ignore marker write failure
+      }
+    }
+    child.unref();
+
+    return ok({
+      status: 'scheduled',
+      fromVersion: build.version,
+      toVersion,
+      command: installSpec.displayCommand,
+      ...(check.registry ? { registry: check.registry } : {}),
+      startedAtMs,
+    });
+  } finally {
+    lockRes.value.release();
+  }
+}

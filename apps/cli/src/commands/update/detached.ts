@@ -16,12 +16,17 @@ export interface DetachedNpmUpdateSpec {
   readonly homeDir: string;
   readonly fromVersion: string;
   readonly toVersion: string;
+  readonly latestVersion?: string;
+  readonly registry?: string;
   readonly channel: string;
   readonly managerCommand: string;
   readonly managerArgs: readonly string[];
   readonly serverUrl?: string;
+  readonly serverPid?: number;
   readonly token?: string;
   readonly force?: boolean;
+  readonly successorExecPath?: string;
+  readonly successorArgs?: readonly string[];
 }
 
 export function writeAndSpawnDetachedUpdater(spec: DetachedSwapSpec): { readonly scriptPath: string } {
@@ -91,21 +96,28 @@ export function writeAndSpawnDetachedNpmUpdater(spec: DetachedNpmUpdateSpec): {
   mkdirSync(updatesDir, { recursive: true });
   const scriptPath = join(updatesDir, `npm-updater-${process.pid}.mjs`);
   const resultPath = join(spec.homeDir, 'update-result.json');
+  const versionCachePath = join(spec.homeDir, 'version-check.json');
   const specJson = JSON.stringify({
     parentPid: process.pid,
     resultPath,
+    versionCachePath,
     fromVersion: spec.fromVersion,
     toVersion: spec.toVersion,
+    latestVersion: spec.latestVersion ?? spec.toVersion,
+    registry: spec.registry ?? null,
     channel: spec.channel,
     managerCommand: spec.managerCommand,
     managerArgs: spec.managerArgs,
     serverUrl: spec.serverUrl ?? null,
+    serverPid: spec.serverPid ?? null,
     token: spec.token ?? null,
     force: Boolean(spec.force),
+    successorExecPath: spec.successorExecPath ?? null,
+    successorArgs: spec.successorArgs ? [...spec.successorArgs] : null,
   });
 
   const scriptSource = `
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 
 const spec = ${specJson};
@@ -143,9 +155,27 @@ async function main() {
   });
 
   const ok = res.status === 0;
-  if (ok && spec.serverUrl) {
+  if (ok) {
     try {
-      await fetch(spec.serverUrl + '/api/admin/restart', {
+      const cacheEntry = {
+        checkedAtMs: Date.now(),
+        currentVersion: spec.toVersion,
+        latestVersion: spec.latestVersion,
+        available: false,
+        ...(spec.registry ? { registry: spec.registry } : {}),
+      };
+      const cacheTmp = spec.versionCachePath + '.tmp-' + process.pid;
+      writeFileSync(cacheTmp, JSON.stringify(cacheEntry, null, 2), 'utf8');
+      renameSync(cacheTmp, spec.versionCachePath);
+    } catch {
+      // ignore cache write failure
+    }
+  }
+
+  if (ok && spec.serverUrl) {
+    let pendingRestart = false;
+    try {
+      const restartRes = await fetch(spec.serverUrl + '/api/admin/restart', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -153,8 +183,32 @@ async function main() {
         },
         body: JSON.stringify({ when: spec.force ? 'now' : 'idle' }),
       });
+      if (restartRes.ok) {
+        const body = await restartRes.json().catch(() => null);
+        pendingRestart = Boolean(body && body.pending);
+      }
     } catch {
-      // server might already be stopped
+      // server might already be stopped (e.g. --force shutdown)
+    }
+
+    if (spec.successorExecPath && Array.isArray(spec.successorArgs)) {
+      if (typeof spec.serverPid === 'number') {
+        const waitMs = pendingRestart ? 10 * 60 * 1000 : 10_000;
+        const stopDeadline = Date.now() + waitMs;
+        while (Date.now() < stopDeadline && pidAlive(spec.serverPid)) {
+          await sleep(150);
+        }
+      }
+      try {
+        const nextSrv = spawn(spec.successorExecPath, spec.successorArgs, {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        nextSrv.unref();
+      } catch {
+        // ignore successor spawn failure
+      }
     }
   }
 

@@ -5,10 +5,11 @@ import {
   type WorkId,
   type WorkspaceId,
 } from '@nan-studio/protocol';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { IconLock, IconRefresh, NaNBrandMark } from './components/Icons.js';
 import { CommandPalette } from './components/interaction/CommandPalette.js';
 import { ContextMenuOverlay } from './components/interaction/ContextMenuOverlay.js';
+import { SelfUpdateModal } from './components/interaction/SelfUpdateModal.js';
 import { StatusBar } from './components/interaction/StatusBar.js';
 import { type LaunchMode, LaunchTaskModal } from './components/tasks/LaunchTaskModal.js';
 import { UnifiedTaskSidebar } from './components/tasks/UnifiedTaskSidebar.js';
@@ -16,6 +17,14 @@ import { useInteraction } from './interaction/InteractionContext.js';
 import { getPrimaryDisplayShortcut } from './interaction/keymapModel.js';
 import { type StudioViewId, useStudio } from './studio/StudioContext.js';
 import { buildCaseWorkLinkMap, buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
+import {
+  broadcastUpdateHint,
+  fetchUpdateCheck,
+  subscribeOpenUpdateModal,
+  subscribeUpdateHint,
+  toUpdateHint,
+  type UpdateHint,
+} from './studio/updateCheck.js';
 import { AgentCenterView } from './views/AgentCenterView.js';
 import { ChatView } from './views/ChatView.js';
 import { FederationView } from './views/FederationView.js';
@@ -46,7 +55,7 @@ export function App() {
     refresh,
     loginWithToken,
   } = useStudio();
-  const { prefs, isMac } = useInteraction();
+  const { prefs, isMac, showToast } = useInteraction();
 
   const [tokenInput, setTokenInput] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
@@ -55,6 +64,39 @@ export function App() {
   const [launchModalOpen, setLaunchModalOpen] = useState(false);
   const [launchInitialMode, setLaunchInitialMode] = useState<LaunchMode>('chat');
   const [launchInitialWsId, setLaunchInitialWsId] = useState<WorkspaceId | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateHint, setUpdateHint] = useState<UpdateHint | null>(null);
+  const [updateModalHint, setUpdateModalHint] = useState<UpdateHint | null>(null);
+
+  useEffect(() => subscribeUpdateHint(setUpdateHint), []);
+  useEffect(() => subscribeOpenUpdateModal(setUpdateModalHint), []);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const data = await fetchUpdateCheck({ force: true });
+      if (!data || data.checkFailed) {
+        showToast(`检查更新失败：${data?.error ?? '无法连接服务端'}`);
+        return;
+      }
+      const hint = toUpdateHint(data);
+      if (hint) {
+        setUpdateHint(hint);
+        broadcastUpdateHint(hint);
+        setUpdateModalHint(hint);
+        return;
+      }
+      setUpdateHint(null);
+      broadcastUpdateHint(null);
+      const curVer = data.currentVersion ?? hello?.build.version ?? '';
+      showToast(curVer ? `当前已是最新版本 v${curVer}` : '当前已是最新版本');
+    } catch {
+      showToast('检查更新失败：网络或服务异常');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
 
@@ -187,7 +229,27 @@ export function App() {
               <span className="pill mono topbar-meta-pill" title={`运行通道：${hello.build.channel}`}>
                 <span data-testid="channel-badge">{hello.build.channel}</span>
               </span>
-              <span className="pill mono topbar-meta-pill">{hello.build.buildId}</span>
+              <button
+                type="button"
+                className={`pill mono topbar-meta-pill topbar-version-btn${updateHint ? ' has-update' : ''}`}
+                data-testid="topbar-version-btn"
+                disabled={checkingUpdate}
+                title={
+                  updateHint
+                    ? `发现新版本 v${updateHint.latestVersion}（当前 v${updateHint.currentVersion}），点击查看并更新`
+                    : '点击检查更新'
+                }
+                onClick={() => void handleCheckUpdate()}
+              >
+                {checkingUpdate ? (
+                  <span>检查更新中…</span>
+                ) : (
+                  <>
+                    <span>{hello.build.buildId}</span>
+                    {updateHint && <span className="topbar-update-dot" aria-hidden="true" />}
+                  </>
+                )}
+              </button>
             </>
           )}
         </div>
@@ -328,6 +390,12 @@ export function App() {
       <StatusBar />
       <CommandPalette />
       <ContextMenuOverlay />
+
+      <SelfUpdateModal
+        hint={updateModalHint}
+        {...(hello?.build.buildId ? { initialBuildId: hello.build.buildId } : {})}
+        onClose={() => setUpdateModalHint(null)}
+      />
 
       <LaunchTaskModal
         open={launchModalOpen}

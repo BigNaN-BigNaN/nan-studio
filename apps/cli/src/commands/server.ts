@@ -134,7 +134,32 @@ export async function runServerCommand(
 
   if (action === 'restart') {
     const when = boolFlag(args, 'idle') ? 'idle' : 'now';
-    return emitResult('server.restart', await postAdmin(target, '/api/admin/restart', { when }), json);
+    const restartRes = await postAdmin(target, '/api/admin/restart', { when });
+    if (!restartRes.ok) {
+      return emitResult('server.restart', restartRes, json);
+    }
+    const pending = Boolean((restartRes.value as { pending?: boolean } | null)?.pending);
+    if (pending) {
+      return emitResult(
+        'server.restart',
+        restartRes,
+        json,
+        () => 'Restart scheduled when current tasks become idle',
+      );
+    }
+    const started = await startDetachedServerProcess({
+      channel: target.channel,
+      homeDir: target.homeDir,
+      ...(target.serverInfo?.port !== undefined ? { port: target.serverInfo.port } : {}),
+      ...(target.serverInfo?.host ? { host: target.serverInfo.host } : {}),
+      ...(target.serverInfo?.pid !== undefined ? { successorOfPid: target.serverInfo.pid } : {}),
+    });
+    return emitResult(
+      'server.restart',
+      started,
+      json,
+      (info) => `Restarted at http://${info.host}:${info.port} (pid=${info.pid})`,
+    );
   }
 
   if (action === 'restart-cancel') {

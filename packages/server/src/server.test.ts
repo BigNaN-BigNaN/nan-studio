@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
@@ -16,6 +17,7 @@ import {
 } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isSummaryEventAllowed } from './federation/index.js';
+import { compareSemverVersions } from './http.js';
 import { type StudioServerHandle, startStudioServer } from './index.js';
 
 const handles: StudioServerHandle[] = [];
@@ -787,5 +789,108 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     const listCases2 = await client2.listCases();
     expect(listCases2.ok && listCases2.value.some((c) => c.id === caseId)).toBe(false);
     client2.dispose();
+  });
+
+  it('supports GET /api/admin/update-check?force=1 bypassing cache and semver comparison', async () => {
+    expect(compareSemverVersions('0.1.4', '0.1.3')).toBeGreaterThan(0);
+    expect(compareSemverVersions('0.1.3', '0.1.4')).toBeLessThan(0);
+    expect(compareSemverVersions('0.1.4', '0.1.4')).toBe(0);
+    expect(compareSemverVersions('0.1.4', '0.1.4-beta.1')).toBeGreaterThan(0);
+
+    const home = makeTempHome('nan-srv-upd-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    // Seed stale cache showing no update available
+    writeFileSync(
+      join(home, 'version-check.json'),
+      JSON.stringify({
+        checkedAtMs: Date.now(),
+        currentVersion: started.value.info.build.version,
+        latestVersion: started.value.info.build.version,
+        available: false,
+      }),
+      'utf8',
+    );
+
+    // Without force=1 -> serves from cache
+    const cachedRes = await fetch(`${started.value.baseUrl}/api/admin/update-check`, {
+      headers: { Authorization: `Bearer ${started.value.info.token}` },
+    });
+    expect(cachedRes.status).toBe(200);
+    const cachedJson = (await cachedRes.json()) as {
+      available: boolean;
+      fromCache: boolean;
+      latestVersion: string;
+    };
+    expect(cachedJson.fromCache).toBe(true);
+    expect(cachedJson.available).toBe(false);
+
+    // Stub local npm registry returning 9.9.9
+    const stubRegistry = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ 'dist-tags': { latest: '9.9.9' } }));
+    });
+    await new Promise<void>((r) => stubRegistry.listen(0, '127.0.0.1', () => r()));
+    const regAddr = stubRegistry.address();
+    const regPort = typeof regAddr === 'object' && regAddr ? regAddr.port : 0;
+
+    const prevRegistry = process.env['NPM_CONFIG_REGISTRY'];
+    const prevCi = process.env['CI'];
+    const prevNoCheck = process.env['NAN_STUDIO_NO_UPDATE_CHECK'];
+    process.env['NPM_CONFIG_REGISTRY'] = `http://127.0.0.1:${regPort}`;
+    delete process.env['CI'];
+    delete process.env['NAN_STUDIO_NO_UPDATE_CHECK'];
+
+    try {
+      const forcedRes = await fetch(`${started.value.baseUrl}/api/admin/update-check?force=1`, {
+        headers: { Authorization: `Bearer ${started.value.info.token}` },
+      });
+      expect(forcedRes.status).toBe(200);
+      const forcedJson = (await forcedRes.json()) as {
+        available: boolean;
+        fromCache: boolean;
+        latestVersion: string;
+        canUpdate: boolean;
+        cannotUpdateReason?: string;
+        updateCommand?: string;
+        runningTaskCount: number;
+        updating: boolean;
+      };
+      expect(forcedJson.fromCache).toBe(false);
+      expect(forcedJson.latestVersion).toBe('9.9.9');
+      expect(forcedJson.available).toBe(true);
+      // test channel is not prod, so canUpdate must be false with an explicit reason
+      expect(forcedJson.canUpdate).toBe(false);
+      expect(forcedJson.cannotUpdateReason).toBeTruthy();
+      expect(forcedJson.updateCommand).toContain('nan-studio@9.9.9');
+      expect(forcedJson.runningTaskCount).toBe(0);
+      expect(forcedJson.updating).toBe(false);
+
+      // POST /api/admin/update in non-prod channel is rejected with 403 FORBIDDEN
+      const blockedUpdate = await fetch(`${started.value.baseUrl}/api/admin/update`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${started.value.info.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({}),
+      });
+      expect(blockedUpdate.status).toBe(403);
+      const blockedJson = (await blockedUpdate.json()) as { error?: { code?: string } };
+      expect(blockedJson.error?.code).toBe('FORBIDDEN');
+    } finally {
+      if (prevRegistry === undefined) delete process.env['NPM_CONFIG_REGISTRY'];
+      else process.env['NPM_CONFIG_REGISTRY'] = prevRegistry;
+      if (prevCi !== undefined) process.env['CI'] = prevCi;
+      if (prevNoCheck !== undefined) process.env['NAN_STUDIO_NO_UPDATE_CHECK'] = prevNoCheck;
+      await new Promise<void>((r) => stubRegistry.close(() => r()));
+    }
   });
 });

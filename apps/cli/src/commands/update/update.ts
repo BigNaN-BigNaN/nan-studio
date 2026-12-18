@@ -5,7 +5,7 @@ import { err, makeError, ok } from '@nan-studio/protocol';
 import { ExclusiveFileLock } from '@nan-studio/runtime';
 import { resolveBuildInfo } from '@nan-studio/server';
 import { boolFlag, type ParsedArgs, strFlag } from '../../args.js';
-import type { ResolvedTarget } from '../../connect.js';
+import { type ResolvedTarget, resolveServerSpawnSpec, startDetachedServerProcess } from '../../connect.js';
 import { emitResult } from '../../output.js';
 import { writeAndSpawnDetachedNpmUpdater, writeAndSpawnDetachedUpdater } from './detached.js';
 import { compareSemver, detectPackageManagerInstallSpec, fetchRegistryVersion } from './registry.js';
@@ -241,16 +241,36 @@ export async function runUpdateCommand(
     }
 
     if (process.platform === 'win32') {
+      const successorExtra: string[] = ['--channel', target.channel, '--home', target.homeDir];
+      if (target.serverInfo?.port !== undefined) {
+        successorExtra.push('--port', String(target.serverInfo.port));
+      }
+      if (target.serverInfo?.host) {
+        successorExtra.push('--host', target.serverInfo.host);
+      }
+      if (target.serverInfo?.pid !== undefined) {
+        successorExtra.push('--successor-of', String(target.serverInfo.pid));
+      }
+      const successorSpec = target.serverUrl ? resolveServerSpawnSpec(successorExtra) : null;
       const spawned = writeAndSpawnDetachedNpmUpdater({
         homeDir: target.homeDir,
         fromVersion: build.version,
         toVersion,
+        latestVersion: lookup.latestVersion,
+        registry: lookup.registry,
         channel: target.channel,
         managerCommand: installSpec.command,
         managerArgs: installSpec.args,
         ...(target.serverUrl ? { serverUrl: target.serverUrl } : {}),
+        ...(target.serverInfo?.pid !== undefined ? { serverPid: target.serverInfo.pid } : {}),
         ...(target.token ? { token: target.token } : {}),
         force,
+        ...(successorSpec
+          ? {
+              successorExecPath: successorSpec.execPath,
+              successorArgs: successorSpec.spawnArgs,
+            }
+          : {}),
       });
       return emitResult(
         'update',
@@ -286,18 +306,40 @@ export async function runUpdateCommand(
       );
     }
 
-    let pathMode: 'cold' | 'hot_pending_restart' | 'forced' = force ? 'forced' : 'cold';
-    if (target.serverUrl && !force) {
-      const restartRes = await fetch(`${target.serverUrl}/api/admin/restart`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),
-        },
-        body: JSON.stringify({ when: 'idle' }),
-      }).catch(() => null);
-      if (restartRes?.ok) {
-        pathMode = 'hot_pending_restart';
+    let pathMode: 'cold' | 'hot_restarted' | 'hot_pending_restart' | 'forced' = force ? 'forced' : 'cold';
+    if (target.serverUrl) {
+      if (force) {
+        await startDetachedServerProcess({
+          channel: target.channel,
+          homeDir: target.homeDir,
+          ...(target.serverInfo?.port !== undefined ? { port: target.serverInfo.port } : {}),
+          ...(target.serverInfo?.host ? { host: target.serverInfo.host } : {}),
+          ...(target.serverInfo?.pid !== undefined ? { successorOfPid: target.serverInfo.pid } : {}),
+        });
+      } else {
+        const restartRes = await fetch(`${target.serverUrl}/api/admin/restart`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),
+          },
+          body: JSON.stringify({ when: 'idle' }),
+        }).catch(() => null);
+        if (restartRes?.ok) {
+          const body = (await restartRes.json().catch(() => null)) as { pending?: boolean } | null;
+          if (body?.pending) {
+            pathMode = 'hot_pending_restart';
+          } else {
+            const started = await startDetachedServerProcess({
+              channel: target.channel,
+              homeDir: target.homeDir,
+              ...(target.serverInfo?.port !== undefined ? { port: target.serverInfo.port } : {}),
+              ...(target.serverInfo?.host ? { host: target.serverInfo.host } : {}),
+              ...(target.serverInfo?.pid !== undefined ? { successorOfPid: target.serverInfo.pid } : {}),
+            });
+            pathMode = started.ok ? 'hot_restarted' : 'hot_pending_restart';
+          }
+        }
       }
     }
 

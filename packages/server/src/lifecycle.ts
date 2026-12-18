@@ -482,6 +482,16 @@ export async function startStudioServer(
         }, 20);
       },
       onAuditLog: (ev) => writeServerLog(homeDir, ev),
+      getSelfServerTarget: () => {
+        const host = fedResolved.bindHost === '0.0.0.0' ? '127.0.0.1' : fedResolved.bindHost;
+        const port = tempAuthPortBox.port;
+        return {
+          baseUrl: `http://${host}:${port}`,
+          host,
+          port,
+          token: adminToken,
+        };
+      },
     });
 
     httpServer.server.on('upgrade', (req, socket, head) => {
