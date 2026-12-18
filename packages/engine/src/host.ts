@@ -746,6 +746,9 @@ export class AggregateHost {
     };
 
     const parentCaseId = cmd.workId ? this.findCaseIdForWork(cmd.workId) : undefined;
+    const parentCaseIsolation = parentCaseId
+      ? this.caseMailboxes.get(parentCaseId)?.getState().canvasIsolation
+      : undefined;
     const finalPlan =
       parentCaseId !== undefined
         ? {
@@ -753,10 +756,14 @@ export class AggregateHost {
             nodes: compiled.value.nodes.map((n) => {
               if (n.kind !== 'task') return n;
               const nodeWs = n.workspace ?? resolvedWsId;
-              if (!nodeWs) return n;
-              const parentCaseLease = this.findActiveCaseLease(parentCaseId, nodeWs);
-              if (!parentCaseLease) return n;
-              return { ...n, workspace: nodeWs, autoMount: true };
+              const parentCaseLease = nodeWs ? this.findActiveCaseLease(parentCaseId, nodeWs) : undefined;
+              if (parentCaseLease && nodeWs) {
+                return { ...n, workspace: nodeWs, autoMount: true };
+              }
+              if (parentCaseIsolation === 'direct' && n.autoMount) {
+                return { ...n, autoMount: false };
+              }
+              return n;
             }),
           }
         : compiled.value;

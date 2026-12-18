@@ -904,4 +904,189 @@ describe('StudioEngine (T1)', () => {
     expect(joinPrompt).toBeDefined();
     expect(joinPrompt).toContain('上游 10 个并行工作节点均已完成并按序合入当前规划集成分支');
   });
+
+  it('strips template autoMount: true when parent case runs in direct isolation mode without a case branch', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(6000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const wsId = asWorkspaceId('ws_direct_tpl');
+
+    const mountedOwners: string[] = [];
+    const registry = new InMemoryEngineRegistry();
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'DirectWS',
+            rootPath: '/repo-direct',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+          },
+        },
+        templates: {
+          'direct-release-tpl': {
+            schemaVersion: 1,
+            id: 'direct-release-tpl',
+            name: 'Direct Release Template',
+            profile: 'lite' as const,
+            nodes: [
+              { id: 'start', kind: 'start' as const, name: '开始' },
+              {
+                id: 'prepare',
+                kind: 'task' as const,
+                name: '发版准备',
+                workspace: wsId,
+                autoMount: true,
+                executor: { kind: 'simulated' as const },
+              },
+              { id: 'end', kind: 'end' as const, name: '完成' },
+            ],
+            edges: [
+              { id: 'e1', from: 'start', to: 'prepare' },
+              { id: 'e2', from: 'prepare', to: 'end' },
+            ],
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'DirectWS',
+              rootPath: '/repo-direct',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: 'worktree' as const,
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      assistantPlanner: {
+        async propose() {
+          return {
+            ok: true as const,
+            value: {
+              summary: '在主线直接运行发版流',
+              steps: [
+                {
+                  kind: 'propose_branch' as const,
+                  tempId: 'rel',
+                  title: '发布 0.1.5',
+                  goal: '直接在 main 发版',
+                  flowId: 'direct-release-tpl',
+                },
+              ],
+            },
+          };
+        },
+      },
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 6000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => {
+          mountedOwners.push(req.owner.kind);
+          return {
+            ok: true as const,
+            value: {
+              effectiveCwd: `/repo-direct/.worktrees/${req.leaseId}`,
+              repos: [],
+            },
+          };
+        },
+        sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/repo-direct', repos: [] } }),
+        land: async () => ({ ok: true as const }),
+        abortLanding: async () => {},
+        release: async () => {},
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    const cid = asCaseId('c_direct_release');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId: cid,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: '直接主线发版',
+      goal: '不用拉 worktree，直接主线操作',
+      canvasIsolation: 'direct',
+    });
+
+    await engine.client.dispatch({
+      type: 'assistant.chat',
+      caseId: cid,
+      text: '直接发版',
+    });
+
+    for (let i = 0; i < 20; i++) {
+      await flushMicrotasks(8);
+      const c = await engine.client.getCase(cid);
+      if (c.ok && c.value.nodes.some((n) => n.draft)) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const drafted = await engine.client.getCase(cid);
+    expect(drafted.ok).toBe(true);
+    if (!drafted.ok) return;
+    const draftIds = drafted.value.nodes.filter((n) => n.draft).map((n) => n.id);
+    expect(draftIds).toHaveLength(1);
+
+    await engine.client.dispatch({
+      type: 'case.branch_confirm',
+      caseId: cid,
+      caseNodeIds: draftIds,
+    });
+
+    for (let i = 0; i < 40; i++) {
+      await flushMicrotasks(8);
+      const c = await engine.client.getCase(cid);
+      const workNode = c.ok ? c.value.nodes.find((n) => n.kind === 'work') : undefined;
+      if (workNode?.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const after = await engine.client.getCase(cid);
+    expect(after.ok).toBe(true);
+    if (!after.ok) return;
+    const workNode = after.value.nodes.find((n) => n.kind === 'work');
+    expect(workNode?.kind).toBe('work');
+    expect(workNode?.status).toBe('completed');
+    // No case or worktree lease should be mounted in direct mode!
+    expect(mountedOwners).toEqual([]);
+    if (workNode?.kind === 'work' && workNode.workId) {
+      const work = await engine.client.getWork(workNode.workId);
+      expect(work.ok).toBe(true);
+      if (work.ok) {
+        const prepareNode = work.value.plan.nodes.find((n) => n.id === 'prepare');
+        expect(prepareNode?.autoMount).toBe(false);
+        expect(work.value.workspaces[wsId]?.leaseId).toBeNull();
+      }
+    }
+  });
 });
