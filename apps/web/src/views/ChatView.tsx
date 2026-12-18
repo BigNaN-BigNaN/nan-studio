@@ -8,7 +8,7 @@ import type {
 } from '@nan-studio/protocol';
 import {
   asAgentId,
-  asCaseId,
+  asPlanId,
   asRunId,
   getWorkspaceDisplayName,
   makeStreamId,
@@ -42,14 +42,14 @@ export function ChatView() {
     config,
     engines,
     runs,
-    cases,
+    plans,
     works,
     leases,
     inbox,
     activeWorkspaceId,
     activeRunId,
     selectRun,
-    openCase,
+    openPlan,
     dispatchResult,
     refreshEngineModels,
     setView,
@@ -82,8 +82,8 @@ export function ChatView() {
   );
 
   const allTags = useMemo(
-    () => collectUnifiedTags(buildUnifiedTaskItems({ cases, works, runs, inbox, leases })),
-    [cases, works, runs, inbox, leases],
+    () => collectUnifiedTags(buildUnifiedTaskItems({ plans, works, runs, inbox, leases })),
+    [plans, works, runs, inbox, leases],
   );
 
   const effectiveRunId = activeRunId ?? chatRuns[0]?.id ?? null;
@@ -280,7 +280,7 @@ export function ChatView() {
     }
   };
 
-  const handleUpgradeToCase = async () => {
+  const handleUpgradeToPlan = async () => {
     if (!runDetail) return;
     setBusyAction(true);
     setActionError(null);
@@ -292,12 +292,12 @@ export function ChatView() {
           note: '从对话台原地升格为规划图',
         });
       }
-      const cid = asCaseId(`case-${Date.now().toString(36)}`);
+      const cid = asPlanId(`plan-${Date.now().toString(36)}`);
       const wsId =
         runDetail.origin.kind === 'chat' ? runDetail.origin.workspaceId : effectiveWsId || undefined;
       const claimRes = await dispatchResult({
-        type: 'case.claim_handoff',
-        caseId: cid,
+        type: 'plan.claim_handoff',
+        planId: cid,
         runId: runDetail.id,
         ...(wsId ? { workspaceId: wsId } : {}),
         title: runDetail.title || '从对话升格的规划图',
@@ -307,7 +307,7 @@ export function ChatView() {
         setActionError(`升格失败：${claimRes.error.message}`);
         return;
       }
-      openCase(cid);
+      openPlan(cid);
     } finally {
       setBusyAction(false);
     }
@@ -647,10 +647,10 @@ export function ChatView() {
                 <button
                   type="button"
                   className="btn-amber-outline"
-                  data-testid="chat-upgrade-to-case-btn"
+                  data-testid="chat-upgrade-to-plan-btn"
                   disabled={busyAction}
                   title="将当前对话升格为多分支规划图"
-                  onClick={() => void handleUpgradeToCase()}
+                  onClick={() => void handleUpgradeToPlan()}
                 >
                   升格为规划图
                 </button>

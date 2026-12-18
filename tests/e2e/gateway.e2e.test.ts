@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { ServerInfo } from '@nan-studio/protocol';
-import { ASSISTANT_AGENT_ID, asCaseId, asLeaseId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
+import { ASSISTANT_AGENT_ID, asLeaseId, asPlanId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -145,7 +145,7 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     await srv.kill();
   });
 
-  it('enforces tree branch inheritance, locks child Work targetBranch to Case branch, allows unlocked target change, and performs ordinary merge + auto-cleanup', async () => {
+  it('enforces tree branch inheritance, locks child Work targetBranch to Plan branch, allows unlocked target change, and performs ordinary merge + auto-cleanup', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -188,80 +188,80 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
       expect(branchesRes.value.branches.some((b) => b.name === 'develop')).toBe(true);
     }
 
-    // 1. Create Case and mount Case branch case/tree-1
-    const caseId = asCaseId('case-tree-1');
+    // 1. Create Plan and mount Plan branch plan/tree-1
+    const planId = asPlanId('plan-tree-1');
     expect(
       (
         await client.dispatch({
-          type: 'case.create',
-          caseId,
+          type: 'plan.create',
+          planId,
           scope: { kind: 'workspace', workspaceId: wsId },
           defaultWorkspaceId: wsId,
-          title: 'Tree Case',
+          title: 'Tree Plan',
           goal: 'Verify tree branch inheritance',
           canvasIsolation: 'parallel',
         })
       ).ok,
     ).toBe(true);
 
-    const caseLeaseId = asLeaseId('lease-case-tree');
+    const planLeaseId = asLeaseId('lease-plan-tree');
     expect(
       (
         await client.dispatch({
           type: 'lease.mount',
-          leaseId: caseLeaseId,
-          owner: { kind: 'case', caseId },
+          leaseId: planLeaseId,
+          owner: { kind: 'plan', planId },
           workspaceId: wsId,
           strategy: 'worktree',
-          branchName: 'case/tree-1',
+          branchName: 'plan/tree-1',
           targetBranch: 'main',
         })
       ).ok,
     ).toBe(true);
 
     for (let i = 0; i < 40; i++) {
-      const l = await client.getLease(caseLeaseId);
+      const l = await client.getLease(planLeaseId);
       if (l.ok && l.value.status === 'mounted') break;
       await new Promise((r) => setTimeout(r, 50));
     }
 
-    const caseLeaseMounted = await client.getLease(caseLeaseId);
-    expect(caseLeaseMounted.ok).toBe(true);
-    if (!caseLeaseMounted.ok || !caseLeaseMounted.value.mount) return;
-    expect(caseLeaseMounted.value.branchName).toBe('case/tree-1');
-    expect(caseLeaseMounted.value.targetBranch).toBe('main');
-    expect(caseLeaseMounted.value.targetBranchLocked).toBe(false);
+    const planLeaseMounted = await client.getLease(planLeaseId);
+    expect(planLeaseMounted.ok).toBe(true);
+    if (!planLeaseMounted.ok || !planLeaseMounted.value.mount) return;
+    expect(planLeaseMounted.value.branchName).toBe('plan/tree-1');
+    expect(planLeaseMounted.value.targetBranch).toBe('main');
+    expect(planLeaseMounted.value.targetBranchLocked).toBe(false);
 
-    // Case branch is unlocked -> can change targetBranch to develop and back to main
+    // Plan branch is unlocked -> can change targetBranch to develop and back to main
     expect(
       (
         await client.dispatch({
           type: 'lease.set_target_branch',
-          leaseId: caseLeaseId,
-          seenSeq: caseLeaseMounted.value.lastSeq,
+          leaseId: planLeaseId,
+          seenSeq: planLeaseMounted.value.lastSeq,
           targetBranch: 'develop',
         })
       ).ok,
     ).toBe(true);
-    const caseLeaseAfterTarget = await client.getLease(caseLeaseId);
-    expect(caseLeaseAfterTarget.ok && caseLeaseAfterTarget.value.targetBranch).toBe('develop');
+    const planLeaseAfterTarget = await client.getLease(planLeaseId);
+    expect(planLeaseAfterTarget.ok && planLeaseAfterTarget.value.targetBranch).toBe('develop');
     expect(
       (
         await client.dispatch({
           type: 'lease.set_target_branch',
-          leaseId: caseLeaseId,
-          seenSeq: caseLeaseAfterTarget.ok ? caseLeaseAfterTarget.value.lastSeq : 1,
+          leaseId: planLeaseId,
+          seenSeq: planLeaseAfterTarget.ok ? planLeaseAfterTarget.value.lastSeq : 1,
           targetBranch: 'main',
         })
       ).ok,
     ).toBe(true);
 
-    // 2. Add child Work branch under this branched Case -> auto-mounts child branch from case/tree-1 and locks targetBranch
+    // 2. Add child Work branch under this branched Plan -> auto-mounts child branch from plan/tree-1 and locks targetBranch
     expect(
       (
         await client.dispatch({
-          type: 'case.branch_add',
-          caseId,
+          type: 'plan.branch_add',
+          planId,
           kind: 'work',
           title: 'Child Feature',
           goal: 'Implement feature',
@@ -292,8 +292,8 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     expect(childLease.ok).toBe(true);
     if (!childLease.ok || !childLease.value.mount) return;
     expect(childLease.value.branchName?.startsWith('work/')).toBe(true);
-    expect(childLease.value.parentBranch).toBe('case/tree-1');
-    expect(childLease.value.targetBranch).toBe('case/tree-1');
+    expect(childLease.value.parentBranch).toBe('plan/tree-1');
+    expect(childLease.value.targetBranch).toBe('plan/tree-1');
     expect(childLease.value.targetBranchLocked).toBe(true);
 
     // 3. Reject changing child Work targetBranch to main or bypassing via lease.land(targetBranch: 'main')
@@ -330,17 +330,17 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
       expect(item?.behind).toBe(0);
     }
 
-    // Cannot merge Case branch while child Work branch is still active
-    const caseLeaseCur = await client.getLease(caseLeaseId);
-    const blockedCaseLand = await client.dispatch({
+    // Cannot merge Plan branch while child Work branch is still active
+    const planLeaseCur = await client.getLease(planLeaseId);
+    const blockedPlanLand = await client.dispatch({
       type: 'lease.land',
-      leaseId: caseLeaseId,
-      seenSeq: caseLeaseCur.ok ? caseLeaseCur.value.lastSeq : 1,
+      leaseId: planLeaseId,
+      seenSeq: planLeaseCur.ok ? planLeaseCur.value.lastSeq : 1,
     });
-    expect(blockedCaseLand.ok).toBe(false);
-    if (!blockedCaseLand.ok) expect(blockedCaseLand.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
+    expect(blockedPlanLand.ok).toBe(false);
+    if (!blockedPlanLand.ok) expect(blockedPlanLand.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
 
-    // 4. Merge child Work into case/tree-1 (default ordinary merge + auto-cleanup)
+    // 4. Merge child Work into plan/tree-1 (default ordinary merge + auto-cleanup)
     const childSeq = (await client.getLease(childLeaseId)).ok
       ? ((await client.getLease(childLeaseId)) as { ok: true; value: { lastSeq: number } }).value.lastSeq
       : 1;
@@ -361,50 +361,50 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     }
     expect(existsSync(childLease.value.mount.effectiveCwd)).toBe(false);
     expect(
-      readFileSync(join(caseLeaseMounted.value.mount.effectiveCwd, 'child.txt'), 'utf8').replace(
+      readFileSync(join(planLeaseMounted.value.mount.effectiveCwd, 'child.txt'), 'utf8').replace(
         /\r\n/g,
         '\n',
       ),
     ).toBe('from child\n');
 
-    // 5. Merge case/tree-1 into main (default squash + auto-cleanup, clean commit message without Merge branch noise)
-    const caseSeq2 = (await client.getLease(caseLeaseId)).ok
-      ? ((await client.getLease(caseLeaseId)) as { ok: true; value: { lastSeq: number } }).value.lastSeq
+    // 5. Merge plan/tree-1 into main (default squash + auto-cleanup, clean commit message without Merge branch noise)
+    const planSeq2 = (await client.getLease(planLeaseId)).ok
+      ? ((await client.getLease(planLeaseId)) as { ok: true; value: { lastSeq: number } }).value.lastSeq
       : 1;
     expect(
       (
         await client.dispatch({
           type: 'lease.land',
-          leaseId: caseLeaseId,
-          seenSeq: caseSeq2,
+          leaseId: planLeaseId,
+          seenSeq: planSeq2,
         })
       ).ok,
     ).toBe(true);
 
     for (let i = 0; i < 40; i++) {
-      const l = await client.getLease(caseLeaseId);
+      const l = await client.getLease(planLeaseId);
       if (l.ok && l.value.status === 'released') break;
       await new Promise((r) => setTimeout(r, 80));
     }
-    expect(existsSync(caseLeaseMounted.value.mount.effectiveCwd)).toBe(false);
+    expect(existsSync(planLeaseMounted.value.mount.effectiveCwd)).toBe(false);
     expect(readFileSync(join(repoDir, 'child.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('from child\n');
     const mainLogRes = await sb.runGit(repoDir, ['log', '-n', '1', '--format=%B']);
     expect(mainLogRes.code).toBe(0);
-    expect(mainLogRes.stdout).toContain('Tree Case');
+    expect(mainLogRes.stdout).toContain('Tree Plan');
     expect(mainLogRes.stdout).toContain('Child Feature');
     expect(mainLogRes.stdout).toContain('child.txt (+1/-0)');
-    expect(mainLogRes.stdout).not.toContain("Merge branch 'case/tree-1'");
+    expect(mainLogRes.stdout).not.toContain("Merge branch 'plan/tree-1'");
 
-    // 6. Case WITHOUT a Case branch -> child Work is unlocked and can switch targetBranch to develop
-    const unbranchedCaseId = asCaseId('case-no-branch');
+    // 6. Plan WITHOUT a Plan branch -> child Work is unlocked and can switch targetBranch to develop
+    const unbranchedPlanId = asPlanId('plan-no-branch');
     expect(
       (
         await client.dispatch({
-          type: 'case.create',
-          caseId: unbranchedCaseId,
+          type: 'plan.create',
+          planId: unbranchedPlanId,
           scope: { kind: 'workspace', workspaceId: wsId },
           defaultWorkspaceId: wsId,
-          title: 'Unbranched Case',
+          title: 'Unbranched Plan',
           goal: 'No parent branch',
           canvasIsolation: 'parallel',
         })
@@ -413,8 +413,8 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     expect(
       (
         await client.dispatch({
-          type: 'case.branch_add',
-          caseId: unbranchedCaseId,
+          type: 'plan.branch_add',
+          planId: unbranchedPlanId,
           kind: 'work',
           title: 'Direct To Develop',
           goal: 'Direct merge to develop',

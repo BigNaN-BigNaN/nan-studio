@@ -3,9 +3,9 @@ import {
   ASSISTANT_AGENT_ID,
   asAgentId,
   asAgentRef,
-  asCaseId,
   asLeaseId,
   asNodeId,
+  asPlanId,
   asRunId,
   asTurnId,
   asWorkId,
@@ -183,7 +183,7 @@ describe('StudioEngine (T1)', () => {
     unsubStream();
   });
 
-  it('bridges native EngineDriver ask permission -> inbox -> permission.decide (AC-A4) and Case spawn_work', async () => {
+  it('bridges native EngineDriver ask permission -> inbox -> permission.decide (AC-A4) and Plan spawn_work', async () => {
     const { engine, registry } = createTestHarness();
     const fakeDriver: EngineDriver = {
       id: 'native',
@@ -250,31 +250,31 @@ describe('StudioEngine (T1)', () => {
       expect(rAfter.value.turns[0]?.summary).toBe('permission=allow');
     }
 
-    // Case spawn_work smoke
-    const cid = asCaseId('c_eng');
+    // Plan spawn_work smoke
+    const cid = asPlanId('c_eng');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'global' },
-      title: 'Case',
+      title: 'Plan',
       goal: 'Goal',
     });
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       kind: 'work',
       title: 'Branch 1',
       draft: true,
     });
-    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+    await engine.client.dispatch({ type: 'plan.branch_confirm', planId: cid });
     await flushMicrotasks();
-    const cState = await engine.client.getCase(cid);
+    const cState = await engine.client.getPlan(cid);
     expect(cState.ok).toBe(true);
     if (cState.ok) {
       expect(cState.value.workIds.length).toBe(1);
     }
 
-    // Verify summary projections include caseId / workspaceId / pinned / tags
+    // Verify summary projections include planId / workspaceId / pinned / tags
     await engine.client.dispatch({
       type: 'run.update_meta',
       runId,
@@ -295,9 +295,9 @@ describe('StudioEngine (T1)', () => {
     const worksRes = await engine.client.listWorks();
     expect(worksRes.ok).toBe(true);
     if (worksRes.ok) {
-      const childWork = worksRes.value.find((w) => w.caseId === cid);
+      const childWork = worksRes.value.find((w) => w.planId === cid);
       expect(childWork).toBeDefined();
-      expect(childWork?.caseId).toBe(cid);
+      expect(childWork?.planId).toBe(cid);
     }
   });
 
@@ -373,7 +373,7 @@ describe('StudioEngine (T1)', () => {
               {
                 relPath: '.',
                 worktreePath: `/repo/.worktrees/${req.leaseId}`,
-                branch: req.owner.kind === 'case' ? 'plan/ui-opt' : `case/${req.leaseId}`,
+                branch: req.owner.kind === 'plan' ? 'plan/ui-opt' : `plan/${req.leaseId}`,
                 baseCommit: 'abc123',
                 baseBranch: req.parentBranch ?? 'main',
                 targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
@@ -403,10 +403,10 @@ describe('StudioEngine (T1)', () => {
       },
     });
 
-    const cid = asCaseId('c_auto_merge');
+    const cid = asPlanId('c_auto_merge');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'workspace', workspaceId: wsId },
       title: 'UI Polish Plan',
       goal: 'Polish 2 UI areas',
@@ -417,7 +417,7 @@ describe('StudioEngine (T1)', () => {
     // Mount parent planning branch (plan/ui-opt -> main)
     await engine.client.dispatch({
       type: 'lease.mount',
-      owner: { kind: 'case', caseId: cid },
+      owner: { kind: 'plan', planId: cid },
       workspaceId: wsId,
       strategy: 'worktree',
       targetBranch: 'main',
@@ -426,8 +426,8 @@ describe('StudioEngine (T1)', () => {
 
     // Add 2 parallel child branches without manual gates
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       kind: 'work',
       title: 'Req 1',
       goal: 'Fix header',
@@ -436,8 +436,8 @@ describe('StudioEngine (T1)', () => {
       draft: true,
     });
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       kind: 'work',
       title: 'Req 2',
       goal: 'Fix sidebar',
@@ -445,12 +445,12 @@ describe('StudioEngine (T1)', () => {
       includeGate: false,
       draft: true,
     });
-    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+    await engine.client.dispatch({ type: 'plan.branch_confirm', planId: cid });
 
     // Wait for both simulated works + serial auto-merge queue to settle
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 10));
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       if (c.ok) {
         const workNodes = c.value.nodes.filter((n) => n.kind === 'work');
         if (workNodes.length === 2 && workNodes.every((n) => n.mergeStatus === 'merged')) {
@@ -459,10 +459,10 @@ describe('StudioEngine (T1)', () => {
       }
     }
 
-    const finalCase = await engine.client.getCase(cid);
-    expect(finalCase.ok).toBe(true);
-    if (finalCase.ok) {
-      const workNodes = finalCase.value.nodes.filter((n) => n.kind === 'work');
+    const finalPlan = await engine.client.getPlan(cid);
+    expect(finalPlan.ok).toBe(true);
+    if (finalPlan.ok) {
+      const workNodes = finalPlan.value.nodes.filter((n) => n.kind === 'work');
       expect(workNodes).toHaveLength(2);
       expect(workNodes.every((n) => n.status === 'completed')).toBe(true);
       expect(workNodes.every((n) => n.mergeStatus === 'merged')).toBe(true);
@@ -477,7 +477,7 @@ describe('StudioEngine (T1)', () => {
     const leasesRes = await engine.client.listLeases?.();
     expect(leasesRes?.ok).toBe(true);
     if (leasesRes?.ok) {
-      const parentLease = leasesRes.value.find((l) => l.owner.kind === 'case' && l.owner.caseId === cid);
+      const parentLease = leasesRes.value.find((l) => l.owner.kind === 'plan' && l.owner.planId === cid);
       expect(parentLease?.status).toBe('mounted');
       expect(parentLease?.branchName).toBe('plan/ui-opt');
     }
@@ -567,33 +567,33 @@ describe('StudioEngine (T1)', () => {
       },
     });
 
-    const cid = asCaseId('c_node_sess');
+    const cid = asPlanId('c_node_sess');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'global' },
       title: 'Plan Session Isolation',
       goal: 'Verify per-node session isolation',
     });
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       kind: 'work',
       title: 'Branch One',
       draft: true,
     });
     await flushMicrotasks(8);
 
-    const cRes = await engine.client.getCase(cid);
+    const cRes = await engine.client.getPlan(cid);
     expect(cRes.ok).toBe(true);
     if (!cRes.ok) return;
     const rootNode = cRes.value.nodes.find((n) => n.kind === 'root')!;
     const branchNode = cRes.value.nodes.find((n) => n.kind === 'work')!;
 
-    await engine.client.dispatch({ type: 'assistant.chat', caseId: cid, text: 'Root turn 1' });
+    await engine.client.dispatch({ type: 'assistant.chat', planId: cid, text: 'Root turn 1' });
     await engine.client.dispatch({
       type: 'assistant.chat',
-      caseId: cid,
+      planId: cid,
       anchorNodeId: branchNode.id,
       text: 'Branch turn 1',
     });
@@ -621,7 +621,7 @@ describe('StudioEngine (T1)', () => {
 
     await engine.client.dispatch({
       type: 'assistant.chat',
-      caseId: cid,
+      planId: cid,
       anchorNodeId: branchNode.id,
       text: 'Branch turn 2',
     });
@@ -646,7 +646,7 @@ describe('StudioEngine (T1)', () => {
       expect(branchRun.value.sessionId).toBe(`sess_${branchRunId}`);
     }
 
-    await engine.client.deleteCase?.(cid);
+    await engine.client.deletePlan?.(cid);
     expect((await engine.client.getRun(rootRunId)).ok).toBe(false);
     expect((await engine.client.getRun(branchRunId)).ok).toBe(false);
   });
@@ -854,7 +854,7 @@ describe('StudioEngine (T1)', () => {
                 {
                   relPath: '.',
                   worktreePath: `/repo-10/.worktrees/${req.leaseId}`,
-                  branch: req.owner.kind === 'case' ? 'plan/opt-x' : `case/${req.leaseId}`,
+                  branch: req.owner.kind === 'plan' ? 'plan/opt-x' : `plan/${req.leaseId}`,
                   baseCommit: 'abc123',
                   baseBranch: req.parentBranch ?? 'main',
                   targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
@@ -923,10 +923,10 @@ describe('StudioEngine (T1)', () => {
     }
 
     // 1. User creates Plan "优化 X" WITHOUT manually mounting any parent branch first
-    const cid = asCaseId('c_opt_x_10');
+    const cid = asPlanId('c_opt_x_10');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'workspace', workspaceId: wsId },
       title: '优化 X',
       goal: '分 10 个部位优化 X 并整体交付',
@@ -937,18 +937,18 @@ describe('StudioEngine (T1)', () => {
     // 2. User chats in N0 asking assistant to split 10 branches + overall delivery Join
     await engine.client.dispatch({
       type: 'assistant.chat',
-      caseId: cid,
+      planId: cid,
       text: '帮我拉 10 个需求 10 个分支做不同部位修改，最后整体交付',
     });
 
     for (let i = 0; i < 30; i++) {
       await flushMicrotasks(8);
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       if (c.ok && c.value.nodes.filter((n) => n.draft).length === 11) break;
       await new Promise((r) => setTimeout(r, 10));
     }
 
-    const drafted = await engine.client.getCase(cid);
+    const drafted = await engine.client.getPlan(cid);
     expect(drafted.ok).toBe(true);
     if (!drafted.ok) return;
     const draftIds = drafted.value.nodes.filter((n) => n.draft).map((n) => n.id);
@@ -956,15 +956,15 @@ describe('StudioEngine (T1)', () => {
 
     // 3. Human confirms all 11 draft nodes
     await engine.client.dispatch({
-      type: 'case.branch_confirm',
-      caseId: cid,
-      caseNodeIds: draftIds,
+      type: 'plan.branch_confirm',
+      planId: cid,
+      planNodeIds: draftIds,
     });
 
     // Wait for 10 branches to execute, serially merge into plan/opt-x, and complete pure-barrier Join
     for (let i = 0; i < 80; i++) {
       await new Promise((r) => setTimeout(r, 15));
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       if (c.ok) {
         const joinNode = c.value.nodes.find((n) => n.kind === 'join');
         if (joinNode?.kind === 'join' && joinNode.status === 'completed') {
@@ -973,7 +973,7 @@ describe('StudioEngine (T1)', () => {
       }
     }
 
-    const finalPlan = await engine.client.getCase(cid);
+    const finalPlan = await engine.client.getPlan(cid);
     expect(finalPlan.ok).toBe(true);
     if (!finalPlan.ok) return;
 
@@ -983,7 +983,7 @@ describe('StudioEngine (T1)', () => {
     expect(workNodes.every((n) => n.status === 'completed' && n.mergeStatus === 'merged')).toBe(true);
 
     // Parent planning branch was auto-mounted exactly ONCE despite 10 concurrent branch spawns
-    expect(mountedOwners.filter((k) => k === 'case')).toHaveLength(1);
+    expect(mountedOwners.filter((k) => k === 'plan')).toHaveLength(1);
 
     // All 10 child worktrees landed strictly serially into plan/opt-x (never touching main)
     expect(maxConcurrentLands).toBe(1);
@@ -999,7 +999,7 @@ describe('StudioEngine (T1)', () => {
     ).toHaveLength(10);
   });
 
-  it('strips template autoMount: true when parent case runs in direct isolation mode without a case branch', async () => {
+  it('strips template autoMount: true when parent plan runs in direct isolation mode without a plan branch', async () => {
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
     const blobStore = new InMemoryBlobStore();
@@ -1122,10 +1122,10 @@ describe('StudioEngine (T1)', () => {
       },
     });
 
-    const cid = asCaseId('c_direct_release');
+    const cid = asPlanId('c_direct_release');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'workspace', workspaceId: wsId },
       title: '直接主线发版',
       goal: '不用拉 worktree，直接主线操作',
@@ -1134,44 +1134,44 @@ describe('StudioEngine (T1)', () => {
 
     await engine.client.dispatch({
       type: 'assistant.chat',
-      caseId: cid,
+      planId: cid,
       text: '直接发版',
     });
 
     for (let i = 0; i < 20; i++) {
       await flushMicrotasks(8);
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       if (c.ok && c.value.nodes.some((n) => n.draft)) break;
       await new Promise((r) => setTimeout(r, 10));
     }
 
-    const drafted = await engine.client.getCase(cid);
+    const drafted = await engine.client.getPlan(cid);
     expect(drafted.ok).toBe(true);
     if (!drafted.ok) return;
     const draftIds = drafted.value.nodes.filter((n) => n.draft).map((n) => n.id);
     expect(draftIds).toHaveLength(1);
 
     await engine.client.dispatch({
-      type: 'case.branch_confirm',
-      caseId: cid,
-      caseNodeIds: draftIds,
+      type: 'plan.branch_confirm',
+      planId: cid,
+      planNodeIds: draftIds,
     });
 
     for (let i = 0; i < 40; i++) {
       await flushMicrotasks(8);
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       const workNode = c.ok ? c.value.nodes.find((n) => n.kind === 'work') : undefined;
       if (workNode?.status === 'completed') break;
       await new Promise((r) => setTimeout(r, 10));
     }
 
-    const after = await engine.client.getCase(cid);
+    const after = await engine.client.getPlan(cid);
     expect(after.ok).toBe(true);
     if (!after.ok) return;
     const workNode = after.value.nodes.find((n) => n.kind === 'work');
     expect(workNode?.kind).toBe('work');
     expect(workNode?.status).toBe('completed');
-    // No case or worktree lease should be mounted in direct mode!
+    // No plan or worktree lease should be mounted in direct mode!
     expect(mountedOwners).toEqual([]);
     if (workNode?.kind === 'work' && workNode.workId) {
       const work = await engine.client.getWork(workNode.workId);
@@ -1288,7 +1288,7 @@ describe('StudioEngine (T1)', () => {
                 {
                   relPath: '.',
                   worktreePath: `/repo-rel/.worktrees/${req.leaseId}`,
-                  branch: req.owner.kind === 'case' ? 'case/c_chain_rel' : `work/${req.leaseId}`,
+                  branch: req.owner.kind === 'plan' ? 'plan/c_chain_rel' : `work/${req.leaseId}`,
                   baseCommit: 'head0',
                   baseBranch: req.parentBranch ?? 'main',
                   targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
@@ -1331,10 +1331,10 @@ describe('StudioEngine (T1)', () => {
       },
     });
 
-    const cid = asCaseId('c_chain_rel');
+    const cid = asPlanId('c_chain_rel');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'workspace', workspaceId: wsId },
       title: 'v0.1.6 发布链路',
       goal: '并行改完 -> 捆扎 -> 合入 main -> 直跑发版流',
@@ -1342,12 +1342,12 @@ describe('StudioEngine (T1)', () => {
       settings: { gatePolicy: 'optional', autoMergeToParentBranch: true },
     });
 
-    const created = await engine.client.getCase(cid);
+    const created = await engine.client.getPlan(cid);
     const rootId = created.ok ? created.value.nodes.find((n) => n.kind === 'root')!.id : ('' as never);
 
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       parentNodeId: rootId,
       kind: 'work',
       title: '改动 A',
@@ -1355,43 +1355,43 @@ describe('StudioEngine (T1)', () => {
       draft: true,
     });
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       parentNodeId: rootId,
       kind: 'work',
       title: '改动 B',
       includeGate: false,
       draft: true,
     });
-    const withWorks = await engine.client.getCase(cid);
+    const withWorks = await engine.client.getPlan(cid);
     const workNodes = withWorks.ok ? withWorks.value.nodes.filter((n) => n.kind === 'work') : [];
     expect(workNodes).toHaveLength(2);
 
     await engine.client.dispatch({
-      type: 'case.join_add',
-      caseId: cid,
+      type: 'plan.join_add',
+      planId: cid,
       title: '汇合捆扎',
       dependsOn: workNodes.map((n) => n.id),
       draft: true,
     });
-    const withJoin = await engine.client.getCase(cid);
+    const withJoin = await engine.client.getPlan(cid);
     const joinId = withJoin.ok ? withJoin.value.nodes.find((n) => n.kind === 'join')!.id : ('' as never);
 
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       parentNodeId: joinId,
       kind: 'land',
       title: '合入 main',
       targetBranch: 'main',
       draft: true,
     });
-    const withLand = await engine.client.getCase(cid);
+    const withLand = await engine.client.getPlan(cid);
     const landId = withLand.ok ? withLand.value.nodes.find((n) => n.kind === 'land')!.id : ('' as never);
 
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       parentNodeId: landId,
       kind: 'work',
       title: '发布 v0.1.6',
@@ -1400,20 +1400,20 @@ describe('StudioEngine (T1)', () => {
       draft: true,
     });
 
-    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+    await engine.client.dispatch({ type: 'plan.branch_confirm', planId: cid });
 
     // Wait until Join completes and Land Gate finishes initial preflight (blocked because dirty)
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 15));
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       const ln = c.ok ? c.value.nodes.find((n) => n.id === landId) : undefined;
       if (ln?.kind === 'land' && ln.status === 'awaiting_approval' && ln.preflight) break;
     }
 
-    const blockedCase = await engine.client.getCase(cid);
-    expect(blockedCase.ok).toBe(true);
-    if (!blockedCase.ok) return;
-    const landBefore = blockedCase.value.nodes.find((n) => n.id === landId);
+    const blockedPlan = await engine.client.getPlan(cid);
+    expect(blockedPlan.ok).toBe(true);
+    if (!blockedPlan.ok) return;
+    const landBefore = blockedPlan.value.nodes.find((n) => n.id === landId);
     expect(landBefore?.kind).toBe('land');
     if (landBefore?.kind === 'land') {
       expect(landBefore.preflight?.ready).toBe(false);
@@ -1422,32 +1422,32 @@ describe('StudioEngine (T1)', () => {
 
     // User cleans main repo and re-runs preflight + approves land
     preflightReady = true;
-    await engine.client.dispatch({ type: 'case.land_preflight', caseId: cid, caseNodeId: landId });
+    await engine.client.dispatch({ type: 'plan.land_preflight', planId: cid, planNodeId: landId });
     await flushMicrotasks(8);
-    await engine.client.dispatch({ type: 'case.land_approve', caseId: cid, caseNodeId: landId });
+    await engine.client.dispatch({ type: 'plan.land_approve', planId: cid, planNodeId: landId });
 
     // Wait for release work to complete
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 15));
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       const rel = c.ok ? c.value.nodes.find((n) => n.title === '发布 v0.1.6') : undefined;
       if (rel?.status === 'completed') break;
     }
 
-    const doneCase = await engine.client.getCase(cid);
-    expect(doneCase.ok).toBe(true);
-    if (!doneCase.ok) return;
-    expect(doneCase.value.nodes.find((n) => n.id === landId)?.status).toBe('completed');
-    const relNode = doneCase.value.nodes.find((n) => n.title === '发布 v0.1.6');
+    const donePlan = await engine.client.getPlan(cid);
+    expect(donePlan.ok).toBe(true);
+    if (!donePlan.ok) return;
+    expect(donePlan.value.nodes.find((n) => n.id === landId)?.status).toBe('completed');
+    const relNode = donePlan.value.nodes.find((n) => n.title === '发布 v0.1.6');
     expect(relNode?.status).toBe('completed');
-    // Only 1 case mount + 2 feature work mounts; release work MUST NOT mount a worktree!
+    // Only 1 plan mount + 2 feature work mounts; release work MUST NOT mount a worktree!
     expect(mountedOwners).toHaveLength(3);
-    const caseLandCall = landCalls.find((c) => c.targetBranch === 'main');
-    expect(caseLandCall).toBeDefined();
-    expect(caseLandCall?.style).toBe('squash');
-    expect(caseLandCall?.commitContext?.title).toBe('v0.1.6 发布链路');
-    expect(caseLandCall?.commitContext?.items).toEqual(['改动 A', '改动 B']);
-    const childLandCalls = landCalls.filter((c) => c.targetBranch === 'case/c_chain_rel');
+    const planLandCall = landCalls.find((c) => c.targetBranch === 'main');
+    expect(planLandCall).toBeDefined();
+    expect(planLandCall?.style).toBe('squash');
+    expect(planLandCall?.commitContext?.title).toBe('v0.1.6 发布链路');
+    expect(planLandCall?.commitContext?.items).toEqual(['改动 A', '改动 B']);
+    const childLandCalls = landCalls.filter((c) => c.targetBranch === 'plan/c_chain_rel');
     expect(childLandCalls).toHaveLength(2);
     expect(childLandCalls.every((c) => c.style === 'squash')).toBe(true);
     expect(childLandCalls.map((c) => c.commitContext?.title).sort()).toEqual(['改动 A', '改动 B']);
@@ -1462,7 +1462,7 @@ describe('StudioEngine (T1)', () => {
     }
   });
 
-  it('honors template target_direct executionMode even when case work node specifies inherit', async () => {
+  it('honors template target_direct executionMode even when plan work node specifies inherit', async () => {
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
     const blobStore = new InMemoryBlobStore();
@@ -1558,7 +1558,7 @@ describe('StudioEngine (T1)', () => {
                 {
                   relPath: '.',
                   worktreePath: `/repo-inherit-rel/.worktrees/${req.leaseId}`,
-                  branch: req.owner.kind === 'case' ? 'case/c_inherit_rel' : `work/${req.leaseId}`,
+                  branch: req.owner.kind === 'plan' ? 'plan/c_inherit_rel' : `work/${req.leaseId}`,
                   baseCommit: 'head0',
                   baseBranch: req.parentBranch ?? 'main',
                   targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
@@ -1576,21 +1576,21 @@ describe('StudioEngine (T1)', () => {
       },
     });
 
-    const cid = asCaseId('c_inherit_rel');
+    const cid = asPlanId('c_inherit_rel');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'workspace', workspaceId: wsId },
       title: 'v0.1.6 直接发版',
       goal: '测试节点 inherit 回落到模板 target_direct',
       canvasIsolation: 'parallel',
     });
-    const initCase = await engine.client.getCase(cid);
-    const rootId = initCase.ok ? initCase.value.nodes[0]!.id : ('' as never);
+    const initPlan = await engine.client.getPlan(cid);
+    const rootId = initPlan.ok ? initPlan.value.nodes[0]!.id : ('' as never);
 
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       parentNodeId: rootId,
       kind: 'work',
       title: '发布 v0.1.6',
@@ -1598,21 +1598,21 @@ describe('StudioEngine (T1)', () => {
       executionMode: 'inherit',
       draft: true,
     });
-    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+    await engine.client.dispatch({ type: 'plan.branch_confirm', planId: cid });
 
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 15));
-      const c = await engine.client.getCase(cid);
+      const c = await engine.client.getPlan(cid);
       const rel = c.ok ? c.value.nodes.find((n) => n.title === '发布 v0.1.6') : undefined;
       if (rel?.status === 'completed') break;
     }
 
-    const doneCase = await engine.client.getCase(cid);
-    expect(doneCase.ok).toBe(true);
-    if (!doneCase.ok) return;
-    const relNode = doneCase.value.nodes.find((n) => n.title === '发布 v0.1.6');
+    const donePlan = await engine.client.getPlan(cid);
+    expect(donePlan.ok).toBe(true);
+    if (!donePlan.ok) return;
+    const relNode = donePlan.value.nodes.find((n) => n.title === '发布 v0.1.6');
     expect(relNode?.status).toBe('completed');
-    // Neither case lease nor work lease should be mounted for a target_direct flow.
+    // Neither plan lease nor work lease should be mounted for a target_direct flow.
     expect(mountedOwners).toHaveLength(0);
     if (relNode?.kind === 'work' && relNode.workId) {
       const relWork = await engine.client.getWork(relNode.workId);
@@ -2058,7 +2058,7 @@ describe('StudioEngine (T1)', () => {
     ]);
   });
 
-  it('syncLinkedCaseFromWork computes branch-pruned stepProgress (2/2 instead of 2/5) on completed linked work', async () => {
+  it('syncLinkedPlanFromWork computes branch-pruned stepProgress (2/2 instead of 2/5) on completed linked work', async () => {
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
     const blobStore = new InMemoryBlobStore();
@@ -2121,26 +2121,26 @@ describe('StudioEngine (T1)', () => {
       credentials: new NoopTurnCredentialIssuer(),
     });
 
-    const cid = asCaseId('c_branch_prog');
+    const cid = asPlanId('c_branch_prog');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId: cid,
+      type: 'plan.create',
+      planId: cid,
       scope: { kind: 'global' },
-      title: 'Branch Progress Case',
+      title: 'Branch Progress Plan',
       goal: 'Verify pruned stepProgress',
     });
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId: cid,
+      type: 'plan.branch_add',
+      planId: cid,
       kind: 'work',
       title: 'Branched Work',
       flowId: 'bp_branch_progress',
       draft: true,
     });
-    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+    await engine.client.dispatch({ type: 'plan.branch_confirm', planId: cid });
     await flushMicrotasks(30);
 
-    const cRes = await engine.client.getCase(cid);
+    const cRes = await engine.client.getPlan(cid);
     expect(cRes.ok).toBe(true);
     if (!cRes.ok) return;
     const workNode = cRes.value.nodes.find((n) => n.kind === 'work');

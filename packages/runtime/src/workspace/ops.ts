@@ -142,7 +142,7 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
   }
 
   private makeDefaultBranchName(owner: LeaseOwner): string {
-    const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.caseId;
+    const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.planId;
     const prefixRegex = new RegExp(`^${owner.kind}[_-]?`, 'i');
     const stripped = rawId.replace(prefixRegex, '');
     const slug = (stripped || rawId).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch';

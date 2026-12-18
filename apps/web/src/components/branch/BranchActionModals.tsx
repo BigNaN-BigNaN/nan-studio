@@ -11,7 +11,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { IconAlertTriangle, IconGitBranch, IconLock } from '../Icons.js';
 
 export function makeSuggestedBranchName(owner: LeaseOwner): string {
-  const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.caseId;
+  const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.planId;
   const prefixRegex = new RegExp(`^${owner.kind}[_-]?`, 'i');
   const stripped = rawId.replace(prefixRegex, '');
   const slug = (stripped || rawId).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch';
@@ -130,7 +130,7 @@ export function BranchCreateModal({
           <div className="row" style={{ gap: 8 }}>
             <IconGitBranch />
             <strong style={{ fontSize: 15 }}>
-              {owner.kind === 'case' ? '拉取规划图工作分支' : '拉取工作分支'}
+              {owner.kind === 'plan' ? '拉取规划图工作分支' : '拉取工作分支'}
             </strong>
           </div>
           <button type="button" onClick={onClose}>

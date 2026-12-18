@@ -1,8 +1,8 @@
 import type { AssistMode, CanvasIsolation } from '@nan-studio/protocol';
 import {
   asAgentId,
-  asCaseId,
-  asCaseNodeId,
+  asPlanId,
+  asPlanNodeId,
   asRunId,
   asWorkspaceId,
   err,
@@ -12,39 +12,39 @@ import { boolFlag, type ParsedArgs, strFlag } from '../args.js';
 import { connectClient, type ResolvedTarget } from '../connect.js';
 import { emitResult } from '../output.js';
 
-export async function runCaseCommand(
+export async function runPlanCommand(
   args: ParsedArgs,
   action: string | undefined,
   target: ResolvedTarget,
   json: boolean,
 ): Promise<number> {
   const conn = await connectClient(target);
-  if (!conn.ok) return emitResult('case', conn, json);
+  if (!conn.ok) return emitResult('plan', conn, json);
   const client = conn.value;
 
   try {
     if (action === 'list' || action === undefined) {
-      return emitResult('case.list', await client.listCases(), json, (items) =>
+      return emitResult('plan.list', await client.listPlans(), json, (items) =>
         items.map((c) => `${c.id}\t${c.status}\t${c.canvasIsolation}\t${c.title}`).join('\n'),
       );
     }
     if (action === 'show') {
       const id = args.positionals[2];
       if (!id)
-        return emitResult('case.show', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing caseId')), json);
-      return emitResult('case.show', await client.getCase(asCaseId(id)), json);
+        return emitResult('plan.show', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId')), json);
+      return emitResult('plan.show', await client.getPlan(asPlanId(id)), json);
     }
     if (action === 'create') {
-      const title = strFlag(args, 'title') ?? args.positionals[2] ?? 'Untitled Case';
+      const title = strFlag(args, 'title') ?? args.positionals[2] ?? 'Untitled Plan';
       const goal = strFlag(args, 'goal') ?? title;
-      const caseId = strFlag(args, 'id');
+      const planId = strFlag(args, 'id');
       const workspaceId = strFlag(args, 'workspace');
       const isolation = strFlag(args, 'isolation') as CanvasIsolation | undefined;
       return emitResult(
-        'case.create',
+        'plan.create',
         await client.dispatch({
-          type: 'case.create',
-          ...(caseId ? { caseId: asCaseId(caseId) } : {}),
+          type: 'plan.create',
+          ...(planId ? { planId: asPlanId(planId) } : {}),
           scope: workspaceId
             ? { kind: 'workspace', workspaceId: asWorkspaceId(workspaceId) }
             : { kind: 'global' },
@@ -59,47 +59,47 @@ export async function runCaseCommand(
       const runId = args.positionals[2];
       if (!runId) {
         return emitResult(
-          'case.claim_handoff',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan case claim-handoff <runId>')),
+          'plan.claim_handoff',
+          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan plan claim-handoff <runId>')),
           json,
         );
       }
-      const caseId = strFlag(args, 'case-id');
+      const planId = strFlag(args, 'plan-id');
       const title = strFlag(args, 'title');
       return emitResult(
-        'case.claim_handoff',
+        'plan.claim_handoff',
         await client.dispatch({
-          type: 'case.claim_handoff',
+          type: 'plan.claim_handoff',
           runId: asRunId(runId),
-          ...(caseId ? { caseId: asCaseId(caseId) } : {}),
+          ...(planId ? { planId: asPlanId(planId) } : {}),
           ...(title ? { title } : {}),
         }),
         json,
       );
     }
     if (action === 'chat') {
-      const caseId = args.positionals[2];
+      const planId = args.positionals[2];
       const text = strFlag(args, 'text') ?? args.positionals.slice(3).join(' ');
-      if (!caseId || !text) {
+      if (!planId || !text) {
         return emitResult(
-          'case.chat',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan case chat <caseId> <text>')),
+          'plan.chat',
+          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan plan chat <planId> <text>')),
           json,
         );
       }
       return emitResult(
         'assistant.chat',
-        await client.dispatch({ type: 'assistant.chat', caseId: asCaseId(caseId), text }),
+        await client.dispatch({ type: 'assistant.chat', planId: asPlanId(planId), text }),
         json,
       );
     }
     if (action === 'branch-add') {
-      const caseId = args.positionals[2];
+      const planId = args.positionals[2];
       const title = strFlag(args, 'title') ?? args.positionals[3];
-      if (!caseId || !title) {
+      if (!planId || !title) {
         return emitResult(
-          'case.branch_add',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan case branch-add <caseId> <title>')),
+          'plan.branch_add',
+          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan plan branch-add <planId> <title>')),
           json,
         );
       }
@@ -108,14 +108,14 @@ export async function runCaseCommand(
       const agentId = strFlag(args, 'agent');
       const workspaceId = strFlag(args, 'workspace');
       return emitResult(
-        'case.branch_add',
+        'plan.branch_add',
         await client.dispatch({
-          type: 'case.branch_add',
-          caseId: asCaseId(caseId),
+          type: 'plan.branch_add',
+          planId: asPlanId(planId),
           kind,
           title,
           draft: boolFlag(args, 'draft'),
-          ...(parent ? { parentNodeId: asCaseNodeId(parent) } : {}),
+          ...(parent ? { parentNodeId: asPlanNodeId(parent) } : {}),
           ...(agentId ? { agentId: asAgentId(agentId) } : {}),
           ...(workspaceId ? { workspaceId: asWorkspaceId(workspaceId) } : {}),
         }),
@@ -123,46 +123,46 @@ export async function runCaseCommand(
       );
     }
     if (action === 'branch-confirm') {
-      const caseId = args.positionals[2];
+      const planId = args.positionals[2];
       const nodeId = args.positionals[3];
-      if (!caseId) {
+      if (!planId) {
         return emitResult(
-          'case.branch_confirm',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan case branch-confirm <caseId> [caseNodeId]')),
+          'plan.branch_confirm',
+          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan plan branch-confirm <planId> [planNodeId]')),
           json,
         );
       }
       return emitResult(
-        'case.branch_confirm',
+        'plan.branch_confirm',
         await client.dispatch({
-          type: 'case.branch_confirm',
-          caseId: asCaseId(caseId),
-          ...(nodeId ? { caseNodeIds: [asCaseNodeId(nodeId)] } : {}),
+          type: 'plan.branch_confirm',
+          planId: asPlanId(planId),
+          ...(nodeId ? { planNodeIds: [asPlanNodeId(nodeId)] } : {}),
         }),
         json,
       );
     }
     if (action === 'join-add') {
-      const caseId = args.positionals[2];
+      const planId = args.positionals[2];
       const title = strFlag(args, 'title') ?? 'Integration Join';
       const depsRaw = strFlag(args, 'depends-on') ?? '';
       const dependsOn = depsRaw
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
-        .map(asCaseNodeId);
-      if (!caseId) {
+        .map(asPlanNodeId);
+      if (!planId) {
         return emitResult(
-          'case.join_add',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan case join-add <caseId> --depends-on a,b')),
+          'plan.join_add',
+          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan plan join-add <planId> --depends-on a,b')),
           json,
         );
       }
       return emitResult(
-        'case.join_add',
+        'plan.join_add',
         await client.dispatch({
-          type: 'case.join_add',
-          caseId: asCaseId(caseId),
+          type: 'plan.join_add',
+          planId: asPlanId(planId),
           title,
           dependsOn,
           draft: boolFlag(args, 'draft'),
@@ -171,44 +171,44 @@ export async function runCaseCommand(
       );
     }
     if (action === 'wait-feed') {
-      const caseId = args.positionals[2];
+      const planId = args.positionals[2];
       const nodeId = args.positionals[3];
       const note = strFlag(args, 'note') ?? args.positionals.slice(4).join(' ');
-      if (!caseId || !nodeId || !note) {
+      if (!planId || !nodeId || !note) {
         return emitResult(
-          'case.wait_feed',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan case wait-feed <caseId> <waitNodeId> <note>')),
+          'plan.wait_feed',
+          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan plan wait-feed <planId> <waitNodeId> <note>')),
           json,
         );
       }
       return emitResult(
-        'case.wait_feed',
+        'plan.wait_feed',
         await client.dispatch({
-          type: 'case.wait_feed',
-          caseId: asCaseId(caseId),
-          caseNodeId: asCaseNodeId(nodeId),
+          type: 'plan.wait_feed',
+          planId: asPlanId(planId),
+          planNodeId: asPlanNodeId(nodeId),
           note,
         }),
         json,
       );
     }
     if (action === 'isolation') {
-      const caseId = args.positionals[2];
+      const planId = args.positionals[2];
       const isolation = args.positionals[3] as CanvasIsolation | undefined;
-      if (!caseId || (isolation !== 'shared' && isolation !== 'parallel' && isolation !== 'direct')) {
+      if (!planId || (isolation !== 'shared' && isolation !== 'parallel' && isolation !== 'direct')) {
         return emitResult(
-          'case.set_isolation',
+          'plan.set_isolation',
           err(
-            makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan case isolation <caseId> shared|parallel|direct'),
+            makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan plan isolation <planId> shared|parallel|direct'),
           ),
           json,
         );
       }
       return emitResult(
-        'case.set_isolation',
+        'plan.set_isolation',
         await client.dispatch({
-          type: 'case.set_isolation',
-          caseId: asCaseId(caseId),
+          type: 'plan.set_isolation',
+          planId: asPlanId(planId),
           isolation,
           confirmDiscard: boolFlag(args, 'confirm-discard'),
         }),
@@ -216,21 +216,21 @@ export async function runCaseCommand(
       );
     }
     if (action === 'assist') {
-      const caseId = args.positionals[2];
-      if (!caseId) {
+      const planId = args.positionals[2];
+      if (!planId) {
         return emitResult(
-          'case.set_assist',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing caseId')),
+          'plan.set_assist',
+          err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId')),
           json,
         );
       }
       const branch = strFlag(args, 'branch') as AssistMode | undefined;
       const join = strFlag(args, 'join') as AssistMode | undefined;
       return emitResult(
-        'case.set_assist',
+        'plan.set_assist',
         await client.dispatch({
-          type: 'case.set_assist',
-          caseId: asCaseId(caseId),
+          type: 'plan.set_assist',
+          planId: asPlanId(planId),
           ...(branch ? { branchAssist: branch } : {}),
           ...(join ? { joinAssist: join } : {}),
         }),
@@ -238,42 +238,42 @@ export async function runCaseCommand(
       );
     }
     if (action === 'ask-next') {
-      const caseId = args.positionals[2];
-      if (!caseId)
-        return emitResult('case.ask_next', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing caseId')), json);
+      const planId = args.positionals[2];
+      if (!planId)
+        return emitResult('plan.ask_next', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId')), json);
       const prompt = strFlag(args, 'prompt');
       return emitResult(
-        'case.ask_next',
+        'plan.ask_next',
         await client.dispatch({
-          type: 'case.ask_next',
-          caseId: asCaseId(caseId),
+          type: 'plan.ask_next',
+          planId: asPlanId(planId),
           ...(prompt ? { prompt } : {}),
         }),
         json,
       );
     }
     if (action === 'close') {
-      const caseId = args.positionals[2];
-      if (!caseId)
-        return emitResult('case.close', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing caseId')), json);
+      const planId = args.positionals[2];
+      if (!planId)
+        return emitResult('plan.close', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId')), json);
       return emitResult(
-        'case.close',
-        await client.dispatch({ type: 'case.close', caseId: asCaseId(caseId) }),
+        'plan.close',
+        await client.dispatch({ type: 'plan.close', planId: asPlanId(planId) }),
         json,
       );
     }
     if (action === 'delete') {
-      const caseId = args.positionals[2];
-      if (!caseId)
-        return emitResult('case.delete', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing caseId')), json);
-      if (!client.deleteCase) {
-        return emitResult('case.delete', err(makeError('INTERNAL_ERROR', 'deleteCase unavailable')), json);
+      const planId = args.positionals[2];
+      if (!planId)
+        return emitResult('plan.delete', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId')), json);
+      if (!client.deletePlan) {
+        return emitResult('plan.delete', err(makeError('INTERNAL_ERROR', 'deletePlan unavailable')), json);
       }
-      return emitResult('case.delete', await client.deleteCase(asCaseId(caseId)), json);
+      return emitResult('plan.delete', await client.deletePlan(asPlanId(planId)), json);
     }
     return emitResult(
-      'case',
-      err(makeError('INVALID_COMMAND_PAYLOAD', `Unknown case action "${action}"`)),
+      'plan',
+      err(makeError('INVALID_COMMAND_PAYLOAD', `Unknown plan action "${action}"`)),
       json,
     );
   } finally {

@@ -50,14 +50,14 @@ export function CommandPalette() {
   const {
     config,
     runs,
-    cases,
+    plans,
     works,
     activeWorkspaceId,
     activeTask,
     settingsSubTab,
     selectWorkspace,
     openChatRun,
-    openCase,
+    openPlan,
     openWork,
     setView,
     view,
@@ -108,19 +108,19 @@ export function CommandPalette() {
       });
     }
 
-    for (const c of [...cases].sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
+    for (const c of [...plans].sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
       entityEntries.push({
-        id: `case:${c.id}`,
+        id: `plan:${c.id}`,
         kindLabel: '规划图',
         title: c.title || c.id,
         subtitle: `${c.status} · ${c.id}`,
         searchText: `${c.title} ${c.id} ${(c.tags ?? []).join(' ')}`.toLowerCase(),
         category: 'runs',
-        onExecute: () => openCase(c.id),
+        onExecute: () => openPlan(c.id),
       });
     }
 
-    for (const w of [...works].filter((item) => !item.caseId).sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
+    for (const w of [...works].filter((item) => !item.planId).sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
       entityEntries.push({
         id: `work:${w.id}`,
         kindLabel: '轻度流',
@@ -208,14 +208,14 @@ export function CommandPalette() {
   }, [
     activeTask,
     activeWorkspaceId,
-    cases,
+    plans,
     config?.agents,
     config?.assets,
     config?.workspaces,
     copyToClipboard,
     executeAction,
     isMac,
-    openCase,
+    openPlan,
     openChatRun,
     openWork,
     palette.mode,

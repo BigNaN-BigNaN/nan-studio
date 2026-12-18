@@ -7,7 +7,7 @@ import type {
   WorkTypeConfig,
 } from '@nan-studio/protocol';
 import {
-  asCaseId,
+  asPlanId,
   asRunId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   getWorkspaceDisplayName,
@@ -20,20 +20,20 @@ import { PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 import {
-  buildCaseWorkLinkMap,
+  buildPlanWorkLinkMap,
   buildUnifiedTaskItems,
   type UnifiedTaskItem,
 } from '../studio/taskSidebarModel.js';
 import { type HomeLaunchMode, partitionHomeTasks } from './overviewModel.js';
 
 const KIND_ICON: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  case: '🗺',
+  plan: '🗺',
   work: '⚡',
   chat: '💬',
 };
 
 const KIND_LABEL: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  case: '规划',
+  plan: '规划',
   work: '轻度流',
   chat: '单聊',
 };
@@ -65,8 +65,8 @@ export function OverviewView() {
     works,
     runs,
     leases,
-    cases,
-    activeCase,
+    plans,
+    activePlan,
     inbox,
     activeWorkspaceId,
     selectWorkspace,
@@ -74,7 +74,7 @@ export function OverviewView() {
     refreshEngineModels,
     openChatRun,
     openWork,
-    openCase,
+    openPlan,
     setView,
   } = useStudio();
   const { isMac } = useInteraction();
@@ -153,14 +153,14 @@ export function OverviewView() {
   const effectiveEngineAliases = config?.settings.engines[effectiveEngine]?.aliases;
   const effectiveEngineDefaults = config?.engineDefaults?.[effectiveEngine];
 
-  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+  const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
 
   const allItems = useMemo(
     () =>
-      [...buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap })].sort(
+      [...buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap })].sort(
         (a, b) => b.sortTimestamp - a.sortTimestamp,
       ),
-    [cases, works, runs, inbox, leases, extraCaseWorkMap],
+    [plans, works, runs, inbox, leases, extraPlanWorkMap],
   );
 
   const { waitingItems, focusItems } = useMemo(() => partitionHomeTasks(allItems), [allItems]);
@@ -169,7 +169,7 @@ export function OverviewView() {
   const sendShortcutLabel = isMac ? '⌘+Enter' : 'Ctrl+Enter';
 
   const openTaskItem = (item: UnifiedTaskItem) => {
-    if (item.kind === 'case') openCase(item.id);
+    if (item.kind === 'plan') openPlan(item.id);
     else if (item.kind === 'work') openWork(item.id);
     else openChatRun(item.id);
   };
@@ -179,8 +179,8 @@ export function OverviewView() {
     setPinningKeys((prev) => ({ ...prev, [item.key]: true }));
     try {
       const patch = { pinned: !item.pinned };
-      if (item.kind === 'case') {
-        await dispatchResult({ type: 'case.update_meta', caseId: item.id, ...patch });
+      if (item.kind === 'plan') {
+        await dispatchResult({ type: 'plan.update_meta', planId: item.id, ...patch });
       } else if (item.kind === 'work') {
         await dispatchResult({ type: 'work.update_meta', workId: item.id, ...patch });
       } else {
@@ -195,7 +195,7 @@ export function OverviewView() {
     }
   };
 
-  const buildCaseSettings = (workTypeId: string): WorkExecutionSettings => {
+  const buildPlanSettings = (workTypeId: string): WorkExecutionSettings => {
     const wt = workTypes.find((w) => w.id === workTypeId) ?? workTypes[0];
     const baseSettings = wt?.defaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
     return {
@@ -216,17 +216,17 @@ export function OverviewView() {
 
   const handleCreatePlan = async () => {
     if (planSubmitting) return;
-    const cleanTitle = planTitle.trim() || `工作规划 ${cases.length + 1}`;
+    const cleanTitle = planTitle.trim() || `工作规划 ${plans.length + 1}`;
     const wt = workTypes.find((w) => w.id === planWorkTypeId) ?? workTypes[0];
-    const settings = buildCaseSettings(wt?.id ?? planWorkTypeId);
-    const cid = asCaseId(`case-${Date.now().toString(36)}`);
+    const settings = buildPlanSettings(wt?.id ?? planWorkTypeId);
+    const cid = asPlanId(`plan-${Date.now().toString(36)}`);
 
     setPlanSubmitting(true);
     setPlanError(null);
     try {
       const createRes = await dispatchResult({
-        type: 'case.create',
-        caseId: cid,
+        type: 'plan.create',
+        planId: cid,
         scope: effectiveWsId
           ? { kind: 'workspace', workspaceId: effectiveWsId as WorkspaceId }
           : { kind: 'global' },
@@ -244,7 +244,7 @@ export function OverviewView() {
         return;
       }
       setPlanModalOpen(false);
-      openCase(cid, { openRootChat: true });
+      openPlan(cid, { openRootChat: true });
     } finally {
       setPlanSubmitting(false);
     }
@@ -294,16 +294,16 @@ export function OverviewView() {
         return;
       }
 
-      // 发车：对标老插件走 Case（创建 Case 并立即发消息给主理人/助理）
+      // 发车：对标老插件走 Plan（创建 Plan 并立即发消息给主理人/助理）
       const wt = workTypes.find((w) => w.id === selectedWorkTypeId) ?? workTypes[0];
-      const settings = buildCaseSettings(wt?.id ?? selectedWorkTypeId);
-      const cid = asCaseId(`case-${Date.now().toString(36)}`);
-      const cleanTitle = (cleanText || `发车任务 ${cases.length + 1}`).slice(0, 48);
+      const settings = buildPlanSettings(wt?.id ?? selectedWorkTypeId);
+      const cid = asPlanId(`plan-${Date.now().toString(36)}`);
+      const cleanTitle = (cleanText || `发车任务 ${plans.length + 1}`).slice(0, 48);
       const cleanGoal = cleanText || cleanTitle;
 
       const createRes = await dispatchResult({
-        type: 'case.create',
-        caseId: cid,
+        type: 'plan.create',
+        planId: cid,
         scope: effectiveWsId
           ? { kind: 'workspace', workspaceId: effectiveWsId as WorkspaceId }
           : { kind: 'global' },
@@ -322,13 +322,13 @@ export function OverviewView() {
       }
       await dispatchResult({
         type: 'assistant.chat',
-        caseId: cid,
+        planId: cid,
         text: cleanText || '请结合附带图片开始推进',
         ...(attachments.length > 0 ? { images: attachments } : {}),
       });
       setPromptText('');
       setAttachments([]);
-      openCase(cid, { openRootChat: true });
+      openPlan(cid, { openRootChat: true });
     } finally {
       setBusy(false);
     }

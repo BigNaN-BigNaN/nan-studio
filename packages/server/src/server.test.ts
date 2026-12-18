@@ -7,10 +7,10 @@ import type { FederatedNodeSummaryDto, FederatedSummaryEnvelope } from '@nan-stu
 import {
   ASSISTANT_AGENT_ID,
   asAgentId,
-  asCaseId,
   asFederatedNodeId,
   asLeaseId,
   asNodeId,
+  asPlanId,
   asRunId,
   asTurnId,
   asWorkId,
@@ -114,20 +114,20 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     });
 
     // WS subscription check
-    const caseUpdates: unknown[] = [];
-    const unsub = client.subscribeList('cases', (c: unknown) => caseUpdates.push(c));
+    const planUpdates: unknown[] = [];
+    const unsub = client.subscribeList('plans', (c: unknown) => planUpdates.push(c));
 
     // Idempotent command dispatch
     const cmd1 = {
-      type: 'case.create' as const,
-      caseId: asCaseId('case-1'),
+      type: 'plan.create' as const,
+      planId: asPlanId('plan-1'),
       scope: { kind: 'global' as const },
-      title: 'Auth Case',
+      title: 'Auth Plan',
       goal: 'Verify auth and WS',
     };
-    const ack1 = await client.dispatch(cmd1, { idempotencyKey: 'idem-case-1' });
+    const ack1 = await client.dispatch(cmd1, { idempotencyKey: 'idem-plan-1' });
     expect(ack1.ok).toBe(true);
-    const ack2 = await client.dispatch(cmd1, { idempotencyKey: 'idem-case-1' });
+    const ack2 = await client.dispatch(cmd1, { idempotencyKey: 'idem-plan-1' });
     expect(ack2.ok).toBe(true);
     if (ack1.ok && ack2.ok) {
       expect(ack2.value.toSeq).toBe(ack1.value.toSeq);
@@ -136,13 +136,13 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     // Idempotency mismatch -> 422
     const mismatch = await client.dispatch(
       {
-        type: 'case.create',
-        caseId: asCaseId('case-2'),
+        type: 'plan.create',
+        planId: asPlanId('plan-2'),
         scope: { kind: 'global' },
         title: 'Different',
         goal: 'Other',
       },
-      { idempotencyKey: 'idem-case-1' },
+      { idempotencyKey: 'idem-plan-1' },
     );
     expect(mismatch.ok).toBe(false);
     if (!mismatch.ok) {
@@ -182,7 +182,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
 
     // Wait briefly for WS frame delivery
     await new Promise((r) => setTimeout(r, 150));
-    expect(caseUpdates.length).toBeGreaterThanOrEqual(1);
+    expect(planUpdates.length).toBeGreaterThanOrEqual(1);
 
     unsub();
     client.dispose();
@@ -256,12 +256,12 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     // Note: acceptJoin triggers an initial sync, so appliedEvents may be >= 0 on subsequent syncNow
     expect(syncRes.appliedEvents).toBeGreaterThanOrEqual(0);
 
-    // B3: Verify strict event allowlist, explicit Summary DTO, and zero transcript/case/patch/blob leaks
+    // B3: Verify strict event allowlist, explicit Summary DTO, and zero transcript/plan/patch/blob leaks
     expect(isSummaryEventAllowed('work.started')).toBe(true);
     expect(isSummaryEventAllowed('node.awaiting')).toBe(true);
     expect(isSummaryEventAllowed('lease.mounted')).toBe(true);
-    expect(isSummaryEventAllowed('case.created')).toBe(false);
-    expect(isSummaryEventAllowed('case.branch_added')).toBe(false);
+    expect(isSummaryEventAllowed('plan.created')).toBe(false);
+    expect(isSummaryEventAllowed('plan.branch_added')).toBe(false);
     expect(isSummaryEventAllowed('turn.frame')).toBe(false);
     expect(isSummaryEventAllowed('blackboard.patched')).toBe(false);
 
@@ -272,7 +272,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     const nodeSummary = (await nodeSummaryRes.json()) as FederatedNodeSummaryDto;
     expect(nodeSummary.nodeId).toBe('node-worker-1');
     expect(nodeSummary.health).toBe('online');
-    expect(nodeSummary.cases).toEqual([]);
+    expect(nodeSummary.plans).toEqual([]);
     expect(nodeSummary.works.some((w) => w.id === workId)).toBe(true);
 
     const sumEvRes = await fetch(`${node.value.baseUrl}/api/federation/summary-events?afterGlobalPos=0`, {
@@ -283,7 +283,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     const sumEvents = JSON.parse(sumEvText) as readonly FederatedSummaryEnvelope[];
     expect(sumEvents.length).toBeGreaterThanOrEqual(1);
     for (const item of sumEvents) {
-      expect(item.event.type.startsWith('case.')).toBe(false);
+      expect(item.event.type.startsWith('plan.')).toBe(false);
       expect(item.event.type).not.toBe('turn.frame');
     }
     expect(sumEvText).not.toContain('transcriptRef');
@@ -551,7 +551,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     client.dispose();
   });
 
-  it('supports DELETE /api/runs/:id, DELETE /api/cases/:id (with active lease guard), persistence across restart, 403 token check, and prompt-trees CRUD + preview override', async () => {
+  it('supports DELETE /api/runs/:id, DELETE /api/plans/:id (with active lease guard), persistence across restart, 403 token check, and prompt-trees CRUD + preview override', async () => {
     const home = makeTempHome('nan-srv-delete-pt-');
     const wsRoot = makeTempHome('nan-srv-delete-ws-');
     const started = await startStudioServer({
@@ -615,15 +615,15 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     const getDeletedRun = await client.getRun(runId);
     expect(getDeletedRun.ok).toBe(false);
 
-    // 2. Create Case + Work + mounted Lease -> verify DELETE /api/cases/:id refuses until lease released
-    const caseId = asCaseId('case_del_1');
+    // 2. Create Plan + Work + mounted Lease -> verify DELETE /api/plans/:id refuses until lease released
+    const planId = asPlanId('plan_del_1');
     expect(
       (
         await client.dispatch({
-          type: 'case.create',
-          caseId,
+          type: 'plan.create',
+          planId,
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws_del') },
-          title: 'Delete Case Test',
+          title: 'Delete Plan Test',
           goal: 'Verify deletion & lease guard',
         })
       ).ok,
@@ -631,8 +631,8 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     expect(
       (
         await client.dispatch({
-          type: 'case.branch_add',
-          caseId,
+          type: 'plan.branch_add',
+          planId,
           kind: 'work',
           title: 'Work 1',
           draft: false,
@@ -641,9 +641,9 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     ).toBe(true);
     let workId = asWorkId('missing');
     for (let i = 0; i < 40; i++) {
-      const cAfterBranch = await client.getCase(caseId);
-      if (cAfterBranch.ok && cAfterBranch.value.workIds.length > 0) {
-        workId = cAfterBranch.value.workIds[0]!;
+      const pAfterBranch = await client.getPlan(planId);
+      if (pAfterBranch.ok && pAfterBranch.value.workIds.length > 0) {
+        workId = pAfterBranch.value.workIds[0]!;
         break;
       }
       await new Promise((r) => setTimeout(r, 50));
@@ -662,10 +662,10 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
       ).ok,
     ).toBe(true);
 
-    const blockedCaseDel = await client.deleteCase(caseId);
-    expect(blockedCaseDel.ok).toBe(false);
-    if (!blockedCaseDel.ok) {
-      expect(blockedCaseDel.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
+    const blockedPlanDel = await client.deletePlan(planId);
+    expect(blockedPlanDel.ok).toBe(false);
+    if (!blockedPlanDel.ok) {
+      expect(blockedPlanDel.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
     }
 
     const leaseState = await client.getLease(leaseId);
@@ -680,9 +680,9 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
         })
       ).ok,
     ).toBe(true);
-    const delCase = await client.deleteCase(caseId);
-    expect(delCase.ok).toBe(true);
-    expect((await client.getCase(caseId)).ok).toBe(false);
+    const delPlan = await client.deletePlan(planId);
+    expect(delPlan.ok).toBe(true);
+    expect((await client.getPlan(planId)).ok).toBe(false);
 
     // 2b. Create standalone Work + Lease -> verify DELETE /api/works/:id refuses non-admin & active lease, then deletes
     const standaloneWorkId = asWorkId('work_del_standalone');
@@ -775,7 +775,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     expect(delPt.ok).toBe(true);
     client.dispose();
 
-    // 4. Restart server on same home: deleted run and case remain absent
+    // 4. Restart server on same home: deleted run and plan remain absent
     await started.value.stop();
     handles.pop();
     const restarted = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
@@ -789,8 +789,8 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     });
     const listRuns2 = await client2.listRuns();
     expect(listRuns2.ok && listRuns2.value.some((r) => r.id === runId)).toBe(false);
-    const listCases2 = await client2.listCases();
-    expect(listCases2.ok && listCases2.value.some((c) => c.id === caseId)).toBe(false);
+    const listPlans2 = await client2.listPlans();
+    expect(listPlans2.ok && listPlans2.value.some((c) => c.id === planId)).toBe(false);
     client2.dispose();
   });
 

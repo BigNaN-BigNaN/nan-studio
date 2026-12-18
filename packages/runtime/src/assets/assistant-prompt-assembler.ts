@@ -7,13 +7,13 @@ import type {
   AssistantInteractionMode,
   AssistantPromptPreview,
   AssistMode,
-  CaseBrief,
-  CaseNodeMergeStatus,
   EngineId,
   EngineStatus,
   FacetKey,
   FacetSnapshot,
   FacetValue,
+  PlanBrief,
+  PlanNodeMergeStatus,
   PromptAssetLike,
   PromptContributionNode,
   PromptHealthWarning,
@@ -49,7 +49,7 @@ export interface FacetNodeSummaryItem {
   readonly draft: boolean;
   readonly goal?: string;
   readonly stepProgress?: string;
-  readonly mergeStatus?: CaseNodeMergeStatus;
+  readonly mergeStatus?: PlanNodeMergeStatus;
   readonly mergeConflictFiles?: readonly string[];
 }
 
@@ -61,7 +61,7 @@ export interface BuildFacetSnapshotInput {
   readonly workTypeDefaultSettings?: WorkExecutionSettings;
   readonly leaseMounted?: boolean;
   readonly engineId?: EngineId;
-  readonly brief?: CaseBrief;
+  readonly brief?: PlanBrief;
   readonly hasTimeline?: boolean;
   readonly hasDraftNodes?: boolean;
   readonly hasWaitNodes?: boolean;
@@ -448,7 +448,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     if (input.gitContext) {
       const gc = input.gitContext;
       if (gc.currentBranch) nodeLines.push(`- 当前工作区分支：\`${gc.currentBranch}\``);
-      if (gc.caseBranch) nodeLines.push(`- 所属规划分支：\`${gc.caseBranch}\``);
+      if (gc.planBranch) nodeLines.push(`- 所属规划分支：\`${gc.planBranch}\``);
       if (gc.targetBranch) nodeLines.push(`- 目标主线分支：\`${gc.targetBranch}\``);
       if (gc.executionMode) nodeLines.push(`- 节点执行模式：\`${gc.executionMode}\``);
       if (gc.ahead !== undefined || gc.behind !== undefined) {
@@ -470,7 +470,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       if (input.brief.constraints?.trim()) {
         briefLines.push(`约束：${input.brief.constraints.trim()}`);
       }
-      slots['caseBrief'] = briefLines.join('\n');
+      slots['planBrief'] = briefLines.join('\n');
       planLines.push(`- 标题：${input.brief.title}`);
       planLines.push(`- 目标：${input.brief.goal}`);
       if (input.brief.constraints?.trim()) {
@@ -509,7 +509,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     if (input.gitContext) {
       const gc = input.gitContext;
       const parts: string[] = [];
-      if (gc.caseBranch) parts.push(`规划分支=\`${gc.caseBranch}\``);
+      if (gc.planBranch) parts.push(`规划分支=\`${gc.planBranch}\``);
       if (gc.targetBranch) parts.push(`目标分支=\`${gc.targetBranch}\``);
       if (gc.ahead !== undefined || gc.behind !== undefined) {
         parts.push(`+${gc.ahead ?? 0}/-${gc.behind ?? 0}`);
@@ -689,7 +689,7 @@ function expandBlockText(
 }
 
 export interface AssembleAssistantPromptOptions {
-  readonly caseId?: string;
+  readonly planId?: string;
   readonly workTypeId: string;
   readonly workType?: WorkTypeConfig;
   readonly snapshot: FacetSnapshot;
@@ -1006,7 +1006,7 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
   const warnings = [...treeWarnings, ...expansionWarnings];
 
   return {
-    ...(opts.caseId !== undefined ? { caseId: opts.caseId } : {}),
+    ...(opts.planId !== undefined ? { planId: opts.planId } : {}),
     workTypeId: opts.workTypeId,
     snapshot: opts.snapshot,
     systemPrompt,

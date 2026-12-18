@@ -1,15 +1,15 @@
-import type { CaseId, ConfigDiagnostic, FlowDocument, PendingFlowDraft } from '@nan-studio/protocol';
+import type { ConfigDiagnostic, FlowDocument, PendingFlowDraft, PlanId } from '@nan-studio/protocol';
 import { useEffect, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { parseFlowDocumentSafe, summarizeFlowDocument } from './flowGraphLayout.js';
 import { LiteFlowEditorModal } from './LiteFlowEditorModal.js';
 
 export interface FlowDraftConfirmListProps {
-  readonly caseId: CaseId;
+  readonly planId: PlanId;
   readonly drafts: readonly PendingFlowDraft[];
 }
 
-export function FlowDraftConfirmList({ caseId, drafts }: FlowDraftConfirmListProps) {
+export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListProps) {
   const { client, config, dispatchResult, refresh } = useStudio();
   const [diagMap, setDiagMap] = useState<Record<string, readonly ConfigDiagnostic[]>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -64,8 +64,8 @@ export function FlowDraftConfirmList({ caseId, drafts }: FlowDraftConfirmListPro
         return;
       }
       await dispatchResult({
-        type: 'case.flow_draft_resolve',
-        caseId,
+        type: 'plan.flow_draft_resolve',
+        planId,
         draftId: draft.draftId,
         action: 'accept',
       });
@@ -79,8 +79,8 @@ export function FlowDraftConfirmList({ caseId, drafts }: FlowDraftConfirmListPro
     setBusyId(draftId);
     try {
       await dispatchResult({
-        type: 'case.flow_draft_resolve',
-        caseId,
+        type: 'plan.flow_draft_resolve',
+        planId,
         draftId,
         action: 'dismiss',
       });
@@ -195,8 +195,8 @@ export function FlowDraftConfirmList({ caseId, drafts }: FlowDraftConfirmListPro
         onSaved={async () => {
           if (editingDraft) {
             await dispatchResult({
-              type: 'case.flow_draft_resolve',
-              caseId,
+              type: 'plan.flow_draft_resolve',
+              planId,
               draftId: editingDraft.draft.draftId,
               action: 'accept',
             });

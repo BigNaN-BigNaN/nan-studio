@@ -1,10 +1,10 @@
 import {
-  type CaseId,
-  type CaseState,
-  type CaseSummary,
   getWorkspaceDisplayName,
   type InboxItem,
   type LeaseSummary,
+  type PlanId,
+  type PlanState,
+  type PlanSummary,
   type RunId,
   type RunSummary,
   type WorkId,
@@ -54,12 +54,12 @@ export function saveSidebarPrefs(prefs: SidebarPrefs): void {
 
 export type TaskStatusBucket = 'waiting' | 'active' | 'waitingRule' | 'history';
 
-export type UnifiedTaskKind = 'case' | 'work' | 'chat';
+export type UnifiedTaskKind = 'plan' | 'work' | 'chat';
 
 export type UnifiedTaskItem =
   | {
-      readonly kind: 'case';
-      readonly id: CaseId;
+      readonly kind: 'plan';
+      readonly id: PlanId;
       readonly key: string;
       readonly title: string;
       readonly workspaceId?: WorkspaceId;
@@ -72,7 +72,7 @@ export type UnifiedTaskItem =
       readonly attentionCount: number;
       readonly sortTimestamp: number;
       readonly updatedAtMs: number;
-      readonly summary: CaseSummary;
+      readonly summary: PlanSummary;
     }
   | {
       readonly kind: 'work';
@@ -174,17 +174,17 @@ function compareWorkspaceGroupTasks(a: UnifiedTaskItem, b: UnifiedTaskItem): num
   return compareUnifiedTasks(a, b);
 }
 
-export function buildCaseWorkLinkMap(activeCase: CaseState | null | undefined): ReadonlyMap<string, string> {
+export function buildPlanWorkLinkMap(activePlan: PlanState | null | undefined): ReadonlyMap<string, string> {
   const map = new Map<string, string>();
-  if (!activeCase) return map;
-  for (const wid of activeCase.workIds) {
-    map.set(wid, activeCase.id);
+  if (!activePlan) return map;
+  for (const wid of activePlan.workIds) {
+    map.set(wid, activePlan.id);
   }
-  for (const node of activeCase.nodes) {
+  for (const node of activePlan.nodes) {
     if (node.kind === 'work' && node.workId) {
-      map.set(node.workId, activeCase.id);
+      map.set(node.workId, activePlan.id);
     } else if (node.kind === 'join' && node.integrateWorkId) {
-      map.set(node.integrateWorkId, activeCase.id);
+      map.set(node.integrateWorkId, activePlan.id);
     }
   }
   return map;
@@ -203,43 +203,43 @@ function isWorkLeaseMergeable(lease: LeaseSummary, workStatus: WorkSummary['stat
   return lease.status === 'mounted' && workStatus === 'completed' && hasWorkLeasePendingChanges(lease);
 }
 
-function isCaseLeaseMergeable(lease: LeaseSummary): boolean {
+function isPlanLeaseMergeable(lease: LeaseSummary): boolean {
   return lease.status === 'mounted' && ((lease.ahead ?? 0) > 0 || lease.dirty === true);
 }
 
 export function buildUnifiedTaskItems(params: {
-  readonly cases: readonly CaseSummary[];
+  readonly plans: readonly PlanSummary[];
   readonly works: readonly WorkSummary[];
   readonly runs: readonly RunSummary[];
   readonly inbox: readonly InboxItem[];
   readonly leases: readonly LeaseSummary[];
-  readonly extraCaseWorkMap?: ReadonlyMap<string, string>;
+  readonly extraPlanWorkMap?: ReadonlyMap<string, string>;
 }): readonly UnifiedTaskItem[] {
-  const { cases, works, runs, inbox, leases, extraCaseWorkMap } = params;
+  const { plans, works, runs, inbox, leases, extraPlanWorkMap } = params;
 
-  const workToCaseId = new Map<string, string>();
+  const workToPlanId = new Map<string, string>();
   for (const w of works) {
-    if (w.caseId) {
-      workToCaseId.set(w.id, w.caseId);
+    if (w.planId) {
+      workToPlanId.set(w.id, w.planId);
     }
   }
-  if (extraCaseWorkMap) {
-    for (const [wid, cid] of extraCaseWorkMap) {
-      if (!workToCaseId.has(wid)) {
-        workToCaseId.set(wid, cid);
+  if (extraPlanWorkMap) {
+    for (const [wid, cid] of extraPlanWorkMap) {
+      if (!workToPlanId.has(wid)) {
+        workToPlanId.set(wid, cid);
       }
     }
   }
 
-  const caseDraftInboxCounts = new Map<string, number>();
-  const caseWaitInboxCounts = new Map<string, number>();
+  const planDraftInboxCounts = new Map<string, number>();
+  const planWaitInboxCounts = new Map<string, number>();
   const gateInboxCountByWork = new Map<string, number>();
   const permInboxCountByRun = new Map<string, number>();
   for (const item of inbox) {
     if (item.kind === 'draft') {
-      caseDraftInboxCounts.set(item.caseId, (caseDraftInboxCounts.get(item.caseId) ?? 0) + 1);
+      planDraftInboxCounts.set(item.planId, (planDraftInboxCounts.get(item.planId) ?? 0) + 1);
     } else if (item.kind === 'wait') {
-      caseWaitInboxCounts.set(item.caseId, (caseWaitInboxCounts.get(item.caseId) ?? 0) + 1);
+      planWaitInboxCounts.set(item.planId, (planWaitInboxCounts.get(item.planId) ?? 0) + 1);
     } else if (item.kind === 'gate') {
       gateInboxCountByWork.set(item.workId, (gateInboxCountByWork.get(item.workId) ?? 0) + 1);
     } else if (item.kind === 'permission') {
@@ -248,20 +248,20 @@ export function buildUnifiedTaskItems(params: {
   }
 
   const leasesByWork = new Map<string, LeaseSummary[]>();
-  const leasesByCase = new Map<string, LeaseSummary[]>();
+  const leasesByPlan = new Map<string, LeaseSummary[]>();
   for (const l of leases) {
     if (l.owner.kind === 'work') {
       const list = leasesByWork.get(l.owner.workId);
       if (list) list.push(l);
       else leasesByWork.set(l.owner.workId, [l]);
-    } else if (l.owner.kind === 'case') {
-      const list = leasesByCase.get(l.owner.caseId);
+    } else if (l.owner.kind === 'plan') {
+      const list = leasesByPlan.get(l.owner.planId);
       if (list) list.push(l);
-      else leasesByCase.set(l.owner.caseId, [l]);
+      else leasesByPlan.set(l.owner.planId, [l]);
     }
   }
 
-  const casePermCount = new Map<string, number>();
+  const planPermCount = new Map<string, number>();
   const workPermCount = new Map<string, number>();
   for (const r of runs) {
     const runPermCount =
@@ -270,68 +270,68 @@ export function buildUnifiedTaskItems(params: {
         : Math.max(permInboxCountByRun.get(r.id) ?? 0, r.status === 'awaiting_permission' ? 1 : 0);
     if (runPermCount <= 0) continue;
     if (r.origin.kind === 'work') {
-      const cid = workToCaseId.get(r.origin.workId);
+      const cid = workToPlanId.get(r.origin.workId);
       if (cid) {
-        casePermCount.set(cid, (casePermCount.get(cid) ?? 0) + runPermCount);
+        planPermCount.set(cid, (planPermCount.get(cid) ?? 0) + runPermCount);
       } else {
         workPermCount.set(r.origin.workId, (workPermCount.get(r.origin.workId) ?? 0) + runPermCount);
       }
     } else if (r.origin.kind === 'assistant') {
-      casePermCount.set(r.origin.caseId, (casePermCount.get(r.origin.caseId) ?? 0) + runPermCount);
+      planPermCount.set(r.origin.planId, (planPermCount.get(r.origin.planId) ?? 0) + runPermCount);
     }
   }
 
-  // Index child works belonging to Cases so Case surfaces child gates/permissions/mergeable leases
-  // as aggregated Case attention, while excluding child Works from top-level lists.
-  const caseGateCount = new Map<string, number>();
-  const caseConflictLeaseCount = new Map<string, number>();
-  const caseMergeLeaseCount = new Map<string, number>();
-  const caseHasActiveChildWork = new Set<string>();
+  // Index child works belonging to Plans so Plan surfaces child gates/permissions/mergeable leases
+  // as aggregated Plan attention, while excluding child Works from top-level lists.
+  const planGateCount = new Map<string, number>();
+  const planConflictLeaseCount = new Map<string, number>();
+  const planMergeLeaseCount = new Map<string, number>();
+  const planHasActiveChildWork = new Set<string>();
   for (const w of works) {
-    const cid = workToCaseId.get(w.id);
+    const cid = workToPlanId.get(w.id);
     if (!cid) continue;
     const isWorkTerminal = w.status === 'completed' || w.status === 'cancelled' || w.status === 'failed';
     if (!isWorkTerminal) {
-      caseHasActiveChildWork.add(cid);
+      planHasActiveChildWork.add(cid);
     }
     const wGateCount = isWorkTerminal
       ? 0
       : (gateInboxCountByWork.get(w.id) ?? (w.status === 'awaiting_approval' ? 1 : 0));
     if (wGateCount > 0) {
-      caseGateCount.set(cid, (caseGateCount.get(cid) ?? 0) + wGateCount);
+      planGateCount.set(cid, (planGateCount.get(cid) ?? 0) + wGateCount);
     }
     const workLeases = leasesByWork.get(w.id) ?? [];
     for (const l of workLeases) {
       if (isLeaseConflictOrBlocked(l)) {
-        caseConflictLeaseCount.set(cid, (caseConflictLeaseCount.get(cid) ?? 0) + 1);
+        planConflictLeaseCount.set(cid, (planConflictLeaseCount.get(cid) ?? 0) + 1);
       } else if (isWorkLeaseMergeable(l, w.status)) {
-        caseMergeLeaseCount.set(cid, (caseMergeLeaseCount.get(cid) ?? 0) + 1);
+        planMergeLeaseCount.set(cid, (planMergeLeaseCount.get(cid) ?? 0) + 1);
       }
     }
   }
 
   const items: UnifiedTaskItem[] = [];
 
-  for (const c of cases) {
+  for (const c of plans) {
     const isTerminal = c.status === 'done' || c.status === 'cancelled';
-    const draftCount = Math.max(c.draftCount, caseDraftInboxCounts.get(c.id) ?? 0);
-    const waitCount = caseWaitInboxCounts.get(c.id) ?? 0;
-    const gateCount = caseGateCount.get(c.id) ?? 0;
-    const permCount = casePermCount.get(c.id) ?? 0;
+    const draftCount = Math.max(c.draftCount, planDraftInboxCounts.get(c.id) ?? 0);
+    const waitCount = planWaitInboxCounts.get(c.id) ?? 0;
+    const gateCount = planGateCount.get(c.id) ?? 0;
+    const permCount = planPermCount.get(c.id) ?? 0;
 
-    const caseOwnLeases = leasesByCase.get(c.id) ?? [];
-    const hasActiveChildWork = caseHasActiveChildWork.has(c.id);
+    const planOwnLeases = leasesByPlan.get(c.id) ?? [];
+    const hasActiveChildWork = planHasActiveChildWork.has(c.id);
     let ownConflictLeaseCount = 0;
     let ownMergeLeaseCount = 0;
-    for (const l of caseOwnLeases) {
+    for (const l of planOwnLeases) {
       if (isLeaseConflictOrBlocked(l)) {
         ownConflictLeaseCount += 1;
-      } else if (!hasActiveChildWork && isCaseLeaseMergeable(l)) {
+      } else if (!hasActiveChildWork && isPlanLeaseMergeable(l)) {
         ownMergeLeaseCount += 1;
       }
     }
-    const conflictLeaseCount = (caseConflictLeaseCount.get(c.id) ?? 0) + ownConflictLeaseCount;
-    const mergeLeaseCount = (caseMergeLeaseCount.get(c.id) ?? 0) + ownMergeLeaseCount;
+    const conflictLeaseCount = (planConflictLeaseCount.get(c.id) ?? 0) + ownConflictLeaseCount;
+    const mergeLeaseCount = (planMergeLeaseCount.get(c.id) ?? 0) + ownMergeLeaseCount;
 
     const nodeAndGateCount = Math.max(draftCount + waitCount + gateCount, c.pendingAttentionCount ?? 0);
     const attentionCount = isTerminal
@@ -371,9 +371,9 @@ export function buildUnifiedTaskItems(params: {
       : undefined;
 
     items.push({
-      kind: 'case',
+      kind: 'plan',
       id: c.id,
-      key: `case:${c.id}`,
+      key: `plan:${c.id}`,
       title: c.title || c.id,
       ...(c.workspaceId !== undefined ? { workspaceId: c.workspaceId } : {}),
       pinned: Boolean(c.pinned),
@@ -390,8 +390,8 @@ export function buildUnifiedTaskItems(params: {
   }
 
   for (const w of works) {
-    // Child works inside a Case must NEVER appear in top-level work/sidebar lists
-    if (workToCaseId.has(w.id)) continue;
+    // Child works inside a Plan must NEVER appear in top-level work/sidebar lists
+    if (workToPlanId.has(w.id)) continue;
 
     const isTerminal = w.status === 'completed' || w.status === 'cancelled' || w.status === 'failed';
     const wGateCount = isTerminal

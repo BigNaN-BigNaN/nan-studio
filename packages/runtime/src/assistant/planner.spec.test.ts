@@ -11,7 +11,7 @@ import type { AgentConfig, EngineStatus, IdKind, IdOf } from '@nan-studio/protoc
 import {
   ASSISTANT_AGENT_ID,
   asAgentId,
-  asCaseId,
+  asPlanId,
   asRunId,
   asWorkspaceId,
   STUDIO_GUIDE_AGENT_ID,
@@ -19,7 +19,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
-import { DefaultAssistantPlanner, parseAssistantPlan } from './planner.js';
+import { DefaultAssistantPlanner, parsePlanProposal } from './planner.js';
 
 function makeOrchestratorAgent(): AgentConfig {
   return {
@@ -78,10 +78,10 @@ function makeSnapshot(): ConfigSnapshot {
   };
 }
 
-describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
+describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
   it('parses fenced JSON, strips forbidden/invalid steps, and respects branchAssist/joinAssist', () => {
     const raw = [
-      'Here is the proposed Case plan:',
+      'Here is the proposed Plan:',
       '```json',
       JSON.stringify({
         summary: 'Split backend and UI',
@@ -89,36 +89,36 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
           { kind: 'propose_branch', title: 'Backend API', goal: 'Implement REST', workspaceId: 'ws-hub' },
           { kind: 'propose_join', title: 'Integrate', dependsOn: [] },
           { kind: 'lease.land', leaseId: 'l1' },
-          { kind: 'branch_remove', caseNodeId: 'n1' },
+          { kind: 'branch_remove', planNodeId: 'n1' },
           { kind: 'suggest_land', leaseId: 'l1' },
         ],
       }),
       '```',
     ].join('\n');
 
-    const proposePlan = parseAssistantPlan(raw, { branchAssist: 'propose', joinAssist: 'propose' });
+    const proposePlan = parsePlanProposal(raw, { branchAssist: 'propose', joinAssist: 'propose' });
     expect(proposePlan.summary).toBe('Split backend and UI');
     expect(proposePlan.steps.map((s) => s.kind)).toEqual(['propose_branch', 'propose_join', 'suggest_land']);
 
-    const offPlan = parseAssistantPlan(raw, { branchAssist: 'off', joinAssist: 'off' });
+    const offPlan = parsePlanProposal(raw, { branchAssist: 'off', joinAssist: 'off' });
     expect(offPlan.steps.map((s) => s.kind)).toEqual(['suggest_land']);
 
-    const fallback = parseAssistantPlan('Just plain markdown guidance');
+    const fallback = parsePlanProposal('Just plain markdown guidance');
     expect(fallback.steps).toEqual([{ kind: 'reply', markdown: 'Just plain markdown guidance' }]);
 
     const topoRaw = JSON.stringify({
       summary: 'Topology edit proposals',
       steps: [
-        { kind: 'propose_patch_node', caseNodeId: 'n1', title: 'Renamed' },
-        { kind: 'propose_remove_node', caseNodeId: 'n2', reason: 'Unused' },
-        { kind: 'propose_fork_alternative', caseNodeId: 'n3', title: 'Alt B2', cancelOriginal: true },
+        { kind: 'propose_patch_node', planNodeId: 'n1', title: 'Renamed' },
+        { kind: 'propose_remove_node', planNodeId: 'n2', reason: 'Unused' },
+        { kind: 'propose_fork_alternative', planNodeId: 'n3', title: 'Alt B2', cancelOriginal: true },
         { kind: 'reply', markdown: 'Done' },
       ],
     });
-    expect(parseAssistantPlan(topoRaw, { topologyEditAssist: 'off' }).steps.map((s) => s.kind)).toEqual([
+    expect(parsePlanProposal(topoRaw, { topologyEditAssist: 'off' }).steps.map((s) => s.kind)).toEqual([
       'reply',
     ]);
-    expect(parseAssistantPlan(topoRaw, { topologyEditAssist: 'propose' }).steps.map((s) => s.kind)).toEqual([
+    expect(parsePlanProposal(topoRaw, { topologyEditAssist: 'propose' }).steps.map((s) => s.kind)).toEqual([
       'propose_patch_node',
       'propose_remove_node',
       'propose_fork_alternative',
@@ -216,12 +216,12 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
       assistantPlanner: planner,
     });
 
-    const caseId = asCaseId('case-orch-1');
+    const planId = asPlanId('plan-orch-1');
     const created = await engine.client.dispatch({
-      type: 'case.create',
-      caseId,
+      type: 'plan.create',
+      planId,
       scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-      title: 'Auth Case',
+      title: 'Auth Plan',
       goal: 'Plan auth refactor',
       workTypeId: 'bugfix',
       settings: {
@@ -233,40 +233,40 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
     expect(created.ok).toBe(true);
 
     const asked = await engine.client.dispatch({
-      type: 'case.ask_next',
-      caseId,
+      type: 'plan.ask_next',
+      planId,
       prompt: 'Propose next branch',
     });
     expect(asked.ok).toBe(true);
 
-    // Wait for async executeCaseEffect -> formal orchestrator Run -> planner.proposed
+    // Wait for async executePlanEffect -> formal orchestrator Run -> planner.proposed
     for (let i = 0; i < 40; i++) {
-      const c = await engine.client.getCase(caseId);
+      const c = await engine.client.getPlan(planId);
       if (c.ok && c.value.nodes.some((n) => n.kind === 'work')) break;
       await new Promise((r) => setTimeout(r, 25));
     }
 
     expect(capturedCwds).toEqual(['/injected/ws-hub']);
     // Even without loaded prompt assets in minimal snapshot, previewPrompt + slots inject Brief & requiredLocks
-    expect(capturedSystemPrompts[0]).toContain('Auth Case');
+    expect(capturedSystemPrompts[0]).toContain('Auth Plan');
     expect(capturedSystemPrompts[0]).toContain('build');
 
-    const caseRes = await engine.client.getCase(caseId);
-    expect(caseRes.ok).toBe(true);
-    if (caseRes.ok) {
-      const proposed = caseRes.value.nodes.filter((n) => n.kind === 'work');
+    const planRes = await engine.client.getPlan(planId);
+    expect(planRes.ok).toBe(true);
+    if (planRes.ok) {
+      const proposed = planRes.value.nodes.filter((n) => n.kind === 'work');
       expect(proposed).toHaveLength(1);
       expect(proposed[0]!.draft).toBe(true);
       expect(proposed[0]!.title).toBe('Auth API Draft');
     }
 
     // Formal Run opened with origin.kind === 'assistant'
-    const runRes = await engine.client.getRun(asRunId(`assistant_${caseId}`));
+    const runRes = await engine.client.getRun(asRunId(`assistant_${planId}`));
     expect(runRes.ok).toBe(true);
     if (runRes.ok) {
       expect(runRes.value.origin).toEqual({
         kind: 'assistant',
-        caseId,
+        planId,
         agentId: asAgentId('orchestrator'),
       });
       expect(runRes.value.turns).toHaveLength(1);
@@ -319,7 +319,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
     const resolved = await planner.resolveRuntimeConfig({ workspaceId: asWorkspaceId('ws-hub') });
     expect(resolved.ok).toBe(true);
     const preview = planner.previewPrompt({
-      caseId: 'c-empty',
+      planId: 'c-empty',
       prompt: 'preview',
       scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
     });
@@ -407,10 +407,10 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
       assistantPlanner: planner,
     });
 
-    const caseId = asCaseId('case-delta-1');
+    const planId = asPlanId('plan-delta-1');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId,
+      type: 'plan.create',
+      planId,
       scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
       title: 'UI Plan',
       goal: 'Optimize UI',
@@ -418,7 +418,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
 
     const waitTurns = async (count: number) => {
       for (let i = 0; i < 40; i++) {
-        const r = await engine.client.getRun(asRunId(`assistant_${caseId}`));
+        const r = await engine.client.getRun(asRunId(`assistant_${planId}`));
         if (r.ok && r.value.turns.length === count && r.value.status === 'idle') return r.value;
         await new Promise((res) => setTimeout(res, 15));
       }
@@ -426,26 +426,26 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
     };
 
     // Turn 1: pure user prompt (no Context JSON bloat)
-    await engine.client.dispatch({ type: 'assistant.chat', caseId, text: '先聊聊怎么分块' });
+    await engine.client.dispatch({ type: 'assistant.chat', planId, text: '先聊聊怎么分块' });
     await waitTurns(1);
     expect(drivePrompts[0]).toBe('先聊聊怎么分块');
 
     // Turn 2 (canvas unchanged): 0 extra chars injected!
-    await engine.client.dispatch({ type: 'assistant.chat', caseId, text: '把顶栏单独拆一块合理吗' });
+    await engine.client.dispatch({ type: 'assistant.chat', planId, text: '把顶栏单独拆一块合理吗' });
     await waitTurns(2);
     expect(drivePrompts[1]).toBe('把顶栏单独拆一块合理吗');
 
     // External canvas change: human adds a branch node
     await engine.client.dispatch({
-      type: 'case.branch_add',
-      caseId,
+      type: 'plan.branch_add',
+      planId,
       kind: 'work',
       title: '手拉分支A',
       draft: true,
     });
 
     // Turn 3 (canvas changed): compact delta prepended to drive.prompt, while inputRef stays pure user text!
-    await engine.client.dispatch({ type: 'assistant.chat', caseId, text: '在这个节点后面补个测试分支' });
+    await engine.client.dispatch({ type: 'assistant.chat', planId, text: '在这个节点后面补个测试分支' });
     const runAfter3 = await waitTurns(3);
     expect(drivePrompts[2]).toContain('[画布最新状态更新]');
     expect(drivePrompts[2]).toContain('手拉分支A');
@@ -592,22 +592,22 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
       assistantPlanner: planner,
     });
 
-    const caseId = asCaseId('case-ro-lock');
+    const planId = asPlanId('plan-ro-lock');
     await engine.client.dispatch({
-      type: 'case.create',
-      caseId,
+      type: 'plan.create',
+      planId,
       scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
       title: '测试规划图',
       goal: '排查弹窗毛玻璃遮挡问题',
     });
     await engine.client.dispatch({
       type: 'assistant.chat',
-      caseId,
+      planId,
       text: '你看下这个新建规划弹窗为什么被毛玻璃盖住了？',
     });
 
     for (let i = 0; i < 40; i++) {
-      const r = await engine.client.getRun(asRunId(`assistant_${caseId}`));
+      const r = await engine.client.getRun(asRunId(`assistant_${planId}`));
       if (r.ok && r.value.turns.length === 1 && r.value.status === 'idle') break;
       await new Promise((res) => setTimeout(res, 15));
     }
@@ -705,7 +705,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
     // 1. No worker agents -> intercepts propose_branch and guides user to studio-guide
     const blockedRes = await planner.propose(
       {
-        caseId: 'c-no-worker',
+        planId: 'c-no-worker',
         prompt: '帮我拆两个分支改代码',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
       },
@@ -745,7 +745,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
 
     const allowedRes = await planner.propose(
       {
-        caseId: 'c-with-worker',
+        planId: 'c-with-worker',
         prompt: '帮我拆两个分支改代码',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
       },
@@ -799,7 +799,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
       ],
     });
 
-    const validPlan = parseAssistantPlan(validRaw);
+    const validPlan = parsePlanProposal(validRaw);
     expect(validPlan.steps).toHaveLength(3);
     expect(validPlan.steps[0]).toEqual({ kind: 'request_human', prompt: 'Plain confirmation prompt' });
     expect(validPlan.steps[1]).toEqual({
@@ -852,11 +852,11 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
       ],
     });
 
-    const sanitizedPlan = parseAssistantPlan(invalidRaw);
+    const sanitizedPlan = parsePlanProposal(invalidRaw);
     expect(sanitizedPlan.steps).toEqual([{ kind: 'reply', markdown: 'Fallback guidance' }]);
   });
 
-  it('enforces plan_node downward-only append in parseAssistantPlan (filters edits, cross-branch parents, and out-of-scope joins)', () => {
+  it('enforces plan_node downward-only append in parsePlanProposal (filters edits, cross-branch parents, and out-of-scope joins)', () => {
     const raw = JSON.stringify({
       summary: 'Anchored child split',
       steps: [
@@ -913,17 +913,17 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
           wait: { waitId: 'w_bad', label: 'Bad Wait', reason: 'Cross branch', status: 'armed' },
           parentNodeId: 'root',
         },
-        { kind: 'propose_patch_node', caseNodeId: 'anchor_1', title: 'Hijack' },
-        { kind: 'propose_remove_node', caseNodeId: 'sibling_9' },
-        { kind: 'propose_fork_alternative', caseNodeId: 'anchor_1', title: 'Fork' },
-        { kind: 'suggest_land', caseNodeId: 'anchor_1' },
+        { kind: 'propose_patch_node', planNodeId: 'anchor_1', title: 'Hijack' },
+        { kind: 'propose_remove_node', planNodeId: 'sibling_9' },
+        { kind: 'propose_fork_alternative', planNodeId: 'anchor_1', title: 'Fork' },
+        { kind: 'suggest_land', planNodeId: 'anchor_1' },
         { kind: 'reply', markdown: '向下拆分完成' },
         { kind: 'request_human', prompt: '请确认子分支' },
       ],
     });
 
     // Even if topologyEditAssist='auto' is passed, plan_node forces topologyEditAssist='off'
-    const plan = parseAssistantPlan(raw, {
+    const plan = parsePlanProposal(raw, {
       interactionMode: 'plan_node',
       anchorNodeId: 'anchor_1',
       branchAssist: 'propose',
@@ -951,7 +951,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
     ).toEqual(['Child 1', 'Child 2', 'Chained Child 3']);
   });
 
-  it('runs DefaultAssistantPlanner.propose() in plan_node mode through parseAssistantPlan with roster and anchor guard', async () => {
+  it('runs DefaultAssistantPlanner.propose() in plan_node mode through parsePlanProposal with roster and anchor guard', async () => {
     const baseSnap = makeSnapshot();
     const devCfg: AgentConfig = {
       ...makeOrchestratorAgent(),
@@ -1014,7 +1014,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
                   goal: '不应该挂到 sibling_1',
                   parentNodeId: 'sibling_1',
                 },
-                { kind: 'propose_remove_node', caseNodeId: 'anchor_1' },
+                { kind: 'propose_remove_node', planNodeId: 'anchor_1' },
                 { kind: 'reply', markdown: '已挂载到当前节点下游' },
               ],
             }),
@@ -1038,7 +1038,7 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
 
     const res = await planner.propose(
       {
-        caseId: 'c-plan-node',
+        planId: 'c-plan-node',
         prompt: '在这个节点下拆分一个补单测分支',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
         interactionMode: 'plan_node',

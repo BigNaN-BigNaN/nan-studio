@@ -1,5 +1,5 @@
-export const ASSISTANT_WIDTH_STORAGE_KEY = 'nan-studio:case-assistant-width:v1';
-export const ASSISTANT_HEIGHT_STORAGE_KEY = 'nan-studio:case-assistant-height:v1';
+export const ASSISTANT_WIDTH_STORAGE_KEY = 'nan-studio:plan-assistant-width:v1';
+export const ASSISTANT_HEIGHT_STORAGE_KEY = 'nan-studio:plan-assistant-height:v1';
 
 export const DEFAULT_ASSISTANT_WIDTH = 440;
 export const DEFAULT_ASSISTANT_HEIGHT = 640;

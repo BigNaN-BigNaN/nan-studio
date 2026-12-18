@@ -186,7 +186,7 @@ export function BranchStatusBar({
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
           <IconGitBranch />
           <span className="muted" style={{ fontSize: 12.5 }}>
-            {owner?.kind === 'case'
+            {owner?.kind === 'plan'
               ? '当前规划图未拉取分支（子轻度流可直接基于目标分支工作）'
               : parentBranch
                 ? `未拉取独立分支 · 拉取时将从父规划图分支 ${parentBranch} 分叉`
@@ -200,7 +200,7 @@ export function BranchStatusBar({
         </div>
         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
           {childBranchCount > 0 && onOpenChildBranches && (
-            <button type="button" data-testid="case-open-child-branches-btn" onClick={onOpenChildBranches}>
+            <button type="button" data-testid="plan-open-child-branches-btn" onClick={onOpenChildBranches}>
               子分支对比与合并 ({childBranchCount})
             </button>
           )}
@@ -209,12 +209,12 @@ export function BranchStatusBar({
               type="button"
               className="btn-amber-outline"
               data-testid={
-                pullButtonTestId ?? (owner?.kind === 'case' ? 'case-pull-branch-btn' : 'work-pull-branch-btn')
+                pullButtonTestId ?? (owner?.kind === 'plan' ? 'plan-pull-branch-btn' : 'work-pull-branch-btn')
               }
               onClick={() => setCreateOpen(true)}
             >
               <IconGitBranch />
-              <span>{pullButtonLabel ?? (owner?.kind === 'case' ? '拉取规划图分支' : '拉取工作分支')}</span>
+              <span>{pullButtonLabel ?? (owner?.kind === 'plan' ? '拉取规划图分支' : '拉取工作分支')}</span>
             </button>
           )}
         </div>
@@ -303,10 +303,10 @@ export function BranchStatusBar({
               <span>锁定父分支</span>
             </span>
           )}
-          {owner?.kind === 'case' && isMounted && (
+          {owner?.kind === 'plan' && isMounted && (
             <span
               className={`pill mono ${ahead > 0 ? 'ask' : 'green'}`}
-              data-testid="case-branch-pending-land-pill"
+              data-testid="plan-branch-pending-land-pill"
               title={
                 ahead > 0
                   ? `规划分支已有 ${ahead} 个提交等待合回目标分支 ${targetBranch}`
@@ -325,7 +325,7 @@ export function BranchStatusBar({
 
         <div className="branch-status-actions">
           {childBranchCount > 0 && onOpenChildBranches && (
-            <button type="button" data-testid="case-open-child-branches-btn" onClick={onOpenChildBranches}>
+            <button type="button" data-testid="plan-open-child-branches-btn" onClick={onOpenChildBranches}>
               子分支 ({childBranchCount})
             </button>
           )}

@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import type { CaseState, ServerInfo } from '@nan-studio/protocol';
-import { asCaseId, asWorkId } from '@nan-studio/protocol';
+import type { PlanState, ServerInfo } from '@nan-studio/protocol';
+import { asPlanId, asWorkId } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -35,7 +35,7 @@ afterEach(async () => {
 });
 
 describe('T3 E2E: dogfood workspace register, idempotent rich seed, templates, web deep-link', () => {
-  it('registers self-host workspace, seeds idempotently, creates template Case, and mints deep-link web URL', async () => {
+  it('registers self-host workspace, seeds idempotently, creates template Plan, and mints deep-link web URL', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -67,21 +67,21 @@ describe('T3 E2E: dogfood workspace register, idempotent rich seed, templates, w
     expect(seed1.code).toBe(0);
     const seed1Data = JSON.parse(seed1.stdout) as {
       ok: boolean;
-      data: { caseId: string; workId: string; skipped: boolean; gitReady: boolean };
+      data: { planId: string; workId: string; skipped: boolean; gitReady: boolean };
     };
     expect(seed1Data.ok).toBe(true);
-    expect(seed1Data.data.caseId).toBe('self-host-boot');
+    expect(seed1Data.data.planId).toBe('self-host-boot');
     expect(seed1Data.data.workId).toBe('work-self-host-gate');
     expect(seed1Data.data.skipped).toBe(false);
     expect(seed1Data.data.gitReady).toBe(true);
 
-    // Verify seeded Case structure (root + 2 draft works + 1 wait + 1 draft join = 5 nodes)
-    const cRes = await client.getCase(asCaseId('self-host-boot'));
+    // Verify seeded Plan structure (root + 2 draft works + 1 wait + 1 draft join = 5 nodes)
+    const cRes = await client.getPlan(asPlanId('self-host-boot'));
     expect(cRes.ok).toBe(true);
-    const seededCase: CaseState | undefined = cRes.ok ? cRes.value : undefined;
-    expect(seededCase?.nodes.length).toBe(5);
-    expect(seededCase?.nodes.some((n) => n.kind === 'wait')).toBe(true);
-    expect(seededCase?.nodes.some((n) => n.kind === 'join' && n.draft)).toBe(true);
+    const seededPlan: PlanState | undefined = cRes.ok ? cRes.value : undefined;
+    expect(seededPlan?.nodes.length).toBe(5);
+    expect(seededPlan?.nodes.some((n) => n.kind === 'wait')).toBe(true);
+    expect(seededPlan?.nodes.some((n) => n.kind === 'join' && n.draft)).toBe(true);
 
     const wRes = await client.getWork(asWorkId('work-self-host-gate'));
     expect(wRes.ok).toBe(true);
@@ -92,10 +92,10 @@ describe('T3 E2E: dogfood workspace register, idempotent rich seed, templates, w
     const seed2Data = JSON.parse(seed2.stdout) as { ok: boolean; data: { skipped: boolean } };
     expect(seed2Data.data.skipped).toBe(true);
 
-    const casesAfterReseed = await client.listCases();
-    expect(casesAfterReseed.ok).toBe(true);
-    if (casesAfterReseed.ok) {
-      expect(casesAfterReseed.value.length).toBe(1);
+    const plansAfterReseed = await client.listPlans();
+    expect(plansAfterReseed.ok).toBe(true);
+    if (plansAfterReseed.ok) {
+      expect(plansAfterReseed.value.length).toBe(1);
     }
 
     // 4. dogfood templates & new
@@ -110,20 +110,20 @@ describe('T3 E2E: dogfood workspace register, idempotent rich seed, templates, w
     expect(newRes.code).toBe(0);
     const newData = JSON.parse(newRes.stdout) as {
       ok: boolean;
-      data: { caseId: string; templateId: string };
+      data: { planId: string; templateId: string };
     };
     expect(newData.ok).toBe(true);
     expect(newData.data.templateId).toBe('self/fix-bug');
 
-    const casesAfterNew = await client.listCases();
-    expect(casesAfterNew.ok && casesAfterNew.value.length).toBe(2);
+    const plansAfterNew = await client.listPlans();
+    expect(plansAfterNew.ok && plansAfterNew.value.length).toBe(2);
 
     // 5. web --next deep-link
-    const webRes = await sb.spawnCli(['web', '--next', '/?view=canvas&case=self-host-boot', '--json']).wait();
+    const webRes = await sb.spawnCli(['web', '--next', '/?view=canvas&plan=self-host-boot', '--json']).wait();
     expect(webRes.code).toBe(0);
     const webData = JSON.parse(webRes.stdout) as { ok: boolean; data: { url: string; next: string } };
-    expect(webData.data.next).toBe('/?view=canvas&case=self-host-boot');
-    expect(webData.data.url).toContain('next=%2F%3Fview%3Dcanvas%26case%3Dself-host-boot');
+    expect(webData.data.next).toBe('/?view=canvas&plan=self-host-boot');
+    expect(webData.data.url).toContain('next=%2F%3Fview%3Dcanvas%26plan%3Dself-host-boot');
 
     client.dispose();
     await srv.kill();

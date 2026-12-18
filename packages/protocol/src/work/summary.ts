@@ -1,4 +1,4 @@
-import type { CaseId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import type { PlanId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { WorkStatus } from './state.js';
 
 export interface WorkSummary {
@@ -6,7 +6,7 @@ export interface WorkSummary {
   readonly title: string;
   readonly status: WorkStatus;
   readonly workspaceId?: WorkspaceId;
-  readonly caseId?: CaseId;
+  readonly planId?: PlanId;
   readonly flowProfile?: 'linear' | 'lite' | 'blueprint';
   readonly pinned?: boolean;
   readonly pinnedAtMs?: number;

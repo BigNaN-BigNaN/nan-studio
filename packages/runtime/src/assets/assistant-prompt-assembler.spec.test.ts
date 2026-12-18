@@ -82,7 +82,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     });
     const parallelWt = snap.workTypesById.get('code-feature')?.config;
     const rootRes = assembleAssistantPrompt({
-      caseId: 'c1',
+      planId: 'c1',
       workTypeId: 'code-feature',
       ...(parallelWt ? { workType: parallelWt } : {}),
       snapshot: rootFacet,
@@ -134,7 +134,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     });
     const researchWt = snap.workTypesById.get('research')?.config;
     const researchRes = assembleAssistantPrompt({
-      caseId: 'c1',
+      planId: 'c1',
       workTypeId: 'research',
       ...(researchWt ? { workType: researchWt } : {}),
       snapshot: researchFacet,
@@ -170,12 +170,12 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       },
       brief: { title: 'Feature X', goal: 'Polish 10 UI areas', revision: 1 },
       anchorNode: {
-        id: 'case_node_4',
+        id: 'plan_node_4',
         kind: 'work',
         title: '卡片密度收敛',
         status: 'completed',
         draft: false,
-        goal: '仅修改 CaseTopologyCanvas.tsx 卡片内边距',
+        goal: '仅修改 PlanTopologyCanvas.tsx 卡片内边距',
         stepProgress: '2/2',
         mergeStatus: 'conflict',
         mergeConflictFiles: ['apps/web/src/styles.css'],
@@ -188,7 +188,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(nodeFacet.facets['interactionMode']).toBe('plan_node');
     expect(nodeFacet.facets['topologyEditAssist']).toBe('off');
     const nodeRes = assembleAssistantPrompt({
-      caseId: 'c1',
+      planId: 'c1',
       workTypeId: 'code-feature',
       ...(parallelWt ? { workType: parallelWt } : {}),
       snapshot: nodeFacet,
@@ -207,7 +207,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(nodeRes.systemPrompt).toContain('invoke_subagent');
     expect(nodeRes.systemPrompt).toContain('branchAssist=propose');
     expect(nodeRes.systemPrompt).toContain('锚点向下追加约束');
-    expect(nodeRes.systemPrompt).toContain('case_node_4');
+    expect(nodeRes.systemPrompt).toContain('plan_node_4');
     expect(nodeRes.systemPrompt).toContain('apps/web/src/styles.css');
     expect(nodeRes.totalChars).toBeLessThan(2300);
 
@@ -232,7 +232,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
         autoConfirmDrafts: false,
       },
       anchorNode: {
-        id: 'case_node_4',
+        id: 'plan_node_4',
         kind: 'work',
         title: '卡片密度收敛',
         status: 'completed',
@@ -244,7 +244,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       },
     });
     const nodeOffRes = assembleAssistantPrompt({
-      caseId: 'c1',
+      planId: 'c1',
       workTypeId: 'code-feature',
       snapshot: nodeOffFacet,
       configSnapshot: snap,
@@ -368,7 +368,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
 
     const codeWt = snap.workTypesById.get('code-feature')?.config;
     const res = assembleAssistantPrompt({
-      caseId: 'c-ov',
+      planId: 'c-ov',
       workTypeId: 'code-feature',
       ...(codeWt ? { workType: codeWt } : {}),
       snapshot: facetSnap,
@@ -420,7 +420,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       },
       gitContext: {
         currentBranch: 'main',
-        caseBranch: 'case/mxsigvng',
+        planBranch: 'plan/mxsigvng',
         targetBranch: 'main',
         executionMode: 'target_direct',
         ahead: 2,
@@ -429,14 +429,14 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       },
     });
     const gitNodeRes = assembleAssistantPrompt({
-      caseId: 'c-ov',
+      planId: 'c-ov',
       workTypeId: 'code-feature',
       ...(codeWt ? { workType: codeWt } : {}),
       snapshot: gitFacet,
       configSnapshot: snap,
       workspacePath: wsRoot,
     });
-    expect(gitNodeRes.systemPrompt).toContain('case/mxsigvng');
+    expect(gitNodeRes.systemPrompt).toContain('plan/mxsigvng');
     expect(gitNodeRes.systemPrompt).toContain('target_direct');
     expect(gitNodeRes.systemPrompt).toContain('修复弹窗遮挡');
   });

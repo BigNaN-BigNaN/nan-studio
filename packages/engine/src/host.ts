@@ -1,11 +1,11 @@
 import type {
-  CaseEffect,
-  CaseSignal,
   LeaseCommandInput,
   LeaseEffect,
   LeaseSignal,
   LockEffect,
   LockSignal,
+  PlanEffect,
+  PlanSignal,
   PreprocessedLeaseResolveConflict,
   PreprocessedRunCreate,
   PreprocessedRunSend,
@@ -19,11 +19,11 @@ import type {
   WorkSignal,
 } from '@nan-studio/core';
 import {
-  caseDecider,
   compile,
   initialLockSnapshot,
   leaseDecider,
   lockSchedulerDecider,
+  planDecider,
   runDecider,
   workDecider,
 } from '@nan-studio/core';
@@ -34,11 +34,6 @@ import type {
   AnyEnvelope,
   BlobRef,
   BusyReport,
-  CaseCommand,
-  CaseId,
-  CaseNodeId,
-  CaseState,
-  CaseSummary,
   CommandResult,
   CompileEnv,
   DispatchAck,
@@ -58,7 +53,12 @@ import type {
   LinearSource,
   LockSnapshot,
   PermissionPolicy,
+  PlanCommand,
+  PlanId,
+  PlanNodeId,
   PlanSource,
+  PlanState,
+  PlanSummary,
   RequestId,
   Result,
   RunConfig,
@@ -132,9 +132,9 @@ export class AggregateHost {
     LeaseId,
     Mailbox<LeaseState, LeaseCommandInput, LeaseSignal, AnyEnvelope, LeaseEffect>
   >();
-  private readonly caseMailboxes = new Map<
-    CaseId,
-    Mailbox<CaseState, CaseCommand, CaseSignal, AnyEnvelope, CaseEffect>
+  private readonly planMailboxes = new Map<
+    PlanId,
+    Mailbox<PlanState, PlanCommand, PlanSignal, AnyEnvelope, PlanEffect>
   >();
 
   private lockState: LockSnapshot = initialLockSnapshot;
@@ -147,14 +147,14 @@ export class AggregateHost {
     Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'>
   >();
   private readonly pendingPermissions = new Map<RequestId, (decision: 'allow' | 'deny') => void>();
-  private readonly caseWorkLinks = new Map<
+  private readonly planWorkLinks = new Map<
     WorkId,
-    { readonly caseId: CaseId; readonly caseNodeId: CaseNodeId }
+    { readonly planId: PlanId; readonly planNodeId: PlanNodeId }
   >();
   private readonly wakeCancels = new Map<string, () => void>();
   private readonly assistantTurnWaiters = new Map<TurnId, (outcome: TurnOutcome) => void>();
-  private readonly caseMergeQueues = new Map<CaseId, Promise<void>>();
-  private readonly caseLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
+  private readonly planMergeQueues = new Map<PlanId, Promise<void>>();
+  private readonly planLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
   private readonly queuedAutoMergeLeaseIds = new Set<LeaseId>();
   private readonly leaseLandWaiters = new Map<LeaseId, (state: LeaseState) => void>();
   private readonly pendingLeaseConflictSpecs = new Map<
@@ -172,7 +172,7 @@ export class AggregateHost {
 
   private readonly streamListeners = new Map<StreamId, Set<(env: AnyEnvelope) => void>>();
   private readonly listListeners = new Map<
-    'works' | 'runs' | 'leases' | 'cases',
+    'works' | 'runs' | 'leases' | 'plans',
     Set<(change: { readonly kind: string; readonly items: readonly unknown[] }) => void>
   >();
   private readonly inboxListeners = new Set<(items: readonly InboxItem[]) => void>();
@@ -196,7 +196,7 @@ export class AggregateHost {
             const ws = stateAfter as WorkState;
             this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
             this.notifyInbox();
-            this.syncLinkedCaseFromWork(ws);
+            this.syncLinkedPlanFromWork(ws);
           },
           onEffects: (effs) => {
             for (const eff of effs) {
@@ -273,11 +273,11 @@ export class AggregateHost {
               leaseAfter.targetBranchLocked &&
               envs.some((e) => e.type === 'lease.landed')
             ) {
-              const link = this.caseWorkLinks.get(leaseAfter.owner.workId);
+              const link = this.planWorkLinks.get(leaseAfter.owner.workId);
               if (link) {
-                void this.getOrCreateCaseMailbox(link.caseId).enqueueSignal({
+                void this.getOrCreatePlanMailbox(link.planId).enqueueSignal({
                   type: 'work.merge_status',
-                  caseNodeId: link.caseNodeId,
+                  planNodeId: link.planNodeId,
                   workId: leaseAfter.owner.workId,
                   mergeStatus: 'merged',
                   mergedAtMs: this.ports.clock.nowMs(),
@@ -298,28 +298,28 @@ export class AggregateHost {
     return mb;
   }
 
-  private getOrCreateCaseMailbox(caseId: CaseId) {
-    let mb = this.caseMailboxes.get(caseId);
+  private getOrCreatePlanMailbox(planId: PlanId) {
+    let mb = this.planMailboxes.get(planId);
     if (!mb) {
-      const sid = makeStreamId('case', caseId);
-      mb = new Mailbox(sid, caseDecider as never, {
+      const sid = makeStreamId('plan', planId);
+      mb = new Mailbox(sid, planDecider as never, {
         eventStore: this.ports.eventStore,
         clock: this.ports.clock,
         ids: this.ports.ids,
         hooks: {
           onEventsPersisted: (streamId, envs, stateAfter) => {
             this.notifyStream(streamId, envs);
-            this.notifyList('cases', 'upsert', [this.toCaseSummary(stateAfter as CaseState)]);
+            this.notifyList('plans', 'upsert', [this.toPlanSummary(stateAfter as PlanState)]);
             this.notifyInbox();
           },
           onEffects: (effs) => {
             for (const eff of effs) {
-              void this.executeCaseEffect(eff);
+              void this.executePlanEffect(eff);
             }
           },
         },
       });
-      this.caseMailboxes.set(caseId, mb);
+      this.planMailboxes.set(planId, mb);
     }
     return mb;
   }
@@ -359,8 +359,8 @@ export class AggregateHost {
           this.preprocessLeaseCommand(mb.getState(), cmd as LeaseCommand),
         );
       }
-      case 'case': {
-        const mb = this.getOrCreateCaseMailbox(parsed.id as CaseId);
+      case 'plan': {
+        const mb = this.getOrCreatePlanMailbox(parsed.id as PlanId);
         return mb.enqueueCommand(routed.command as never);
       }
       case 'locks':
@@ -368,10 +368,10 @@ export class AggregateHost {
     }
   }
 
-  private findCaseIdForWork(workId: WorkId): CaseId | undefined {
-    const linked = this.caseWorkLinks.get(workId)?.caseId;
+  private findPlanIdForWork(workId: WorkId): PlanId | undefined {
+    const linked = this.planWorkLinks.get(workId)?.planId;
     if (linked) return linked;
-    for (const [cid, mb] of this.caseMailboxes.entries()) {
+    for (const [cid, mb] of this.planMailboxes.entries()) {
       const st = mb.getState();
       if (st.lastSeq === 0) continue;
       if (
@@ -387,11 +387,11 @@ export class AggregateHost {
     return undefined;
   }
 
-  private findActiveCaseLease(caseId: CaseId, workspaceId?: WorkspaceId): LeaseState | undefined {
+  private findActivePlanLease(planId: PlanId, workspaceId?: WorkspaceId): LeaseState | undefined {
     for (const mb of this.leaseMailboxes.values()) {
       const st = mb.getState();
       if (st.lastSeq === 0 || st.status === 'released') continue;
-      if (st.owner.kind === 'case' && st.owner.caseId === caseId) {
+      if (st.owner.kind === 'plan' && st.owner.planId === planId) {
         if (!workspaceId || st.workspaceId === workspaceId) {
           return st;
         }
@@ -400,11 +400,11 @@ export class AggregateHost {
     return undefined;
   }
 
-  private async ensureParentCaseLeaseMounted(
-    caseId: CaseId,
+  private async ensureParentPlanLeaseMounted(
+    planId: PlanId,
     workspaceId: WorkspaceId,
   ): Promise<LeaseState | undefined> {
-    const existing = this.findActiveCaseLease(caseId, workspaceId);
+    const existing = this.findActivePlanLease(planId, workspaceId);
     if (existing?.status === 'mounted') return existing;
     if (!this.ports.workspaceOps) return existing;
 
@@ -417,12 +417,12 @@ export class AggregateHost {
         (rawIso as { readonly mode?: unknown }).mode === 'worktree');
     if (!supportsWorktree) return existing;
 
-    const lockKey = `${caseId}:${workspaceId}`;
-    const inflight = this.caseLeaseMountPromises.get(lockKey);
+    const lockKey = `${planId}:${workspaceId}`;
+    const inflight = this.planLeaseMountPromises.get(lockKey);
     if (inflight) return inflight;
 
     const promise = (async (): Promise<LeaseState | undefined> => {
-      const curExisting = this.findActiveCaseLease(caseId, workspaceId);
+      const curExisting = this.findActivePlanLease(planId, workspaceId);
       if (curExisting?.status === 'mounted') return curExisting;
       if (curExisting && (curExisting.status === 'waiting_slot' || curExisting.status === 'mounting')) {
         const waited = await new Promise<LeaseState>((resolve) => {
@@ -438,13 +438,13 @@ export class AggregateHost {
       const mountRes = await this.dispatch({
         type: 'lease.mount',
         leaseId,
-        owner: { kind: 'case', caseId },
+        owner: { kind: 'plan', planId },
         workspaceId,
         strategy: 'worktree',
       });
       if (!mountRes.ok) {
         this.leaseLandWaiters.delete(leaseId);
-        return this.findActiveCaseLease(caseId, workspaceId);
+        return this.findActivePlanLease(planId, workspaceId);
       }
       const afterDispatch = this.leaseMailboxes.get(leaseId)?.getState();
       if (afterDispatch && afterDispatch.status !== 'waiting_slot' && afterDispatch.status !== 'mounting') {
@@ -454,10 +454,10 @@ export class AggregateHost {
       const finalLease = await settled;
       return finalLease.status === 'mounted' ? finalLease : undefined;
     })().finally(() => {
-      this.caseLeaseMountPromises.delete(lockKey);
+      this.planLeaseMountPromises.delete(lockKey);
     });
 
-    this.caseLeaseMountPromises.set(lockKey, promise);
+    this.planLeaseMountPromises.set(lockKey, promise);
     return promise;
   }
 
@@ -483,8 +483,8 @@ export class AggregateHost {
   ): Promise<Result<LeaseCommand, StudioError>> {
     if (cmd.type === 'lease.mount') {
       const requestedTarget = cmd.targetBranch?.trim() || undefined;
-      if (cmd.owner.kind === 'case') {
-        const existing = this.findActiveCaseLease(cmd.owner.caseId, cmd.workspaceId);
+      if (cmd.owner.kind === 'plan') {
+        const existing = this.findActivePlanLease(cmd.owner.planId, cmd.workspaceId);
         if (existing) {
           return err(makeError('LEASE_ALREADY_EXISTS', '该规划图已拉取工作分支，请勿重复拉取'));
         }
@@ -500,16 +500,16 @@ export class AggregateHost {
       }
 
       if (cmd.owner.kind === 'work') {
-        const parentCaseId = this.findCaseIdForWork(cmd.owner.workId);
-        const parentCaseLease = parentCaseId
-          ? this.findActiveCaseLease(parentCaseId, cmd.workspaceId)
+        const parentPlanId = this.findPlanIdForWork(cmd.owner.workId);
+        const parentPlanLease = parentPlanId
+          ? this.findActivePlanLease(parentPlanId, cmd.workspaceId)
           : undefined;
 
-        if (parentCaseLease) {
-          if (parentCaseLease.status !== 'mounted') {
+        if (parentPlanLease) {
+          if (parentPlanLease.status !== 'mounted') {
             return err(makeError('INVALID_STATE_TRANSITION', '父规划图工作分支尚未准备就绪，请稍后再试'));
           }
-          const parentBranch = parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch;
+          const parentBranch = parentPlanLease.branchName ?? parentPlanLease.mount?.repos[0]?.branch;
           if (!parentBranch) {
             return err(makeError('INVALID_STATE_TRANSITION', '父规划图工作分支信息不完整'));
           }
@@ -524,8 +524,8 @@ export class AggregateHost {
           return ok({
             ...cmd,
             parent: cmd.parent ?? {
-              leaseId: parentCaseLease.id,
-              forkId: asNodeId('case'),
+              leaseId: parentPlanLease.id,
+              forkId: asNodeId('plan'),
               branch: parentBranch,
             },
             parentBranch,
@@ -558,13 +558,13 @@ export class AggregateHost {
         );
       }
       if (state.owner.kind === 'work') {
-        const parentCaseId = this.findCaseIdForWork(state.owner.workId);
-        const parentCaseLease = parentCaseId
-          ? this.findActiveCaseLease(parentCaseId, state.workspaceId)
+        const parentPlanId = this.findPlanIdForWork(state.owner.workId);
+        const parentPlanLease = parentPlanId
+          ? this.findActivePlanLease(parentPlanId, state.workspaceId)
           : undefined;
-        if (parentCaseLease) {
+        if (parentPlanLease) {
           const parentBranch =
-            parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch ?? state.targetBranch ?? '';
+            parentPlanLease.branchName ?? parentPlanLease.mount?.repos[0]?.branch ?? state.targetBranch ?? '';
           return err(
             makeError(
               'TARGET_BRANCH_LOCKED',
@@ -586,15 +586,15 @@ export class AggregateHost {
     }
 
     if (cmd.type === 'lease.land') {
-      if (state.lastSeq > 0 && state.owner.kind === 'case') {
-        const caseId = state.owner.caseId;
+      if (state.lastSeq > 0 && state.owner.kind === 'plan') {
+        const planId = state.owner.planId;
         for (const lmb of this.leaseMailboxes.values()) {
           const lst = lmb.getState();
           if (
             lst.lastSeq > 0 &&
             lst.status !== 'released' &&
             lst.owner.kind === 'work' &&
-            this.findCaseIdForWork(lst.owner.workId) === caseId
+            this.findPlanIdForWork(lst.owner.workId) === planId
           ) {
             return err(
               makeError(
@@ -703,13 +703,13 @@ export class AggregateHost {
 
     if (state.owner.kind === 'work') {
       const work = this.getWork(state.owner.workId);
-      const link = this.caseWorkLinks.get(state.owner.workId);
-      const linkedCase = link ? this.getCase(link.caseId) : undefined;
-      const linkedNode = linkedCase?.nodes.find((n) => n.id === link?.caseNodeId);
+      const link = this.planWorkLinks.get(state.owner.workId);
+      const linkedPlan = link ? this.getPlan(link.planId) : undefined;
+      const linkedNode = linkedPlan?.nodes.find((n) => n.id === link?.planNodeId);
       push(linkedNode?.agentId);
       pushFromWork(work);
-    } else if (state.owner.kind === 'case') {
-      const cs = this.getCase(state.owner.caseId);
+    } else if (state.owner.kind === 'plan') {
+      const cs = this.getPlan(state.owner.planId);
       if (cs) {
         for (const n of cs.nodes) {
           if (n.mergeStatus === 'conflict') push(n.agentId);
@@ -1068,35 +1068,35 @@ export class AggregateHost {
       agents,
     };
 
-    const parentCaseId = cmd.workId ? this.findCaseIdForWork(cmd.workId) : undefined;
-    const parentCaseState = parentCaseId ? this.caseMailboxes.get(parentCaseId)?.getState() : undefined;
-    const parentCaseIsolation = parentCaseState?.canvasIsolation;
-    const linkedCaseNodeId = cmd.workId ? this.caseWorkLinks.get(cmd.workId)?.caseNodeId : undefined;
-    const linkedCaseNode =
-      linkedCaseNodeId && parentCaseState
-        ? parentCaseState.nodes.find((n) => n.id === linkedCaseNodeId)
+    const parentPlanId = cmd.workId ? this.findPlanIdForWork(cmd.workId) : undefined;
+    const parentPlanState = parentPlanId ? this.planMailboxes.get(parentPlanId)?.getState() : undefined;
+    const parentPlanIsolation = parentPlanState?.canvasIsolation;
+    const linkedPlanNodeId = cmd.workId ? this.planWorkLinks.get(cmd.workId)?.planNodeId : undefined;
+    const linkedPlanNode =
+      linkedPlanNodeId && parentPlanState
+        ? parentPlanState.nodes.find((n) => n.id === linkedPlanNodeId)
         : undefined;
     const templateDoc =
       'kind' in cmd.source && cmd.source.kind === 'template'
         ? (env.templates?.[cmd.source.ref] as FlowDocument | undefined)
         : undefined;
-    const nodeExecMode = linkedCaseNode?.kind === 'work' ? linkedCaseNode.executionMode : undefined;
+    const nodeExecMode = linkedPlanNode?.kind === 'work' ? linkedPlanNode.executionMode : undefined;
     const effectiveExecMode =
       nodeExecMode === 'target_direct'
         ? 'target_direct'
         : (templateDoc?.executionMode ?? nodeExecMode ?? 'inherit');
     const finalPlan =
-      parentCaseId !== undefined
+      parentPlanId !== undefined
         ? {
             ...compiled.value,
             nodes: compiled.value.nodes.map((n) => {
               if (n.kind !== 'task') return n;
-              if (effectiveExecMode === 'target_direct' || parentCaseIsolation === 'direct') {
+              if (effectiveExecMode === 'target_direct' || parentPlanIsolation === 'direct') {
                 return n.autoMount ? { ...n, autoMount: false } : n;
               }
               const nodeWs = n.workspace ?? resolvedWsId;
-              const parentCaseLease = nodeWs ? this.findActiveCaseLease(parentCaseId, nodeWs) : undefined;
-              if (parentCaseLease && nodeWs) {
+              const parentPlanLease = nodeWs ? this.findActivePlanLease(parentPlanId, nodeWs) : undefined;
+              if (parentPlanLease && nodeWs) {
                 return { ...n, workspace: nodeWs, autoMount: true };
               }
               return n;
@@ -1245,7 +1245,7 @@ export class AggregateHost {
       if (!cfgRes.ok) return cfgRes;
       const cfg = cfgRes.value;
       const preview = this.ports.assistantPlanner.previewPrompt({
-        caseId: state.id,
+        planId: state.id,
         prompt: cmd.text,
         scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
         interactionMode: 'chat',
@@ -2098,7 +2098,7 @@ export class AggregateHost {
     }
   }
 
-  private async executeCaseEffect(eff: CaseEffect): Promise<void> {
+  private async executePlanEffect(eff: PlanEffect): Promise<void> {
     switch (eff.kind) {
       case 'spawn_work': {
         const workId = this.ports.ids.next('work');
@@ -2115,7 +2115,7 @@ export class AggregateHost {
           cEnv.agents[requestedAgent]?.status === 'valid'
             ? requestedAgent
             : firstValidWorkerAgent;
-        const caseState = this.caseMailboxes.get(eff.caseId)?.getState();
+        const planState = this.planMailboxes.get(eff.planId)?.getState();
         const templateDoc = eff.flowId
           ? (cEnv.templates?.[eff.flowId] as FlowDocument | undefined)
           : undefined;
@@ -2128,27 +2128,27 @@ export class AggregateHost {
           !isTargetDirect &&
           resolvedSpawnWsId &&
           eff.canvasIsolation === 'parallel' &&
-          caseState?.settings.autoMergeToParentBranch !== false
+          planState?.settings.autoMergeToParentBranch !== false
         ) {
-          await this.ensureParentCaseLeaseMounted(eff.caseId, resolvedSpawnWsId);
+          await this.ensureParentPlanLeaseMounted(eff.planId, resolvedSpawnWsId);
         }
-        const caseLease = resolvedSpawnWsId
-          ? this.findActiveCaseLease(eff.caseId, resolvedSpawnWsId)
+        const planLease = resolvedSpawnWsId
+          ? this.findActivePlanLease(eff.planId, resolvedSpawnWsId)
           : undefined;
-        const hasParentCaseBranch = Boolean(!isTargetDirect && caseLease);
+        const hasParentPlanBranch = Boolean(!isTargetDirect && planLease);
         const wsCfg = resolvedSpawnWsId ? this.ports.compileEnv.getWorkspace(resolvedSpawnWsId) : undefined;
         const targetBranch =
-          caseLease?.targetBranch ??
-          caseLease?.mount?.repos[0]?.targetBranch ??
+          planLease?.targetBranch ??
+          planLease?.mount?.repos[0]?.targetBranch ??
           wsCfg?.worktree?.defaultBaseBranch ??
           'main';
-        const caseBranch = caseLease?.branchName ?? caseLease?.mount?.repos[0]?.branch;
+        const planBranch = planLease?.branchName ?? planLease?.mount?.repos[0]?.branch;
 
         const upstreamNotes: string[] = [];
-        if (caseState) {
-          const incomingEdges = caseState.edges.filter((e) => e.to === eff.caseNodeId && e.kind !== 'join');
+        if (planState) {
+          const incomingEdges = planState.edges.filter((e) => e.to === eff.planNodeId && e.kind !== 'join');
           for (const edge of incomingEdges) {
-            const pNode = caseState.nodes.find((n) => n.id === edge.from);
+            const pNode = planState.nodes.find((n) => n.id === edge.from);
             if (!pNode || pNode.kind === 'root') continue;
             if (pNode.deliverySummary?.trim()) {
               const clipped =
@@ -2158,8 +2158,8 @@ export class AggregateHost {
               upstreamNotes.push(`- 上游节点【${pNode.title}】摘要：\n${clipped}`);
             }
           }
-          const mergedChildren = caseState.nodes.filter(
-            (n) => n.kind === 'work' && n.mergeStatus === 'merged' && n.id !== eff.caseNodeId,
+          const mergedChildren = planState.nodes.filter(
+            (n) => n.kind === 'work' && n.mergeStatus === 'merged' && n.id !== eff.planNodeId,
           );
           if (mergedChildren.length > 0) {
             upstreamNotes.push(`- 已合入规划分支的子工作：${mergedChildren.map((m) => m.title).join('、')}`);
@@ -2168,15 +2168,15 @@ export class AggregateHost {
         const gitContextLines: string[] = [
           '[执行环境与 Git 上下文]',
           `- 目标主线分支：${targetBranch}`,
-          ...(caseBranch ? [`- 所属规划分支：${caseBranch}`] : []),
+          ...(planBranch ? [`- 所属规划分支：${planBranch}`] : []),
           isTargetDirect
             ? `- 执行模式：target_direct（直接在目标分支 ${targetBranch} 主工作区执行，非独立 worktree；请勿自行切分支或执行 lease.land）`
             : eff.canvasIsolation === 'parallel'
-              ? `- 执行模式：parallel（独立子工作区，完成后由平台自动合入规划分支 ${caseBranch ?? targetBranch}；勿自行修改无关公共文件或直接合回 ${targetBranch}）`
+              ? `- 执行模式：parallel（独立子工作区，完成后由平台自动合入规划分支 ${planBranch ?? targetBranch}；勿自行修改无关公共文件或直接合回 ${targetBranch}）`
               : `- 执行模式：${eff.canvasIsolation}`,
           ...upstreamNotes,
         ];
-        const planTitle = caseState?.brief.title.trim();
+        const planTitle = planState?.brief.title.trim();
         const contextBlock = `\n\n${gitContextLines.join('\n')}`;
         const branchTaskPrompt = planTitle
           ? `[所属规划：${planTitle}]\n任务目标（${eff.title}）：\n${eff.goal}${contextBlock}`
@@ -2194,7 +2194,7 @@ export class AggregateHost {
                 }
               : { kind: 'simulated' },
             ...(resolvedSpawnWsId ? { workspace: resolvedSpawnWsId } : {}),
-            ...(!isTargetDirect && (eff.canvasIsolation === 'parallel' || hasParentCaseBranch)
+            ...(!isTargetDirect && (eff.canvasIsolation === 'parallel' || hasParentPlanBranch)
               ? { autoMount: true }
               : {}),
           },
@@ -2211,36 +2211,36 @@ export class AggregateHost {
           ...(useTemplate ? { input: { goal: branchTaskPrompt } } : {}),
         };
         if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
-          this.caseWorkLinks.set(workId, { caseId: eff.caseId, caseNodeId: eff.caseNodeId });
+          this.planWorkLinks.set(workId, { planId: eff.planId, planNodeId: eff.planNodeId });
           const res = await this.ports.federationRouter.dispatchRemote({
             targetNodeId: eff.nodeId,
             command: cmd,
-            idempotencyKey: `case-spawn-${eff.caseNodeId}-${workId}`,
+            idempotencyKey: `plan-spawn-${eff.planNodeId}-${workId}`,
           });
           if (res.ok) {
             await this.ports.federationRouter.dispatchRemote({
               targetNodeId: eff.nodeId,
               command: { type: 'work.start', workId },
-              idempotencyKey: `case-start-${eff.caseNodeId}-${workId}`,
+              idempotencyKey: `plan-start-${eff.planNodeId}-${workId}`,
             });
-            await this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
+            await this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
               type: 'work.linked_status',
-              caseNodeId: eff.caseNodeId,
+              planNodeId: eff.planNodeId,
               workId,
               workStatus: 'running',
             });
           } else {
-            this.caseWorkLinks.delete(workId);
+            this.planWorkLinks.delete(workId);
           }
           return;
         }
-        this.caseWorkLinks.set(workId, { caseId: eff.caseId, caseNodeId: eff.caseNodeId });
+        this.planWorkLinks.set(workId, { planId: eff.planId, planNodeId: eff.planNodeId });
         const created = await this.dispatch(cmd);
         if (created.ok) {
           await this.dispatch({ type: 'work.start', workId });
-          await this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
+          await this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
             type: 'work.linked_status',
-            caseNodeId: eff.caseNodeId,
+            planNodeId: eff.planNodeId,
             workId,
             workStatus: this.workMailboxes.get(workId)?.getState().status ?? 'running',
           });
@@ -2249,25 +2249,25 @@ export class AggregateHost {
       }
 
       case 'preflight_land': {
-        const mb = this.getOrCreateCaseMailbox(eff.caseId);
-        const caseState = mb.getState();
+        const mb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = mb.getState();
         const wsId =
-          eff.workspaceId ?? caseState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
-        const caseLease = wsId ? this.findActiveCaseLease(eff.caseId, wsId) : undefined;
+        const planLease = wsId ? this.findActivePlanLease(eff.planId, wsId) : undefined;
         const targetBranch =
           eff.targetBranch ??
-          caseLease?.targetBranch ??
-          caseLease?.mount?.repos[0]?.targetBranch ??
+          planLease?.targetBranch ??
+          planLease?.mount?.repos[0]?.targetBranch ??
           wsCfg?.worktree?.defaultBaseBranch ??
           'main';
-        const branchName = caseLease?.branchName ?? caseLease?.mount?.repos[0]?.branch;
-        const worktreePath = caseLease?.mount?.repos[0]?.worktreePath ?? caseLease?.mount?.effectiveCwd;
+        const branchName = planLease?.branchName ?? planLease?.mount?.repos[0]?.branch;
+        const worktreePath = planLease?.mount?.repos[0]?.worktreePath ?? planLease?.mount?.effectiveCwd;
         let report: LandPreflightReport;
         if (this.ports.workspaceOps?.preflightLand && wsId) {
           report = await this.ports.workspaceOps.preflightLand({
             workspaceId: wsId,
-            ...(caseLease ? { leaseId: caseLease.id } : {}),
+            ...(planLease ? { leaseId: planLease.id } : {}),
             ...(branchName ? { branchName } : {}),
             targetBranch,
             ...(worktreePath ? { worktreePath } : {}),
@@ -2278,7 +2278,7 @@ export class AggregateHost {
             ...(branchName ? { sourceBranch: branchName } : {}),
             targetBranch,
             ready: true,
-            alreadyLanded: !caseLease,
+            alreadyLanded: !planLease,
             ahead: 0,
             behind: 0,
             targetDirty: false,
@@ -2286,32 +2286,32 @@ export class AggregateHost {
         }
         await mb.enqueueSignal({
           type: 'land.preflight_result',
-          caseNodeId: eff.caseNodeId,
+          planNodeId: eff.planNodeId,
           report,
         });
         return;
       }
 
       case 'execute_land': {
-        const mb = this.getOrCreateCaseMailbox(eff.caseId);
-        const caseState = mb.getState();
+        const mb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = mb.getState();
         const wsId =
-          eff.workspaceId ?? caseState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
-        const caseLease = wsId ? this.findActiveCaseLease(eff.caseId, wsId) : undefined;
+        const planLease = wsId ? this.findActivePlanLease(eff.planId, wsId) : undefined;
         const targetBranch =
           eff.targetBranch ??
-          caseLease?.targetBranch ??
-          caseLease?.mount?.repos[0]?.targetBranch ??
+          planLease?.targetBranch ??
+          planLease?.mount?.repos[0]?.targetBranch ??
           wsCfg?.worktree?.defaultBaseBranch ??
           'main';
-        const branchName = caseLease?.branchName ?? caseLease?.mount?.repos[0]?.branch;
-        const worktreePath = caseLease?.mount?.repos[0]?.worktreePath ?? caseLease?.mount?.effectiveCwd;
+        const branchName = planLease?.branchName ?? planLease?.mount?.repos[0]?.branch;
+        const worktreePath = planLease?.mount?.repos[0]?.worktreePath ?? planLease?.mount?.effectiveCwd;
 
-        if (!caseLease) {
+        if (!planLease) {
           await mb.enqueueSignal({
             type: 'land.completed',
-            caseNodeId: eff.caseNodeId,
+            planNodeId: eff.planNodeId,
             targetBranch,
             note: `当前规划图无独立工作分支，改动已在目标分支 ${targetBranch} 中`,
           });
@@ -2321,20 +2321,20 @@ export class AggregateHost {
         if (this.ports.workspaceOps?.preflightLand && wsId) {
           const preflight = await this.ports.workspaceOps.preflightLand({
             workspaceId: wsId,
-            leaseId: caseLease.id,
+            leaseId: planLease.id,
             ...(branchName ? { branchName } : {}),
             targetBranch,
             ...(worktreePath ? { worktreePath } : {}),
           });
           await mb.enqueueSignal({
             type: 'land.preflight_result',
-            caseNodeId: eff.caseNodeId,
+            planNodeId: eff.planNodeId,
             report: preflight,
           });
           if (!preflight.ready) {
             await mb.enqueueSignal({
               type: 'land.failed',
-              caseNodeId: eff.caseNodeId,
+              planNodeId: eff.planNodeId,
               errorCode: preflight.blockerCode ?? 'LANDING_BLOCKED_DIRTY',
               errorMessage: preflight.blockerMessage ?? '目标分支或当前工作区尚未满足合入条件',
               ...(preflight.conflictFiles ? { conflictFiles: preflight.conflictFiles } : {}),
@@ -2343,17 +2343,17 @@ export class AggregateHost {
             return;
           }
           if (preflight.alreadyLanded) {
-            if (eff.releaseAfter && caseLease.status === 'mounted') {
+            if (eff.releaseAfter && planLease.status === 'mounted') {
               await this.dispatch({
                 type: 'lease.release',
-                leaseId: caseLease.id,
-                seenSeq: caseLease.lastSeq,
+                leaseId: planLease.id,
+                seenSeq: planLease.lastSeq,
                 dirty: 'discard',
               });
             }
             await mb.enqueueSignal({
               type: 'land.completed',
-              caseNodeId: eff.caseNodeId,
+              planNodeId: eff.planNodeId,
               targetBranch,
               ...(branchName ? { sourceBranch: branchName } : {}),
               note: `规划分支${branchName ? ` ${branchName}` : ''} 与 ${targetBranch} 已无未合入提交`,
@@ -2363,21 +2363,21 @@ export class AggregateHost {
         }
 
         const settled = new Promise<LeaseState>((resolve) => {
-          this.leaseLandWaiters.set(caseLease.id, resolve);
+          this.leaseLandWaiters.set(planLease.id, resolve);
         });
         const landRes = await this.dispatch({
           type: 'lease.land',
-          leaseId: caseLease.id,
-          seenSeq: caseLease.lastSeq,
+          leaseId: planLease.id,
+          seenSeq: planLease.lastSeq,
           style: eff.style ?? 'squash',
           releaseAfter: eff.releaseAfter,
           targetBranch,
         });
         if (!landRes.ok) {
-          this.leaseLandWaiters.delete(caseLease.id);
+          this.leaseLandWaiters.delete(planLease.id);
           await mb.enqueueSignal({
             type: 'land.failed',
-            caseNodeId: eff.caseNodeId,
+            planNodeId: eff.planNodeId,
             errorCode: landRes.error.code,
             errorMessage: landRes.error.message,
           });
@@ -2387,7 +2387,7 @@ export class AggregateHost {
         if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
           await mb.enqueueSignal({
             type: 'land.failed',
-            caseNodeId: eff.caseNodeId,
+            planNodeId: eff.planNodeId,
             errorCode: finalLease.landing?.conflictFiles?.length ? 'LANDING_CONFLICT' : 'LANDING_BLOCKED',
             errorMessage:
               finalLease.landing?.blockedError?.message ??
@@ -2401,7 +2401,7 @@ export class AggregateHost {
         }
         await mb.enqueueSignal({
           type: 'land.completed',
-          caseNodeId: eff.caseNodeId,
+          planNodeId: eff.planNodeId,
           targetBranch,
           ...(branchName ? { sourceBranch: branchName } : {}),
           note: `已将 ${branchName ?? '规划分支'} 合入 ${targetBranch}`,
@@ -2415,7 +2415,7 @@ export class AggregateHost {
           await this.ports.federationRouter.dispatchRemote({
             targetNodeId: eff.nodeId,
             command: cmd,
-            idempotencyKey: `case-cancel-${eff.workId}`,
+            idempotencyKey: `plan-cancel-${eff.workId}`,
           });
           return;
         }
@@ -2424,14 +2424,14 @@ export class AggregateHost {
       }
 
       case 'schedule_wake': {
-        const key = `${eff.caseId}:${eff.waitId}`;
+        const key = `${eff.planId}:${eff.waitId}`;
         this.wakeCancels.get(key)?.();
         const now = this.ports.clock.nowMs();
         const delay = Math.max(0, eff.atMs - now);
         const late = eff.atMs < now;
         const cancel = this.ports.timer.schedule(delay, () => {
           this.wakeCancels.delete(key);
-          void this.getOrCreateCaseMailbox(eff.caseId).enqueueSignal({
+          void this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
             type: 'wake.fired',
             waitId: eff.waitId,
             late,
@@ -2443,7 +2443,7 @@ export class AggregateHost {
 
       case 'run_planner': {
         if (!this.ports.assistantPlanner) return;
-        const mb = this.getOrCreateCaseMailbox(eff.caseId);
+        const mb = this.getOrCreatePlanMailbox(eff.planId);
         const state = mb.getState();
         const scopeWsId =
           state.scope.kind === 'workspace' ? state.scope.workspaceId : state.defaultWorkspaceId;
@@ -2454,7 +2454,7 @@ export class AggregateHost {
           if (
             lst.status === 'mounted' &&
             ((lst.owner.kind === 'work' && state.workIds.includes(lst.owner.workId)) ||
-              (lst.owner.kind === 'case' && lst.owner.caseId === state.id))
+              (lst.owner.kind === 'plan' && lst.owner.planId === state.id))
           ) {
             leaseMounted = true;
             break;
@@ -2499,13 +2499,13 @@ export class AggregateHost {
           isScopedSubNode && anchorNodeFound?.kind === 'work' && anchorNodeFound.workId
             ? this.findActiveWorkLease(anchorNodeFound.workId)
             : undefined;
-        const activeCaseLease = scopeWsId ? this.findActiveCaseLease(state.id, scopeWsId) : undefined;
+        const activePlanLease = scopeWsId ? this.findActivePlanLease(state.id, scopeWsId) : undefined;
         const wsCfg = scopeWsId ? this.ports.compileEnv.getWorkspace(scopeWsId) : undefined;
-        const caseBranch = activeCaseLease?.branchName ?? activeCaseLease?.mount?.repos[0]?.branch;
+        const planBranch = activePlanLease?.branchName ?? activePlanLease?.mount?.repos[0]?.branch;
         const targetBranch =
-          activeCaseLease?.targetBranch ??
+          activePlanLease?.targetBranch ??
           subNodeWorkLease?.targetBranch ??
-          activeCaseLease?.mount?.repos[0]?.targetBranch ??
+          activePlanLease?.mount?.repos[0]?.targetBranch ??
           wsCfg?.worktree?.defaultBaseBranch ??
           'main';
         const anchorTemplateDoc =
@@ -2525,9 +2525,9 @@ export class AggregateHost {
             ? targetBranch
             : (subNodeWorkLease?.branchName ??
               subNodeWorkLease?.mount?.repos[0]?.branch ??
-              caseBranch ??
+              planBranch ??
               targetBranch);
-        const repo0 = activeCaseLease?.mount?.repos[0];
+        const repo0 = activePlanLease?.mount?.repos[0];
         const mergedNodes = state.nodes
           .filter((n) => n.mergeStatus === 'merged')
           .map((n) => ({
@@ -2537,7 +2537,7 @@ export class AggregateHost {
           }));
         const gitContext = {
           ...(currentBranch ? { currentBranch } : {}),
-          ...(caseBranch ? { caseBranch } : {}),
+          ...(planBranch ? { planBranch } : {}),
           ...(targetBranch ? { targetBranch } : {}),
           ...(anchorEffectiveExecMode ? { executionMode: anchorEffectiveExecMode } : {}),
           ...(repo0?.ahead !== undefined ? { ahead: repo0.ahead } : {}),
@@ -2547,16 +2547,16 @@ export class AggregateHost {
         const effectiveTurnCwd =
           subNodeWorkLease?.mount?.effectiveCwd ??
           (isScopedSubNode && anchorNodeFound?.kind === 'work' && anchorEffectiveExecMode !== 'target_direct'
-            ? activeCaseLease?.mount?.effectiveCwd
+            ? activePlanLease?.mount?.effectiveCwd
             : undefined) ??
           scopedCwd;
-        const targetAssistantRunId = makeAssistantNodeRunId(eff.caseId, eff.anchorNodeId, rootNodeId);
+        const targetAssistantRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, rootNodeId);
         const existingAssistantRun = this.getOrCreateRunMailbox(targetAssistantRunId).getState();
         const isContinuation = existingAssistantRun.lastSeq > 0 && Boolean(existingAssistantRun.sessionId);
         const ac = new AbortController();
         const res = await this.ports.assistantPlanner.propose(
           {
-            caseId: eff.caseId,
+            planId: eff.planId,
             prompt: eff.prompt,
             scope: state.scope,
             interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
@@ -2588,14 +2588,14 @@ export class AggregateHost {
               ...(anchorNode ? { anchorNode } : {}),
             },
             executeFormalTurn: (spec, sig) =>
-              this.executeAssistantOrchestratorTurn(eff.caseId, spec, sig, eff.anchorNodeId, rootNodeId),
+              this.executeAssistantOrchestratorTurn(eff.planId, spec, sig, eff.anchorNodeId, rootNodeId),
           },
           ac.signal,
         );
         if (res.ok) {
           await mb.enqueueSignal({
             type: 'planner.proposed',
-            plan: res.value,
+            proposal: res.value,
             ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
           });
         }
@@ -2605,13 +2605,13 @@ export class AggregateHost {
   }
 
   private async executeAssistantOrchestratorTurn(
-    caseId: CaseId,
+    planId: PlanId,
     spec: AssistantFormalTurnSpec,
     signal: AbortSignal,
-    anchorNodeId?: CaseNodeId,
-    rootNodeId?: CaseNodeId,
+    anchorNodeId?: PlanNodeId,
+    rootNodeId?: PlanNodeId,
   ): Promise<TurnOutcome> {
-    const runId = makeAssistantNodeRunId(caseId, anchorNodeId, rootNodeId);
+    const runId = makeAssistantNodeRunId(planId, anchorNodeId, rootNodeId);
     const turnId = this.ports.ids.next('turn');
     const runMb = this.getOrCreateRunMailbox(runId);
     const existing = runMb.getState();
@@ -2620,7 +2620,7 @@ export class AggregateHost {
     const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
     const displayInput = spec.displayPrompt ?? spec.prompt;
     const inputRef = await this.ports.blobStore.put(new TextEncoder().encode(displayInput), 'text/plain');
-    const origin = { kind: 'assistant' as const, caseId, agentId: asAgentId('orchestrator') };
+    const origin = { kind: 'assistant' as const, planId, agentId: asAgentId('orchestrator') };
 
     const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
       cwd: spec.cwd,
@@ -2643,8 +2643,8 @@ export class AggregateHost {
       type: 'turn.requested',
       targetRunId: runId,
       turnId,
-      title: isScopedSubNode ? `Orchestrator (${caseId} · ${anchorNodeId})` : `Orchestrator (${caseId})`,
-      origin: { kind: 'assistant', caseId },
+      title: isScopedSubNode ? `Orchestrator (${planId} · ${anchorNodeId})` : `Orchestrator (${planId})`,
+      origin: { kind: 'assistant', planId },
       runOrigin: origin,
       open: {
         engine: spec.engine,
@@ -2713,14 +2713,14 @@ export class AggregateHost {
 
   syncRemoteWorkSummaries(_nodeId: FederatedNodeId, works: readonly WorkSummary[]): void {
     for (const ws of works) {
-      const link = this.caseWorkLinks.get(ws.id);
+      const link = this.planWorkLinks.get(ws.id);
       if (!link) continue;
-      const mb = this.getOrCreateCaseMailbox(link.caseId);
-      const curNode = mb.getState().nodes.find((n) => n.id === link.caseNodeId);
+      const mb = this.getOrCreatePlanMailbox(link.planId);
+      const curNode = mb.getState().nodes.find((n) => n.id === link.planNodeId);
       if (curNode?.kind === 'work' && curNode.workStatus === ws.status) continue;
       void mb.enqueueSignal({
         type: 'work.linked_status',
-        caseNodeId: link.caseNodeId,
+        planNodeId: link.planNodeId,
         workId: ws.id,
         workStatus: ws.status,
       });
@@ -2738,33 +2738,33 @@ export class AggregateHost {
     return undefined;
   }
 
-  private maybeEnqueueAutoMergeToParentBranch(caseId: CaseId, caseNodeId: CaseNodeId, workId: WorkId): void {
-    const caseState = this.caseMailboxes.get(caseId)?.getState();
-    if (!caseState || caseState.lastSeq === 0) return;
-    if (caseState.settings.autoMergeToParentBranch === false) return;
+  private maybeEnqueueAutoMergeToParentBranch(planId: PlanId, planNodeId: PlanNodeId, workId: WorkId): void {
+    const planState = this.planMailboxes.get(planId)?.getState();
+    if (!planState || planState.lastSeq === 0) return;
+    if (planState.settings.autoMergeToParentBranch === false) return;
 
     const workLease = this.findActiveWorkLease(workId);
     if (workLease?.status !== 'mounted') return;
     if (!workLease.targetBranchLocked || !workLease.targetBranch) return;
 
-    const parentCaseLease = this.findActiveCaseLease(caseId, workLease.workspaceId);
-    if (parentCaseLease?.status !== 'mounted') return;
-    const parentBranch = parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch;
+    const parentPlanLease = this.findActivePlanLease(planId, workLease.workspaceId);
+    if (parentPlanLease?.status !== 'mounted') return;
+    const parentBranch = parentPlanLease.branchName ?? parentPlanLease.mount?.repos[0]?.branch;
     if (!parentBranch || workLease.targetBranch !== parentBranch) return;
 
     if (this.queuedAutoMergeLeaseIds.has(workLease.id)) return;
     this.queuedAutoMergeLeaseIds.add(workLease.id);
 
-    const caseMb = this.getOrCreateCaseMailbox(caseId);
-    void caseMb.enqueueSignal({
+    const planMb = this.getOrCreatePlanMailbox(planId);
+    void planMb.enqueueSignal({
       type: 'work.merge_status',
-      caseNodeId,
+      planNodeId,
       workId,
       mergeStatus: 'queued',
       targetBranch: parentBranch,
     });
 
-    const prev = this.caseMergeQueues.get(caseId) ?? Promise.resolve();
+    const prev = this.planMergeQueues.get(planId) ?? Promise.resolve();
     const next = prev
       .catch(() => {})
       .then(async () => {
@@ -2773,9 +2773,9 @@ export class AggregateHost {
           if (latestLease?.status !== 'mounted') return;
           if (!latestLease.targetBranchLocked || latestLease.targetBranch !== parentBranch) return;
 
-          await caseMb.enqueueSignal({
+          await planMb.enqueueSignal({
             type: 'work.merge_status',
-            caseNodeId,
+            planNodeId,
             workId,
             mergeStatus: 'merging',
             targetBranch: parentBranch,
@@ -2796,9 +2796,9 @@ export class AggregateHost {
 
           if (!landRes.ok) {
             this.leaseLandWaiters.delete(workLease.id);
-            await caseMb.enqueueSignal({
+            await planMb.enqueueSignal({
               type: 'work.merge_status',
-              caseNodeId,
+              planNodeId,
               workId,
               mergeStatus: 'conflict',
               targetBranch: parentBranch,
@@ -2808,9 +2808,9 @@ export class AggregateHost {
 
           const finalLease = await settled;
           if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
-            await caseMb.enqueueSignal({
+            await planMb.enqueueSignal({
               type: 'work.merge_status',
-              caseNodeId,
+              planNodeId,
               workId,
               mergeStatus: 'conflict',
               ...(finalLease.landing?.conflictFiles
@@ -2819,9 +2819,9 @@ export class AggregateHost {
               targetBranch: parentBranch,
             });
           } else {
-            await caseMb.enqueueSignal({
+            await planMb.enqueueSignal({
               type: 'work.merge_status',
-              caseNodeId,
+              planNodeId,
               workId,
               mergeStatus: 'merged',
               mergedAtMs: this.ports.clock.nowMs(),
@@ -2832,25 +2832,25 @@ export class AggregateHost {
           this.queuedAutoMergeLeaseIds.delete(workLease.id);
         }
       });
-    this.caseMergeQueues.set(caseId, next);
+    this.planMergeQueues.set(planId, next);
   }
 
-  private canAutoMergeWorkToParentBranch(caseId: CaseId, workId: WorkId): boolean {
-    const caseState = this.caseMailboxes.get(caseId)?.getState();
-    if (!caseState || caseState.lastSeq === 0) return false;
-    if (caseState.settings.autoMergeToParentBranch === false) return false;
+  private canAutoMergeWorkToParentBranch(planId: PlanId, workId: WorkId): boolean {
+    const planState = this.planMailboxes.get(planId)?.getState();
+    if (!planState || planState.lastSeq === 0) return false;
+    if (planState.settings.autoMergeToParentBranch === false) return false;
     const workLease = this.findActiveWorkLease(workId);
     if (workLease?.status !== 'mounted' || !workLease.targetBranchLocked || !workLease.targetBranch) {
       return false;
     }
-    const parentCaseLease = this.findActiveCaseLease(caseId, workLease.workspaceId);
-    if (parentCaseLease?.status !== 'mounted') return false;
-    const parentBranch = parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch;
+    const parentPlanLease = this.findActivePlanLease(planId, workLease.workspaceId);
+    if (parentPlanLease?.status !== 'mounted') return false;
+    const parentBranch = parentPlanLease.branchName ?? parentPlanLease.mount?.repos[0]?.branch;
     return Boolean(parentBranch && workLease.targetBranch === parentBranch);
   }
 
-  private syncLinkedCaseFromWork(ws: WorkState): void {
-    const link = this.caseWorkLinks.get(ws.id);
+  private syncLinkedPlanFromWork(ws: WorkState): void {
+    const link = this.planWorkLinks.get(ws.id);
     if (!link) return;
     const progress = computeWorkStepProgress(ws);
     let deliverySummary: string | undefined;
@@ -2861,10 +2861,10 @@ export class AggregateHost {
       }
     }
     const willAutoMerge =
-      ws.status === 'completed' && this.canAutoMergeWorkToParentBranch(link.caseId, ws.id);
-    void this.getOrCreateCaseMailbox(link.caseId).enqueueSignal({
+      ws.status === 'completed' && this.canAutoMergeWorkToParentBranch(link.planId, ws.id);
+    void this.getOrCreatePlanMailbox(link.planId).enqueueSignal({
       type: 'work.linked_status',
-      caseNodeId: link.caseNodeId,
+      planNodeId: link.planNodeId,
       workId: ws.id,
       workStatus: ws.status,
       stepProgress: progress.text,
@@ -2872,7 +2872,7 @@ export class AggregateHost {
       ...(willAutoMerge ? { mergeStatus: 'queued' } : {}),
     });
     if (ws.status === 'completed') {
-      this.maybeEnqueueAutoMergeToParentBranch(link.caseId, link.caseNodeId, ws.id);
+      this.maybeEnqueueAutoMergeToParentBranch(link.planId, link.planNodeId, ws.id);
     }
   }
 
@@ -2909,7 +2909,7 @@ export class AggregateHost {
   }
 
   async recoverAll(): Promise<void> {
-    const prefixes = ['work:', 'run:', 'lease:', 'case:'] as const;
+    const prefixes = ['work:', 'run:', 'lease:', 'plan:'] as const;
     for (const prefix of prefixes) {
       const streams = await this.ports.eventStore.listStreams(prefix);
       for (const sid of streams) {
@@ -2945,21 +2945,21 @@ export class AggregateHost {
               void this.executeLeaseEffect(eff);
             }
           }
-        } else if (parsed.kind === 'case') {
-          const mb = this.getOrCreateCaseMailbox(parsed.id as CaseId);
-          let st = caseDecider.initial;
-          for (const ev of events) st = caseDecider.evolve(st, ev as never);
+        } else if (parsed.kind === 'plan') {
+          const mb = this.getOrCreatePlanMailbox(parsed.id as PlanId);
+          let st = planDecider.initial;
+          for (const ev of events) st = planDecider.evolve(st, ev as never);
           mb.setState(st);
           for (const n of st.nodes) {
             if (n.kind === 'work' && n.workId) {
-              this.caseWorkLinks.set(n.workId, { caseId: st.id, caseNodeId: n.id });
+              this.planWorkLinks.set(n.workId, { planId: st.id, planNodeId: n.id });
             }
           }
           if (st.status !== 'done' && st.status !== 'cancelled') {
             await mb.enqueueSignalFront({ type: 'host.recovered' });
-            const rehydrateEffects = caseDecider.rehydrate?.(mb.getState()) ?? [];
+            const rehydrateEffects = planDecider.rehydrate?.(mb.getState()) ?? [];
             for (const eff of rehydrateEffects) {
-              void this.executeCaseEffect(eff);
+              void this.executePlanEffect(eff);
             }
           }
         }
@@ -2989,8 +2989,8 @@ export class AggregateHost {
     if (!mb || !st || st.lastSeq === 0) {
       return err(makeError('WORK_NOT_FOUND', `Work "${workId}" not found`));
     }
-    const link = this.caseWorkLinks.get(workId);
-    if (link && this.getCase(link.caseId)) {
+    const link = this.planWorkLinks.get(workId);
+    if (link && this.getPlan(link.planId)) {
       return err(
         makeError('INVALID_STATE_TRANSITION', '该轻度流隶属于工作规划图，请通过所属规划图管理或删除'),
       );
@@ -3024,7 +3024,7 @@ export class AggregateHost {
     for (const rid of childRunIds) {
       await this.deleteRun(rid);
     }
-    this.caseWorkLinks.delete(workId);
+    this.planWorkLinks.delete(workId);
     await this.ports.eventStore.deleteStream?.(makeStreamId('work', workId));
     this.workMailboxes.delete(workId);
     this.notifyList('works', 'remove', [{ id: workId }]);
@@ -3098,27 +3098,27 @@ export class AggregateHost {
     return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
-  getCase(caseId: CaseId): CaseState | undefined {
-    const mb = this.caseMailboxes.get(caseId);
+  getPlan(planId: PlanId): PlanState | undefined {
+    const mb = this.planMailboxes.get(planId);
     if (!mb) return undefined;
     const st = mb.getState();
     return st.lastSeq > 0 ? st : undefined;
   }
 
-  listCases(): readonly CaseSummary[] {
-    const out: CaseSummary[] = [];
-    for (const mb of this.caseMailboxes.values()) {
+  listPlans(): readonly PlanSummary[] {
+    const out: PlanSummary[] = [];
+    for (const mb of this.planMailboxes.values()) {
       const st = mb.getState();
-      if (st.lastSeq > 0) out.push(this.toCaseSummary(st));
+      if (st.lastSeq > 0) out.push(this.toPlanSummary(st));
     }
     return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
-  async deleteCase(caseId: CaseId): Promise<CommandResult<void>> {
-    const mb = this.caseMailboxes.get(caseId);
+  async deletePlan(planId: PlanId): Promise<CommandResult<void>> {
+    const mb = this.planMailboxes.get(planId);
     const st = mb?.getState();
     if (!mb || !st || st.lastSeq === 0) {
-      return err(makeError('CASE_NOT_FOUND', `Case "${caseId}" not found`));
+      return err(makeError('PLAN_NOT_FOUND', `Plan "${planId}" not found`));
     }
     for (const lmb of this.leaseMailboxes.values()) {
       const lst = lmb.getState();
@@ -3126,7 +3126,7 @@ export class AggregateHost {
         lst.lastSeq > 0 &&
         lst.status !== 'released' &&
         ((lst.owner.kind === 'work' && st.workIds.includes(lst.owner.workId)) ||
-          (lst.owner.kind === 'case' && lst.owner.caseId === caseId))
+          (lst.owner.kind === 'plan' && lst.owner.planId === planId))
       ) {
         return err(
           makeError(
@@ -3139,36 +3139,36 @@ export class AggregateHost {
     for (const wid of st.workIds) {
       const ws = this.getWork(wid);
       if (ws && ws.status !== 'completed' && ws.status !== 'cancelled') {
-        await this.dispatch({ type: 'work.cancel', workId: wid, reason: 'case_deleted' });
+        await this.dispatch({ type: 'work.cancel', workId: wid, reason: 'plan_deleted' });
       }
-      this.caseWorkLinks.delete(wid);
+      this.planWorkLinks.delete(wid);
     }
     for (const [k, cancel] of this.wakeCancels.entries()) {
-      if (k.startsWith(`${caseId}:`)) {
+      if (k.startsWith(`${planId}:`)) {
         cancel();
         this.wakeCancels.delete(k);
       }
     }
-    for (const [wid, link] of this.caseWorkLinks.entries()) {
-      if (link.caseId === caseId) {
-        this.caseWorkLinks.delete(wid);
+    for (const [wid, link] of this.planWorkLinks.entries()) {
+      if (link.planId === planId) {
+        this.planWorkLinks.delete(wid);
       }
     }
-    const assistantRunIdsToDelete = new Set<RunId>([asRunId(`assistant_${caseId}`)]);
+    const assistantRunIdsToDelete = new Set<RunId>([asRunId(`assistant_${planId}`)]);
     for (const node of st.nodes) {
-      assistantRunIdsToDelete.add(makeAssistantNodeRunId(caseId, node.id));
+      assistantRunIdsToDelete.add(makeAssistantNodeRunId(planId, node.id));
     }
     for (const rId of this.runMailboxes.keys()) {
-      if (rId.startsWith(`assistant_${caseId}_`)) {
+      if (rId.startsWith(`assistant_${planId}_`)) {
         assistantRunIdsToDelete.add(rId);
       }
     }
     for (const rId of assistantRunIdsToDelete) {
       await this.deleteRun(rId);
     }
-    await this.ports.eventStore.deleteStream?.(makeStreamId('case', caseId));
-    this.caseMailboxes.delete(caseId);
-    this.notifyList('cases', 'remove', [{ id: caseId }]);
+    await this.ports.eventStore.deleteStream?.(makeStreamId('plan', planId));
+    this.planMailboxes.delete(planId);
+    this.notifyList('plans', 'remove', [{ id: planId }]);
     this.notifyInbox();
     return ok(undefined);
   }
@@ -3210,7 +3210,7 @@ export class AggregateHost {
         createdAtMs: rs.updatedAtMs,
       });
     }
-    for (const mb of this.caseMailboxes.values()) {
+    for (const mb of this.planMailboxes.values()) {
       const cs = mb.getState();
       if (cs.lastSeq === 0 || cs.status === 'done' || cs.status === 'cancelled') continue;
       for (const n of cs.nodes) {
@@ -3219,8 +3219,8 @@ export class AggregateHost {
           items.push({
             kind: 'draft',
             id: `draft:${cs.id}:${n.id}`,
-            caseId: cs.id,
-            caseNodeId: n.id,
+            planId: cs.id,
+            planNodeId: n.id,
             title: n.title,
             createdAtMs: cs.updatedAtMs,
           });
@@ -3234,8 +3234,8 @@ export class AggregateHost {
           items.push({
             kind: 'draft',
             id: `proposal:${cs.id}:${n.id}`,
-            caseId: cs.id,
-            caseNodeId: n.id,
+            planId: cs.id,
+            planNodeId: n.id,
             title: `${prefix} ${n.title}`,
             createdAtMs: n.pendingProposal.proposedAtMs,
           });
@@ -3243,8 +3243,8 @@ export class AggregateHost {
           items.push({
             kind: 'wait',
             id: `wait:${cs.id}:${n.id}`,
-            caseId: cs.id,
-            caseNodeId: n.id,
+            planId: cs.id,
+            planNodeId: n.id,
             label: n.waitArm.label,
             reason: n.waitArm.reason,
             createdAtMs: cs.updatedAtMs,
@@ -3253,8 +3253,8 @@ export class AggregateHost {
           items.push({
             kind: 'wait',
             id: `land:${cs.id}:${n.id}`,
-            caseId: cs.id,
-            caseNodeId: n.id,
+            planId: cs.id,
+            planNodeId: n.id,
             label: `[合入主线] ${n.title}`,
             reason: n.preflight?.blockerMessage ?? `等待人工确认合入 ${n.targetBranch ?? 'main'}`,
             createdAtMs: cs.updatedAtMs,
@@ -3345,7 +3345,7 @@ export class AggregateHost {
   }
 
   subscribeList(
-    kind: 'works' | 'runs' | 'leases' | 'cases',
+    kind: 'works' | 'runs' | 'leases' | 'plans',
     listener: (change: { readonly kind: string; readonly items: readonly unknown[] }) => void,
   ): Unsubscribe {
     let set = this.listListeners.get(kind);
@@ -3361,7 +3361,7 @@ export class AggregateHost {
           ? this.listRuns()
           : kind === 'leases'
             ? this.listLeases()
-            : this.listCases();
+            : this.listPlans();
     listener({ kind: 'snapshot', items: initialItems });
     return () => {
       set?.delete(listener);
@@ -3393,7 +3393,7 @@ export class AggregateHost {
   }
 
   private notifyList(
-    kind: 'works' | 'runs' | 'leases' | 'cases',
+    kind: 'works' | 'runs' | 'leases' | 'plans',
     changeKind: string,
     items: readonly unknown[],
   ): void {
@@ -3415,13 +3415,13 @@ export class AggregateHost {
       })
       .map((n) => n.name);
     const workspaceId = ws.workspaceId ?? (Object.keys(ws.workspaces)[0] as WorkspaceId | undefined);
-    const caseId = this.caseWorkLinks.get(ws.id)?.caseId;
+    const planId = this.planWorkLinks.get(ws.id)?.planId;
     return {
       id: ws.id,
       title: ws.title,
       status: ws.status,
       ...(workspaceId !== undefined ? { workspaceId } : {}),
-      ...(caseId !== undefined ? { caseId } : {}),
+      ...(planId !== undefined ? { planId } : {}),
       flowProfile: ws.plan.profile,
       ...(ws.pinned !== undefined ? { pinned: ws.pinned } : {}),
       ...(ws.pinnedAtMs !== undefined ? { pinnedAtMs: ws.pinnedAtMs } : {}),
@@ -3458,11 +3458,11 @@ export class AggregateHost {
   }
 
   private buildLandingCommitContext(owner: LeaseOwner): LandingCommitContext | undefined {
-    if (owner.kind === 'case') {
-      const caseState = this.caseMailboxes.get(owner.caseId)?.getState();
-      if (!caseState || caseState.lastSeq === 0) return undefined;
-      const title = caseState.brief.title.trim() || undefined;
-      const items = caseState.nodes
+    if (owner.kind === 'plan') {
+      const planState = this.planMailboxes.get(owner.planId)?.getState();
+      if (!planState || planState.lastSeq === 0) return undefined;
+      const title = planState.brief.title.trim() || undefined;
+      const items = planState.nodes
         .filter((n) => n.kind === 'work' && !n.draft && n.status === 'completed')
         .map((n) => n.title.trim())
         .filter((t) => t.length > 0);
@@ -3476,13 +3476,13 @@ export class AggregateHost {
       const workState = this.workMailboxes.get(owner.workId)?.getState();
       let title = workState && workState.lastSeq > 0 ? workState.title.trim() : '';
       if (!title) {
-        const link = this.caseWorkLinks.get(owner.workId);
+        const link = this.planWorkLinks.get(owner.workId);
         if (link) {
-          const caseNode = this.caseMailboxes
-            .get(link.caseId)
+          const planNode = this.planMailboxes
+            .get(link.planId)
             ?.getState()
-            ?.nodes.find((n) => n.id === link.caseNodeId);
-          title = caseNode?.title.trim() ?? '';
+            ?.nodes.find((n) => n.id === link.planNodeId);
+          title = planNode?.title.trim() ?? '';
         }
       }
       return title ? { title } : undefined;
@@ -3522,7 +3522,7 @@ export class AggregateHost {
     };
   }
 
-  private toCaseSummary(cs: CaseState): CaseSummary {
+  private toPlanSummary(cs: PlanState): PlanSummary {
     const workspaceId = cs.scope.kind === 'workspace' ? cs.scope.workspaceId : cs.defaultWorkspaceId;
     const pendingAttentionCount = cs.nodes.filter(
       (n) =>
@@ -3592,17 +3592,17 @@ export class InProcessStudioClient implements StudioClient {
     return ok(this.host.listLeases());
   }
 
-  async getCase(caseId: CaseId): Promise<CommandResult<CaseState>> {
-    const c = this.host.getCase(caseId);
-    return c ? ok(c) : err(makeError('CASE_NOT_FOUND', `Case "${caseId}" not found`));
+  async getPlan(planId: PlanId): Promise<CommandResult<PlanState>> {
+    const c = this.host.getPlan(planId);
+    return c ? ok(c) : err(makeError('PLAN_NOT_FOUND', `Plan "${planId}" not found`));
   }
 
-  async listCases(): Promise<CommandResult<readonly CaseSummary[]>> {
-    return ok(this.host.listCases());
+  async listPlans(): Promise<CommandResult<readonly PlanSummary[]>> {
+    return ok(this.host.listPlans());
   }
 
-  deleteCase(caseId: CaseId): Promise<CommandResult<void>> {
-    return this.host.deleteCase(caseId);
+  deletePlan(planId: PlanId): Promise<CommandResult<void>> {
+    return this.host.deletePlan(planId);
   }
 
   async getInbox(): Promise<CommandResult<readonly InboxItem[]>> {
@@ -3638,7 +3638,7 @@ export class InProcessStudioClient implements StudioClient {
   }
 
   subscribeList(
-    kind: 'works' | 'runs' | 'leases' | 'cases',
+    kind: 'works' | 'runs' | 'leases' | 'plans',
     listener: (change: { readonly kind: string; readonly items: readonly unknown[] }) => void,
   ): Unsubscribe {
     return this.host.subscribeList(kind, listener);

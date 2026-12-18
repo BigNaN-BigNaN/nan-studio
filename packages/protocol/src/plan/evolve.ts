@@ -1,12 +1,12 @@
 import { DEFAULT_WORK_EXECUTION_SETTINGS, type WorkExecutionSettings } from '../config/work-types.js';
-import { asCaseId, asCaseNodeId } from '../kernel/brand.js';
+import { asPlanId, asPlanNodeId } from '../kernel/brand.js';
 import type { EventEnvelope } from '../kernel/envelope.js';
 import { assertNever } from '../kernel/result.js';
-import type { CaseEvent } from './events.js';
-import type { CaseEdge, CaseNode, CaseState, TimelineEntry, WaitArm } from './state.js';
+import type { PlanEvent } from './events.js';
+import type { PlanEdge, PlanNode, PlanState, TimelineEntry, WaitArm } from './state.js';
 
-export const initialCaseState: CaseState = {
-  id: asCaseId(''),
+export const initialPlanState: PlanState = {
+  id: asPlanId(''),
   scope: { kind: 'global' },
   brief: { title: '', goal: '', revision: 1 },
   status: 'active',
@@ -26,7 +26,7 @@ export const initialCaseState: CaseState = {
   updatedAtMs: 0,
 };
 
-function mapWorkStatusToCaseNodeStatus(ws: string | undefined): CaseNode['status'] {
+function mapWorkStatusToPlanNodeStatus(ws: string | undefined): PlanNode['status'] {
   if (ws === 'draft') return 'draft';
   if (ws === 'completed') return 'completed';
   if (ws === 'failed') return 'failed';
@@ -36,17 +36,17 @@ function mapWorkStatusToCaseNodeStatus(ws: string | undefined): CaseNode['status
   return 'pending';
 }
 
-export function evolveCase(
-  state: CaseState,
-  envelope: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>,
-): CaseState {
-  const ev = { type: envelope.type, payload: envelope.payload } as CaseEvent;
+export function evolvePlan(
+  state: PlanState,
+  envelope: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>,
+): PlanState {
+  const ev = { type: envelope.type, payload: envelope.payload } as PlanEvent;
   const now = envelope.occurredAtMs;
 
   switch (ev.type) {
-    case 'case.created': {
+    case 'plan.created': {
       const p = ev.payload;
-      const rootNode: CaseNode = {
+      const rootNode: PlanNode = {
         id: p.rootNodeId,
         kind: 'root',
         title: p.brief.title,
@@ -64,7 +64,7 @@ export function evolveCase(
         joinAssist: p.joinAssist,
       };
       return {
-        id: p.caseId,
+        id: p.planId,
         scope: p.scope,
         brief: p.brief,
         status: 'active',
@@ -77,7 +77,7 @@ export function evolveCase(
         ...(p.defaultWorkspaceId !== undefined ? { defaultWorkspaceId: p.defaultWorkspaceId } : {}),
         branchAssist: p.branchAssist,
         joinAssist: p.joinAssist,
-        timeline: [{ kind: 'note', at: now, text: `Case created: ${p.brief.title}`, by: 'human' }],
+        timeline: [{ kind: 'note', at: now, text: `Plan created: ${p.brief.title}`, by: 'human' }],
         workIds: [],
         waits: [],
         pendingHandoffs: [],
@@ -87,7 +87,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.branch_added': {
+    case 'plan.branch_added': {
       const p = ev.payload;
       const waits = p.node.kind === 'wait' ? [...state.waits, p.node.waitArm] : state.waits;
       return {
@@ -109,22 +109,22 @@ export function evolveCase(
       };
     }
 
-    case 'case.branch_patched': {
+    case 'plan.branch_patched': {
       const p = ev.payload;
-      const target = state.nodes.find((n) => n.id === p.caseNodeId);
+      const target = state.nodes.find((n) => n.id === p.planNodeId);
       let nextEdges = state.edges;
       if (p.parentNodeId !== undefined && p.newParentEdgeId !== undefined && target) {
-        const edgeKind: CaseEdge['kind'] =
+        const edgeKind: PlanEdge['kind'] =
           target.kind === 'wait' ? 'wait' : target.kind === 'land' ? 'land' : 'branch';
         nextEdges = [
           ...state.edges.filter(
             (e) =>
-              !(e.to === p.caseNodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land')),
+              !(e.to === p.planNodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land')),
           ),
           {
             id: p.newParentEdgeId,
             from: p.parentNodeId,
-            to: p.caseNodeId,
+            to: p.planNodeId,
             kind: edgeKind,
             draft: target.draft,
           },
@@ -133,7 +133,7 @@ export function evolveCase(
       return {
         ...state,
         nodes: state.nodes.map((n) => {
-          if (n.id !== p.caseNodeId) {
+          if (n.id !== p.planNodeId) {
             return n;
           }
           const patched = {
@@ -175,7 +175,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.branch_confirmed': {
+    case 'plan.branch_confirmed': {
       const p = ev.payload;
       const nextWorkIds =
         p.workId && !state.workIds.includes(p.workId) ? [...state.workIds, p.workId] : state.workIds;
@@ -185,7 +185,7 @@ export function evolveCase(
       return {
         ...state,
         nodes: state.nodes.map((n) => {
-          if (n.id !== p.caseNodeId) return n;
+          if (n.id !== p.planNodeId) return n;
           if (n.kind === 'work') {
             return {
               ...n,
@@ -207,7 +207,7 @@ export function evolveCase(
           }
           return { ...n, draft: false, status: 'waiting' };
         }),
-        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
         workIds: nextWorkIds,
         timeline: [...state.timeline, ...addedTimeline],
         lastSeq: envelope.seq,
@@ -215,13 +215,13 @@ export function evolveCase(
       };
     }
 
-    case 'case.branch_removed': {
+    case 'plan.branch_removed': {
       const p = ev.payload;
       if (p.archived) {
         return {
           ...state,
           nodes: state.nodes.map((n) => {
-            if (n.id !== p.caseNodeId) return n;
+            if (n.id !== p.planNodeId) return n;
             const { pendingProposal: _drop, ...rest } = n;
             return { ...rest, status: 'archived' };
           }),
@@ -229,7 +229,7 @@ export function evolveCase(
           updatedAtMs: now,
         };
       }
-      const removedSet = new Set<string>([p.caseNodeId, ...(p.cascadeRemovedIds ?? [])]);
+      const removedSet = new Set<string>([p.planNodeId, ...(p.cascadeRemovedIds ?? [])]);
       const removedWaitIds = new Set<string>();
       for (const n of state.nodes) {
         if (removedSet.has(n.id) && n.kind === 'wait') {
@@ -250,7 +250,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.branch_forked': {
+    case 'plan.branch_forked': {
       const p = ev.payload;
       const prunedSet = new Set<string>(p.prunedDraftIds ?? []);
       const removedWaitIds = new Set<string>();
@@ -299,22 +299,22 @@ export function evolveCase(
       };
     }
 
-    case 'case.proposal_recorded': {
+    case 'plan.proposal_recorded': {
       const p = ev.payload;
       return {
         ...state,
-        nodes: state.nodes.map((n) => (n.id === p.caseNodeId ? { ...n, pendingProposal: p.proposal } : n)),
+        nodes: state.nodes.map((n) => (n.id === p.planNodeId ? { ...n, pendingProposal: p.proposal } : n)),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
     }
 
-    case 'case.proposal_resolved': {
+    case 'plan.proposal_resolved': {
       const p = ev.payload;
       return {
         ...state,
         nodes: state.nodes.map((n) => {
-          if (n.id !== p.caseNodeId) return n;
+          if (n.id !== p.planNodeId) return n;
           const { pendingProposal: _drop, ...rest } = n;
           return rest;
         }),
@@ -323,7 +323,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.join_added': {
+    case 'plan.join_added': {
       const p = ev.payload;
       return {
         ...state,
@@ -338,15 +338,15 @@ export function evolveCase(
       };
     }
 
-    case 'case.join_patched': {
+    case 'plan.join_patched': {
       const p = ev.payload;
       const nextEdges = p.newEdges
-        ? [...state.edges.filter((e) => !(e.to === p.caseNodeId && e.kind === 'join')), ...p.newEdges]
+        ? [...state.edges.filter((e) => !(e.to === p.planNodeId && e.kind === 'join')), ...p.newEdges]
         : state.edges;
       return {
         ...state,
         nodes: state.nodes.map((n) => {
-          if (n.id !== p.caseNodeId || n.kind !== 'join') return n;
+          if (n.id !== p.planNodeId || n.kind !== 'join') return n;
           return {
             ...n,
             ...(p.title !== undefined ? { title: p.title } : {}),
@@ -361,24 +361,24 @@ export function evolveCase(
       };
     }
 
-    case 'case.join_removed': {
+    case 'plan.join_removed': {
       const p = ev.payload;
       return {
         ...state,
-        nodes: state.nodes.filter((n) => n.id !== p.caseNodeId),
-        edges: state.edges.filter((e) => e.from !== p.caseNodeId && e.to !== p.caseNodeId),
+        nodes: state.nodes.filter((n) => n.id !== p.planNodeId),
+        edges: state.edges.filter((e) => e.from !== p.planNodeId && e.to !== p.planNodeId),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
     }
 
-    case 'case.join_completed': {
+    case 'plan.join_completed': {
       const p = ev.payload;
-      const joinNode = state.nodes.find((n) => n.id === p.caseNodeId);
+      const joinNode = state.nodes.find((n) => n.id === p.planNodeId);
       return {
         ...state,
         nodes: state.nodes.map((n) => {
-          if (n.id !== p.caseNodeId) return n;
+          if (n.id !== p.planNodeId) return n;
           return {
             ...n,
             draft: false,
@@ -387,15 +387,15 @@ export function evolveCase(
             ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
           };
         }),
-        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
         timeline: [
           ...state.timeline,
           {
             kind: 'note',
             at: now,
-            text: `汇合捆扎完成：${joinNode?.title ?? p.caseNodeId}`,
+            text: `汇合捆扎完成：${joinNode?.title ?? p.planNodeId}`,
             by: 'assistant',
-            anchorNodeId: p.caseNodeId,
+            anchorNodeId: p.planNodeId,
           },
         ],
         lastSeq: envelope.seq,
@@ -403,37 +403,37 @@ export function evolveCase(
       };
     }
 
-    case 'case.node_ready': {
+    case 'plan.node_ready': {
       const p = ev.payload;
       return {
         ...state,
         nodes: state.nodes.map((n) =>
-          n.id === p.caseNodeId
+          n.id === p.planNodeId
             ? { ...n, draft: false, status: n.kind === 'work' ? 'running' : n.status }
             : n,
         ),
-        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
     }
 
-    case 'case.land_ready': {
+    case 'plan.land_ready': {
       const p = ev.payload;
       return {
         ...state,
         nodes: state.nodes.map((n) =>
-          n.id === p.caseNodeId && n.kind === 'land'
+          n.id === p.planNodeId && n.kind === 'land'
             ? { ...n, draft: false, status: 'awaiting_approval' }
             : n,
         ),
-        edges: state.edges.map((e) => (e.to === p.caseNodeId ? { ...e, draft: false } : e)),
+        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
     }
 
-    case 'case.land_preflight_requested': {
+    case 'plan.land_preflight_requested': {
       return {
         ...state,
         lastSeq: envelope.seq,
@@ -441,12 +441,12 @@ export function evolveCase(
       };
     }
 
-    case 'case.land_preflight_updated': {
+    case 'plan.land_preflight_updated': {
       const p = ev.payload;
       return {
         ...state,
         nodes: state.nodes.map((n) =>
-          n.id === p.caseNodeId && n.kind === 'land'
+          n.id === p.planNodeId && n.kind === 'land'
             ? { ...n, preflight: p.report, targetBranch: n.targetBranch ?? p.report.targetBranch }
             : n,
         ),
@@ -455,12 +455,12 @@ export function evolveCase(
       };
     }
 
-    case 'case.land_approved': {
+    case 'plan.land_approved': {
       const p = ev.payload;
       return {
         ...state,
         nodes: state.nodes.map((n) =>
-          n.id === p.caseNodeId && n.kind === 'land'
+          n.id === p.planNodeId && n.kind === 'land'
             ? {
                 ...n,
                 draft: false,
@@ -476,12 +476,12 @@ export function evolveCase(
       };
     }
 
-    case 'case.land_completed': {
+    case 'plan.land_completed': {
       const p = ev.payload;
       return {
         ...state,
         nodes: state.nodes.map((n) =>
-          n.id === p.caseNodeId && n.kind === 'land'
+          n.id === p.planNodeId && n.kind === 'land'
             ? {
                 ...n,
                 draft: false,
@@ -507,12 +507,12 @@ export function evolveCase(
       };
     }
 
-    case 'case.land_failed': {
+    case 'plan.land_failed': {
       const p = ev.payload;
       return {
         ...state,
         nodes: state.nodes.map((n) => {
-          if (n.id !== p.caseNodeId || n.kind !== 'land') return n;
+          if (n.id !== p.planNodeId || n.kind !== 'land') return n;
           const nextPreflight =
             p.preflight ??
             (n.preflight
@@ -548,7 +548,7 @@ export function evolveCase(
             at: now,
             text: `合入目标分支受阻：${p.errorMessage}`,
             by: 'assistant',
-            anchorNodeId: p.caseNodeId,
+            anchorNodeId: p.planNodeId,
           },
         ],
         lastSeq: envelope.seq,
@@ -556,7 +556,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.node_synced': {
+    case 'plan.node_synced': {
       const p = ev.payload;
       const nextWorkIds =
         p.workId && !state.workIds.includes(p.workId) ? [...state.workIds, p.workId] : state.workIds;
@@ -564,8 +564,8 @@ export function evolveCase(
         ...state,
         workIds: nextWorkIds,
         nodes: state.nodes.map((n) => {
-          if (n.id !== p.caseNodeId) return n;
-          const status = p.workStatus ? mapWorkStatusToCaseNodeStatus(p.workStatus) : n.status;
+          if (n.id !== p.planNodeId) return n;
+          const status = p.workStatus ? mapWorkStatusToPlanNodeStatus(p.workStatus) : n.status;
           const nextMergeConflictFiles =
             p.mergeConflictFiles !== undefined
               ? p.mergeConflictFiles
@@ -600,7 +600,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.wait_fed': {
+    case 'plan.wait_fed': {
       const p = ev.payload;
       const updateWait = (w: WaitArm): WaitArm =>
         w.waitId === p.waitId
@@ -615,7 +615,7 @@ export function evolveCase(
         ...state,
         waits: state.waits.map(updateWait),
         nodes: state.nodes.map((n) => {
-          if (n.id === p.caseNodeId && n.kind === 'wait') {
+          if (n.id === p.planNodeId && n.kind === 'wait') {
             return {
               ...n,
               status: 'completed',
@@ -631,7 +631,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.wake_fired': {
+    case 'plan.wake_fired': {
       const p = ev.payload;
       const updateWait = (w: WaitArm): WaitArm =>
         w.waitId === p.waitId && w.status === 'armed' ? { ...w, status: 'fired' } : w;
@@ -650,7 +650,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.isolation_set': {
+    case 'plan.isolation_set': {
       const p = ev.payload;
       return {
         ...state,
@@ -673,7 +673,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.assist_set': {
+    case 'plan.assist_set': {
       const p = ev.payload;
       const branchAssist = p.branchAssist ?? state.branchAssist;
       const joinAssist = p.joinAssist ?? state.joinAssist;
@@ -693,7 +693,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.settings_set': {
+    case 'plan.settings_set': {
       const p = ev.payload;
       return {
         ...state,
@@ -717,7 +717,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.timeline_appended': {
+    case 'plan.timeline_appended': {
       return {
         ...state,
         timeline: [...state.timeline, ev.payload.entry],
@@ -726,7 +726,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.plan_proposed': {
+    case 'plan.proposal_proposed': {
       return {
         ...state,
         timeline: [
@@ -734,8 +734,8 @@ export function evolveCase(
           {
             kind: 'decision',
             at: now,
-            summary: ev.payload.plan.summary,
-            actions: ev.payload.plan.steps.map((s) => s.kind),
+            summary: ev.payload.proposal.summary,
+            actions: ev.payload.proposal.steps.map((s) => s.kind),
           },
         ],
         lastSeq: envelope.seq,
@@ -743,16 +743,16 @@ export function evolveCase(
       };
     }
 
-    case 'case.handoff_claimed': {
+    case 'plan.handoff_claimed': {
       const p = ev.payload;
       const nextWorkIds =
         p.draftWorkId && !state.workIds.includes(p.draftWorkId)
           ? [...state.workIds, p.draftWorkId]
           : state.workIds;
       const root = state.nodes.find((n) => n.kind === 'root');
-      const rootId = root?.id ?? asCaseNodeId('root');
-      const node: CaseNode = {
-        id: p.caseNodeId,
+      const rootId = root?.id ?? asPlanNodeId('root');
+      const node: PlanNode = {
+        id: p.planNodeId,
         kind: 'work',
         title: p.title,
         draft: false,
@@ -762,10 +762,10 @@ export function evolveCase(
         ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
         ...(p.workspaceId !== undefined ? { workspaceId: p.workspaceId } : {}),
       };
-      const edge: CaseEdge = {
+      const edge: PlanEdge = {
         id: p.edgeId,
         from: rootId,
-        to: p.caseNodeId,
+        to: p.planNodeId,
         kind: 'branch',
         draft: false,
       };
@@ -796,7 +796,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.flow_draft_proposed': {
+    case 'plan.flow_draft_proposed': {
       const existing = state.pendingFlowDrafts ?? [];
       return {
         ...state,
@@ -815,7 +815,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.flow_draft_resolved': {
+    case 'plan.flow_draft_resolved': {
       const existing = state.pendingFlowDrafts ?? [];
       return {
         ...state,
@@ -834,7 +834,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.paused': {
+    case 'plan.paused': {
       return {
         ...state,
         status: 'paused',
@@ -843,7 +843,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.resumed': {
+    case 'plan.resumed': {
       return {
         ...state,
         status: 'active',
@@ -852,7 +852,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.closed': {
+    case 'plan.closed': {
       return {
         ...state,
         status: ev.payload.status,
@@ -861,7 +861,7 @@ export function evolveCase(
       };
     }
 
-    case 'case.meta_updated': {
+    case 'plan.meta_updated': {
       const p = ev.payload;
       const { pinnedAtMs: _dropPinnedAt, ...base } = state;
       const nextPinnedAt = p.pinnedAtMs === null ? undefined : (p.pinnedAtMs ?? state.pinnedAtMs);

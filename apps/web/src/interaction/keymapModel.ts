@@ -167,7 +167,7 @@ export const DEFAULT_ACTIONS: readonly ActionMetadata[] = [
     title: '切换到规划图',
     category: '导航',
     scope: 'global',
-    keywords: ['canvas', 'case', 'flow', '规划图', '画布'],
+    keywords: ['canvas', 'plan', 'flow', '规划图', '画布'],
     allowInInput: true,
     defaultBindings: {
       hybrid: ['Alt+4'],

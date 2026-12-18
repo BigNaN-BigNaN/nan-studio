@@ -1,6 +1,3 @@
-import type { CaseCommand } from './case/commands.js';
-import type { CaseEvent } from './case/events.js';
-import type { CaseState, CaseSummary } from './case/state.js';
 import type {
   CliAssetEngineStatus,
   CliAssetSyncApplyResult,
@@ -21,9 +18,9 @@ import type {
 import type { BlobRef } from './kernel/blob.js';
 import type {
   AgentId,
-  CaseId,
   FederatedNodeId,
   LeaseId,
+  PlanId,
   RunId,
   StreamId,
   TurnId,
@@ -38,6 +35,9 @@ import type { JsonValue } from './kernel/json.js';
 import type { Result } from './kernel/result.js';
 import { assertNever } from './kernel/result.js';
 import type { StreamFrame } from './kernel/stream.js';
+import type { PlanCommand } from './plan/commands.js';
+import type { PlanEvent } from './plan/events.js';
+import type { PlanState, PlanSummary } from './plan/state.js';
 import type { DiffFileResult, DiffQuery, DiffSummaryResult } from './review/diff.js';
 import type { DecisionChainItem } from './review/review.js';
 import type { RunCommand } from './run/commands.js';
@@ -75,8 +75,8 @@ import type { LeaseState, LeaseSummary } from './workspace/lease.js';
 import type { LeaseCommand, LeaseEvent } from './workspace/lease-protocol.js';
 import type { LockSnapshot } from './workspace/locks.js';
 
-export type AnyCommand = WorkCommand | RunCommand | LeaseCommand | CaseCommand;
-export type AnyEvent = WorkEvent | RunEvent | LeaseEvent | CaseEvent;
+export type AnyCommand = WorkCommand | RunCommand | LeaseCommand | PlanCommand;
+export type AnyEvent = WorkEvent | RunEvent | LeaseEvent | PlanEvent;
 
 export interface DispatchAck {
   readonly streamId: StreamId;
@@ -111,7 +111,7 @@ export type WsTopic =
   | 'list:works'
   | 'list:runs'
   | 'list:leases'
-  | 'list:cases'
+  | 'list:plans'
   | 'inbox'
   | 'locks'
   | 'config'
@@ -148,7 +148,7 @@ export interface ConfigChangeNotification {
 
 export function routeCommand(
   cmd: AnyCommand,
-  allocateId: (kind: 'work' | 'run' | 'lease' | 'case') => string,
+  allocateId: (kind: 'work' | 'run' | 'lease' | 'plan') => string,
 ): { readonly streamId: StreamId; readonly command: AnyCommand } {
   switch (cmd.type) {
     case 'work.create': {
@@ -190,38 +190,38 @@ export function routeCommand(
     case 'lease.release':
       return { streamId: makeStreamId('lease', cmd.leaseId), command: cmd };
 
-    case 'case.create': {
-      const caseId = (cmd.caseId ?? allocateId('case')) as CaseId;
-      return { streamId: makeStreamId('case', caseId), command: { ...cmd, caseId } };
+    case 'plan.create': {
+      const planId = (cmd.planId ?? allocateId('plan')) as PlanId;
+      return { streamId: makeStreamId('plan', planId), command: { ...cmd, planId } };
     }
-    case 'case.claim_handoff': {
-      const caseId = (cmd.caseId ?? allocateId('case')) as CaseId;
-      return { streamId: makeStreamId('case', caseId), command: { ...cmd, caseId } };
+    case 'plan.claim_handoff': {
+      const planId = (cmd.planId ?? allocateId('plan')) as PlanId;
+      return { streamId: makeStreamId('plan', planId), command: { ...cmd, planId } };
     }
-    case 'case.branch_add':
-    case 'case.branch_patch':
-    case 'case.branch_confirm':
-    case 'case.branch_remove':
-    case 'case.branch_fork_alternative':
-    case 'case.proposal_resolve':
-    case 'case.flow_draft_resolve':
-    case 'case.join_add':
-    case 'case.join_patch':
-    case 'case.join_remove':
-    case 'case.wait_feed':
-    case 'case.land_preflight':
-    case 'case.land_approve':
-    case 'case.land_confirm_manual':
-    case 'case.set_isolation':
-    case 'case.set_assist':
-    case 'case.set_settings':
-    case 'case.ask_next':
-    case 'case.pause':
-    case 'case.resume':
-    case 'case.close':
-    case 'case.update_meta':
+    case 'plan.branch_add':
+    case 'plan.branch_patch':
+    case 'plan.branch_confirm':
+    case 'plan.branch_remove':
+    case 'plan.branch_fork_alternative':
+    case 'plan.proposal_resolve':
+    case 'plan.flow_draft_resolve':
+    case 'plan.join_add':
+    case 'plan.join_patch':
+    case 'plan.join_remove':
+    case 'plan.wait_feed':
+    case 'plan.land_preflight':
+    case 'plan.land_approve':
+    case 'plan.land_confirm_manual':
+    case 'plan.set_isolation':
+    case 'plan.set_assist':
+    case 'plan.set_settings':
+    case 'plan.ask_next':
+    case 'plan.pause':
+    case 'plan.resume':
+    case 'plan.close':
+    case 'plan.update_meta':
     case 'assistant.chat':
-      return { streamId: makeStreamId('case', cmd.caseId), command: cmd };
+      return { streamId: makeStreamId('plan', cmd.planId), command: cmd };
 
     default:
       return assertNever(cmd);
@@ -246,9 +246,9 @@ export interface StudioClient {
   deleteRun?(runId: RunId): Promise<CommandResult<void>>;
   getLease?(leaseId: LeaseId): Promise<CommandResult<LeaseState>>;
   listLeases?(): Promise<CommandResult<readonly LeaseSummary[]>>;
-  getCase?(caseId: CaseId): Promise<CommandResult<CaseState>>;
-  listCases?(): Promise<CommandResult<readonly CaseSummary[]>>;
-  deleteCase?(caseId: CaseId): Promise<CommandResult<void>>;
+  getPlan?(planId: PlanId): Promise<CommandResult<PlanState>>;
+  listPlans?(): Promise<CommandResult<readonly PlanSummary[]>>;
+  deletePlan?(planId: PlanId): Promise<CommandResult<void>>;
   getTranscript?(turnId: TurnId): Promise<CommandResult<Transcript>>;
   getInbox?(): Promise<CommandResult<readonly InboxItem[]>>;
   getStreamEvents?(streamId: StreamId, afterSeq: number): Promise<CommandResult<readonly EventEnvelope[]>>;
@@ -265,7 +265,7 @@ export interface StudioClient {
     listener: (frames: readonly StreamFrame[]) => void,
   ): Unsubscribe;
   subscribeList?(
-    kind: 'works' | 'runs' | 'leases' | 'cases',
+    kind: 'works' | 'runs' | 'leases' | 'plans',
     listener: (change: { readonly kind: string; readonly items: readonly unknown[] }) => void,
   ): Unsubscribe;
   subscribeInbox?(listener: (items: readonly InboxItem[]) => void): Unsubscribe;

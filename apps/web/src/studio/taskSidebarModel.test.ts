@@ -1,25 +1,25 @@
 import {
   asAgentId,
-  asCaseId,
-  asCaseNodeId,
   asLeaseId,
   asNodeId,
+  asPlanId,
+  asPlanNodeId,
   asRequestId,
   asRunId,
   asTurnId,
   asWorkId,
   asWorkspaceId,
-  type CaseState,
-  type CaseSummary,
   type InboxItem,
   type LeaseSummary,
+  type PlanState,
+  type PlanSummary,
   type RunSummary,
   type WorkSummary,
   type WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import {
-  buildCaseWorkLinkMap,
+  buildPlanWorkLinkMap,
   buildStatusGroupedSidebar,
   buildUnifiedTaskItems,
   buildWorkspaceGroupedSidebar,
@@ -43,9 +43,9 @@ describe('taskSidebarModel', () => {
     isolation: 'serial',
   };
 
-  const sampleCases: readonly CaseSummary[] = [
+  const samplePlans: readonly PlanSummary[] = [
     {
-      id: asCaseId('case-wait'),
+      id: asPlanId('plan-wait'),
       title: '规划图待拍板',
       status: 'active',
       workspaceId: ws1.id,
@@ -57,7 +57,7 @@ describe('taskSidebarModel', () => {
       updatedAtMs: 1000,
     },
     {
-      id: asCaseId('case-done-pinned'),
+      id: asPlanId('plan-done-pinned'),
       title: '已完成但置顶的规划图',
       status: 'done',
       workspaceId: ws2.id,
@@ -74,11 +74,11 @@ describe('taskSidebarModel', () => {
 
   const sampleWorks: readonly WorkSummary[] = [
     {
-      id: asWorkId('work-child-in-case'),
+      id: asWorkId('work-child-in-plan'),
       title: '规划图内部子轻度流（不应出现在侧栏）',
       status: 'running',
       workspaceId: ws1.id,
-      caseId: asCaseId('case-wait'),
+      planId: asPlanId('plan-wait'),
       flowProfile: 'lite',
       activeNodeNames: ['step1'],
       lastSeq: 2,
@@ -137,19 +137,19 @@ describe('taskSidebarModel', () => {
     expect(DEFAULT_SIDEBAR_PREFS).toEqual({ groupBy: 'status', showCompleted: false });
 
     const items = buildUnifiedTaskItems({
-      cases: sampleCases,
+      plans: samplePlans,
       works: sampleWorks,
       runs: sampleRuns,
       inbox: [],
       leases: [],
     });
 
-    // Child work inside case MUST be excluded
-    expect(items.some((i) => i.id === 'work-child-in-case')).toBe(false);
+    // Child work inside plan MUST be excluded
+    expect(items.some((i) => i.id === 'work-child-in-plan')).toBe(false);
 
     const statusHidden = buildStatusGroupedSidebar(items, { showCompleted: false });
-    expect(statusHidden.pinned.map((i) => i.id)).toEqual(['case-done-pinned']);
-    expect(statusHidden.waiting.map((i) => i.id)).toEqual(['case-wait']);
+    expect(statusHidden.pinned.map((i) => i.id)).toEqual(['plan-done-pinned']);
+    expect(statusHidden.waiting.map((i) => i.id)).toEqual(['plan-wait']);
     expect(statusHidden.active.map((i) => i.id)).toEqual(['work-standalone-active']);
     // Newest reply/progress floats to top
     expect(statusHidden.waitingRule.map((i) => i.id)).toEqual(['run-chat-1', 'run-chat-older']);
@@ -163,7 +163,7 @@ describe('taskSidebarModel', () => {
 
   it('groups by workspace with alias display, cross-workspace waiting, and per-card pinned+waiting hoisted', () => {
     const items = buildUnifiedTaskItems({
-      cases: sampleCases,
+      plans: samplePlans,
       works: sampleWorks,
       runs: sampleRuns,
       inbox: [],
@@ -171,15 +171,15 @@ describe('taskSidebarModel', () => {
     });
 
     const grouped = buildWorkspaceGroupedSidebar(items, [ws2, ws1], { showCompleted: false });
-    expect(grouped.waitingAll.map((i) => i.id)).toEqual(['case-wait']);
+    expect(grouped.waitingAll.map((i) => i.id)).toEqual(['plan-wait']);
     // ws1 has waiting task so it moves above ws2 even though ws2 was passed first
     expect(grouped.groups[0]?.displayName).toBe('主仓别名');
     expect(grouped.groups[0]?.hasWaiting).toBe(true);
-    expect(grouped.groups[0]?.items.map((i) => i.id)).toEqual(['case-wait', 'run-chat-older']);
+    expect(grouped.groups[0]?.items.map((i) => i.id)).toEqual(['plan-wait', 'run-chat-older']);
     // ws2 retains pinned completed item even when showCompleted=false
     expect(grouped.groups[1]?.displayName).toBe('docs-repo');
     expect(grouped.groups[1]?.items.map((i) => i.id)).toEqual([
-      'case-done-pinned',
+      'plan-done-pinned',
       'work-standalone-active',
       'run-chat-1',
     ]);
@@ -187,7 +187,7 @@ describe('taskSidebarModel', () => {
 
   it('collects and filters unified tags across all task kinds', () => {
     const items = buildUnifiedTaskItems({
-      cases: sampleCases,
+      plans: samplePlans,
       works: sampleWorks,
       runs: sampleRuns,
       inbox: [],
@@ -202,9 +202,9 @@ describe('taskSidebarModel', () => {
     expect(filterTasksByTag(items, '排障').map((i) => i.id)).toEqual(['work-standalone-done', 'run-chat-1']);
   });
 
-  it('surfaces descriptive attentionText for Case child mounted leases and pending gates', () => {
-    const activeCase: CaseSummary = {
-      id: asCaseId('case-leases'),
+  it('surfaces descriptive attentionText for Plan child mounted leases and pending gates', () => {
+    const activePlan: PlanSummary = {
+      id: asPlanId('plan-leases'),
       title: '双分支已完成待合回',
       status: 'active',
       workspaceId: ws1.id,
@@ -219,7 +219,7 @@ describe('taskSidebarModel', () => {
       title: 'UI 优化分支',
       status: 'completed',
       workspaceId: ws1.id,
-      caseId: activeCase.id,
+      planId: activePlan.id,
       flowProfile: 'lite',
       activeNodeNames: [],
       lastSeq: 6,
@@ -236,7 +236,7 @@ describe('taskSidebarModel', () => {
     };
 
     const items = buildUnifiedTaskItems({
-      cases: [activeCase],
+      plans: [activePlan],
       works: [childDoneWork],
       runs: [],
       inbox: [],
@@ -248,11 +248,11 @@ describe('taskSidebarModel', () => {
     expect(items[0]?.attentionCount).toBe(1);
   });
 
-  it('excludes child works via extraCaseWorkMap and deduplicates child gate + permission + lease counts on Case', () => {
-    const cid = asCaseId('case-agg');
-    const childWorkId = asWorkId('work-child-no-caseid');
+  it('excludes child works via extraPlanWorkMap and deduplicates child gate + permission + lease counts on Plan', () => {
+    const cid = asPlanId('plan-agg');
+    const childWorkId = asWorkId('work-child-no-planid');
     const standaloneWorkId = asWorkId('work-standalone-perm');
-    const cSum: CaseSummary = {
+    const cSum: PlanSummary = {
       id: cid,
       title: '聚合提醒规划图',
       status: 'active',
@@ -264,19 +264,19 @@ describe('taskSidebarModel', () => {
       lastSeq: 5,
       updatedAtMs: 6000,
     };
-    const activeCaseObj = {
+    const activePlanObj = {
       id: cid,
       workIds: [childWorkId],
       nodes: [
         {
-          id: asCaseNodeId('root'),
+          id: asPlanNodeId('root'),
           kind: 'root',
           title: 'Root',
           draft: false,
           status: 'running',
         },
         {
-          id: asCaseNodeId('n1'),
+          id: asPlanNodeId('n1'),
           kind: 'work',
           title: 'Child',
           draft: false,
@@ -285,12 +285,12 @@ describe('taskSidebarModel', () => {
           workId: childWorkId,
         },
       ],
-    } as unknown as CaseState;
+    } as unknown as PlanState;
 
     const worksList: readonly WorkSummary[] = [
       {
         id: childWorkId,
-        title: '未带 caseId 的子轻度流',
+        title: '未带 planId 的子轻度流',
         status: 'awaiting_approval',
         workspaceId: ws1.id,
         activeNodeNames: ['Gate A'],
@@ -334,7 +334,7 @@ describe('taskSidebarModel', () => {
         kind: 'gate',
         id: 'gate-1',
         workId: childWorkId,
-        workTitle: '未带 caseId 的子轻度流',
+        workTitle: '未带 planId 的子轻度流',
         nodeId: asNodeId('gate1'),
         nodeName: 'Gate A',
         attempt: 1,
@@ -364,28 +364,28 @@ describe('taskSidebarModel', () => {
       },
     ];
 
-    const extraCaseWorkMap = buildCaseWorkLinkMap(activeCaseObj);
+    const extraPlanWorkMap = buildPlanWorkLinkMap(activePlanObj);
     const items = buildUnifiedTaskItems({
-      cases: [cSum],
+      plans: [cSum],
       works: worksList,
       runs: runsList,
       inbox: inboxList,
       leases: leasesList,
-      extraCaseWorkMap,
+      extraPlanWorkMap,
     });
 
-    // Child work excluded even without WorkSummary.caseId thanks to extraCaseWorkMap
+    // Child work excluded even without WorkSummary.planId thanks to extraPlanWorkMap
     expect(items.some((i) => i.id === childWorkId)).toBe(false);
     expect(items.map((i) => i.id)).toEqual([cid, standaloneWorkId]);
 
-    // Case deduplicates: 1 gate (pendingAttentionCount=1 & gateCount=1 -> max 1) + 1 permission = 2.
+    // Plan deduplicates: 1 gate (pendingAttentionCount=1 & gateCount=1 -> max 1) + 1 permission = 2.
     // Mounted lease on awaiting_approval child work is NOT counted as pending merge.
-    const caseItem = items.find((i) => i.id === cid);
-    expect(caseItem?.bucket).toBe('waiting');
-    expect(caseItem?.attentionCount).toBe(2);
-    expect(caseItem?.attentionText).toContain('1 项门禁待审批');
-    expect(caseItem?.attentionText).toContain('1 项授权待确认');
-    expect(caseItem?.attentionText).not.toContain('分支待合并');
+    const planItem = items.find((i) => i.id === cid);
+    expect(planItem?.bucket).toBe('waiting');
+    expect(planItem?.attentionCount).toBe(2);
+    expect(planItem?.attentionText).toContain('1 项门禁待审批');
+    expect(planItem?.attentionText).toContain('1 项授权待确认');
+    expect(planItem?.attentionText).not.toContain('分支待合并');
 
     // Standalone work surfaces awaiting_permission run cleanly
     const standaloneItem = items.find((i) => i.id === standaloneWorkId);
@@ -394,10 +394,10 @@ describe('taskSidebarModel', () => {
     expect(standaloneItem?.attentionCount).toBe(1);
   });
 
-  it('keeps active Case with +0 ahead own lease and running child work in active with attentionCount=0', () => {
-    const cid = asCaseId('case-active-clean');
+  it('keeps active Plan with +0 ahead own lease and running child work in active with attentionCount=0', () => {
+    const cid = asPlanId('plan-active-clean');
     const childWorkId = asWorkId('work-child-running');
-    const activeCase: CaseSummary = {
+    const activePlan: PlanSummary = {
       id: cid,
       title: '活跃推进中规划图',
       status: 'active',
@@ -413,7 +413,7 @@ describe('taskSidebarModel', () => {
       title: '执行中子工作',
       status: 'running',
       workspaceId: ws1.id,
-      caseId: cid,
+      planId: cid,
       flowProfile: 'lite',
       activeNodeNames: ['implement'],
       lastSeq: 3,
@@ -421,8 +421,8 @@ describe('taskSidebarModel', () => {
     };
     const leasesList: readonly LeaseSummary[] = [
       {
-        id: asLeaseId('lease-case-clean'),
-        owner: { kind: 'case', caseId: cid },
+        id: asLeaseId('lease-plan-clean'),
+        owner: { kind: 'plan', planId: cid },
         workspaceId: ws1.id,
         strategy: 'worktree',
         status: 'mounted',
@@ -445,7 +445,7 @@ describe('taskSidebarModel', () => {
     ];
 
     const items = buildUnifiedTaskItems({
-      cases: [activeCase],
+      plans: [activePlan],
       works: [runningChild],
       runs: [],
       inbox: [],
@@ -460,16 +460,16 @@ describe('taskSidebarModel', () => {
   });
 
   it('distinguishes completed child work mergeable lease, conflict/blocked leases, and transient lease statuses', () => {
-    const cidMerge = asCaseId('case-child-merge');
-    const cidConflict = asCaseId('case-conflict');
-    const cidTransient = asCaseId('case-transient');
+    const cidMerge = asPlanId('plan-child-merge');
+    const cidConflict = asPlanId('plan-conflict');
+    const cidTransient = asPlanId('plan-transient');
     const wDoneAhead = asWorkId('work-done-ahead');
     const wDoneClean = asWorkId('work-done-clean');
     const wRunningConflict = asWorkId('work-running-conflict');
     const wDoneTransient = asWorkId('work-done-transient');
 
     const items = buildUnifiedTaskItems({
-      cases: [
+      plans: [
         {
           id: cidMerge,
           title: '子工作已完成且领先',
@@ -510,7 +510,7 @@ describe('taskSidebarModel', () => {
           title: '子工作领先',
           status: 'completed',
           workspaceId: ws1.id,
-          caseId: cidMerge,
+          planId: cidMerge,
           activeNodeNames: [],
           lastSeq: 2,
           updatedAtMs: 8000,
@@ -520,7 +520,7 @@ describe('taskSidebarModel', () => {
           title: '子工作干净无改动',
           status: 'completed',
           workspaceId: ws1.id,
-          caseId: cidMerge,
+          planId: cidMerge,
           activeNodeNames: [],
           lastSeq: 2,
           updatedAtMs: 8000,
@@ -530,7 +530,7 @@ describe('taskSidebarModel', () => {
           title: '运行中但分支冲突',
           status: 'running',
           workspaceId: ws1.id,
-          caseId: cidConflict,
+          planId: cidConflict,
           activeNodeNames: ['step'],
           lastSeq: 2,
           updatedAtMs: 7900,
@@ -540,7 +540,7 @@ describe('taskSidebarModel', () => {
           title: '已完成但正在 landing',
           status: 'completed',
           workspaceId: ws1.id,
-          caseId: cidTransient,
+          planId: cidTransient,
           activeNodeNames: [],
           lastSeq: 2,
           updatedAtMs: 7800,
@@ -582,7 +582,7 @@ describe('taskSidebarModel', () => {
         },
         {
           id: asLeaseId('l-blocked'),
-          owner: { kind: 'case', caseId: cidConflict },
+          owner: { kind: 'plan', planId: cidConflict },
           workspaceId: ws1.id,
           strategy: 'worktree',
           status: 'blocked',
@@ -601,7 +601,7 @@ describe('taskSidebarModel', () => {
         },
         {
           id: asLeaseId('l-syncing'),
-          owner: { kind: 'case', caseId: cidTransient },
+          owner: { kind: 'plan', planId: cidTransient },
           workspaceId: ws1.id,
           strategy: 'worktree',
           status: 'syncing',
@@ -612,20 +612,20 @@ describe('taskSidebarModel', () => {
       ],
     });
 
-    const mergeCase = items.find((i) => i.id === cidMerge);
-    expect(mergeCase?.bucket).toBe('waiting');
-    expect(mergeCase?.attentionCount).toBe(1);
-    expect(mergeCase?.attentionText).toBe('1 个分支待合并');
+    const mergePlan = items.find((i) => i.id === cidMerge);
+    expect(mergePlan?.bucket).toBe('waiting');
+    expect(mergePlan?.attentionCount).toBe(1);
+    expect(mergePlan?.attentionText).toBe('1 个分支待合并');
 
-    const conflictCase = items.find((i) => i.id === cidConflict);
-    expect(conflictCase?.bucket).toBe('waiting');
-    expect(conflictCase?.attentionCount).toBe(2);
-    expect(conflictCase?.attentionText).toBe('2 个分支冲突/受阻');
+    const conflictPlan = items.find((i) => i.id === cidConflict);
+    expect(conflictPlan?.bucket).toBe('waiting');
+    expect(conflictPlan?.attentionCount).toBe(2);
+    expect(conflictPlan?.attentionText).toBe('2 个分支冲突/受阻');
 
-    const transientCase = items.find((i) => i.id === cidTransient);
-    expect(transientCase?.bucket).toBe('active');
-    expect(transientCase?.attentionCount).toBe(0);
-    expect(transientCase?.attentionText).toBeUndefined();
+    const transientPlan = items.find((i) => i.id === cidTransient);
+    expect(transientPlan?.bucket).toBe('active');
+    expect(transientPlan?.attentionCount).toBe(0);
+    expect(transientPlan?.attentionText).toBeUndefined();
   });
 
   it('does not flag running standalone work with mounted lease as waiting, and flags completed mergeable work', () => {
@@ -634,7 +634,7 @@ describe('taskSidebarModel', () => {
     const wDoneCleanId = asWorkId('work-standalone-mounted-done-clean');
 
     const items = buildUnifiedTaskItems({
-      cases: [],
+      plans: [],
       works: [
         {
           id: wRunningId,
@@ -724,12 +724,12 @@ describe('taskSidebarModel', () => {
     expect(doneCleanItem?.attentionCount).toBe(0);
   });
 
-  it('surfaces Case own mounted lease only when no child work is active and own lease has ahead/dirty changes', () => {
-    const cid = asCaseId('case-own-lease');
+  it('surfaces Plan own mounted lease only when no child work is active and own lease has ahead/dirty changes', () => {
+    const cid = asPlanId('plan-own-lease');
     const childWorkId = asWorkId('work-child-for-own');
-    const caseSum: CaseSummary = {
+    const planSum: PlanSummary = {
       id: cid,
-      title: 'Case 自身分支待合并',
+      title: 'Plan 自身分支待合并',
       status: 'active',
       workspaceId: ws1.id,
       canvasIsolation: 'parallel',
@@ -739,8 +739,8 @@ describe('taskSidebarModel', () => {
       updatedAtMs: 9500,
     };
     const ownLease: LeaseSummary = {
-      id: asLeaseId('lease-case-own-ahead'),
-      owner: { kind: 'case', caseId: cid },
+      id: asLeaseId('lease-plan-own-ahead'),
+      owner: { kind: 'plan', planId: cid },
       workspaceId: ws1.id,
       strategy: 'worktree',
       status: 'mounted',
@@ -751,14 +751,14 @@ describe('taskSidebarModel', () => {
     };
 
     const whileRunning = buildUnifiedTaskItems({
-      cases: [caseSum],
+      plans: [planSum],
       works: [
         {
           id: childWorkId,
           title: '运行中子工作',
           status: 'running',
           workspaceId: ws1.id,
-          caseId: cid,
+          planId: cid,
           activeNodeNames: ['step1'],
           lastSeq: 2,
           updatedAtMs: 9500,
@@ -772,14 +772,14 @@ describe('taskSidebarModel', () => {
     expect(whileRunning[0]?.attentionCount).toBe(0);
 
     const afterDone = buildUnifiedTaskItems({
-      cases: [caseSum],
+      plans: [planSum],
       works: [
         {
           id: childWorkId,
           title: '已结束子工作',
           status: 'completed',
           workspaceId: ws1.id,
-          caseId: cid,
+          planId: cid,
           activeNodeNames: [],
           lastSeq: 3,
           updatedAtMs: 9500,

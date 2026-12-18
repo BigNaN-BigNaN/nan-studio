@@ -1,6 +1,6 @@
 import {
-  type CaseId,
   getWorkspaceDisplayName,
+  type PlanId,
   type RunId,
   type WorkId,
   type WorkspaceId,
@@ -16,7 +16,7 @@ import { UnifiedTaskSidebar } from './components/tasks/UnifiedTaskSidebar.js';
 import { useInteraction } from './interaction/InteractionContext.js';
 import { getPrimaryDisplayShortcut } from './interaction/keymapModel.js';
 import { type StudioViewId, useStudio } from './studio/StudioContext.js';
-import { buildCaseWorkLinkMap, buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
+import { buildPlanWorkLinkMap, buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
 import {
   broadcastUpdateHint,
   fetchUpdateCheck,
@@ -39,8 +39,8 @@ export function App() {
     authError,
     hello,
     config,
-    cases,
-    activeCase,
+    plans,
+    activePlan,
     works,
     runs,
     inbox,
@@ -49,7 +49,7 @@ export function App() {
     activeTask,
     view,
     setView,
-    openCase,
+    openPlan,
     openWork,
     openChatRun,
     refresh,
@@ -98,15 +98,15 @@ export function App() {
     }
   };
 
-  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+  const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
 
   const waitingCount = useMemo(
     () =>
-      buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap }).reduce(
+      buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap }).reduce(
         (sum, item) => (item.bucket === 'waiting' ? sum + Math.max(1, item.attentionCount) : sum),
         0,
       ),
-    [cases, works, runs, inbox, leases, extraCaseWorkMap],
+    [plans, works, runs, inbox, leases, extraPlanWorkMap],
   );
 
   if (authRequired) {
@@ -330,7 +330,7 @@ export function App() {
                 <UnifiedTaskSidebar
                   activeTask={activeTask}
                   onSelectTask={(item) => {
-                    if (item.kind === 'case') openCase(item.id);
+                    if (item.kind === 'plan') openPlan(item.id);
                     else if (item.kind === 'work') openWork(item.id);
                     else openChatRun(item.id);
                   }}
@@ -341,7 +341,7 @@ export function App() {
               )}
 
               <div className="work-stage-host">
-                {activeTask?.kind === 'case' && <RuntimeCanvasShell />}
+                {activeTask?.kind === 'plan' && <RuntimeCanvasShell />}
                 {activeTask?.kind === 'work' && <WorkStageView />}
                 {activeTask?.kind === 'chat' && <ChatView />}
                 {!activeTask && (
@@ -404,7 +404,7 @@ export function App() {
         onClose={() => setLaunchModalOpen(false)}
         onLaunched={(res) => {
           setLaunchModalOpen(false);
-          if (res.kind === 'case') openCase(res.id as CaseId);
+          if (res.kind === 'plan') openPlan(res.id as PlanId);
           else if (res.kind === 'work') openWork(res.id as WorkId);
           else openChatRun(res.id as RunId);
         }}

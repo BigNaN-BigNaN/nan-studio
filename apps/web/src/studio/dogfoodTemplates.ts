@@ -1,13 +1,13 @@
 import type { RemoteStudioClient } from '@nan-studio/client';
 import type {
   AgentId,
-  CaseId,
-  CaseNodeId,
   ConfigSnapshotPublic,
+  PlanId,
+  PlanNodeId,
   WorkId,
   WorkspaceId,
 } from '@nan-studio/protocol';
-import { asCaseId, asNodeId, asWorkId } from '@nan-studio/protocol';
+import { asNodeId, asPlanId, asWorkId } from '@nan-studio/protocol';
 
 function pickAvailableAgentId(
   config: ConfigSnapshotPublic | null,
@@ -157,24 +157,24 @@ function resolveDefaultWorkspaceId(config: ConfigSnapshotPublic | null): Workspa
 
 async function fetchLatestNodeId(
   client: RemoteStudioClient,
-  caseId: CaseId,
-): Promise<CaseNodeId | undefined> {
-  const cRes = await client.getCase(caseId);
+  planId: PlanId,
+): Promise<PlanNodeId | undefined> {
+  const cRes = await client.getPlan(planId);
   return cRes.ok ? cRes.value.nodes.at(-1)?.id : undefined;
 }
 
 export async function seedSelfHostInWeb(
   client: RemoteStudioClient,
   config: ConfigSnapshotPublic | null,
-): Promise<{ readonly caseId: CaseId; readonly workId: WorkId }> {
+): Promise<{ readonly planId: PlanId; readonly workId: WorkId }> {
   const wsId = resolveDefaultWorkspaceId(config);
-  const caseId = asCaseId('self-host-boot');
+  const planId = asPlanId('self-host-boot');
 
-  const existing = await client.getCase(caseId);
+  const existing = await client.getPlan(planId);
   if (!existing.ok) {
     await client.dispatch({
-      type: 'case.create',
-      caseId,
+      type: 'plan.create',
+      planId,
       scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
       ...(wsId ? { defaultWorkspaceId: wsId } : {}),
       title: 'Self-host NaN-Studio',
@@ -187,8 +187,8 @@ export async function seedSelfHostInWeb(
     const devAgentId = pickAvailableAgentId(config, ['developer', 'coder', 'engineer']);
     const revAgentId = pickAvailableAgentId(config, ['reviewer', 'researcher']);
     await client.dispatch({
-      type: 'case.branch_add',
-      caseId,
+      type: 'plan.branch_add',
+      planId,
       kind: 'work',
       draft: true,
       title: '核验 Web Latch 语义与视觉 (REVIEW B1 / P0.5)',
@@ -197,11 +197,11 @@ export async function seedSelfHostInWeb(
       ...(devAgentId ? { agentId: devAgentId } : {}),
       includeGate: true,
     });
-    const n1Id = await fetchLatestNodeId(client, caseId);
+    const n1Id = await fetchLatestNodeId(client, planId);
 
     await client.dispatch({
-      type: 'case.branch_add',
-      caseId,
+      type: 'plan.branch_add',
+      planId,
       kind: 'work',
       draft: true,
       title: '复核助理删分支闸与联邦白名单 (REVIEW B2/B3)',
@@ -210,12 +210,12 @@ export async function seedSelfHostInWeb(
       ...(revAgentId ? { agentId: revAgentId } : {}),
       includeGate: true,
     });
-    const n2Id = await fetchLatestNodeId(client, caseId);
+    const n2Id = await fetchLatestNodeId(client, planId);
 
     if (n2Id) {
       await client.dispatch({
-        type: 'case.branch_add',
-        caseId,
+        type: 'plan.branch_add',
+        planId,
         kind: 'wait',
         draft: false,
         title: '确认本机引擎 CLI / API Key 就绪',
@@ -226,8 +226,8 @@ export async function seedSelfHostInWeb(
 
     if (n1Id && n2Id) {
       await client.dispatch({
-        type: 'case.join_add',
-        caseId,
+        type: 'plan.join_add',
+        planId,
         draft: true,
         title: '集成验证 pnpm check + 显式合并分支',
         goal: 'Run pnpm test:affected & pnpm check, then explicitly merge verified worktree branches',
@@ -267,23 +267,23 @@ export async function seedSelfHostInWeb(
     await client.dispatch({ type: 'work.start', workId });
   }
 
-  return { caseId, workId };
+  return { planId, workId };
 }
 
-export async function createCaseFromTemplateInWeb(
+export async function createPlanFromTemplateInWeb(
   client: RemoteStudioClient,
   config: ConfigSnapshotPublic | null,
   templateId: WebDogfoodTemplateId,
   customTitle?: string,
-): Promise<CaseId> {
+): Promise<PlanId> {
   const tpl = WEB_DOGFOOD_TEMPLATES.find((t) => t.id === templateId) ?? WEB_DOGFOOD_TEMPLATES[0]!;
   const wsId = resolveDefaultWorkspaceId(config);
-  const caseId = asCaseId(`case-${Date.now().toString(36)}`);
+  const planId = asPlanId(`plan-${Date.now().toString(36)}`);
   const title = customTitle?.trim() || `${tpl.title} (${new Date().toISOString().slice(5, 10)})`;
 
   await client.dispatch({
-    type: 'case.create',
-    caseId,
+    type: 'plan.create',
+    planId,
     scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
     ...(wsId ? { defaultWorkspaceId: wsId } : {}),
     title,
@@ -293,28 +293,28 @@ export async function createCaseFromTemplateInWeb(
     joinAssist: 'propose',
   });
 
-  const createdIds = new Map<string, CaseNodeId>();
+  const createdIds = new Map<string, PlanNodeId>();
   for (const b of tpl.branches) {
     if (b.kind === 'wait') {
       const blockedId = b.blocksKey ? createdIds.get(b.blocksKey) : undefined;
       await client.dispatch({
-        type: 'case.branch_add',
-        caseId,
+        type: 'plan.branch_add',
+        planId,
         kind: 'wait',
         title: b.title,
         draft: b.draft,
         ...(b.waitReason ? { waitReason: b.waitReason } : {}),
         ...(blockedId ? { blocks: [blockedId] } : {}),
       });
-      const nid = await fetchLatestNodeId(client, caseId);
+      const nid = await fetchLatestNodeId(client, planId);
       if (nid) createdIds.set(b.key, nid);
       continue;
     }
 
     const resolvedAgent = b.agentId ? pickAvailableAgentId(config, [b.agentId]) : undefined;
     await client.dispatch({
-      type: 'case.branch_add',
-      caseId,
+      type: 'plan.branch_add',
+      planId,
       kind: 'work',
       title: b.title,
       draft: b.draft,
@@ -323,17 +323,17 @@ export async function createCaseFromTemplateInWeb(
       ...(b.includeGate !== undefined ? { includeGate: b.includeGate } : {}),
       ...(wsId ? { workspaceId: wsId } : {}),
     });
-    const nid = await fetchLatestNodeId(client, caseId);
+    const nid = await fetchLatestNodeId(client, planId);
     if (nid) createdIds.set(b.key, nid);
   }
 
   const dependsOn = tpl.join.dependsOnKeys
     .map((k) => createdIds.get(k))
-    .filter((id): id is CaseNodeId => Boolean(id));
+    .filter((id): id is PlanNodeId => Boolean(id));
   if (dependsOn.length > 0) {
     await client.dispatch({
-      type: 'case.join_add',
-      caseId,
+      type: 'plan.join_add',
+      planId,
       title: tpl.join.title,
       goal: tpl.join.goal,
       dependsOn,
@@ -342,5 +342,5 @@ export async function createCaseFromTemplateInWeb(
     });
   }
 
-  return caseId;
+  return planId;
 }

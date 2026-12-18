@@ -24,7 +24,7 @@ export type ContextMenuItem =
     };
 
 export type ContextTargetInfo =
-  | { readonly kind: 'sidebar-task'; readonly taskKind: 'case' | 'work' | 'chat'; readonly id: string }
+  | { readonly kind: 'sidebar-task'; readonly taskKind: 'plan' | 'work' | 'chat'; readonly id: string }
   | { readonly kind: 'chat-run'; readonly id: string }
   | { readonly kind: 'chat-turn'; readonly turnId: string; readonly role?: 'user' | 'assistant' }
   | { readonly kind: 'chat-stage' }
@@ -32,11 +32,11 @@ export type ContextTargetInfo =
   | { readonly kind: 'agent'; readonly id: string }
   | { readonly kind: 'asset'; readonly key: string }
   | { readonly kind: 'nav-tab'; readonly viewId: string }
-  | { readonly kind: 'case-pane' }
-  | { readonly kind: 'case-node'; readonly nodeId: string }
+  | { readonly kind: 'plan-pane' }
+  | { readonly kind: 'plan-node'; readonly nodeId: string }
   | {
-      readonly kind: 'case-subnode';
-      readonly caseNodeId: string;
+      readonly kind: 'plan-subnode';
+      readonly planNodeId: string;
       readonly nodeId: string;
       readonly workId?: string;
     }
@@ -143,7 +143,7 @@ export function resolveContextTarget(el: ContextTargetElement | null): ContextTa
   const cmId = marker.getAttribute('data-cm-id') ?? '';
   if (cmType === 'sidebar-task' && cmId) {
     const taskKind = marker.getAttribute('data-cm-kind');
-    if (taskKind === 'case' || taskKind === 'work' || taskKind === 'chat') {
+    if (taskKind === 'plan' || taskKind === 'work' || taskKind === 'chat') {
       return { kind: 'sidebar-task', taskKind, id: cmId };
     }
   }
@@ -159,26 +159,26 @@ export function resolveContextTarget(el: ContextTargetElement | null): ContextTa
   if (cmType === 'agent' && cmId) return { kind: 'agent', id: cmId };
   if (cmType === 'asset' && cmId) return { kind: 'asset', key: cmId };
   if (cmType === 'nav-tab' && cmId) return { kind: 'nav-tab', viewId: cmId };
-  if (cmType === 'case-subnode') {
+  if (cmType === 'plan-subnode') {
     const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
-    const caseNodeMarker = marker.closest('[data-cm-type="case-node"]');
-    const caseNodeId =
-      marker.getAttribute('data-cm-case-node-id') ??
-      caseNodeMarker?.getAttribute('data-cm-node-id') ??
-      caseNodeMarker?.getAttribute('data-cm-id') ??
+    const planNodeMarker = marker.closest('[data-cm-type="plan-node"]');
+    const planNodeId =
+      marker.getAttribute('data-cm-plan-node-id') ??
+      planNodeMarker?.getAttribute('data-cm-node-id') ??
+      planNodeMarker?.getAttribute('data-cm-id') ??
       '';
     const workId = marker.getAttribute('data-cm-work-id') ?? '';
-    if (nodeId && caseNodeId) {
+    if (nodeId && planNodeId) {
       return workId
-        ? { kind: 'case-subnode', caseNodeId, nodeId, workId }
-        : { kind: 'case-subnode', caseNodeId, nodeId };
+        ? { kind: 'plan-subnode', planNodeId, nodeId, workId }
+        : { kind: 'plan-subnode', planNodeId, nodeId };
     }
   }
-  if (cmType === 'case-node') {
+  if (cmType === 'plan-node') {
     const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
-    if (nodeId) return { kind: 'case-node', nodeId };
+    if (nodeId) return { kind: 'plan-node', nodeId };
   }
-  if (cmType === 'case-pane') return { kind: 'case-pane' };
+  if (cmType === 'plan-pane') return { kind: 'plan-pane' };
   if (cmType === 'flow-node') {
     const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
     if (nodeId) {

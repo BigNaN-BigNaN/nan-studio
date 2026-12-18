@@ -1,37 +1,37 @@
-import type { CaseEdge, CaseNode } from '@nan-studio/protocol';
-import { asCaseEdgeId, asCaseNodeId } from '@nan-studio/protocol';
+import type { PlanEdge, PlanNode } from '@nan-studio/protocol';
+import { asPlanEdgeId, asPlanNodeId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { layoutCaseGraph } from './caseLayout.js';
+import { layoutPlanGraph } from './planLayout.js';
 
-const rootId = asCaseNodeId('root');
-const aId = asCaseNodeId('node_a');
-const archId = asCaseNodeId('node_arch');
+const rootId = asPlanNodeId('root');
+const aId = asPlanNodeId('node_a');
+const archId = asPlanNodeId('node_arch');
 
-const sampleNodes: readonly CaseNode[] = [
+const sampleNodes: readonly PlanNode[] = [
   { id: rootId, kind: 'root', title: 'Root', draft: false, status: 'running' },
   { id: aId, kind: 'work', title: 'Active Work', draft: false, status: 'running', folded: true },
   { id: archId, kind: 'work', title: 'Archived Work', draft: false, status: 'archived', folded: true },
 ];
 
-const sampleEdges: readonly CaseEdge[] = [
-  { id: asCaseEdgeId('e1'), from: rootId, to: aId, kind: 'branch', draft: false },
-  { id: asCaseEdgeId('e2'), from: rootId, to: archId, kind: 'branch', draft: false },
+const sampleEdges: readonly PlanEdge[] = [
+  { id: asPlanEdgeId('e1'), from: rootId, to: aId, kind: 'branch', draft: false },
+  { id: asPlanEdgeId('e2'), from: rootId, to: archId, kind: 'branch', draft: false },
 ];
 
-describe('layoutCaseGraph', () => {
+describe('layoutPlanGraph', () => {
   it('hides archived nodes and their edges by default, and includes them when showArchived=true', () => {
-    const hidden = layoutCaseGraph(sampleNodes, sampleEdges);
+    const hidden = layoutPlanGraph(sampleNodes, sampleEdges);
     expect(hidden.coords.has(aId)).toBe(true);
     expect(hidden.coords.has(archId)).toBe(false);
     expect(hidden.renderEdges.map((e) => e.to)).toEqual([aId]);
 
-    const shown = layoutCaseGraph(sampleNodes, sampleEdges, { showArchived: true });
+    const shown = layoutPlanGraph(sampleNodes, sampleEdges, { showArchived: true });
     expect(shown.coords.has(archId)).toBe(true);
     expect(shown.renderEdges).toHaveLength(2);
   });
 
   it('applies manualPositions overrides and expands canvas bounds accordingly', () => {
-    const layout = layoutCaseGraph(sampleNodes, sampleEdges, {
+    const layout = layoutPlanGraph(sampleNodes, sampleEdges, {
       manualPositions: {
         [aId]: { x: 900, y: 700 },
       },

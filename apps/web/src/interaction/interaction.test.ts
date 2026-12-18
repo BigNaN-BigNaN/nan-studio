@@ -248,43 +248,43 @@ describe('resolveContextTarget (canvas targets)', () => {
     expect(resolveContextTarget(createMockElement({}))).toEqual({ kind: 'global' });
   });
 
-  it('resolves case-subnode > case-node > case-pane by specificity', () => {
-    const casePane = createMockElement({ attrs: { 'data-cm-type': 'case-pane' } });
-    const caseNode = createMockElement({
-      attrs: { 'data-cm-type': 'case-node', 'data-cm-id': 'cn-1' },
-      parent: casePane,
+  it('resolves plan-subnode > plan-node > plan-pane by specificity', () => {
+    const planPane = createMockElement({ attrs: { 'data-cm-type': 'plan-pane' } });
+    const planNode = createMockElement({
+      attrs: { 'data-cm-type': 'plan-node', 'data-cm-id': 'cn-1' },
+      parent: planPane,
     });
     const subnodeWithWork = createMockElement({
       attrs: {
-        'data-cm-type': 'case-subnode',
+        'data-cm-type': 'plan-subnode',
         'data-cm-id': 'sub-1',
         'data-cm-work-id': 'work-9',
       },
-      parent: caseNode,
+      parent: planNode,
     });
     const subnodeWithoutWork = createMockElement({
       attrs: {
-        'data-cm-type': 'case-subnode',
+        'data-cm-type': 'plan-subnode',
         'data-cm-node-id': 'sub-2',
-        'data-cm-case-node-id': 'cn-explicit',
+        'data-cm-plan-node-id': 'cn-explicit',
       },
-      parent: casePane,
+      parent: planPane,
     });
     const leafInsideSubnode = createMockElement({ parent: subnodeWithWork });
-    const leafInsideNode = createMockElement({ parent: caseNode });
-    const leafInsidePane = createMockElement({ parent: casePane });
+    const leafInsideNode = createMockElement({ parent: planNode });
+    const leafInsidePane = createMockElement({ parent: planPane });
 
-    expect(resolveContextTarget(leafInsidePane)).toEqual({ kind: 'case-pane' });
-    expect(resolveContextTarget(leafInsideNode)).toEqual({ kind: 'case-node', nodeId: 'cn-1' });
+    expect(resolveContextTarget(leafInsidePane)).toEqual({ kind: 'plan-pane' });
+    expect(resolveContextTarget(leafInsideNode)).toEqual({ kind: 'plan-node', nodeId: 'cn-1' });
     expect(resolveContextTarget(leafInsideSubnode)).toEqual({
-      kind: 'case-subnode',
-      caseNodeId: 'cn-1',
+      kind: 'plan-subnode',
+      planNodeId: 'cn-1',
       nodeId: 'sub-1',
       workId: 'work-9',
     });
     expect(resolveContextTarget(subnodeWithoutWork)).toEqual({
-      kind: 'case-subnode',
-      caseNodeId: 'cn-explicit',
+      kind: 'plan-subnode',
+      planNodeId: 'cn-explicit',
       nodeId: 'sub-2',
     });
   });

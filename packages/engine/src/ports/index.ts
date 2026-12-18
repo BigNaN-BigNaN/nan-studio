@@ -2,13 +2,10 @@ import type {
   AgentConfig,
   AnyEnvelope,
   AssistantInteractionMode,
-  AssistantPlan,
   AssistantPromptPreview,
   AssistMode,
   Attachment,
   BlobRef,
-  CaseBrief,
-  CaseNodeMergeStatus,
   CompileEnv,
   DiffFileResult,
   DiffQuery,
@@ -29,6 +26,9 @@ import type {
   NodeId,
   NodeOutput,
   PermissionPolicy,
+  PlanBrief,
+  PlanNodeMergeStatus,
+  PlanProposal,
   PromptContributionNode,
   RequestId,
   Result,
@@ -302,13 +302,13 @@ export interface AssistantNodeSummaryItem {
   readonly draft: boolean;
   readonly goal?: string;
   readonly stepProgress?: string;
-  readonly mergeStatus?: CaseNodeMergeStatus;
+  readonly mergeStatus?: PlanNodeMergeStatus;
   readonly mergeConflictFiles?: readonly string[];
 }
 
 export interface AssistantGitContext {
   readonly currentBranch?: string;
-  readonly caseBranch?: string;
+  readonly planBranch?: string;
   readonly targetBranch?: string;
   readonly executionMode?: 'inherit' | 'target_direct';
   readonly ahead?: number;
@@ -321,7 +321,7 @@ export interface AssistantGitContext {
 }
 
 export interface AssistantContext {
-  readonly caseId: string;
+  readonly planId: string;
   readonly prompt: string;
   readonly images?: readonly Attachment[];
   readonly scope:
@@ -334,7 +334,7 @@ export interface AssistantContext {
   readonly workTypeId?: string;
   readonly settings?: WorkExecutionSettings;
   readonly leaseMounted?: boolean;
-  readonly brief?: CaseBrief;
+  readonly brief?: PlanBrief;
   readonly hasTimeline?: boolean;
   readonly hasDraftNodes?: boolean;
   readonly hasWaitNodes?: boolean;
@@ -360,7 +360,7 @@ export interface AssistantRuntimeConfig {
 }
 
 export interface AssistantPlanner {
-  propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<AssistantPlan, StudioError>>;
+  propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<PlanProposal, StudioError>>;
   previewPrompt?(ctx: Omit<AssistantContext, 'executeFormalTurn'>): AssistantPromptPreview;
   resolveRuntimeConfig?(opts?: {
     readonly workspaceId?: WorkspaceId;

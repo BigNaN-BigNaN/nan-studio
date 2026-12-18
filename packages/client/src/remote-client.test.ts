@@ -1,12 +1,12 @@
 import type {
   AnyEnvelope,
   BlobRef,
-  CaseId,
   ConfigKind,
   DispatchAck,
   FederatedCommand,
   FederatedNodeId,
   HelloResponse,
+  PlanId,
   RunId,
   StreamFrame,
   StreamId,
@@ -608,7 +608,7 @@ describe('RemoteStudioClient', () => {
     const workId = asWorkId('w_1');
     const runId = 'r_1' as RunId;
     const leaseId = asLeaseId('l_1');
-    const caseId = 'c_1' as CaseId;
+    const planId = 'p_1' as PlanId;
     const turnId = asTurnId('t_1');
     const streamId = asStreamId('work:w_1');
     const wsId = asWorkspaceId('ws_1');
@@ -620,8 +620,8 @@ describe('RemoteStudioClient', () => {
     await client.listRuns();
     await client.getLease(leaseId);
     await client.listLeases();
-    await client.getCase(caseId);
-    await client.listCases();
+    await client.getPlan(planId);
+    await client.listPlans();
     await client.getTranscript(turnId);
     await client.getInbox();
     await client.getStreamEvents(streamId, 5);
@@ -680,8 +680,8 @@ describe('RemoteStudioClient', () => {
       'GET /api/runs',
       'GET /api/leases/l_1',
       'GET /api/leases',
-      'GET /api/cases/c_1',
-      'GET /api/cases',
+      'GET /api/plans/p_1',
+      'GET /api/plans',
       'GET /api/turns/t_1/transcript',
       'GET /api/inbox',
       'GET /api/streams/work%3Aw_1/events?afterSeq=5',

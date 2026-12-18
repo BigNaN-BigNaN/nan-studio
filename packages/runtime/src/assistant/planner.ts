@@ -11,13 +11,13 @@ import type {
   AssistantDecisionOption,
   AssistantDecisionQuestion,
   AssistantInteractionMode,
-  AssistantPlan,
   AssistantPromptPreview,
   AssistantStep,
   AssistMode,
   EngineId,
   EngineStatus,
   PermissionPolicy,
+  PlanProposal,
   Result,
   StudioError,
   WorkExecutionSettings,
@@ -107,11 +107,11 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
     case 'propose_join':
       return typeof step['title'] === 'string' && Array.isArray(step['dependsOn']);
     case 'propose_patch_node':
-      return typeof step['caseNodeId'] === 'string';
+      return typeof step['planNodeId'] === 'string';
     case 'propose_remove_node':
-      return typeof step['caseNodeId'] === 'string';
+      return typeof step['planNodeId'] === 'string';
     case 'propose_fork_alternative':
-      return typeof step['caseNodeId'] === 'string' && typeof step['title'] === 'string';
+      return typeof step['planNodeId'] === 'string' && typeof step['title'] === 'string';
     case 'spawn_work':
       return (
         typeof step['title'] === 'string' &&
@@ -142,7 +142,7 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
     case 'suggest_land':
       return (
         (typeof step['leaseId'] === 'string' && step['leaseId'].trim().length > 0) ||
-        (typeof step['caseNodeId'] === 'string' && step['caseNodeId'].trim().length > 0)
+        (typeof step['planNodeId'] === 'string' && step['planNodeId'].trim().length > 0)
       );
     case 'draft_lite_flow':
       return (
@@ -174,7 +174,7 @@ function extractJsonCandidates(rawText: string): readonly string[] {
   return candidates;
 }
 
-export function parseAssistantPlan(
+export function parsePlanProposal(
   rawText: string,
   opts?: {
     readonly branchAssist?: AssistMode;
@@ -183,7 +183,7 @@ export function parseAssistantPlan(
     readonly interactionMode?: AssistantInteractionMode;
     readonly anchorNodeId?: string;
   },
-): AssistantPlan {
+): PlanProposal {
   const anchorId = opts?.anchorNodeId?.trim() || undefined;
   const isPlanNode = opts?.interactionMode === 'plan_node' || Boolean(anchorId);
   const effectiveTopologyEditAssist: AssistMode = isPlanNode ? 'off' : (opts?.topologyEditAssist ?? 'off');
@@ -349,7 +349,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       if (ctx.gitContext) {
         const gc = ctx.gitContext;
         nodeDetails.push(
-          `分支上下文：current=${gc.currentBranch ?? '-'} | case=${gc.caseBranch ?? '-'} | target=${gc.targetBranch ?? '-'} | mode=${gc.executionMode ?? 'inherit'}`,
+          `分支上下文：current=${gc.currentBranch ?? '-'} | plan=${gc.planBranch ?? '-'} | target=${gc.targetBranch ?? '-'} | mode=${gc.executionMode ?? 'inherit'}`,
         );
       }
       return {
@@ -387,7 +387,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const isSubNode = interactionMode === 'plan_node' && ctx.anchorNode;
     const sessionKey =
       ctx.sessionKey ??
-      (isSubNode ? `assistant_${ctx.caseId}_${ctx.anchorNode!.id}` : `assistant_${ctx.caseId}`);
+      (isSubNode ? `assistant_${ctx.planId}_${ctx.anchorNode!.id}` : `assistant_${ctx.planId}`);
     const currentDigest = this.buildSessionDigest(ctx, interactionMode, workTypeId, settings);
     const prevDigest = this.lastSessionDigestByKey.get(sessionKey);
     this.lastSessionDigestByKey.set(sessionKey, currentDigest);
@@ -523,7 +523,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     });
 
     return assembleAssistantPrompt({
-      caseId: ctx.caseId,
+      planId: ctx.planId,
       workTypeId,
       ...(workType ? { workType } : {}),
       snapshot: facetSnapshot,
@@ -538,7 +538,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     });
   }
 
-  async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<AssistantPlan, StudioError>> {
+  async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<PlanProposal, StudioError>> {
     const snap = this.getSnapshot();
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const customOrch = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
@@ -627,7 +627,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     }
 
     const isPlanNode = interactionMode === 'plan_node';
-    const parsed = parseAssistantPlan(outcome.finalText, {
+    const parsed = parsePlanProposal(outcome.finalText, {
       branchAssist: mergedSettings.branchAssist,
       joinAssist: mergedSettings.joinAssist,
       topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),

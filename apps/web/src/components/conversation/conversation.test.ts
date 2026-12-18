@@ -1,5 +1,5 @@
 import type { Part, StreamFrame } from '@nan-studio/protocol';
-import { asCaseId, asTurnId } from '@nan-studio/protocol';
+import { asPlanId, asTurnId } from '@nan-studio/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -236,9 +236,9 @@ describe('conversation rendering helpers', () => {
     expect(html).toContain('请看这张图');
   });
 
-  it('folds Case prompt Context JSON wrapper in UserBubble cleanly', () => {
+  it('folds Plan prompt Context JSON wrapper in UserBubble cleanly', () => {
     const wrapped = [
-      'Case case-mxrjbh60 prompt:',
+      'Plan plan-mxrjbh60 prompt:',
       '两个工作完成了是不是可以合回主线了',
       'Context:',
       '{"brief":{"title":"优化工作台"},"nodeCount":3}',
@@ -248,7 +248,7 @@ describe('conversation rendering helpers', () => {
     );
     expect(html).toContain('两个工作完成了是不是可以合回主线了');
     expect(html).toContain('上下文快照');
-    expect(html).not.toContain('Case case-mxrjbh60 prompt:');
+    expect(html).not.toContain('Plan plan-mxrjbh60 prompt:');
   });
 
   it('parses Orchestrator fenced JSON reply + propose_branch steps into readable Markdown and action cards', () => {
@@ -299,7 +299,7 @@ describe('conversation rendering helpers', () => {
           session: 'resumed',
           status: 'completed',
           model: 'gemini-4-neon-medium',
-          origin: { kind: 'assistant', caseId: asCaseId('case-1') },
+          origin: { kind: 'assistant', planId: asPlanId('plan-1') },
           permission: { mode: 'ask' },
           startedAtMs: 1,
           endedAtMs: 2,

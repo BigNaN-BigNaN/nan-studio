@@ -119,7 +119,7 @@ name: 平台问答与只读咨询规范
 kind: prompt
 ---
 当回答平台问答或只读咨询时：
-- 准确解释工作流（Work）、FlowIR、轻量流（Lite Flow）、单聊会话（AgentRun）、Worktree 租约（Lease）、工作规划图（Case）与多机联邦（Hub）的机制。
+- 准确解释工作流（Work）、FlowIR、轻量流（Lite Flow）、单聊会话（AgentRun）、Worktree 租约（Lease）、工作规划图（Plan）与多机联邦（Hub）的机制。
 - 只读问答阶段严禁写入配置文件或修改业务仓库代码；需要创建或修改配置时，先核实工作区现状再输出清晰方案。
 `,
     'orchestrator-agent-planning': `---
@@ -299,12 +299,12 @@ kind: prompt
   - **仅允许从当前锚点往下追加**：允许 \`propose_branch\`、\`propose_join\`、\`arm_wait\`、\`reply\`、\`request_human\`；**严禁**输出 \`propose_patch_node\` / \`propose_remove_node\` / \`propose_fork_alternative\` 等改删既有节点步骤，严禁改动其他分支拓扑。
   - **挂载范围与名册约束**：\`propose_branch\` 的 \`parentNodeId\` 仅可省略（默认挂到当前锚点）或填当前锚点 ID / 本轮同批次下游 \`tempId\`；\`propose_join\` 的 \`dependsOn\` 仅限当前锚点及本轮新建下游 \`tempId\`；若「可用执行资源」无业务智能体且无轻度流，严禁输出 \`propose_branch\`，应提示去「对话」找 \`studio-guide\` 建人。
 `,
-    'orchestrator-case-topology': `---
+    'orchestrator-plan-topology': `---
 schemaVersion: 1
-name: Case 拓扑规划原则
+name: Plan 拓扑规划原则
 kind: prompt
 ---
-当在工作规划图（Case）中规划或扩展多节点拓扑时，必须遵守以下执行语义与防错约束：
+当在工作规划图（Plan）中规划或扩展多节点拓扑时，必须遵守以下执行语义与防错约束：
 - **拓扑执行语义**：同属一个父节点的多条 \`propose_branch\`（兄弟分支）在确认后会**同时并发启动**；通过 \`parentNodeId\` 挂在另一条工作节点下游的子分支会**自动等待上游父节点完成（并行模式下待其合入规划分支）后再启动**，并继承上游节点交付摘要。
 - **严禁把存在先后依赖的步骤拆成并行分支**：例如「先出方案/AC 规格」与「依据确认后的方案实现代码」存在强前置依赖，**禁止**同时挂成两条并列 \`propose_branch\` 让下游盲跑；正确做法二选一：
   1. **优先收拢为 1 条分支 + 轻度流（\`flowId\`）**：检查环境名册中已有的轻度流（Flows），若存在匹配的串联/审查流程，优先在 \`propose_branch\` 上显式指定 \`flowId\`，用单条 Work + 单个 Worktree 在流内串联传递上下文；

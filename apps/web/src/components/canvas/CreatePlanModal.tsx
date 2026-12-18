@@ -1,23 +1,23 @@
 import type {
   AssistMode,
   CanvasIsolation,
-  CaseId,
   GatePolicy,
   LandingMode,
   LockPolicy,
+  PlanId,
   WorkExecutionSettings,
   WorkspaceConfig,
   WorkspaceId,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
-import { asCaseId, DEFAULT_WORK_EXECUTION_SETTINGS } from '@nan-studio/protocol';
+import { asPlanId, DEFAULT_WORK_EXECUTION_SETTINGS } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 
-export interface CreateCaseModalProps {
+export interface CreatePlanModalProps {
   readonly open: boolean;
   readonly onClose: () => void;
-  readonly onCreated: (caseId: CaseId) => void;
+  readonly onCreated: (planId: PlanId) => void;
 }
 
 const LAYER_LABELS: Record<string, string> = {
@@ -26,8 +26,8 @@ const LAYER_LABELS: Record<string, string> = {
   builtin: '内置',
 };
 
-export function CreateCaseModal({ open, onClose, onCreated }: CreateCaseModalProps) {
-  const { config, activeWorkspaceId, cases, dispatchResult } = useStudio();
+export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalProps) {
+  const { config, activeWorkspaceId, plans, dispatchResult } = useStudio();
 
   const workTypes = useMemo<readonly WorkTypeConfig[]>(
     () =>
@@ -95,21 +95,21 @@ export function CreateCaseModal({ open, onClose, onCreated }: CreateCaseModalPro
   };
 
   const handleSubmit = async () => {
-    const cleanTitle = title.trim() || `工作规划 ${cases.length + 1}`;
+    const cleanTitle = title.trim() || `工作规划 ${plans.length + 1}`;
     const cleanGoal = goal.trim() || cleanTitle;
     const requiredLocks = locksText
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const cid = asCaseId(`case-${Date.now().toString(36)}`);
+    const cid = asPlanId(`plan-${Date.now().toString(36)}`);
     setSubmitting(true);
     setErrorMsg(null);
     try {
       const ws = workspaces.find((w) => w.id === workspaceId);
       const res = await dispatchResult({
-        type: 'case.create',
-        caseId: cid,
+        type: 'plan.create',
+        planId: cid,
         scope: ws ? { kind: 'workspace', workspaceId: ws.id as WorkspaceId } : { kind: 'global' },
         ...(ws ? { defaultWorkspaceId: ws.id as WorkspaceId } : {}),
         title: cleanTitle,
@@ -133,9 +133,9 @@ export function CreateCaseModal({ open, onClose, onCreated }: CreateCaseModalPro
   };
 
   return (
-    <div className="modal-backdrop" data-testid="create-case-modal">
+    <div className="modal-backdrop" data-testid="create-plan-modal">
       <button type="button" className="modal-scrim-btn" aria-label="关闭弹窗" onClick={onClose} />
-      <div className="card col create-case-modal">
+      <div className="card col create-plan-modal">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="col" style={{ gap: 2 }}>
             <span className="section-title">新建工作规划图</span>
@@ -181,11 +181,11 @@ export function CreateCaseModal({ open, onClose, onCreated }: CreateCaseModalPro
           </div>
         </div>
 
-        <div className="create-case-form-grid">
+        <div className="create-plan-form-grid">
           <label className="col" style={{ gap: 4 }}>
             <span className="muted">工作标题</span>
             <input
-              data-testid="create-case-title-input"
+              data-testid="create-plan-title-input"
               placeholder="例如：订单模块并发锁与缓存重构"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
@@ -208,7 +208,7 @@ export function CreateCaseModal({ open, onClose, onCreated }: CreateCaseModalPro
           <span className="muted">目标描述（将进入 Brief 槽位供助理规划）</span>
           <textarea
             rows={2}
-            data-testid="create-case-goal-input"
+            data-testid="create-plan-goal-input"
             placeholder="说明要达成的工程目标、交付边界与验收期望..."
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
@@ -351,7 +351,7 @@ export function CreateCaseModal({ open, onClose, onCreated }: CreateCaseModalPro
           <button
             type="button"
             className="btn-amber-solid"
-            data-testid="create-case-submit-btn"
+            data-testid="create-plan-submit-btn"
             disabled={submitting}
             onClick={() => void handleSubmit()}
           >

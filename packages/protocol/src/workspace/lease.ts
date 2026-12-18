@@ -1,11 +1,11 @@
-import type { CaseId, LeaseId, NodeId, RunId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import type { LeaseId, NodeId, PlanId, RunId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { StudioError } from '../kernel/error.js';
 import type { LandingStyle } from './config.js';
 
 export type LeaseOwner =
   | { readonly kind: 'work'; readonly workId: WorkId }
   | { readonly kind: 'run'; readonly runId: RunId }
-  | { readonly kind: 'case'; readonly caseId: CaseId };
+  | { readonly kind: 'plan'; readonly planId: PlanId };
 
 export type LeaseStatus =
   | 'waiting_slot'

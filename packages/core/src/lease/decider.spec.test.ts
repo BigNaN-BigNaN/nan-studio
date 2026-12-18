@@ -70,7 +70,7 @@ describe('leaseDecider (T0)', () => {
 
   it('supports target branch updates when unlocked, enforces TARGET_BRANCH_LOCKED when locked, and defaults land to merge + auto-cleanup', () => {
     const ctx = makeCtx();
-    // Unlocked branch (e.g. Case or standalone Work)
+    // Unlocked branch (e.g. Plan or standalone Work)
     let unlocked = step(
       leaseDecider.initial,
       {
@@ -194,7 +194,7 @@ describe('leaseDecider (T0)', () => {
       ).toBe(true);
     }
 
-    // Locked child Work branch under a branched Case
+    // Locked child Work branch under a branched Plan
     let locked = step(
       leaseDecider.initial,
       {
@@ -205,8 +205,8 @@ describe('leaseDecider (T0)', () => {
           owner: { kind: 'work', workId: asWorkId('w_child') },
           workspaceId: asWorkspaceId('ws1'),
           branchName: 'work/child',
-          targetBranch: 'case/root',
-          parentBranch: 'case/root',
+          targetBranch: 'plan/root',
+          parentBranch: 'plan/root',
           targetBranchLocked: true,
         },
       },
@@ -232,8 +232,8 @@ describe('leaseDecider (T0)', () => {
                 worktreePath: '/wt/child',
                 branch: 'work/child',
                 baseCommit: 'def',
-                targetBranch: 'case/root',
-                parentBranch: 'case/root',
+                targetBranch: 'plan/root',
+                parentBranch: 'plan/root',
               },
             ],
           },

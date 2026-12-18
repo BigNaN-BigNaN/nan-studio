@@ -1,9 +1,6 @@
 import { RemoteStudioClient } from '@nan-studio/client';
 import type {
   AnyCommand,
-  CaseId,
-  CaseState,
-  CaseSummary,
   CommandResult,
   ConfigSnapshotPublic,
   DispatchAck,
@@ -15,6 +12,9 @@ import type {
   InboxItem,
   LeaseId,
   LeaseSummary,
+  PlanId,
+  PlanState,
+  PlanSummary,
   RunId,
   RunSummary,
   ThemeConfig,
@@ -25,7 +25,7 @@ import type {
   WorkSummary,
   WorkspaceId,
 } from '@nan-studio/protocol';
-import { asCaseId, asRunId, asWorkId, asWorkspaceId, resolveActiveTheme } from '@nan-studio/protocol';
+import { asPlanId, asRunId, asWorkId, asWorkspaceId, resolveActiveTheme } from '@nan-studio/protocol';
 import {
   createContext,
   type ReactNode,
@@ -52,7 +52,7 @@ export type SettingsSubTab = 'workspaces' | 'engines' | 'appearance' | 'advanced
 export type AgentsSubTab = 'agents' | 'assets' | 'flows' | 'assistant';
 
 export type ActiveTaskSelection =
-  | { readonly kind: 'case'; readonly id: CaseId }
+  | { readonly kind: 'plan'; readonly id: PlanId }
   | { readonly kind: 'work'; readonly id: WorkId }
   | { readonly kind: 'chat'; readonly id: RunId }
   | null;
@@ -64,7 +64,7 @@ function parseInitialRoute(): {
   readonly agentsSubTab: AgentsSubTab;
   readonly activeTask: ActiveTaskSelection;
   readonly hasExplicitView: boolean;
-  readonly caseId: CaseId | null;
+  readonly planId: PlanId | null;
   readonly workId: WorkId | null;
   readonly runId: RunId | null;
   readonly workspaceId: WorkspaceId | null;
@@ -77,7 +77,7 @@ function parseInitialRoute(): {
       agentsSubTab: 'agents',
       activeTask: null,
       hasExplicitView: false,
-      caseId: null,
+      planId: null,
       workId: null,
       runId: null,
       workspaceId: null,
@@ -85,12 +85,12 @@ function parseInitialRoute(): {
   }
   const params = new URLSearchParams(window.location.search);
   const rawView = params.get('view');
-  const rawCase = params.get('case')?.trim();
+  const rawPlan = params.get('plan')?.trim();
   const rawWork = params.get('work')?.trim();
   const rawRun = params.get('run')?.trim();
   const rawWs = params.get('workspace')?.trim();
 
-  const caseId = rawCase ? asCaseId(rawCase) : null;
+  const planId = rawPlan ? asPlanId(rawPlan) : null;
   const workId = rawWork ? asWorkId(rawWork) : null;
   const runId = rawRun ? asRunId(rawRun) : null;
 
@@ -128,12 +128,12 @@ function parseInitialRoute(): {
     hasExplicitView = true;
   } else if (rawView === 'canvas' || rawView === 'work') {
     view = 'work';
-    if (caseId) activeTask = { kind: 'case', id: caseId };
+    if (planId) activeTask = { kind: 'plan', id: planId };
     else if (workId) activeTask = { kind: 'work', id: workId };
     hasExplicitView = true;
-  } else if (caseId) {
+  } else if (planId) {
     view = 'work';
-    activeTask = { kind: 'case', id: caseId };
+    activeTask = { kind: 'plan', id: planId };
     hasExplicitView = true;
   } else if (workId) {
     view = 'work';
@@ -152,7 +152,7 @@ function parseInitialRoute(): {
     agentsSubTab,
     activeTask,
     hasExplicitView,
-    caseId,
+    planId,
     workId,
     runId,
     workspaceId: rawWs ? asWorkspaceId(rawWs) : null,
@@ -167,7 +167,7 @@ export interface StudioContextValue {
   readonly works: readonly WorkSummary[];
   readonly runs: readonly RunSummary[];
   readonly leases: readonly LeaseSummary[];
-  readonly cases: readonly CaseSummary[];
+  readonly plans: readonly PlanSummary[];
   readonly inbox: readonly InboxItem[];
   readonly config: ConfigSnapshotPublic | null;
   readonly engines: readonly EngineStatus[];
@@ -175,15 +175,15 @@ export interface StudioContextValue {
   readonly federation: FederationStatus | null;
   readonly activeWorkspaceId: WorkspaceId | null;
   readonly activeRunId: RunId | null;
-  readonly activeCaseId: CaseId | null;
+  readonly activePlanId: PlanId | null;
   readonly activeWorkId: WorkId | null;
   readonly activeLeaseId: LeaseId | null;
-  readonly activeCase: CaseState | null;
+  readonly activePlan: PlanState | null;
   readonly activeWork: WorkState | null;
-  readonly pendingRootChatCaseId: CaseId | null;
-  readonly consumePendingRootChatCaseId: () => void;
+  readonly pendingRootChatPlanId: PlanId | null;
+  readonly consumePendingRootChatPlanId: () => void;
   readonly activeTask: ActiveTaskSelection;
-  readonly fromCaseId: CaseId | null;
+  readonly fromPlanId: PlanId | null;
   readonly settingsSubTab: SettingsSubTab;
   readonly agentsSubTab: AgentsSubTab;
   readonly activeTheme: ThemeConfig;
@@ -197,14 +197,14 @@ export interface StudioContextValue {
   selectWorkspace(workspaceId: WorkspaceId | null): Promise<boolean>;
   selectRun(runId: RunId | null): void;
   openTask(task: ActiveTaskSelection): void;
-  openCase(caseId: CaseId, opts?: { readonly openRootChat?: boolean }): void;
-  openWork(workId: WorkId, opts?: { readonly fromCaseId?: CaseId | null }): void;
+  openPlan(planId: PlanId, opts?: { readonly openRootChat?: boolean }): void;
+  openWork(workId: WorkId, opts?: { readonly fromPlanId?: PlanId | null }): void;
   openChatRun(runId?: RunId | null): void;
-  selectCase(caseId: CaseId | null): void;
+  selectPlan(planId: PlanId | null): void;
   selectWork(workId: WorkId | null): void;
   selectLease(leaseId: LeaseId | null): void;
   openInCanvas(opts: {
-    readonly caseId?: CaseId;
+    readonly planId?: PlanId;
     readonly workId?: WorkId;
     readonly leaseId?: LeaseId;
   }): void;
@@ -212,7 +212,7 @@ export interface StudioContextValue {
   dispatchResult(cmd: AnyCommand): Promise<CommandResult<DispatchAck>>;
   deleteRun(runId: RunId): Promise<CommandResult<void>>;
   deleteWork(workId: WorkId): Promise<CommandResult<void>>;
-  deleteCase(caseId: CaseId): Promise<CommandResult<void>>;
+  deletePlan(planId: PlanId): Promise<CommandResult<void>>;
   probeEngines(force?: boolean): Promise<readonly EngineStatus[]>;
   refreshEngineModels(engineId: EngineId): Promise<EngineModelsResult | null>;
   reloadConfig(): Promise<void>;
@@ -239,7 +239,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [works, setWorks] = useState<readonly WorkSummary[]>([]);
   const [runs, setRuns] = useState<readonly RunSummary[]>([]);
   const [leases, setLeases] = useState<readonly LeaseSummary[]>([]);
-  const [cases, setCases] = useState<readonly CaseSummary[]>([]);
+  const [plans, setPlans] = useState<readonly PlanSummary[]>([]);
   const [inbox, setInbox] = useState<readonly InboxItem[]>([]);
   const [config, setConfig] = useState<ConfigSnapshotPublic | null>(null);
   const [engines, setEngines] = useState<readonly EngineStatus[]>([]);
@@ -250,41 +250,41 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(initialRoute.settingsSubTab);
   const [agentsSubTab, setAgentsSubTab] = useState<AgentsSubTab>(initialRoute.agentsSubTab);
   const [activeTask, setActiveTask] = useState<ActiveTaskSelection>(initialRoute.activeTask);
-  const [fromCaseId, setFromCaseId] = useState<CaseId | null>(null);
+  const [fromPlanId, setFromPlanId] = useState<PlanId | null>(null);
 
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<WorkspaceId | null>(initialRoute.workspaceId);
   const [activeRunId, setActiveRunId] = useState<RunId | null>(initialRoute.runId);
-  const [activeCaseId, setActiveCaseId] = useState<CaseId | null>(initialRoute.caseId);
+  const [activePlanId, setActivePlanId] = useState<PlanId | null>(initialRoute.planId);
   const [activeWorkId, setActiveWorkId] = useState<WorkId | null>(initialRoute.workId);
   const [activeLeaseId, setActiveLeaseId] = useState<LeaseId | null>(null);
-  const [activeCase, setActiveCase] = useState<CaseState | null>(null);
+  const [activePlan, setActivePlan] = useState<PlanState | null>(null);
   const [activeWork, setActiveWork] = useState<WorkState | null>(null);
-  const [pendingRootChatCaseId, setPendingRootChatCaseId] = useState<CaseId | null>(null);
+  const [pendingRootChatPlanId, setPendingRootChatPlanId] = useState<PlanId | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => getSystemPrefersDark());
   const worksFetchSeqRef = useRef(0);
   const runsFetchSeqRef = useRef(0);
-  const casesFetchSeqRef = useRef(0);
-  const activeCaseIdRef = useRef<CaseId | null>(activeCaseId);
-  activeCaseIdRef.current = activeCaseId;
+  const plansFetchSeqRef = useRef(0);
+  const activePlanIdRef = useRef<PlanId | null>(activePlanId);
+  activePlanIdRef.current = activePlanId;
   const activeWorkIdRef = useRef<WorkId | null>(activeWorkId);
   activeWorkIdRef.current = activeWorkId;
-  const activeCaseFetchSeqRef = useRef(0);
+  const activePlanFetchSeqRef = useRef(0);
   const activeWorkFetchSeqRef = useRef(0);
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const refreshQueuedRef = useRef(false);
 
-  const consumePendingRootChatCaseId = useCallback(() => {
-    setPendingRootChatCaseId(null);
+  const consumePendingRootChatPlanId = useCallback(() => {
+    setPendingRootChatPlanId(null);
   }, []);
 
   const openTask = useCallback((task: ActiveTaskSelection) => {
     explicitRouteRef.current = true;
     setActiveTask(task);
-    setFromCaseId(null);
-    if (task?.kind === 'case') {
-      activeCaseIdRef.current = task.id;
-      activeCaseFetchSeqRef.current += 1;
-      setActiveCaseId(task.id);
+    setFromPlanId(null);
+    if (task?.kind === 'plan') {
+      activePlanIdRef.current = task.id;
+      activePlanFetchSeqRef.current += 1;
+      setActivePlanId(task.id);
     } else if (task?.kind === 'work') {
       activeWorkIdRef.current = task.id;
       activeWorkFetchSeqRef.current += 1;
@@ -295,22 +295,22 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     setViewState('work');
   }, []);
 
-  const openCase = useCallback(
-    (caseId: CaseId, opts?: { readonly openRootChat?: boolean }) => {
+  const openPlan = useCallback(
+    (planId: PlanId, opts?: { readonly openRootChat?: boolean }) => {
       if (opts?.openRootChat) {
-        setPendingRootChatCaseId(caseId);
+        setPendingRootChatPlanId(planId);
       }
-      openTask({ kind: 'case', id: caseId });
+      openTask({ kind: 'plan', id: planId });
     },
     [openTask],
   );
 
-  const openWork = useCallback((workId: WorkId, opts?: { readonly fromCaseId?: CaseId | null }) => {
+  const openWork = useCallback((workId: WorkId, opts?: { readonly fromPlanId?: PlanId | null }) => {
     explicitRouteRef.current = true;
     activeWorkIdRef.current = workId;
     activeWorkFetchSeqRef.current += 1;
     setActiveWorkId(workId);
-    setFromCaseId(opts?.fromCaseId ?? null);
+    setFromPlanId(opts?.fromPlanId ?? null);
     setActiveTask({ kind: 'work', id: workId });
     setViewState('work');
   }, []);
@@ -318,7 +318,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const openChatRun = useCallback(
     (runId?: RunId | null) => {
       explicitRouteRef.current = true;
-      setFromCaseId(null);
+      setFromPlanId(null);
       if (runId) {
         setActiveRunId(runId);
         setActiveTask({ kind: 'chat', id: runId });
@@ -363,14 +363,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         return;
       }
       if (target === 'canvas') {
-        if (activeCaseId) setActiveTask({ kind: 'case', id: activeCaseId });
+        if (activePlanId) setActiveTask({ kind: 'plan', id: activePlanId });
         else if (activeWorkId) setActiveTask({ kind: 'work', id: activeWorkId });
         setViewState('work');
         return;
       }
       setViewState(target);
     },
-    [activeRunId, activeCaseId, activeWorkId],
+    [activeRunId, activePlanId, activeWorkId],
   );
 
   useEffect(() => subscribeSystemColorScheme(setSystemPrefersDark), []);
@@ -410,12 +410,12 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
       const wSeq = ++worksFetchSeqRef.current;
       const rSeq = ++runsFetchSeqRef.current;
-      const cSeq = ++casesFetchSeqRef.current;
+      const cSeq = ++plansFetchSeqRef.current;
       const [wRes, rRes, lRes, cRes, iRes, cfgRes, engRes] = await Promise.all([
         c.listWorks(),
         c.listRuns(),
         c.listLeases(),
-        c.listCases(),
+        c.listPlans(),
         c.getInbox(),
         c.getConfigSnapshot(),
         c.listEngines(false),
@@ -424,7 +424,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       const nextWorks = wRes.ok ? wRes.value : [];
       const nextRuns = rRes.ok ? rRes.value : [];
       const nextLeases = lRes.ok ? lRes.value : [];
-      const nextCases = cRes.ok ? cRes.value : [];
+      const nextPlans = cRes.ok ? cRes.value : [];
       const nextInbox = iRes.ok ? iRes.value : [];
 
       if (wRes.ok && wSeq === worksFetchSeqRef.current) {
@@ -445,11 +445,11 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           prev && nextLeases.some((l) => l.id === prev) ? prev : (nextLeases[0]?.id ?? null),
         );
       }
-      if (cRes.ok && cSeq === casesFetchSeqRef.current) {
-        setCases(nextCases);
-        const preferredCase = nextCases.find((cs) => cs.status === 'active') ?? nextCases[0];
-        setActiveCaseId((prev) =>
-          prev && nextCases.some((cs) => cs.id === prev) ? prev : (preferredCase?.id ?? null),
+      if (cRes.ok && cSeq === plansFetchSeqRef.current) {
+        setPlans(nextPlans);
+        const preferredPlan = nextPlans.find((cs) => cs.status === 'active') ?? nextPlans[0];
+        setActivePlanId((prev) =>
+          prev && nextPlans.some((cs) => cs.id === prev) ? prev : (preferredPlan?.id ?? null),
         );
       }
       if (iRes.ok) setInbox(nextInbox);
@@ -471,7 +471,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
             setViewState('settings');
           } else {
             const unified = buildUnifiedTaskItems({
-              cases: nextCases,
+              plans: nextPlans,
               works: nextWorks,
               runs: nextRuns,
               inbox: nextInbox,
@@ -482,9 +482,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
               grouped.waiting[0] ?? grouped.pinned[0] ?? grouped.active[0] ?? grouped.waitingRule[0] ?? null;
             setViewState('home');
             if (firstLanding) {
-              if (firstLanding.kind === 'case') {
-                setActiveCaseId(firstLanding.id);
-                setActiveTask({ kind: 'case', id: firstLanding.id });
+              if (firstLanding.kind === 'plan') {
+                setActivePlanId(firstLanding.id);
+                setActiveTask({ kind: 'plan', id: firstLanding.id });
               } else if (firstLanding.kind === 'work') {
                 setActiveWorkId(firstLanding.id);
                 setActiveTask({ kind: 'work', id: firstLanding.id });
@@ -497,10 +497,10 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         } else if (!appliedRawViewTaskRef.current && !initialRoute.activeTask) {
           appliedRawViewTaskRef.current = true;
           if (initialRoute.rawView === 'canvas') {
-            const preferredCase = nextCases.find((cs) => cs.status === 'active') ?? nextCases[0];
-            if (preferredCase) {
-              setActiveCaseId(preferredCase.id);
-              setActiveTask({ kind: 'case', id: preferredCase.id });
+            const preferredPlan = nextPlans.find((cs) => cs.status === 'active') ?? nextPlans[0];
+            if (preferredPlan) {
+              setActivePlanId(preferredPlan.id);
+              setActiveTask({ kind: 'plan', id: preferredPlan.id });
             }
           } else if (initialRoute.rawView === 'chat') {
             const preferredChat = nextRuns.find((r) => r.origin.kind === 'chat') ?? nextRuns[0];
@@ -527,16 +527,16 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   );
 
   const refreshActiveDetails = useCallback(
-    async (c: RemoteStudioClient, cid: CaseId | null, wid: WorkId | null) => {
-      const caseTask = (async () => {
-        const seq = ++activeCaseFetchSeqRef.current;
+    async (c: RemoteStudioClient, cid: PlanId | null, wid: WorkId | null) => {
+      const planTask = (async () => {
+        const seq = ++activePlanFetchSeqRef.current;
         if (!cid) {
-          setActiveCase(null);
+          setActivePlan(null);
           return;
         }
-        const cr = await c.getCase(cid);
-        if (seq !== activeCaseFetchSeqRef.current || activeCaseIdRef.current !== cid) return;
-        setActiveCase(cr.ok ? cr.value : null);
+        const cr = await c.getPlan(cid);
+        if (seq !== activePlanFetchSeqRef.current || activePlanIdRef.current !== cid) return;
+        setActivePlan(cr.ok ? cr.value : null);
       })();
 
       const workTask = (async () => {
@@ -550,7 +550,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         setActiveWork(wr.ok ? wr.value : null);
       })();
 
-      await Promise.all([caseTask, workTask]);
+      await Promise.all([planTask, workTask]);
     },
     [],
   );
@@ -568,7 +568,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           if (!c) return;
           await loadSnapshot(c);
           if (clientRef.current !== c) return;
-          await refreshActiveDetails(c, activeCaseIdRef.current, activeWorkIdRef.current);
+          await refreshActiveDetails(c, activePlanIdRef.current, activeWorkIdRef.current);
         } while (refreshQueuedRef.current);
       } finally {
         refreshInFlightRef.current = null;
@@ -623,13 +623,13 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         }),
       );
       unsubs.push(
-        c.subscribeList('cases', () => {
-          const cSeq = ++casesFetchSeqRef.current;
-          void c.listCases().then((r) => {
-            if (!cancelled && r.ok && cSeq === casesFetchSeqRef.current) {
-              setCases(r.value);
+        c.subscribeList('plans', () => {
+          const cSeq = ++plansFetchSeqRef.current;
+          void c.listPlans().then((r) => {
+            if (!cancelled && r.ok && cSeq === plansFetchSeqRef.current) {
+              setPlans(r.value);
               const preferred = r.value.find((cs) => cs.status === 'active') ?? r.value[0];
-              setActiveCaseId((prev) =>
+              setActivePlanId((prev) =>
                 prev && r.value.some((cs) => cs.id === prev) ? prev : (preferred?.id ?? null),
               );
             }
@@ -669,8 +669,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   useEffect(() => {
     const c = clientRef.current;
     if (!c || authRequired) return;
-    void refreshActiveDetails(c, activeCaseId, activeWorkId);
-  }, [activeCaseId, activeWorkId, authRequired, refreshActiveDetails]);
+    void refreshActiveDetails(c, activePlanId, activeWorkId);
+  }, [activePlanId, activeWorkId, authRequired, refreshActiveDetails]);
 
   const dispatchResult = useCallback(
     async (cmd: AnyCommand): Promise<CommandResult<DispatchAck>> => {
@@ -737,31 +737,31 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     [refresh],
   );
 
-  const deleteCase = useCallback(
-    async (caseId: CaseId): Promise<CommandResult<void>> => {
+  const deletePlan = useCallback(
+    async (planId: PlanId): Promise<CommandResult<void>> => {
       const c = clientRef.current;
-      if (!c?.deleteCase) {
+      if (!c?.deletePlan) {
         return { ok: false, error: { code: 'STORE_UNAVAILABLE', message: '当前客户端不支持删除规划图' } };
       }
-      const res = await c.deleteCase(caseId);
+      const res = await c.deletePlan(planId);
       if (res.ok) {
-        setCases((prev) => {
-          const remaining = prev.filter((cs) => cs.id !== caseId);
+        setPlans((prev) => {
+          const remaining = prev.filter((cs) => cs.id !== planId);
           const preferred = remaining.find((cs) => cs.status === 'active') ?? remaining[0];
-          setActiveCaseId((cur) => (cur === caseId ? (preferred?.id ?? null) : cur));
+          setActivePlanId((cur) => (cur === planId ? (preferred?.id ?? null) : cur));
           return remaining;
         });
-        setActiveCase((cur) => (cur?.id === caseId ? null : cur));
-        setActiveTask((cur) => (cur?.kind === 'case' && cur.id === caseId ? null : cur));
-        if (activeCase?.id === caseId) {
-          setActiveWork((cur) => (cur && activeCase.workIds.includes(cur.id) ? null : cur));
-          setActiveWorkId((cur) => (cur && activeCase.workIds.includes(cur) ? null : cur));
+        setActivePlan((cur) => (cur?.id === planId ? null : cur));
+        setActiveTask((cur) => (cur?.kind === 'plan' && cur.id === planId ? null : cur));
+        if (activePlan?.id === planId) {
+          setActiveWork((cur) => (cur && activePlan.workIds.includes(cur.id) ? null : cur));
+          setActiveWorkId((cur) => (cur && activePlan.workIds.includes(cur) ? null : cur));
         }
         await refresh();
       }
       return res;
     },
-    [activeCase, refresh],
+    [activePlan, refresh],
   );
 
   const selectWorkspace = useCallback(
@@ -827,14 +827,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   }, []);
 
   const openInCanvas = useCallback(
-    (opts: { readonly caseId?: CaseId; readonly workId?: WorkId; readonly leaseId?: LeaseId }) => {
+    (opts: { readonly planId?: PlanId; readonly workId?: WorkId; readonly leaseId?: LeaseId }) => {
       explicitRouteRef.current = true;
-      setFromCaseId(null);
-      if (opts.caseId !== undefined) {
-        activeCaseIdRef.current = opts.caseId;
-        activeCaseFetchSeqRef.current += 1;
-        setActiveCaseId(opts.caseId);
-        setActiveTask({ kind: 'case', id: opts.caseId });
+      setFromPlanId(null);
+      if (opts.planId !== undefined) {
+        activePlanIdRef.current = opts.planId;
+        activePlanFetchSeqRef.current += 1;
+        setActivePlanId(opts.planId);
+        setActiveTask({ kind: 'plan', id: opts.planId });
       } else if (opts.workId !== undefined) {
         activeWorkIdRef.current = opts.workId;
         activeWorkFetchSeqRef.current += 1;
@@ -861,7 +861,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         works,
         runs,
         leases,
-        cases,
+        plans,
         inbox,
         config,
         engines,
@@ -869,15 +869,15 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         federation,
         activeWorkspaceId,
         activeRunId,
-        activeCaseId,
+        activePlanId,
         activeWorkId,
         activeLeaseId,
-        activeCase,
+        activePlan,
         activeWork,
-        pendingRootChatCaseId,
-        consumePendingRootChatCaseId,
+        pendingRootChatPlanId,
+        consumePendingRootChatPlanId,
         activeTask,
-        fromCaseId,
+        fromPlanId,
         settingsSubTab,
         agentsSubTab,
         activeTheme: resolvedTheme.theme,
@@ -893,10 +893,10 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         selectWorkspace,
         selectRun: setActiveRunId,
         openTask,
-        openCase,
+        openPlan,
         openWork,
         openChatRun,
-        selectCase: setActiveCaseId,
+        selectPlan: setActivePlanId,
         selectWork: setActiveWorkId,
         selectLease: setActiveLeaseId,
         openInCanvas,
@@ -904,7 +904,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         dispatchResult,
         deleteRun,
         deleteWork,
-        deleteCase,
+        deletePlan,
         probeEngines,
         refreshEngineModels,
         reloadConfig,

@@ -204,9 +204,9 @@ export class WsGateway {
       topic === 'list:works' ||
       topic === 'list:runs' ||
       topic === 'list:leases' ||
-      topic === 'list:cases'
+      topic === 'list:plans'
     ) {
-      const kind = topic.slice(5) as 'works' | 'runs' | 'leases' | 'cases';
+      const kind = topic.slice(5) as 'works' | 'runs' | 'leases' | 'plans';
       unsub = this.engine.client.subscribeList(kind, (change) => {
         this.sendFrame(conn, frame.id, { t: 'summary', sub: frame.id, change });
       });

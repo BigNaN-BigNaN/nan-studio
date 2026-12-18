@@ -6,11 +6,11 @@ import type { Attachment } from '../kernel/blob.js';
 import {
   type AgentId,
   asRunId,
-  type CaseEdgeId,
-  type CaseId,
-  type CaseNodeId,
   type FederatedNodeId,
   type LeaseId,
+  type PlanEdgeId,
+  type PlanId,
+  type PlanNodeId,
   type RunId,
   type WorkId,
   type WorkspaceId,
@@ -19,9 +19,9 @@ import type { JsonValue } from '../kernel/json.js';
 import type { WorkStatus } from '../work/state.js';
 import type { CanvasIsolation } from '../workspace/config.js';
 
-export type CaseStatus = 'active' | 'paused' | 'done' | 'cancelled';
+export type PlanStatus = 'active' | 'paused' | 'done' | 'cancelled';
 
-export interface CaseBrief {
+export interface PlanBrief {
   readonly title: string;
   readonly goal: string;
   readonly constraints?: string;
@@ -38,7 +38,7 @@ export interface WaitArm {
   readonly attachments?: readonly Attachment[];
 }
 
-export type CaseNodeStatus =
+export type PlanNodeStatus =
   | 'draft'
   | 'pending'
   | 'waiting'
@@ -50,7 +50,7 @@ export type CaseNodeStatus =
   | 'archived'
   | 'superseded';
 
-export type CaseNodeProposal =
+export type PlanNodeProposal =
   | { readonly kind: 'remove'; readonly reason?: string; readonly proposedAtMs: number }
   | {
       readonly kind: 'patch';
@@ -70,11 +70,11 @@ export type CaseNodeProposal =
       readonly proposedAtMs: number;
     };
 
-export type CaseNodeMergeStatus = 'idle' | 'queued' | 'merging' | 'merged' | 'conflict';
+export type PlanNodeMergeStatus = 'idle' | 'queued' | 'merging' | 'merged' | 'conflict';
 
-export type CaseNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join' | 'land';
+export type PlanNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join' | 'land';
 
-export type CaseNodeExecutionMode = 'inherit' | 'target_direct';
+export type PlanNodeExecutionMode = 'inherit' | 'target_direct';
 
 export interface LandPreflightReport {
   readonly checkedAtMs: number;
@@ -93,25 +93,25 @@ export interface LandPreflightReport {
   readonly hint?: string;
 }
 
-interface CaseNodeBase {
-  readonly id: CaseNodeId;
-  readonly kind: CaseNodeKind;
+interface PlanNodeBase {
+  readonly id: PlanNodeId;
+  readonly kind: PlanNodeKind;
   readonly title: string;
   readonly goal?: string;
   readonly draft: boolean;
-  readonly status: CaseNodeStatus;
+  readonly status: PlanNodeStatus;
   readonly nodeId?: FederatedNodeId;
   readonly workspaceId?: WorkspaceId;
   readonly agentId?: AgentId;
   readonly includeGate?: boolean;
   readonly deliverySummary?: string;
   readonly artifactRefs?: readonly ArtifactTransferRef[];
-  readonly mergeStatus?: CaseNodeMergeStatus;
+  readonly mergeStatus?: PlanNodeMergeStatus;
   readonly mergedAtMs?: number;
   readonly mergeConflictFiles?: readonly string[];
-  readonly supersededBy?: CaseNodeId;
-  readonly forkedFrom?: CaseNodeId;
-  readonly pendingProposal?: CaseNodeProposal;
+  readonly supersededBy?: PlanNodeId;
+  readonly forkedFrom?: PlanNodeId;
+  readonly pendingProposal?: PlanNodeProposal;
 }
 
 export interface PendingFlowDraft {
@@ -122,34 +122,34 @@ export interface PendingFlowDraft {
   readonly proposedAtMs: number;
 }
 
-export type CaseNode =
-  | (CaseNodeBase & { readonly kind: 'root' })
-  | (CaseNodeBase & {
+export type PlanNode =
+  | (PlanNodeBase & { readonly kind: 'root' })
+  | (PlanNodeBase & {
       readonly kind: 'work';
       readonly workId?: WorkId;
       readonly flowId?: string;
-      readonly executionMode?: CaseNodeExecutionMode;
+      readonly executionMode?: PlanNodeExecutionMode;
       readonly folded: boolean;
       readonly workStatus?: WorkStatus;
       readonly stepProgress?: string;
     })
-  | (CaseNodeBase & {
+  | (PlanNodeBase & {
       readonly kind: 'run';
       readonly runId?: RunId;
     })
-  | (CaseNodeBase & {
+  | (PlanNodeBase & {
       readonly kind: 'wait';
       readonly waitArm: WaitArm;
-      readonly blocks: readonly CaseNodeId[];
+      readonly blocks: readonly PlanNodeId[];
     })
-  | (CaseNodeBase & {
+  | (PlanNodeBase & {
       readonly kind: 'join';
-      readonly dependsOn: readonly CaseNodeId[];
+      readonly dependsOn: readonly PlanNodeId[];
       readonly integrateNodeId?: FederatedNodeId;
       readonly integrateWorkspaceId?: WorkspaceId;
       readonly integrateWorkId?: WorkId;
     })
-  | (CaseNodeBase & {
+  | (PlanNodeBase & {
       readonly kind: 'land';
       readonly targetBranch?: string;
       readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
@@ -159,10 +159,10 @@ export type CaseNode =
       readonly landedAtMs?: number;
     });
 
-export interface CaseEdge {
-  readonly id: CaseEdgeId;
-  readonly from: CaseNodeId;
-  readonly to: CaseNodeId;
+export interface PlanEdge {
+  readonly id: PlanEdgeId;
+  readonly from: PlanNodeId;
+  readonly to: PlanNodeId;
   readonly kind: 'branch' | 'wait' | 'join' | 'land';
   readonly draft: boolean;
 }
@@ -173,7 +173,7 @@ export type TimelineEntry =
       readonly at: number;
       readonly text: string;
       readonly by: 'human' | 'assistant';
-      readonly anchorNodeId?: CaseNodeId;
+      readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
     }
   | {
@@ -202,7 +202,7 @@ export type TimelineEntry =
       readonly to: CanvasIsolation;
       readonly latch: IsolationLatch;
       readonly by: 'human' | 'assistant';
-      readonly activeNodeIds: readonly CaseNodeId[];
+      readonly activeNodeIds: readonly PlanNodeId[];
     }
   | {
       readonly kind: 'settings_changed';
@@ -270,13 +270,13 @@ export type AssistantStep =
     }
   | { readonly kind: 'start_work'; readonly workId: WorkId }
   | { readonly kind: 'adopt_draft'; readonly workId: WorkId; readonly edits?: { readonly goal?: string } }
-  | { readonly kind: 'arm_wait'; readonly wait: WaitArm; readonly parentNodeId?: CaseNodeId }
+  | { readonly kind: 'arm_wait'; readonly wait: WaitArm; readonly parentNodeId?: PlanNodeId }
   | {
       readonly kind: 'propose_branch';
       readonly tempId?: string;
       readonly title: string;
       readonly goal: string;
-      readonly parentNodeId?: CaseNodeId;
+      readonly parentNodeId?: PlanNodeId;
       readonly agentId?: AgentId;
       readonly flowId?: string;
       readonly includeGate?: boolean;
@@ -286,12 +286,12 @@ export type AssistantStep =
   | {
       readonly kind: 'propose_join';
       readonly title: string;
-      readonly dependsOn: readonly CaseNodeId[];
+      readonly dependsOn: readonly PlanNodeId[];
       readonly integrateNodeId?: FederatedNodeId;
     }
   | {
       readonly kind: 'propose_patch_node';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly title?: string;
       readonly goal?: string;
       readonly agentId?: AgentId;
@@ -300,12 +300,12 @@ export type AssistantStep =
     }
   | {
       readonly kind: 'propose_remove_node';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly reason?: string;
     }
   | {
       readonly kind: 'propose_fork_alternative';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly title: string;
       readonly goal?: string;
       readonly cancelOriginal?: boolean;
@@ -314,7 +314,7 @@ export type AssistantStep =
   | {
       readonly kind: 'suggest_land';
       readonly leaseId?: LeaseId;
-      readonly caseNodeId?: CaseNodeId;
+      readonly planNodeId?: PlanNodeId;
       readonly reason?: string;
     }
   | {
@@ -323,22 +323,22 @@ export type AssistantStep =
       readonly options?: readonly AssistantDecisionOption[];
       readonly questions?: readonly AssistantDecisionQuestion[];
     }
-  | { readonly kind: 'close_case'; readonly reason: string };
+  | { readonly kind: 'close_plan'; readonly reason: string };
 
-export interface AssistantPlan {
+export interface PlanProposal {
   readonly summary: string;
   readonly steps: readonly AssistantStep[];
 }
 
-export interface CaseState {
-  readonly id: CaseId;
+export interface PlanState {
+  readonly id: PlanId;
   readonly scope:
     | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
     | { readonly kind: 'global' };
-  readonly brief: CaseBrief;
-  readonly status: CaseStatus;
-  readonly nodes: readonly CaseNode[];
-  readonly edges: readonly CaseEdge[];
+  readonly brief: PlanBrief;
+  readonly status: PlanStatus;
+  readonly nodes: readonly PlanNode[];
+  readonly edges: readonly PlanEdge[];
   readonly workTypeId: string;
   readonly settings: WorkExecutionSettings;
   readonly canvasIsolation: CanvasIsolation;
@@ -359,10 +359,10 @@ export interface CaseState {
   readonly updatedAtMs: number;
 }
 
-export interface CaseSummary {
-  readonly id: CaseId;
+export interface PlanSummary {
+  readonly id: PlanId;
   readonly title: string;
-  readonly status: CaseStatus;
+  readonly status: PlanStatus;
   readonly workspaceId?: WorkspaceId;
   readonly workTypeId?: string;
   readonly canvasIsolation: CanvasIsolation;
@@ -377,18 +377,18 @@ export interface CaseSummary {
 }
 
 /**
- * Derive the isolated assistant RunId for a specific node inside a Plan/Case.
- * - Root node (or omitted anchorNodeId) maps to `assistant_<caseId>`.
- * - Any non-root node maps to `assistant_<caseId>_<nodeId>`, ensuring each node keeps
+ * Derive the isolated assistant RunId for a specific node inside a Plan.
+ * - Root node (or omitted anchorNodeId) maps to `assistant_<planId>`.
+ * - Any non-root node maps to `assistant_<planId>_<nodeId>`, ensuring each node keeps
  *   its own continuous session while remaining strictly isolated from sibling nodes.
  */
 export function makeAssistantNodeRunId(
-  caseId: CaseId,
-  anchorNodeId?: CaseNodeId | null,
-  rootNodeId?: CaseNodeId | null,
+  planId: PlanId,
+  anchorNodeId?: PlanNodeId | null,
+  rootNodeId?: PlanNodeId | null,
 ): RunId {
   if (!anchorNodeId || (rootNodeId && anchorNodeId === rootNodeId)) {
-    return asRunId(`assistant_${caseId}`);
+    return asRunId(`assistant_${planId}`);
   }
-  return asRunId(`assistant_${caseId}_${anchorNodeId}`);
+  return asRunId(`assistant_${planId}_${anchorNodeId}`);
 }

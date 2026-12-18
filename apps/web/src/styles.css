@@ -2369,7 +2369,7 @@ select.mono {
 }
 
 /* WorkType Creation Modal & Settings Contract Inspector */
-.create-case-modal {
+.create-plan-modal {
   position: relative;
   z-index: 1;
   width: min(840px, 100%);
@@ -2403,7 +2403,7 @@ select.mono {
   background: var(--accent-dim);
 }
 
-.create-case-form-grid,
+.create-plan-form-grid,
 .settings-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2475,7 +2475,7 @@ select.mono {
 
 @media (max-width: 720px) {
   .work-type-grid,
-  .create-case-form-grid,
+  .create-plan-form-grid,
   .settings-form-grid {
     grid-template-columns: 1fr;
   }
@@ -4881,7 +4881,7 @@ select.mono {
   padding: 4px 2px;
 }
 
-.case-node-chat-trigger {
+.plan-node-chat-trigger {
   position: absolute;
   right: -10px;
   bottom: -10px;
@@ -4907,17 +4907,17 @@ select.mono {
     background-color 140ms ease;
 }
 
-.case-node-chat-trigger:hover,
-.case-node-chat-trigger.is-anchored {
+.plan-node-chat-trigger:hover,
+.plan-node-chat-trigger.is-anchored {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
   color: var(--accent);
 }
 
-.case-rf-node:hover .case-node-chat-trigger,
-.case-rf-node.selected .case-node-chat-trigger,
-.case-rf-node[data-kind="root"] .case-node-chat-trigger,
-.case-node-chat-trigger.is-anchored {
+.plan-rf-node:hover .plan-node-chat-trigger,
+.plan-rf-node.selected .plan-node-chat-trigger,
+.plan-rf-node[data-kind="root"] .plan-node-chat-trigger,
+.plan-node-chat-trigger.is-anchored {
   opacity: 1;
   transform: scale(1);
 }
@@ -5074,7 +5074,7 @@ body.is-resizing-col {
 }
 
 /* ReactFlow + ELK Theme Overrides & Non-overlapping Nodes */
-.case-rf-root {
+.plan-rf-root {
   width: 100%;
   height: 100%;
   min-height: 360px;
@@ -5084,7 +5084,7 @@ body.is-resizing-col {
   background: var(--canvas-bg);
 }
 
-.case-rf-stage {
+.plan-rf-stage {
   width: 100%;
   flex: 1;
   min-height: 280px;
@@ -5100,7 +5100,7 @@ body.is-resizing-col {
   background: var(--canvas-bg);
 }
 
-.case-rf-floating-controls {
+.plan-rf-floating-controls {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -5111,7 +5111,7 @@ body.is-resizing-col {
   flex-shrink: 0;
 }
 
-.case-multiselect-floating-bar {
+.plan-multiselect-floating-bar {
   position: absolute;
   top: 12px;
   left: 50%;
@@ -5130,11 +5130,11 @@ body.is-resizing-col {
   font-size: 12px;
 }
 
-.case-rf-node[data-kind="join"] {
+.plan-rf-node[data-kind="join"] {
   border-left-color: var(--ok);
 }
 
-.case-rf-node[data-kind="land"] {
+.plan-rf-node[data-kind="land"] {
   border-left-color: var(--gate);
 }
 
@@ -5168,7 +5168,7 @@ body.is-resizing-col {
   line-height: 1.5;
 }
 
-.case-rf-node {
+.plan-rf-node {
   position: relative;
   padding: 10px 12px;
   border-radius: var(--radius-md);
@@ -5181,7 +5181,7 @@ body.is-resizing-col {
   gap: 6px;
 }
 
-.case-rf-node.is-subflow-container {
+.plan-rf-node.is-subflow-container {
   padding: 0;
   gap: 0;
   border-color: var(--accent-border);
@@ -5189,7 +5189,7 @@ body.is-resizing-col {
   overflow: visible;
 }
 
-.case-work-expand-btn {
+.plan-work-expand-btn {
   position: absolute;
   top: 9px;
   left: -12px;
@@ -5215,31 +5215,31 @@ body.is-resizing-col {
     transform 0.14s ease;
 }
 
-.case-work-expand-btn:hover {
+.plan-work-expand-btn:hover {
   color: var(--accent);
   border-color: var(--accent);
   background: var(--accent-dim);
   transform: scale(1.06);
 }
 
-.case-work-expand-btn.is-expanded {
+.plan-work-expand-btn.is-expanded {
   color: var(--accent);
   border-color: var(--accent-border);
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
 }
 
-.case-work-expand-btn:focus-visible {
+.plan-work-expand-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.case-rf-node-inner-head {
+.plan-rf-node-inner-head {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.case-subflow-header {
+.plan-subflow-header {
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -5251,7 +5251,7 @@ body.is-resizing-col {
   box-sizing: border-box;
 }
 
-.case-subflow-body {
+.plan-subflow-body {
   flex: 1;
   position: relative;
   min-height: 110px;
@@ -5260,12 +5260,12 @@ body.is-resizing-col {
   pointer-events: none;
 }
 
-.case-subflow-empty {
+.plan-subflow-empty {
   padding: 18px 16px;
   font-size: 12px;
 }
 
-.case-subflow-node {
+.plan-subflow-node {
   position: relative;
   padding: 7px 9px;
   border-radius: var(--radius-sm);
@@ -5280,16 +5280,16 @@ body.is-resizing-col {
   box-sizing: border-box;
 }
 
-.case-subflow-node.selected {
+.plan-subflow-node.selected {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-dim);
 }
 
-.case-subflow-node.st-running {
+.plan-subflow-node.st-running {
   border-left-color: var(--accent);
 }
 
-.case-subflow-node.st-awaiting {
+.plan-subflow-node.st-awaiting {
   border-left-color: var(--gate);
 }
 
@@ -5307,39 +5307,39 @@ body.is-resizing-col {
   }
 }
 
-.case-rf-node.has-pending-gate {
+.plan-rf-node.has-pending-gate {
   border-color: var(--gate);
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--gate) 22%, transparent),
     0 4px 14px var(--shadow-color);
 }
 
-.case-rf-node.has-pending-gate.selected {
+.plan-rf-node.has-pending-gate.selected {
   border-color: var(--gate);
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--gate) 34%, transparent),
     0 4px 14px var(--shadow-color);
 }
 
-.case-subflow-node.st-awaiting.kind-gate {
+.plan-subflow-node.st-awaiting.kind-gate {
   border-color: var(--gate);
   border-left-width: 3px;
   background: color-mix(in srgb, var(--gate) 7%, var(--surface));
   animation: gate-awaiting-pulse 2.2s ease-in-out infinite;
 }
 
-.case-subflow-node.st-awaiting.kind-gate.selected {
+.plan-subflow-node.st-awaiting.kind-gate.selected {
   border-color: var(--gate);
   box-shadow:
     0 0 0 3px color-mix(in srgb, var(--gate) 38%, transparent),
     0 4px 14px var(--shadow-color);
 }
 
-.case-subflow-node.st-completed {
+.plan-subflow-node.st-completed {
   border-left-color: var(--ok);
 }
 
-.case-subflow-node.st-failed {
+.plan-subflow-node.st-failed {
   border-left-color: var(--danger);
 }
 
@@ -5366,7 +5366,7 @@ body.is-resizing-col {
   gap: 6px;
 }
 
-.case-rf-node-title {
+.plan-rf-node-title {
   margin-top: 2px;
   font-weight: 600;
   font-size: 13px;
@@ -5393,13 +5393,13 @@ body.is-resizing-col {
   color: var(--text-secondary);
 }
 
-.case-node-inline-btn {
+.plan-node-inline-btn {
   padding: 1px 6px;
   font-size: 11px;
   border-radius: var(--radius-sm);
 }
 
-.case-rf-handle,
+.plan-rf-handle,
 .lf-rf-handle {
   width: 8px;
   height: 8px;
@@ -6804,13 +6804,13 @@ body.is-resizing-col {
   margin-top: 2px;
 }
 
-.case-node-inline-btn.accent {
+.plan-node-inline-btn.accent {
   border-color: var(--wait-border);
   background: var(--wait-dim);
   color: var(--wait-text);
 }
 
-.case-node-inline-btn.accent:hover:not(:disabled) {
+.plan-node-inline-btn.accent:hover:not(:disabled) {
   border-color: var(--wait);
   background: color-mix(in srgb, var(--wait) 22%, transparent);
 }
@@ -6899,7 +6899,7 @@ body.is-resizing-col {
   flex-shrink: 0;
 }
 
-/* Node Conversation Full-Height Modal & Case Editor Modal */
+/* Node Conversation Full-Height Modal & Plan Editor Modal */
 .node-conv-modal {
   position: relative;
   z-index: 1;
@@ -6994,7 +6994,7 @@ body.is-resizing-col {
   padding: 14px 16px;
 }
 
-.case-editor-modal {
+.plan-editor-modal {
   position: relative;
   z-index: 1;
   width: min(680px, calc(100vw - 24px));
@@ -7006,7 +7006,7 @@ body.is-resizing-col {
   border-color: var(--border-strong);
 }
 
-.case-editor-modal-body {
+.plan-editor-modal-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -7444,14 +7444,14 @@ body.is-resizing-col {
 }
 
 /* ===== Tilted 3D Pin-Style Red Flag (Terminal Node & Branch Completion) ===== */
-.case-rf-node.is-terminal-flagged {
+.plan-rf-node.is-terminal-flagged {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--accent));
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--danger) 36%, transparent),
     0 8px 26px color-mix(in srgb, var(--danger) 20%, var(--shadow-color));
 }
 
-.case-pin-flag-terminal {
+.plan-pin-flag-terminal {
   position: absolute;
   top: -34px;
   right: 6px;
@@ -7463,7 +7463,7 @@ body.is-resizing-col {
   animation: pin-stab-in 520ms cubic-bezier(0.2, 1.32, 0.36, 1) both;
 }
 
-.case-pin-flag-branch {
+.plan-pin-flag-branch {
   position: absolute;
   top: -22px;
   right: 4px;
@@ -7475,12 +7475,12 @@ body.is-resizing-col {
   animation: pin-stab-mini 420ms cubic-bezier(0.2, 1.32, 0.36, 1) both;
 }
 
-.case-pin-flag-svg {
+.plan-pin-flag-svg {
   overflow: visible;
   filter: drop-shadow(1px 3px 3px rgba(0, 0, 0, 0.5));
 }
 
-.case-pin-impact-ring {
+.plan-pin-impact-ring {
   position: absolute;
   left: 5px;
   bottom: 2px;
@@ -7493,7 +7493,7 @@ body.is-resizing-col {
   animation: pin-ring-pulse 860ms cubic-bezier(0.16, 1, 0.3, 1) 160ms both;
 }
 
-.case-flag-pennant {
+.plan-flag-pennant {
   transform-box: fill-box;
   transform-origin: 0% 45%;
   animation:
@@ -7571,10 +7571,10 @@ body.is-resizing-col {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .case-pin-flag-terminal,
-  .case-pin-flag-branch,
-  .case-pin-impact-ring,
-  .case-flag-pennant {
+  .plan-pin-flag-terminal,
+  .plan-pin-flag-branch,
+  .plan-pin-impact-ring,
+  .plan-flag-pennant {
     animation: none;
   }
 }

@@ -1,6 +1,6 @@
-import type { CaseEdge, CaseNode, CaseNodeId } from '@nan-studio/protocol';
+import type { PlanEdge, PlanNode, PlanNodeId } from '@nan-studio/protocol';
 
-export interface CaseLayoutNodeCoord {
+export interface PlanLayoutNodeCoord {
   readonly id: string;
   readonly layer: number;
   readonly row: number;
@@ -8,26 +8,26 @@ export interface CaseLayoutNodeCoord {
   readonly y: number;
 }
 
-export interface CaseRenderEdge {
+export interface PlanRenderEdge {
   readonly id: string;
-  readonly from: CaseNodeId;
-  readonly to: CaseNodeId;
+  readonly from: PlanNodeId;
+  readonly to: PlanNodeId;
   readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks' | 'land';
   readonly dashed: boolean;
 }
 
-export interface CaseGraphLayout {
-  readonly coords: ReadonlyMap<string, CaseLayoutNodeCoord>;
-  readonly renderEdges: readonly CaseRenderEdge[];
+export interface PlanGraphLayout {
+  readonly coords: ReadonlyMap<string, PlanLayoutNodeCoord>;
+  readonly renderEdges: readonly PlanRenderEdge[];
   readonly width: number;
   readonly height: number;
 }
 
-export function buildCaseRenderEdges(
-  nodes: readonly CaseNode[],
-  edges: readonly CaseEdge[],
-): readonly CaseRenderEdge[] {
-  const result: CaseRenderEdge[] = [];
+export function buildPlanRenderEdges(
+  nodes: readonly PlanNode[],
+  edges: readonly PlanEdge[],
+): readonly PlanRenderEdge[] {
+  const result: PlanRenderEdge[] = [];
   const seen = new Set<string>();
 
   for (const e of edges) {
@@ -76,22 +76,22 @@ export function buildCaseRenderEdges(
   return result;
 }
 
-export interface CaseLayoutOptions {
+export interface PlanLayoutOptions {
   readonly showArchived?: boolean;
   readonly manualPositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
 }
 
-export function layoutCaseGraph(
-  nodes: readonly CaseNode[],
-  edges: readonly CaseEdge[],
-  opts?: CaseLayoutOptions,
-): CaseGraphLayout {
+export function layoutPlanGraph(
+  nodes: readonly PlanNode[],
+  edges: readonly PlanEdge[],
+  opts?: PlanLayoutOptions,
+): PlanGraphLayout {
   const showArchived = opts?.showArchived ?? false;
   const visibleNodes = showArchived ? nodes : nodes.filter((n) => n.status !== 'archived');
   const visibleIds = new Set(visibleNodes.map((n) => n.id));
   const visibleEdges = edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to));
 
-  const renderEdges = buildCaseRenderEdges(visibleNodes, visibleEdges).filter(
+  const renderEdges = buildPlanRenderEdges(visibleNodes, visibleEdges).filter(
     (e) => visibleIds.has(e.from) && visibleIds.has(e.to),
   );
   const nodeIds = new Set(visibleNodes.map((n) => n.id));
@@ -150,7 +150,7 @@ export function layoutCaseGraph(
   }
 
   // Group nodes per layer in stable order
-  const byLayer = new Map<number, CaseNode[]>();
+  const byLayer = new Map<number, PlanNode[]>();
   for (const n of visibleNodes) {
     const l = layer.get(n.id) ?? 0;
     let list = byLayer.get(l);
@@ -166,7 +166,7 @@ export function layoutCaseGraph(
   const padX = 24;
   const padY = 24;
 
-  const coords = new Map<string, CaseLayoutNodeCoord>();
+  const coords = new Map<string, PlanLayoutNodeCoord>();
   let maxLayer = 0;
   let maxRows = 1;
   let maxX = 0;

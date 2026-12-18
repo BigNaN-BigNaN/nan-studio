@@ -13,12 +13,12 @@ export interface UserBubbleProps {
 
 const defaultGetBlobUrl = (sha256: string) => `/api/blobs/${encodeURIComponent(sha256)}`;
 
-const CASE_PROMPT_WRAPPER_RE = /^Case\s+[^\n]+\s+prompt:\n([\s\S]*?)\nContext:\n(\{[\s\S]*\})\s*$/;
+const PLAN_PROMPT_WRAPPER_RE = /^Plan\s+[^\n]+\s+prompt:\n([\s\S]*?)\nContext:\n(\{[\s\S]*\})\s*$/;
 
-function parseCasePromptText(raw?: string): { readonly body: string; readonly contextJson?: string } {
+function parsePlanPromptText(raw?: string): { readonly body: string; readonly contextJson?: string } {
   const fallback = raw ?? '（已发送指令）';
   if (!raw) return { body: fallback };
-  const m = CASE_PROMPT_WRAPPER_RE.exec(raw);
+  const m = PLAN_PROMPT_WRAPPER_RE.exec(raw);
   if (!m) return { body: fallback };
   const body = (m[1] ?? '').trim() || fallback;
   const rawJson = m[2] ?? '';
@@ -38,7 +38,7 @@ export function UserBubble({
   compact = false,
 }: UserBubbleProps) {
   const [preview, setPreview] = useState<Attachment | null>(null);
-  const parsed = parseCasePromptText(text);
+  const parsed = parsePlanPromptText(text);
 
   useEffect(() => {
     if (!preview) return;
