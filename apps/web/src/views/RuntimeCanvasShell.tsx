@@ -132,7 +132,7 @@ export function RuntimeCanvasShell() {
     activeWork,
     pendingRootChatCaseId,
     consumePendingRootChatCaseId,
-    selectCase,
+    openCase,
     selectWork,
     selectLease,
     dispatch,
@@ -647,7 +647,7 @@ export function RuntimeCanvasShell() {
     try {
       const seeded = await seedSelfHostInWeb(client, config);
       await refresh();
-      selectCase(seeded.caseId);
+      openCase(seeded.caseId);
       selectWork(seeded.workId);
     } finally {
       setBusySeed(false);
@@ -658,7 +658,7 @@ export function RuntimeCanvasShell() {
     if (!tplId) return;
     const cid = await createCaseFromTemplateInWeb(client, config, tplId as WebDogfoodTemplateId);
     await refresh();
-    selectCase(cid);
+    openCase(cid);
   };
 
   const handleConfirmAllDrafts = async () => {
@@ -1144,7 +1144,7 @@ export function RuntimeCanvasShell() {
           open={createModalOpen}
           onClose={() => setCreateModalOpen(false)}
           onCreated={(cid) => {
-            selectCase(cid);
+            openCase(cid);
             setAssistantOpen(true);
           }}
         />
@@ -2907,7 +2907,7 @@ export function RuntimeCanvasShell() {
         open={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         onCreated={(cid) => {
-          selectCase(cid);
+          openCase(cid);
           setAssistantOpen(true);
         }}
       />

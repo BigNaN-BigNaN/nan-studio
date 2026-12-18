@@ -264,6 +264,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const worksFetchSeqRef = useRef(0);
   const runsFetchSeqRef = useRef(0);
   const casesFetchSeqRef = useRef(0);
+  const activeCaseIdRef = useRef<CaseId | null>(activeCaseId);
+  activeCaseIdRef.current = activeCaseId;
+  const activeWorkIdRef = useRef<WorkId | null>(activeWorkId);
+  activeWorkIdRef.current = activeWorkId;
+  const activeCaseFetchSeqRef = useRef(0);
+  const activeWorkFetchSeqRef = useRef(0);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const refreshQueuedRef = useRef(false);
 
   const consumePendingRootChatCaseId = useCallback(() => {
     setPendingRootChatCaseId(null);
@@ -273,9 +281,17 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     explicitRouteRef.current = true;
     setActiveTask(task);
     setFromCaseId(null);
-    if (task?.kind === 'case') setActiveCaseId(task.id);
-    else if (task?.kind === 'work') setActiveWorkId(task.id);
-    else if (task?.kind === 'chat') setActiveRunId(task.id);
+    if (task?.kind === 'case') {
+      activeCaseIdRef.current = task.id;
+      activeCaseFetchSeqRef.current += 1;
+      setActiveCaseId(task.id);
+    } else if (task?.kind === 'work') {
+      activeWorkIdRef.current = task.id;
+      activeWorkFetchSeqRef.current += 1;
+      setActiveWorkId(task.id);
+    } else if (task?.kind === 'chat') {
+      setActiveRunId(task.id);
+    }
     setViewState('work');
   }, []);
 
@@ -291,6 +307,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
   const openWork = useCallback((workId: WorkId, opts?: { readonly fromCaseId?: CaseId | null }) => {
     explicitRouteRef.current = true;
+    activeWorkIdRef.current = workId;
+    activeWorkFetchSeqRef.current += 1;
     setActiveWorkId(workId);
     setFromCaseId(opts?.fromCaseId ?? null);
     setActiveTask({ kind: 'work', id: workId });
@@ -510,28 +528,55 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
   const refreshActiveDetails = useCallback(
     async (c: RemoteStudioClient, cid: CaseId | null, wid: WorkId | null) => {
-      if (cid) {
+      const caseTask = (async () => {
+        const seq = ++activeCaseFetchSeqRef.current;
+        if (!cid) {
+          setActiveCase(null);
+          return;
+        }
         const cr = await c.getCase(cid);
+        if (seq !== activeCaseFetchSeqRef.current || activeCaseIdRef.current !== cid) return;
         setActiveCase(cr.ok ? cr.value : null);
-      } else {
-        setActiveCase(null);
-      }
-      if (wid) {
+      })();
+
+      const workTask = (async () => {
+        const seq = ++activeWorkFetchSeqRef.current;
+        if (!wid) {
+          setActiveWork(null);
+          return;
+        }
         const wr = await c.getWork(wid);
+        if (seq !== activeWorkFetchSeqRef.current || activeWorkIdRef.current !== wid) return;
         setActiveWork(wr.ok ? wr.value : null);
-      } else {
-        setActiveWork(null);
-      }
+      })();
+
+      await Promise.all([caseTask, workTask]);
     },
     [],
   );
 
   const refresh = useCallback(async () => {
-    const c = clientRef.current;
-    if (!c) return;
-    await loadSnapshot(c);
-    await refreshActiveDetails(c, activeCaseId, activeWorkId);
-  }, [activeCaseId, activeWorkId, loadSnapshot, refreshActiveDetails]);
+    if (refreshInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return refreshInFlightRef.current;
+    }
+    const run = (async () => {
+      try {
+        do {
+          refreshQueuedRef.current = false;
+          const c = clientRef.current;
+          if (!c) return;
+          await loadSnapshot(c);
+          if (clientRef.current !== c) return;
+          await refreshActiveDetails(c, activeCaseIdRef.current, activeWorkIdRef.current);
+        } while (refreshQueuedRef.current);
+      } finally {
+        refreshInFlightRef.current = null;
+      }
+    })();
+    refreshInFlightRef.current = run;
+    return run;
+  }, [loadSnapshot, refreshActiveDetails]);
 
   useEffect(() => {
     clientRef.current?.dispose();
@@ -786,9 +831,13 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       explicitRouteRef.current = true;
       setFromCaseId(null);
       if (opts.caseId !== undefined) {
+        activeCaseIdRef.current = opts.caseId;
+        activeCaseFetchSeqRef.current += 1;
         setActiveCaseId(opts.caseId);
         setActiveTask({ kind: 'case', id: opts.caseId });
       } else if (opts.workId !== undefined) {
+        activeWorkIdRef.current = opts.workId;
+        activeWorkFetchSeqRef.current += 1;
         setActiveWorkId(opts.workId);
         setActiveTask({ kind: 'work', id: opts.workId });
       }
