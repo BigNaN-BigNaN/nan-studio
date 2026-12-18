@@ -2077,6 +2077,7 @@ select.mono {
 .modal-scrim-btn {
   position: fixed;
   inset: 0;
+  z-index: 0;
   width: 100%;
   height: 100%;
   padding: 0;
@@ -2085,6 +2086,11 @@ select.mono {
   background: var(--scrim);
   backdrop-filter: blur(4px);
   cursor: default;
+}
+
+.modal-backdrop > :not(.modal-scrim-btn) {
+  position: relative;
+  z-index: 1;
 }
 
 .modal-scrim-btn:hover:not(:disabled) {
@@ -5711,9 +5717,13 @@ body.is-resizing-col {
 }
 
 .home-plan-modal {
+  position: relative;
+  z-index: 1;
   width: min(440px, calc(100vw - 32px));
   gap: 14px;
   padding: 18px 20px;
+  box-shadow: 0 20px 48px var(--shadow-color);
+  border-color: var(--border-strong);
 }
 
 .home-plan-modal-foot {
