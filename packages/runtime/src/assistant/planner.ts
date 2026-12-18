@@ -8,6 +8,8 @@ import type {
   TurnOutcome,
 } from '@nan-studio/engine';
 import type {
+  AssistantDecisionOption,
+  AssistantDecisionQuestion,
   AssistantInteractionMode,
   AssistantPlan,
   AssistantPromptPreview,
@@ -63,6 +65,24 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isValidDecisionOption(v: unknown): v is AssistantDecisionOption {
+  if (!isRecord(v)) return false;
+  if (typeof v['label'] !== 'string' || v['label'].trim().length === 0) return false;
+  if (v['description'] !== undefined && typeof v['description'] !== 'string') return false;
+  if (v['value'] !== undefined && typeof v['value'] !== 'string') return false;
+  if (v['recommended'] !== undefined && typeof v['recommended'] !== 'boolean') return false;
+  return true;
+}
+
+function isValidDecisionQuestion(v: unknown): v is AssistantDecisionQuestion {
+  if (!isRecord(v)) return false;
+  if (typeof v['id'] !== 'string' || v['id'].trim().length === 0) return false;
+  if (typeof v['title'] !== 'string' || v['title'].trim().length === 0) return false;
+  if (v['detail'] !== undefined && typeof v['detail'] !== 'string') return false;
+  if (!Array.isArray(v['options']) || v['options'].length === 0) return false;
+  return v['options'].every(isValidDecisionOption);
+}
+
 function isValidAssistantStep(step: unknown): step is AssistantStep {
   if (!isRecord(step) || typeof step['kind'] !== 'string') return false;
   if (!ALLOWED_STEP_KINDS.has(step['kind'] as AssistantStep['kind'])) return false;
@@ -92,8 +112,20 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
       );
     case 'arm_wait':
       return isRecord(step['wait']) && typeof step['wait']['label'] === 'string';
-    case 'request_human':
-      return typeof step['prompt'] === 'string';
+    case 'request_human': {
+      if (typeof step['prompt'] !== 'string') return false;
+      if (step['options'] !== undefined) {
+        if (!Array.isArray(step['options']) || !step['options'].every(isValidDecisionOption)) {
+          return false;
+        }
+      }
+      if (step['questions'] !== undefined) {
+        if (!Array.isArray(step['questions']) || !step['questions'].every(isValidDecisionQuestion)) {
+          return false;
+        }
+      }
+      return true;
+    }
     case 'suggest_land':
       return (
         (typeof step['leaseId'] === 'string' && step['leaseId'].trim().length > 0) ||

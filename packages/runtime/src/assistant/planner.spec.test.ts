@@ -765,4 +765,94 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
       }
     }
   });
+
+  it('validates structured request_human options and questions while preserving backward-compatible plain prompts', () => {
+    const validRaw = JSON.stringify({
+      summary: 'Need human decisions',
+      steps: [
+        { kind: 'request_human', prompt: 'Plain confirmation prompt' },
+        {
+          kind: 'request_human',
+          prompt: 'Choose auth strategy',
+          options: [
+            { label: 'JWT Stateless', description: 'Zero DB lookup', value: 'use_jwt', recommended: true },
+            { label: 'Session Cookie', description: 'Server revocable' },
+          ],
+        },
+        {
+          kind: 'request_human',
+          prompt: 'Confirm multiple design decisions',
+          questions: [
+            {
+              id: 'q1',
+              title: 'State storage',
+              detail: 'Used across tabs',
+              options: [{ label: 'localStorage', recommended: true }, { label: 'sessionStorage' }],
+            },
+            {
+              id: 'q2',
+              title: 'Layout density',
+              options: [{ label: 'Compact', recommended: true }, { label: 'Comfortable' }],
+            },
+          ],
+        },
+      ],
+    });
+
+    const validPlan = parseAssistantPlan(validRaw);
+    expect(validPlan.steps).toHaveLength(3);
+    expect(validPlan.steps[0]).toEqual({ kind: 'request_human', prompt: 'Plain confirmation prompt' });
+    expect(validPlan.steps[1]).toEqual({
+      kind: 'request_human',
+      prompt: 'Choose auth strategy',
+      options: [
+        { label: 'JWT Stateless', description: 'Zero DB lookup', value: 'use_jwt', recommended: true },
+        { label: 'Session Cookie', description: 'Server revocable' },
+      ],
+    });
+    expect(validPlan.steps[2]).toEqual({
+      kind: 'request_human',
+      prompt: 'Confirm multiple design decisions',
+      questions: [
+        {
+          id: 'q1',
+          title: 'State storage',
+          detail: 'Used across tabs',
+          options: [{ label: 'localStorage', recommended: true }, { label: 'sessionStorage' }],
+        },
+        {
+          id: 'q2',
+          title: 'Layout density',
+          options: [{ label: 'Compact', recommended: true }, { label: 'Comfortable' }],
+        },
+      ],
+    });
+
+    const invalidRaw = JSON.stringify({
+      summary: 'Malformed decision steps',
+      steps: [
+        { kind: 'request_human', prompt: 'Non-array options', options: 'jwt' },
+        { kind: 'request_human', prompt: 'Empty option label', options: [{ label: '   ' }] },
+        {
+          kind: 'request_human',
+          prompt: 'Non-boolean recommended',
+          options: [{ label: 'A', recommended: 'yes' }],
+        },
+        {
+          kind: 'request_human',
+          prompt: 'Question without id',
+          questions: [{ title: 'Storage', options: [{ label: 'A' }] }],
+        },
+        {
+          kind: 'request_human',
+          prompt: 'Question with empty options',
+          questions: [{ id: 'q1', title: 'Storage', options: [] }],
+        },
+        { kind: 'reply', markdown: 'Fallback guidance' },
+      ],
+    });
+
+    const sanitizedPlan = parseAssistantPlan(invalidRaw);
+    expect(sanitizedPlan.steps).toEqual([{ kind: 'reply', markdown: 'Fallback guidance' }]);
+  });
 });

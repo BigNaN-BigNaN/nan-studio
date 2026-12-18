@@ -1,3 +1,5 @@
+import type { AssistantDecisionOption, AssistantDecisionQuestion } from '@nan-studio/protocol';
+
 export interface OrchestratorActionItem {
   readonly kind: string;
   readonly icon: string;
@@ -7,11 +9,18 @@ export interface OrchestratorActionItem {
   readonly meta?: readonly string[];
 }
 
+export interface OrchestratorDecisionRequest {
+  readonly prompt: string;
+  readonly options?: readonly AssistantDecisionOption[];
+  readonly questions?: readonly AssistantDecisionQuestion[];
+}
+
 export interface ParsedOrchestratorPlan {
   readonly kind: 'plan';
   readonly summary?: string;
   readonly replies: readonly string[];
   readonly actions: readonly OrchestratorActionItem[];
+  readonly decisions: readonly OrchestratorDecisionRequest[];
   readonly rawJson: string;
   readonly leadingProse?: string;
   readonly trailingProse?: string;
@@ -44,6 +53,58 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function asNonEmptyString(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+}
+
+function parseDecisionOptions(raw: unknown): readonly AssistantDecisionOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AssistantDecisionOption[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const label = asNonEmptyString(item['label']);
+    if (!label) continue;
+    const description = asNonEmptyString(item['description']);
+    const value = asNonEmptyString(item['value']);
+    const recommended = item['recommended'] === true;
+    out.push({
+      label,
+      ...(description ? { description } : {}),
+      ...(value ? { value } : {}),
+      ...(recommended ? { recommended: true } : {}),
+    });
+  }
+  return out;
+}
+
+function parseDecisionQuestions(raw: unknown): readonly AssistantDecisionQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AssistantDecisionQuestion[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = asNonEmptyString(item['id']);
+    const title = asNonEmptyString(item['title']);
+    const options = parseDecisionOptions(item['options']);
+    if (!id || !title || options.length === 0) continue;
+    const detail = asNonEmptyString(item['detail']);
+    out.push({
+      id,
+      title,
+      ...(detail ? { detail } : {}),
+      options,
+    });
+  }
+  return out;
+}
+
+function parseRequestHumanDecision(step: Record<string, unknown>): OrchestratorDecisionRequest | null {
+  const prompt = asNonEmptyString(step['prompt']) ?? '请确认以下决策';
+  const options = parseDecisionOptions(step['options']);
+  const questions = parseDecisionQuestions(step['questions']);
+  if (options.length === 0 && questions.length === 0) return null;
+  return {
+    prompt,
+    ...(options.length > 0 ? { options } : {}),
+    ...(questions.length > 0 ? { questions } : {}),
+  };
 }
 
 function formatStepToAction(step: Record<string, unknown>): OrchestratorActionItem | null {
@@ -236,10 +297,19 @@ function tryParsePlanObject(
 
   const replies: string[] = [];
   const actions: OrchestratorActionItem[] = [];
+  const decisions: OrchestratorDecisionRequest[] = [];
   for (const step of validSteps) {
     if (step['kind'] === 'reply') {
       const md = asNonEmptyString(step['markdown']);
       if (md) replies.push(md);
+    } else if (step['kind'] === 'request_human') {
+      const structured = parseRequestHumanDecision(step);
+      if (structured) {
+        decisions.push(structured);
+      } else {
+        const act = formatStepToAction(step);
+        if (act) actions.push(act);
+      }
     } else {
       const act = formatStepToAction(step);
       if (act) actions.push(act);
@@ -258,6 +328,7 @@ function tryParsePlanObject(
     ...(summary ? { summary } : {}),
     replies,
     actions,
+    decisions,
     rawJson: prettyJson,
     ...(extra.leadingProse ? { leadingProse: extra.leadingProse } : {}),
     ...(extra.trailingProse ? { trailingProse: extra.trailingProse } : {}),
@@ -376,6 +447,7 @@ export function parseOrchestratorPlanText(
         ...(partialSummary ? { summary: partialSummary } : {}),
         replies: partialMarkdown ? [partialMarkdown] : [],
         actions: [],
+        decisions: [],
         rawJson: trimmed,
         streaming: true,
       };
@@ -395,6 +467,9 @@ export function formatOrchestratorPlanForCopy(plan: ParsedOrchestratorPlan): str
       a.detail ? `- [${a.label}] ${a.title}：${a.detail}` : `- [${a.label}] ${a.title}`,
     );
     chunks.push(lines.join('\n'));
+  }
+  for (const dec of plan.decisions) {
+    chunks.push(`[需你确认] ${dec.prompt}`);
   }
   if (plan.trailingProse) chunks.push(plan.trailingProse);
   if (chunks.length === 0 && plan.summary) chunks.push(plan.summary);

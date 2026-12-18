@@ -16,26 +16,14 @@ import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
 
 export interface AssistantChatPanelProps {
   readonly activeCase: CaseState;
-  readonly onOpenSettings: () => void;
+  readonly onOpenSettings?: () => void;
   readonly anchorNode?: CaseNode | null;
   readonly onClearAnchor?: () => void;
   readonly autoFocusSignal?: number;
 }
 
-const QUICK_PROMPTS = [
-  '请根据当前工作类型和执行设置，拆分可并行执行的分支草稿并说明锁边界',
-  '检查当前拓扑结构，如有必要请补充末端联调汇合（Join）节点',
-  '梳理当前阻塞点、等待项与下一步验收建议',
-];
-
-export function AssistantChatPanel({
-  activeCase,
-  onOpenSettings,
-  anchorNode,
-  onClearAnchor,
-  autoFocusSignal,
-}: AssistantChatPanelProps) {
-  const { client, config, runs, dispatchResult, setView } = useStudio();
+export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: AssistantChatPanelProps) {
+  const { client, runs, dispatchResult } = useStudio();
   const rootNodeId = activeCase.nodes.find((n) => n.kind === 'root')?.id ?? null;
   const assistantRunId = makeAssistantNodeRunId(activeCase.id, anchorNode?.id ?? null, rootNodeId);
   const isScopedSubNode = Boolean(anchorNode && anchorNode.id !== rootNodeId);
@@ -133,9 +121,6 @@ export function AssistantChatPanel({
     }
   }, [client, runDetail, inputTexts, transcripts]);
 
-  const workTypeEntry = config?.workTypes?.find((w) => w.id === activeCase.workTypeId);
-  const workTypeLabel = workTypeEntry?.config?.name ?? activeCase.workTypeId;
-
   useEffect(() => {
     if (anchorNode?.id) {
       inputRef.current?.focus();
@@ -172,57 +157,6 @@ export function AssistantChatPanel({
 
   return (
     <div className="col drawer-panel assistant-drawer-panel" data-testid="drawer-assistant-panel">
-      {/* Context strip showing bound WorkType + key Facets */}
-      <div className="card-subtle col" style={{ gap: 6 }} data-testid="assistant-active-facets">
-        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <span className="pill accent">{workTypeLabel}</span>
-            <span className="pill mono">{activeCase.canvasIsolation}</span>
-            <span className="pill mono">lock:{activeCase.settings.lockPolicy}</span>
-            <span className="pill mono" data-testid="assistant-session-pill">
-              独立会话 · {isScopedSubNode && anchorNode ? anchorNode.title : '根节点'}
-            </span>
-          </div>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              data-testid="goto-assistant-settings-btn"
-              onClick={() => setView('assistant')}
-            >
-              配置助理与积木
-            </button>
-            <button type="button" onClick={onOpenSettings}>
-              调整设置 / 看提示词
-            </button>
-          </div>
-        </div>
-        <div className="muted" style={{ fontSize: 11.5 }}>
-          目标：{activeCase.brief.goal}
-        </div>
-      </div>
-
-      {anchorNode && (
-        <div
-          className="row card-subtle"
-          data-testid="assistant-anchor-chip"
-          style={{
-            justifyContent: 'space-between',
-            borderColor: 'var(--accent)',
-            background: 'var(--accent-dim)',
-            padding: '6px 9px',
-          }}
-        >
-          <span style={{ fontSize: 12 }}>
-            当前锚点：<strong>{anchorNode.title}</strong>（新增规划将挂在此节点之后）
-          </span>
-          {onClearAnchor && (
-            <button type="button" onClick={onClearAnchor}>
-              清除锚点
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Pending Lite Flow drafts proposed by orchestrator (AC-F6) */}
       {(activeCase.pendingFlowDrafts?.length ?? 0) > 0 && (
         <FlowDraftConfirmList caseId={activeCase.id} drafts={activeCase.pendingFlowDrafts ?? []} />
@@ -238,6 +172,8 @@ export function AssistantChatPanel({
             inputTexts={inputTexts}
             engine={runDetail.config.engine}
             parseOrchestratorOutput
+            compact
+            onQuickReply={(reply) => handleSend(reply)}
             emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或灰卡分支。"
           />
         ) : (
@@ -311,46 +247,27 @@ export function AssistantChatPanel({
         )}
       </div>
 
-      {/* Quick prompts */}
-      <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
-        {QUICK_PROMPTS.map((qp) => (
-          <button
-            key={qp}
-            type="button"
-            style={{ fontSize: 11, padding: '3px 7px' }}
-            disabled={sending}
-            onClick={() => void handleSend(qp)}
-          >
-            {qp.slice(0, 14)}…
-          </button>
-        ))}
-      </div>
-
       {sendError && <span className="pill red">{sendError}</span>}
 
       {/* Composer */}
       <PromptComposer
         variant="compact"
+        className="assistant-composer"
         textareaRef={inputRef}
         value={text}
         onChange={setText}
         attachments={images}
         onChangeAttachments={setImages}
         onSubmit={() => handleSend()}
-        rows={3}
+        rows={1}
         submitting={sending}
         testId="assistant-chat-input"
         submitTestId="assistant-chat-send-btn"
-        submitLabel={sending ? '规划中...' : '发送给助理'}
+        submitLabel={sending ? '规划中...' : '发送'}
         placeholder={
           anchorNode
             ? `基于「${anchorNode.title}」描述下一步分支、并行或等待规划...`
             : '告诉助理你想如何拆解、调整分支或评估风险...'
-        }
-        leftSlot={
-          <span className="muted" style={{ fontSize: 11 }}>
-            branchAssist={activeCase.branchAssist} · 删改={activeCase.settings.topologyEditAssist ?? 'off'}
-          </span>
         }
       />
     </div>

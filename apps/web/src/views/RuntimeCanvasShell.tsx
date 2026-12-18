@@ -46,6 +46,18 @@ import {
   buildUnifiedTaskItems,
   collectUnifiedTags,
 } from '../studio/taskSidebarModel.js';
+import {
+  ASSISTANT_HEIGHT_STORAGE_KEY,
+  ASSISTANT_WIDTH_STORAGE_KEY,
+  clampAssistantHeight,
+  clampAssistantWidth,
+  computeAssistantResize,
+  DEFAULT_ASSISTANT_HEIGHT,
+  DEFAULT_ASSISTANT_WIDTH,
+  MIN_ASSISTANT_HEIGHT,
+  MIN_ASSISTANT_WIDTH,
+  type ResizeDirection,
+} from './assistantBubbleGeometry.js';
 
 type CaseModalKind = 'settings' | 'draft' | 'wait' | 'join' | 'land' | 'fork' | 'leases' | null;
 
@@ -60,11 +72,6 @@ interface ManualPos {
   readonly y: number;
 }
 
-const ASSISTANT_WIDTH_STORAGE_KEY = 'nan-studio:case-assistant-width:v1';
-const DEFAULT_ASSISTANT_WIDTH = 340;
-const MIN_ASSISTANT_WIDTH = 300;
-const MIN_CANVAS_CENTER_WIDTH = 280;
-
 function loadAssistantWidth(): number {
   if (typeof window === 'undefined') return DEFAULT_ASSISTANT_WIDTH;
   try {
@@ -72,7 +79,7 @@ function loadAssistantWidth(): number {
     if (!raw) return DEFAULT_ASSISTANT_WIDTH;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed) || parsed < MIN_ASSISTANT_WIDTH) return DEFAULT_ASSISTANT_WIDTH;
-    return clampAssistantWidth(parsed);
+    return clampAssistantWidth(parsed, { viewportWidth: window.innerWidth });
   } catch {
     return DEFAULT_ASSISTANT_WIDTH;
   }
@@ -87,12 +94,26 @@ function saveAssistantWidth(width: number): void {
   }
 }
 
-function clampAssistantWidth(width: number, splitWidth?: number): number {
-  const viewportMax =
-    typeof window !== 'undefined' ? Math.floor(window.innerWidth * 0.6) : DEFAULT_ASSISTANT_WIDTH * 2;
-  const splitMax = splitWidth ? Math.floor(splitWidth - MIN_CANVAS_CENTER_WIDTH) : viewportMax;
-  const maxAllowed = Math.max(MIN_ASSISTANT_WIDTH, Math.min(viewportMax, splitMax));
-  return Math.max(MIN_ASSISTANT_WIDTH, Math.min(Math.round(width), maxAllowed));
+function loadAssistantHeight(): number {
+  if (typeof window === 'undefined') return DEFAULT_ASSISTANT_HEIGHT;
+  try {
+    const raw = window.localStorage.getItem(ASSISTANT_HEIGHT_STORAGE_KEY);
+    if (!raw) return DEFAULT_ASSISTANT_HEIGHT;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < MIN_ASSISTANT_HEIGHT) return DEFAULT_ASSISTANT_HEIGHT;
+    return clampAssistantHeight(parsed, { viewportHeight: window.innerHeight });
+  } catch {
+    return DEFAULT_ASSISTANT_HEIGHT;
+  }
+}
+
+function saveAssistantHeight(height: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ASSISTANT_HEIGHT_STORAGE_KEY, String(Math.round(height)));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 function loadManualPositions(caseId: string | null): Record<string, ManualPos> {
@@ -153,6 +174,7 @@ export function RuntimeCanvasShell() {
   );
   const [assistantFocusSeq, setAssistantFocusSeq] = useState(0);
   const [assistantWidth, setAssistantWidth] = useState<number>(loadAssistantWidth);
+  const [assistantHeight, setAssistantHeight] = useState<number>(loadAssistantHeight);
   const [resizingAssistant, setResizingAssistant] = useState(false);
   const [bubbleOffset, setBubbleOffset] = useState<{
     readonly right: number;
@@ -201,8 +223,15 @@ export function RuntimeCanvasShell() {
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const bubbleCardRef = useRef<HTMLElement | null>(null);
   const resizeDragRef = useRef<{
+    readonly dir: ResizeDirection;
     readonly startX: number;
+    readonly startY: number;
     readonly startWidth: number;
+    readonly startHeight: number;
+    readonly startRight: number;
+    readonly startBottom: number;
+    readonly stageWidth?: number;
+    readonly stageHeight?: number;
   } | null>(null);
   const bubbleDragRef = useRef<{
     readonly startX: number;
@@ -320,27 +349,49 @@ export function RuntimeCanvasShell() {
     return { ...workStatesById, [activeWork.id]: activeWork };
   }, [workStatesById, activeWork]);
 
-  // Re-clamp assistant width on viewport resize
+  // Re-clamp assistant width & height on viewport resize
   useEffect(() => {
     const onWinResize = () => {
-      const splitW = splitContainerRef.current?.getBoundingClientRect().width;
-      setAssistantWidth((prev) => clampAssistantWidth(prev, splitW));
+      const cardEl = bubbleCardRef.current;
+      const stageEl = cardEl?.offsetParent as HTMLElement | null;
+      const stageRect = stageEl?.getBoundingClientRect();
+      const bounds = {
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        ...(stageRect ? { stageWidth: stageRect.width, stageHeight: stageRect.height } : {}),
+      };
+      setAssistantWidth((prev) => clampAssistantWidth(prev, bounds));
+      setAssistantHeight((prev) => clampAssistantHeight(prev, bounds));
     };
     window.addEventListener('resize', onWinResize);
     return () => window.removeEventListener('resize', onWinResize);
   }, []);
 
-  // Drag resize handlers for right assistant panel
+  // Drag resize handlers for floating assistant bubble (8-direction)
   useEffect(() => {
     if (!resizingAssistant) return;
     document.body.classList.add('is-resizing-col');
     const onMove = (ev: MouseEvent) => {
       const drag = resizeDragRef.current;
       if (!drag) return;
-      const splitW = splitContainerRef.current?.getBoundingClientRect().width;
-      const delta = drag.startX - ev.clientX;
-      const next = clampAssistantWidth(drag.startWidth + delta, splitW);
-      setAssistantWidth(next);
+      const res = computeAssistantResize({
+        dir: drag.dir,
+        dx: ev.clientX - drag.startX,
+        dy: ev.clientY - drag.startY,
+        startWidth: drag.startWidth,
+        startHeight: drag.startHeight,
+        startRight: drag.startRight,
+        startBottom: drag.startBottom,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        ...(drag.stageWidth !== undefined ? { stageWidth: drag.stageWidth } : {}),
+        ...(drag.stageHeight !== undefined ? { stageHeight: drag.stageHeight } : {}),
+      });
+      setAssistantWidth(res.width);
+      setAssistantHeight(res.height);
+      if (drag.dir.includes('e') || drag.dir.includes('s')) {
+        setBubbleOffset({ right: res.right, bottom: res.bottom });
+      }
     };
     const onUp = () => {
       resizeDragRef.current = null;
@@ -348,6 +399,10 @@ export function RuntimeCanvasShell() {
       document.body.classList.remove('is-resizing-col');
       setAssistantWidth((cur) => {
         saveAssistantWidth(cur);
+        return cur;
+      });
+      setAssistantHeight((cur) => {
+        saveAssistantHeight(cur);
         return cur;
       });
     };
@@ -1533,46 +1588,118 @@ export function RuntimeCanvasShell() {
                 style={
                   {
                     '--assistant-pane-width': `${assistantWidth}px`,
+                    '--assistant-pane-height': `${assistantHeight}px`,
                     ...(bubbleOffset ? { right: bubbleOffset.right, bottom: bubbleOffset.bottom } : {}),
                   } as React.CSSProperties
                 }
               >
-                <hr
-                  aria-orientation="vertical"
-                  aria-label="拖拽调整助理气泡宽度（双击恢复默认）"
-                  aria-valuemin={MIN_ASSISTANT_WIDTH}
-                  aria-valuenow={assistantWidth}
-                  tabIndex={0}
-                  data-testid="assistant-resize-handle"
-                  className={`canvas-resize-handle canvas-bubble-resize-handle ${resizingAssistant ? 'is-dragging' : ''}`}
-                  title="左右拖拽调整助理气泡宽度，双击恢复默认宽度"
-                  onMouseDown={(ev) => {
+                {(['w', 'e', 'n', 's', 'nw', 'ne', 'sw', 'se'] as const).map((dir) => {
+                  const startResize = (ev: React.MouseEvent) => {
                     ev.preventDefault();
                     ev.stopPropagation();
-                    resizeDragRef.current = { startX: ev.clientX, startWidth: assistantWidth };
+                    const cardEl = bubbleCardRef.current;
+                    const stageEl = cardEl?.offsetParent as HTMLElement | null;
+                    const cardRect = cardEl?.getBoundingClientRect();
+                    const stageRect = stageEl?.getBoundingClientRect();
+                    const curRight =
+                      cardRect && stageRect
+                        ? Math.max(12, Math.round(stageRect.right - cardRect.right))
+                        : (bubbleOffset?.right ?? 18);
+                    const curBottom =
+                      cardRect && stageRect
+                        ? Math.max(12, Math.round(stageRect.bottom - cardRect.bottom))
+                        : (bubbleOffset?.bottom ?? 18);
+                    resizeDragRef.current = {
+                      dir,
+                      startX: ev.clientX,
+                      startY: ev.clientY,
+                      startWidth: cardRect ? Math.round(cardRect.width) : assistantWidth,
+                      startHeight: cardRect ? Math.round(cardRect.height) : assistantHeight,
+                      startRight: curRight,
+                      startBottom: curBottom,
+                      ...(stageRect ? { stageWidth: stageRect.width, stageHeight: stageRect.height } : {}),
+                    };
                     setResizingAssistant(true);
-                  }}
-                  onDoubleClick={() => {
-                    const splitW = splitContainerRef.current?.getBoundingClientRect().width;
-                    const resetW = clampAssistantWidth(DEFAULT_ASSISTANT_WIDTH, splitW);
+                  };
+                  const resetDefaultSize = () => {
+                    const cardEl = bubbleCardRef.current;
+                    const stageEl = cardEl?.offsetParent as HTMLElement | null;
+                    const stageRect = stageEl?.getBoundingClientRect();
+                    const bounds = {
+                      viewportWidth: window.innerWidth,
+                      viewportHeight: window.innerHeight,
+                      ...(stageRect ? { stageWidth: stageRect.width, stageHeight: stageRect.height } : {}),
+                    };
+                    const resetW = clampAssistantWidth(DEFAULT_ASSISTANT_WIDTH, bounds);
+                    const resetH = clampAssistantHeight(DEFAULT_ASSISTANT_HEIGHT, bounds);
                     setAssistantWidth(resetW);
+                    setAssistantHeight(resetH);
                     saveAssistantWidth(resetW);
-                  }}
-                  onKeyDown={(ev) => {
-                    const splitW = splitContainerRef.current?.getBoundingClientRect().width;
-                    if (ev.key === 'ArrowLeft') {
-                      ev.preventDefault();
-                      const next = clampAssistantWidth(assistantWidth + 24, splitW);
-                      setAssistantWidth(next);
-                      saveAssistantWidth(next);
-                    } else if (ev.key === 'ArrowRight') {
-                      ev.preventDefault();
-                      const next = clampAssistantWidth(assistantWidth - 24, splitW);
-                      setAssistantWidth(next);
-                      saveAssistantWidth(next);
-                    }
-                  }}
-                />
+                    saveAssistantHeight(resetH);
+                  };
+
+                  if (dir === 'w') {
+                    return (
+                      <hr
+                        key={dir}
+                        aria-orientation="vertical"
+                        aria-label="拖拽调整助理气泡尺寸（双击恢复默认）"
+                        aria-valuemin={MIN_ASSISTANT_WIDTH}
+                        aria-valuenow={assistantWidth}
+                        tabIndex={0}
+                        data-testid="assistant-resize-handle"
+                        className={`canvas-resize-handle canvas-bubble-resize-handle dir-w ${resizingAssistant ? 'is-dragging' : ''}`}
+                        title="拖拽边缘或四角调整尺寸，双击恢复默认宽高"
+                        onMouseDown={startResize}
+                        onDoubleClick={resetDefaultSize}
+                        onKeyDown={(ev) => {
+                          const stageRect = (
+                            bubbleCardRef.current?.offsetParent as HTMLElement | null
+                          )?.getBoundingClientRect();
+                          const bounds = {
+                            viewportWidth: window.innerWidth,
+                            viewportHeight: window.innerHeight,
+                            ...(stageRect
+                              ? { stageWidth: stageRect.width, stageHeight: stageRect.height }
+                              : {}),
+                          };
+                          if (ev.key === 'ArrowLeft') {
+                            ev.preventDefault();
+                            const next = clampAssistantWidth(assistantWidth + 24, bounds);
+                            setAssistantWidth(next);
+                            saveAssistantWidth(next);
+                          } else if (ev.key === 'ArrowRight') {
+                            ev.preventDefault();
+                            const next = clampAssistantWidth(assistantWidth - 24, bounds);
+                            setAssistantWidth(next);
+                            saveAssistantWidth(next);
+                          } else if (ev.key === 'ArrowUp') {
+                            ev.preventDefault();
+                            const next = clampAssistantHeight(assistantHeight + 24, bounds);
+                            setAssistantHeight(next);
+                            saveAssistantHeight(next);
+                          } else if (ev.key === 'ArrowDown') {
+                            ev.preventDefault();
+                            const next = clampAssistantHeight(assistantHeight - 24, bounds);
+                            setAssistantHeight(next);
+                            saveAssistantHeight(next);
+                          }
+                        }}
+                      />
+                    );
+                  }
+                  return (
+                    <div
+                      key={dir}
+                      aria-hidden="true"
+                      data-testid={`assistant-resize-${dir}`}
+                      className={`canvas-bubble-resize-handle dir-${dir} ${resizingAssistant ? 'is-dragging' : ''}`}
+                      title="拖拽调整尺寸，双击恢复默认宽高"
+                      onMouseDown={startResize}
+                      onDoubleClick={resetDefaultSize}
+                    />
+                  );
+                })}
                 <div
                   role="toolbar"
                   aria-label="助理对话气泡标题栏"
@@ -1612,10 +1739,27 @@ export function RuntimeCanvasShell() {
                         </svg>
                       </span>
                       <span>规划助理</span>
-                      <span className="pill accent mono" style={{ fontSize: 10.5 }}>
-                        {assistantAnchorNode && assistantAnchorNode.id !== rootCaseNodeId
-                          ? assistantAnchorNode.title
-                          : '根节点'}
+                      <span
+                        className="pill accent mono canvas-assistant-anchor-pill"
+                        style={{ fontSize: 10.5 }}
+                      >
+                        <span>
+                          {assistantAnchorNode && assistantAnchorNode.id !== rootCaseNodeId
+                            ? assistantAnchorNode.title
+                            : '根节点'}
+                        </span>
+                        {assistantAnchorNode && assistantAnchorNode.id !== rootCaseNodeId && (
+                          <button
+                            type="button"
+                            className="canvas-assistant-anchor-clear"
+                            data-testid="assistant-clear-anchor-btn"
+                            aria-label="清除锚点"
+                            title="清除锚点（恢复根节点）"
+                            onClick={() => setAssistantAnchorNodeId(null)}
+                          >
+                            ×
+                          </button>
+                        )}
                       </span>
                     </div>
                   </div>

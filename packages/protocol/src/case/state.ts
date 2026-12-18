@@ -221,6 +221,20 @@ export interface HandoffRef {
 
 export type IsolationLatch = 'green' | 'yellow' | 'red';
 
+export interface AssistantDecisionOption {
+  readonly label: string;
+  readonly description?: string;
+  readonly value?: string;
+  readonly recommended?: boolean;
+}
+
+export interface AssistantDecisionQuestion {
+  readonly id: string;
+  readonly title: string;
+  readonly detail?: string;
+  readonly options: readonly AssistantDecisionOption[];
+}
+
 export type AssistantStep =
   | { readonly kind: 'reply'; readonly markdown: string }
   | {
@@ -303,7 +317,12 @@ export type AssistantStep =
       readonly caseNodeId?: CaseNodeId;
       readonly reason?: string;
     }
-  | { readonly kind: 'request_human'; readonly prompt: string }
+  | {
+      readonly kind: 'request_human';
+      readonly prompt: string;
+      readonly options?: readonly AssistantDecisionOption[];
+      readonly questions?: readonly AssistantDecisionQuestion[];
+    }
   | { readonly kind: 'close_case'; readonly reason: string };
 
 export interface AssistantPlan {
