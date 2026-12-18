@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { asAgentId, asWorkspaceId, BUILTIN_THEMES } from '@nan-studio/protocol';
+import { asAgentId, asWorkspaceId, BUILTIN_THEMES, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompt-assembler.js';
 import { EMBEDDED_BUILTIN_AGENTS, EMBEDDED_BUILTIN_ASSETS } from '../config/builtin-defaults.js';
@@ -30,8 +30,8 @@ afterEach(() => {
 });
 
 describe('config, builtin parity & assets (T2)', () => {
-  it('keeps embedded builtin agents empty and assets byte-for-byte identical to resources/builtin', () => {
-    expect(Object.keys(EMBEDDED_BUILTIN_AGENTS)).toEqual([]);
+  it('keeps embedded builtin studio-guide agent and assets byte-for-byte identical to resources/builtin', () => {
+    expect(Object.keys(EMBEDDED_BUILTIN_AGENTS)).toEqual([STUDIO_GUIDE_AGENT_ID]);
     const builtinDir = resolve(import.meta.dirname, '../../resources/builtin');
     for (const [id, content] of Object.entries(EMBEDDED_BUILTIN_AGENTS)) {
       const disk = readFileSync(join(builtinDir, 'agents', `${id}.md`), 'utf8').replace(/\r\n/g, '\n');
@@ -68,7 +68,7 @@ describe('config, builtin parity & assets (T2)', () => {
       }),
     );
 
-    // Fresh builtin snapshot ships 0 agents and 1 builtin assistant prompt tree
+    // Fresh builtin snapshot ships studio-guide builtin agent (following defaultEngine) and builtin assistant prompt tree
     const snap0 = loadConfigSnapshot({
       homeDir: home,
       channel: 'dev',
@@ -76,7 +76,24 @@ describe('config, builtin parity & assets (T2)', () => {
       nowMs: 500,
       activeWorkspaceId: asWorkspaceId('ws1'),
     });
-    expect(snap0.agents).toHaveLength(0);
+    expect(snap0.agents.map((a) => a.id)).toEqual([STUDIO_GUIDE_AGENT_ID]);
+    const guide0 = snap0.agentsById.get(STUDIO_GUIDE_AGENT_ID);
+    expect(guide0?.layer).toBe('builtin');
+    expect(guide0?.status).toBe('valid');
+    expect(guide0?.config?.studioAccess).toEqual([
+      'config.write:agents',
+      'config.write:flows',
+      'config.write:assets',
+    ]);
+    const expandedGuide = expandAgentPersona(guide0!.config!.persona, snap0, {
+      workspaceId: asWorkspaceId('ws1'),
+    });
+    expect(expandedGuide.ok).toBe(true);
+    if (expandedGuide.ok) {
+      expect(expandedGuide.value).toContain('严禁直接修改业务功能代码');
+      expect(expandedGuide.value).toContain('轻量流（Lite Flow）');
+      expect(expandedGuide.value).toContain('Repo');
+    }
     expect(snap0.promptTreesById.get('assistant')?.layer).toBe('builtin');
 
     // Global custom agent coder preserving --- inside body
@@ -117,11 +134,21 @@ describe('config, builtin parity & assets (T2)', () => {
     expect(cEnv.agents['coder']?.status).toBe('invalid');
     expect(cEnv.agents['coder']?.errorCode).toBe('MODEL_ALIAS_NOT_FOUND');
 
-    // Deleting workspace + global removes custom agent (back to 0 builtin agents)
+    // Deleting workspace + global removes custom agent (leaving only builtin studio-guide, which follows defaultEngine)
     rmSync(join(wsRoot, '.ns', 'agents', 'coder.md'));
     rmSync(join(home, 'config', 'agents', 'coder.md'));
+    writeFileSync(
+      join(home, 'config', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        defaultEngine: 'agy',
+        engines: {},
+        channels: [],
+      }),
+    );
     const snap3 = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 3, nowMs: 3000 });
-    expect(snap3.agents).toHaveLength(0);
+    expect(snap3.agents.map((a) => a.id)).toEqual([STUDIO_GUIDE_AGENT_ID]);
+    expect(snap3.agentsById.get(STUDIO_GUIDE_AGENT_ID)?.config?.engine).toBe('agy');
     expect(snap3.agentsById.get(asAgentId('coder'))).toBeUndefined();
   });
 

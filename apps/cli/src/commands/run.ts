@@ -1,5 +1,4 @@
 import {
-  ASSISTANT_AGENT_ID,
   asAgentId,
   asRequestId,
   asRunId,
@@ -7,6 +6,7 @@ import {
   asWorkspaceId,
   err,
   makeError,
+  STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { boolFlag, type ParsedArgs, strFlag } from '../args.js';
 import { connectClient, type ResolvedTarget } from '../connect.js';
@@ -44,10 +44,10 @@ export async function runRunCommand(
             workspaceId = cfg.value.activeWorkspaceId ?? cfg.value.workspaces[0]?.id;
           }
           if (!agentId) {
-            agentId = cfg.value.agents.find((a) => a.status === 'valid')?.id ?? ASSISTANT_AGENT_ID;
+            agentId = cfg.value.agents.find((a) => a.status === 'valid')?.id ?? STUDIO_GUIDE_AGENT_ID;
           }
         } else if (!agentId) {
-          agentId = ASSISTANT_AGENT_ID;
+          agentId = STUDIO_GUIDE_AGENT_ID;
         }
       }
       if (!workspaceId) {

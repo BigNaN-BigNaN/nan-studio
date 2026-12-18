@@ -8,7 +8,14 @@ import {
 } from '@nan-studio/engine';
 import { InMemoryBlobStore, InMemoryEventStore, InMemoryStreamStore } from '@nan-studio/engine/testing';
 import type { AgentConfig, EngineStatus, IdKind, IdOf } from '@nan-studio/protocol';
-import { asAgentId, asCaseId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
+import {
+  ASSISTANT_AGENT_ID,
+  asAgentId,
+  asCaseId,
+  asRunId,
+  asWorkspaceId,
+  STUDIO_GUIDE_AGENT_ID,
+} from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
@@ -446,5 +453,316 @@ describe('DefaultAssistantPlanner & parseAssistantPlan (M4)', () => {
 
     const turn3Blob = await blobs.get(runAfter3.turns[2]!.inputRef.sha256);
     expect(new TextDecoder().decode(turn3Blob!)).toBe('在这个节点后面补个测试分支');
+  });
+
+  it('forces read_only permission and empty studioAccess on Plan assistant turns even when assistant setting is auto', async () => {
+    const baseSnap = makeSnapshot();
+    const autoOrch: AgentConfig = {
+      ...makeOrchestratorAgent(),
+      permission: { mode: 'auto' },
+      studioAccess: ['config.write:flows', 'config.write:agents'],
+    };
+    const snap: ConfigSnapshot = {
+      ...baseSnap,
+      settings: {
+        ...baseSnap.settings,
+        assistant: {
+          engine: 'agy',
+          permission: 'auto',
+          branchAssist: 'propose',
+          joinAssist: 'propose',
+        },
+      },
+      agents: [
+        { id: autoOrch.id, layer: 'global', status: 'valid', config: autoOrch, etag: 'a2', diagnostics: [] },
+      ],
+      agentsById: new Map([
+        [
+          autoOrch.id,
+          {
+            id: autoOrch.id,
+            layer: 'global',
+            status: 'valid',
+            config: autoOrch,
+            etag: 'a2',
+            diagnostics: [],
+          },
+        ],
+      ]),
+    };
+
+    const capturedPermissions: string[] = [];
+    const capturedInjectedEnvs: (Readonly<Record<string, string>> | undefined)[] = [];
+    const fakeAgyDriver: EngineDriver = {
+      id: 'agy',
+      async probe(): Promise<EngineStatus> {
+        return {
+          id: 'agy',
+          available: true,
+          models: ['default'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req, _signal, _sink, hooks) {
+        capturedPermissions.push(req.permission.mode);
+        capturedInjectedEnvs.push(req.injectedEnv);
+        hooks.onSession(`sess_${req.runId}`);
+        return {
+          kind: 'completed',
+          sessionId: `sess_${req.runId}`,
+          finalText: '已定位遮罩层叠上下文问题，确认后可拆分支修复。',
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'ok' }] },
+        };
+      },
+    };
+
+    const engines: EngineRegistry = {
+      get: (id) => (id === 'agy' ? fakeAgyDriver : undefined),
+      list: async () => [await fakeAgyDriver.probe()],
+    };
+    let seqId = 0;
+    const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
+    const clock = { nowMs: () => 60_000 };
+    const planner = new DefaultAssistantPlanner(() => snap, engines, {
+      clock,
+      ids,
+      defaultCwd: '/injected/fallback-home',
+    });
+
+    // Assistant runtime config ALWAYS locks permission=read_only and studioAccess=[] across all entrypoints
+    const resolved = await planner.resolveRuntimeConfig({
+      workspaceId: asWorkspaceId('ws-hub'),
+      permissionOverride: { mode: 'auto' },
+    });
+    expect(resolved.ok).toBe(true);
+    if (resolved.ok) {
+      expect(resolved.value.permission.mode).toBe('read_only');
+      expect(resolved.value.studioAccess).toEqual([]);
+    }
+
+    const blobs = new InMemoryBlobStore();
+    const compileEnv: CompileEnvReader = {
+      getCompileEnv: () => ({ configGeneration: 1, agents: {}, workspaces: {}, templates: {} }),
+      getAgent: (id) => snap.agentsById.get(asAgentId(id))?.config,
+      getWorkspace: (id) => snap.workspacesById.get(id),
+      getDefaultWorkspaceId: () => asWorkspaceId('ws-hub'),
+    };
+    const issuedScopes: (readonly string[])[] = [];
+    const credentials: TurnCredentialIssuer = {
+      issue: (req) => {
+        issuedScopes.push(req.scopes);
+        return {};
+      },
+      revoke: () => {},
+    };
+    const engine = createStudioEngine({
+      eventStore: new InMemoryEventStore(),
+      streamStore: new InMemoryStreamStore(),
+      blobStore: blobs,
+      clock,
+      ids,
+      timer: { schedule: () => () => {} },
+      nodeRunner: new DefaultNodeRunner({
+        engines,
+        compileEnv,
+        promptAssembler: {
+          async assemble(req) {
+            const ref = await blobs.put(new TextEncoder().encode(req.input.node.name), 'text/plain');
+            return { prompt: req.input.node.name, inputRef: ref };
+          },
+        },
+        credentials,
+      }),
+      engines,
+      compileEnv,
+      promptAssembler: {
+        async assemble(req) {
+          const ref = await blobs.put(new TextEncoder().encode(req.input.node.name), 'text/plain');
+          return { prompt: req.input.node.name, inputRef: ref };
+        },
+      },
+      credentials,
+      assistantPlanner: planner,
+    });
+
+    const caseId = asCaseId('case-ro-lock');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+      title: '测试规划图',
+      goal: '排查弹窗毛玻璃遮挡问题',
+    });
+    await engine.client.dispatch({
+      type: 'assistant.chat',
+      caseId,
+      text: '你看下这个新建规划弹窗为什么被毛玻璃盖住了？',
+    });
+
+    for (let i = 0; i < 40; i++) {
+      const r = await engine.client.getRun(asRunId(`assistant_${caseId}`));
+      if (r.ok && r.value.turns.length === 1 && r.value.status === 'idle') break;
+      await new Promise((res) => setTimeout(res, 15));
+    }
+
+    expect(capturedPermissions).toEqual(['read_only']);
+    expect(issuedScopes).toEqual([['read', 'config.validate']]);
+    expect(capturedInjectedEnvs[0]).toEqual({});
+  });
+
+  it('blocks propose_branch when workspace only has studio-guide (no worker agent/flow) and strips invalid studio-guide/assistant agentId when workers exist', async () => {
+    const baseSnap = makeSnapshot();
+    const guideCfg: AgentConfig = {
+      ...makeOrchestratorAgent(),
+      id: STUDIO_GUIDE_AGENT_ID,
+      name: 'Studio 配置与答疑',
+      permission: { mode: 'auto' },
+    };
+    const emptyWorkerSnap: ConfigSnapshot = {
+      ...baseSnap,
+      agents: [
+        { id: guideCfg.id, layer: 'builtin', status: 'valid', config: guideCfg, etag: 'g1', diagnostics: [] },
+      ],
+      agentsById: new Map([
+        [
+          guideCfg.id,
+          {
+            id: guideCfg.id,
+            layer: 'builtin',
+            status: 'valid',
+            config: guideCfg,
+            etag: 'g1',
+            diagnostics: [],
+          },
+        ],
+      ]),
+    };
+
+    const fakeDriver: EngineDriver = {
+      id: 'codex',
+      async probe(): Promise<EngineStatus> {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['default'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req) {
+        return {
+          kind: 'completed',
+          finalText: JSON.stringify({
+            summary: 'Hallucinated split without workers',
+            steps: [
+              {
+                kind: 'propose_branch',
+                tempId: 'b1',
+                title: '改样式',
+                goal: '改 styles.css',
+                agentId: STUDIO_GUIDE_AGENT_ID,
+              },
+              {
+                kind: 'propose_branch',
+                tempId: 'b2',
+                title: '改组件',
+                goal: '改 Modal.tsx',
+                agentId: ASSISTANT_AGENT_ID,
+              },
+              { kind: 'propose_join', title: '交付', dependsOn: ['b1', 'b2'] },
+            ],
+          }),
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'ok' }] },
+        };
+      },
+    };
+
+    let seqId = 0;
+    const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
+    let activeSnap = emptyWorkerSnap;
+    const planner = new DefaultAssistantPlanner(
+      () => activeSnap,
+      {
+        get: (id) => (id === 'codex' ? fakeDriver : undefined),
+        list: async () => [await fakeDriver.probe()],
+      },
+      { clock: { nowMs: () => 70_000 }, ids, defaultCwd: '/repo' },
+    );
+
+    // 1. No worker agents -> intercepts propose_branch and guides user to studio-guide
+    const blockedRes = await planner.propose(
+      {
+        caseId: 'c-no-worker',
+        prompt: '帮我拆两个分支改代码',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+      },
+      new AbortController().signal,
+    );
+    expect(blockedRes.ok).toBe(true);
+    if (blockedRes.ok) {
+      expect(blockedRes.value.steps).toHaveLength(1);
+      expect(blockedRes.value.steps[0]?.kind).toBe('reply');
+      if (blockedRes.value.steps[0]?.kind === 'reply') {
+        expect(blockedRes.value.steps[0].markdown).toContain('studio-guide');
+        expect(blockedRes.value.steps[0].markdown).toContain('尚未配置业务执行智能体');
+      }
+    }
+
+    // 2. Once a real worker agent exists, propose_branch succeeds and invalid studio-guide/__assistant__ agentId is sanitized
+    const devCfg: AgentConfig = {
+      ...makeOrchestratorAgent(),
+      id: asAgentId('web-dev'),
+      name: '前端开发',
+      permission: { mode: 'auto' },
+    };
+    activeSnap = {
+      ...emptyWorkerSnap,
+      agents: [
+        ...emptyWorkerSnap.agents,
+        { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+      ],
+      agentsById: new Map([
+        ...emptyWorkerSnap.agentsById,
+        [
+          devCfg.id,
+          { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+        ],
+      ]),
+    };
+
+    const allowedRes = await planner.propose(
+      {
+        caseId: 'c-with-worker',
+        prompt: '帮我拆两个分支改代码',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+      },
+      new AbortController().signal,
+    );
+    expect(allowedRes.ok).toBe(true);
+    if (allowedRes.ok) {
+      expect(allowedRes.value.steps.map((s) => s.kind)).toEqual([
+        'propose_branch',
+        'propose_branch',
+        'propose_join',
+      ]);
+      for (const st of allowedRes.value.steps) {
+        if (st.kind === 'propose_branch') {
+          expect(st.agentId).toBeUndefined();
+        }
+      }
+    }
   });
 });

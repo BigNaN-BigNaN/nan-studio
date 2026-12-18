@@ -1028,7 +1028,11 @@ function parseAgentMarkdown(
       message: 'Agent requires non-empty "name"',
     });
   }
-  const engine = data['engine'] as EngineId | undefined;
+  const rawEngine = typeof data['engine'] === 'string' ? data['engine'].trim() : undefined;
+  const engine: EngineId | undefined =
+    layer === 'builtin' && (!rawEngine || rawEngine === 'default')
+      ? (settings.defaultEngine ?? settings.assistant?.engine ?? 'codex')
+      : (rawEngine as EngineId | undefined);
   if (!engine || !['agy', 'cursor', 'codebuddy', 'codex', 'native'].includes(engine)) {
     diags.push({
       severity: 'error',
@@ -1036,7 +1040,7 @@ function parseAgentMarkdown(
       kind: 'agents',
       id,
       ...(path ? { path } : {}),
-      message: `Invalid or missing engine "${String(engine)}"`,
+      message: `Invalid or missing engine "${String(rawEngine)}"`,
     });
   }
 
@@ -1767,6 +1771,20 @@ export function validateFlowJsonContent(opts: {
     });
     return { diagnostics: itemDiags };
   }
+  if (
+    doc.executionMode !== undefined &&
+    doc.executionMode !== 'inherit' &&
+    doc.executionMode !== 'target_direct'
+  ) {
+    itemDiags.push({
+      severity: 'error',
+      code: 'CONFIG_SCHEMA_INVALID',
+      kind: 'flows',
+      ...(effectiveId ? { id: effectiveId } : {}),
+      ...(opts.fullPath ? { path: opts.fullPath } : {}),
+      message: `Flow executionMode must be "inherit" or "target_direct", got "${String(doc.executionMode)}"`,
+    });
+  }
   if (!Array.isArray(doc.nodes) || !Array.isArray(doc.edges)) {
     itemDiags.push({
       severity: 'error',
@@ -1881,6 +1899,7 @@ function scanFlowsLayer(
       status: itemDiags.some((d) => d.severity === 'error') ? 'invalid' : 'valid',
       layer,
       ...(profile ? { profile } : {}),
+      ...(doc?.executionMode ? { executionMode: doc.executionMode } : {}),
       etag,
       rawJson,
       ...(canvasJson !== undefined ? { canvasJson } : {}),

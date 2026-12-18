@@ -1,3 +1,4 @@
+import type { CaseNodeExecutionMode } from '../case/state.js';
 import type { BlobRef } from '../kernel/blob.js';
 import type { AgentId, WorkspaceId } from '../kernel/brand.js';
 import { asAgentId } from '../kernel/brand.js';
@@ -7,6 +8,7 @@ import type { ThemeCatalogEntry, ThemeSettings } from './theme.js';
 import type { PromptTreeCatalogEntry, WorkTypeCatalogEntry } from './work-types.js';
 
 export const ASSISTANT_AGENT_ID: AgentId = asAgentId('__assistant__');
+export const STUDIO_GUIDE_AGENT_ID: AgentId = asAgentId('studio-guide');
 
 export type ConfigKind =
   'settings' | 'workspaces' | 'agents' | 'flows' | 'assets' | 'work-types' | 'themes' | 'prompt-trees';
@@ -239,6 +241,7 @@ export interface FlowCatalogEntry {
   readonly layer: ConfigLayer;
   readonly overridesLayers?: readonly ConfigLayer[];
   readonly profile?: 'lite' | 'blueprint';
+  readonly executionMode?: CaseNodeExecutionMode;
   readonly etag: string;
   readonly rawJson?: string;
   readonly canvasJson?: string;

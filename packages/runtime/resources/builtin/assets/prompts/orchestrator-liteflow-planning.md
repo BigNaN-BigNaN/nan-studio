@@ -72,5 +72,4 @@ kind: prompt
 
 ### 三、落盘与验证
 1. 优先通过 `PUT $NAN_STUDIO_URL/api/config/flows/<flowId>`（Headers: `Authorization: Bearer $NAN_STUDIO_TOKEN`, `If-Match: *`, Body JSON: `{ "content": "<JSON字符串>", "layer": "workspace" }`）写入；或写入 `.ns/flows/<flowId>.json` 后调用 `POST $NAN_STUDIO_URL/api/config/reload` 检查 `diagnostics` 无错误。
-2. 若在 Case 规划中起草，也可输出 `draft_lite_flow` 步骤等待人工确认。
-3. 交付时简明汇总：流程 ID、节点拓扑顺序、引用的智能体、资源锁与人工门禁设置。
+2. 交付时简明汇总：流程 ID、节点拓扑顺序、引用的智能体、资源锁与人工门禁设置。

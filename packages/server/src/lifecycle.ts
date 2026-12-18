@@ -296,7 +296,11 @@ export async function startStudioServer(
     cliManager = new CliManager({
       onEngineChange: (eng) => engines.invalidate(eng),
     });
-    const promptAssembler = new DefaultPromptAssembler(blobs, () => configManager!.getSnapshot());
+    const promptAssembler = new DefaultPromptAssembler(
+      blobs,
+      () => configManager!.getSnapshot(),
+      () => engines.listCached(),
+    );
     const assistantPlanner = new DefaultAssistantPlanner(() => configManager!.getSnapshot(), engines, {
       clock,
       ids,

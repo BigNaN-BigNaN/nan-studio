@@ -2,20 +2,27 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BlobStore, PromptAssembleRequest, PromptAssembler } from '@nan-studio/engine';
 import type {
+  EngineStatus,
   PromptAssetLike,
   PromptTreeNode,
   ResolvedAssets,
   Result,
   StudioError,
+  WorkspaceId,
 } from '@nan-studio/protocol';
 import { err, expandDynamicPromptRefs, makeError, ok } from '@nan-studio/protocol';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { resolveAssetsForAgent } from '../config/loader.js';
+import { buildAssistantRuntimeSlots } from './assistant-prompt-assembler.js';
 
 export function expandAgentPersona(
   persona: string,
   snapshot: ConfigSnapshot,
-  opts?: { readonly cwd?: string },
+  opts?: {
+    readonly cwd?: string;
+    readonly workspaceId?: WorkspaceId;
+    readonly engines?: readonly EngineStatus[];
+  },
 ): Result<string, StudioError> {
   const prompts: PromptAssetLike[] = [...snapshot.assetsByKind.prompts.values()].map((p) => ({
     id: p.id,
@@ -26,8 +33,22 @@ export function expandAgentPersona(
   const expanded = expandDynamicPromptRefs(persona, prompts);
   if (!expanded.ok) return expanded;
   let out = expanded.value;
-  if (opts?.cwd) {
-    out = out.replace(/\{\{\s*workspace\.path\s*\}\}/g, opts.cwd);
+  const needsStudioSlots = /\{\{\s*studio\.(workspace|roster)\s*\}\}/.test(out);
+  const slots = needsStudioSlots
+    ? buildAssistantRuntimeSlots(
+        snapshot,
+        opts?.workspaceId ? { kind: 'workspace', workspaceId: opts.workspaceId } : { kind: 'global' },
+        opts?.engines,
+        { interactionMode: 'chat', ...(opts?.cwd ? { cwd: opts.cwd } : {}) },
+      )
+    : undefined;
+  const effectiveCwd = opts?.cwd ?? slots?.workspacePath;
+  if (effectiveCwd) {
+    out = out.replace(/\{\{\s*workspace\.path\s*\}\}/g, effectiveCwd);
+  }
+  if (slots) {
+    out = out.replace(/\{\{\s*studio\.workspace\s*\}\}/g, slots.workspaceContext);
+    out = out.replace(/\{\{\s*studio\.roster\s*\}\}/g, slots.roster);
   }
   return ok(out);
 }
@@ -128,10 +149,18 @@ export class DefaultPromptAssembler implements PromptAssembler {
   constructor(
     private readonly blobs: BlobStore,
     private readonly getSnapshot: () => ConfigSnapshot,
+    private readonly getEngines?: () => readonly EngineStatus[],
   ) {}
 
-  expandPersona(persona: string, opts?: { readonly cwd?: string }): Result<string, StudioError> {
-    return expandAgentPersona(persona, this.getSnapshot(), opts);
+  expandPersona(
+    persona: string,
+    opts?: { readonly cwd?: string; readonly workspaceId?: WorkspaceId },
+  ): Result<string, StudioError> {
+    const engines = this.getEngines?.();
+    return expandAgentPersona(persona, this.getSnapshot(), {
+      ...(opts ?? {}),
+      ...(engines && engines.length > 0 ? { engines } : {}),
+    });
   }
 
   async assemble(req: PromptAssembleRequest) {
@@ -139,7 +168,10 @@ export class DefaultPromptAssembler implements PromptAssembler {
     const assets = resolveAssetsForAgent(snapshot, req.agent);
     let expandedPersona = req.agent?.persona;
     if (expandedPersona) {
-      const expRes = expandAgentPersona(expandedPersona, snapshot);
+      const engines = this.getEngines?.();
+      const expRes = expandAgentPersona(expandedPersona, snapshot, {
+        ...(engines && engines.length > 0 ? { engines } : {}),
+      });
       if (expRes.ok) {
         expandedPersona = expRes.value;
       } else {
@@ -172,6 +204,11 @@ export class DefaultPromptAssembler implements PromptAssembler {
         promptParts.push(
           `Previous attempt failed. Please retry and fix the failure.\n\n${renderTemplate(req.input.executor.kind === 'agent' ? req.input.executor.prompt.template : req.input.work.goal, req)}`,
         );
+      } else if (req.session === 'resumed') {
+        for (const l of leaves) {
+          if (l.kind === 'persona' || l.kind === 'rules' || l.kind === 'skill') continue;
+          promptParts.push(l.text);
+        }
       } else {
         for (const l of leaves) {
           promptParts.push(l.text);

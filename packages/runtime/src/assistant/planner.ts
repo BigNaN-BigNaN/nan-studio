@@ -21,7 +21,15 @@ import type {
   WorkExecutionSettings,
   WorkspaceId,
 } from '@nan-studio/protocol';
-import { asAgentId, DEFAULT_WORK_EXECUTION_SETTINGS, err, makeError, ok } from '@nan-studio/protocol';
+import {
+  ASSISTANT_AGENT_ID,
+  asAgentId,
+  DEFAULT_WORK_EXECUTION_SETTINGS,
+  err,
+  makeError,
+  ok,
+  STUDIO_GUIDE_AGENT_ID,
+} from '@nan-studio/protocol';
 import {
   assembleAssistantPrompt,
   buildAssistantFacetSnapshot,
@@ -237,6 +245,12 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
         nodeDetails.push(`冲突文件：${n.mergeConflictFiles.join(', ')}`);
       }
+      if (ctx.gitContext) {
+        const gc = ctx.gitContext;
+        nodeDetails.push(
+          `分支上下文：current=${gc.currentBranch ?? '-'} | case=${gc.caseBranch ?? '-'} | target=${gc.targetBranch ?? '-'} | mode=${gc.executionMode ?? 'inherit'}`,
+        );
+      }
       return {
         policySummary,
         nodesSummaryText: nodeDetails.join('\n'),
@@ -349,23 +363,17 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       return err(makeError(modelRes.error.code, modelRes.error.message));
     }
 
-    const permission: PermissionPolicy = opts?.permissionOverride ??
-      (asst?.permission ? { mode: asst.permission } : undefined) ??
-      customOrch?.permission ?? { mode: 'auto' };
+    // Assistant (__assistant__) is strictly a read-only coordinator/dispatcher across all entrypoints:
+    // it never modifies workspace files or .ns configs directly.
+    const permission: PermissionPolicy = { mode: 'read_only' };
 
     return ok({
-      name: asst?.name?.trim() || customOrch?.name || 'NaN 助理',
+      name: asst?.name?.trim() || customOrch?.name || '统筹助理',
       engine,
       model: modelRes.resolved,
       permission,
       timeouts: customOrch?.timeouts ?? snap.settings.timeouts,
-      studioAccess: asst?.studioAccess ??
-        customOrch?.studioAccess ?? [
-          'config.write:agents',
-          'config.write:flows',
-          'config.write:assets',
-          'config.write:work-types',
-        ],
+      studioAccess: [],
     });
   }
 
@@ -406,6 +414,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       ...(ctx.hasWaitNodes !== undefined ? { hasWaitNodes: ctx.hasWaitNodes } : {}),
       ...(ctx.nodesSummary ? { nodesSummary: ctx.nodesSummary } : {}),
       ...(ctx.anchorNode ? { anchorNode: ctx.anchorNode } : {}),
+      ...(ctx.gitContext ? { gitContext: ctx.gitContext } : {}),
       extraSlots: {
         workspaceContext: runtimeSlots.workspaceContext,
         roster: runtimeSlots.roster,
@@ -464,6 +473,10 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
     };
 
+    // Plan canvas assistant conversations (plan_root & plan_node) are strictly read-only advisors/planners:
+    // code modifications must ONLY execute inside confirmed Work branches, never directly from the chat bubble.
+    const planReadOnlyPermission: PermissionPolicy = { mode: 'read_only' };
+
     let outcome: TurnOutcome;
     if (ctx.executeFormalTurn) {
       outcome = await ctx.executeFormalTurn(
@@ -475,9 +488,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           displayPrompt: ctx.prompt,
           systemPrompt,
           ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
-          permission: cfg.permission,
+          permission: planReadOnlyPermission,
           timeouts,
-          studioAccess: cfg.studioAccess,
+          studioAccess: [],
         },
         signal,
       );
@@ -492,7 +505,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           systemPrompt,
           ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
           session: { mode: 'new' },
-          permission: cfg.permission,
+          permission: planReadOnlyPermission,
           timeouts,
           ...(customOrch ? { agent: customOrch } : {}),
         },
@@ -520,12 +533,47 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       });
     }
 
-    return ok(
-      parseAssistantPlan(outcome.finalText, {
-        branchAssist: mergedSettings.branchAssist,
-        joinAssist: mergedSettings.joinAssist,
-        topologyEditAssist: mergedSettings.topologyEditAssist ?? 'off',
-      }),
-    );
+    const parsed = parseAssistantPlan(outcome.finalText, {
+      branchAssist: mergedSettings.branchAssist,
+      joinAssist: mergedSettings.joinAssist,
+      topologyEditAssist: mergedSettings.topologyEditAssist ?? 'off',
+    });
+
+    if (parsed.steps.some((s) => s.kind === 'propose_branch')) {
+      const hasWorkerAgent = snap.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID);
+      const hasValidFlow = snap.flows.some((f) => f.status === 'valid');
+      if (!hasWorkerAgent && !hasValidFlow) {
+        const keptReplies = parsed.steps
+          .filter((s): s is Extract<AssistantStep, { readonly kind: 'reply' }> => s.kind === 'reply')
+          .map((s) => s.markdown.trim())
+          .filter(Boolean);
+        const guideNotice =
+          '⚠️ 当前工作区尚未配置业务执行智能体或轻度流（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先前往「对话」找内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
+        return ok({
+          summary: '需先创建工作区执行智能体后再拆分支派活',
+          steps: [
+            {
+              kind: 'reply',
+              markdown:
+                keptReplies.length > 0 ? `${guideNotice}\n\n---\n${keptReplies.join('\n\n')}` : guideNotice,
+            },
+          ],
+        });
+      }
+
+      const sanitizedSteps = parsed.steps.map((s) => {
+        if (
+          s.kind === 'propose_branch' &&
+          (s.agentId === ASSISTANT_AGENT_ID || s.agentId === STUDIO_GUIDE_AGENT_ID)
+        ) {
+          const { agentId: _dropped, ...rest } = s;
+          return rest;
+        }
+        return s;
+      });
+      return ok({ ...parsed, steps: sanitizedSteps });
+    }
+
+    return ok(parsed);
   }
 }

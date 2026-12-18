@@ -197,7 +197,8 @@ export function validateContributionTree(
   if (!hasEnabledPlanningPrompt) {
     warnings.push({
       code: 'missing_planning_prompt',
-      message: '当前未启用智能体或轻度流规划规范资产，助理可能无法按标准格式创建配置。',
+      message:
+        '当前未启用规划图拆分支规范资产（如 orchestrator-plan-root），助理可能无法按标准契约拆解规划节点。',
     });
   }
   return warnings;

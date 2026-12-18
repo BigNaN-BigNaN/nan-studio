@@ -1,3 +1,4 @@
+import type { AssistantGitContext } from '@nan-studio/engine';
 import type {
   AgentConfig,
   AssistantInteractionMode,
@@ -24,6 +25,7 @@ import {
   expandDynamicPromptRefs,
   extractPromptPlaceholders,
   findDynamicPromptRefs,
+  STUDIO_GUIDE_AGENT_ID,
   serializeDynamicPromptRef,
   validateContributionTree,
 } from '@nan-studio/protocol';
@@ -62,6 +64,7 @@ export interface BuildFacetSnapshotInput {
   readonly hasWaitNodes?: boolean;
   readonly nodesSummary?: readonly FacetNodeSummaryItem[];
   readonly anchorNode?: FacetNodeSummaryItem;
+  readonly gitContext?: AssistantGitContext;
   readonly extraSlots?: Readonly<Record<string, string>>;
 }
 
@@ -133,16 +136,20 @@ export function buildAssistantRuntimeSlots(
     }
 
     const compactRosterLines: string[] = [];
-    const validAgents = configSnapshot.agents.filter((a) => a.status === 'valid' && a.config);
-    if (validAgents.length > 0) {
-      const items = validAgents.map((a) => {
+    const workerAgents = configSnapshot.agents.filter(
+      (a) => a.status === 'valid' && a.config && a.id !== STUDIO_GUIDE_AGENT_ID,
+    );
+    if (workerAgents.length > 0) {
+      const items = workerAgents.map((a) => {
         const cfg = a.config!;
         const desc = cfg.description ? `：${cfg.description}` : '';
         return `\`${cfg.id}\` (${cfg.name}${desc})`;
       });
-      compactRosterLines.push(`- Agents：${items.join(' | ')}`);
+      compactRosterLines.push(`- 可派活智能体（Agents）：${items.join(' | ')}`);
     } else {
-      compactRosterLines.push('- Agents：（未配置自定义智能体，子工作将默认复用当前助理引擎执行）');
+      compactRosterLines.push(
+        '- 可派活智能体（Agents）：⚠️ 当前工作区尚未配置业务执行智能体（内置 `studio-guide` 仅负责配置与答疑，不承接业务代码分支；请先提醒用户前往「对话」找『Studio 配置与答疑 (studio-guide)』创建工作区智能体后再拆分支派活）',
+      );
     }
 
     const validFlows = configSnapshot.flows.filter((f) => f.status === 'valid');
@@ -365,6 +372,21 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
         nodeLines.push(`- 冲突文件清单：${n.mergeConflictFiles.map((f) => `\`${f}\``).join(', ')}`);
       }
     }
+    if (input.gitContext) {
+      const gc = input.gitContext;
+      if (gc.currentBranch) nodeLines.push(`- 当前工作区分支：\`${gc.currentBranch}\``);
+      if (gc.caseBranch) nodeLines.push(`- 所属规划分支：\`${gc.caseBranch}\``);
+      if (gc.targetBranch) nodeLines.push(`- 目标主线分支：\`${gc.targetBranch}\``);
+      if (gc.executionMode) nodeLines.push(`- 节点执行模式：\`${gc.executionMode}\``);
+      if (gc.ahead !== undefined || gc.behind !== undefined) {
+        nodeLines.push(`- 分支进度：领先 ${gc.ahead ?? 0} / 落后 ${gc.behind ?? 0}`);
+      }
+      if (gc.mergedNodes && gc.mergedNodes.length > 0) {
+        nodeLines.push(
+          `- 已合入规划分支节点：${gc.mergedNodes.map((m) => `${m.title} (${m.id})`).join('、')}`,
+        );
+      }
+    }
     if (nodeLines.length > 0) {
       slots['planContext'] = nodeLines.join('\n');
     }
@@ -409,6 +431,22 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     if (input.anchorNode) {
       slots['anchorNode'] =
         `当前用户锚定节点：${input.anchorNode.title} (id=${input.anchorNode.id}, kind=${input.anchorNode.kind}, status=${input.anchorNode.draft ? 'draft' : input.anchorNode.status})。`;
+    }
+
+    if (input.gitContext) {
+      const gc = input.gitContext;
+      const parts: string[] = [];
+      if (gc.caseBranch) parts.push(`规划分支=\`${gc.caseBranch}\``);
+      if (gc.targetBranch) parts.push(`目标分支=\`${gc.targetBranch}\``);
+      if (gc.ahead !== undefined || gc.behind !== undefined) {
+        parts.push(`+${gc.ahead ?? 0}/-${gc.behind ?? 0}`);
+      }
+      if (parts.length > 0) {
+        planLines.push(`- Git 分支状态：${parts.join(' · ')}`);
+      }
+      if (gc.mergedNodes && gc.mergedNodes.length > 0) {
+        planLines.push(`- 已合入规划分支节点：${gc.mergedNodes.map((m) => m.title).join('、')}`);
+      }
     }
 
     slots['planContext'] = planLines.join('\n');

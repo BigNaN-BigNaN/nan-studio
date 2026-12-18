@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asWorkspaceId } from '@nan-studio/protocol';
+import { asWorkspaceId, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfigSnapshot } from '../config/loader.js';
 import {
@@ -49,7 +49,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     );
 
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
-    expect(snap.agents).toHaveLength(0);
+    expect(snap.agents.map((a) => a.id)).toEqual([STUDIO_GUIDE_AGENT_ID]);
 
     // 1. plan_root mode (N0)
     const rootSlots = buildAssistantRuntimeSlots(
@@ -97,9 +97,11 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(rootHits.has('plan.node-focus')).toBe(false);
     expect(rootRes.systemPrompt).toContain('propose_branch');
     expect(rootRes.systemPrompt).toContain('tempId');
+    expect(rootRes.systemPrompt).toContain('最高红线（严禁亲自干活）');
+    expect(rootRes.systemPrompt).toContain('尚未配置业务执行智能体');
     expect(rootRes.systemPrompt).toContain('Feature X');
     expect(rootRes.systemPrompt).not.toContain('Unrelated WS');
-    expect(rootRes.totalChars).toBeLessThan(2000);
+    expect(rootRes.totalChars).toBeLessThan(2300);
 
     // 2. plan_root with branchAssist=off (research) drops JSON split protocol & roster
     const researchSlots = buildAssistantRuntimeSlots(
@@ -185,6 +187,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(nodeHits.has('slot.roster')).toBe(false);
     expect(nodeHits.has('worktype.worktype-code-feature')).toBe(false);
     expect(nodeRes.systemPrompt).toContain('卡片密度收敛');
+    expect(nodeRes.systemPrompt).toContain('只读顾问边界');
     expect(nodeRes.systemPrompt).toContain('apps/web/src/styles.css');
     expect(nodeRes.totalChars).toBeLessThan(1000);
 
@@ -225,11 +228,12 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       ...(chatSlots.workspacePath ? { workspacePath: chatSlots.workspacePath } : {}),
     });
     const chatHits = new Set(chatRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
-    expect(chatHits.has('chat.qa-and-ns-spec')).toBe(true);
+    expect(chatHits.has('chat.qa-and-ns-spec')).toBe(false);
     expect(chatHits.has('slot.roster')).toBe(true);
     expect(chatHits.has('plan.root-protocol')).toBe(false);
     expect(chatHits.has('slot.plan-context')).toBe(false);
     expect(chatHits.has('worktype.worktype-code-feature')).toBe(false);
+    expect(chatRes.systemPrompt).toContain('studio-guide');
     expect(chatRes.systemPrompt).toContain('`codex`：可用');
     expect(chatRes.systemPrompt).not.toContain('propose_branch');
   });
@@ -339,5 +343,39 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(overrideRes.systemPrompt).toContain(`但路径仍展开 ${wsRoot}`);
     expect(overrideRes.warnings?.some((w) => w.code === 'broken_prompt_ref')).toBe(true);
     expect(overrideRes.warnings?.some((w) => w.code === 'missing_persona')).toBe(true);
+
+    // 5. gitContext injection in plan_node & plan_root
+    const gitFacet = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'ws-ov' },
+      interactionMode: 'plan_node',
+      brief: { title: 'v0.1.6 优化', goal: '合并发布', revision: 1 },
+      anchorNode: {
+        id: 'cn_rel',
+        kind: 'work',
+        title: '自动发版',
+        status: 'pending',
+        draft: false,
+      },
+      gitContext: {
+        currentBranch: 'main',
+        caseBranch: 'case/mxsigvng',
+        targetBranch: 'main',
+        executionMode: 'target_direct',
+        ahead: 2,
+        behind: 0,
+        mergedNodes: [{ id: 'cn_1', title: '修复弹窗遮挡' }],
+      },
+    });
+    const gitNodeRes = assembleAssistantPrompt({
+      caseId: 'c-ov',
+      workTypeId: 'code-feature',
+      ...(codeWt ? { workType: codeWt } : {}),
+      snapshot: gitFacet,
+      configSnapshot: snap,
+      workspacePath: wsRoot,
+    });
+    expect(gitNodeRes.systemPrompt).toContain('case/mxsigvng');
+    expect(gitNodeRes.systemPrompt).toContain('target_direct');
+    expect(gitNodeRes.systemPrompt).toContain('修复弹窗遮挡');
   });
 });

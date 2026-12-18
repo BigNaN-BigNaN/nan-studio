@@ -20,7 +20,7 @@ name: 资产显示标题
 kind: prompt
 description: 一句话用途说明
 ---
-正文内容，可使用 {{workspace.path}} 运行时变量，以及位置占位符 {{}} 或 {{:参数标签}}。
+正文内容，可使用 {{workspace.path}} 运行时变量，以及位置占位符 \{{}} 或 \{{:参数标签}}。
 ```
 3. **原子智能体（`.ns/agents/<id>.md`，严禁写 `.json`）**：
    - 允许的 Frontmatter 字段：`schemaVersion`（填 `1`）、`name`、`engine`（`agy | cursor | codebuddy | codex | native`）、`model`（可选，具体模型 ID 或 `@假名`，禁止旧版 `alias:`）、`permission`（`read_only | auto | ask`）、`description`、`requiredLocks`、`assets`（`{ prompts, rules, skills, mcp }`）、`tags`、`timeouts`、`studioAccess`。严禁写入未定义字段。
@@ -47,5 +47,4 @@ tags:
      - 写入 Prompt：`PUT $NAN_STUDIO_URL/api/config/assets/prompts%2F<id>`（Headers: `Authorization: Bearer $NAN_STUDIO_TOKEN`, `If-Match: *`, Body JSON: `{ "content": "...", "layer": "workspace" }`）
      - 写入智能体：`PUT $NAN_STUDIO_URL/api/config/agents/<id>`（Headers: `Authorization: Bearer $NAN_STUDIO_TOKEN`, `If-Match: *`, Body JSON: `{ "content": "...", "layer": "workspace" }`）
    - 若直接写入 `.ns/assets/prompts/*.md` 或 `.ns/agents/*.md` 文件，写入后必须调用 `POST $NAN_STUDIO_URL/api/config/reload` 刷新快照并检查 `diagnostics` 中无错误诊断。
-   - 若处于 Case 规划对话模式，也可输出结构化 `draft_agent` 步骤供人工确认。
 4. **诚实汇报**：完成后简明列出新建/修改的 Prompt 资产 ID、智能体 ID、引擎、权限与后续可串联的轻量流建议。
