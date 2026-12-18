@@ -35,6 +35,7 @@ import type {
   CaseState,
   CaseSummary,
   CommandResult,
+  CompileEnv,
   DispatchAck,
   EngineCapabilities,
   EventEnvelope,
@@ -72,10 +73,12 @@ import type {
 import {
   ASSISTANT_AGENT_ID,
   asAgentId,
+  asAgentRef,
   asNodeId,
   asRequestId,
   asRunId,
   err,
+  makeAssistantNodeRunId,
   makeError,
   makeStreamId,
   ok,
@@ -131,6 +134,10 @@ export class AggregateHost {
   >();
   private readonly wakeCancels = new Map<string, () => void>();
   private readonly assistantTurnWaiters = new Map<TurnId, (outcome: TurnOutcome) => void>();
+  private readonly caseMergeQueues = new Map<CaseId, Promise<void>>();
+  private readonly caseLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
+  private readonly queuedAutoMergeLeaseIds = new Set<LeaseId>();
+  private readonly leaseLandWaiters = new Map<LeaseId, (state: LeaseState) => void>();
 
   private readonly streamListeners = new Map<StreamId, Set<(env: AnyEnvelope) => void>>();
   private readonly listListeners = new Map<
@@ -215,8 +222,38 @@ export class AggregateHost {
         ids: this.ports.ids,
         hooks: {
           onEventsPersisted: (streamId, envs, stateAfter) => {
+            const leaseAfter = stateAfter as LeaseState;
             this.notifyStream(streamId, envs);
-            this.notifyList('leases', 'upsert', [this.toLeaseSummary(stateAfter as LeaseState)]);
+            this.notifyList('leases', 'upsert', [this.toLeaseSummary(leaseAfter)]);
+            const waiter = this.leaseLandWaiters.get(leaseId);
+            if (
+              waiter &&
+              leaseAfter.status !== 'waiting_slot' &&
+              leaseAfter.status !== 'mounting' &&
+              leaseAfter.status !== 'landing' &&
+              leaseAfter.status !== 'releasing' &&
+              leaseAfter.status !== 'syncing'
+            ) {
+              this.leaseLandWaiters.delete(leaseId);
+              waiter(leaseAfter);
+            }
+            if (
+              leaseAfter.owner.kind === 'work' &&
+              leaseAfter.targetBranchLocked &&
+              envs.some((e) => e.type === 'lease.landed')
+            ) {
+              const link = this.caseWorkLinks.get(leaseAfter.owner.workId);
+              if (link) {
+                void this.getOrCreateCaseMailbox(link.caseId).enqueueSignal({
+                  type: 'work.merge_status',
+                  caseNodeId: link.caseNodeId,
+                  workId: leaseAfter.owner.workId,
+                  mergeStatus: 'merged',
+                  mergedAtMs: this.ports.clock.nowMs(),
+                  ...(leaseAfter.targetBranch ? { targetBranch: leaseAfter.targetBranch } : {}),
+                });
+              }
+            }
           },
           onEffects: (effs) => {
             for (const eff of effs) {
@@ -330,6 +367,75 @@ export class AggregateHost {
       }
     }
     return undefined;
+  }
+
+  private async ensureParentCaseLeaseMounted(
+    caseId: CaseId,
+    workspaceId: WorkspaceId,
+  ): Promise<LeaseState | undefined> {
+    const existing = this.findActiveCaseLease(caseId, workspaceId);
+    if (existing?.status === 'mounted') return existing;
+    if (!this.ports.workspaceOps) return existing;
+
+    const wsCfg = this.ports.compileEnv.getWorkspace(workspaceId);
+    const rawIso = (wsCfg as { readonly isolation?: unknown } | undefined)?.isolation;
+    const supportsWorktree =
+      rawIso === 'worktree' ||
+      (typeof rawIso === 'object' &&
+        rawIso !== null &&
+        (rawIso as { readonly mode?: unknown }).mode === 'worktree');
+    if (!supportsWorktree) return existing;
+
+    const lockKey = `${caseId}:${workspaceId}`;
+    const inflight = this.caseLeaseMountPromises.get(lockKey);
+    if (inflight) return inflight;
+
+    const promise = (async (): Promise<LeaseState | undefined> => {
+      const curExisting = this.findActiveCaseLease(caseId, workspaceId);
+      if (curExisting?.status === 'mounted') return curExisting;
+      if (curExisting && (curExisting.status === 'waiting_slot' || curExisting.status === 'mounting')) {
+        const waited = await new Promise<LeaseState>((resolve) => {
+          this.leaseLandWaiters.set(curExisting.id, resolve);
+        });
+        return waited.status === 'mounted' ? waited : undefined;
+      }
+
+      const leaseId = this.ports.ids.next('lease');
+      const settled = new Promise<LeaseState>((resolve) => {
+        this.leaseLandWaiters.set(leaseId, resolve);
+      });
+      const mountRes = await this.dispatch({
+        type: 'lease.mount',
+        leaseId,
+        owner: { kind: 'case', caseId },
+        workspaceId,
+        strategy: 'worktree',
+      });
+      if (!mountRes.ok) {
+        this.leaseLandWaiters.delete(leaseId);
+        return this.findActiveCaseLease(caseId, workspaceId);
+      }
+      const afterDispatch = this.leaseMailboxes.get(leaseId)?.getState();
+      if (afterDispatch && afterDispatch.status !== 'waiting_slot' && afterDispatch.status !== 'mounting') {
+        this.leaseLandWaiters.delete(leaseId);
+        return afterDispatch.status === 'mounted' ? afterDispatch : undefined;
+      }
+      const finalLease = await settled;
+      return finalLease.status === 'mounted' ? finalLease : undefined;
+    })().finally(() => {
+      this.caseLeaseMountPromises.delete(lockKey);
+    });
+
+    this.caseLeaseMountPromises.set(lockKey, promise);
+    return promise;
+  }
+
+  private async canFallbackToAssistantExecutor(workspaceId?: WorkspaceId): Promise<boolean> {
+    if (!this.ports.assistantPlanner?.resolveRuntimeConfig) return false;
+    const res = await this.ports.assistantPlanner.resolveRuntimeConfig(
+      workspaceId ? { workspaceId } : undefined,
+    );
+    return Boolean(res.ok && this.ports.engines.get(res.value.engine));
   }
 
   private async validateTargetBranchExists(
@@ -503,7 +609,59 @@ export class AggregateHost {
   ): Promise<Result<PreprocessedWorkCreate, StudioError>> {
     const defaultWs = this.ports.compileEnv.getDefaultWorkspaceId();
     const resolvedWsId = cmd.workspaceId ?? defaultWs;
-    const env = this.ports.compileEnv.getCompileEnv(resolvedWsId);
+    let env: CompileEnv = this.ports.compileEnv.getCompileEnv(resolvedWsId);
+    let fallbackAssistantFrozen: FrozenAgent | undefined;
+    const usesBuiltinAssistantExecutor =
+      'kind' in cmd.source &&
+      cmd.source.kind === 'linear' &&
+      cmd.source.steps.some(
+        (s) =>
+          s.kind === 'task' &&
+          s.executor.kind === 'agent' &&
+          s.executor.agentRef === (ASSISTANT_AGENT_ID as unknown as never),
+      );
+    if (
+      usesBuiltinAssistantExecutor &&
+      !env.agents[ASSISTANT_AGENT_ID] &&
+      this.ports.assistantPlanner?.resolveRuntimeConfig
+    ) {
+      const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig(
+        resolvedWsId ? { workspaceId: resolvedWsId } : undefined,
+      );
+      if (cfgRes.ok) {
+        const drv = this.ports.engines.get(cfgRes.value.engine);
+        const st = drv ? await drv.probe() : undefined;
+        const caps = st?.capabilities ?? DEFAULT_EXT_CAPS;
+        const autoPerm: PermissionPolicy = caps.permissionModes.includes('auto')
+          ? { mode: 'auto' }
+          : { mode: 'read_only' };
+        env = {
+          ...env,
+          agents: {
+            ...env.agents,
+            [ASSISTANT_AGENT_ID]: {
+              id: asAgentRef(ASSISTANT_AGENT_ID),
+              status: 'valid',
+              engine: cfgRes.value.engine,
+              model: cfgRes.value.model,
+              permission: autoPerm,
+              capabilities: caps,
+              requiredLocks: [],
+            },
+          },
+        };
+        fallbackAssistantFrozen = {
+          id: ASSISTANT_AGENT_ID,
+          layer: 'builtin',
+          engine: cfgRes.value.engine,
+          model: cfgRes.value.model,
+          permission: autoPerm,
+          timeouts: cfgRes.value.timeouts,
+          personaRef: { sha256: 'assistant-fallback', size: 0, mime: 'text/markdown' },
+          studioAccess: [],
+        };
+      }
+    }
     const profile =
       'kind' in cmd.source && cmd.source.kind === 'document'
         ? cmd.source.document.profile
@@ -563,6 +721,11 @@ export class AggregateHost {
             personaRef: ag.personaRef,
             studioAccess: ag.studioAccess,
           };
+        } else if (
+          (n.executor.agentRef as string) === (ASSISTANT_AGENT_ID as string) &&
+          fallbackAssistantFrozen
+        ) {
+          agents[ASSISTANT_AGENT_ID] = fallbackAssistantFrozen;
         }
       }
     }
@@ -740,6 +903,7 @@ export class AggregateHost {
         caseId: state.id,
         prompt: cmd.text,
         scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
+        interactionMode: 'chat',
         cwd: state.config.cwd,
       });
       const driveSpec: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
@@ -884,10 +1048,11 @@ export class AggregateHost {
 
       case 'request_turn': {
         const ag = this.ports.compileEnv.getAgent(eff.agentRef);
-        const driver = ag ? this.ports.engines.get(ag.engine) : undefined;
-        const status = driver ? await driver.probe() : undefined;
         const workState = this.workMailboxes.get(eff.workId)?.getState();
         const frozen = workState?.definitions.agents[eff.agentRef];
+        const targetEngine = frozen?.engine ?? ag?.engine;
+        const driver = targetEngine ? this.ports.engines.get(targetEngine) : undefined;
+        const status = driver ? await driver.probe() : undefined;
         const wsId = workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace;
         const cwd = (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ?? '.';
         const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
@@ -1407,14 +1572,33 @@ export class AggregateHost {
         const useTemplate = Boolean(eff.flowId && cEnv.templates && eff.flowId in cEnv.templates);
         const firstValidAgent = Object.values(cEnv.agents).find((a) => a.status === 'valid')?.id;
         const requestedAgent = eff.agentId;
-        const resolvedAgentId =
+        const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        let resolvedAgentId: string | undefined =
           requestedAgent && cEnv.agents[requestedAgent]?.status === 'valid'
             ? requestedAgent
             : firstValidAgent;
-        const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        if (!resolvedAgentId && (await this.canFallbackToAssistantExecutor(resolvedSpawnWsId))) {
+          resolvedAgentId = ASSISTANT_AGENT_ID;
+        }
+        const caseState = this.caseMailboxes.get(eff.caseId)?.getState();
+        if (
+          resolvedSpawnWsId &&
+          eff.canvasIsolation === 'parallel' &&
+          caseState?.settings.autoMergeToParentBranch !== false
+        ) {
+          await this.ensureParentCaseLeaseMounted(eff.caseId, resolvedSpawnWsId);
+        }
         const hasParentCaseBranch = Boolean(
           resolvedSpawnWsId && this.findActiveCaseLease(eff.caseId, resolvedSpawnWsId),
         );
+        const planTitle = caseState?.brief.title.trim();
+        const parallelGuard =
+          eff.canvasIsolation === 'parallel'
+            ? '\n\n[并行分支执行边界]：你正在独立子分支 worktree 中执行。请严格仅修改本任务职责范围内的文件，勿越界修改无关公共模块，避免合入父规划分支时产生冲突。'
+            : '';
+        const branchTaskPrompt = planTitle
+          ? `[所属规划：${planTitle}]\n任务目标（${eff.title}）：\n${eff.goal}${parallelGuard}`
+          : `${eff.goal}${parallelGuard}`;
         const steps: LinearSource['steps'][number][] = [
           {
             kind: 'task',
@@ -1424,7 +1608,7 @@ export class AggregateHost {
               ? {
                   kind: 'agent',
                   agentRef: asAgentId(resolvedAgentId) as never,
-                  prompt: { template: eff.goal },
+                  prompt: { template: branchTaskPrompt },
                 }
               : { kind: 'simulated' },
             ...(resolvedSpawnWsId ? { workspace: resolvedSpawnWsId } : {}),
@@ -1438,9 +1622,9 @@ export class AggregateHost {
           type: 'work.create',
           workId,
           title: eff.title,
-          goal: eff.goal,
+          goal: branchTaskPrompt,
           source: useTemplate ? { kind: 'template', ref: eff.flowId! } : { kind: 'linear', steps },
-          ...(useTemplate ? { input: { goal: eff.goal } } : {}),
+          ...(useTemplate ? { input: { goal: branchTaskPrompt } } : {}),
         };
         if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
           this.caseWorkLinks.set(workId, { caseId: eff.caseId, caseNodeId: eff.caseNodeId });
@@ -1482,39 +1666,58 @@ export class AggregateHost {
 
       case 'spawn_integration_work': {
         const workId = this.ports.ids.next('work');
+        const caseState = this.caseMailboxes.get(eff.caseId)?.getState();
+        const planHeader = caseState?.brief.title.trim() ? `所属规划：${caseState.brief.title.trim()}\n` : '';
         const summaryText = eff.dependsOnSummaries
-          .map((d) => `- ${d.title}: ${d.summary ?? '(completed)'}`)
+          .map((d, idx) => {
+            const raw = (d.summary ?? '已完成').trim();
+            const clipped = raw.length > 500 ? `${raw.slice(0, 500)}…（已截断）` : raw || '已完成';
+            return `${idx + 1}. 【${d.title}】：${clipped}`;
+          })
           .join('\n');
         const cEnv = this.ports.compileEnv.getCompileEnv(eff.integrateWorkspaceId);
-        const integrateAgentId = Object.values(cEnv.agents).find((a) => a.status === 'valid')?.id;
         const resolvedIntegrateWsId =
           eff.integrateWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        let integrateAgentId: string | undefined = Object.values(cEnv.agents).find(
+          (a) => a.status === 'valid',
+        )?.id;
+        if (!integrateAgentId && (await this.canFallbackToAssistantExecutor(resolvedIntegrateWsId))) {
+          integrateAgentId = ASSISTANT_AGENT_ID;
+        }
         const hasParentCaseBranch = Boolean(
           resolvedIntegrateWsId && this.findActiveCaseLease(eff.caseId, resolvedIntegrateWsId),
         );
+        const integrationPrompt =
+          `${planHeader}上游 ${eff.dependsOnSummaries.length} 个并行工作节点均已完成` +
+          (hasParentCaseBranch ? '并按序合入当前规划集成分支' : '') +
+          `。\n\n### 各分支交付摘要\n${summaryText}\n\n` +
+          '### 整体交付验收要求\n' +
+          '1. 核对上述各部分改动在当前分支中是否完整协同、无遗漏或接口断层；\n' +
+          '2. 运行项目验证/检查命令确认整体构建健康；\n' +
+          '3. 输出简洁的整体交付验收汇总报告，供人工终审合回主干。';
         const cmd: AnyCommand = {
           type: 'work.create',
           workId,
           title: eff.title,
-          goal: `Integrate deliverables:\n${summaryText}`,
+          goal: integrationPrompt,
           source: {
             kind: 'linear',
             steps: [
               {
                 kind: 'task',
                 id: asNodeId('integrate'),
-                name: 'Integrate',
+                name: '整体交付验证',
                 executor: integrateAgentId
                   ? {
                       kind: 'agent',
                       agentRef: asAgentId(integrateAgentId) as never,
-                      prompt: { template: `Integrate upstream deliverables:\n${summaryText}` },
+                      prompt: { template: integrationPrompt },
                     }
                   : { kind: 'simulated' },
                 ...(resolvedIntegrateWsId ? { workspace: resolvedIntegrateWsId } : {}),
                 ...(eff.canvasIsolation === 'parallel' || hasParentCaseBranch ? { autoMount: true } : {}),
               },
-              { kind: 'gate', id: asNodeId('gate'), name: 'Final Land Review' },
+              { kind: 'gate', id: asNodeId('gate'), name: '整体交付终审' },
             ],
           },
         };
@@ -1604,6 +1807,10 @@ export class AggregateHost {
           title: n.title,
           status: n.status,
           draft: n.draft,
+          ...(n.goal !== undefined ? { goal: n.goal } : {}),
+          ...(n.kind === 'work' && n.stepProgress !== undefined ? { stepProgress: n.stepProgress } : {}),
+          ...(n.mergeStatus !== undefined ? { mergeStatus: n.mergeStatus } : {}),
+          ...(n.mergeConflictFiles !== undefined ? { mergeConflictFiles: n.mergeConflictFiles } : {}),
         }));
         const anchorNodeFound = eff.anchorNodeId
           ? state.nodes.find((n) => n.id === eff.anchorNodeId)
@@ -1615,14 +1822,43 @@ export class AggregateHost {
               title: anchorNodeFound.title,
               status: anchorNodeFound.status,
               draft: anchorNodeFound.draft,
+              ...(anchorNodeFound.goal !== undefined ? { goal: anchorNodeFound.goal } : {}),
+              ...(anchorNodeFound.kind === 'work' && anchorNodeFound.stepProgress !== undefined
+                ? { stepProgress: anchorNodeFound.stepProgress }
+                : {}),
+              ...(anchorNodeFound.mergeStatus !== undefined
+                ? { mergeStatus: anchorNodeFound.mergeStatus }
+                : {}),
+              ...(anchorNodeFound.mergeConflictFiles !== undefined
+                ? { mergeConflictFiles: anchorNodeFound.mergeConflictFiles }
+                : {}),
             }
           : undefined;
+        const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+        const isScopedSubNode = Boolean(anchorNodeFound && anchorNodeFound.id !== rootNodeId);
+        const subNodeWorkLease =
+          isScopedSubNode && anchorNodeFound?.kind === 'work' && anchorNodeFound.workId
+            ? this.findActiveWorkLease(anchorNodeFound.workId)
+            : undefined;
+        const effectiveTurnCwd =
+          subNodeWorkLease?.mount?.effectiveCwd ??
+          (isScopedSubNode
+            ? this.findActiveCaseLease(state.id, scopeWsId)?.mount?.effectiveCwd
+            : undefined) ??
+          scopedCwd;
+        const targetAssistantRunId = makeAssistantNodeRunId(eff.caseId, eff.anchorNodeId, rootNodeId);
+        const existingAssistantRun = this.getOrCreateRunMailbox(targetAssistantRunId).getState();
+        const isContinuation = existingAssistantRun.lastSeq > 0 && Boolean(existingAssistantRun.sessionId);
         const ac = new AbortController();
         const res = await this.ports.assistantPlanner.propose(
           {
             caseId: eff.caseId,
             prompt: eff.prompt,
             scope: state.scope,
+            interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
+            ...(rootNodeId ? { rootNodeId } : {}),
+            sessionKey: targetAssistantRunId,
+            isContinuation,
             workTypeId: state.workTypeId,
             settings: state.settings,
             leaseMounted,
@@ -1633,7 +1869,7 @@ export class AggregateHost {
             nodesSummary,
             ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
             ...(anchorNode ? { anchorNode } : {}),
-            ...(scopedCwd ? { cwd: scopedCwd } : {}),
+            ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
             branchAssist: state.branchAssist,
             joinAssist: state.joinAssist,
             topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
@@ -1646,7 +1882,8 @@ export class AggregateHost {
               leaseMounted,
               ...(anchorNode ? { anchorNode } : {}),
             },
-            executeFormalTurn: (spec, sig) => this.executeAssistantOrchestratorTurn(eff.caseId, spec, sig),
+            executeFormalTurn: (spec, sig) =>
+              this.executeAssistantOrchestratorTurn(eff.caseId, spec, sig, eff.anchorNodeId, rootNodeId),
           },
           ac.signal,
         );
@@ -1666,15 +1903,18 @@ export class AggregateHost {
     caseId: CaseId,
     spec: AssistantFormalTurnSpec,
     signal: AbortSignal,
+    anchorNodeId?: CaseNodeId,
+    rootNodeId?: CaseNodeId,
   ): Promise<TurnOutcome> {
-    const runId = asRunId(`assistant_${caseId}`);
+    const runId = makeAssistantNodeRunId(caseId, anchorNodeId, rootNodeId);
     const turnId = this.ports.ids.next('turn');
     const runMb = this.getOrCreateRunMailbox(runId);
     const existing = runMb.getState();
     const driver = this.ports.engines.get(spec.engine);
     const status = driver ? await driver.probe() : undefined;
     const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
-    const inputRef = await this.ports.blobStore.put(new TextEncoder().encode(spec.prompt), 'text/plain');
+    const displayInput = spec.displayPrompt ?? spec.prompt;
+    const inputRef = await this.ports.blobStore.put(new TextEncoder().encode(displayInput), 'text/plain');
     const origin = { kind: 'assistant' as const, caseId, agentId: asAgentId('orchestrator') };
 
     const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
@@ -1693,11 +1933,12 @@ export class AggregateHost {
 
     const mode: 'new' | 'continue' =
       existing.lastSeq > 0 && existing.sessionId && caps.resume ? 'continue' : 'new';
+    const isScopedSubNode = Boolean(anchorNodeId && anchorNodeId !== rootNodeId);
     const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
       type: 'turn.requested',
       targetRunId: runId,
       turnId,
-      title: `Orchestrator (${caseId})`,
+      title: isScopedSubNode ? `Orchestrator (${caseId} · ${anchorNodeId})` : `Orchestrator (${caseId})`,
       origin: { kind: 'assistant', caseId },
       runOrigin: origin,
       open: {
@@ -1781,6 +2022,128 @@ export class AggregateHost {
     }
   }
 
+  private findActiveWorkLease(workId: WorkId): LeaseState | undefined {
+    for (const mb of this.leaseMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq === 0 || st.status === 'released') continue;
+      if (st.owner.kind === 'work' && st.owner.workId === workId) {
+        return st;
+      }
+    }
+    return undefined;
+  }
+
+  private maybeEnqueueAutoMergeToParentBranch(caseId: CaseId, caseNodeId: CaseNodeId, workId: WorkId): void {
+    const caseState = this.caseMailboxes.get(caseId)?.getState();
+    if (!caseState || caseState.lastSeq === 0) return;
+    if (caseState.settings.autoMergeToParentBranch === false) return;
+
+    const workLease = this.findActiveWorkLease(workId);
+    if (workLease?.status !== 'mounted') return;
+    if (!workLease.targetBranchLocked || !workLease.targetBranch) return;
+
+    const parentCaseLease = this.findActiveCaseLease(caseId, workLease.workspaceId);
+    if (parentCaseLease?.status !== 'mounted') return;
+    const parentBranch = parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch;
+    if (!parentBranch || workLease.targetBranch !== parentBranch) return;
+
+    if (this.queuedAutoMergeLeaseIds.has(workLease.id)) return;
+    this.queuedAutoMergeLeaseIds.add(workLease.id);
+
+    const caseMb = this.getOrCreateCaseMailbox(caseId);
+    void caseMb.enqueueSignal({
+      type: 'work.merge_status',
+      caseNodeId,
+      workId,
+      mergeStatus: 'queued',
+      targetBranch: parentBranch,
+    });
+
+    const prev = this.caseMergeQueues.get(caseId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        try {
+          const latestLease = this.leaseMailboxes.get(workLease.id)?.getState();
+          if (latestLease?.status !== 'mounted') return;
+          if (!latestLease.targetBranchLocked || latestLease.targetBranch !== parentBranch) return;
+
+          await caseMb.enqueueSignal({
+            type: 'work.merge_status',
+            caseNodeId,
+            workId,
+            mergeStatus: 'merging',
+            targetBranch: parentBranch,
+          });
+
+          const settled = new Promise<LeaseState>((resolve) => {
+            this.leaseLandWaiters.set(workLease.id, resolve);
+          });
+
+          const landRes = await this.dispatch({
+            type: 'lease.land',
+            leaseId: workLease.id,
+            seenSeq: latestLease.lastSeq,
+            style: 'squash',
+            releaseAfter: true,
+            targetBranch: parentBranch,
+          });
+
+          if (!landRes.ok) {
+            this.leaseLandWaiters.delete(workLease.id);
+            await caseMb.enqueueSignal({
+              type: 'work.merge_status',
+              caseNodeId,
+              workId,
+              mergeStatus: 'conflict',
+              targetBranch: parentBranch,
+            });
+            return;
+          }
+
+          const finalLease = await settled;
+          if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
+            await caseMb.enqueueSignal({
+              type: 'work.merge_status',
+              caseNodeId,
+              workId,
+              mergeStatus: 'conflict',
+              ...(finalLease.landing?.conflictFiles
+                ? { mergeConflictFiles: finalLease.landing.conflictFiles }
+                : {}),
+              targetBranch: parentBranch,
+            });
+          } else {
+            await caseMb.enqueueSignal({
+              type: 'work.merge_status',
+              caseNodeId,
+              workId,
+              mergeStatus: 'merged',
+              mergedAtMs: this.ports.clock.nowMs(),
+              targetBranch: parentBranch,
+            });
+          }
+        } finally {
+          this.queuedAutoMergeLeaseIds.delete(workLease.id);
+        }
+      });
+    this.caseMergeQueues.set(caseId, next);
+  }
+
+  private canAutoMergeWorkToParentBranch(caseId: CaseId, workId: WorkId): boolean {
+    const caseState = this.caseMailboxes.get(caseId)?.getState();
+    if (!caseState || caseState.lastSeq === 0) return false;
+    if (caseState.settings.autoMergeToParentBranch === false) return false;
+    const workLease = this.findActiveWorkLease(workId);
+    if (workLease?.status !== 'mounted' || !workLease.targetBranchLocked || !workLease.targetBranch) {
+      return false;
+    }
+    const parentCaseLease = this.findActiveCaseLease(caseId, workLease.workspaceId);
+    if (parentCaseLease?.status !== 'mounted') return false;
+    const parentBranch = parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch;
+    return Boolean(parentBranch && workLease.targetBranch === parentBranch);
+  }
+
   private syncLinkedCaseFromWork(ws: WorkState): void {
     const link = this.caseWorkLinks.get(ws.id);
     if (!link) return;
@@ -1795,6 +2158,8 @@ export class AggregateHost {
         deliverySummary = ns.output.summary;
       }
     }
+    const willAutoMerge =
+      ws.status === 'completed' && this.canAutoMergeWorkToParentBranch(link.caseId, ws.id);
     void this.getOrCreateCaseMailbox(link.caseId).enqueueSignal({
       type: 'work.linked_status',
       caseNodeId: link.caseNodeId,
@@ -1802,7 +2167,11 @@ export class AggregateHost {
       workStatus: ws.status,
       stepProgress: `${done}/${total}`,
       ...(deliverySummary !== undefined ? { deliverySummary } : {}),
+      ...(willAutoMerge ? { mergeStatus: 'queued' } : {}),
     });
+    if (ws.status === 'completed') {
+      this.maybeEnqueueAutoMergeToParentBranch(link.caseId, link.caseNodeId, ws.id);
+    }
   }
 
   private dispatchLockSignal(sig: LockSignal): void {
@@ -2083,7 +2452,18 @@ export class AggregateHost {
         this.caseWorkLinks.delete(wid);
       }
     }
-    await this.deleteRun(asRunId(`assistant_${caseId}`));
+    const assistantRunIdsToDelete = new Set<RunId>([asRunId(`assistant_${caseId}`)]);
+    for (const node of st.nodes) {
+      assistantRunIdsToDelete.add(makeAssistantNodeRunId(caseId, node.id));
+    }
+    for (const rId of this.runMailboxes.keys()) {
+      if (rId.startsWith(`assistant_${caseId}_`)) {
+        assistantRunIdsToDelete.add(rId);
+      }
+    }
+    for (const rId of assistantRunIdsToDelete) {
+      await this.deleteRun(rId);
+    }
     await this.ports.eventStore.deleteStream?.(makeStreamId('case', caseId));
     this.caseMailboxes.delete(caseId);
     this.notifyList('cases', 'remove', [{ id: caseId }]);

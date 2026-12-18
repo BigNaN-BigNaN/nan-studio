@@ -244,7 +244,9 @@ export const cliJobInputBodySchema = z
 
 export const assistantPromptPreviewBodySchema = z
   .object({
+    interactionMode: z.enum(['chat', 'plan_root', 'plan_node']).optional(),
     caseId: z.string().min(1).optional(),
+    anchorNodeId: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     workTypeId: z.string().min(1).optional(),
     prompt: z.string().optional(),
@@ -262,6 +264,7 @@ export const assistantPromptPreviewBodySchema = z
         topologyEditAssist: z.enum(['off', 'propose', 'auto']).optional(),
         manualDrag: z.boolean().optional(),
         autoConfirmDrafts: z.boolean().optional(),
+        autoMergeToParentBranch: z.boolean().optional(),
         extraFacets: z
           .record(z.string(), z.union([z.string(), z.boolean(), z.number(), z.null()]))
           .readonly()

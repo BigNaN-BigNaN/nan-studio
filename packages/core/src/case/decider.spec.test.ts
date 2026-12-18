@@ -1271,4 +1271,152 @@ describe('caseDecider topological tree & latches (T0)', () => {
       expect(plannerEff.images).toEqual(images);
     }
   });
+
+  it('resolves same-turn tempId in propose_branch + propose_join, strips dangling dependsOn, and waits for merged before firing Join', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_tempid_join'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: '10-Branch Polish',
+          goal: 'Parallel polish + overall delivery',
+        },
+      },
+      ctx,
+    );
+
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          plan: {
+            summary: 'Split 2 branches and wire join via tempId',
+            steps: [
+              { kind: 'propose_branch', tempId: 'b1', title: 'Part 1', goal: 'Edit header' },
+              { kind: 'propose_branch', tempId: 'b2', title: 'Part 2', goal: 'Edit sidebar' },
+              {
+                kind: 'propose_join',
+                title: 'Overall Delivery',
+                dependsOn: ['b1' as never, 'b2' as never, 'nonexistent' as never],
+              },
+              { kind: 'request_human', prompt: '请确认上述 2 个分支草稿' },
+              { kind: 'suggest_land', caseNodeId: 'b1' as never, reason: '待全部完成后合回 main' },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+
+    const b1 = s.nodes.find((n) => n.title === 'Part 1')!;
+    const b2 = s.nodes.find((n) => n.title === 'Part 2')!;
+    const joinNode = s.nodes.find((n) => n.kind === 'join')!;
+    expect(b1).toBeDefined();
+    expect(b2).toBeDefined();
+    expect(joinNode).toBeDefined();
+    if (joinNode.kind === 'join') {
+      expect(joinNode.dependsOn).toEqual([b1.id, b2.id]);
+    }
+    expect(s.timeline.some((e) => e.kind === 'note' && e.text.includes('请确认上述 2 个分支草稿'))).toBe(
+      true,
+    );
+    expect(
+      s.timeline.some((e) => e.kind === 'note' && e.text.includes('建议审阅总 Diff 后手动合并分支')),
+    ).toBe(true);
+
+    // Confirm all drafts
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_confirm',
+          caseId: s.id,
+          caseNodeIds: [b1.id, b2.id, joinNode.id],
+        },
+      },
+      ctx,
+    );
+
+    // Both branches complete task execution, with mergeStatus = 'queued' -> Join MUST NOT fire yet
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          caseNodeId: b1.id,
+          workId: asWorkId('w1'),
+          workStatus: 'completed',
+          mergeStatus: 'queued',
+        },
+      },
+      ctx,
+    );
+    const res2Queued = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          caseNodeId: b2.id,
+          workId: asWorkId('w2'),
+          workStatus: 'completed',
+          mergeStatus: 'queued',
+        },
+      },
+      ctx,
+    );
+    expect(res2Queued.ok).toBe(true);
+    if (!res2Queued.ok) return;
+    expect(res2Queued.value.some((e) => e.type === 'case.branch_confirmed')).toBe(false);
+    for (const ev of res2Queued.value) s = caseDecider.evolve(s, ev);
+
+    // b1 merges first -> still waiting on b2
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.merge_status',
+          caseNodeId: b1.id,
+          workId: asWorkId('w1'),
+          mergeStatus: 'merged',
+          targetBranch: 'plan/c_tempid_join',
+        },
+      },
+      ctx,
+    );
+
+    // b2 finishes merging -> Join fires now!
+    const res2Merged = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.merge_status',
+          caseNodeId: b2.id,
+          workId: asWorkId('w2'),
+          mergeStatus: 'merged',
+          targetBranch: 'plan/c_tempid_join',
+        },
+      },
+      ctx,
+    );
+    expect(res2Merged.ok).toBe(true);
+    if (!res2Merged.ok) return;
+    expect(
+      res2Merged.value.some(
+        (e) =>
+          e.type === 'case.branch_confirmed' &&
+          (e.payload as { readonly caseNodeId?: string }).caseNodeId === joinNode.id,
+      ),
+    ).toBe(true);
+  });
 });

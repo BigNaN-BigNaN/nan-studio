@@ -1,12 +1,14 @@
 import type {
   AgentConfig,
   AnyEnvelope,
+  AssistantInteractionMode,
   AssistantPlan,
   AssistantPromptPreview,
   AssistMode,
   Attachment,
   BlobRef,
   CaseBrief,
+  CaseNodeMergeStatus,
   CompileEnv,
   DiffFileResult,
   DiffQuery,
@@ -134,6 +136,7 @@ export interface EngineDriver {
 export interface EngineRegistry {
   get(id: EngineId): EngineDriver | undefined;
   list(probe?: boolean): Promise<readonly EngineStatus[]>;
+  listCached?(): readonly EngineStatus[];
 }
 
 export interface Clock {
@@ -267,11 +270,24 @@ export interface AssistantFormalTurnSpec {
   readonly engine: EngineId;
   readonly model: string;
   readonly prompt: string;
+  readonly displayPrompt?: string;
   readonly systemPrompt?: string;
   readonly images?: readonly Attachment[];
   readonly permission: PermissionPolicy;
   readonly timeouts: { readonly idleMs: number; readonly hardMs: number | null };
   readonly studioAccess: readonly string[];
+}
+
+export interface AssistantNodeSummaryItem {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly status: string;
+  readonly draft: boolean;
+  readonly goal?: string;
+  readonly stepProgress?: string;
+  readonly mergeStatus?: CaseNodeMergeStatus;
+  readonly mergeConflictFiles?: readonly string[];
 }
 
 export interface AssistantContext {
@@ -281,6 +297,10 @@ export interface AssistantContext {
   readonly scope:
     | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
     | { readonly kind: 'global' };
+  readonly interactionMode?: AssistantInteractionMode;
+  readonly rootNodeId?: string;
+  readonly sessionKey?: string;
+  readonly isContinuation?: boolean;
   readonly workTypeId?: string;
   readonly settings?: WorkExecutionSettings;
   readonly leaseMounted?: boolean;
@@ -288,25 +308,13 @@ export interface AssistantContext {
   readonly hasTimeline?: boolean;
   readonly hasDraftNodes?: boolean;
   readonly hasWaitNodes?: boolean;
-  readonly nodesSummary?: readonly {
-    readonly id: string;
-    readonly kind: string;
-    readonly title: string;
-    readonly status: string;
-    readonly draft: boolean;
-  }[];
+  readonly nodesSummary?: readonly AssistantNodeSummaryItem[];
   readonly summarySnapshot?: JsonValue;
   readonly cwd?: string;
   readonly branchAssist?: AssistMode;
   readonly joinAssist?: AssistMode;
   readonly topologyEditAssist?: AssistMode;
-  readonly anchorNode?: {
-    readonly id: string;
-    readonly kind: string;
-    readonly title: string;
-    readonly status: string;
-    readonly draft: boolean;
-  };
+  readonly anchorNode?: AssistantNodeSummaryItem;
   readonly treeOverride?: readonly PromptContributionNode[];
   readonly executeFormalTurn?: (spec: AssistantFormalTurnSpec, signal: AbortSignal) => Promise<TurnOutcome>;
 }

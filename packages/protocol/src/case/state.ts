@@ -3,16 +3,17 @@ import type { WorkExecutionSettings } from '../config/work-types.js';
 import type { ArtifactTransferRef } from '../federation/types.js';
 import type { PlanSource } from '../flow/source.js';
 import type { Attachment } from '../kernel/blob.js';
-import type {
-  AgentId,
-  CaseEdgeId,
-  CaseId,
-  CaseNodeId,
-  FederatedNodeId,
-  LeaseId,
-  RunId,
-  WorkId,
-  WorkspaceId,
+import {
+  type AgentId,
+  asRunId,
+  type CaseEdgeId,
+  type CaseId,
+  type CaseNodeId,
+  type FederatedNodeId,
+  type LeaseId,
+  type RunId,
+  type WorkId,
+  type WorkspaceId,
 } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
 import type { WorkStatus } from '../work/state.js';
@@ -69,6 +70,8 @@ export type CaseNodeProposal =
       readonly proposedAtMs: number;
     };
 
+export type CaseNodeMergeStatus = 'idle' | 'queued' | 'merging' | 'merged' | 'conflict';
+
 export type CaseNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join';
 
 interface CaseNodeBase {
@@ -84,6 +87,9 @@ interface CaseNodeBase {
   readonly includeGate?: boolean;
   readonly deliverySummary?: string;
   readonly artifactRefs?: readonly ArtifactTransferRef[];
+  readonly mergeStatus?: CaseNodeMergeStatus;
+  readonly mergedAtMs?: number;
+  readonly mergeConflictFiles?: readonly string[];
   readonly supersededBy?: CaseNodeId;
   readonly forkedFrom?: CaseNodeId;
   readonly pendingProposal?: CaseNodeProposal;
@@ -224,6 +230,7 @@ export type AssistantStep =
   | { readonly kind: 'arm_wait'; readonly wait: WaitArm; readonly parentNodeId?: CaseNodeId }
   | {
       readonly kind: 'propose_branch';
+      readonly tempId?: string;
       readonly title: string;
       readonly goal: string;
       readonly parentNodeId?: CaseNodeId;
@@ -261,7 +268,12 @@ export type AssistantStep =
       readonly cancelOriginal?: boolean;
       readonly reason?: string;
     }
-  | { readonly kind: 'suggest_land'; readonly leaseId: LeaseId }
+  | {
+      readonly kind: 'suggest_land';
+      readonly leaseId?: LeaseId;
+      readonly caseNodeId?: CaseNodeId;
+      readonly reason?: string;
+    }
   | { readonly kind: 'request_human'; readonly prompt: string }
   | { readonly kind: 'close_case'; readonly reason: string };
 
@@ -314,4 +326,21 @@ export interface CaseSummary {
   readonly tags?: readonly string[];
   readonly lastSeq: number;
   readonly updatedAtMs: number;
+}
+
+/**
+ * Derive the isolated assistant RunId for a specific node inside a Plan/Case.
+ * - Root node (or omitted anchorNodeId) maps to `assistant_<caseId>`.
+ * - Any non-root node maps to `assistant_<caseId>_<nodeId>`, ensuring each node keeps
+ *   its own continuous session while remaining strictly isolated from sibling nodes.
+ */
+export function makeAssistantNodeRunId(
+  caseId: CaseId,
+  anchorNodeId?: CaseNodeId | null,
+  rootNodeId?: CaseNodeId | null,
+): RunId {
+  if (!anchorNodeId || (rootNodeId && anchorNodeId === rootNodeId)) {
+    return asRunId(`assistant_${caseId}`);
+  }
+  return asRunId(`assistant_${caseId}_${anchorNodeId}`);
 }

@@ -68,7 +68,7 @@ export class NativeDriverAdapter implements EngineDriver {
     return driver;
   }
 
-  async probe(): Promise<EngineStatus> {
+  probeSync(): EngineStatus {
     const settings: SettingsConfig = this.getSnapshot().settings;
     const providers = Object.values(settings.providers ?? {});
     const models = providers.flatMap((p) => p.models);
@@ -129,6 +129,10 @@ export class NativeDriverAdapter implements EngineDriver {
             detail: primary ? `已配置供应商 ${primary.id}（${primary.protocol}）` : '已配置供应商',
           },
     };
+  }
+
+  async probe(): Promise<EngineStatus> {
+    return this.probeSync();
   }
 
   async runTurn(

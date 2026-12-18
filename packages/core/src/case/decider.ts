@@ -10,6 +10,7 @@ import type {
   CaseId,
   CaseNode,
   CaseNodeId,
+  CaseNodeMergeStatus,
   CaseState,
   EventEnvelope,
   FederatedNodeId,
@@ -46,6 +47,16 @@ export type CaseSignal =
       readonly stepProgress?: string;
       readonly deliverySummary?: string;
       readonly artifactRefs?: readonly ArtifactTransferRef[];
+      readonly mergeStatus?: CaseNodeMergeStatus;
+    }
+  | {
+      readonly type: 'work.merge_status';
+      readonly caseNodeId: CaseNodeId;
+      readonly workId?: WorkId;
+      readonly mergeStatus: CaseNodeMergeStatus;
+      readonly mergedAtMs?: number;
+      readonly mergeConflictFiles?: readonly string[];
+      readonly targetBranch?: string;
     }
   | {
       readonly type: 'wake.fired';
@@ -186,6 +197,11 @@ function mergeWorkExecutionSettings(
     topologyEditAssist,
     manualDrag,
     autoConfirmDrafts: overrides?.autoConfirmDrafts ?? patch?.autoConfirmDrafts ?? base.autoConfirmDrafts,
+    autoMergeToParentBranch:
+      overrides?.autoMergeToParentBranch ??
+      patch?.autoMergeToParentBranch ??
+      base.autoMergeToParentBranch ??
+      true,
     ...(extraFacets !== undefined ? { extraFacets } : {}),
   };
 }
@@ -214,6 +230,9 @@ function collectChangedSettingsKeys(
     changed.push('manualDrag');
   }
   if (prev.autoConfirmDrafts !== next.autoConfirmDrafts) changed.push('autoConfirmDrafts');
+  if ((prev.autoMergeToParentBranch ?? true) !== (next.autoMergeToParentBranch ?? true)) {
+    changed.push('autoMergeToParentBranch');
+  }
   if (JSON.stringify(prev.extraFacets ?? {}) !== JSON.stringify(next.extraFacets ?? {})) {
     changed.push('extraFacets');
   }
@@ -581,7 +600,11 @@ function areJoinDependenciesReady(state: CaseState, joinNode: Extract<CaseNode, 
   if (joinNode.dependsOn.length === 0) return false;
   return joinNode.dependsOn.every((depId) => {
     const dep = state.nodes.find((n) => n.id === depId);
-    return dep?.status === 'completed';
+    if (dep?.status !== 'completed') return false;
+    if (dep.mergeStatus === 'queued' || dep.mergeStatus === 'merging' || dep.mergeStatus === 'conflict') {
+      return false;
+    }
+    return true;
   });
 }
 
@@ -1445,6 +1468,7 @@ export const caseDecider: Decider<
                 ...(sig.stepProgress !== undefined ? { stepProgress: sig.stepProgress } : {}),
                 ...(sig.deliverySummary !== undefined ? { deliverySummary: sig.deliverySummary } : {}),
                 ...(sig.artifactRefs !== undefined ? { artifactRefs: sig.artifactRefs } : {}),
+                ...(sig.mergeStatus !== undefined ? { mergeStatus: sig.mergeStatus } : {}),
               },
             },
             ctx,
@@ -1454,7 +1478,76 @@ export const caseDecider: Decider<
         let seq = events[0]!.seq + 1;
         // Check if any Join node is now ready to integrate
         for (const n of next.nodes) {
-          if (n.kind === 'join' && !n.draft && n.status === 'pending' && areJoinDependenciesReady(next, n)) {
+          if (
+            n.kind === 'join' &&
+            !n.draft &&
+            !n.integrateWorkId &&
+            (n.status === 'pending' || n.status === 'waiting') &&
+            areJoinDependenciesReady(next, n)
+          ) {
+            events.push(
+              makeEnv(next.id, seq++, { type: 'case.branch_confirmed', payload: { caseNodeId: n.id } }, ctx),
+            );
+          }
+        }
+        return ok(events);
+      }
+
+      case 'work.merge_status': {
+        const node = state.nodes.find((n) => n.id === sig.caseNodeId);
+        if (!node) return ok([]);
+        const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'case.node_synced',
+              payload: {
+                caseNodeId: sig.caseNodeId,
+                ...(sig.workId !== undefined ? { workId: sig.workId } : {}),
+                mergeStatus: sig.mergeStatus,
+                ...(sig.mergedAtMs !== undefined ? { mergedAtMs: sig.mergedAtMs } : {}),
+                ...(sig.mergeConflictFiles !== undefined
+                  ? { mergeConflictFiles: sig.mergeConflictFiles }
+                  : {}),
+              },
+            },
+            ctx,
+          ),
+        ];
+        if (sig.mergeStatus === 'merged') {
+          events.push(
+            makeEnv(
+              state.id,
+              state.lastSeq + 2,
+              {
+                type: 'case.timeline_appended',
+                payload: {
+                  entry: {
+                    kind: 'decision',
+                    at: sig.mergedAtMs ?? ctx.nowMs,
+                    summary: `子分支「${node.title}」已自动合入规划分支${sig.targetBranch ? ` ${sig.targetBranch}` : ''}`,
+                    actions: ['auto_merge_to_parent'],
+                  },
+                },
+              },
+              ctx,
+            ),
+          );
+        }
+        let next = state;
+        for (const ev of events) {
+          next = evolveCase(next, ev);
+        }
+        let seq = next.lastSeq + 1;
+        for (const n of next.nodes) {
+          if (
+            n.kind === 'join' &&
+            !n.draft &&
+            !n.integrateWorkId &&
+            (n.status === 'pending' || n.status === 'waiting') &&
+            areJoinDependenciesReady(next, n)
+          ) {
             events.push(
               makeEnv(next.id, seq++, { type: 'case.branch_confirmed', payload: { caseNodeId: n.id } }, ctx),
             );
@@ -1483,6 +1576,7 @@ export const caseDecider: Decider<
         cur = evolveCase(cur, pEv);
 
         const root = cur.nodes.find((n) => n.kind === 'root');
+        const tempNodeMap = new Map<string, CaseNodeId>();
         for (const step of sig.plan.steps) {
           // Enforce Workspace scope boundary (AC-S4)
           if (step.kind === 'propose_branch') {
@@ -1521,9 +1615,12 @@ export const caseDecider: Decider<
                   ? { workspaceId: cur.defaultWorkspaceId }
                   : {}),
             };
+            const resolvedParentId = step.parentNodeId
+              ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
+              : undefined;
             const parentFrom =
-              step.parentNodeId && cur.nodes.some((n) => n.id === step.parentNodeId)
-                ? step.parentNodeId
+              resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
+                ? resolvedParentId
                 : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
                   ? sig.anchorNodeId
                   : (root?.id ?? cnId);
@@ -1542,8 +1639,21 @@ export const caseDecider: Decider<
             );
             events.push(bEv);
             cur = evolveCase(cur, bEv);
+            if (step.tempId?.trim()) {
+              tempNodeMap.set(step.tempId.trim(), cnId);
+            }
           } else if (step.kind === 'propose_join') {
             if (cur.joinAssist === 'off') continue;
+            const resolvedDeps: CaseNodeId[] = [];
+            const seenDeps = new Set<CaseNodeId>();
+            for (const rawDep of step.dependsOn) {
+              const resolved = tempNodeMap.get(rawDep) ?? rawDep;
+              if (!seenDeps.has(resolved) && cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')) {
+                seenDeps.add(resolved);
+                resolvedDeps.push(resolved);
+              }
+            }
+            if (resolvedDeps.length === 0) continue;
             const jId = ctx.newId('case_node');
             const isDraft = cur.joinAssist !== 'auto';
             const node: CaseNode = {
@@ -1552,7 +1662,7 @@ export const caseDecider: Decider<
               title: step.title,
               draft: isDraft,
               status: isDraft ? 'draft' : 'pending',
-              dependsOn: step.dependsOn,
+              dependsOn: resolvedDeps,
               ...(step.integrateNodeId
                 ? { integrateNodeId: step.integrateNodeId }
                 : cur.defaultNodeId
@@ -1560,7 +1670,7 @@ export const caseDecider: Decider<
                   : {}),
               ...(cur.defaultWorkspaceId ? { integrateWorkspaceId: cur.defaultWorkspaceId } : {}),
             };
-            const edges: CaseEdge[] = step.dependsOn.map((dep) => ({
+            const edges: CaseEdge[] = resolvedDeps.map((dep) => ({
               id: ctx.newId('case_edge'),
               from: dep,
               to: jId,
@@ -1616,6 +1726,13 @@ export const caseDecider: Decider<
           } else if (step.kind === 'arm_wait') {
             const cnId = ctx.newId('case_node');
             const ceId = ctx.newId('case_edge');
+            const resolvedWaitParent = step.parentNodeId
+              ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
+              : undefined;
+            const waitFrom =
+              resolvedWaitParent && cur.nodes.some((n) => n.id === resolvedWaitParent)
+                ? resolvedWaitParent
+                : (root?.id ?? cnId);
             const node: CaseNode = {
               id: cnId,
               kind: 'wait',
@@ -1627,7 +1744,7 @@ export const caseDecider: Decider<
             };
             const edge: CaseEdge = {
               id: ceId,
-              from: step.parentNodeId ?? root?.id ?? cnId,
+              from: waitFrom,
               to: cnId,
               kind: 'wait',
               draft: false,
@@ -1807,8 +1924,36 @@ export const caseDecider: Decider<
             );
             events.push(tEv);
             cur = evolveCase(cur, tEv);
+          } else if (step.kind === 'request_human') {
+            const tEv = makeEnv(
+              cur.id,
+              seq++,
+              {
+                type: 'case.timeline_appended',
+                payload: { entry: { kind: 'note', at: ctx.nowMs, text: step.prompt, by: 'assistant' } },
+              },
+              ctx,
+            );
+            events.push(tEv);
+            cur = evolveCase(cur, tEv);
+          } else if (step.kind === 'suggest_land') {
+            // 'suggest_land' NEVER emits lease.land — only records timeline suggestion (AC-S5)
+            const targetRef = step.caseNodeId ?? step.leaseId ?? '当前分支';
+            const noteText = step.reason?.trim()
+              ? `建议审阅总 Diff 后手动合并分支（${targetRef}）：${step.reason.trim()}`
+              : `建议审阅总 Diff 后手动合并分支（${targetRef}）`;
+            const tEv = makeEnv(
+              cur.id,
+              seq++,
+              {
+                type: 'case.timeline_appended',
+                payload: { entry: { kind: 'note', at: ctx.nowMs, text: noteText, by: 'assistant' } },
+              },
+              ctx,
+            );
+            events.push(tEv);
+            cur = evolveCase(cur, tEv);
           }
-          // Note: 'suggest_land' NEVER emits lease.land — only timeline/Inbox suggestion (AC-S5)
         }
         return ok(events);
       }

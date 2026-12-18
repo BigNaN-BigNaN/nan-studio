@@ -371,12 +371,21 @@ export function evolveCase(
         nodes: state.nodes.map((n) => {
           if (n.id !== p.caseNodeId) return n;
           const status = p.workStatus ? mapWorkStatusToCaseNodeStatus(p.workStatus) : n.status;
+          const nextMergeConflictFiles =
+            p.mergeConflictFiles !== undefined
+              ? p.mergeConflictFiles
+              : p.mergeStatus && p.mergeStatus !== 'conflict'
+                ? []
+                : n.mergeConflictFiles;
           const base = {
             ...n,
             draft: false,
             status,
             ...(p.deliverySummary !== undefined ? { deliverySummary: p.deliverySummary } : {}),
             ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
+            ...(p.mergeStatus !== undefined ? { mergeStatus: p.mergeStatus } : {}),
+            ...(p.mergedAtMs !== undefined ? { mergedAtMs: p.mergedAtMs } : {}),
+            ...(nextMergeConflictFiles !== undefined ? { mergeConflictFiles: nextMergeConflictFiles } : {}),
           };
           if (base.kind === 'work') {
             return {

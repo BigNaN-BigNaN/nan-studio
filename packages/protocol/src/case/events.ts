@@ -20,6 +20,7 @@ import type {
   CaseBrief,
   CaseEdge,
   CaseNode,
+  CaseNodeMergeStatus,
   CaseNodeProposal,
   IsolationLatch,
   PendingFlowDraft,
@@ -149,6 +150,9 @@ export type CaseEvent =
         readonly stepProgress?: string;
         readonly deliverySummary?: string;
         readonly artifactRefs?: readonly ArtifactTransferRef[];
+        readonly mergeStatus?: CaseNodeMergeStatus;
+        readonly mergedAtMs?: number;
+        readonly mergeConflictFiles?: readonly string[];
       };
     }
   | {

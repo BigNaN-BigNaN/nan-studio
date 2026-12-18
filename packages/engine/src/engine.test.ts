@@ -9,6 +9,7 @@ import {
   asWorkspaceId,
   evolveWork,
   initialWorkState,
+  makeAssistantNodeRunId,
   makeStreamId,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
@@ -293,5 +294,614 @@ describe('StudioEngine (T1)', () => {
       expect(childWork).toBeDefined();
       expect(childWork?.caseId).toBe(cid);
     }
+  });
+
+  it('serially auto-merges completed child work branches into parent planning branch without landing to main', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(2000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    const wsId = asWorkspaceId('ws_plan');
+
+    const landedCalls: { readonly leaseId: string; readonly targetBranch?: string }[] = [];
+    let activeLands = 0;
+    let maxConcurrentLands = 0;
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'PlanWS',
+            rootPath: '/repo',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 8, baseBranch: 'main' },
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'PlanWS',
+              rootPath: '/repo',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: { mode: 'worktree' as const, maxSlots: 8, baseBranch: 'main' },
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 2000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => ({
+          ok: true as const,
+          value: {
+            effectiveCwd: `/repo/.worktrees/${req.leaseId}`,
+            repos: [
+              {
+                relPath: '.',
+                worktreePath: `/repo/.worktrees/${req.leaseId}`,
+                branch: req.owner.kind === 'case' ? 'plan/ui-opt' : `case/${req.leaseId}`,
+                baseCommit: 'abc123',
+                baseBranch: req.parentBranch ?? 'main',
+                targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
+                ...(req.parentBranch ? { parentBranch: req.parentBranch } : {}),
+              },
+            ],
+          },
+        }),
+        sync: async () => ({
+          ok: true as const,
+          mount: { effectiveCwd: '/repo', repos: [] },
+        }),
+        land: async (req) => {
+          activeLands++;
+          if (activeLands > maxConcurrentLands) maxConcurrentLands = activeLands;
+          landedCalls.push({
+            leaseId: req.leaseId,
+            ...(req.targetBranch ? { targetBranch: req.targetBranch } : {}),
+          });
+          await new Promise((r) => setTimeout(r, 5));
+          activeLands--;
+          return { ok: true as const };
+        },
+        abortLanding: async () => {},
+        release: async () => {},
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    const cid = asCaseId('c_auto_merge');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId: cid,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'UI Polish Plan',
+      goal: 'Polish 2 UI areas',
+      canvasIsolation: 'parallel',
+      settings: { autoMergeToParentBranch: true },
+    });
+
+    // Mount parent planning branch (plan/ui-opt -> main)
+    await engine.client.dispatch({
+      type: 'lease.mount',
+      owner: { kind: 'case', caseId: cid },
+      workspaceId: wsId,
+      strategy: 'worktree',
+      targetBranch: 'main',
+    });
+    await flushMicrotasks(12);
+
+    // Add 2 parallel child branches without manual gates
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      kind: 'work',
+      title: 'Req 1',
+      goal: 'Fix header',
+      workspaceId: wsId,
+      includeGate: false,
+      draft: true,
+    });
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      kind: 'work',
+      title: 'Req 2',
+      goal: 'Fix sidebar',
+      workspaceId: wsId,
+      includeGate: false,
+      draft: true,
+    });
+    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+
+    // Wait for both simulated works + serial auto-merge queue to settle
+    for (let i = 0; i < 30; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      const c = await engine.client.getCase(cid);
+      if (c.ok) {
+        const workNodes = c.value.nodes.filter((n) => n.kind === 'work');
+        if (workNodes.length === 2 && workNodes.every((n) => n.mergeStatus === 'merged')) {
+          break;
+        }
+      }
+    }
+
+    const finalCase = await engine.client.getCase(cid);
+    expect(finalCase.ok).toBe(true);
+    if (finalCase.ok) {
+      const workNodes = finalCase.value.nodes.filter((n) => n.kind === 'work');
+      expect(workNodes).toHaveLength(2);
+      expect(workNodes.every((n) => n.status === 'completed')).toBe(true);
+      expect(workNodes.every((n) => n.mergeStatus === 'merged')).toBe(true);
+    }
+
+    // Strictly serial landing into parent planning branch, NEVER into main
+    expect(maxConcurrentLands).toBe(1);
+    expect(landedCalls).toHaveLength(2);
+    expect(landedCalls.every((c) => c.targetBranch === 'plan/ui-opt')).toBe(true);
+
+    // Parent planning lease remains mounted (human must land plan/ui-opt -> main explicitly)
+    const leasesRes = await engine.client.listLeases?.();
+    expect(leasesRes?.ok).toBe(true);
+    if (leasesRes?.ok) {
+      const parentLease = leasesRes.value.find((l) => l.owner.kind === 'case' && l.owner.caseId === cid);
+      expect(parentLease?.status).toBe('mounted');
+      expect(parentLease?.branchName).toBe('plan/ui-opt');
+    }
+  });
+
+  it('isolates assistant chat sessions per node while keeping same-node followups in the same session', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(3000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+
+    const driver: EngineDriver = {
+      id: 'native',
+      async probe() {
+        return {
+          id: 'native',
+          available: true,
+          models: ['fake-model'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto', 'ask'],
+            toolFilter: 'fine',
+            systemPrompt: 'native',
+            images: 'native',
+            mcp: 'native',
+          },
+        };
+      },
+      async runTurn(req: TurnRequest, _sig: AbortSignal, sink, hooks: TurnHooks): Promise<TurnOutcome> {
+        hooks.onSession?.(`sess_${req.runId}`);
+        sink.write('text', `reply:${req.runId}:${req.session.mode}`);
+        return {
+          kind: 'completed',
+          finalText: `reply:${req.runId}`,
+          sessionId: `sess_${req.runId}`,
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: `reply:${req.runId}` }] },
+        };
+      },
+    };
+    registry.register(driver);
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({ configGeneration: 1, agents: {}, workspaces: {} }),
+      getAgent: () => undefined,
+      getWorkspace: () => undefined,
+      getDefaultWorkspaceId: () => undefined,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      assistantPlanner: {
+        async propose(ctx, sig) {
+          const outcome = await ctx.executeFormalTurn?.(
+            {
+              cwd: '.',
+              engine: 'native',
+              model: 'fake-model',
+              prompt: ctx.prompt,
+              permission: { mode: 'ask' },
+              timeouts: { idleMs: 10000, hardMs: null },
+              studioAccess: [],
+            },
+            sig,
+          );
+          const text = outcome?.kind === 'completed' ? outcome.finalText : 'ok';
+          return {
+            ok: true,
+            value: {
+              summary: text,
+              steps: [{ kind: 'reply', markdown: text }],
+            },
+          };
+        },
+      },
+    });
+
+    const cid = asCaseId('c_node_sess');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId: cid,
+      scope: { kind: 'global' },
+      title: 'Plan Session Isolation',
+      goal: 'Verify per-node session isolation',
+    });
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      kind: 'work',
+      title: 'Branch One',
+      draft: true,
+    });
+    await flushMicrotasks(8);
+
+    const cRes = await engine.client.getCase(cid);
+    expect(cRes.ok).toBe(true);
+    if (!cRes.ok) return;
+    const rootNode = cRes.value.nodes.find((n) => n.kind === 'root')!;
+    const branchNode = cRes.value.nodes.find((n) => n.kind === 'work')!;
+
+    await engine.client.dispatch({ type: 'assistant.chat', caseId: cid, text: 'Root turn 1' });
+    await engine.client.dispatch({
+      type: 'assistant.chat',
+      caseId: cid,
+      anchorNodeId: branchNode.id,
+      text: 'Branch turn 1',
+    });
+
+    const rootRunId = makeAssistantNodeRunId(cid, rootNode.id, rootNode.id);
+    const branchRunId = makeAssistantNodeRunId(cid, branchNode.id, rootNode.id);
+    expect(rootRunId).not.toBe(branchRunId);
+
+    for (let i = 0; i < 20; i++) {
+      await flushMicrotasks(6);
+      const rRoot = await engine.client.getRun(rootRunId);
+      const rBranch = await engine.client.getRun(branchRunId);
+      if (
+        rRoot.ok &&
+        rBranch.ok &&
+        rRoot.value.turns.length === 1 &&
+        rRoot.value.status === 'idle' &&
+        rBranch.value.turns.length === 1 &&
+        rBranch.value.status === 'idle'
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    await engine.client.dispatch({
+      type: 'assistant.chat',
+      caseId: cid,
+      anchorNodeId: branchNode.id,
+      text: 'Branch turn 2',
+    });
+
+    for (let i = 0; i < 20; i++) {
+      await flushMicrotasks(6);
+      const rBranch = await engine.client.getRun(branchRunId);
+      if (rBranch.ok && rBranch.value.turns.length === 2 && rBranch.value.status === 'idle') {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const rootRun = await engine.client.getRun(rootRunId);
+    const branchRun = await engine.client.getRun(branchRunId);
+    expect(rootRun.ok).toBe(true);
+    expect(branchRun.ok).toBe(true);
+    if (rootRun.ok && branchRun.ok) {
+      expect(rootRun.value.turns).toHaveLength(1);
+      expect(branchRun.value.turns).toHaveLength(2);
+      expect(rootRun.value.sessionId).toBe(`sess_${rootRunId}`);
+      expect(branchRun.value.sessionId).toBe(`sess_${branchRunId}`);
+    }
+
+    await engine.client.deleteCase?.(cid);
+    expect((await engine.client.getRun(rootRunId)).ok).toBe(false);
+    expect((await engine.client.getRun(branchRunId)).ok).toBe(false);
+  });
+
+  it('runs full 10-branch parallel Plan end-to-end: auto-mounts parent plan/* branch, executes via assistant engine fallback, serially merges 10/10, and only then launches overall delivery Join', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(5000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    const wsId = asWorkspaceId('ws_10branch');
+
+    const executedTaskPrompts: string[] = [];
+    const mountedOwners: string[] = [];
+    const landedCalls: { readonly leaseId: string; readonly targetBranch?: string }[] = [];
+    let activeLands = 0;
+    let maxConcurrentLands = 0;
+    let mergedCountAtJoinLaunch = -1;
+
+    const driver: EngineDriver = {
+      id: 'codex',
+      async probe() {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['gpt-5-codex'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req: TurnRequest): Promise<TurnOutcome> {
+        executedTaskPrompts.push(req.prompt);
+        if (req.prompt.includes('### 整体交付验收要求')) {
+          mergedCountAtJoinLaunch = landedCalls.length;
+        }
+        return {
+          kind: 'completed',
+          finalText: `交付完成: ${req.prompt.slice(0, 40)}`,
+          sessionId: `sess_${req.runId}`,
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'done' }] },
+        };
+      },
+    };
+    registry.register(driver);
+
+    // Zero custom .ns/agents configured — verifies fallback to assistant engine!
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'TenBranchWS',
+            rootPath: '/repo-10',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 16, baseBranch: 'main' },
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'TenBranchWS',
+              rootPath: '/repo-10',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: 'worktree' as const,
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      assistantPlanner: {
+        async resolveRuntimeConfig() {
+          return {
+            ok: true as const,
+            value: {
+              name: 'NaN 助理',
+              engine: 'codex',
+              model: 'gpt-5-codex',
+              permission: { mode: 'auto' },
+              timeouts: { idleSec: 600, hardSec: null },
+              studioAccess: [],
+            },
+          };
+        },
+        async propose() {
+          const branchSteps = Array.from({ length: 10 }, (_, idx) => ({
+            kind: 'propose_branch' as const,
+            tempId: `b${idx + 1}`,
+            title: `优化部位 ${idx + 1}`,
+            goal: `仅修改 src/part-${idx + 1}.ts，禁止触碰其他模块`,
+            includeGate: false,
+          }));
+          return {
+            ok: true as const,
+            value: {
+              summary: '已拆分为 10 个独立部位修改分支 + 末端整体交付节点',
+              steps: [
+                ...branchSteps,
+                {
+                  kind: 'propose_join' as const,
+                  title: '10 项整体交付总验收',
+                  dependsOn: Array.from({ length: 10 }, (_, idx) => `b${idx + 1}` as never),
+                },
+              ],
+            },
+          };
+        },
+      },
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 5000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => {
+          mountedOwners.push(req.owner.kind);
+          return {
+            ok: true as const,
+            value: {
+              effectiveCwd: `/repo-10/.worktrees/${req.leaseId}`,
+              repos: [
+                {
+                  relPath: '.',
+                  worktreePath: `/repo-10/.worktrees/${req.leaseId}`,
+                  branch: req.owner.kind === 'case' ? 'plan/opt-x' : `case/${req.leaseId}`,
+                  baseCommit: 'abc123',
+                  baseBranch: req.parentBranch ?? 'main',
+                  targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
+                  ...(req.parentBranch ? { parentBranch: req.parentBranch } : {}),
+                },
+              ],
+            },
+          };
+        },
+        sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/repo-10', repos: [] } }),
+        land: async (req) => {
+          activeLands++;
+          if (activeLands > maxConcurrentLands) maxConcurrentLands = activeLands;
+          await new Promise((r) => setTimeout(r, 3));
+          landedCalls.push({
+            leaseId: req.leaseId,
+            ...(req.targetBranch ? { targetBranch: req.targetBranch } : {}),
+          });
+          activeLands--;
+          return { ok: true as const };
+        },
+        abortLanding: async () => {},
+        release: async () => {},
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    // 1. User creates Plan "优化 X" WITHOUT manually mounting any parent branch first
+    const cid = asCaseId('c_opt_x_10');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId: cid,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: '优化 X',
+      goal: '分 10 个部位优化 X 并整体交付',
+      canvasIsolation: 'parallel',
+      settings: { autoMergeToParentBranch: true },
+    });
+
+    // 2. User chats in N0 asking assistant to split 10 branches + overall delivery Join
+    await engine.client.dispatch({
+      type: 'assistant.chat',
+      caseId: cid,
+      text: '帮我拉 10 个需求 10 个分支做不同部位修改，最后整体交付',
+    });
+
+    for (let i = 0; i < 30; i++) {
+      await flushMicrotasks(8);
+      const c = await engine.client.getCase(cid);
+      if (c.ok && c.value.nodes.filter((n) => n.draft).length === 11) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const drafted = await engine.client.getCase(cid);
+    expect(drafted.ok).toBe(true);
+    if (!drafted.ok) return;
+    const draftIds = drafted.value.nodes.filter((n) => n.draft).map((n) => n.id);
+    expect(draftIds).toHaveLength(11); // 10 work branches + 1 join node
+
+    // 3. Human confirms all 11 draft nodes
+    await engine.client.dispatch({
+      type: 'case.branch_confirm',
+      caseId: cid,
+      caseNodeIds: draftIds,
+    });
+
+    // Wait for 10 branches to execute, serially merge into plan/opt-x, and launch Join up to Final Gate
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      const c = await engine.client.getCase(cid);
+      if (c.ok) {
+        const joinNode = c.value.nodes.find((n) => n.kind === 'join');
+        if (
+          joinNode?.kind === 'join' &&
+          joinNode.integrateWorkId &&
+          joinNode.status === 'awaiting_approval'
+        ) {
+          break;
+        }
+      }
+    }
+
+    const finalPlan = await engine.client.getCase(cid);
+    expect(finalPlan.ok).toBe(true);
+    if (!finalPlan.ok) return;
+
+    const workNodes = finalPlan.value.nodes.filter((n) => n.kind === 'work');
+    const joinNode = finalPlan.value.nodes.find((n) => n.kind === 'join');
+    expect(workNodes).toHaveLength(10);
+    expect(workNodes.every((n) => n.status === 'completed' && n.mergeStatus === 'merged')).toBe(true);
+
+    // Parent planning branch was auto-mounted exactly ONCE despite 10 concurrent branch spawns
+    expect(mountedOwners.filter((k) => k === 'case')).toHaveLength(1);
+
+    // All 10 child worktrees landed strictly serially into plan/opt-x (never touching main)
+    expect(maxConcurrentLands).toBe(1);
+    expect(landedCalls).toHaveLength(10);
+    expect(landedCalls.every((c) => c.targetBranch === 'plan/opt-x')).toBe(true);
+
+    // Join node waited until ALL 10 branches had merged into plan/opt-x before launching!
+    expect(mergedCountAtJoinLaunch).toBe(10);
+    expect(joinNode?.status).toBe('awaiting_approval');
+
+    // Child prompts carried parallel file-boundary guard, and Join received Chinese overall delivery prompt
+    expect(executedTaskPrompts.filter((p) => p.includes('[并行分支执行边界]'))).toHaveLength(10);
+    const joinPrompt = executedTaskPrompts.find((p) => p.includes('### 整体交付验收要求'));
+    expect(joinPrompt).toBeDefined();
+    expect(joinPrompt).toContain('上游 10 个并行工作节点均已完成并按序合入当前规划集成分支');
   });
 });

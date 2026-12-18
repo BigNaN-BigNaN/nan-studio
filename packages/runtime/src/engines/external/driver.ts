@@ -165,6 +165,10 @@ export class ExternalCliDriver implements EngineDriver {
     this.cachedProbe = null;
   }
 
+  getCachedStatus(): EngineStatus | undefined {
+    return this.cachedProbe?.status;
+  }
+
   async getModels(refresh = false): Promise<EngineModelsResult> {
     const st = await this.probe(refresh);
     const modelOptions = st.modelOptions ?? st.models.map((id) => ({ id, label: id }));
