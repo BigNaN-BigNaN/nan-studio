@@ -136,6 +136,11 @@ export function evalExpr(ast: ExprAst, ctx: EvalContext): JsonValue {
         const item = evalExpr(ast.item, ctx);
         return ast.list.some((x) => evalExpr(x, ctx) === item);
       }
+      case 'contains': {
+        const haystack = evalExpr(ast.haystack, ctx);
+        const needle = evalExpr(ast.needle, ctx);
+        return typeof haystack === 'string' && typeof needle === 'string' && haystack.includes(needle);
+      }
       case 'exists': {
         const v = resolveBindingValue(ast.ref, ctx);
         return v !== undefined && v !== null;
@@ -152,7 +157,7 @@ export function evalExpr(ast: ExprAst, ctx: EvalContext): JsonValue {
 /**
  * Minimal pure expression parser for Blueprint branch conditions:
  * supports literals, refs (`vars.x`, `input.y`, `files.a.head.b`, `nodes.n.summary`),
- * comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), `!`, `&&`, `||`, `exists(...)`.
+ * comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), `!`, `&&`, `||`, `exists(...)`, `contains(a, b)`.
  */
 export function parseExpr(raw: string): ExprAst {
   const s = raw.trim();
@@ -191,6 +196,13 @@ export function parseExpr(raw: string): ExprAst {
   }
   if (s.startsWith('exists(') && s.endsWith(')')) {
     return { op: 'exists', ref: s.slice(7, -1).trim() };
+  }
+  if (s.startsWith('contains(') && s.endsWith(')')) {
+    const inner = s.slice(9, -1);
+    const args = splitTopLevel(inner, ',');
+    if (args.length === 2) {
+      return { op: 'contains', haystack: parseExpr(args[0]!), needle: parseExpr(args[1]!) };
+    }
   }
   if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
     return { lit: s.slice(1, -1) };

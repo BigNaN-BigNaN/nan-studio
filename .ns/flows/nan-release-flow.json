@@ -3,6 +3,7 @@
   "id": "nan-release-flow",
   "name": "NaN-Studio 自动发版流",
   "profile": "lite",
+  "executionMode": "target_direct",
   "description": "发版准备与版本审计 -> 本地门禁与 npm pack 冒烟预检 -> 人工发版门禁 -> 打标推送触发 GitHub Actions OIDC 发 npm",
   "nodes": [
     {

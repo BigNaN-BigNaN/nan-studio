@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "ns-feature-auto",
-  "name": "NaN-Studio 全自动日常开发流",
-  "profile": "lite",
-  "description": "无人工卡点：产品规划 → 架构契约 → 核心/Web 实现 → 代码审查 + 视觉验收 → 问题修复 → 视觉复核 → pnpm check 硬门禁",
+  "name": "NaN-Studio 全自动跨端开发流",
+  "profile": "blueprint",
+  "description": "无人工卡点（适合跨核心+Web的大需求）：产品规划 → 架构契约 → 核心/Web 实现 → 并行代码审查与视觉验收 → 按 VERDICT 条件修复与复核 → pnpm check 硬门禁",
   "nodes": [
     {
       "id": "start",
@@ -44,7 +44,7 @@
         "kind": "agent",
         "agentRef": "ns-core-dev",
         "prompt": {
-          "template": "请按产品规格与架构契约完成核心包/CLI 实现与单测（若无核心改动请直接回复「无核心改动，跳过」），完成后运行 `pnpm test:affected` 与 `pnpm check` 并输出交付报告。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约与改动清单\n{{inputs.arch.summary}}"
+          "template": "请按产品规格与架构契约完成核心包/CLI 实现与单测（若无核心改动请直接回复「无核心改动，跳过」），完成后运行 `pnpm test:affected` 自检（全量 `pnpm check` 由末尾门禁统一执行）并输出精简交付报告。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约与改动清单\n{{inputs.arch.summary}}"
         }
       }
     },
@@ -57,9 +57,14 @@
         "kind": "agent",
         "agentRef": "ns-web-dev",
         "prompt": {
-          "template": "请按产品规格、架构契约与核心实现完成 `apps/web` 展示层实现与截图自检（若无前端改动请直接回复「无前端改动，跳过」）。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
+          "template": "请按产品规格、架构契约与核心实现完成 `apps/web` 展示层实现与截图自检（若无前端改动请直接回复「无前端改动，跳过」；全量 `pnpm check` 由末尾门禁统一执行）。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
         }
       }
+    },
+    {
+      "id": "review_fork",
+      "kind": "fork",
+      "name": "并行审查与视觉验收"
     },
     {
       "id": "code_review",
@@ -88,6 +93,23 @@
       }
     },
     {
+      "id": "review_join",
+      "kind": "join",
+      "name": "汇总审查结论"
+    },
+    {
+      "id": "need_fix",
+      "kind": "branch",
+      "name": "是否存在驳回项",
+      "condition": "contains(nodes.code_review.summary, 'VERDICT: REJECT') || contains(nodes.visual_qa.summary, 'VERDICT: REJECT')"
+    },
+    {
+      "id": "need_fix_core",
+      "kind": "branch",
+      "name": "是否需修复核心代码",
+      "condition": "contains(nodes.code_review.summary, 'VERDICT: REJECT')"
+    },
+    {
       "id": "fix_core",
       "kind": "task",
       "name": "核心审查问题修复",
@@ -101,7 +123,7 @@
         "kind": "agent",
         "agentRef": "ns-core-dev",
         "prompt": {
-          "template": "请检查代码审查结论：若存在涉及核心包/CLI 的阻塞或高优问题，逐条修复并重跑 `pnpm test:affected` 与 `pnpm check`；若已 `VERDICT: APPROVE` 或无核心问题，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}"
+          "template": "请检查代码审查结论：若存在涉及核心包/CLI 的阻塞或高优问题，逐条修复并重跑 `pnpm test:affected`；若无核心问题，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}"
         }
       }
     },
@@ -119,25 +141,26 @@
         "kind": "agent",
         "agentRef": "ns-web-dev",
         "prompt": {
-          "template": "请检查代码审查与视觉验收结论：若有涉及 `apps/web` 的代码缺陷或 P0/P1 视觉问题，逐条修复、重跑 `pnpm check` 与 `pnpm ux:shot` 并看图自检；若均已 `VERDICT: APPROVE` 或无前端待修项，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}\n\n## 视觉验收结论\n{{inputs.visual_qa.summary}}"
+          "template": "请检查代码审查与视觉验收结论：若有涉及 `apps/web` 的代码缺陷或 P0/P1 视觉问题，逐条修复并用 `pnpm ux:shot` 看图自检；若无前端待修项，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}\n\n## 视觉验收结论\n{{inputs.visual_qa.summary}}"
         }
       }
+    },
+    {
+      "id": "need_visual_recheck",
+      "kind": "branch",
+      "name": "是否需视觉复核",
+      "condition": "contains(nodes.visual_qa.summary, 'VERDICT: REJECT')"
     },
     {
       "id": "visual_recheck",
       "kind": "task",
       "name": "视觉修复复核",
       "contextFrom": ["plan", "visual_qa", "fix_web"],
-      "session": {
-        "firstRun": {
-          "continueFrom": "visual_qa"
-        }
-      },
       "executor": {
         "kind": "agent",
         "agentRef": "ns-visual-qa",
         "prompt": {
-          "template": "请执行视觉修复后复核：若上一轮已跳过/通过且本轮无前端改动，直接回复「无需复核，保持通过」并在末行输出 `VERDICT: APPROVE`；否则重新核验新截图，逐条核销 V-1..n 并检查有无回归，末行输出 VERDICT。\n\n## 产品 AC\n{{inputs.plan.summary}}\n\n## 上一轮视觉清单\n{{inputs.visual_qa.summary}}\n\n## Web 修复汇报\n{{inputs.fix_web.summary}}"
+          "template": "请执行视觉修复后复核：重新核验新截图，逐条核销上一轮提出的 V-1..n 并检查有无回归，末行输出 VERDICT。\n\n## 产品 AC\n{{inputs.plan.summary}}\n\n## 上一轮视觉清单\n{{inputs.visual_qa.summary}}\n\n## Web 修复汇报\n{{inputs.fix_web.summary}}"
         }
       }
     },
@@ -165,11 +188,20 @@
     { "from": "plan", "to": "arch" },
     { "from": "arch", "to": "impl_core" },
     { "from": "impl_core", "to": "impl_web" },
-    { "from": "impl_web", "to": "code_review" },
-    { "from": "code_review", "to": "visual_qa" },
-    { "from": "visual_qa", "to": "fix_core" },
+    { "from": "impl_web", "to": "review_fork" },
+    { "from": "review_fork", "to": "code_review" },
+    { "from": "review_fork", "to": "visual_qa" },
+    { "from": "code_review", "to": "review_join" },
+    { "from": "visual_qa", "to": "review_join" },
+    { "from": "review_join", "to": "need_fix" },
+    { "from": "need_fix", "to": "gate_check", "exit": "false" },
+    { "from": "need_fix", "to": "need_fix_core", "exit": "true" },
+    { "from": "need_fix_core", "to": "fix_core", "exit": "true" },
+    { "from": "need_fix_core", "to": "fix_web", "exit": "false" },
     { "from": "fix_core", "to": "fix_web" },
-    { "from": "fix_web", "to": "visual_recheck" },
+    { "from": "fix_web", "to": "need_visual_recheck" },
+    { "from": "need_visual_recheck", "to": "visual_recheck", "exit": "true" },
+    { "from": "need_visual_recheck", "to": "gate_check", "exit": "false" },
     { "from": "visual_recheck", "to": "gate_check" },
     { "from": "gate_check", "to": "end" }
   ]

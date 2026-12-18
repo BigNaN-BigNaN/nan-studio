@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-dev-fast",
+  "name": "NaN-Studio 轻量日常开发流",
+  "profile": "blueprint",
+  "description": "适合小中型需求与单端改动：核心/Web 直接实现 → 代码审查 → 仅驳回时续接修复 → pnpm check 硬门禁",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "impl_core",
+      "kind": "task",
+      "name": "核心实现与单测",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "请先用 3–5 行收敛本次需求的最小闭环与 AC-1..n，再完成核心包/CLI 实现与单测（纯前端需求请直接回复「无核心改动，跳过」）。完成后运行 `pnpm test:affected` 自检（全量 `pnpm check` 由末尾门禁统一执行）并输出精简交付报告。\n\n## 原始需求\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "impl_web",
+      "kind": "task",
+      "name": "Web UI 实现与自检",
+      "contextFrom": ["impl_core"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "请按需求与核心交付完成 `apps/web` 展示层实现并用 `pnpm ux:shot` 截图自检（纯后端/CLI 需求请直接回复「无前端改动，跳过」；全量 `pnpm check` 由末尾门禁统一执行）。\n\n## 原始需求\n{{work.goal}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
+        }
+      }
+    },
+    {
+      "id": "code_review",
+      "kind": "task",
+      "name": "代码与边界审查",
+      "contextFrom": ["impl_core", "impl_web"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "请对照 `git diff` 与原始需求执行只读代码审查（严禁修改任何业务代码），输出问题清单 R-1..n 与末行 VERDICT。\n\n## 原始需求\n{{work.goal}}\n\n## 核心开发交付\n{{inputs.impl_core.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+        }
+      }
+    },
+    {
+      "id": "need_fix",
+      "kind": "branch",
+      "name": "是否驳回需修复",
+      "condition": "contains(nodes.code_review.summary, 'VERDICT: REJECT')"
+    },
+    {
+      "id": "fix_core",
+      "kind": "task",
+      "name": "核心问题修复",
+      "contextFrom": ["code_review"],
+      "session": {
+        "firstRun": {
+          "continueFrom": "impl_core"
+        }
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "请按代码审查结论修复涉及核心包/CLI 的问题并运行 `pnpm test:affected`；若无核心问题直接回复「无需修改」。\n\n## 代码审查结论\n{{inputs.code_review.summary}}"
+        }
+      }
+    },
+    {
+      "id": "fix_web",
+      "kind": "task",
+      "name": "前端问题修复",
+      "contextFrom": ["code_review"],
+      "session": {
+        "firstRun": {
+          "continueFrom": "impl_web"
+        }
+      },
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "请按代码审查结论修复涉及 `apps/web` 的问题并截图自检；若无前端问题直接回复「无需修改」。\n\n## 代码审查结论\n{{inputs.code_review.summary}}"
+        }
+      }
+    },
+    {
+      "id": "gate_check",
+      "kind": "task",
+      "name": "确定性工程门禁 (pnpm check)",
+      "delivery": true,
+      "executor": {
+        "kind": "sys_op",
+        "op": "proc.shellExec",
+        "args": {
+          "command": "pnpm check"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "结束"
+    }
+  ],
+  "edges": [
+    { "from": "start", "to": "impl_core" },
+    { "from": "impl_core", "to": "impl_web" },
+    { "from": "impl_web", "to": "code_review" },
+    { "from": "code_review", "to": "need_fix" },
+    { "from": "need_fix", "to": "gate_check", "exit": "false" },
+    { "from": "need_fix", "to": "fix_core", "exit": "true" },
+    { "from": "fix_core", "to": "fix_web" },
+    { "from": "fix_web", "to": "gate_check" },
+    { "from": "gate_check", "to": "end" }
+  ]
+}

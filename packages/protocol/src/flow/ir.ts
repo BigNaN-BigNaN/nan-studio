@@ -18,6 +18,7 @@ export type ExprAst =
       readonly right: ExprAst;
     }
   | { readonly op: 'in'; readonly item: ExprAst; readonly list: readonly ExprAst[] }
+  | { readonly op: 'contains'; readonly haystack: ExprAst; readonly needle: ExprAst }
   | { readonly op: 'exists'; readonly ref: BindingRef };
 
 export interface AgentOverrides {
