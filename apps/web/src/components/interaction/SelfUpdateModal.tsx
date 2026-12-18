@@ -55,6 +55,16 @@ export function SelfUpdateModal({ hint, initialBuildId, onClose }: SelfUpdateMod
     stopPolling();
     const deadline = Date.now() + POLL_TIMEOUT_MS;
 
+    const finishAndReload = (toastMessage: string) => {
+      stopPolling();
+      setPhase('reloading');
+      broadcastUpdateHint(null);
+      showToast(toastMessage);
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 600);
+    };
+
     const tick = async () => {
       if (Date.now() > deadline) {
         stopPolling();
@@ -65,6 +75,10 @@ export function SelfUpdateModal({ hint, initialBuildId, onClose }: SelfUpdateMod
 
       try {
         const res = await fetch('/api/hello', { cache: 'no-store' });
+        if (res.status === 401) {
+          finishAndReload('新版本服务已重启，正在刷新页面…');
+          return;
+        }
         if (res.ok) {
           const helloData = (await res.json()) as {
             build?: { version?: string; buildId?: string };
@@ -75,13 +89,7 @@ export function SelfUpdateModal({ hint, initialBuildId, onClose }: SelfUpdateMod
             liveVersion === targetVersion ||
             (initialBuildId && liveBuildId && liveBuildId !== initialBuildId)
           ) {
-            stopPolling();
-            setPhase('reloading');
-            broadcastUpdateHint(null);
-            showToast(`已更新至 v${liveVersion ?? targetVersion}，正在刷新页面…`);
-            window.setTimeout(() => {
-              window.location.reload();
-            }, 600);
+            finishAndReload(`已更新至 v${liveVersion ?? targetVersion}，正在刷新页面…`);
             return;
           }
         }
@@ -164,9 +172,18 @@ export function SelfUpdateModal({ hint, initialBuildId, onClose }: SelfUpdateMod
 
   return (
     <div className="modal-backdrop">
+      <button
+        type="button"
+        className="modal-scrim-btn"
+        aria-label="关闭弹窗"
+        disabled={busy}
+        onClick={() => {
+          if (!busy) onClose();
+        }}
+      />
       <div
         className="card col"
-        style={{ width: 'min(520px, 100%)', gap: 12 }}
+        style={{ width: 'min(520px, 100%)', gap: 12, position: 'relative', zIndex: 1 }}
         role="dialog"
         aria-modal="true"
         data-testid="self-update-modal"
