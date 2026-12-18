@@ -1679,4 +1679,253 @@ describe('caseDecider topological tree & latches (T0)', () => {
       executionMode: 'target_direct',
     });
   });
+
+  it('waits for parent work node completion and auto-merge before spawning chained child work nodes', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_chain_works'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Sequential Work Chain',
+          goal: 'Ensure child work waits for parent work to finish and merge',
+          canvasIsolation: 'parallel',
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+
+    // root -> Work A -> Work B -> Work C (all drafts)
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: rootId,
+          kind: 'work',
+          title: 'Work A',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const workA = s.nodes.find((n) => n.title === 'Work A')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: workA.id,
+          kind: 'work',
+          title: 'Work B',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const workB = s.nodes.find((n) => n.title === 'Work B')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: workB.id,
+          kind: 'work',
+          title: 'Work C',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const workC = s.nodes.find((n) => n.title === 'Work C')!;
+
+    // Confirm all three at once -> ONLY Work A should spawn; Work B and Work C must wait
+    const confirmRes = caseDecider.decide(
+      s,
+      { source: 'command', command: { type: 'case.branch_confirm', caseId: s.id } },
+      ctx,
+    );
+    expect(confirmRes.ok).toBe(true);
+    if (!confirmRes.ok) return;
+    const confirmEffects: CaseEffect[] = [];
+    for (const ev of confirmRes.value) {
+      s = caseDecider.evolve(s, ev);
+      confirmEffects.push(...caseDecider.react(s, ev));
+    }
+    const initialSpawns = confirmEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId);
+    expect(initialSpawns).toEqual([workA.id]);
+    expect(s.nodes.find((n) => n.id === workB.id)?.status).toBe('pending');
+    expect(s.nodes.find((n) => n.id === workC.id)?.status).toBe('pending');
+
+    // Work A completes but auto-merge is queued -> Work B MUST still wait
+    const aQueuedRes = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          caseNodeId: workA.id,
+          workId: asWorkId('w_a'),
+          workStatus: 'completed',
+          mergeStatus: 'queued',
+          deliverySummary: 'Work A done',
+        },
+      },
+      ctx,
+    );
+    expect(aQueuedRes.ok).toBe(true);
+    if (!aQueuedRes.ok) return;
+    const aQueuedEffects: CaseEffect[] = [];
+    for (const ev of aQueuedRes.value) {
+      s = caseDecider.evolve(s, ev);
+      aQueuedEffects.push(...caseDecider.react(s, ev));
+    }
+    expect(aQueuedEffects.filter((e) => e.kind === 'spawn_work')).toEqual([]);
+    expect(s.nodes.find((n) => n.id === workB.id)?.status).toBe('pending');
+
+    // Work A finishes merging -> Work B wakes up and spawns; Work C still waits
+    const aMergedRes = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.merge_status',
+          caseNodeId: workA.id,
+          workId: asWorkId('w_a'),
+          mergeStatus: 'merged',
+          targetBranch: 'case/c_chain_works',
+        },
+      },
+      ctx,
+    );
+    expect(aMergedRes.ok).toBe(true);
+    if (!aMergedRes.ok) return;
+    const aMergedEffects: CaseEffect[] = [];
+    for (const ev of aMergedRes.value) {
+      s = caseDecider.evolve(s, ev);
+      aMergedEffects.push(...caseDecider.react(s, ev));
+    }
+    expect(aMergedEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([
+      workB.id,
+    ]);
+    expect(s.nodes.find((n) => n.id === workB.id)?.status).toBe('running');
+    expect(s.nodes.find((n) => n.id === workC.id)?.status).toBe('pending');
+
+    // Work B completes without auto-merge -> Work C immediately wakes up and spawns
+    const bDoneRes = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          caseNodeId: workB.id,
+          workId: asWorkId('w_b'),
+          workStatus: 'completed',
+          deliverySummary: 'Work B done',
+        },
+      },
+      ctx,
+    );
+    expect(bDoneRes.ok).toBe(true);
+    if (!bDoneRes.ok) return;
+    const bDoneEffects: CaseEffect[] = [];
+    for (const ev of bDoneRes.value) {
+      s = caseDecider.evolve(s, ev);
+      bDoneEffects.push(...caseDecider.react(s, ev));
+    }
+    expect(bDoneEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([workC.id]);
+    expect(s.nodes.find((n) => n.id === workC.id)?.status).toBe('running');
+  });
+
+  it('blocks auto-mode planner chained branches until parent completes and unblocks on reparent to ready parent', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_auto_chain'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Auto Chain',
+          goal: 'Planner auto chain',
+          branchAssist: 'auto',
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+
+    // Planner proposes b1 -> b2 in auto mode: only b1 spawns immediately
+    const planRes = caseDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          plan: {
+            summary: 'Chain b1 -> b2',
+            steps: [
+              { kind: 'propose_branch', tempId: 'b1', title: 'Step 1', goal: 'First' },
+              {
+                kind: 'propose_branch',
+                tempId: 'b2',
+                title: 'Step 2',
+                goal: 'Second',
+                parentNodeId: 'b1' as never,
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(planRes.ok).toBe(true);
+    if (!planRes.ok) return;
+    const planEffects: CaseEffect[] = [];
+    for (const ev of planRes.value) {
+      s = caseDecider.evolve(s, ev);
+      planEffects.push(...caseDecider.react(s, ev));
+    }
+    const b1 = s.nodes.find((n) => n.title === 'Step 1')!;
+    const b2 = s.nodes.find((n) => n.title === 'Step 2')!;
+    expect(planEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([b1.id]);
+    expect(b2.status).toBe('pending');
+
+    // Reparenting pending b2 to root immediately unblocks and spawns b2
+    const reparentRes = caseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_patch',
+          caseId: s.id,
+          caseNodeId: b2.id,
+          parentNodeId: rootId,
+        },
+      },
+      ctx,
+    );
+    expect(reparentRes.ok).toBe(true);
+    if (!reparentRes.ok) return;
+    const reparentEffects: CaseEffect[] = [];
+    for (const ev of reparentRes.value) {
+      s = caseDecider.evolve(s, ev);
+      reparentEffects.push(...caseDecider.react(s, ev));
+    }
+    expect(reparentEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([b2.id]);
+    expect(s.nodes.find((n) => n.id === b2.id)?.status).toBe('running');
+  });
 });

@@ -623,15 +623,20 @@ function buildForkAlternativeEvents(
   ]);
 }
 
+function isUpstreamNodeReady(node: CaseNode): boolean {
+  if (node.kind === 'root') return true;
+  if (node.status !== 'completed') return false;
+  if (node.mergeStatus === 'queued' || node.mergeStatus === 'merging' || node.mergeStatus === 'conflict') {
+    return false;
+  }
+  return true;
+}
+
 function areJoinDependenciesReady(state: CaseState, joinNode: Extract<CaseNode, { kind: 'join' }>): boolean {
   if (joinNode.dependsOn.length === 0) return false;
   return joinNode.dependsOn.every((depId) => {
     const dep = state.nodes.find((n) => n.id === depId);
-    if (dep?.status !== 'completed') return false;
-    if (dep.mergeStatus === 'queued' || dep.mergeStatus === 'merging' || dep.mergeStatus === 'conflict') {
-      return false;
-    }
-    return true;
+    return dep !== undefined && isUpstreamNodeReady(dep);
   });
 }
 
@@ -644,10 +649,7 @@ function areUpstreamParentsReady(state: CaseState, nodeId: CaseNodeId): boolean 
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
     if (!parent) continue;
-    if (
-      (parent.kind === 'join' || parent.kind === 'land' || parent.kind === 'wait') &&
-      parent.status !== 'completed'
-    ) {
+    if (!isUpstreamNodeReady(parent)) {
       return false;
     }
   }
@@ -1127,35 +1129,48 @@ export const caseDecider: Decider<
               (bId) => bId !== cmd.caseNodeId && state.nodes.some((n) => n.id === bId),
             );
           }
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              {
-                type: 'case.branch_patched',
-                payload: {
-                  caseNodeId: cmd.caseNodeId,
-                  ...(cmd.title !== undefined ? { title: cmd.title } : {}),
-                  ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
-                  ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
-                  ...(cmd.flowId !== undefined ? { flowId: cmd.flowId } : {}),
-                  ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
-                  ...(cmd.includeGate !== undefined ? { includeGate: cmd.includeGate } : {}),
-                  ...(cmd.nodeId !== undefined ? { nodeId: cmd.nodeId } : {}),
-                  ...(cmd.workspaceId !== undefined ? { workspaceId: cmd.workspaceId } : {}),
-                  ...(cmd.folded !== undefined ? { folded: cmd.folded } : {}),
-                  ...(sanitizedBlocks !== undefined ? { blocks: sanitizedBlocks } : {}),
-                  ...(cmd.parentNodeId !== undefined && newParentEdgeId !== undefined
-                    ? { parentNodeId: cmd.parentNodeId, newParentEdgeId }
-                    : {}),
-                  ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
-                  ...(cmd.landingStyle !== undefined ? { landingStyle: cmd.landingStyle } : {}),
-                  ...(cmd.releaseAfter !== undefined ? { releaseAfter: cmd.releaseAfter } : {}),
-                },
+          const patchedEv = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'case.branch_patched',
+              payload: {
+                caseNodeId: cmd.caseNodeId,
+                ...(cmd.title !== undefined ? { title: cmd.title } : {}),
+                ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
+                ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
+                ...(cmd.flowId !== undefined ? { flowId: cmd.flowId } : {}),
+                ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
+                ...(cmd.includeGate !== undefined ? { includeGate: cmd.includeGate } : {}),
+                ...(cmd.nodeId !== undefined ? { nodeId: cmd.nodeId } : {}),
+                ...(cmd.workspaceId !== undefined ? { workspaceId: cmd.workspaceId } : {}),
+                ...(cmd.folded !== undefined ? { folded: cmd.folded } : {}),
+                ...(sanitizedBlocks !== undefined ? { blocks: sanitizedBlocks } : {}),
+                ...(cmd.parentNodeId !== undefined && newParentEdgeId !== undefined
+                  ? { parentNodeId: cmd.parentNodeId, newParentEdgeId }
+                  : {}),
+                ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
+                ...(cmd.landingStyle !== undefined ? { landingStyle: cmd.landingStyle } : {}),
+                ...(cmd.releaseAfter !== undefined ? { releaseAfter: cmd.releaseAfter } : {}),
               },
-              ctx,
-            ),
-          ]);
+            },
+            ctx,
+          );
+          if (cmd.parentNodeId === undefined) {
+            return ok([patchedEv]);
+          }
+          const afterPatch = evolveCase(state, patchedEv);
+          const excludeOtherWorks = new Set<CaseNodeId>(
+            afterPatch.nodes.filter((n) => n.kind === 'work' && n.id !== cmd.caseNodeId).map((n) => n.id),
+          );
+          const newParent = afterPatch.nodes.find((n) => n.id === cmd.parentNodeId);
+          const initialCompletedIds =
+            newParent && isUpstreamNodeReady(newParent) ? new Set([newParent.id]) : undefined;
+          const cascade = buildReadyCascadeEvents(afterPatch, ctx, patchedEv.seq + 1, {
+            ...(initialCompletedIds ? { initialCompletedIds } : {}),
+            excludeWorkNodeIds: excludeOtherWorks,
+          });
+          return ok([patchedEv, ...cascade]);
         }
 
         case 'case.branch_confirm': {
@@ -1809,7 +1824,15 @@ export const caseDecider: Decider<
         ];
         const next = evolveCase(state, events[0]!);
         const seq = events[0]!.seq + 1;
-        return ok([...events, ...buildReadyCascadeEvents(next, ctx, seq)]);
+        const syncedNode = next.nodes.find((n) => n.id === sig.caseNodeId);
+        const initialCompletedIds =
+          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.caseNodeId]) : undefined;
+        return ok([
+          ...events,
+          ...buildReadyCascadeEvents(next, ctx, seq, {
+            ...(initialCompletedIds ? { initialCompletedIds } : {}),
+          }),
+        ]);
       }
 
       case 'work.merge_status': {
@@ -1859,7 +1882,15 @@ export const caseDecider: Decider<
           next = evolveCase(next, ev);
         }
         const seq = next.lastSeq + 1;
-        return ok([...events, ...buildReadyCascadeEvents(next, ctx, seq)]);
+        const syncedNode = next.nodes.find((n) => n.id === sig.caseNodeId);
+        const initialCompletedIds =
+          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.caseNodeId]) : undefined;
+        return ok([
+          ...events,
+          ...buildReadyCascadeEvents(next, ctx, seq, {
+            ...(initialCompletedIds ? { initialCompletedIds } : {}),
+          }),
+        ]);
       }
 
       case 'land.preflight_result': {
