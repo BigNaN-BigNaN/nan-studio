@@ -1,6 +1,5 @@
 import type {
   AnyCommand,
-  AssistMode,
   Attachment,
   CanvasIsolation,
   CaseNodeExecutionMode,
@@ -34,6 +33,8 @@ import { PromptComposer } from '../components/common/PromptComposer.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
 import { IconChevronRight } from '../components/Icons.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
+import type { ContextMenuItem } from '../interaction/contextMenuModel.js';
+import { useRegisterContextMenuProvider } from '../interaction/InteractionContext.js';
 import {
   createCaseFromTemplateInWeb,
   seedSelfHostInWeb,
@@ -227,6 +228,7 @@ export function RuntimeCanvasShell() {
   const [selectedPendingGateKey, setSelectedPendingGateKey] = useState<string | null>(null);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const canvasActionsRef = useRef<{ readonly layout: () => void; readonly fitView: () => void } | null>(null);
   const autoFocusedGateCaseIdsRef = useRef<Set<string>>(new Set());
   const bubbleCardRef = useRef<HTMLElement | null>(null);
   const resizeDragRef = useRef<{
@@ -895,13 +897,6 @@ export function RuntimeCanvasShell() {
     [leases, selectLease, selectWork],
   );
 
-  const handleOpenWorkDiff = useCallback(
-    (nodeId: CaseNodeId, workId: WorkId) => {
-      openWorkNodeModal(nodeId, workId, null, 'diff');
-    },
-    [openWorkNodeModal],
-  );
-
   const handleSelectCanvasNode = useCallback(
     (nodeId: string | null) => {
       setSelectedCaseNodeId(nodeId);
@@ -1228,11 +1223,444 @@ export function RuntimeCanvasShell() {
     return leases.find((l) => l.owner.kind === 'work' && l.owner.workId === convModalState.workId) ?? null;
   }, [convModalState.workId, leases, selectedLease]);
 
-  const selectedSubWork = selectedSubNode?.workId ? workStatesById[selectedSubNode.workId] : undefined;
-  const selectedSubPlanNode = selectedSubWork?.plan.nodes.find((n) => n.id === selectedSubNode?.nodeId);
-  const selectedSubRuntime = selectedSubNode
-    ? selectedSubWork?.nodes[selectedSubNode.nodeId as never]
-    : undefined;
+  // Keyboard shortcuts when no modal is open: Delete/Backspace deletes selected draft node; Escape clears selection
+  useEffect(() => {
+    if (caseModal || convModalState.open || createModalOpen || runFlowModal.open) return;
+    const onKey = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[contenteditable="true"]'))
+      ) {
+        return;
+      }
+      if (ev.key === 'Escape') {
+        setSelectedCaseNodeId(null);
+        setSelectedSubNode(null);
+        setMultiSelectedIds([]);
+        return;
+      }
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && activeCase && selectedCaseNode) {
+        if (!selectedCaseNode.draft || selectedCaseNode.kind === 'root') return;
+        ev.preventDefault();
+        const targetNode = selectedCaseNode;
+        setSelectedCaseNodeId(null);
+        void runCaseCommand(
+          targetNode.kind === 'join'
+            ? {
+                type: 'case.join_remove',
+                caseId: activeCase.id,
+                caseNodeId: targetNode.id,
+                by: 'human',
+              }
+            : {
+                type: 'case.branch_remove',
+                caseId: activeCase.id,
+                caseNodeId: targetNode.id,
+                by: 'human',
+              },
+        );
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    activeCase,
+    caseModal,
+    convModalState.open,
+    createModalOpen,
+    runCaseCommand,
+    runFlowModal.open,
+    selectedCaseNode,
+  ]);
+
+  useRegisterContextMenuProvider('runtime-canvas', (req) => {
+    if (!activeCase) return null;
+
+    if (req.target.kind === 'case-pane') {
+      const items: ContextMenuItem[] = [
+        {
+          kind: 'item',
+          id: 'case-pane-add-work',
+          label: '新建草稿分支',
+          onSelect: () => {
+            void runCaseCommand(
+              {
+                type: 'case.branch_add',
+                caseId: activeCase.id,
+                kind: 'work',
+                title: `草稿分支 ${activeCase.nodes.length}`,
+                draft: true,
+              },
+              {},
+            );
+          },
+        },
+        {
+          kind: 'item',
+          id: 'case-pane-add-wait',
+          label: '新建外部等待',
+          onSelect: () => {
+            void runCaseCommand(
+              {
+                type: 'case.branch_add',
+                caseId: activeCase.id,
+                kind: 'wait',
+                title: '人工等待节点',
+                waitReason: '等待人工投喂输入',
+              },
+              {},
+            );
+          },
+        },
+      ];
+      if (activeCaseWorkIds.length >= 2) {
+        items.push({
+          kind: 'item',
+          id: 'case-pane-add-join',
+          label: '新建汇合捆扎',
+          onSelect: () => {
+            void runCaseCommand(
+              {
+                type: 'case.join_add',
+                caseId: activeCase.id,
+                title: '汇合捆扎节点',
+                dependsOn: activeCaseWorkIds.slice(-2),
+                draft: true,
+              },
+              {},
+            );
+          },
+        });
+      }
+      items.push(
+        {
+          kind: 'item',
+          id: 'case-pane-add-land',
+          label: '合入主线',
+          onSelect: () => {
+            const joinLeaf = [...activeCase.nodes]
+              .reverse()
+              .find((n) => n.kind === 'join' && n.status !== 'archived');
+            void runCaseCommand(
+              {
+                type: 'case.branch_add',
+                caseId: activeCase.id,
+                ...(joinLeaf ? { parentNodeId: joinLeaf.id } : {}),
+                kind: 'land',
+                title: '合入主线',
+                targetBranch:
+                  caseLease?.targetBranch ?? defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main',
+                landingStyle: 'merge',
+                releaseAfter: true,
+                draft: true,
+              },
+              {},
+            );
+          },
+        },
+        { kind: 'separator', id: 'case-pane-sep-layout' },
+        {
+          kind: 'item',
+          id: 'case-pane-layout',
+          label: '整理布局',
+          onSelect: () => canvasActionsRef.current?.layout(),
+        },
+        {
+          kind: 'item',
+          id: 'case-pane-fit',
+          label: '适应画布',
+          onSelect: () => canvasActionsRef.current?.fitView(),
+        },
+        {
+          kind: 'item',
+          id: 'case-pane-toggle-manual',
+          label: effectiveManualDrag ? '切换为 ELK 自动布局' : '切换为手拉模式',
+          onSelect: () => {
+            void runCaseCommand({
+              type: 'case.set_settings',
+              caseId: activeCase.id,
+              settings: { manualDrag: !effectiveManualDrag },
+            });
+          },
+        },
+      );
+      if (archivedNodesCount > 0) {
+        items.push({
+          kind: 'item',
+          id: 'case-pane-toggle-archived',
+          label: showArchived
+            ? `隐藏已归档节点 (${archivedNodesCount})`
+            : `显示已归档节点 (${archivedNodesCount})`,
+          onSelect: () => setShowArchived((v) => !v),
+        });
+      }
+      return items;
+    }
+
+    if (req.target.kind === 'case-node') {
+      const targetNodeId = req.target.nodeId;
+      const node = activeCase.nodes.find((n) => n.id === targetNodeId);
+      if (!node) return null;
+      const items: ContextMenuItem[] = [];
+      if (multiSelectedIds.length >= 2) {
+        items.push(
+          {
+            kind: 'item',
+            id: 'case-node-multi-join',
+            label: '汇合为捆扎点',
+            onSelect: () => {
+              void handleCreateJoinFromSelection();
+            },
+          },
+          {
+            kind: 'item',
+            id: 'case-node-multi-join-land',
+            label: '汇合并合入主线',
+            onSelect: () => {
+              void handleCreateJoinAndLandFromSelection();
+            },
+          },
+          {
+            kind: 'item',
+            id: 'case-node-multi-clear',
+            label: `清空选择 (${multiSelectedIds.length})`,
+            onSelect: () => setMultiSelectedIds([]),
+          },
+          { kind: 'separator', id: 'case-node-multi-sep' },
+        );
+      }
+
+      items.push({
+        kind: 'submenu',
+        id: 'case-node-add-downstream',
+        label: '从此处添加下游',
+        children: [
+          {
+            kind: 'item',
+            id: 'case-node-add-work',
+            label: '子工作分支 (Work)',
+            onSelect: () => {
+              void handleAddChildBranch(node.id, 'work');
+            },
+          },
+          {
+            kind: 'item',
+            id: 'case-node-add-wait',
+            label: '外部等待 (Wait)',
+            onSelect: () => {
+              void handleAddChildBranch(node.id, 'wait');
+            },
+          },
+          {
+            kind: 'item',
+            id: 'case-node-add-join',
+            label: '汇合捆扎 (Join)',
+            onSelect: () => {
+              void handleAddChildBranch(node.id, 'join');
+            },
+          },
+          {
+            kind: 'item',
+            id: 'case-node-add-land',
+            label: '合入主线 (Land)',
+            onSelect: () => {
+              void handleAddChildBranch(node.id, 'land');
+            },
+          },
+        ],
+      });
+
+      if (node.draft || node.pendingProposal) {
+        items.push({
+          kind: 'item',
+          id: 'case-node-edit-draft',
+          label: '编辑草稿',
+          onSelect: () => {
+            setSelectedCaseNodeId(node.id);
+            setSelectedSubNode(null);
+            setCaseModal('draft');
+          },
+        });
+      }
+      if (node.draft) {
+        items.push(
+          {
+            kind: 'item',
+            id: 'case-node-confirm-draft',
+            label: '确认草稿',
+            onSelect: () => {
+              void runCaseCommand({
+                type: 'case.branch_confirm',
+                caseId: activeCase.id,
+                caseNodeIds: [node.id],
+              });
+            },
+          },
+          {
+            kind: 'item',
+            id: 'case-node-delete-draft',
+            label: '删除草稿',
+            danger: true,
+            onSelect: () => {
+              void runCaseCommand(
+                node.kind === 'join'
+                  ? {
+                      type: 'case.join_remove',
+                      caseId: activeCase.id,
+                      caseNodeId: node.id,
+                      by: 'human',
+                    }
+                  : {
+                      type: 'case.branch_remove',
+                      caseId: activeCase.id,
+                      caseNodeId: node.id,
+                      by: 'human',
+                    },
+              );
+            },
+          },
+        );
+      }
+
+      if (node.kind === 'wait') {
+        items.push({
+          kind: 'item',
+          id: 'case-node-edit-wait',
+          label: '投喂 / 配置等待',
+          onSelect: () => {
+            setSelectedCaseNodeId(node.id);
+            setSelectedSubNode(null);
+            setCaseModal('wait');
+          },
+        });
+      }
+      if (node.kind === 'join') {
+        items.push(
+          {
+            kind: 'item',
+            id: 'case-node-edit-join',
+            label: '编辑依赖',
+            onSelect: () => {
+              setSelectedCaseNodeId(node.id);
+              setSelectedSubNode(null);
+              setCaseModal('join');
+            },
+          },
+          {
+            kind: 'item',
+            id: 'case-node-remove-join',
+            label: '拆除汇合点',
+            danger: true,
+            onSelect: () => {
+              void runCaseCommand({
+                type: 'case.join_remove',
+                caseId: activeCase.id,
+                caseNodeId: node.id,
+                by: 'human',
+              });
+            },
+          },
+        );
+      }
+      if (node.kind === 'land' && !node.draft) {
+        items.push({
+          kind: 'item',
+          id: 'case-node-open-land',
+          label: '检查并合入',
+          onSelect: () => handleOpenLandGate(node.id),
+        });
+      }
+
+      if (node.kind === 'work' || (node.kind === 'run' && node.runId)) {
+        items.push({
+          kind: 'item',
+          id: 'case-node-open-conv',
+          label: '查看对话',
+          onSelect: () => handleDoubleClickCaseNode(node.id),
+        });
+      }
+      if (node.kind === 'work' && !node.draft) {
+        items.push({
+          kind: 'item',
+          id: 'case-node-toggle-expand',
+          label: node.folded ? '展开子流' : '收起子流',
+          onSelect: () => handleToggleExpandWork(node.id),
+        });
+      }
+      if (node.kind === 'work' && node.workId) {
+        items.push({
+          kind: 'item',
+          id: 'case-node-open-diff',
+          label: '分支 Diff',
+          onSelect: () => openWorkNodeModal(node.id, node.workId, null, 'diff'),
+        });
+      }
+      items.push({
+        kind: 'item',
+        id: 'case-node-anchor-assistant',
+        label: '锚定给规划助理',
+        onSelect: () => {
+          setSelectedCaseNodeId(node.id);
+          setSelectedSubNode(null);
+          setAssistantAnchorNodeId(node.id === rootCaseNodeId ? null : node.id);
+          setAssistantOpen(true);
+        },
+      });
+      if (node.kind !== 'root' && node.kind !== 'join') {
+        items.push({
+          kind: 'item',
+          id: 'case-node-fork-archive',
+          label: '换路 B2 / 归档',
+          onSelect: () => {
+            setSelectedCaseNodeId(node.id);
+            setSelectedSubNode(null);
+            setCaseModal('fork');
+          },
+        });
+      }
+      return items;
+    }
+
+    if (req.target.kind === 'case-subnode') {
+      const { caseNodeId, nodeId, workId } = req.target;
+      const ws = workId ? workStatesById[workId] : undefined;
+      const planNode = ws?.plan.nodes.find((n) => n.id === nodeId);
+      const runtimeNode = ws?.nodes[nodeId as NodeId];
+      const items: ContextMenuItem[] = [
+        {
+          kind: 'item',
+          id: 'case-subnode-open-conv',
+          label: '查看步骤对话',
+          onSelect: () => {
+            openWorkNodeModal(
+              asCaseNodeId(caseNodeId),
+              workId ? asWorkId(workId) : undefined,
+              nodeId,
+              'conversation',
+            );
+          },
+        },
+      ];
+      if (planNode?.kind === 'gate' && runtimeNode?.status === 'awaiting' && ws) {
+        items.push({
+          kind: 'item',
+          id: 'case-subnode-approve-gate',
+          label: '批准通过',
+          onSelect: () => {
+            void handleApproveSubGate(ws.id, nodeId, runtimeNode.attempt);
+          },
+        });
+      }
+      return items;
+    }
+
+    return null;
+  });
 
   if (!activeCase) {
     return (
@@ -1380,9 +1808,6 @@ export function RuntimeCanvasShell() {
                   <option value="direct">direct</option>
                 </select>
               </label>
-              <span className="pill" data-testid="isolation-mode">
-                模式: {activeCase.canvasIsolation}
-              </span>
               <span
                 className={`pill ${displayedLatch ?? ''}`}
                 data-testid="isolation-latch"
@@ -1403,132 +1828,6 @@ export function RuntimeCanvasShell() {
                 </button>
               )}
 
-              <label className="row">
-                <span className="muted">分支协助</span>
-                <select
-                  data-testid="branch-assist-select"
-                  value={activeCase.branchAssist}
-                  onChange={(e) =>
-                    void dispatch({
-                      type: 'case.set_assist',
-                      caseId: activeCase.id,
-                      branchAssist: e.target.value as AssistMode,
-                    })
-                  }
-                >
-                  <option value="off">关闭 (off)</option>
-                  <option value="propose">建议 (propose)</option>
-                  <option value="auto">自动 (auto)</option>
-                </select>
-              </label>
-
-              <label className="row">
-                <span className="muted">合流协助</span>
-                <select
-                  data-testid="join-assist-select"
-                  value={activeCase.joinAssist}
-                  onChange={(e) =>
-                    void dispatch({
-                      type: 'case.set_assist',
-                      caseId: activeCase.id,
-                      joinAssist: e.target.value as AssistMode,
-                    })
-                  }
-                >
-                  <option value="off">关闭 (off)</option>
-                  <option value="propose">建议 (propose)</option>
-                  <option value="auto">自动 (auto)</option>
-                </select>
-              </label>
-
-              <button
-                type="button"
-                className="btn-amber-outline"
-                data-testid="add-draft-branch-btn"
-                onClick={() =>
-                  void runCaseCommand(
-                    {
-                      type: 'case.branch_add',
-                      caseId: activeCase.id,
-                      kind: 'work',
-                      title: `草稿分支 ${activeCase.nodes.length}`,
-                      draft: true,
-                    },
-                    {},
-                  )
-                }
-              >
-                + 草稿分支
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void runCaseCommand(
-                    {
-                      type: 'case.branch_add',
-                      caseId: activeCase.id,
-                      kind: 'wait',
-                      title: '人工等待节点',
-                      waitReason: '等待人工投喂输入',
-                    },
-                    {},
-                  )
-                }
-              >
-                + 等待节点
-              </button>
-              {activeCaseWorkIds.length >= 2 && (
-                <button
-                  type="button"
-                  data-testid="add-join-btn"
-                  onClick={() =>
-                    void runCaseCommand(
-                      {
-                        type: 'case.join_add',
-                        caseId: activeCase.id,
-                        title: '汇合捆扎节点',
-                        dependsOn: activeCaseWorkIds.slice(-2),
-                        draft: true,
-                      },
-                      {},
-                    )
-                  }
-                >
-                  + 合流捆扎
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid="add-land-btn"
-                onClick={() => {
-                  const joinLeaf = [...activeCase.nodes]
-                    .reverse()
-                    .find((n) => n.kind === 'join' && n.status !== 'archived');
-                  void runCaseCommand(
-                    {
-                      type: 'case.branch_add',
-                      caseId: activeCase.id,
-                      ...(joinLeaf ? { parentNodeId: joinLeaf.id } : {}),
-                      kind: 'land',
-                      title: '合入主线',
-                      targetBranch:
-                        caseLease?.targetBranch ??
-                        defaultMountWorkspace?.worktree?.defaultBaseBranch ??
-                        'main',
-                      landingStyle: 'merge',
-                      releaseAfter: true,
-                      draft: true,
-                    },
-                    {},
-                  );
-                }}
-              >
-                + 合入主线
-              </button>
-
-              <span className="pill" data-testid="canvas-drag-mode-pill">
-                {effectiveManualDrag ? '手拉模式' : 'ELK 自动正交'}
-              </span>
               {archivedNodesCount > 0 && (
                 <button
                   type="button"
@@ -1604,12 +1903,11 @@ export function RuntimeCanvasShell() {
                 )
               }
               onToggleExpandWork={handleToggleExpandWork}
-              onOpenWorkDiff={handleOpenWorkDiff}
               onOpenLandGate={handleOpenLandGate}
               onCreateJoinFromSelection={() => void handleCreateJoinFromSelection()}
               onCreateJoinAndLandFromSelection={() => void handleCreateJoinAndLandFromSelection()}
               onClearMultiSelection={() => setMultiSelectedIds([])}
-              onAddChildBranch={handleAddChildBranch}
+              canvasActionsRef={canvasActionsRef}
               onConnectWire={handleConnectWire}
               onManualPositionsChange={(next) => {
                 setManualPositions(next);
@@ -1869,188 +2167,6 @@ export function RuntimeCanvasShell() {
               </aside>
             )}
           </div>
-
-          {/* Single-click lightweight selection action bar */}
-          {(selectedSubNode || (selectedCaseNode && selectedCaseNode.kind !== 'root')) && (
-            <div className="canvas-selection-bar" data-testid="canvas-selection-bar">
-              {selectedSubNode ? (
-                <>
-                  <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-                    <span className="pill accent">子流步骤</span>
-                    <strong>{selectedSubPlanNode?.name ?? selectedSubNode.nodeId}</strong>
-                    <span className="pill mono">{selectedSubRuntime?.status ?? 'pending'}</span>
-                    <span className="muted" style={{ fontSize: 11.5 }}>
-                      双击节点查看对话
-                    </span>
-                  </div>
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    {selectedSubPlanNode?.kind === 'gate' &&
-                      selectedSubRuntime?.status === 'awaiting' &&
-                      selectedSubNode.workId && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn-amber-solid"
-                            data-testid="selection-approve-gate-btn"
-                            onClick={() =>
-                              void handleApproveSubGate(
-                                selectedSubNode.workId!,
-                                selectedSubNode.nodeId,
-                                selectedSubRuntime.attempt,
-                              )
-                            }
-                          >
-                            批准通过
-                          </button>
-                          <button
-                            type="button"
-                            className="danger"
-                            data-testid="selection-reject-gate-btn"
-                            onClick={() =>
-                              openWorkNodeModal(
-                                selectedSubNode.caseNodeId,
-                                selectedSubNode.workId,
-                                selectedSubNode.nodeId,
-                                'conversation',
-                              )
-                            }
-                          >
-                            打回重做…
-                          </button>
-                        </>
-                      )}
-                    <button
-                      type="button"
-                      className="btn-amber-outline"
-                      data-testid="selection-open-conv-btn"
-                      onClick={() =>
-                        openWorkNodeModal(
-                          selectedSubNode.caseNodeId,
-                          selectedSubNode.workId,
-                          selectedSubNode.nodeId,
-                          'conversation',
-                        )
-                      }
-                    >
-                      查看对话
-                    </button>
-                  </div>
-                </>
-              ) : (
-                selectedCaseNode && (
-                  <>
-                    <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-                      <span className="pill">{selectedCaseNode.kind}</span>
-                      <strong>{selectedCaseNode.title}</strong>
-                      <span className="pill mono">{selectedCaseNode.status}</span>
-                      {(selectedCaseNode.kind === 'work' || selectedCaseNode.kind === 'run') && (
-                        <span className="muted" style={{ fontSize: 11.5 }}>
-                          双击查看对话
-                        </span>
-                      )}
-                    </div>
-                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                      {(selectedCaseNode.draft || selectedCaseNode.pendingProposal) && (
-                        <button
-                          type="button"
-                          className="btn-amber-outline"
-                          data-testid="selection-edit-draft-btn"
-                          onClick={() => setCaseModal('draft')}
-                        >
-                          编辑草稿
-                        </button>
-                      )}
-                      {selectedCaseNode.draft && (
-                        <button
-                          type="button"
-                          className="btn-amber-solid"
-                          onClick={() =>
-                            void runCaseCommand({
-                              type: 'case.branch_confirm',
-                              caseId: activeCase.id,
-                              caseNodeIds: [selectedCaseNode.id],
-                            })
-                          }
-                        >
-                          确认草稿
-                        </button>
-                      )}
-                      {selectedCaseNode.kind === 'wait' && (
-                        <button
-                          type="button"
-                          className="btn-amber-outline"
-                          data-testid="selection-edit-wait-btn"
-                          onClick={() => setCaseModal('wait')}
-                        >
-                          投喂 / 配置等待
-                        </button>
-                      )}
-                      {selectedCaseNode.kind === 'join' && (
-                        <button
-                          type="button"
-                          className="btn-amber-outline"
-                          data-testid="selection-edit-join-btn"
-                          onClick={() => setCaseModal('join')}
-                        >
-                          编辑依赖
-                        </button>
-                      )}
-                      {selectedCaseNode.kind === 'land' && !selectedCaseNode.draft && (
-                        <button
-                          type="button"
-                          className="btn-amber-solid"
-                          data-testid="selection-open-land-btn"
-                          onClick={() => handleOpenLandGate(selectedCaseNode.id)}
-                        >
-                          检查并合入
-                        </button>
-                      )}
-                      {selectedCaseNode.kind === 'work' && !selectedCaseNode.draft && (
-                        <button type="button" onClick={() => handleToggleExpandWork(selectedCaseNode.id)}>
-                          {selectedCaseNode.folded ? '展开子流' : '收起子流'}
-                        </button>
-                      )}
-                      {(selectedCaseNode.kind === 'work' ||
-                        (selectedCaseNode.kind === 'run' && selectedCaseNode.runId)) && (
-                        <button
-                          type="button"
-                          className="btn-amber-outline"
-                          data-testid="selection-open-conv-btn"
-                          onClick={() => handleDoubleClickCaseNode(selectedCaseNode.id)}
-                        >
-                          查看对话
-                        </button>
-                      )}
-                      {selectedCaseNode.kind === 'work' && selectedCaseNode.workId && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openWorkNodeModal(selectedCaseNode.id, selectedCaseNode.workId, null, 'diff')
-                          }
-                        >
-                          分支 Diff
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAssistantAnchorNodeId(selectedCaseNode.id);
-                          setAssistantOpen(true);
-                        }}
-                      >
-                        锚定给助理
-                      </button>
-                      {selectedCaseNode.kind !== 'join' && (
-                        <button type="button" onClick={() => setCaseModal('fork')}>
-                          换路 B2 / 归档
-                        </button>
-                      )}
-                    </div>
-                  </>
-                )
-              )}
-            </div>
-          )}
 
           <div className="canvas-draft-bar" data-testid="canvas-draft-bar">
             {pendingGates.length > 0 && activePendingGate ? (

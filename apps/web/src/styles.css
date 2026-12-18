@@ -2326,57 +2326,9 @@ select.mono {
   border-left-color: var(--muted);
 }
 
-.node-add-btn {
-  position: absolute;
-  right: -13px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 14px;
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  color: var(--accent);
-  opacity: 0.85;
-  z-index: 4;
-}
-
-.node-add-btn:hover,
-.canvas-node-card:hover .node-add-btn,
-.canvas-node-card.selected .node-add-btn {
-  opacity: 1;
+.canvas-node-card.is-multi-selected {
   border-color: var(--accent);
-  background: var(--accent-dim);
-}
-
-.node-add-popover {
-  position: absolute;
-  left: 234px;
-  top: 0;
-  width: 224px;
-  padding: 8px;
-  background: var(--surface);
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-md);
-  box-shadow: 0 12px 32px var(--shadow-color);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  z-index: 30;
-}
-
-.node-add-popover-section {
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 2px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
+  box-shadow: 0 0 0 2px var(--accent-dim);
 }
 
 .node-wire-handle {
@@ -5412,17 +5364,6 @@ body.is-resizing-col {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.node-dblclick-hint {
-  font-size: 10px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.canvas-interaction-hint {
-  font-size: 11px;
-  white-space: nowrap;
 }
 
 .case-rf-node-title {

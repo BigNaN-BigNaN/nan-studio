@@ -199,7 +199,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // B1: Before any isolation switch, isolation=parallel and switchLatch=idle (never fake red/green)
     expect(await page.getByTestId('isolation-select').inputValue()).toBe('parallel');
-    expect(await page.getByTestId('isolation-mode').textContent()).toContain('parallel');
+    expect(await page.getByTestId('isolation-mode').count()).toBe(0);
+    expect(await page.getByTestId('branch-assist-select').count()).toBe(0);
+    expect(await page.getByTestId('join-assist-select').count()).toBe(0);
+    expect(await page.getByTestId('add-draft-branch-btn').count()).toBe(0);
     expect(await page.getByTestId('isolation-latch').getAttribute('data-latch')).toBe('idle');
     expect(await page.getByTestId('isolation-latch').textContent()).toContain('idle');
 
@@ -212,19 +215,22 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.waitForTimeout(250);
     expect(await page.getByTestId('isolation-select').inputValue()).toBe('parallel');
 
-    await page.getByTestId('branch-assist-select').selectOption('auto');
-    await page.getByTestId('add-draft-branch-btn').click();
+    // Create draft branch via canvas pane context menu
+    await page.locator('[data-cm-type="case-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
+    await page.getByRole('menuitem', { name: '新建草稿分支' }).click();
 
     const draftNode = page.locator('[data-draft="true"]').first();
     await draftNode.waitFor({ state: 'visible' });
 
-    // Single-clicking draft node keeps Assistant visible; double-clicking opens Draft editor modal
+    // Single-clicking draft node keeps Assistant visible without bottom selection bar
     await draftNode.click();
-    await page.getByTestId('canvas-selection-bar').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('canvas-selection-bar').count()).toBe(0);
     expect(await page.getByTestId('drawer-assistant-panel').isVisible()).toBe(true);
     expect(await page.getByTestId('case-draft-modal').count()).toBe(0);
 
-    await draftNode.dblclick();
+    // Right-clicking draft node opens context menu -> 编辑草稿 opens Draft editor modal
+    await draftNode.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '编辑草稿' }).click();
     await page.getByTestId('case-draft-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-draft-panel').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-draft-title-input').fill('API Harden Branch');
