@@ -35,6 +35,7 @@ import {
 } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildCaseRenderEdges, type CaseRenderEdge } from '../../views/caseLayout.js';
+import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import {
   createElkInstance,
@@ -68,6 +69,7 @@ export interface CaseTopologyCanvasProps {
   readonly agents?: readonly AgentCatalogEntry[];
   readonly selectedNodeId: string | null;
   readonly selectedSubNode?: SelectedSubflowNode | null;
+  readonly focusTarget?: { readonly rfNodeId: string; readonly seq: number } | null;
   readonly multiSelectedIds: readonly CaseNodeId[];
   readonly manualDrag: boolean;
   readonly showArchived: boolean;
@@ -90,6 +92,7 @@ export interface CaseTopologyCanvasProps {
     reason: string,
     targetNodeId?: string,
   ) => void | Promise<void>;
+  readonly onOpenSubGateModal?: (caseNodeId: CaseNodeId, workId: WorkId, nodeId: string) => void;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
   readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
@@ -304,7 +307,9 @@ interface CaseRfNodeData extends Record<string, unknown> {
   readonly isTerminalFlagged?: boolean;
   readonly hasConflictUpstream?: boolean;
   readonly isChatAnchored?: boolean;
+  readonly pendingGates?: readonly PendingGateEntry[];
   readonly onOpenNodeChat?: (nodeId: CaseNodeId) => void;
+  readonly onOpenSubGateModal?: (caseNodeId: CaseNodeId, workId: WorkId, nodeId: string) => void;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
   readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
@@ -329,6 +334,7 @@ interface SubflowRfNodeData extends Record<string, unknown> {
     reason: string,
     targetNodeId?: string,
   ) => void | Promise<void>;
+  readonly onOpenSubGateModal?: (caseNodeId: CaseNodeId, workId: WorkId, nodeId: string) => void;
 }
 
 type AnyCaseCanvasNodeData = CaseRfNodeData | SubflowRfNodeData;
@@ -355,7 +361,9 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
     isTerminalFlagged = false,
     hasConflictUpstream = false,
     isChatAnchored = false,
+    pendingGates = [],
     onOpenNodeChat,
+    onOpenSubGateModal,
     onToggleMultiSelect,
     onToggleExpandWork,
     onOpenWorkDiff,
@@ -376,10 +384,12 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
 
   const canExpandSubflow = node.kind === 'work' && (!node.draft || Boolean(node.flowId));
   const showDoubleClickHint = node.kind === 'work' || node.kind === 'run';
+  const hasFoldedPendingGate = node.kind === 'work' && !isExpanded && pendingGates.length > 0;
+  const firstPendingGate = pendingGates[0];
 
   return (
     <div
-      className={`canvas-node-card case-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isTerminalFlagged ? 'is-terminal-flagged' : ''} ${isBranchFlagged ? 'is-branch-flagged' : ''}`}
+      className={`canvas-node-card case-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isTerminalFlagged ? 'is-terminal-flagged' : ''} ${isBranchFlagged ? 'is-branch-flagged' : ''} ${hasFoldedPendingGate ? 'has-pending-gate' : ''}`}
       style={
         isExpanded && containerWidth && containerHeight
           ? { width: containerWidth, height: containerHeight }
@@ -392,6 +402,7 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
       data-draft={node.draft ? 'true' : 'false'}
       data-superseded={node.status === 'superseded' ? 'true' : 'false'}
       data-expanded={node.kind === 'work' ? (isExpanded ? 'true' : 'false') : undefined}
+      data-pending-gate={pendingGates.length > 0 ? 'true' : undefined}
     >
       {isTerminalFlagged && (
         <div className="case-pin-flag-terminal" data-testid="terminal-ceremonial-flag" title="最终节点已完成">
@@ -725,6 +736,21 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
 
           <div className="row nodrag nopan" style={{ gap: 5 }}>
             {showDoubleClickHint && <span className="node-dblclick-hint">双击查看对话</span>}
+            {hasFoldedPendingGate && firstPendingGate && onOpenSubGateModal && (
+              <button
+                type="button"
+                className="case-node-inline-btn btn-amber-solid"
+                data-testid={`work-pending-gate-btn-${node.id}`}
+                title={`待审批门禁：${firstPendingGate.nodeName}${pendingGates.length > 1 ? ` 等 ${pendingGates.length} 项` : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSubGateModal(node.id, firstPendingGate.workId, firstPendingGate.nodeId);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                去审批
+              </button>
+            )}
             {node.kind === 'land' && !node.draft && node.status === 'awaiting_approval' && onOpenLandGate && (
               <button
                 type="button"
@@ -807,6 +833,7 @@ function CaseSubflowRfNode({ data, selected }: NodeProps<Node<SubflowRfNodeData>
     rejectTargets,
     onApproveSubGate,
     onRejectSubGate,
+    onOpenSubGateModal,
   } = data;
 
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -903,6 +930,21 @@ function CaseSubflowRfNode({ data, selected }: NodeProps<Node<SubflowRfNodeData>
           >
             打回
           </button>
+          {onOpenSubGateModal && (
+            <button
+              type="button"
+              className="case-node-inline-btn"
+              data-testid={`subflow-gate-detail-${workState.id}-${innerNode.id}`}
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSubGateModal(caseNodeId, workState.id, innerNode.id);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              审批详情
+            </button>
+          )}
         </div>
       )}
 
@@ -1165,6 +1207,7 @@ export function CaseTopologyCanvas({
   agents = EMPTY_AGENTS,
   selectedNodeId,
   selectedSubNode = null,
+  focusTarget = null,
   multiSelectedIds,
   manualDrag,
   showArchived,
@@ -1181,6 +1224,7 @@ export function CaseTopologyCanvas({
   onDoubleClickSubNode,
   onApproveSubGate,
   onRejectSubGate,
+  onOpenSubGateModal,
   onToggleMultiSelect,
   onToggleExpandWork,
   onOpenWorkDiff,
@@ -1208,8 +1252,24 @@ export function CaseTopologyCanvas({
   const subLayoutsRef = useRef<Map<string, SubflowLayoutSnapshot>>(new Map());
   const layoutSeqRef = useRef(0);
   const lastTopoKeyRef = useRef('');
+  const pendingFocusRef = useRef<{ readonly rfNodeId: string; readonly seq: number } | null>(null);
+  const lastFocusedSeqRef = useRef(0);
+
+  if (focusTarget && focusTarget.seq > lastFocusedSeqRef.current) {
+    pendingFocusRef.current = focusTarget;
+  }
 
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id as string, a])), [agents]);
+
+  const pendingGatesByCaseNodeId = useMemo(() => {
+    const map = new Map<string, PendingGateEntry[]>();
+    for (const gate of collectPendingGates(nodes, workStatesById)) {
+      const list = map.get(gate.caseNodeId);
+      if (list) list.push(gate);
+      else map.set(gate.caseNodeId, [gate]);
+    }
+    return map;
+  }, [nodes, workStatesById]);
 
   const callbacksRef = useRef({
     onToggleMultiSelect,
@@ -1219,6 +1279,7 @@ export function CaseTopologyCanvas({
     onOpenNodeChat,
     onApproveSubGate,
     onRejectSubGate,
+    onOpenSubGateModal,
   });
   callbacksRef.current = {
     onToggleMultiSelect,
@@ -1228,6 +1289,7 @@ export function CaseTopologyCanvas({
     onOpenNodeChat,
     onApproveSubGate,
     onRejectSubGate,
+    onOpenSubGateModal,
   };
   const stableToggleMultiSelect = useCallback(
     (nodeId: CaseNodeId, checked: boolean) => callbacksRef.current.onToggleMultiSelect(nodeId, checked),
@@ -1261,6 +1323,12 @@ export function CaseTopologyCanvas({
       callbacksRef.current.onRejectSubGate?.(workId, nodeId, attempt, reason, targetNodeId),
     [],
   );
+  const stableOpenSubGateModal = useCallback(
+    (caseNodeId: CaseNodeId, workId: WorkId, nodeId: string) =>
+      callbacksRef.current.onOpenSubGateModal?.(caseNodeId, workId, nodeId),
+    [],
+  );
+  const canOpenSubGateModal = Boolean(onOpenSubGateModal);
   const canOpenWorkDiff = Boolean(onOpenWorkDiff);
 
   useEffect(() => {
@@ -1459,7 +1527,9 @@ export function CaseTopologyCanvas({
             isTerminalFlagged: Boolean(isPlanTerminalDone && node.id === terminalNodeId),
             hasConflictUpstream,
             isChatAnchored: anchoredChatNodeId === node.id,
+            pendingGates: pendingGatesByCaseNodeId.get(node.id) ?? [],
             ...(canOpenNodeChat ? { onOpenNodeChat: stableOpenNodeChat } : {}),
+            ...(canOpenSubGateModal ? { onOpenSubGateModal: stableOpenSubGateModal } : {}),
             onToggleMultiSelect: stableToggleMultiSelect,
             onToggleExpandWork: stableToggleExpandWork,
             ...(canOpenWorkDiff ? { onOpenWorkDiff: stableOpenWorkDiff } : {}),
@@ -1574,6 +1644,7 @@ export function CaseTopologyCanvas({
               rejectTargets,
               onApproveSubGate: stableApproveSubGate,
               onRejectSubGate: stableRejectSubGate,
+              ...(canOpenSubGateModal ? { onOpenSubGateModal: stableOpenSubGateModal } : {}),
             },
           });
         }
@@ -1633,8 +1704,11 @@ export function CaseTopologyCanvas({
       allChildWorksCompleted,
       caseStatus,
       anchoredChatNodeId,
+      pendingGatesByCaseNodeId,
       canOpenNodeChat,
       stableOpenNodeChat,
+      canOpenSubGateModal,
+      stableOpenSubGateModal,
       stableToggleMultiSelect,
       stableToggleExpandWork,
       canOpenWorkDiff,
@@ -1702,7 +1776,7 @@ export function CaseTopologyCanvas({
         const { nextNodes, nextEdges } = buildRfElements(laid.positions, laid.routes, nextSubSnaps);
         setRfNodes((prev) => mergeCaseNodesPreservingMeasured(prev, nextNodes));
         setRfEdges(nextEdges);
-        if (fitAfter) {
+        if (fitAfter && !pendingFocusRef.current) {
           const doFit = () => {
             try {
               rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 150 });
@@ -1741,6 +1815,29 @@ export function CaseTopologyCanvas({
     }, 35);
     return () => window.clearTimeout(timer);
   }, [topologyKey]);
+
+  useEffect(() => {
+    if (!focusTarget || focusTarget.seq <= lastFocusedSeqRef.current) return undefined;
+    if (layouting || topologyKey !== lastTopoKeyRef.current) return undefined;
+    const targetNode = rfNodes.find((n) => n.id === focusTarget.rfNodeId);
+    if (!targetNode) return undefined;
+
+    lastFocusedSeqRef.current = focusTarget.seq;
+    pendingFocusRef.current = null;
+    const raf = window.requestAnimationFrame(() => {
+      try {
+        rfRef.current?.fitView({
+          nodes: [{ id: focusTarget.rfNodeId }],
+          duration: 300,
+          padding: 0.35,
+          maxZoom: 1.15,
+        });
+      } catch {
+        // ignore
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [focusTarget, rfNodes, layouting, topologyKey]);
 
   const handleNodesChange: OnNodesChange<Node<AnyCaseCanvasNodeData>> = useCallback(
     (changes) => {

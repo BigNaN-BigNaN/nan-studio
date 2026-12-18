@@ -1170,10 +1170,16 @@ select.mono {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 9px 16px;
   background: var(--surface);
   border-top: 1px solid var(--border);
+}
+
+.canvas-pending-gate-info strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .confirm-run-btn {
@@ -5327,6 +5333,48 @@ body.is-resizing-col {
 
 .case-subflow-node.st-awaiting {
   border-left-color: var(--gate);
+}
+
+@keyframes gate-awaiting-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--gate) 24%, transparent),
+      0 2px 10px var(--shadow-color);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px color-mix(in srgb, var(--gate) 38%, transparent),
+      0 4px 14px color-mix(in srgb, var(--gate) 22%, transparent);
+  }
+}
+
+.case-rf-node.has-pending-gate {
+  border-color: var(--gate);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--gate) 22%, transparent),
+    0 4px 14px var(--shadow-color);
+}
+
+.case-rf-node.has-pending-gate.selected {
+  border-color: var(--gate);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--gate) 34%, transparent),
+    0 4px 14px var(--shadow-color);
+}
+
+.case-subflow-node.st-awaiting.kind-gate {
+  border-color: var(--gate);
+  border-left-width: 3px;
+  background: color-mix(in srgb, var(--gate) 7%, var(--surface));
+  animation: gate-awaiting-pulse 2.2s ease-in-out infinite;
+}
+
+.case-subflow-node.st-awaiting.kind-gate.selected {
+  border-color: var(--gate);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--gate) 38%, transparent),
+    0 4px 14px var(--shadow-color);
 }
 
 .case-subflow-node.st-completed {

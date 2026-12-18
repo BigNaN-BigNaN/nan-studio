@@ -58,6 +58,7 @@ import {
   MIN_ASSISTANT_WIDTH,
   type ResizeDirection,
 } from './assistantBubbleGeometry.js';
+import { collectPendingGates, type PendingGateEntry } from './pendingGates.js';
 
 type CaseModalKind = 'settings' | 'draft' | 'wait' | 'join' | 'land' | 'fork' | 'leases' | null;
 
@@ -219,8 +220,14 @@ export function RuntimeCanvasShell() {
   const [showArchived, setShowArchived] = useState(false);
   const [manualPositions, setManualPositions] = useState<Record<string, ManualPos>>({});
   const [workStatesById, setWorkStatesById] = useState<Record<string, WorkState>>({});
+  const [focusTarget, setFocusTarget] = useState<{
+    readonly rfNodeId: string;
+    readonly seq: number;
+  } | null>(null);
+  const [selectedPendingGateKey, setSelectedPendingGateKey] = useState<string | null>(null);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoFocusedGateCaseIdsRef = useRef<Set<string>>(new Set());
   const bubbleCardRef = useRef<HTMLElement | null>(null);
   const resizeDragRef = useRef<{
     readonly dir: ResizeDirection;
@@ -276,6 +283,8 @@ export function RuntimeCanvasShell() {
     setSelectedSubNode(null);
     setCaseModal(null);
     setConvModalState({ open: false, caseNodeId: null });
+    setFocusTarget(null);
+    setSelectedPendingGateKey(null);
   }, [activeCaseId]);
 
   useEffect(() => {
@@ -348,6 +357,64 @@ export function RuntimeCanvasShell() {
     if (existing && existing.lastSeq >= activeWork.lastSeq) return workStatesById;
     return { ...workStatesById, [activeWork.id]: activeWork };
   }, [workStatesById, activeWork]);
+
+  const pendingGates = useMemo(
+    () => (activeCase ? collectPendingGates(activeCase.nodes, mergedWorkStatesById) : []),
+    [activeCase, mergedWorkStatesById],
+  );
+
+  const activePendingGateIndex = useMemo(() => {
+    if (pendingGates.length === 0) return -1;
+    if (selectedPendingGateKey) {
+      const idx = pendingGates.findIndex((g) => `${g.caseNodeId}::${g.nodeId}` === selectedPendingGateKey);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }, [pendingGates, selectedPendingGateKey]);
+
+  const activePendingGate: PendingGateEntry | null =
+    activePendingGateIndex >= 0 ? (pendingGates[activePendingGateIndex] ?? null) : null;
+
+  const handleLocatePendingGate = useCallback(
+    (gate: PendingGateEntry) => {
+      if (!activeCase) return;
+      setSelectedPendingGateKey(`${gate.caseNodeId}::${gate.nodeId}`);
+      setSelectedCaseNodeId(null);
+      setSelectedSubNode({
+        caseNodeId: gate.caseNodeId,
+        workId: gate.workId,
+        nodeId: gate.nodeId,
+      });
+      const targetCaseNode = activeCase.nodes.find((n) => n.id === gate.caseNodeId);
+      if (targetCaseNode?.kind === 'work' && targetCaseNode.folded) {
+        selectWork(gate.workId);
+        void dispatch({
+          type: 'case.branch_patch',
+          caseId: activeCase.id,
+          caseNodeId: targetCaseNode.id,
+          folded: false,
+        });
+      }
+      setFocusTarget((prev) => ({
+        rfNodeId: gate.subFlowRfId,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    [activeCase, dispatch, selectWork],
+  );
+
+  useEffect(() => {
+    if (!activeCase) return;
+    if (pendingRootChatCaseId === activeCase.id) {
+      autoFocusedGateCaseIdsRef.current.add(activeCase.id);
+      return;
+    }
+    if (autoFocusedGateCaseIdsRef.current.has(activeCase.id)) return;
+    const firstGate = pendingGates[0];
+    if (!firstGate) return;
+    autoFocusedGateCaseIdsRef.current.add(activeCase.id);
+    handleLocatePendingGate(firstGate);
+  }, [activeCase, pendingRootChatCaseId, pendingGates, handleLocatePendingGate]);
 
   // Re-clamp assistant width & height on viewport resize
   useEffect(() => {
@@ -916,6 +983,13 @@ export function RuntimeCanvasShell() {
     (sel: SelectedSubflowNode) => {
       setSelectedSubNode(sel);
       openWorkNodeModal(sel.caseNodeId, sel.workId, sel.nodeId, 'conversation');
+    },
+    [openWorkNodeModal],
+  );
+
+  const handleOpenSubGateModal = useCallback(
+    (caseNodeId: CaseNodeId, workId: WorkId, nodeId: string) => {
+      openWorkNodeModal(caseNodeId, workId, nodeId, 'conversation');
     },
     [openWorkNodeModal],
   );
@@ -1506,6 +1580,7 @@ export function RuntimeCanvasShell() {
               agents={config?.agents ?? []}
               selectedNodeId={selectedCaseNodeId}
               selectedSubNode={selectedSubNode}
+              focusTarget={focusTarget}
               multiSelectedIds={multiSelectedIds}
               manualDrag={effectiveManualDrag}
               showArchived={showArchived}
@@ -1522,6 +1597,7 @@ export function RuntimeCanvasShell() {
               onDoubleClickSubNode={handleDoubleClickSubNode}
               onApproveSubGate={handleApproveSubGate}
               onRejectSubGate={handleRejectSubGate}
+              onOpenSubGateModal={handleOpenSubGateModal}
               onToggleMultiSelect={(nodeId, checked) =>
                 setMultiSelectedIds((prev) =>
                   checked ? [...prev, nodeId] : prev.filter((id) => id !== nodeId),
@@ -1811,19 +1887,37 @@ export function RuntimeCanvasShell() {
                     {selectedSubPlanNode?.kind === 'gate' &&
                       selectedSubRuntime?.status === 'awaiting' &&
                       selectedSubNode.workId && (
-                        <button
-                          type="button"
-                          className="btn-amber-solid"
-                          onClick={() =>
-                            void handleApproveSubGate(
-                              selectedSubNode.workId!,
-                              selectedSubNode.nodeId,
-                              selectedSubRuntime.attempt,
-                            )
-                          }
-                        >
-                          批准通过
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="btn-amber-solid"
+                            data-testid="selection-approve-gate-btn"
+                            onClick={() =>
+                              void handleApproveSubGate(
+                                selectedSubNode.workId!,
+                                selectedSubNode.nodeId,
+                                selectedSubRuntime.attempt,
+                              )
+                            }
+                          >
+                            批准通过
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            data-testid="selection-reject-gate-btn"
+                            onClick={() =>
+                              openWorkNodeModal(
+                                selectedSubNode.caseNodeId,
+                                selectedSubNode.workId,
+                                selectedSubNode.nodeId,
+                                'conversation',
+                              )
+                            }
+                          >
+                            打回重做…
+                          </button>
+                        </>
                       )}
                     <button
                       type="button"
@@ -1959,71 +2053,156 @@ export function RuntimeCanvasShell() {
           )}
 
           <div className="canvas-draft-bar" data-testid="canvas-draft-bar">
-            <div className="row muted mono" style={{ fontSize: 12 }}>
-              <span>
-                {draftNodes.length > 0
-                  ? '草稿待确认'
-                  : allChildWorksCompleted && caseMountedLeases.length > 0
-                    ? `子工作已完成 · ${caseMountedLeases.length} 个子分支待核对合并`
-                    : allChildWorksCompleted && caseLease
-                      ? '子工作已完成 · 可合并规划图分支回目标分支'
-                      : allChildWorksCompleted
-                        ? '所有子工作已完成 · 可归档结束'
-                        : '运行中拓扑'}{' '}
-                · {activeCase.nodes.length} 个节点
-                {draftNodes.length > 0 ? ` · ${draftNodes.length} 个草稿` : ''}
-                {waitingNodesCount > 0 ? ` · ${waitingNodesCount} 个等待` : ''}
-              </span>
-            </div>
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              {draftNodes.length > 0 && (
-                <button
-                  type="button"
-                  className="btn-amber-solid confirm-run-btn"
-                  data-testid="confirm-all-drafts-btn"
-                  onClick={() => void handleConfirmAllDrafts()}
+            {pendingGates.length > 0 && activePendingGate ? (
+              <>
+                <div
+                  className="row canvas-pending-gate-info"
+                  data-testid="pending-gate-summary"
+                  style={{ fontSize: 12.5, gap: 8, minWidth: 0, flexWrap: 'wrap' }}
                 >
-                  <span>确认并开跑</span>
-                  <IconChevronRight />
-                </button>
-              )}
-              {draftNodes.length === 0 && allChildWorksCompleted && caseMountedLeases.length > 0 && (
-                <button
-                  type="button"
-                  className="btn-amber-solid"
-                  data-testid="canvas-review-leases-btn"
-                  onClick={() => {
-                    const firstLease = caseMountedLeases[0];
-                    if (firstLease && firstLease.owner.kind === 'work') {
-                      selectWork(firstLease.owner.workId);
-                      selectLease(firstLease.id);
-                    }
-                    setCaseModal('leases');
-                  }}
-                >
-                  查看分支对比与合并 ({caseMountedLeases.length})
-                </button>
-              )}
-              {draftNodes.length === 0 &&
-                allChildWorksCompleted &&
-                caseMountedLeases.length === 0 &&
-                activeCase.status !== 'done' && (
+                  <span className="pill ask">待审批门禁</span>
+                  <strong>
+                    {pendingGates.length} 项门禁待审批 · {activePendingGate.workTitle} /{' '}
+                    {activePendingGate.nodeName}
+                  </strong>
+                </div>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  {pendingGates.length > 1 && (
+                    <div className="row" style={{ gap: 4 }}>
+                      <button
+                        type="button"
+                        data-testid="pending-gate-prev-btn"
+                        onClick={() => {
+                          const prevIdx =
+                            (activePendingGateIndex - 1 + pendingGates.length) % pendingGates.length;
+                          const prevGate = pendingGates[prevIdx];
+                          if (prevGate)
+                            setSelectedPendingGateKey(`${prevGate.caseNodeId}::${prevGate.nodeId}`);
+                        }}
+                      >
+                        上一项
+                      </button>
+                      <span className="muted mono" style={{ fontSize: 11.5 }}>
+                        {activePendingGateIndex + 1}/{pendingGates.length}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="pending-gate-next-btn"
+                        onClick={() => {
+                          const nextIdx = (activePendingGateIndex + 1) % pendingGates.length;
+                          const nextGate = pendingGates[nextIdx];
+                          if (nextGate)
+                            setSelectedPendingGateKey(`${nextGate.caseNodeId}::${nextGate.nodeId}`);
+                        }}
+                      >
+                        下一项
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
-                    className="btn-amber-outline"
-                    data-testid="canvas-close-case-done-btn"
+                    data-testid="pending-gate-locate-btn"
+                    onClick={() => handleLocatePendingGate(activePendingGate)}
+                  >
+                    定位到节点
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    data-testid="pending-gate-approve-btn"
                     onClick={() =>
-                      void runCaseCommand({
-                        type: 'case.close',
-                        caseId: activeCase.id,
-                        status: 'done',
-                      })
+                      openWorkNodeModal(
+                        activePendingGate.caseNodeId,
+                        activePendingGate.workId,
+                        activePendingGate.nodeId,
+                        'conversation',
+                      )
                     }
                   >
-                    标记规划图完成
+                    去审批
                   </button>
-                )}
-            </div>
+                  {draftNodes.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn-amber-outline"
+                      data-testid="confirm-all-drafts-btn"
+                      onClick={() => void handleConfirmAllDrafts()}
+                    >
+                      <span>确认并开跑</span>
+                      <IconChevronRight />
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="row muted mono" style={{ fontSize: 12 }}>
+                  <span>
+                    {draftNodes.length > 0
+                      ? '草稿待确认'
+                      : allChildWorksCompleted && caseMountedLeases.length > 0
+                        ? `子工作已完成 · ${caseMountedLeases.length} 个子分支待核对合并`
+                        : allChildWorksCompleted && caseLease
+                          ? '子工作已完成 · 可合并规划图分支回目标分支'
+                          : allChildWorksCompleted
+                            ? '所有子工作已完成 · 可归档结束'
+                            : '运行中拓扑'}{' '}
+                    · {activeCase.nodes.length} 个节点
+                    {draftNodes.length > 0 ? ` · ${draftNodes.length} 个草稿` : ''}
+                    {waitingNodesCount > 0 ? ` · ${waitingNodesCount} 个等待` : ''}
+                  </span>
+                </div>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  {draftNodes.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn-amber-solid confirm-run-btn"
+                      data-testid="confirm-all-drafts-btn"
+                      onClick={() => void handleConfirmAllDrafts()}
+                    >
+                      <span>确认并开跑</span>
+                      <IconChevronRight />
+                    </button>
+                  )}
+                  {draftNodes.length === 0 && allChildWorksCompleted && caseMountedLeases.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn-amber-solid"
+                      data-testid="canvas-review-leases-btn"
+                      onClick={() => {
+                        const firstLease = caseMountedLeases[0];
+                        if (firstLease && firstLease.owner.kind === 'work') {
+                          selectWork(firstLease.owner.workId);
+                          selectLease(firstLease.id);
+                        }
+                        setCaseModal('leases');
+                      }}
+                    >
+                      查看分支对比与合并 ({caseMountedLeases.length})
+                    </button>
+                  )}
+                  {draftNodes.length === 0 &&
+                    allChildWorksCompleted &&
+                    caseMountedLeases.length === 0 &&
+                    activeCase.status !== 'done' && (
+                      <button
+                        type="button"
+                        className="btn-amber-outline"
+                        data-testid="canvas-close-case-done-btn"
+                        onClick={() =>
+                          void runCaseCommand({
+                            type: 'case.close',
+                            caseId: activeCase.id,
+                            status: 'done',
+                          })
+                        }
+                      >
+                        标记规划图完成
+                      </button>
+                    )}
+                </div>
+              </>
+            )}
           </div>
         </section>
       </div>
