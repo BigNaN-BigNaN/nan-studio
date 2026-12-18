@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import {
+  buildCaseWorkLinkMap,
   buildStatusGroupedSidebar,
   buildUnifiedTaskItems,
   buildWorkspaceGroupedSidebar,
@@ -56,8 +57,19 @@ export function UnifiedTaskSidebar({
   onOpenWorkspaceSettings,
   onCollapse,
 }: UnifiedTaskSidebarProps) {
-  const { cases, works, runs, inbox, leases, config, dispatchResult, deleteRun, deleteWork, deleteCase } =
-    useStudio();
+  const {
+    activeCase,
+    cases,
+    works,
+    runs,
+    inbox,
+    leases,
+    config,
+    dispatchResult,
+    deleteRun,
+    deleteWork,
+    deleteCase,
+  } = useStudio();
   const { showToast } = useInteraction();
   const [prefs, setPrefs] = useState<SidebarPrefs>(loadSidebarPrefs);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -101,9 +113,11 @@ export function UnifiedTaskSidebar({
     });
   };
 
+  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+
   const allItems = useMemo(
-    () => buildUnifiedTaskItems({ cases, works, runs, inbox, leases }),
-    [cases, works, runs, inbox, leases],
+    () => buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap }),
+    [cases, works, runs, inbox, leases, extraCaseWorkMap],
   );
 
   const allTags = useMemo(() => collectUnifiedTags(allItems), [allItems]);
@@ -304,6 +318,15 @@ export function UnifiedTaskSidebar({
           >
             {item.statusLabel}
           </span>
+          {item.attentionCount > 0 && (
+            <span
+              className="ns-task-attn-badge"
+              data-testid={`task-attention-badge-${item.kind}-${item.id}`}
+              title={item.attentionText ?? `${item.attentionCount} 项待处理`}
+            >
+              {item.attentionCount}
+            </span>
+          )}
         </div>
 
         {/* Line 2: Workspace alias + progress/time + pin + tags */}

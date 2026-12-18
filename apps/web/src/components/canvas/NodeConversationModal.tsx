@@ -1,0 +1,681 @@
+import type {
+  Attachment,
+  DecisionChainItem,
+  LeaseId,
+  LeaseSummary,
+  NodeId,
+  RunId,
+  RunState,
+  StreamFrame,
+  Transcript,
+  WorkId,
+  WorkState,
+  WorkspaceConfig,
+} from '@nan-studio/protocol';
+import { makeStreamId } from '@nan-studio/protocol';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useStudio } from '../../studio/StudioContext.js';
+import { PromptComposer } from '../common/PromptComposer.js';
+import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
+import { IconCheck } from '../Icons.js';
+import { DiffPanelSection } from './DiffPanelSection.js';
+
+export interface NodeConversationModalProps {
+  readonly open: boolean;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly work?: WorkState | null;
+  readonly initialWorkNodeId?: string | null;
+  readonly directRunId?: RunId | null;
+  readonly lease?: LeaseSummary | null;
+  readonly defaultMountWorkspace?: WorkspaceConfig | null;
+  readonly parentBranch?: string | null;
+  readonly decisionChain?: readonly DecisionChainItem[];
+  readonly initialTab?: 'conversation' | 'diff';
+  readonly caseNodeActions?: {
+    readonly onAnchorToAssistant?: () => void;
+    readonly onForkAlternative?: () => void;
+  };
+  readonly onDecisionMade?: () => void;
+  readonly onLeaseMounted?: (leaseId: LeaseId) => void;
+  readonly onClose: () => void;
+}
+
+const NODE_STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending: '待执行',
+  queued: '排队中',
+  running: '执行中',
+  awaiting: '待拍板',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+};
+
+export function NodeConversationModal({
+  open,
+  title,
+  subtitle,
+  work = null,
+  initialWorkNodeId = null,
+  directRunId = null,
+  lease = null,
+  defaultMountWorkspace = null,
+  parentBranch = null,
+  decisionChain = [],
+  initialTab = 'conversation',
+  caseNodeActions,
+  onDecisionMade,
+  onLeaseMounted,
+  onClose,
+}: NodeConversationModalProps) {
+  const { client, config, dispatchResult, refresh } = useStudio();
+  const [activeTab, setActiveTab] = useState<'conversation' | 'diff'>(initialTab);
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(initialWorkNodeId);
+  const [runDetail, setRunDetail] = useState<RunState | null>(null);
+  const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
+  const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
+  const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
+  const [rejectReason, setRejectReason] = useState('请按要求调整后再提交');
+  const [rejectTarget, setRejectTarget] = useState<string>('');
+  const [composerText, setComposerText] = useState('');
+  const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
+  const [opError, setOpError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab(initialTab);
+    setSelectedStepId(initialWorkNodeId);
+    setOpError(null);
+  }, [open, initialTab, initialWorkNodeId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [open, onClose]);
+
+  const inspectableSteps = useMemo(
+    () => (work ? work.plan.nodes.filter((n) => n.kind === 'task' || n.kind === 'gate') : []),
+    [work],
+  );
+
+  const planNode = useMemo(() => {
+    if (!work) return null;
+    return (
+      work.plan.nodes.find((n) => n.id === selectedStepId) ??
+      work.plan.nodes.find((n) => work.nodes[n.id]?.status === 'awaiting') ??
+      work.plan.nodes.find((n) => work.nodes[n.id]?.status === 'running') ??
+      work.plan.nodes.find((n) => n.kind === 'task') ??
+      null
+    );
+  }, [work, selectedStepId]);
+
+  const nodeState = work && planNode ? work.nodes[planNode.id] : undefined;
+
+  const linkedRunId = useMemo(() => {
+    if (directRunId) return directRunId;
+    if (!nodeState) return null;
+    if (nodeState.status === 'running' || nodeState.status === 'failed') {
+      if (nodeState.runId) return nodeState.runId;
+    }
+    for (let i = nodeState.history.length - 1; i >= 0; i--) {
+      const rid = nodeState.history[i]?.runId;
+      if (rid) return rid;
+    }
+    return null;
+  }, [directRunId, nodeState]);
+
+  const nodeError = nodeState?.status === 'failed' ? nodeState.error : undefined;
+  const nodeOutputSummary = nodeState?.status === 'completed' ? nodeState.output?.summary : undefined;
+
+  const rejectTargets = useMemo(() => {
+    if (!work || planNode?.kind !== 'gate') return [];
+    const targetIds = work.plan.edges
+      .filter((e) => e.from === planNode.id && e.back?.kind === 'reject')
+      .map((e) => e.to);
+    return targetIds
+      .map((tid) => work.plan.nodes.find((n) => n.id === tid))
+      .filter((n): n is NonNullable<typeof n> => Boolean(n));
+  }, [work, planNode]);
+
+  useEffect(() => {
+    setRejectTarget(rejectTargets[0]?.id ?? '');
+    setOpError(null);
+  }, [rejectTargets]);
+
+  const fetchRun = useCallback(async () => {
+    if (!linkedRunId) {
+      setRunDetail(null);
+      return;
+    }
+    const r = await client.getRun(linkedRunId);
+    if (r.ok) setRunDetail(r.value);
+    else setRunDetail(null);
+  }, [client, linkedRunId]);
+
+  useEffect(() => {
+    if (!open || !linkedRunId) {
+      setRunDetail(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchRun();
+    const unsub = client.subscribe(makeStreamId('run', linkedRunId), { afterSeq: 0 }, () => {
+      if (!cancelled) void fetchRun();
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [open, client, linkedRunId, fetchRun]);
+
+  const activeTurnId = runDetail?.activeTurnId ?? null;
+  useEffect(() => {
+    if (!open || !activeTurnId) return;
+    let cancelled = false;
+    const unsub = client.subscribeStream(activeTurnId, { fromOffset: 0 }, (frames) => {
+      if (cancelled || frames.length === 0) return;
+      setLiveFrames((prev) => {
+        const existing = prev[activeTurnId] ?? [];
+        const seen = new Set(existing.map((f) => f.offset));
+        const merged = [...existing];
+        for (const f of frames) {
+          if (!seen.has(f.offset)) {
+            seen.add(f.offset);
+            merged.push(f);
+          }
+        }
+        merged.sort((a, b) => a.offset - b.offset);
+        return { ...prev, [activeTurnId]: merged };
+      });
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [open, client, activeTurnId]);
+
+  useEffect(() => {
+    if (!open || !runDetail) return;
+    for (const turn of runDetail.turns) {
+      const sha = turn.inputRef.sha256;
+      if (sha && sha !== 'inline' && inputTexts[sha] === undefined && client.getBlobText) {
+        void client.getBlobText(sha).then((res) => {
+          if (res.ok) {
+            setInputTexts((prev) => (prev[sha] !== undefined ? prev : { ...prev, [sha]: res.value }));
+          }
+        });
+      }
+      if (turn.status !== 'running' && turn.transcriptRef && !transcripts[turn.turnId]) {
+        void client.getTranscript(turn.turnId).then((res) => {
+          if (res.ok) {
+            setTranscripts((prev) => (prev[turn.turnId] ? prev : { ...prev, [turn.turnId]: res.value }));
+          }
+        });
+      }
+    }
+  }, [open, client, runDetail, inputTexts, transcripts]);
+
+  if (!open) return null;
+
+  const runCmd = async (
+    fn: () => Promise<{ readonly ok: boolean; readonly error?: { readonly message: string } }>,
+  ) => {
+    setBusy(true);
+    setOpError(null);
+    try {
+      const res = await fn();
+      if (!res.ok) {
+        setOpError(res.error?.message ?? '操作失败');
+        return;
+      }
+      await refresh();
+      onDecisionMade?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendMessage = async () => {
+    if (!linkedRunId || !runDetail) return;
+    const cleanText = composerText.trim();
+    if (!cleanText && composerImages.length === 0) return;
+    setSending(true);
+    setOpError(null);
+    try {
+      const res = await dispatchResult({
+        type: 'run.send',
+        runId: linkedRunId,
+        text: cleanText || '请查看附带图片',
+        ...(composerImages.length > 0 ? { images: composerImages } : {}),
+      });
+      if (!res.ok) {
+        setOpError(res.error.message);
+        return;
+      }
+      setComposerText('');
+      setComposerImages([]);
+      await fetchRun();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handlePermissionDecision = async (decision: 'allow' | 'deny', remember?: 'turn' | 'run') => {
+    if (!runDetail?.pendingPermission) return;
+    await runCmd(() =>
+      dispatchResult({
+        type: 'permission.decide',
+        runId: runDetail.id,
+        requestId: runDetail.pendingPermission!.requestId,
+        decision,
+        ...(remember ? { remember } : {}),
+      }),
+    );
+    await fetchRun();
+  };
+
+  const canContinueChat = Boolean(
+    linkedRunId &&
+      runDetail &&
+      runDetail.status !== 'closed' &&
+      runDetail.status !== 'running' &&
+      runDetail.status !== 'awaiting_permission',
+  );
+  const runBusy = runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission';
+  const engineAliases = runDetail ? config?.settings.engines[runDetail.config.engine]?.aliases : undefined;
+
+  return (
+    <div className="modal-backdrop" data-testid="node-conversation-modal">
+      <button type="button" className="modal-scrim-btn" aria-label="关闭节点对话浮层" onClick={onClose} />
+      <div
+        className="card col node-conv-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`节点对话 · ${title}`}
+      >
+        {/* Modal Header */}
+        <header className="node-conv-modal-head">
+          <div className="col" style={{ gap: 4, minWidth: 0, flex: 1 }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <span className="pill accent">节点对话</span>
+              <strong className="node-conv-modal-title">{title}</strong>
+              {planNode && (
+                <span className="pill mono" data-testid="node-conv-step-badge">
+                  {planNode.name} · {NODE_STATUS_LABELS[nodeState?.status ?? 'pending'] ?? nodeState?.status}
+                </span>
+              )}
+              {nodeState && nodeState.attempt > 0 && (
+                <span className="pill mono">第 {nodeState.attempt} 轮</span>
+              )}
+            </div>
+            {subtitle && (
+              <span className="muted mono" style={{ fontSize: 11.5 }}>
+                {subtitle}
+              </span>
+            )}
+          </div>
+
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {work && (
+              <div className="ns-seg-bar" role="tablist" aria-label="节点浮层视图">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'conversation'}
+                  data-testid="node-conv-tab-chat"
+                  className={`ns-seg-btn ${activeTab === 'conversation' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('conversation')}
+                >
+                  节点对话
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'diff'}
+                  data-testid="node-conv-tab-diff"
+                  className={`ns-seg-btn ${activeTab === 'diff' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('diff')}
+                >
+                  变更与门禁
+                </button>
+              </div>
+            )}
+            {caseNodeActions?.onAnchorToAssistant && (
+              <button type="button" onClick={caseNodeActions.onAnchorToAssistant}>
+                锚定给助理
+              </button>
+            )}
+            {caseNodeActions?.onForkAlternative && (
+              <button type="button" onClick={caseNodeActions.onForkAlternative}>
+                换路 B2 / 归档
+              </button>
+            )}
+            <button type="button" data-testid="node-conv-close-btn" onClick={onClose} title="按 Esc 返回画布">
+              关闭 (Esc)
+            </button>
+          </div>
+        </header>
+
+        {/* Step selector strip when Work has multiple steps */}
+        {activeTab === 'conversation' && work && inspectableSteps.length > 1 && (
+          <div className="node-conv-steps-bar" data-testid="node-conv-steps-bar">
+            <span className="muted" style={{ fontSize: 11.5, flexShrink: 0 }}>
+              切换步骤：
+            </span>
+            {inspectableSteps.map((step) => {
+              const st = work.nodes[step.id]?.status ?? 'pending';
+              const isCurrent = planNode?.id === step.id;
+              return (
+                <button
+                  key={step.id}
+                  type="button"
+                  data-testid={`node-conv-step-${step.id}`}
+                  className={`node-conv-step-pill ${isCurrent ? 'active' : ''}`}
+                  onClick={() => setSelectedStepId(step.id)}
+                >
+                  <span>{step.name}</span>
+                  <span className="muted mono">({NODE_STATUS_LABELS[st] ?? st})</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Body */}
+        {activeTab === 'conversation' ? (
+          <div className="node-conv-modal-body">
+            {opError && <div className="notice-banner error">{opError}</div>}
+
+            {/* Lifecycle controls for Work / Step */}
+            {work && planNode && (
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                {work.status === 'draft' && (
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    data-testid="work-start-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void runCmd(() => dispatchResult({ type: 'work.start', workId: work.id as WorkId }))
+                    }
+                  >
+                    启动流程
+                  </button>
+                )}
+                {(nodeState?.status === 'failed' || nodeState?.status === 'cancelled') && (
+                  <button
+                    type="button"
+                    className="btn-amber-outline"
+                    data-testid="work-node-retry-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void runCmd(() =>
+                        dispatchResult({
+                          type: 'node.retry',
+                          workId: work.id as WorkId,
+                          nodeId: planNode.id as NodeId,
+                          attempt: nodeState.attempt,
+                        }),
+                      )
+                    }
+                  >
+                    重试此步
+                  </button>
+                )}
+                {planNode.kind === 'task' &&
+                  (nodeState?.status === 'completed' || nodeState?.status === 'failed') && (
+                    <button
+                      type="button"
+                      data-testid="work-node-rerun-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void runCmd(() =>
+                          dispatchResult({
+                            type: 'node.rerun',
+                            workId: work.id as WorkId,
+                            nodeId: planNode.id as NodeId,
+                            attempt: nodeState.attempt,
+                            mode: 'cascade',
+                          }),
+                        )
+                      }
+                    >
+                      从此步级联重跑
+                    </button>
+                  )}
+                {(work.status === 'running' || work.status === 'awaiting_approval') && (
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={busy}
+                    onClick={() =>
+                      void runCmd(() =>
+                        dispatchResult({
+                          type: 'work.cancel',
+                          workId: work.id as WorkId,
+                          reason: '用户从节点对话浮层取消',
+                        }),
+                      )
+                    }
+                  >
+                    中止流程
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Gate approval card */}
+            {work && planNode?.kind === 'gate' && nodeState?.status === 'awaiting' && (
+              <div className="card-subtle col" style={{ gap: 8 }} data-testid="work-node-gate-panel">
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <strong>人工门禁拍板 · {planNode.name}</strong>
+                  <span className="pill gate">待拍板</span>
+                </div>
+                {rejectTargets.length > 0 && (
+                  <label className="col" style={{ gap: 2 }}>
+                    <span className="muted" style={{ fontSize: 11.5 }}>
+                      打回目标步骤
+                    </span>
+                    <select
+                      data-testid="work-node-reject-target-select"
+                      value={rejectTarget}
+                      onChange={(e) => setRejectTarget(e.target.value)}
+                    >
+                      {rejectTargets.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.id})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <input
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="打回修改意见..."
+                />
+                <div className="row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    data-testid="node-conv-gate-approve-btn"
+                    style={{ flex: 1 }}
+                    disabled={busy}
+                    onClick={() =>
+                      void runCmd(() =>
+                        dispatchResult({
+                          type: 'node.approve',
+                          workId: work.id as WorkId,
+                          nodeId: planNode.id as NodeId,
+                          attempt: nodeState.attempt,
+                          comment: '在节点对话浮层中批准',
+                        }),
+                      )
+                    }
+                  >
+                    <IconCheck />
+                    <span>批准通过</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    data-testid="node-conv-gate-reject-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void runCmd(() =>
+                        dispatchResult({
+                          type: 'node.reject',
+                          workId: work.id as WorkId,
+                          nodeId: planNode.id as NodeId,
+                          attempt: nodeState.attempt,
+                          reason: rejectReason,
+                          ...(rejectTarget ? { targetNodeId: rejectTarget as NodeId } : {}),
+                        }),
+                      )
+                    }
+                  >
+                    打回重做
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Pending Permission card */}
+            {runDetail?.pendingPermission && (
+              <div className="notice-banner ask" data-testid="node-conv-permission-card">
+                <div className="col" style={{ gap: 6, width: '100%' }}>
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    <strong>
+                      需要权限确认（Ask）：<span className="mono">{runDetail.pendingPermission.tool}</span>
+                    </strong>
+                    <span className="pill ask">{runDetail.pendingPermission.category}</span>
+                  </div>
+                  <div>{runDetail.pendingPermission.summary}</div>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn-amber-solid"
+                      disabled={busy}
+                      onClick={() => void handlePermissionDecision('allow', 'turn')}
+                    >
+                      <IconCheck /> 允许本次
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handlePermissionDecision('allow', 'run')}
+                    >
+                      本会话均允许
+                    </button>
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={busy}
+                      onClick={() => void handlePermissionDecision('deny')}
+                    >
+                      拒绝执行
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {nodeError && (
+              <div className="notice-banner error">
+                [{nodeError.code}] {nodeError.message}
+              </div>
+            )}
+
+            {/* Conversation Transcript or output fallback */}
+            <div className="node-conv-transcript-scroll">
+              {linkedRunId && runDetail ? (
+                <ConversationTranscript
+                  turns={runDetail.turns}
+                  transcripts={transcripts}
+                  liveFrames={liveFrames}
+                  inputTexts={inputTexts}
+                  engine={runDetail.config.engine}
+                  {...(engineAliases ? { aliases: engineAliases } : {})}
+                  emptyHint="该节点会话已就绪，等待执行或可在下方继续发送消息。"
+                />
+              ) : nodeOutputSummary ? (
+                <div className="col" style={{ gap: 6 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    节点输出摘要
+                  </span>
+                  <pre className="asset-pre">{nodeOutputSummary}</pre>
+                </div>
+              ) : (
+                <div className="empty-state-box" style={{ margin: '24px auto' }}>
+                  <strong>暂无对话记录</strong>
+                  <p className="muted">
+                    {work?.status === 'draft'
+                      ? '该轻度流尚处于草稿状态，点击上方「启动流程」后即可实时查看步骤执行流与对话。'
+                      : '当前节点为非智能体会话步骤（如门禁 / 模拟执行器 / 尚未产生 Run 会话）。'}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Continue conversation footer */}
+            {linkedRunId && runDetail && (
+              <div className="node-conv-composer-foot">
+                <PromptComposer
+                  variant="compact"
+                  textareaRef={composerRef}
+                  value={composerText}
+                  onChange={setComposerText}
+                  attachments={composerImages}
+                  onChangeAttachments={setComposerImages}
+                  onSubmit={handleSendMessage}
+                  rows={2}
+                  disabled={!canContinueChat}
+                  submitting={sending}
+                  allowImages={runDetail.config.capabilities.images !== 'none'}
+                  testId="node-conv-composer-input"
+                  submitTestId="node-conv-composer-send-btn"
+                  submitLabel={sending ? '发送中...' : '继续发送'}
+                  placeholder={
+                    runDetail.status === 'closed'
+                      ? '当前节点会话已关闭，无法继续发送消息'
+                      : runBusy
+                        ? '节点正在执行或等待授权中...'
+                        : '继续向该节点会话发送消息（Ctrl+Enter 发送）...'
+                  }
+                  leftSlot={
+                    <span className="muted mono" style={{ fontSize: 11 }}>
+                      Run: {linkedRunId} · {runDetail.config.engine}
+                    </span>
+                  }
+                />
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="node-conv-modal-scroll">
+            <DiffPanelSection
+              work={work}
+              lease={lease}
+              defaultMountWorkspace={defaultMountWorkspace}
+              parentBranch={parentBranch}
+              decisionChain={decisionChain}
+              onDecisionMade={() => onDecisionMade?.()}
+              onLeaseMounted={(lid) => onLeaseMounted?.(lid)}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

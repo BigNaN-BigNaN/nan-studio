@@ -172,7 +172,7 @@ export function AssistantPromptPreviewPane({
             checked={simulateLeaseMounted}
             onChange={(e) => setSimulateLeaseMounted(e.target.checked)}
           />
-          <span style={{ fontSize: 12 }}>模拟活跃租约</span>
+          <span style={{ fontSize: 12 }}>模拟活跃工作分支</span>
         </label>
       </div>
 

@@ -63,6 +63,7 @@ import type {
   WorkState,
   WorkSummary,
   WorkSummaryChange,
+  WorkspaceBranchesResult,
   WorkspaceBrowseResult,
   WorkspaceId,
   WorkspaceInspectResult,
@@ -805,6 +806,10 @@ export class RemoteStudioClient implements ExtendedStudioClient {
 
   getWorkspaceTopology(workspaceId: WorkspaceId): Promise<CommandResult<WorkspaceTopology>> {
     return this.requestJson('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/topology`);
+  }
+
+  getWorkspaceBranches(workspaceId: WorkspaceId): Promise<CommandResult<WorkspaceBranchesResult>> {
+    return this.requestJson('GET', `/api/workspaces/${encodeURIComponent(workspaceId)}/branches`);
   }
 
   getWorkspaceOrphans(workspaceId?: WorkspaceId): Promise<CommandResult<readonly OrphanWorktree[]>> {

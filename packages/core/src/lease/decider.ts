@@ -84,12 +84,22 @@ export type LeaseEffect =
     }
   | {
       readonly kind: 'ws_op';
-      readonly op: 'mount' | 'sync' | 'land' | 'continue_landing' | 'abort_landing' | 'release' | 'verify';
+      readonly op:
+        | 'mount'
+        | 'sync'
+        | 'update_target'
+        | 'land'
+        | 'continue_landing'
+        | 'abort_landing'
+        | 'release'
+        | 'verify';
       readonly leaseId: LeaseId;
       readonly workspaceId: WorkspaceId;
       readonly strategy: 'worktree' | 'shadow';
       readonly style?: LandingStyle;
+      readonly targetBranch?: string;
       readonly dirty?: 'snapshot' | 'discard';
+      readonly deleteBranch?: boolean;
     }
   | {
       readonly kind: 'notify_owner_bound';
@@ -147,6 +157,12 @@ export const leaseDecider: Decider<
                 workspaceId: cmd.workspaceId,
                 strategy: cmd.strategy ?? 'worktree',
                 ...(cmd.parent !== undefined ? { parent: cmd.parent } : {}),
+                ...(cmd.branchName !== undefined ? { branchName: cmd.branchName } : {}),
+                ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
+                ...(cmd.parentBranch !== undefined ? { parentBranch: cmd.parentBranch } : {}),
+                ...(cmd.targetBranchLocked !== undefined
+                  ? { targetBranchLocked: cmd.targetBranchLocked }
+                  : {}),
               },
             },
             ctx,
@@ -170,6 +186,41 @@ export const leaseDecider: Decider<
           return ok([makeEnv(state.id, state.lastSeq + 1, { type: 'lease.slot_granted', payload: {} }, ctx)]);
         }
 
+        case 'lease.set_target_branch': {
+          if (cmd.seenSeq !== state.lastSeq) {
+            return err(makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}`, { seenSeq: state.lastSeq }));
+          }
+          if (state.status !== 'mounted' && state.status !== 'blocked') {
+            return err(
+              makeError('INVALID_STATE_TRANSITION', `Cannot update target branch in "${state.status}"`),
+            );
+          }
+          if (state.targetBranchLocked) {
+            const lockedTo = state.parentBranch ?? state.targetBranch ?? '';
+            return err(
+              makeError(
+                'TARGET_BRANCH_LOCKED',
+                `目标分支已锁定为父规划图分支 "${lockedTo}"，子轻度流禁止修改目标分支`,
+              ),
+            );
+          }
+          const next = cmd.targetBranch.trim();
+          if (!next) {
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '目标分支名称不能为空'));
+          }
+          if (next === state.branchName) {
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '目标分支不能与当前工作分支相同'));
+          }
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              { type: 'lease.target_branch_updated', payload: { targetBranch: next } },
+              ctx,
+            ),
+          ]);
+        }
+
         case 'lease.land': {
           if (cmd.seenSeq !== state.lastSeq) {
             return err(makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}`, { seenSeq: state.lastSeq }));
@@ -177,13 +228,32 @@ export const leaseDecider: Decider<
           if (state.status !== 'mounted' && state.status !== 'blocked') {
             return err(makeError('INVALID_STATE_TRANSITION', `Cannot land lease in "${state.status}"`));
           }
+          const requestedTarget = cmd.targetBranch !== undefined ? cmd.targetBranch.trim() : undefined;
+          if (requestedTarget !== undefined) {
+            if (!requestedTarget || requestedTarget === state.branchName) {
+              return err(makeError('INVALID_COMMAND_PAYLOAD', '目标分支无效或与当前工作分支相同'));
+            }
+            if (state.targetBranchLocked && state.targetBranch && requestedTarget !== state.targetBranch) {
+              const lockedTo = state.parentBranch ?? state.targetBranch;
+              return err(
+                makeError(
+                  'TARGET_BRANCH_LOCKED',
+                  `目标分支已锁定为父规划图分支 "${lockedTo}"，禁止越级合并到 "${requestedTarget}"`,
+                ),
+              );
+            }
+          }
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
                 type: 'landing.started',
-                payload: { style: cmd.style ?? 'squash', releaseAfter: cmd.releaseAfter ?? false },
+                payload: {
+                  style: cmd.style ?? 'merge',
+                  releaseAfter: cmd.releaseAfter ?? true,
+                  ...(requestedTarget ? { targetBranch: requestedTarget } : {}),
+                },
               },
               ctx,
             ),
@@ -197,6 +267,7 @@ export const leaseDecider: Decider<
           if (state.status !== 'conflict') {
             return err(makeError('INVALID_STATE_TRANSITION', `Cannot continue landing in "${state.status}"`));
           }
+          const targetBranch = state.landing?.targetBranch ?? state.targetBranch;
           return ok([
             makeEnv(
               state.id,
@@ -204,8 +275,9 @@ export const leaseDecider: Decider<
               {
                 type: 'landing.started',
                 payload: {
-                  style: state.landing?.style ?? 'squash',
-                  releaseAfter: state.landing?.releaseAfter ?? false,
+                  style: state.landing?.style ?? 'merge',
+                  releaseAfter: state.landing?.releaseAfter ?? true,
+                  ...(targetBranch ? { targetBranch } : {}),
                 },
               },
               ctx,
@@ -230,11 +302,13 @@ export const leaseDecider: Decider<
           if (state.status === 'landing' || state.status === 'syncing' || state.status === 'released') {
             return err(makeError('INVALID_STATE_TRANSITION', `Cannot release lease in "${state.status}"`));
           }
+          const dirty = cmd.dirty ?? 'discard';
+          const deleteBranch = cmd.deleteBranch ?? dirty !== 'snapshot';
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
-              { type: 'lease.releasing', payload: { dirty: cmd.dirty ?? 'snapshot' } },
+              { type: 'lease.releasing', payload: { dirty, deleteBranch } },
               ctx,
             ),
           ]);
@@ -321,7 +395,7 @@ export const leaseDecider: Decider<
               makeEnv(
                 state.id,
                 state.lastSeq + 2,
-                { type: 'lease.releasing', payload: { dirty: 'discard' } },
+                { type: 'lease.releasing', payload: { dirty: 'discard', deleteBranch: true } },
                 ctx,
               ),
             );
@@ -424,6 +498,15 @@ export const leaseDecider: Decider<
         workspaceId: stateAfter.workspaceId,
         cwd: null,
       });
+    } else if (ev.type === 'lease.target_branch_updated') {
+      effects.push({
+        kind: 'ws_op',
+        op: 'update_target',
+        leaseId: stateAfter.id,
+        workspaceId: stateAfter.workspaceId,
+        strategy: stateAfter.strategy,
+        targetBranch: ev.payload.targetBranch,
+      });
     } else if (ev.type === 'landing.started') {
       effects.push({
         kind: 'ws_op',
@@ -432,6 +515,7 @@ export const leaseDecider: Decider<
         workspaceId: stateAfter.workspaceId,
         strategy: stateAfter.strategy,
         style: ev.payload.style,
+        ...(ev.payload.targetBranch ? { targetBranch: ev.payload.targetBranch } : {}),
       });
     } else if (ev.type === 'landing.aborted') {
       effects.push({
@@ -449,6 +533,7 @@ export const leaseDecider: Decider<
         workspaceId: stateAfter.workspaceId,
         strategy: stateAfter.strategy,
         dirty: ev.payload.dirty,
+        ...(ev.payload.deleteBranch !== undefined ? { deleteBranch: ev.payload.deleteBranch } : {}),
       });
     }
 

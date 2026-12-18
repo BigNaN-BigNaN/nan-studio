@@ -257,6 +257,7 @@ export function httpStatusFromResult<T>(res: CommandResult<T>): number {
     case 'STALE_VIEW':
     case 'WORK_ALREADY_EXISTS':
     case 'LEASE_ALREADY_EXISTS':
+    case 'TARGET_BRANCH_LOCKED':
     case 'INVALID_STATE_TRANSITION':
     case 'CLI_JOB_CONFLICT':
       return 409;

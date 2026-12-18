@@ -41,6 +41,7 @@ import type {
   TurnId,
   WorkExecutionSettings,
   WorkId,
+  WorkspaceBranchesResult,
   WorkspaceConfig,
   WorkspaceId,
   WorkspaceTopology,
@@ -193,23 +194,43 @@ export interface TurnCredentialIssuer {
 
 export interface WorkspaceOps {
   probeTopology(workspaceId: WorkspaceId): Promise<Result<WorkspaceTopology, StudioError>>;
+  listBranches?(workspaceId: WorkspaceId): Promise<Result<WorkspaceBranchesResult, StudioError>>;
   mount(opts: {
     readonly leaseId: LeaseId;
     readonly owner: LeaseOwner;
     readonly workspaceId: WorkspaceId;
     readonly strategy: 'worktree' | 'shadow';
+    readonly branchName?: string;
+    readonly targetBranch?: string;
+    readonly parentBranch?: string;
   }): Promise<Result<LeaseMount, StudioError>>;
   sync(opts: {
     readonly leaseId: LeaseId;
     readonly workspaceId: WorkspaceId;
+    readonly targetBranch?: string;
+    readonly mount?: LeaseMount;
   }): Promise<
     | { readonly ok: true; readonly mount: LeaseMount }
     | { readonly ok: false; readonly conflictFiles?: readonly string[]; readonly error: StudioError }
   >;
+  updateTargetBranch?(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+    readonly targetBranch: string;
+  }): Promise<void>;
+  getBranchMetrics?(opts: {
+    readonly leaseId: LeaseId;
+    readonly workspaceId: WorkspaceId;
+    readonly branchName?: string;
+    readonly targetBranch?: string;
+    readonly worktreePath?: string;
+  }): Promise<{ readonly ahead: number; readonly behind: number; readonly dirty: boolean } | null>;
   land(opts: {
     readonly leaseId: LeaseId;
     readonly workspaceId: WorkspaceId;
     readonly style: LandingStyle;
+    readonly targetBranch?: string;
+    readonly mount?: LeaseMount;
     readonly onRepoDone?: (relPath: string) => void;
   }): Promise<
     | { readonly ok: true }
@@ -226,6 +247,8 @@ export interface WorkspaceOps {
     readonly leaseId: LeaseId;
     readonly workspaceId: WorkspaceId;
     readonly dirty: 'snapshot' | 'discard';
+    readonly deleteBranch?: boolean;
+    readonly mount?: LeaseMount;
   }): Promise<void>;
   verify(opts: {
     readonly leaseId: LeaseId;

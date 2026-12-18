@@ -60,6 +60,7 @@ export interface TestSandbox {
     name: string,
     opts?: { readonly initialFiles?: Readonly<Record<string, string>> },
   ): Promise<string>;
+  runGit(cwd: string, args: readonly string[]): Promise<SpawnResult>;
   createPlainDir(name: string, files?: Readonly<Record<string, string>>): string;
   startMockOpenAiServer(): Promise<{ readonly baseUrl: string; close(): Promise<void> }>;
   dispose(): Promise<void>;
@@ -264,6 +265,23 @@ export function createTestSandbox(opts: CreateTestSandboxOptions = {}): TestSand
       await runGit(['commit', '-m', 'init']);
       void git;
       return repoPath;
+    },
+
+    runGit(cwd, gitArgs) {
+      return new Promise<SpawnResult>((res) => {
+        const stdoutChunks: string[] = [];
+        const stderrChunks: string[] = [];
+        const c = spawn('git', [...gitArgs], { cwd, env, windowsHide: true });
+        c.stdout?.on('data', (d) => stdoutChunks.push(String(d)));
+        c.stderr?.on('data', (d) => stderrChunks.push(String(d)));
+        c.on('close', (code) => {
+          res({ code, stdout: stdoutChunks.join(''), stderr: stderrChunks.join('') });
+        });
+        c.on('error', (err) => {
+          stderrChunks.push(err.message);
+          res({ code: 1, stdout: stdoutChunks.join(''), stderr: stderrChunks.join('') });
+        });
+      });
     },
 
     createPlainDir(name, files) {

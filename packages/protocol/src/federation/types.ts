@@ -54,7 +54,7 @@ export interface ArtifactTransferRef {
 export interface FederatedLeaseFlagSummary {
   readonly leaseId: LeaseId;
   readonly workspaceId: WorkspaceId;
-  readonly ownerKind: 'work' | 'run';
+  readonly ownerKind: 'work' | 'run' | 'case';
   readonly ownerId: string;
   readonly status: LeaseStatus;
   readonly dirty: boolean;

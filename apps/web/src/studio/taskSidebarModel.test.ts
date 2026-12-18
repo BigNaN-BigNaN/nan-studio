@@ -1,11 +1,17 @@
 import {
   asAgentId,
   asCaseId,
+  asCaseNodeId,
   asLeaseId,
+  asNodeId,
+  asRequestId,
   asRunId,
+  asTurnId,
   asWorkId,
   asWorkspaceId,
+  type CaseState,
   type CaseSummary,
+  type InboxItem,
   type LeaseSummary,
   type RunSummary,
   type WorkSummary,
@@ -13,6 +19,7 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  buildCaseWorkLinkMap,
   buildStatusGroupedSidebar,
   buildUnifiedTaskItems,
   buildWorkspaceGroupedSidebar,
@@ -237,6 +244,152 @@ describe('taskSidebarModel', () => {
     });
     expect(items).toHaveLength(1);
     expect(items[0]?.bucket).toBe('waiting');
-    expect(items[0]?.attentionText).toBe('1 路变更待合回/释放');
+    expect(items[0]?.attentionText).toBe('1 个分支待合并');
+    expect(items[0]?.attentionCount).toBe(1);
+  });
+
+  it('excludes child works via extraCaseWorkMap and deduplicates child gate + permission + lease counts on Case', () => {
+    const cid = asCaseId('case-agg');
+    const childWorkId = asWorkId('work-child-no-caseid');
+    const standaloneWorkId = asWorkId('work-standalone-perm');
+    const cSum: CaseSummary = {
+      id: cid,
+      title: '聚合提醒规划图',
+      status: 'active',
+      workspaceId: ws1.id,
+      canvasIsolation: 'parallel',
+      nodeCount: 2,
+      draftCount: 0,
+      pendingAttentionCount: 1, // reflects the awaiting_approval child work node
+      lastSeq: 5,
+      updatedAtMs: 6000,
+    };
+    const activeCaseObj = {
+      id: cid,
+      workIds: [childWorkId],
+      nodes: [
+        {
+          id: asCaseNodeId('root'),
+          kind: 'root',
+          title: 'Root',
+          draft: false,
+          status: 'running',
+        },
+        {
+          id: asCaseNodeId('n1'),
+          kind: 'work',
+          title: 'Child',
+          draft: false,
+          status: 'awaiting_approval',
+          folded: true,
+          workId: childWorkId,
+        },
+      ],
+    } as unknown as CaseState;
+
+    const worksList: readonly WorkSummary[] = [
+      {
+        id: childWorkId,
+        title: '未带 caseId 的子轻度流',
+        status: 'awaiting_approval',
+        workspaceId: ws1.id,
+        activeNodeNames: ['Gate A'],
+        lastSeq: 3,
+        updatedAtMs: 5900,
+      },
+      {
+        id: standaloneWorkId,
+        title: '需授权的独立轻度流',
+        status: 'running',
+        workspaceId: ws2.id,
+        activeNodeNames: ['Impl'],
+        lastSeq: 2,
+        updatedAtMs: 5800,
+      },
+    ];
+    const runsList: readonly RunSummary[] = [
+      {
+        id: asRunId('run-child-perm'),
+        title: '子工作 Run',
+        origin: { kind: 'work', workId: childWorkId, nodeId: asNodeId('step1') },
+        status: 'awaiting_permission',
+        engine: 'codex',
+        turnCount: 1,
+        lastSeq: 2,
+        updatedAtMs: 5900,
+      },
+      {
+        id: asRunId('run-standalone-perm'),
+        title: '独立工作 Run',
+        origin: { kind: 'work', workId: standaloneWorkId, nodeId: asNodeId('impl') },
+        status: 'awaiting_permission',
+        engine: 'codex',
+        turnCount: 1,
+        lastSeq: 2,
+        updatedAtMs: 5800,
+      },
+    ];
+    const inboxList: readonly InboxItem[] = [
+      {
+        kind: 'gate',
+        id: 'gate-1',
+        workId: childWorkId,
+        workTitle: '未带 caseId 的子轻度流',
+        nodeId: asNodeId('gate1'),
+        nodeName: 'Gate A',
+        attempt: 1,
+        createdAtMs: 5900,
+      },
+      {
+        kind: 'permission',
+        id: 'perm-1',
+        runId: asRunId('run-child-perm'),
+        turnId: asTurnId('t1'),
+        requestId: asRequestId('req-1'),
+        tool: 'shell',
+        category: 'shell',
+        summary: 'Run tests',
+        createdAtMs: 5900,
+      },
+    ];
+    const leasesList: readonly LeaseSummary[] = [
+      {
+        id: asLeaseId('lease-agg-1'),
+        owner: { kind: 'work', workId: childWorkId },
+        workspaceId: ws1.id,
+        strategy: 'worktree',
+        status: 'mounted',
+        lastSeq: 1,
+        updatedAtMs: 5900,
+      },
+    ];
+
+    const extraCaseWorkMap = buildCaseWorkLinkMap(activeCaseObj);
+    const items = buildUnifiedTaskItems({
+      cases: [cSum],
+      works: worksList,
+      runs: runsList,
+      inbox: inboxList,
+      leases: leasesList,
+      extraCaseWorkMap,
+    });
+
+    // Child work excluded even without WorkSummary.caseId thanks to extraCaseWorkMap
+    expect(items.some((i) => i.id === childWorkId)).toBe(false);
+    expect(items.map((i) => i.id)).toEqual([cid, standaloneWorkId]);
+
+    // Case deduplicates: 1 gate (pendingAttentionCount=1 & gateCount=1 -> max 1) + 1 permission + 1 lease = 3
+    const caseItem = items.find((i) => i.id === cid);
+    expect(caseItem?.bucket).toBe('waiting');
+    expect(caseItem?.attentionCount).toBe(3);
+    expect(caseItem?.attentionText).toContain('1 项门禁待审批');
+    expect(caseItem?.attentionText).toContain('1 项授权待确认');
+    expect(caseItem?.attentionText).toContain('1 个分支待合并');
+
+    // Standalone work surfaces awaiting_permission run cleanly
+    const standaloneItem = items.find((i) => i.id === standaloneWorkId);
+    expect(standaloneItem?.bucket).toBe('waiting');
+    expect(standaloneItem?.statusLabel).toBe('待授权');
+    expect(standaloneItem?.attentionCount).toBe(1);
   });
 });

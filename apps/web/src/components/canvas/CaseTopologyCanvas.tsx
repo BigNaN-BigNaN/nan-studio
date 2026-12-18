@@ -1,4 +1,18 @@
-import type { CaseEdge, CaseNode, CaseNodeId, WorkState } from '@nan-studio/protocol';
+import type {
+  AgentCatalogEntry,
+  CaseEdge,
+  CaseNode,
+  CaseNodeId,
+  FlowCatalogEntry,
+  FlowEdge,
+  FlowNode,
+  FlowSourceEdge,
+  FlowSourceNode,
+  LeaseSummary,
+  NodeId,
+  WorkId,
+  WorkState,
+} from '@nan-studio/protocol';
 import {
   Background,
   BaseEdge,
@@ -20,6 +34,7 @@ import {
 } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildCaseRenderEdges, type CaseRenderEdge } from '../../views/caseLayout.js';
+import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import {
   createElkInstance,
   type EdgeRoute,
@@ -27,29 +42,52 @@ import {
   estimateLabelSize,
   type GenericGraphEdgeInput,
   type GenericGraphNodeInput,
+  type LayoutPoint,
   layoutGenericGraphSync,
   layoutGenericGraphWithElk,
   type NodeGeometry,
   roundedOrthogonalPath,
   routeMatches,
+  SUBFLOW_ELK_OPTIONS,
+  translateEdgeRoute,
 } from './elkOrthogonalLayout.js';
+
+export interface SelectedSubflowNode {
+  readonly caseNodeId: CaseNodeId;
+  readonly workId?: WorkId;
+  readonly nodeId: string;
+}
 
 export interface CaseTopologyCanvasProps {
   readonly nodes: readonly CaseNode[];
   readonly edges: readonly CaseEdge[];
   readonly expandedWorkNodeId: string | null;
-  readonly expandedWorkState: WorkState | null;
+  readonly workStatesById: Readonly<Record<string, WorkState>>;
+  readonly flows?: readonly FlowCatalogEntry[];
+  readonly agents?: readonly AgentCatalogEntry[];
   readonly selectedNodeId: string | null;
+  readonly selectedSubNode?: SelectedSubflowNode | null;
   readonly multiSelectedIds: readonly CaseNodeId[];
   readonly manualDrag: boolean;
   readonly showArchived: boolean;
   readonly manualPositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
   readonly mountedWorkIds?: ReadonlySet<string>;
+  readonly branchByWorkId?: Readonly<Record<string, LeaseSummary>>;
   readonly allChildWorksCompleted?: boolean;
   readonly onSelectNode: (nodeId: string | null) => void;
+  readonly onSelectSubNode?: (sel: SelectedSubflowNode | null) => void;
+  readonly onDoubleClickCaseNode?: (nodeId: CaseNodeId) => void;
+  readonly onDoubleClickSubNode?: (sel: SelectedSubflowNode) => void;
+  readonly onApproveSubGate?: (workId: WorkId, nodeId: string, attempt: number) => void | Promise<void>;
+  readonly onRejectSubGate?: (
+    workId: WorkId,
+    nodeId: string,
+    attempt: number,
+    reason: string,
+    targetNodeId?: string,
+  ) => void | Promise<void>;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
-  readonly onOpenChildWorkStage?: (workId: WorkState['id']) => void;
   readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
   readonly onAddChildBranch: (
     parentNodeId: CaseNodeId,
@@ -61,6 +99,32 @@ export interface CaseTopologyCanvasProps {
   ) => void;
   readonly onResetManualLayout: () => void;
 }
+
+type SubflowNodeLike = FlowNode | FlowSourceNode;
+type SubflowEdgeLike = FlowEdge | FlowSourceEdge;
+
+interface ResolvedSubflowGraph {
+  readonly workState: WorkState | null;
+  readonly nodes: readonly SubflowNodeLike[];
+  readonly edges: readonly SubflowEdgeLike[];
+  readonly isBlueprintPreview: boolean;
+}
+
+interface SubflowLayoutSnapshot {
+  readonly caseNodeId: string;
+  readonly containerWidth: number;
+  readonly containerHeight: number;
+  readonly positions: Readonly<Record<string, LayoutPoint>>;
+  readonly routes: Readonly<Record<string, EdgeRoute | undefined>>;
+}
+
+const SUBFLOW_HEADER_H = 88;
+const SUBFLOW_PAD_X = 24;
+const SUBFLOW_PAD_TOP = 18;
+const SUBFLOW_PAD_BOTTOM = 22;
+
+const EMPTY_FLOWS: readonly FlowCatalogEntry[] = [];
+const EMPTY_AGENTS: readonly AgentCatalogEntry[] = [];
 
 const NODE_KIND_LABELS: Readonly<Record<CaseNode['kind'], string>> = {
   root: '根',
@@ -87,6 +151,7 @@ const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
   pending: '待执行',
   queued: '排队中',
   running: '执行中',
+  awaiting: '待审批',
   awaiting_approval: '待审批',
   completed: '已完成',
   failed: '失败',
@@ -100,36 +165,181 @@ function getCaseElk(): ElkLike {
   return caseElkInstance;
 }
 
+function subNodeRfId(caseNodeId: string, subNodeId: string): string {
+  return `${caseNodeId}::sub::${subNodeId}`;
+}
+
+function subEdgeRfId(caseNodeId: string, edgeId: string): string {
+  return `${caseNodeId}::sube::${edgeId}`;
+}
+
+function getSubflowNodeSize(kind: SubflowNodeLike['kind']): {
+  readonly width: number;
+  readonly height: number;
+} {
+  if (kind === 'start' || kind === 'end') return { width: 124, height: 60 };
+  if (kind === 'fork' || kind === 'join') return { width: 144, height: 68 };
+  if (kind === 'gate') return { width: 196, height: 108 };
+  return { width: 196, height: 88 };
+}
+
+function resolveSubflowGraph(
+  node: CaseNode,
+  workStatesById: Readonly<Record<string, WorkState>>,
+  flows: readonly FlowCatalogEntry[],
+): ResolvedSubflowGraph | null {
+  if (node.kind !== 'work') return null;
+  const ws = node.workId ? workStatesById[node.workId] : undefined;
+  if (ws) {
+    return {
+      workState: ws,
+      nodes: ws.plan.nodes,
+      edges: ws.plan.edges,
+      isBlueprintPreview: false,
+    };
+  }
+  if (node.flowId) {
+    const flowEntry = flows.find((f) => f.id === node.flowId && f.status === 'valid');
+    if (flowEntry) {
+      const doc = parseFlowDocumentSafe(flowEntry.rawJson);
+      if (doc) {
+        return {
+          workState: null,
+          nodes: doc.nodes,
+          edges: doc.edges,
+          isBlueprintPreview: true,
+        };
+      }
+    }
+  }
+  return {
+    workState: null,
+    nodes: [],
+    edges: [],
+    isBlueprintPreview: false,
+  };
+}
+
+function buildSubflowInputs(subGraph: ResolvedSubflowGraph): {
+  readonly gNodes: GenericGraphNodeInput[];
+  readonly gEdges: GenericGraphEdgeInput[];
+} {
+  const gNodes: GenericGraphNodeInput[] = subGraph.nodes.map((n) => {
+    const sz = getSubflowNodeSize(n.kind);
+    return {
+      id: n.id,
+      defaultWidth: sz.width,
+      defaultHeight: sz.height,
+      sourceHandleIds: n.kind === 'end' ? [] : n.kind === 'gate' ? ['out', 'reject'] : ['out'],
+      targetHandleIds: n.kind === 'start' ? [] : ['in'],
+    };
+  });
+  const gEdges: GenericGraphEdgeInput[] = subGraph.edges.map((e, idx) => {
+    const id = 'id' in e && e.id ? e.id : `se_${e.from}_${e.to}_${idx}`;
+    const isBack = Boolean(e.back);
+    const label = e.back
+      ? e.back.kind === 'reject'
+        ? '打回'
+        : '循环'
+      : e.exit === 'approve'
+        ? '通过'
+        : e.exit;
+    return {
+      id,
+      source: e.from,
+      sourceHandle: isBack ? 'reject' : 'out',
+      target: e.to,
+      targetHandle: 'in',
+      ...(label ? { label } : {}),
+      loopback: isBack,
+    };
+  });
+  return { gNodes, gEdges };
+}
+
+function computeSyncSubflowLayout(caseNodeId: string, subGraph: ResolvedSubflowGraph): SubflowLayoutSnapshot {
+  if (subGraph.nodes.length === 0) {
+    return {
+      caseNodeId,
+      containerWidth: 380,
+      containerHeight: 210,
+      positions: {},
+      routes: {},
+    };
+  }
+  const { gNodes, gEdges } = buildSubflowInputs(subGraph);
+  const syncRes = layoutGenericGraphSync(gNodes, gEdges, undefined, 0);
+  const bw = syncRes.bounds?.width ?? 320;
+  const bh = syncRes.bounds?.height ?? 120;
+  return {
+    caseNodeId,
+    containerWidth: Math.max(380, Math.ceil(bw + SUBFLOW_PAD_X * 2)),
+    containerHeight: Math.max(210, Math.ceil(SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM)),
+    positions: syncRes.positions,
+    routes: syncRes.routes,
+  };
+}
+
 interface CaseRfNodeData extends Record<string, unknown> {
+  readonly kindTag: 'caseNode';
   readonly node: CaseNode;
   readonly isExpanded: boolean;
-  readonly expandedWorkState: WorkState | null;
+  readonly containerWidth?: number;
+  readonly containerHeight?: number;
+  readonly subflowNodeCount: number;
+  readonly isBlueprintPreview: boolean;
   readonly isChecked: boolean;
   readonly hasMountedLease: boolean;
+  readonly branchSummary?: LeaseSummary;
   readonly rootSettlingHint: boolean;
   readonly onToggleMultiSelect: (nodeId: CaseNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
-  readonly onOpenChildWorkStage?: (workId: WorkState['id']) => void;
   readonly onOpenWorkDiff?: (nodeId: CaseNodeId, workId: WorkState['id']) => void;
   readonly onOpenAddMenu: (nodeId: CaseNodeId, anchorRect: DOMRect) => void;
 }
 
+interface SubflowRfNodeData extends Record<string, unknown> {
+  readonly kindTag: 'subflowNode';
+  readonly caseNodeId: CaseNodeId;
+  readonly workState: WorkState | null;
+  readonly innerNode: SubflowNodeLike;
+  readonly status?: string;
+  readonly attempt?: number;
+  readonly agentLabel: string;
+  readonly rejectTargets: readonly SubflowNodeLike[];
+  readonly onApproveSubGate?: (workId: WorkId, nodeId: string, attempt: number) => void | Promise<void>;
+  readonly onRejectSubGate?: (
+    workId: WorkId,
+    nodeId: string,
+    attempt: number,
+    reason: string,
+    targetNodeId?: string,
+  ) => void | Promise<void>;
+}
+
+type AnyCaseCanvasNodeData = CaseRfNodeData | SubflowRfNodeData;
+
 interface CaseRfEdgeData extends Record<string, unknown> {
   readonly route?: EdgeRoute | undefined;
-  readonly renderEdge: CaseRenderEdge;
+  readonly renderEdge?: CaseRenderEdge;
+  readonly isBack?: boolean;
+  readonly label?: string;
 }
 
 function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>) {
   const {
     node,
     isExpanded,
-    expandedWorkState,
+    containerWidth,
+    containerHeight,
+    subflowNodeCount,
+    isBlueprintPreview,
     isChecked,
     hasMountedLease,
+    branchSummary,
     rootSettlingHint,
     onToggleMultiSelect,
     onToggleExpandWork,
-    onOpenChildWorkStage,
     onOpenWorkDiff,
     onOpenAddMenu,
   } = data;
@@ -139,9 +349,17 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
       ? '子工作已完成'
       : (NODE_STATUS_LABELS[node.status] ?? node.status);
 
+  const canExpandSubflow = node.kind === 'work' && (!node.draft || Boolean(node.flowId));
+  const showDoubleClickHint = node.kind === 'work' || node.kind === 'run';
+
   return (
     <div
-      className={`canvas-node-card case-rf-node ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''}`}
+      className={`canvas-node-card case-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''}`}
+      style={
+        isExpanded && containerWidth && containerHeight
+          ? { width: containerWidth, height: containerHeight }
+          : undefined
+      }
       data-case-node-id={node.id}
       data-testid={`case-node-${node.id}`}
       data-kind={node.kind}
@@ -154,137 +372,333 @@ function CaseTopologyRfNode({ data, selected }: NodeProps<Node<CaseRfNodeData>>)
         <Handle type="target" position={Position.Left} id="in" className="case-rf-handle" />
       )}
 
-      <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
-        <div className="row" style={{ gap: 5 }}>
-          {node.kind !== 'root' && (
-            <input
-              type="checkbox"
-              className="nodrag nopan"
-              title="多选以创建 Join 汇合"
-              data-testid={`node-select-${node.id}`}
-              checked={isChecked}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => onToggleMultiSelect(node.id, e.target.checked)}
-            />
-          )}
-          <span className="pill mono">{NODE_KIND_LABELS[node.kind]}</span>
-          {node.draft && <span className="pill draft">草稿</span>}
-          {node.status === 'superseded' && (
-            <span className="pill red" data-testid={`superseded-badge-${node.id}`}>
-              已替代
+      <div className={isExpanded ? 'case-subflow-header' : 'case-rf-node-inner-head'}>
+        <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+          <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+            {node.kind !== 'root' && (
+              <input
+                type="checkbox"
+                className="nodrag nopan"
+                title="多选以创建 Join 汇合"
+                data-testid={`node-select-${node.id}`}
+                checked={isChecked}
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onChange={(e) => onToggleMultiSelect(node.id, e.target.checked)}
+              />
+            )}
+            <span className="pill mono">{NODE_KIND_LABELS[node.kind]}</span>
+            {node.draft && <span className="pill draft">草稿</span>}
+            {isExpanded && isBlueprintPreview && <span className="pill">蓝图预览</span>}
+            {node.status === 'superseded' && (
+              <span className="pill red" data-testid={`superseded-badge-${node.id}`}>
+                已替代
+              </span>
+            )}
+            {node.pendingProposal && (
+              <span className="pill ask" data-testid={`proposal-badge-${node.id}`}>
+                待确认提议
+              </span>
+            )}
+            {(branchSummary || hasMountedLease) && (
+              <span
+                className={`pill ${(branchSummary?.behind ?? 0) > 0 ? 'wait' : 'accent'} mono`}
+                data-testid={`work-branch-badge-${node.id}`}
+                title={
+                  branchSummary
+                    ? `${branchSummary.branchName ?? '工作分支'} → ${branchSummary.targetBranch ?? 'main'}`
+                    : '存在活跃工作分支'
+                }
+              >
+                {branchSummary?.branchName ?? '工作分支'}
+                {(branchSummary?.ahead ?? 0) > 0 ? ` +${branchSummary?.ahead}` : ''}
+                {(branchSummary?.behind ?? 0) > 0 ? ` -${branchSummary?.behind}` : ''}
+              </span>
+            )}
+          </div>
+          <div className="row" style={{ gap: 4 }}>
+            <span className={`pill ${node.kind === 'root' && rootSettlingHint ? 'green' : ''}`}>
+              {statusText}
             </span>
-          )}
-          {node.pendingProposal && (
-            <span className="pill ask" data-testid={`proposal-badge-${node.id}`}>
-              待确认提议
-            </span>
-          )}
-          {hasMountedLease && (
-            <span className="pill wait" data-testid={`lease-mounted-badge-${node.id}`}>
-              待合回/释放
-            </span>
-          )}
-        </div>
-        <div className="row" style={{ gap: 4 }}>
-          <span className={`pill ${node.kind === 'root' && rootSettlingHint ? 'green' : ''}`}>
-            {statusText}
-          </span>
-          <button
-            type="button"
-            className="node-add-btn nodrag nopan"
-            data-testid={`node-add-btn-${node.id}`}
-            title="从该节点添加后续分支/等待/汇合"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenAddMenu(node.id, e.currentTarget.getBoundingClientRect());
-            }}
-          >
-            +
-          </button>
-        </div>
-      </div>
-
-      <div className="case-rf-node-title" title={node.title}>
-        {node.title}
-      </div>
-
-      <div className="row" style={{ justifyContent: 'space-between', fontSize: 11 }}>
-        <span className="muted mono">
-          {node.agentId ? `@${node.agentId}` : node.nodeId ? node.nodeId : 'local'}
-        </span>
-        {node.kind === 'work' && (
-          <span className="mono accent-text">{node.stepProgress ?? (node.workId ? '已派发' : '未启动')}</span>
-        )}
-        {node.kind === 'wait' && <span className="mono">{node.waitArm.status}</span>}
-        {node.kind === 'join' && <span className="mono">{node.dependsOn.length} 路汇合</span>}
-      </div>
-
-      {node.kind === 'work' && !node.draft && (
-        <div className="row nodrag nopan" style={{ justifyContent: 'space-between', gap: 6, marginTop: 4 }}>
-          <button
-            type="button"
-            className="case-node-inline-btn"
-            data-testid={`work-expand-${node.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleExpandWork(node.id);
-            }}
-          >
-            {isExpanded ? '收起步骤 ▲' : '展开步骤 ▼'}
-          </button>
-          {node.workId && hasMountedLease && onOpenWorkDiff && (
             <button
               type="button"
-              className="case-node-inline-btn accent"
-              data-testid={`work-open-diff-${node.id}`}
+              className="node-add-btn nodrag nopan"
+              data-testid={`node-add-btn-${node.id}`}
+              title="从该节点添加后续分支/等待/汇合"
               onClick={(e) => {
                 e.stopPropagation();
-                onOpenWorkDiff(node.id, node.workId!);
+                onOpenAddMenu(node.id, e.currentTarget.getBoundingClientRect());
               }}
+              onDoubleClick={(e) => e.stopPropagation()}
             >
-              查看变更
+              +
             </button>
-          )}
-          {node.workId && onOpenChildWorkStage && (
-            <button
-              type="button"
-              className="case-node-inline-btn"
-              data-testid={`work-open-stage-${node.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenChildWorkStage(node.workId!);
-              }}
-            >
-              独立画布 →
-            </button>
-          )}
+          </div>
         </div>
-      )}
+
+        <div className="case-rf-node-title" title={node.title}>
+          {node.title}
+        </div>
+
+        <div className="row" style={{ justifyContent: 'space-between', fontSize: 11, gap: 6 }}>
+          <div className="row" style={{ gap: 6, minWidth: 0 }}>
+            <span className="muted mono">
+              {node.agentId ? `@${node.agentId}` : node.nodeId ? node.nodeId : 'local'}
+            </span>
+            {node.kind === 'work' && (
+              <span className="mono accent-text">
+                {node.stepProgress ??
+                  (node.workId ? '已派发' : node.flowId ? `蓝图:${node.flowId}` : '未启动')}
+              </span>
+            )}
+            {node.kind === 'wait' && <span className="mono">{node.waitArm.status}</span>}
+            {node.kind === 'join' && <span className="mono">{node.dependsOn.length} 路汇合</span>}
+          </div>
+
+          <div className="row nodrag nopan" style={{ gap: 5 }}>
+            {showDoubleClickHint && <span className="node-dblclick-hint">双击查看对话</span>}
+            {canExpandSubflow && (
+              <button
+                type="button"
+                className="case-node-inline-btn"
+                data-testid={`work-expand-${node.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleExpandWork(node.id);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                {isExpanded ? '收起子流 ▲' : '展开子流 ▼'}
+              </button>
+            )}
+            {node.kind === 'work' && node.workId && (hasMountedLease || branchSummary) && onOpenWorkDiff && (
+              <button
+                type="button"
+                className="case-node-inline-btn accent"
+                data-testid={`work-open-diff-${node.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenWorkDiff(node.id, node.workId!);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                分支 Diff
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
 
       {isExpanded && node.kind === 'work' && (
-        <div className="expanded-work-steps nodrag nopan" data-testid={`expanded-work-${node.id}`}>
-          {expandedWorkState ? (
-            expandedWorkState.plan.nodes.map((sn) => {
-              const ns = expandedWorkState.nodes[sn.id];
-              const stepStatus = ns?.status ?? 'pending';
-              return (
-                <div key={sn.id} className="expanded-step-row">
-                  <span className="mono" title={sn.name}>
-                    {sn.name}
-                  </span>
-                  <span className="pill">{STEP_STATUS_LABELS[stepStatus] ?? stepStatus}</span>
-                </div>
-              );
-            })
-          ) : node.workId ? (
-            <span className="muted">加载步骤中...</span>
-          ) : (
-            <span className="muted">{node.goal ?? '等待派发子任务...'}</span>
+        <div className="case-subflow-body" data-testid={`expanded-work-${node.id}`}>
+          {subflowNodeCount === 0 && (
+            <div className="case-subflow-empty muted">
+              {node.workId ? '正在加载子轻度流拓扑...' : (node.goal ?? '等待派发子轻度流...')}
+            </div>
           )}
         </div>
       )}
 
       <Handle type="source" position={Position.Right} id="out" className="case-rf-handle" />
+    </div>
+  );
+}
+
+function CaseSubflowRfNode({ data, selected }: NodeProps<Node<SubflowRfNodeData>>) {
+  const {
+    caseNodeId,
+    workState,
+    innerNode,
+    status,
+    attempt,
+    agentLabel,
+    rejectTargets,
+    onApproveSubGate,
+    onRejectSubGate,
+  } = data;
+
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('请按要求调整后再提交');
+  const [rejectTarget, setRejectTarget] = useState(rejectTargets[0]?.id ?? '');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setRejectTarget(rejectTargets[0]?.id ?? '');
+  }, [rejectTargets]);
+
+  const isGate = innerNode.kind === 'gate';
+  const isAwaitingGate = Boolean(isGate && status === 'awaiting' && workState);
+  const nodeState = workState?.nodes[innerNode.id as NodeId];
+  const canOpenConv = innerNode.kind === 'task' || innerNode.kind === 'gate';
+  const boxSize = getSubflowNodeSize(innerNode.kind);
+
+  return (
+    <div
+      className={`case-subflow-node st-${status ?? 'idle'} kind-${innerNode.kind} ${selected ? 'selected' : ''}`}
+      style={{ width: boxSize.width, minHeight: boxSize.height }}
+      data-subflow-node-id={innerNode.id}
+      data-testid={`case-subflow-node-${caseNodeId}-${innerNode.id}`}
+      data-kind={innerNode.kind}
+      data-status={status ?? 'idle'}
+    >
+      {innerNode.kind !== 'start' && (
+        <Handle type="target" position={Position.Left} id="in" className="lf-rf-handle" />
+      )}
+
+      <div className="lf-node-head">
+        <span className={`lf-kind-dot kind-${innerNode.kind}`} />
+        <strong className="lf-node-title" title={innerNode.name}>
+          {innerNode.name}
+        </strong>
+        {status ? (
+          <span className={`lf-status-pill st-${status}`}>{STEP_STATUS_LABELS[status] ?? status}</span>
+        ) : (
+          <span className="lf-kind-badge">
+            {innerNode.kind === 'start'
+              ? '入口'
+              : innerNode.kind === 'end'
+                ? '终点'
+                : innerNode.kind === 'gate'
+                  ? 'Gate'
+                  : innerNode.kind === 'fork'
+                    ? '扇出'
+                    : innerNode.kind === 'join'
+                      ? '汇合'
+                      : '任务'}
+          </span>
+        )}
+      </div>
+
+      <div className="lf-node-sub">{agentLabel}</div>
+
+      <div className="row" style={{ justifyContent: 'space-between', gap: 4, flexWrap: 'wrap' }}>
+        <div className="row" style={{ gap: 4 }}>
+          <span className="lf-tag mono">{innerNode.id}</span>
+          {attempt !== undefined && attempt > 0 && <span className="lf-tag">#{attempt}</span>}
+        </div>
+        {canOpenConv && <span className="node-dblclick-hint">双击查看对话</span>}
+      </div>
+
+      {isAwaitingGate && workState && nodeState && (
+        <div className="subflow-gate-actions nodrag nopan">
+          <button
+            type="button"
+            className="btn-amber-solid case-node-inline-btn"
+            data-testid={`subflow-gate-approve-${workState.id}-${innerNode.id}`}
+            disabled={busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!onApproveSubGate) return;
+              setBusy(true);
+              void Promise.resolve(onApproveSubGate(workState.id, innerNode.id, nodeState.attempt)).finally(
+                () => setBusy(false),
+              );
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            批准
+          </button>
+          <button
+            type="button"
+            className="danger case-node-inline-btn"
+            data-testid={`subflow-gate-reject-${workState.id}-${innerNode.id}`}
+            disabled={busy}
+            onClick={(e) => {
+              e.stopPropagation();
+              setRejectOpen((v) => !v);
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            打回
+          </button>
+        </div>
+      )}
+
+      {rejectOpen && isAwaitingGate && workState && nodeState && (
+        <div className="subflow-reject-popover nodrag nopan">
+          {rejectTargets.length > 0 && (
+            <select
+              value={rejectTarget}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onChange={(e) => setRejectTarget(e.target.value)}
+            >
+              {rejectTargets.map((t) => (
+                <option key={t.id} value={t.id}>
+                  打回至: {t.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <input
+            value={rejectReason}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onChange={(e) => setRejectReason(e.target.value)}
+            placeholder="打回修改说明..."
+          />
+          <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRejectOpen(false);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="danger"
+              data-testid={`subflow-gate-reject-confirm-${workState.id}-${innerNode.id}`}
+              disabled={busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!onRejectSubGate) return;
+                setBusy(true);
+                void Promise.resolve(
+                  onRejectSubGate(
+                    workState.id,
+                    innerNode.id,
+                    nodeState.attempt,
+                    rejectReason,
+                    rejectTarget || undefined,
+                  ),
+                ).finally(() => {
+                  setBusy(false);
+                  setRejectOpen(false);
+                });
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              确认打回
+            </button>
+          </div>
+        </div>
+      )}
+
+      {innerNode.kind !== 'end' && !isGate && (
+        <Handle type="source" position={Position.Right} id="out" className="lf-rf-handle" />
+      )}
+      {isGate && (
+        <>
+          <Handle
+            type="source"
+            position={Position.Right}
+            id="out"
+            style={{ top: '34%' }}
+            className="lf-rf-handle lf-handle-approve"
+          />
+          <Handle
+            type="source"
+            position={Position.Right}
+            id="reject"
+            style={{ top: '72%' }}
+            className="lf-rf-handle lf-handle-reject"
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -302,14 +716,16 @@ function CaseOrthogonalEdge({
   data,
 }: EdgeProps<Edge<CaseRfEdgeData>>) {
   const route = data?.route;
-  const edgeKind = data?.renderEdge.kind;
-  const labelText = edgeKind === 'wait_blocks' ? '阻塞' : edgeKind === 'join' ? '汇合' : undefined;
+  const edgeKind = data?.renderEdge?.kind;
+  const isBack = Boolean(data?.isBack);
+  const labelText =
+    data?.label ?? (edgeKind === 'wait_blocks' ? '阻塞' : edgeKind === 'join' ? '汇合' : undefined);
 
   if (routeMatches(route, sourceX, sourceY, targetX, targetY)) {
     const lb = route!.label;
     return (
       <>
-        <g data-edge-kind={edgeKind ?? 'tree'}>
+        <g data-edge-kind={edgeKind ?? 'subflow'}>
           <BaseEdge
             id={id}
             path={roundedOrthogonalPath(route!.points, 8)}
@@ -320,11 +736,10 @@ function CaseOrthogonalEdge({
         {labelText && lb ? (
           <EdgeLabelRenderer>
             <div
-              className="lf-edge-label lf-rf-edge-label"
+              className={`lf-edge-label lf-rf-edge-label ${isBack ? 'reject' : ''}`}
               style={{
-                transform: `translate(${lb.x}px, ${lb.y}px)`,
-                width: lb.width,
-                height: lb.height,
+                transform: `translate(-50%, -50%) translate(${lb.x + lb.width / 2}px, ${lb.y + lb.height / 2}px)`,
+                minWidth: lb.width,
               }}
             >
               {labelText}
@@ -335,7 +750,7 @@ function CaseOrthogonalEdge({
     );
   }
 
-  const [path] = getSmoothStepPath({
+  const [path, midX, midY] = getSmoothStepPath({
     sourceX,
     sourceY,
     sourcePosition,
@@ -345,25 +760,42 @@ function CaseOrthogonalEdge({
     borderRadius: 8,
   });
   return (
-    <g data-edge-kind={edgeKind ?? 'tree'}>
-      <BaseEdge
-        id={id}
-        path={path}
-        {...(markerEnd !== undefined ? { markerEnd } : {})}
-        {...(style !== undefined ? { style } : {})}
-      />
-    </g>
+    <>
+      <g data-edge-kind={edgeKind ?? 'subflow'}>
+        <BaseEdge
+          id={id}
+          path={path}
+          {...(markerEnd !== undefined ? { markerEnd } : {})}
+          {...(style !== undefined ? { style } : {})}
+        />
+      </g>
+      {labelText ? (
+        <EdgeLabelRenderer>
+          <div
+            className={`lf-edge-label lf-rf-edge-label ${isBack ? 'reject' : ''}`}
+            style={{ transform: `translate(-50%, -50%) translate(${midX}px, ${midY}px)` }}
+          >
+            {labelText}
+          </div>
+        </EdgeLabelRenderer>
+      ) : null}
+    </>
   );
 }
 
-function mergeCaseNodesPreservingMeasured<T extends Record<string, unknown>>(
-  prev: readonly Node<T>[],
-  next: readonly Node<T>[],
-): Array<Node<T>> {
+function mergeCaseNodesPreservingMeasured(
+  prev: readonly Node<AnyCaseCanvasNodeData>[],
+  next: readonly Node<AnyCaseCanvasNodeData>[],
+): Array<Node<AnyCaseCanvasNodeData>> {
   const prevById = new Map(prev.map((n) => [n.id, n]));
   return next.map((n) => {
     const old = prevById.get(n.id);
     if (!old) return n;
+    const oldExpanded = old.data.kindTag === 'caseNode' ? old.data.isExpanded : false;
+    const newExpanded = n.data.kindTag === 'caseNode' ? n.data.isExpanded : false;
+    if (old.type !== n.type || oldExpanded !== newExpanded) {
+      return n;
+    }
     return {
       ...n,
       ...(old.measured !== undefined ? { measured: old.measured } : {}),
@@ -373,30 +805,44 @@ function mergeCaseNodesPreservingMeasured<T extends Record<string, unknown>>(
   });
 }
 
-const CASE_NODE_TYPES = { caseNode: CaseTopologyRfNode };
+const CASE_NODE_TYPES = {
+  caseNode: CaseTopologyRfNode,
+  subflowNode: CaseSubflowRfNode,
+};
 const CASE_EDGE_TYPES = { orthogonal: CaseOrthogonalEdge };
 
 function estimateCaseBoxSize(
   node: CaseNode,
   isExpanded: boolean,
-  stepCount: number,
+  subLayout?: SubflowLayoutSnapshot | null,
 ): { width: number; height: number } {
-  if (node.kind === 'work' && isExpanded) {
-    return { width: 278, height: Math.max(210, 150 + Math.max(1, stepCount) * 32) };
+  if (node.kind === 'work' && isExpanded && subLayout) {
+    return { width: subLayout.containerWidth, height: subLayout.containerHeight };
   }
-  return { width: 248, height: node.kind === 'work' && node.workId ? 132 : 108 };
+  if (node.kind === 'work' && isExpanded) {
+    return { width: 380, height: 220 };
+  }
+  return { width: 256, height: node.kind === 'work' && (node.workId || node.flowId) ? 136 : 110 };
 }
 
 function collectCaseMeasured(
-  instance: ReactFlowInstance<Node<CaseRfNodeData>, Edge<CaseRfEdgeData>> | null,
+  instance: ReactFlowInstance<Node<AnyCaseCanvasNodeData>, Edge<CaseRfEdgeData>> | null,
   nodeInputs: readonly GenericGraphNodeInput[],
+  expandedWorkNodeId: string | null,
 ): Map<string, NodeGeometry> {
   const map = new Map<string, NodeGeometry>();
   if (!instance) return map;
   for (const n of nodeInputs) {
+    if (n.id === expandedWorkNodeId) continue;
     const internal = instance.getInternalNode(n.id);
     const m = internal?.measured;
     if (!internal || !m?.width || !m?.height) continue;
+    if (
+      (n.defaultWidth && Math.abs(m.width - n.defaultWidth) > 80) ||
+      (n.defaultHeight && Math.abs(m.height - n.defaultHeight) > 80)
+    ) {
+      continue;
+    }
     const hb = internal.internals?.handleBounds;
     const toBox = (
       list?: readonly { id?: string | null; x: number; y: number; width: number; height: number }[] | null,
@@ -415,26 +861,34 @@ export function CaseTopologyCanvas({
   nodes,
   edges,
   expandedWorkNodeId,
-  expandedWorkState,
+  workStatesById,
+  flows = EMPTY_FLOWS,
+  agents = EMPTY_AGENTS,
   selectedNodeId,
+  selectedSubNode = null,
   multiSelectedIds,
   manualDrag,
   showArchived,
   manualPositions,
   mountedWorkIds,
+  branchByWorkId,
   allChildWorksCompleted = false,
   onSelectNode,
+  onSelectSubNode,
+  onDoubleClickCaseNode,
+  onDoubleClickSubNode,
+  onApproveSubGate,
+  onRejectSubGate,
   onToggleMultiSelect,
   onToggleExpandWork,
-  onOpenChildWorkStage,
   onOpenWorkDiff,
   onAddChildBranch,
   onConnectWire,
   onManualPositionsChange,
   onResetManualLayout,
 }: CaseTopologyCanvasProps) {
-  const rfRef = useRef<ReactFlowInstance<Node<CaseRfNodeData>, Edge<CaseRfEdgeData>> | null>(null);
-  const [rfNodes, setRfNodes, onRfNodesChange] = useNodesState<Node<CaseRfNodeData>>([]);
+  const rfRef = useRef<ReactFlowInstance<Node<AnyCaseCanvasNodeData>, Edge<CaseRfEdgeData>> | null>(null);
+  const [rfNodes, setRfNodes, onRfNodesChange] = useNodesState<Node<AnyCaseCanvasNodeData>>([]);
   const [rfEdges, setRfEdges] = useState<Array<Edge<CaseRfEdgeData>>>([]);
   const [layouting, setLayouting] = useState(false);
   const [addMenu, setAddMenu] = useState<{
@@ -445,19 +899,25 @@ export function CaseTopologyCanvas({
 
   const positionsRef = useRef<Record<string, { x: number; y: number }>>({});
   const routesRef = useRef<Record<string, EdgeRoute | undefined>>({});
+  const subLayoutRef = useRef<SubflowLayoutSnapshot | null>(null);
   const layoutSeqRef = useRef(0);
   const lastTopoKeyRef = useRef('');
+
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id as string, a])), [agents]);
+
   const callbacksRef = useRef({
     onToggleMultiSelect,
     onToggleExpandWork,
-    onOpenChildWorkStage,
     onOpenWorkDiff,
+    onApproveSubGate,
+    onRejectSubGate,
   });
   callbacksRef.current = {
     onToggleMultiSelect,
     onToggleExpandWork,
-    onOpenChildWorkStage,
     onOpenWorkDiff,
+    onApproveSubGate,
+    onRejectSubGate,
   };
   const stableToggleMultiSelect = useCallback(
     (nodeId: CaseNodeId, checked: boolean) => callbacksRef.current.onToggleMultiSelect(nodeId, checked),
@@ -467,15 +927,20 @@ export function CaseTopologyCanvas({
     (nodeId: string) => callbacksRef.current.onToggleExpandWork(nodeId),
     [],
   );
-  const stableOpenChildWorkStage = useCallback(
-    (workId: WorkState['id']) => callbacksRef.current.onOpenChildWorkStage?.(workId),
-    [],
-  );
   const stableOpenWorkDiff = useCallback(
     (nodeId: CaseNodeId, workId: WorkState['id']) => callbacksRef.current.onOpenWorkDiff?.(nodeId, workId),
     [],
   );
-  const canOpenChildWorkStage = Boolean(onOpenChildWorkStage);
+  const stableApproveSubGate = useCallback(
+    (workId: WorkId, nodeId: string, attempt: number) =>
+      callbacksRef.current.onApproveSubGate?.(workId, nodeId, attempt),
+    [],
+  );
+  const stableRejectSubGate = useCallback(
+    (workId: WorkId, nodeId: string, attempt: number, reason: string, targetNodeId?: string) =>
+      callbacksRef.current.onRejectSubGate?.(workId, nodeId, attempt, reason, targetNodeId),
+    [],
+  );
   const canOpenWorkDiff = Boolean(onOpenWorkDiff);
 
   useEffect(() => {
@@ -508,35 +973,73 @@ export function CaseTopologyCanvas({
     [visibleNodes, edges, visibleIds],
   );
 
-  const graphInputs = useMemo(() => {
-    const gNodes: GenericGraphNodeInput[] = visibleNodes.map((n) => {
-      const isExp = n.kind === 'work' && expandedWorkNodeId === n.id;
-      const stepCount = isExp ? (expandedWorkState?.plan.nodes.length ?? 0) : 0;
-      const sz = estimateCaseBoxSize(n, isExp, stepCount);
-      return {
-        id: n.id,
-        defaultWidth: sz.width,
-        defaultHeight: sz.height,
-        sourceHandleIds: ['out'],
-        targetHandleIds: n.kind === 'root' ? [] : ['in'],
-      };
-    });
-    const gEdges: GenericGraphEdgeInput[] = renderEdges.map((e) => ({
-      id: e.id,
-      source: e.from,
-      sourceHandle: 'out',
-      target: e.to,
-      targetHandle: 'in',
-      ...(e.kind === 'wait_blocks' ? { label: '阻塞' } : e.kind === 'join' ? { label: '汇合' } : {}),
-    }));
-    return { gNodes, gEdges };
-  }, [visibleNodes, renderEdges, expandedWorkNodeId, expandedWorkState]);
+  const expandedCaseNode = useMemo(
+    () =>
+      expandedWorkNodeId
+        ? (visibleNodes.find((n) => n.id === expandedWorkNodeId && n.kind === 'work') ?? null)
+        : null,
+    [visibleNodes, expandedWorkNodeId],
+  );
+
+  const expandedSubGraph = useMemo(
+    () => (expandedCaseNode ? resolveSubflowGraph(expandedCaseNode, workStatesById, flows) : null),
+    [expandedCaseNode, workStatesById, flows],
+  );
+
+  const syncSubLayout = useMemo(() => {
+    if (!expandedCaseNode || !expandedSubGraph) return null;
+    return computeSyncSubflowLayout(expandedCaseNode.id, expandedSubGraph);
+  }, [expandedCaseNode, expandedSubGraph]);
+
+  const activeSubLayout = useMemo(() => {
+    if (!expandedCaseNode || !expandedSubGraph) return null;
+    if (
+      subLayoutRef.current &&
+      subLayoutRef.current.caseNodeId === expandedCaseNode.id &&
+      expandedSubGraph.nodes.every((sn) => subLayoutRef.current!.positions[sn.id] !== undefined)
+    ) {
+      return subLayoutRef.current;
+    }
+    return syncSubLayout;
+  }, [expandedCaseNode, expandedSubGraph, syncSubLayout]);
+
+  const buildOuterInputs = useCallback(
+    (subSnap: SubflowLayoutSnapshot | null) => {
+      const gNodes: GenericGraphNodeInput[] = visibleNodes.map((n) => {
+        const isExp = n.kind === 'work' && expandedCaseNode?.id === n.id;
+        const sz = estimateCaseBoxSize(n, isExp, isExp ? subSnap : null);
+        return {
+          id: n.id,
+          defaultWidth: sz.width,
+          defaultHeight: sz.height,
+          sourceHandleIds: ['out'],
+          targetHandleIds: n.kind === 'root' ? [] : ['in'],
+        };
+      });
+      const gEdges: GenericGraphEdgeInput[] = renderEdges.map((e) => ({
+        id: e.id,
+        source: e.from,
+        sourceHandle: 'out',
+        target: e.to,
+        targetHandle: 'in',
+        ...(e.kind === 'wait_blocks' ? { label: '阻塞' } : e.kind === 'join' ? { label: '汇合' } : {}),
+      }));
+      return { gNodes, gEdges };
+    },
+    [visibleNodes, renderEdges, expandedCaseNode],
+  );
 
   const topologyKey = useMemo(() => {
-    const np = graphInputs.gNodes.map((n) => `${n.id}:${n.defaultWidth}x${n.defaultHeight}`).join(',');
-    const ep = graphInputs.gEdges.map((e) => `${e.id}:${e.source}->${e.target}`).join(',');
-    return `${np}|${ep}`;
-  }, [graphInputs]);
+    const np = visibleNodes
+      .map((n) => `${n.id}:${n.kind}:${expandedCaseNode?.id === n.id ? 'exp' : 'col'}`)
+      .join(',');
+    const ep = renderEdges.map((e) => `${e.id}:${e.from}->${e.to}`).join(',');
+    const subNp = expandedSubGraph ? expandedSubGraph.nodes.map((sn) => `${sn.id}:${sn.kind}`).join(',') : '';
+    const subEp = expandedSubGraph
+      ? expandedSubGraph.edges.map((se) => `${se.from}->${se.to}:${Boolean(se.back)}`).join(',')
+      : '';
+    return `${np}|${ep}|${subNp}|${subEp}`;
+  }, [visibleNodes, renderEdges, expandedCaseNode, expandedSubGraph]);
 
   const handleOpenAddMenu = useCallback((nodeId: CaseNodeId, anchorRect: DOMRect) => {
     const menuWidth = 176;
@@ -551,33 +1054,51 @@ export function CaseTopologyCanvas({
     (
       posMap: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
       routeMap: Readonly<Record<string, EdgeRoute | undefined>>,
+      subSnap: SubflowLayoutSnapshot | null,
     ) => {
-      const syncFallback = layoutGenericGraphSync(graphInputs.gNodes, graphInputs.gEdges).positions;
-      const nextNodes: Array<Node<CaseRfNodeData>> = visibleNodes.map((node) => {
-        const isExpanded = node.kind === 'work' && expandedWorkNodeId === node.id;
+      const outerInputs = buildOuterInputs(subSnap);
+      const syncFallback = layoutGenericGraphSync(outerInputs.gNodes, outerInputs.gEdges).positions;
+
+      const caseNodesOut: Array<Node<AnyCaseCanvasNodeData>> = [];
+      const subNodesOut: Array<Node<AnyCaseCanvasNodeData>> = [];
+      const containerPosById = new Map<string, { readonly x: number; readonly y: number }>();
+
+      for (const node of visibleNodes) {
+        const isExpanded = node.kind === 'work' && expandedCaseNode?.id === node.id;
         const customPos = manualDrag ? manualPositions[node.id] : undefined;
         const pos = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
-        return {
+        containerPosById.set(node.id, pos);
+        const branchSummary = node.kind === 'work' && node.workId ? branchByWorkId?.[node.workId] : undefined;
+
+        caseNodesOut.push({
           id: node.id,
           type: 'caseNode',
           position: { x: pos.x, y: pos.y },
-          selected: selectedNodeId === node.id,
+          selected: selectedNodeId === node.id && !selectedSubNode,
           draggable: manualDrag,
+          zIndex: isExpanded ? 1 : 4,
           data: {
+            kindTag: 'caseNode',
             node,
             isExpanded,
-            expandedWorkState: isExpanded ? expandedWorkState : null,
+            ...(isExpanded && subSnap
+              ? { containerWidth: subSnap.containerWidth, containerHeight: subSnap.containerHeight }
+              : {}),
+            subflowNodeCount: isExpanded && expandedSubGraph ? expandedSubGraph.nodes.length : 0,
+            isBlueprintPreview: isExpanded && Boolean(expandedSubGraph?.isBlueprintPreview),
             isChecked: multiSelectedIds.includes(node.id),
-            hasMountedLease: Boolean(node.kind === 'work' && node.workId && mountedWorkIds?.has(node.workId)),
+            hasMountedLease: Boolean(
+              branchSummary || (node.kind === 'work' && node.workId && mountedWorkIds?.has(node.workId)),
+            ),
+            ...(branchSummary ? { branchSummary } : {}),
             rootSettlingHint: node.kind === 'root' && allChildWorksCompleted,
             onToggleMultiSelect: stableToggleMultiSelect,
             onToggleExpandWork: stableToggleExpandWork,
-            ...(canOpenChildWorkStage ? { onOpenChildWorkStage: stableOpenChildWorkStage } : {}),
             ...(canOpenWorkDiff ? { onOpenWorkDiff: stableOpenWorkDiff } : {}),
             onOpenAddMenu: handleOpenAddMenu,
           },
-        };
-      });
+        });
+      }
 
       const nextEdges: Array<Edge<CaseRfEdgeData>> = renderEdges.map((re) => {
         const isWaitEdge = re.kind === 'wait' || re.kind === 'wait_blocks';
@@ -598,6 +1119,7 @@ export function CaseTopologyCanvas({
           target: re.to,
           targetHandle: 'in',
           type: 'orthogonal',
+          zIndex: 0,
           markerEnd: {
             type: MarkerType.ArrowClosed,
             width: 14,
@@ -616,27 +1138,130 @@ export function CaseTopologyCanvas({
         };
       });
 
-      return { nextNodes, nextEdges };
+      if (expandedCaseNode && expandedSubGraph && subSnap && expandedSubGraph.nodes.length > 0) {
+        const ws = expandedSubGraph.workState;
+        const containerPos = containerPosById.get(expandedCaseNode.id) ?? { x: 36, y: 36 };
+        const offsetX = containerPos.x + SUBFLOW_PAD_X;
+        const offsetY = containerPos.y + SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP;
+
+        for (const innerNode of expandedSubGraph.nodes) {
+          const innerPos = subSnap.positions[innerNode.id] ?? { x: 0, y: 0 };
+          const rt = ws?.nodes[innerNode.id as never];
+          const status = rt?.status;
+          const agentRef = innerNode.executor?.kind === 'agent' ? innerNode.executor.agentRef : undefined;
+          const agentEntry = agentRef ? agentById.get(agentRef) : undefined;
+          let agentLabel = '模拟执行器';
+          if (innerNode.kind === 'start') agentLabel = '入口';
+          else if (innerNode.kind === 'end') agentLabel = '终点';
+          else if (innerNode.kind === 'fork') agentLabel = '并行扇出';
+          else if (innerNode.kind === 'join') agentLabel = '分支汇合';
+          else if (innerNode.kind === 'gate') agentLabel = '人工验收 Gate';
+          else if (innerNode.kind === 'task') {
+            agentLabel =
+              innerNode.executor?.kind === 'agent'
+                ? `${agentEntry?.config?.name ?? agentRef ?? '智能体'}`
+                : innerNode.executor?.kind === 'sys_op'
+                  ? `sys_op: ${innerNode.executor.op}`
+                  : '模拟执行器';
+          }
+
+          const rejectTargets =
+            innerNode.kind === 'gate'
+              ? expandedSubGraph.edges
+                  .filter((e) => e.from === innerNode.id && e.back?.kind === 'reject')
+                  .map((e) => expandedSubGraph.nodes.find((n) => n.id === e.to))
+                  .filter((n): n is SubflowNodeLike => Boolean(n))
+              : [];
+
+          const isSubSelected =
+            selectedSubNode?.caseNodeId === expandedCaseNode.id && selectedSubNode.nodeId === innerNode.id;
+
+          subNodesOut.push({
+            id: subNodeRfId(expandedCaseNode.id, innerNode.id),
+            type: 'subflowNode',
+            parentId: expandedCaseNode.id,
+            extent: 'parent',
+            draggable: false,
+            zIndex: 10,
+            selected: isSubSelected,
+            position: {
+              x: SUBFLOW_PAD_X + innerPos.x,
+              y: SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + innerPos.y,
+            },
+            data: {
+              kindTag: 'subflowNode',
+              caseNodeId: expandedCaseNode.id,
+              workState: ws,
+              innerNode,
+              ...(status !== undefined ? { status } : {}),
+              ...(rt && rt.attempt > 0 ? { attempt: rt.attempt } : {}),
+              agentLabel,
+              rejectTargets,
+              onApproveSubGate: stableApproveSubGate,
+              onRejectSubGate: stableRejectSubGate,
+            },
+          });
+        }
+
+        const { gEdges } = buildSubflowInputs(expandedSubGraph);
+        for (const ge of gEdges) {
+          const srcRt = ws?.nodes[ge.source as never];
+          const isWalked = Boolean(srcRt && (srcRt.status === 'completed' || srcRt.status === 'running'));
+          const stroke = ge.loopback ? 'var(--danger)' : isWalked ? 'var(--ok)' : 'var(--edge-default)';
+          const translatedRoute = translateEdgeRoute(subSnap.routes[ge.id], offsetX, offsetY);
+          nextEdges.push({
+            id: subEdgeRfId(expandedCaseNode.id, ge.id),
+            source: subNodeRfId(expandedCaseNode.id, ge.source),
+            sourceHandle: ge.sourceHandle ?? 'out',
+            target: subNodeRfId(expandedCaseNode.id, ge.target),
+            targetHandle: ge.targetHandle ?? 'in',
+            type: 'orthogonal',
+            zIndex: 5,
+            animated: Boolean(srcRt?.status === 'running' && !ge.loopback),
+            markerEnd: {
+              type: MarkerType.ArrowClosed,
+              width: 13,
+              height: 13,
+              color: stroke,
+            },
+            style: {
+              stroke,
+              strokeWidth: isWalked ? 2 : 1.5,
+              ...(ge.loopback ? { strokeDasharray: '5 4' } : {}),
+            },
+            data: {
+              ...(translatedRoute ? { route: translatedRoute } : {}),
+              isBack: Boolean(ge.loopback),
+              ...(ge.label ? { label: ge.label } : {}),
+            },
+          });
+        }
+      }
+
+      return { nextNodes: [...caseNodesOut, ...subNodesOut], nextEdges };
     },
     [
-      graphInputs,
+      buildOuterInputs,
       visibleNodes,
-      renderEdges,
-      expandedWorkNodeId,
-      expandedWorkState,
+      expandedCaseNode,
+      expandedSubGraph,
       manualDrag,
       manualPositions,
       selectedNodeId,
+      selectedSubNode,
       multiSelectedIds,
       mountedWorkIds,
+      branchByWorkId,
       allChildWorksCompleted,
       stableToggleMultiSelect,
       stableToggleExpandWork,
-      canOpenChildWorkStage,
-      stableOpenChildWorkStage,
       canOpenWorkDiff,
       stableOpenWorkDiff,
       handleOpenAddMenu,
+      renderEdges,
+      agentById,
+      stableApproveSubGate,
+      stableRejectSubGate,
     ],
   );
 
@@ -645,15 +1270,44 @@ export function CaseTopologyCanvas({
       const seq = ++layoutSeqRef.current;
       setLayouting(true);
       try {
-        const measured = collectCaseMeasured(rfRef.current, graphInputs.gNodes);
-        const laid = await layoutGenericGraphWithElk(graphInputs.gNodes, graphInputs.gEdges, getCaseElk(), {
+        let nextSubSnap: SubflowLayoutSnapshot | null = null;
+        if (expandedCaseNode && expandedSubGraph) {
+          if (expandedSubGraph.nodes.length > 0) {
+            const { gNodes, gEdges } = buildSubflowInputs(expandedSubGraph);
+            const subLaid = await layoutGenericGraphWithElk(gNodes, gEdges, getCaseElk(), {
+              origin: 0,
+              layoutOptions: SUBFLOW_ELK_OPTIONS,
+              measureLabel: estimateLabelSize,
+            });
+            if (seq !== layoutSeqRef.current) return;
+            const bw = subLaid.bounds?.width ?? 320;
+            const bh = subLaid.bounds?.height ?? 120;
+            nextSubSnap = {
+              caseNodeId: expandedCaseNode.id,
+              containerWidth: Math.max(380, Math.ceil(bw + SUBFLOW_PAD_X * 2)),
+              containerHeight: Math.max(
+                210,
+                Math.ceil(SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM),
+              ),
+              positions: subLaid.positions,
+              routes: subLaid.routes,
+            };
+          } else {
+            nextSubSnap = computeSyncSubflowLayout(expandedCaseNode.id, expandedSubGraph);
+          }
+        }
+        subLayoutRef.current = nextSubSnap;
+
+        const outerInputs = buildOuterInputs(nextSubSnap);
+        const measured = collectCaseMeasured(rfRef.current, outerInputs.gNodes, expandedCaseNode?.id ?? null);
+        const laid = await layoutGenericGraphWithElk(outerInputs.gNodes, outerInputs.gEdges, getCaseElk(), {
           measured,
           measureLabel: estimateLabelSize,
         });
         if (seq !== layoutSeqRef.current) return;
         positionsRef.current = laid.positions;
         routesRef.current = laid.routes;
-        const { nextNodes, nextEdges } = buildRfElements(laid.positions, laid.routes);
+        const { nextNodes, nextEdges } = buildRfElements(laid.positions, laid.routes, nextSubSnap);
         setRfNodes((prev) => mergeCaseNodesPreservingMeasured(prev, nextNodes));
         setRfEdges(nextEdges);
         if (fitAfter) {
@@ -671,27 +1325,35 @@ export function CaseTopologyCanvas({
         if (seq === layoutSeqRef.current) setLayouting(false);
       }
     },
-    [graphInputs, buildRfElements, setRfNodes],
+    [expandedCaseNode, expandedSubGraph, buildOuterInputs, buildRfElements, setRfNodes],
   );
 
+  const runElkLayoutRef = useRef(runElkLayout);
+  runElkLayoutRef.current = runElkLayout;
+
   useEffect(() => {
-    const { nextNodes, nextEdges } = buildRfElements(positionsRef.current, routesRef.current);
+    const { nextNodes, nextEdges } = buildRfElements(
+      positionsRef.current,
+      routesRef.current,
+      activeSubLayout,
+    );
     setRfNodes((prev) => mergeCaseNodesPreservingMeasured(prev, nextNodes));
     setRfEdges(nextEdges);
-    if (topologyKey !== lastTopoKeyRef.current) {
-      lastTopoKeyRef.current = topologyKey;
-      const timer = window.setTimeout(() => {
-        void runElkLayout(true);
-      }, 35);
-      return () => window.clearTimeout(timer);
-    }
-    return undefined;
-  }, [topologyKey, buildRfElements, runElkLayout, setRfNodes]);
+  }, [activeSubLayout, buildRfElements, setRfNodes]);
 
-  const handleNodesChange: OnNodesChange<Node<CaseRfNodeData>> = useCallback(
+  useEffect(() => {
+    if (topologyKey === lastTopoKeyRef.current) return undefined;
+    const timer = window.setTimeout(() => {
+      lastTopoKeyRef.current = topologyKey;
+      void runElkLayoutRef.current(true);
+    }, 35);
+    return () => window.clearTimeout(timer);
+  }, [topologyKey]);
+
+  const handleNodesChange: OnNodesChange<Node<AnyCaseCanvasNodeData>> = useCallback(
     (changes) => {
       for (const ch of changes) {
-        if (ch.type === 'position' && ch.position) {
+        if (ch.type === 'position' && ch.position && !ch.id.includes('::sub::')) {
           positionsRef.current = { ...positionsRef.current, [ch.id]: ch.position };
           const cleaned: Record<string, EdgeRoute | undefined> = { ...routesRef.current };
           for (const key of Object.keys(cleaned)) {
@@ -713,6 +1375,7 @@ export function CaseTopologyCanvas({
   const handleConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target || conn.source === conn.target) return;
+      if (conn.source.includes('::sub::') || conn.target.includes('::sub::')) return;
       void onConnectWire(conn.source as CaseNodeId, conn.target as CaseNodeId);
     },
     [onConnectWire],
@@ -721,6 +1384,9 @@ export function CaseTopologyCanvas({
   return (
     <div className="case-rf-root" data-testid="canvas-stage">
       <div className="case-rf-floating-controls">
+        <span className="muted canvas-interaction-hint" data-testid="canvas-interaction-hint">
+          单击选中 · 双击节点查看对话
+        </span>
         <button
           type="button"
           data-testid="case-auto-layout-btn"
@@ -741,32 +1407,68 @@ export function CaseTopologyCanvas({
         </button>
       </div>
 
-      <ReactFlow<Node<CaseRfNodeData>, Edge<CaseRfEdgeData>>
-        nodes={rfNodes}
-        edges={rfEdges}
-        nodeTypes={CASE_NODE_TYPES}
-        edgeTypes={CASE_EDGE_TYPES}
-        onInit={(inst) => {
-          rfRef.current = inst;
-          window.setTimeout(() => void runElkLayout(true), 60);
-        }}
-        onNodesChange={handleNodesChange}
-        onConnect={handleConnect}
-        onNodeClick={(_ev, node) => onSelectNode(node.id)}
-        onNodeDragStop={handleNodeDragStop}
-        onPaneClick={() => onSelectNode(null)}
-        nodesDraggable={manualDrag}
-        nodesConnectable
-        elementsSelectable
-        fitView
-        fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
-        minZoom={0.18}
-        maxZoom={1.6}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background gap={18} size={1} color="var(--grid-dot)" />
-        <Controls showInteractive={false} position="bottom-left" />
-      </ReactFlow>
+      <div className="case-rf-stage">
+        <ReactFlow<Node<AnyCaseCanvasNodeData>, Edge<CaseRfEdgeData>>
+          nodes={rfNodes}
+          edges={rfEdges}
+          nodeTypes={CASE_NODE_TYPES}
+          edgeTypes={CASE_EDGE_TYPES}
+          onInit={(inst) => {
+            rfRef.current = inst;
+            window.setTimeout(() => void runElkLayoutRef.current(true), 60);
+          }}
+          onNodesChange={handleNodesChange}
+          onConnect={handleConnect}
+          onNodeClick={(_ev, node) => {
+            if (node.data.kindTag === 'subflowNode') {
+              const sub = node.data;
+              onSelectNode(sub.caseNodeId);
+              onSelectSubNode?.({
+                caseNodeId: sub.caseNodeId,
+                ...(sub.workState ? { workId: sub.workState.id } : {}),
+                nodeId: sub.innerNode.id,
+              });
+            } else {
+              onSelectSubNode?.(null);
+              onSelectNode(node.id);
+            }
+          }}
+          onNodeDoubleClick={(ev, node) => {
+            if ((ev.target as HTMLElement | null)?.closest('button, input, select, textarea, label')) {
+              return;
+            }
+            if (node.data.kindTag === 'subflowNode') {
+              const sub = node.data;
+              if (sub.innerNode.kind === 'task' || sub.innerNode.kind === 'gate') {
+                onDoubleClickSubNode?.({
+                  caseNodeId: sub.caseNodeId,
+                  ...(sub.workState ? { workId: sub.workState.id } : {}),
+                  nodeId: sub.innerNode.id,
+                });
+              }
+            } else {
+              onDoubleClickCaseNode?.(node.id as CaseNodeId);
+            }
+          }}
+          onNodeDragStop={handleNodeDragStop}
+          onPaneClick={() => {
+            onSelectSubNode?.(null);
+            onSelectNode(null);
+          }}
+          nodesDraggable={manualDrag}
+          nodesConnectable
+          elementsSelectable
+          zoomOnDoubleClick={false}
+          fitView
+          fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
+          minZoom={0.18}
+          maxZoom={1.6}
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background gap={18} size={1} color="var(--grid-dot)" />
+          <Controls showInteractive={false} position="bottom-left" />
+        </ReactFlow>
+      </div>
 
       {addMenu && (
         <div

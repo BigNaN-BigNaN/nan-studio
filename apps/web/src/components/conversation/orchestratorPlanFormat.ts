@@ -148,13 +148,13 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       return { kind, icon: '✓', label: '采纳草稿', title: workId };
     }
     case 'suggest_land': {
-      const leaseId = asNonEmptyString(step['leaseId']) ?? '租约';
+      const target = asNonEmptyString(step['leaseId']) ?? '工作分支';
       return {
         kind,
         icon: '🚀',
-        label: '建议合回',
-        title: leaseId,
-        detail: '需由你在「变更/门禁」抽屉中显式确认合回',
+        label: '建议合并分支',
+        title: target,
+        detail: '需由你在分支操作条或「分支对比」视图中显式确认合并',
       };
     }
     case 'request_human': {

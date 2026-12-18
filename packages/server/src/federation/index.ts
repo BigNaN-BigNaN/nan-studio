@@ -212,7 +212,8 @@ export class HubFederationService {
   private projectLocalLeases(): readonly FederatedLeaseFlagSummary[] {
     return this.opts.engine.host.listLeases().map((l) => {
       const full = this.opts.engine.host.getLease(l.id);
-      const ownerId = l.owner.kind === 'work' ? l.owner.workId : l.owner.runId;
+      const ownerId =
+        l.owner.kind === 'work' ? l.owner.workId : l.owner.kind === 'run' ? l.owner.runId : l.owner.caseId;
       const dirty = Boolean(
         l.dirty || full?.mount?.carried || l.status === 'conflict' || l.status === 'blocked',
       );

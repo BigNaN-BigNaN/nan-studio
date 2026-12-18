@@ -287,7 +287,9 @@ export class AggregateHost {
       }
       case 'lease': {
         const mb = this.getOrCreateLeaseMailbox(parsed.id as LeaseId);
-        return mb.enqueueCommand(routed.command as never);
+        return mb.enqueueCommand(routed.command as never, async (cmd) =>
+          this.preprocessLeaseCommand(mb.getState(), cmd as LeaseCommand),
+        );
       }
       case 'case': {
         const mb = this.getOrCreateCaseMailbox(parsed.id as CaseId);
@@ -296,6 +298,204 @@ export class AggregateHost {
       case 'locks':
         return err(makeError('INVALID_COMMAND_PAYLOAD', 'locks stream does not accept client commands'));
     }
+  }
+
+  private findCaseIdForWork(workId: WorkId): CaseId | undefined {
+    const linked = this.caseWorkLinks.get(workId)?.caseId;
+    if (linked) return linked;
+    for (const [cid, mb] of this.caseMailboxes.entries()) {
+      const st = mb.getState();
+      if (st.lastSeq === 0) continue;
+      if (
+        st.workIds.includes(workId) ||
+        st.nodes.some(
+          (n) =>
+            (n.kind === 'work' && n.workId === workId) || (n.kind === 'join' && n.integrateWorkId === workId),
+        )
+      ) {
+        return cid;
+      }
+    }
+    return undefined;
+  }
+
+  private findActiveCaseLease(caseId: CaseId, workspaceId?: WorkspaceId): LeaseState | undefined {
+    for (const mb of this.leaseMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq === 0 || st.status === 'released') continue;
+      if (st.owner.kind === 'case' && st.owner.caseId === caseId) {
+        if (!workspaceId || st.workspaceId === workspaceId) {
+          return st;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private async validateTargetBranchExists(
+    workspaceId: WorkspaceId,
+    branchName: string,
+  ): Promise<Result<void, StudioError>> {
+    const ops = this.ports.workspaceOps;
+    if (!ops?.listBranches) return ok(undefined);
+    const res = await ops.listBranches(workspaceId);
+    if (!res.ok) return ok(undefined);
+    if (res.value.branches.length === 0) return ok(undefined);
+    const exists = res.value.branches.some((b) => b.name === branchName);
+    if (!exists) {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', `目标分支 "${branchName}" 在当前仓库中不存在`));
+    }
+    return ok(undefined);
+  }
+
+  private async preprocessLeaseCommand(
+    state: LeaseState,
+    cmd: LeaseCommand,
+  ): Promise<Result<LeaseCommand, StudioError>> {
+    if (cmd.type === 'lease.mount') {
+      const requestedTarget = cmd.targetBranch?.trim() || undefined;
+      if (cmd.owner.kind === 'case') {
+        const existing = this.findActiveCaseLease(cmd.owner.caseId, cmd.workspaceId);
+        if (existing) {
+          return err(makeError('LEASE_ALREADY_EXISTS', '该规划图已拉取工作分支，请勿重复拉取'));
+        }
+        if (requestedTarget) {
+          const v = await this.validateTargetBranchExists(cmd.workspaceId, requestedTarget);
+          if (!v.ok) return v;
+        }
+        return ok({
+          ...cmd,
+          ...(requestedTarget ? { targetBranch: requestedTarget } : {}),
+          targetBranchLocked: false,
+        });
+      }
+
+      if (cmd.owner.kind === 'work') {
+        const parentCaseId = this.findCaseIdForWork(cmd.owner.workId);
+        const parentCaseLease = parentCaseId
+          ? this.findActiveCaseLease(parentCaseId, cmd.workspaceId)
+          : undefined;
+
+        if (parentCaseLease) {
+          if (parentCaseLease.status !== 'mounted') {
+            return err(makeError('INVALID_STATE_TRANSITION', '父规划图工作分支尚未准备就绪，请稍后再试'));
+          }
+          const parentBranch = parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch;
+          if (!parentBranch) {
+            return err(makeError('INVALID_STATE_TRANSITION', '父规划图工作分支信息不完整'));
+          }
+          if (requestedTarget && requestedTarget !== parentBranch) {
+            return err(
+              makeError(
+                'TARGET_BRANCH_LOCKED',
+                `该轻度流隶属于已拉取分支的规划图，目标分支锁定为父规划图分支 "${parentBranch}"，禁止越级修改目标分支`,
+              ),
+            );
+          }
+          return ok({
+            ...cmd,
+            parent: cmd.parent ?? {
+              leaseId: parentCaseLease.id,
+              forkId: asNodeId('case'),
+              branch: parentBranch,
+            },
+            parentBranch,
+            targetBranch: parentBranch,
+            targetBranchLocked: true,
+          });
+        }
+      }
+
+      if (requestedTarget) {
+        const v = await this.validateTargetBranchExists(cmd.workspaceId, requestedTarget);
+        if (!v.ok) return v;
+      }
+      return ok({
+        ...cmd,
+        ...(requestedTarget ? { targetBranch: requestedTarget } : {}),
+        targetBranchLocked: cmd.targetBranchLocked ?? Boolean(cmd.parent),
+      });
+    }
+
+    if (cmd.type === 'lease.set_target_branch') {
+      if (state.lastSeq === 0) return ok(cmd);
+      if (state.targetBranchLocked) {
+        const lockedTo = state.parentBranch ?? state.targetBranch ?? '';
+        return err(
+          makeError(
+            'TARGET_BRANCH_LOCKED',
+            `目标分支已锁定为父规划图分支 "${lockedTo}"，子轻度流禁止修改目标分支`,
+          ),
+        );
+      }
+      if (state.owner.kind === 'work') {
+        const parentCaseId = this.findCaseIdForWork(state.owner.workId);
+        const parentCaseLease = parentCaseId
+          ? this.findActiveCaseLease(parentCaseId, state.workspaceId)
+          : undefined;
+        if (parentCaseLease) {
+          const parentBranch =
+            parentCaseLease.branchName ?? parentCaseLease.mount?.repos[0]?.branch ?? state.targetBranch ?? '';
+          return err(
+            makeError(
+              'TARGET_BRANCH_LOCKED',
+              `目标分支已锁定为父规划图分支 "${parentBranch}"，子轻度流禁止修改目标分支`,
+            ),
+          );
+        }
+      }
+      const nextTarget = cmd.targetBranch.trim();
+      if (!nextTarget) {
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '目标分支名称不能为空'));
+      }
+      if (nextTarget === state.branchName) {
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '目标分支不能与当前工作分支相同'));
+      }
+      const v = await this.validateTargetBranchExists(state.workspaceId, nextTarget);
+      if (!v.ok) return v;
+      return ok({ ...cmd, targetBranch: nextTarget });
+    }
+
+    if (cmd.type === 'lease.land') {
+      if (state.lastSeq > 0 && state.owner.kind === 'case') {
+        const caseId = state.owner.caseId;
+        for (const lmb of this.leaseMailboxes.values()) {
+          const lst = lmb.getState();
+          if (
+            lst.lastSeq > 0 &&
+            lst.status !== 'released' &&
+            lst.owner.kind === 'work' &&
+            this.findCaseIdForWork(lst.owner.workId) === caseId
+          ) {
+            return err(
+              makeError(
+                'ISOLATION_SWITCH_BLOCKED',
+                '规划图下仍有未合并或未丢弃的子轻度流分支，请先处理子分支后再合并规划图分支',
+              ),
+            );
+          }
+        }
+      }
+      if (cmd.targetBranch !== undefined) {
+        const requested = cmd.targetBranch.trim();
+        if (state.targetBranchLocked && state.targetBranch && requested !== state.targetBranch) {
+          const lockedTo = state.parentBranch ?? state.targetBranch;
+          return err(
+            makeError(
+              'TARGET_BRANCH_LOCKED',
+              `目标分支已锁定为父规划图分支 "${lockedTo}"，禁止越级合并到 "${requested}"`,
+            ),
+          );
+        }
+        if (!state.targetBranchLocked && requested) {
+          const v = await this.validateTargetBranchExists(state.workspaceId, requested);
+          if (!v.ok) return v;
+        }
+      }
+      return ok(cmd);
+    }
+
+    return ok(cmd);
   }
 
   private async preprocessWorkCreate(
@@ -382,10 +582,26 @@ export class AggregateHost {
       agents,
     };
 
+    const parentCaseId = cmd.workId ? this.findCaseIdForWork(cmd.workId) : undefined;
+    const finalPlan =
+      parentCaseId !== undefined
+        ? {
+            ...compiled.value,
+            nodes: compiled.value.nodes.map((n) => {
+              if (n.kind !== 'task') return n;
+              const nodeWs = n.workspace ?? resolvedWsId;
+              if (!nodeWs) return n;
+              const parentCaseLease = this.findActiveCaseLease(parentCaseId, nodeWs);
+              if (!parentCaseLease) return n;
+              return { ...n, workspace: nodeWs, autoMount: true };
+            }),
+          }
+        : compiled.value;
+
     return ok({
       ...cmd,
       ...(resolvedWsId !== undefined ? { workspaceId: resolvedWsId } : {}),
-      plan: compiled.value,
+      plan: finalPlan,
       planSource,
       definitions,
       workspaces,
@@ -778,13 +994,22 @@ export class AggregateHost {
 
       case 'mount_lease': {
         const leaseId = this.ports.ids.next('lease');
-        await this.getOrCreateLeaseMailbox(leaseId).enqueueCommand({
+        const res = await this.dispatch({
           type: 'lease.mount',
           leaseId,
           owner: eff.owner,
           workspaceId: eff.workspaceId,
           ...(eff.parent ? { parent: eff.parent } : {}),
         });
+        if (!res.ok && eff.owner.kind === 'work') {
+          const ws = this.ports.compileEnv.getWorkspace(eff.workspaceId);
+          await this.getOrCreateWorkMailbox(eff.owner.workId).enqueueSignal({
+            type: 'workspace.bound',
+            workspaceId: eff.workspaceId,
+            leaseId: null,
+            cwd: ws?.rootPath ?? '.',
+          });
+        }
         return;
       }
 
@@ -1087,6 +1312,9 @@ export class AggregateHost {
             owner: leaseState.owner,
             workspaceId: eff.workspaceId,
             strategy: eff.strategy,
+            ...(leaseState.branchName ? { branchName: leaseState.branchName } : {}),
+            ...(leaseState.targetBranch ? { targetBranch: leaseState.targetBranch } : {}),
+            ...(leaseState.parentBranch ? { parentBranch: leaseState.parentBranch } : {}),
           });
           await mb.enqueueSignal(
             res.ok
@@ -1094,7 +1322,13 @@ export class AggregateHost {
               : { type: 'ws_op.mounted', ok: false, error: res.error },
           );
         } else if (eff.op === 'sync') {
-          const res = await ops.sync({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
+          const leaseState = mb.getState();
+          const res = await ops.sync({
+            leaseId: eff.leaseId,
+            workspaceId: eff.workspaceId,
+            ...(leaseState.targetBranch ? { targetBranch: leaseState.targetBranch } : {}),
+            ...(leaseState.mount ? { mount: leaseState.mount } : {}),
+          });
           await mb.enqueueSignal(
             res.ok
               ? { type: 'ws_op.synced', ok: true, mount: res.mount }
@@ -1105,11 +1339,23 @@ export class AggregateHost {
                   error: res.error,
                 },
           );
+        } else if (eff.op === 'update_target') {
+          if (eff.targetBranch) {
+            await ops.updateTargetBranch?.({
+              leaseId: eff.leaseId,
+              workspaceId: eff.workspaceId,
+              targetBranch: eff.targetBranch,
+            });
+          }
         } else if (eff.op === 'land') {
+          const leaseState = mb.getState();
+          const targetBranch = eff.targetBranch ?? leaseState.targetBranch;
           const res = await ops.land({
             leaseId: eff.leaseId,
             workspaceId: eff.workspaceId,
-            style: eff.style ?? 'squash',
+            style: eff.style ?? 'merge',
+            ...(targetBranch ? { targetBranch } : {}),
+            ...(leaseState.mount ? { mount: leaseState.mount } : {}),
             onRepoDone: (relPath) => {
               void mb.enqueueSignal({ type: 'ws_op.land_repo_done', relPath });
             },
@@ -1118,10 +1364,13 @@ export class AggregateHost {
         } else if (eff.op === 'abort_landing') {
           await ops.abortLanding({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
         } else if (eff.op === 'release') {
+          const leaseState = mb.getState();
           await ops.release({
             leaseId: eff.leaseId,
             workspaceId: eff.workspaceId,
-            dirty: eff.dirty ?? 'snapshot',
+            dirty: eff.dirty ?? 'discard',
+            ...(eff.deleteBranch !== undefined ? { deleteBranch: eff.deleteBranch } : {}),
+            ...(leaseState.mount ? { mount: leaseState.mount } : {}),
           });
           await mb.enqueueSignal({ type: 'ws_op.released' });
         } else if (eff.op === 'verify') {
@@ -1162,6 +1411,10 @@ export class AggregateHost {
           requestedAgent && cEnv.agents[requestedAgent]?.status === 'valid'
             ? requestedAgent
             : firstValidAgent;
+        const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const hasParentCaseBranch = Boolean(
+          resolvedSpawnWsId && this.findActiveCaseLease(eff.caseId, resolvedSpawnWsId),
+        );
         const steps: LinearSource['steps'][number][] = [
           {
             kind: 'task',
@@ -1174,8 +1427,8 @@ export class AggregateHost {
                   prompt: { template: eff.goal },
                 }
               : { kind: 'simulated' },
-            ...(eff.workspaceId ? { workspace: eff.workspaceId } : {}),
-            ...(eff.canvasIsolation === 'parallel' ? { autoMount: true } : {}),
+            ...(resolvedSpawnWsId ? { workspace: resolvedSpawnWsId } : {}),
+            ...(eff.canvasIsolation === 'parallel' || hasParentCaseBranch ? { autoMount: true } : {}),
           },
           ...(eff.includeGate !== false
             ? [{ kind: 'gate' as const, id: asNodeId('g1'), name: 'Review' }]
@@ -1234,6 +1487,11 @@ export class AggregateHost {
           .join('\n');
         const cEnv = this.ports.compileEnv.getCompileEnv(eff.integrateWorkspaceId);
         const integrateAgentId = Object.values(cEnv.agents).find((a) => a.status === 'valid')?.id;
+        const resolvedIntegrateWsId =
+          eff.integrateWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const hasParentCaseBranch = Boolean(
+          resolvedIntegrateWsId && this.findActiveCaseLease(eff.caseId, resolvedIntegrateWsId),
+        );
         const cmd: AnyCommand = {
           type: 'work.create',
           workId,
@@ -1253,8 +1511,8 @@ export class AggregateHost {
                       prompt: { template: `Integrate upstream deliverables:\n${summaryText}` },
                     }
                   : { kind: 'simulated' },
-                ...(eff.integrateWorkspaceId ? { workspace: eff.integrateWorkspaceId } : {}),
-                ...(eff.canvasIsolation === 'parallel' ? { autoMount: true } : {}),
+                ...(resolvedIntegrateWsId ? { workspace: resolvedIntegrateWsId } : {}),
+                ...(eff.canvasIsolation === 'parallel' || hasParentCaseBranch ? { autoMount: true } : {}),
               },
               { kind: 'gate', id: asNodeId('gate'), name: 'Final Land Review' },
             ],
@@ -1333,8 +1591,8 @@ export class AggregateHost {
           const lst = lmb.getState();
           if (
             lst.status === 'mounted' &&
-            lst.owner.kind === 'work' &&
-            state.workIds.includes(lst.owner.workId)
+            ((lst.owner.kind === 'work' && state.workIds.includes(lst.owner.workId)) ||
+              (lst.owner.kind === 'case' && lst.owner.caseId === state.id))
           ) {
             leaseMounted = true;
             break;
@@ -1677,7 +1935,7 @@ export class AggregateHost {
         return err(
           makeError(
             'ISOLATION_SWITCH_BLOCKED',
-            '该轻度流仍有未释放的 Worktree 租约，请先合回或释放租约后再删除',
+            '该轻度流仍有未合并或未丢弃的工作分支，请先合并或丢弃后再删除',
           ),
         );
       }
@@ -1795,14 +2053,14 @@ export class AggregateHost {
       const lst = lmb.getState();
       if (
         lst.lastSeq > 0 &&
-        lst.owner.kind === 'work' &&
-        st.workIds.includes(lst.owner.workId) &&
-        lst.status !== 'released'
+        lst.status !== 'released' &&
+        ((lst.owner.kind === 'work' && st.workIds.includes(lst.owner.workId)) ||
+          (lst.owner.kind === 'case' && lst.owner.caseId === caseId))
       ) {
         return err(
           makeError(
             'ISOLATION_SWITCH_BLOCKED',
-            '该工作规划图仍有未释放的 Worktree 租约，请先合回或释放租约后再删除',
+            '该工作规划图仍有未合并或未丢弃的工作分支，请先合并或丢弃后再删除',
           ),
         );
       }
@@ -2108,12 +2366,26 @@ export class AggregateHost {
   }
 
   private toLeaseSummary(ls: LeaseState): LeaseSummary {
+    const firstRepo = ls.mount?.repos[0];
+    const branchName = ls.branchName ?? firstRepo?.branch;
+    const targetBranch = ls.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
+    const parentBranch = ls.parentBranch ?? firstRepo?.parentBranch ?? ls.parent?.branch;
+    const ahead = ls.ahead ?? firstRepo?.ahead;
+    const behind = ls.behind ?? firstRepo?.behind;
+    const dirty = ls.dirty ?? firstRepo?.dirty;
     return {
       id: ls.id,
       owner: ls.owner,
       workspaceId: ls.workspaceId,
       strategy: ls.strategy,
       status: ls.status,
+      ...(branchName !== undefined ? { branchName } : {}),
+      ...(targetBranch !== undefined ? { targetBranch } : {}),
+      ...(parentBranch !== undefined ? { parentBranch } : {}),
+      ...(ls.targetBranchLocked !== undefined ? { targetBranchLocked: ls.targetBranchLocked } : {}),
+      ...(ahead !== undefined ? { ahead } : {}),
+      ...(behind !== undefined ? { behind } : {}),
+      ...(dirty !== undefined ? { dirty } : {}),
       ...(ls.mount ? { effectiveCwd: ls.mount.effectiveCwd } : {}),
       lastSeq: ls.lastSeq,
       updatedAtMs: ls.updatedAtMs,

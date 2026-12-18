@@ -21,7 +21,11 @@ import { createBlankLiteFlow } from '../components/flows/flowGraphLayout.js';
 import { ModelSelect } from '../components/ModelSelect.js';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
-import { buildUnifiedTaskItems, type UnifiedTaskItem } from '../studio/taskSidebarModel.js';
+import {
+  buildCaseWorkLinkMap,
+  buildUnifiedTaskItems,
+  type UnifiedTaskItem,
+} from '../studio/taskSidebarModel.js';
 import { OverviewCockpitSidebar } from './OverviewCockpitSidebar.js';
 import {
   buildFlowOptions,
@@ -91,6 +95,7 @@ export function OverviewView() {
     runs,
     leases,
     cases,
+    activeCase,
     inbox,
     activeWorkspaceId,
     selectWorkspace,
@@ -189,12 +194,14 @@ export function OverviewView() {
 
   const selectedFlowOption = flowOptions.find((f) => f.doc.id === selectedFlowId) ?? null;
 
+  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+
   const allItems = useMemo(
     () =>
-      [...buildUnifiedTaskItems({ cases, works, runs, inbox, leases })].sort(
+      [...buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap })].sort(
         (a, b) => b.sortTimestamp - a.sortTimestamp,
       ),
-    [cases, works, runs, inbox, leases],
+    [cases, works, runs, inbox, leases, extraCaseWorkMap],
   );
 
   const waitingItems = useMemo(() => allItems.filter((item) => item.bucket === 'waiting'), [allItems]);
@@ -724,6 +731,14 @@ export function OverviewView() {
                         </span>
                         <span className="home-attention-item-meta">
                           <span className="ns-task-status-pill bucket-waiting">{item.statusLabel}</span>
+                          {item.attentionCount > 0 && (
+                            <span
+                              className="ns-task-attn-badge"
+                              data-testid={`home-attention-badge-${item.kind}-${item.id}`}
+                            >
+                              {item.attentionCount}
+                            </span>
+                          )}
                           <span
                             className="home-recent-time muted"
                             title={formatFullLocalTime(item.sortTimestamp)}
@@ -869,6 +884,9 @@ export function OverviewView() {
                         <span className={`ns-task-status-pill bucket-${item.bucket}`}>
                           {item.statusLabel}
                         </span>
+                        {item.attentionCount > 0 && (
+                          <span className="ns-task-attn-badge">{item.attentionCount}</span>
+                        )}
                         <span
                           className="home-recent-time muted"
                           title={formatFullLocalTime(item.sortTimestamp)}

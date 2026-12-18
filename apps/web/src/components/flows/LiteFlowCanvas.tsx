@@ -56,6 +56,8 @@ export interface LiteFlowCanvasProps {
   readonly selectedEdgeId?: string | null;
   readonly diagnostics?: readonly ClientFlowDiagnostic[];
   readonly onSelectNode?: (nodeId: string | null) => void;
+  readonly onDoubleClickNode?: (nodeId: string) => void;
+  readonly showDoubleClickHint?: boolean;
   readonly onSelectEdge?: (edgeId: string | null) => void;
   readonly onPositionsChange?: (next: Readonly<Record<string, FlowPoint>>) => void;
   readonly onConnect?: (fromId: string, toId: string, kind: 'forward' | 'reject') => void;
@@ -117,6 +119,7 @@ interface LfRfNodeData extends Record<string, unknown> {
   readonly ctxCount: number;
   readonly hasError: boolean;
   readonly hasWarning: boolean;
+  readonly showDoubleClickHint: boolean;
 }
 
 interface LfRfEdgeData extends Record<string, unknown> {
@@ -132,7 +135,18 @@ function getBoxDefaults(kind: string): { readonly width: number; readonly height
 }
 
 function LiteFlowRfNode({ data, selected }: NodeProps<Node<LfRfNodeData>>) {
-  const { node, editable, status, attempt, agentLabel, continueFrom, ctxCount, hasError, hasWarning } = data;
+  const {
+    node,
+    editable,
+    status,
+    attempt,
+    agentLabel,
+    continueFrom,
+    ctxCount,
+    hasError,
+    hasWarning,
+    showDoubleClickHint,
+  } = data;
   const isGate = node.kind === 'gate';
 
   return (
@@ -190,6 +204,9 @@ function LiteFlowRfNode({ data, selected }: NodeProps<Node<LfRfNodeData>>) {
         {ctxCount > 0 && <span className="lf-tag">上下文:{ctxCount}</span>}
         {attempt !== undefined && attempt > 0 && <span className="lf-tag">第 {attempt} 轮</span>}
         {hasError && <span className="lf-tag err">有错误</span>}
+        {showDoubleClickHint && (node.kind === 'task' || node.kind === 'gate') && (
+          <span className="node-dblclick-hint">双击查看对话</span>
+        )}
       </div>
 
       {node.kind !== 'end' && !isGate && (
@@ -349,6 +366,8 @@ export function LiteFlowCanvas({
   selectedEdgeId,
   diagnostics = EMPTY_DIAGNOSTICS,
   onSelectNode,
+  onDoubleClickNode,
+  showDoubleClickHint = false,
   onSelectEdge,
   onPositionsChange,
   onConnect,
@@ -485,6 +504,7 @@ export function LiteFlowCanvas({
             ctxCount,
             hasError,
             hasWarning,
+            showDoubleClickHint,
           },
         };
       });
@@ -547,6 +567,7 @@ export function LiteFlowCanvas({
       selectedNodeId,
       selectedEdgeId,
       editable,
+      showDoubleClickHint,
     ],
   );
 
@@ -671,7 +692,12 @@ export function LiteFlowCanvas({
             </>
           )}
         </div>
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          {showDoubleClickHint && (
+            <span className="muted canvas-interaction-hint" data-testid="work-canvas-interaction-hint">
+              单击选中 · 双击节点查看对话
+            </span>
+          )}
           {editable && selectedEdgeObj && onDeleteEdge && (
             <button
               type="button"
@@ -719,6 +745,12 @@ export function LiteFlowCanvas({
             onSelectEdge?.(null);
             onSelectNode?.(node.id);
           }}
+          onNodeDoubleClick={(ev, node) => {
+            if ((ev.target as HTMLElement | null)?.closest('button, input, select, textarea, label')) {
+              return;
+            }
+            onDoubleClickNode?.(node.id);
+          }}
           onEdgeClick={(_ev, edge) => {
             if (!editable) return;
             onSelectNode?.(null);
@@ -732,6 +764,7 @@ export function LiteFlowCanvas({
           nodesDraggable={editable}
           nodesConnectable={editable}
           elementsSelectable
+          zoomOnDoubleClick={false}
           deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
           fitView
           fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}

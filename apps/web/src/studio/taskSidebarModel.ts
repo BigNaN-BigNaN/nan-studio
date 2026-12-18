@@ -1,5 +1,6 @@
 import {
   type CaseId,
+  type CaseState,
   type CaseSummary,
   getWorkspaceDisplayName,
   type InboxItem,
@@ -68,6 +69,7 @@ export type UnifiedTaskItem =
       readonly bucket: TaskStatusBucket;
       readonly statusLabel: string;
       readonly attentionText?: string;
+      readonly attentionCount: number;
       readonly sortTimestamp: number;
       readonly updatedAtMs: number;
       readonly summary: CaseSummary;
@@ -84,6 +86,7 @@ export type UnifiedTaskItem =
       readonly bucket: TaskStatusBucket;
       readonly statusLabel: string;
       readonly attentionText?: string;
+      readonly attentionCount: number;
       readonly sortTimestamp: number;
       readonly updatedAtMs: number;
       readonly summary: WorkSummary;
@@ -100,6 +103,7 @@ export type UnifiedTaskItem =
       readonly bucket: TaskStatusBucket;
       readonly statusLabel: string;
       readonly attentionText?: string;
+      readonly attentionCount: number;
       readonly sortTimestamp: number;
       readonly updatedAtMs: number;
       readonly summary: RunSummary;
@@ -170,51 +174,110 @@ function compareWorkspaceGroupTasks(a: UnifiedTaskItem, b: UnifiedTaskItem): num
   return compareUnifiedTasks(a, b);
 }
 
+export function buildCaseWorkLinkMap(activeCase: CaseState | null | undefined): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  if (!activeCase) return map;
+  for (const wid of activeCase.workIds) {
+    map.set(wid, activeCase.id);
+  }
+  for (const node of activeCase.nodes) {
+    if (node.kind === 'work' && node.workId) {
+      map.set(node.workId, activeCase.id);
+    } else if (node.kind === 'join' && node.integrateWorkId) {
+      map.set(node.integrateWorkId, activeCase.id);
+    }
+  }
+  return map;
+}
+
 export function buildUnifiedTaskItems(params: {
   readonly cases: readonly CaseSummary[];
   readonly works: readonly WorkSummary[];
   readonly runs: readonly RunSummary[];
   readonly inbox: readonly InboxItem[];
   readonly leases: readonly LeaseSummary[];
+  readonly extraCaseWorkMap?: ReadonlyMap<string, string>;
 }): readonly UnifiedTaskItem[] {
-  const { cases, works, runs, inbox, leases } = params;
+  const { cases, works, runs, inbox, leases, extraCaseWorkMap } = params;
 
-  const caseInboxIds = new Set<string>();
-  const gateWorkIds = new Set<string>();
-  const permRunIds = new Set<string>();
-  for (const item of inbox) {
-    if (item.kind === 'wait' || item.kind === 'draft') {
-      caseInboxIds.add(item.caseId);
-    } else if (item.kind === 'gate') {
-      gateWorkIds.add(item.workId);
-    } else if (item.kind === 'permission') {
-      permRunIds.add(item.runId);
-    }
-  }
-
-  const mountedLeaseWorkIds = new Set<string>();
-  for (const l of leases) {
-    if (l.status === 'mounted' && l.owner.kind === 'work') {
-      mountedLeaseWorkIds.add(l.owner.workId);
-    }
-  }
-
-  // Index child works belonging to Cases so Case surfaces child gates/mounted leases as Case attention,
-  // while strictly excluding child Works from top-level sidebar list items.
-  const childWorkGateCaseCounts = new Map<string, number>();
-  const childWorkLeaseCaseCounts = new Map<string, number>();
-  const childWorkAttentionCaseIds = new Set<string>();
+  const workToCaseId = new Map<string, string>();
   for (const w of works) {
-    if (!w.caseId) continue;
-    const hasGate = w.status === 'awaiting_approval' || gateWorkIds.has(w.id);
-    const hasMountedLease = mountedLeaseWorkIds.has(w.id);
-    if (hasGate) {
-      childWorkGateCaseCounts.set(w.caseId, (childWorkGateCaseCounts.get(w.caseId) ?? 0) + 1);
-      childWorkAttentionCaseIds.add(w.caseId);
+    if (w.caseId) {
+      workToCaseId.set(w.id, w.caseId);
     }
-    if (hasMountedLease) {
-      childWorkLeaseCaseCounts.set(w.caseId, (childWorkLeaseCaseCounts.get(w.caseId) ?? 0) + 1);
-      childWorkAttentionCaseIds.add(w.caseId);
+  }
+  if (extraCaseWorkMap) {
+    for (const [wid, cid] of extraCaseWorkMap) {
+      if (!workToCaseId.has(wid)) {
+        workToCaseId.set(wid, cid);
+      }
+    }
+  }
+
+  const caseDraftInboxCounts = new Map<string, number>();
+  const caseWaitInboxCounts = new Map<string, number>();
+  const gateInboxCountByWork = new Map<string, number>();
+  const permInboxCountByRun = new Map<string, number>();
+  for (const item of inbox) {
+    if (item.kind === 'draft') {
+      caseDraftInboxCounts.set(item.caseId, (caseDraftInboxCounts.get(item.caseId) ?? 0) + 1);
+    } else if (item.kind === 'wait') {
+      caseWaitInboxCounts.set(item.caseId, (caseWaitInboxCounts.get(item.caseId) ?? 0) + 1);
+    } else if (item.kind === 'gate') {
+      gateInboxCountByWork.set(item.workId, (gateInboxCountByWork.get(item.workId) ?? 0) + 1);
+    } else if (item.kind === 'permission') {
+      permInboxCountByRun.set(item.runId, (permInboxCountByRun.get(item.runId) ?? 0) + 1);
+    }
+  }
+
+  const mountedLeaseCountByWork = new Map<string, number>();
+  const mountedLeaseCountByCase = new Map<string, number>();
+  for (const l of leases) {
+    if (l.status === 'released') continue;
+    if (l.owner.kind === 'work') {
+      mountedLeaseCountByWork.set(l.owner.workId, (mountedLeaseCountByWork.get(l.owner.workId) ?? 0) + 1);
+    } else if (l.owner.kind === 'case') {
+      mountedLeaseCountByCase.set(l.owner.caseId, (mountedLeaseCountByCase.get(l.owner.caseId) ?? 0) + 1);
+    }
+  }
+
+  const casePermCount = new Map<string, number>();
+  const workPermCount = new Map<string, number>();
+  for (const r of runs) {
+    const runPermCount =
+      r.status === 'closed'
+        ? 0
+        : Math.max(permInboxCountByRun.get(r.id) ?? 0, r.status === 'awaiting_permission' ? 1 : 0);
+    if (runPermCount <= 0) continue;
+    if (r.origin.kind === 'work') {
+      const cid = workToCaseId.get(r.origin.workId);
+      if (cid) {
+        casePermCount.set(cid, (casePermCount.get(cid) ?? 0) + runPermCount);
+      } else {
+        workPermCount.set(r.origin.workId, (workPermCount.get(r.origin.workId) ?? 0) + runPermCount);
+      }
+    } else if (r.origin.kind === 'assistant') {
+      casePermCount.set(r.origin.caseId, (casePermCount.get(r.origin.caseId) ?? 0) + runPermCount);
+    }
+  }
+
+  // Index child works belonging to Cases so Case surfaces child gates/permissions/mounted leases
+  // as aggregated Case attention, while excluding child Works from top-level lists.
+  const caseGateCount = new Map<string, number>();
+  const caseLeaseCount = new Map<string, number>();
+  for (const w of works) {
+    const cid = workToCaseId.get(w.id);
+    if (!cid) continue;
+    const isWorkTerminal = w.status === 'completed' || w.status === 'cancelled' || w.status === 'failed';
+    const wGateCount = isWorkTerminal
+      ? 0
+      : (gateInboxCountByWork.get(w.id) ?? (w.status === 'awaiting_approval' ? 1 : 0));
+    const wLeaseCount = mountedLeaseCountByWork.get(w.id) ?? 0;
+    if (wGateCount > 0) {
+      caseGateCount.set(cid, (caseGateCount.get(cid) ?? 0) + wGateCount);
+    }
+    if (wLeaseCount > 0) {
+      caseLeaseCount.set(cid, (caseLeaseCount.get(cid) ?? 0) + wLeaseCount);
     }
   }
 
@@ -222,14 +285,14 @@ export function buildUnifiedTaskItems(params: {
 
   for (const c of cases) {
     const isTerminal = c.status === 'done' || c.status === 'cancelled';
-    const gateCount = childWorkGateCaseCounts.get(c.id) ?? 0;
-    const leaseCount = childWorkLeaseCaseCounts.get(c.id) ?? 0;
-    const hasAttention =
-      !isTerminal &&
-      ((c.pendingAttentionCount ?? 0) > 0 ||
-        c.draftCount > 0 ||
-        caseInboxIds.has(c.id) ||
-        childWorkAttentionCaseIds.has(c.id));
+    const draftCount = Math.max(c.draftCount, caseDraftInboxCounts.get(c.id) ?? 0);
+    const waitCount = caseWaitInboxCounts.get(c.id) ?? 0;
+    const gateCount = caseGateCount.get(c.id) ?? 0;
+    const permCount = casePermCount.get(c.id) ?? 0;
+    const leaseCount = (caseLeaseCount.get(c.id) ?? 0) + (mountedLeaseCountByCase.get(c.id) ?? 0);
+    const nodeAndGateCount = Math.max(draftCount + waitCount + gateCount, c.pendingAttentionCount ?? 0);
+    const attentionCount = isTerminal ? 0 : nodeAndGateCount + permCount + leaseCount;
+    const hasAttention = !isTerminal && attentionCount > 0;
     const bucket: TaskStatusBucket = isTerminal
       ? 'history'
       : hasAttention
@@ -249,14 +312,16 @@ export function buildUnifiedTaskItems(params: {
               ? '已暂停'
               : '推进中';
 
+    const attentionSegments: string[] = [];
+    if (draftCount > 0) attentionSegments.push(`${draftCount} 个草稿待确认`);
+    if (waitCount > 0) attentionSegments.push(`${waitCount} 项等待待投喂`);
+    if (gateCount > 0) attentionSegments.push(`${gateCount} 项门禁待审批`);
+    if (permCount > 0) attentionSegments.push(`${permCount} 项授权待确认`);
+    if (leaseCount > 0) attentionSegments.push(`${leaseCount} 个分支待合并`);
     const attentionText = hasAttention
-      ? c.draftCount > 0
-        ? `${c.draftCount} 个草稿待确认`
-        : gateCount > 0
-          ? `${gateCount} 项门禁待审批`
-          : leaseCount > 0
-            ? `${leaseCount} 路变更待合回/释放`
-            : '待处理节点'
+      ? attentionSegments.length > 0
+        ? attentionSegments.join(' · ')
+        : '待处理节点'
       : undefined;
 
     items.push({
@@ -271,6 +336,7 @@ export function buildUnifiedTaskItems(params: {
       bucket,
       statusLabel,
       ...(attentionText ? { attentionText } : {}),
+      attentionCount,
       sortTimestamp: c.updatedAtMs,
       updatedAtMs: c.updatedAtMs,
       summary: c,
@@ -278,13 +344,17 @@ export function buildUnifiedTaskItems(params: {
   }
 
   for (const w of works) {
-    // Child works inside a Case must NEVER appear in the sidebar list
-    if (w.caseId) continue;
+    // Child works inside a Case must NEVER appear in top-level work/sidebar lists
+    if (workToCaseId.has(w.id)) continue;
 
     const isTerminal = w.status === 'completed' || w.status === 'cancelled' || w.status === 'failed';
-    const hasAttention =
-      !isTerminal &&
-      (w.status === 'awaiting_approval' || gateWorkIds.has(w.id) || mountedLeaseWorkIds.has(w.id));
+    const wGateCount = isTerminal
+      ? 0
+      : (gateInboxCountByWork.get(w.id) ?? (w.status === 'awaiting_approval' ? 1 : 0));
+    const wPermCount = isTerminal ? 0 : (workPermCount.get(w.id) ?? 0);
+    const wLeaseCount = mountedLeaseCountByWork.get(w.id) ?? 0;
+    const attentionCount = wGateCount + wPermCount + wLeaseCount;
+    const hasAttention = attentionCount > 0;
     const bucket: TaskStatusBucket = isTerminal
       ? 'history'
       : hasAttention
@@ -301,17 +371,21 @@ export function buildUnifiedTaskItems(params: {
           : w.status === 'cancelled'
             ? '已取消'
             : hasAttention
-              ? '待拍板'
+              ? wPermCount > 0 && wGateCount === 0
+                ? '待授权'
+                : '待拍板'
               : w.status === 'draft'
                 ? '草稿'
                 : '执行中';
 
     const attentionText = hasAttention
-      ? gateWorkIds.has(w.id) || w.status === 'awaiting_approval'
-        ? w.activeNodeNames[0]
-          ? `Gate: ${w.activeNodeNames[0]}`
-          : '待 Gate 拍板'
-        : '待确认合回'
+      ? wPermCount > 0 && wGateCount === 0
+        ? '等待权限确认'
+        : wGateCount > 0
+          ? w.activeNodeNames[0]
+            ? `Gate: ${w.activeNodeNames[0]}`
+            : '待 Gate 拍板'
+          : '分支待合并'
       : w.activeNodeNames[0]
         ? `当前: ${w.activeNodeNames[0]}`
         : undefined;
@@ -328,6 +402,7 @@ export function buildUnifiedTaskItems(params: {
       bucket,
       statusLabel,
       ...(attentionText ? { attentionText } : {}),
+      attentionCount,
       sortTimestamp: w.updatedAtMs,
       updatedAtMs: w.updatedAtMs,
       summary: w,
@@ -337,7 +412,10 @@ export function buildUnifiedTaskItems(params: {
   for (const r of runs) {
     if (r.origin.kind !== 'chat') continue;
     const isTerminal = r.status === 'closed';
-    const hasAttention = !isTerminal && (r.status === 'awaiting_permission' || permRunIds.has(r.id));
+    const permCount = isTerminal
+      ? 0
+      : Math.max(permInboxCountByRun.get(r.id) ?? 0, r.status === 'awaiting_permission' ? 1 : 0);
+    const hasAttention = !isTerminal && permCount > 0;
     const bucket: TaskStatusBucket = isTerminal
       ? 'history'
       : hasAttention
@@ -368,6 +446,7 @@ export function buildUnifiedTaskItems(params: {
       bucket,
       statusLabel,
       ...(hasAttention ? { attentionText: '等待权限确认' } : {}),
+      attentionCount: permCount,
       sortTimestamp,
       updatedAtMs: r.updatedAtMs,
       summary: r,

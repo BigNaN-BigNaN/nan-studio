@@ -74,11 +74,55 @@ export class ReviewService {
     };
   }
 
+  private async resolveLeaseDiffQueryAsync(
+    lease: LeaseState,
+    relPath?: string,
+  ): Promise<
+    Result<
+      {
+        readonly query: DiffQuery;
+        readonly leftLabel: string;
+        readonly rightLabel: string;
+      },
+      StudioError
+    >
+  > {
+    const repo =
+      (relPath ? lease.mount?.repos.find((r) => r.relPath === relPath) : undefined) ?? lease.mount?.repos[0];
+    if (!lease.mount || !repo?.baseCommit) {
+      return err(makeError('DIFF_BASE_UNKNOWN', 'Lease mount has no baseCommit'));
+    }
+    const targetBranch = lease.targetBranch ?? repo.targetBranch ?? repo.baseBranch;
+    const branchName = lease.branchName ?? repo.branch;
+    const leftSha = await this.workspaceOps.resolveBranchDiffBase({
+      workspaceId: lease.workspaceId,
+      worktreeCwd: lease.mount.effectiveCwd,
+      ...(targetBranch ? { targetBranch } : {}),
+      fallbackCommit: repo.baseCommit,
+      ...(relPath ? { relPath } : {}),
+    });
+    return {
+      ok: true,
+      value: {
+        query: {
+          workspaceId: lease.workspaceId,
+          left: { kind: 'commit', sha: leftSha },
+          right: { kind: 'worktree', cwd: lease.mount.effectiveCwd },
+        },
+        leftLabel: targetBranch ?? repo.baseCommit.slice(0, 8),
+        rightLabel: branchName ?? 'worktree',
+      },
+    };
+  }
+
   async getWorkDiffSummary(opts: {
     readonly work: WorkState;
     readonly lease?: LeaseState;
     readonly relPath?: string;
   }): Promise<Result<DiffSummaryResult, StudioError>> {
+    if (opts.lease?.mount) {
+      return this.getLeaseDiffSummary(opts.lease, opts.relPath);
+    }
     const q = this.resolveWorkDiffQuery(opts);
     if (!q.ok) return q;
     return this.workspaceOps.diffSummary(q.value, opts.relPath);
@@ -90,6 +134,9 @@ export class ReviewService {
     readonly lease?: LeaseState;
     readonly relPath?: string;
   }): Promise<Result<DiffFileResult, StudioError>> {
+    if (opts.lease?.mount) {
+      return this.getLeaseDiffFile(opts.lease, opts.path, opts.relPath);
+    }
     const q = this.resolveWorkDiffQuery(opts);
     if (!q.ok) return q;
     return this.workspaceOps.diffFile(q.value, opts.path, opts.relPath);
@@ -99,9 +146,18 @@ export class ReviewService {
     lease: LeaseState,
     relPath?: string,
   ): Promise<Result<DiffSummaryResult, StudioError>> {
-    const q = this.resolveLeaseDiffQuery(lease);
-    if (!q.ok) return q;
-    return this.workspaceOps.diffSummary(q.value, relPath);
+    const resolved = await this.resolveLeaseDiffQueryAsync(lease, relPath);
+    if (!resolved.ok) return resolved;
+    const res = await this.workspaceOps.diffSummary(resolved.value.query, relPath);
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      value: {
+        ...res.value,
+        leftLabel: resolved.value.leftLabel,
+        rightLabel: resolved.value.rightLabel,
+      },
+    };
   }
 
   async getLeaseDiffFile(
@@ -109,9 +165,9 @@ export class ReviewService {
     path: string,
     relPath?: string,
   ): Promise<Result<DiffFileResult, StudioError>> {
-    const q = this.resolveLeaseDiffQuery(lease);
-    if (!q.ok) return q;
-    return this.workspaceOps.diffFile(q.value, path, relPath);
+    const resolved = await this.resolveLeaseDiffQueryAsync(lease, relPath);
+    if (!resolved.ok) return resolved;
+    return this.workspaceOps.diffFile(resolved.value.query, path, relPath);
   }
 
   getDecisionChain(events: readonly AnyEnvelope[]): readonly DecisionChainItem[] {

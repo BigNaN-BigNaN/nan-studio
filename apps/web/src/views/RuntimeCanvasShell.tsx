@@ -7,7 +7,11 @@ import type {
   DecisionChainItem,
   FlowDocument,
   IsolationLatch,
+  LeaseSummary,
+  NodeId,
+  RunId,
   WorkId,
+  WorkState,
 } from '@nan-studio/protocol';
 import {
   asAgentId,
@@ -17,15 +21,16 @@ import {
   makeStreamId,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BranchDiffModal, type BranchDiffModalItem } from '../components/branch/BranchDiffView.js';
+import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { AssistantChatPanel } from '../components/canvas/AssistantChatPanel.js';
-import { CaseTopologyCanvas } from '../components/canvas/CaseTopologyCanvas.js';
+import { CaseTopologyCanvas, type SelectedSubflowNode } from '../components/canvas/CaseTopologyCanvas.js';
 import { CreateCaseModal } from '../components/canvas/CreateCaseModal.js';
-import { DiffPanelSection } from '../components/canvas/DiffPanelSection.js';
+import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../components/common/attachmentKeys.js';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
-import { WorkNodeInspector } from '../components/flows/WorkNodeInspector.js';
 import { IconChevronRight } from '../components/Icons.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import {
@@ -35,9 +40,13 @@ import {
   type WebDogfoodTemplateId,
 } from '../studio/dogfoodTemplates.js';
 import { useStudio } from '../studio/StudioContext.js';
-import { buildUnifiedTaskItems, collectUnifiedTags } from '../studio/taskSidebarModel.js';
+import {
+  buildCaseWorkLinkMap,
+  buildUnifiedTaskItems,
+  collectUnifiedTags,
+} from '../studio/taskSidebarModel.js';
 
-type DrawerMode = 'diff' | 'wait' | 'permission' | 'draft' | 'assistant' | 'settings' | 'join' | 'fork';
+type CaseModalKind = 'settings' | 'draft' | 'wait' | 'join' | 'fork' | 'leases' | null;
 
 interface CanvasOpError {
   readonly message: string;
@@ -48,6 +57,41 @@ interface CanvasOpError {
 interface ManualPos {
   readonly x: number;
   readonly y: number;
+}
+
+const ASSISTANT_WIDTH_STORAGE_KEY = 'nan-studio:case-assistant-width:v1';
+const DEFAULT_ASSISTANT_WIDTH = 340;
+const MIN_ASSISTANT_WIDTH = 300;
+const MIN_CANVAS_CENTER_WIDTH = 280;
+
+function loadAssistantWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_ASSISTANT_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(ASSISTANT_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_ASSISTANT_WIDTH;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < MIN_ASSISTANT_WIDTH) return DEFAULT_ASSISTANT_WIDTH;
+    return clampAssistantWidth(parsed);
+  } catch {
+    return DEFAULT_ASSISTANT_WIDTH;
+  }
+}
+
+function saveAssistantWidth(width: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ASSISTANT_WIDTH_STORAGE_KEY, String(Math.round(width)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clampAssistantWidth(width: number, splitWidth?: number): number {
+  const viewportMax =
+    typeof window !== 'undefined' ? Math.floor(window.innerWidth * 0.6) : DEFAULT_ASSISTANT_WIDTH * 2;
+  const splitMax = splitWidth ? Math.floor(splitWidth - MIN_CANVAS_CENTER_WIDTH) : viewportMax;
+  const maxAllowed = Math.max(MIN_ASSISTANT_WIDTH, Math.min(viewportMax, splitMax));
+  return Math.max(MIN_ASSISTANT_WIDTH, Math.min(Math.round(width), maxAllowed));
 }
 
 function loadManualPositions(caseId: string | null): Record<string, ManualPos> {
@@ -88,23 +132,35 @@ export function RuntimeCanvasShell() {
     selectCase,
     selectWork,
     selectLease,
-    openWork,
     dispatch,
     dispatchResult,
     refresh,
   } = useStudio();
 
   const [selectedCaseNodeId, setSelectedCaseNodeId] = useState<string | null>(null);
-  const [selectedWorkNodeId] = useState<string | null>(null);
+  const [selectedSubNode, setSelectedSubNode] = useState<SelectedSubflowNode | null>(null);
   const [runFlowModal, setRunFlowModal] = useState<{
     readonly open: boolean;
     readonly flowId: string | null;
     readonly doc: FlowDocument | null;
   }>({ open: false, flowId: null, doc: null });
-  const [drawerMode, setDrawerMode] = useState<DrawerMode>('assistant');
-  const [drawerOpen, setDrawerOpen] = useState(true);
-  const [drawerExpanded, setDrawerExpanded] = useState(false);
-  const [selectedPermissionId] = useState<string | null>(null);
+
+  const [assistantOpen, setAssistantOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 900 : true,
+  );
+  const [assistantWidth, setAssistantWidth] = useState<number>(loadAssistantWidth);
+  const [resizingAssistant, setResizingAssistant] = useState(false);
+
+  const [caseModal, setCaseModal] = useState<CaseModalKind>(null);
+  const [convModalState, setConvModalState] = useState<{
+    readonly open: boolean;
+    readonly caseNodeId: CaseNodeId | null;
+    readonly workId?: WorkId;
+    readonly workNodeId?: string | null;
+    readonly directRunId?: RunId | null;
+    readonly initialTab?: 'conversation' | 'diff';
+  }>({ open: false, caseNodeId: null });
+
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [draftGoalEdits, setDraftGoalEdits] = useState<Record<string, string>>({});
   const [draftAgentEdits, setDraftAgentEdits] = useState<Record<string, string>>({});
@@ -125,10 +181,17 @@ export function RuntimeCanvasShell() {
   const [multiSelectedIds, setMultiSelectedIds] = useState<readonly CaseNodeId[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [manualPositions, setManualPositions] = useState<Record<string, ManualPos>>({});
+  const [workStatesById, setWorkStatesById] = useState<Record<string, WorkState>>({});
+
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const resizeDragRef = useRef<{
+    readonly startX: number;
+    readonly startWidth: number;
+  } | null>(null);
 
   const pendingAutoSelectRef = useRef<{
     readonly prevIds: Set<string>;
-    readonly nextDrawer?: DrawerMode;
+    readonly nextModal?: CaseModalKind;
     readonly anchorAfter?: boolean;
   } | null>(null);
 
@@ -153,7 +216,10 @@ export function RuntimeCanvasShell() {
   useEffect(() => {
     setManualPositions(loadManualPositions(activeCaseId));
     setAssistantAnchorNodeId(null);
-    setDrawerMode('assistant');
+    setSelectedCaseNodeId(null);
+    setSelectedSubNode(null);
+    setCaseModal(null);
+    setConvModalState({ open: false, caseNodeId: null });
   }, [activeCaseId]);
 
   useEffect(() => {
@@ -170,9 +236,111 @@ export function RuntimeCanvasShell() {
     });
   }, [client, activeWorkId, refresh]);
 
+  // Keep live WorkState records for all child works inside the active Case so subflows render in-place
+  const caseChildWorkIdsKey = useMemo(() => {
+    if (!activeCase) return '';
+    const ids = new Set<string>(activeCase.workIds);
+    for (const n of activeCase.nodes) {
+      if (n.kind === 'work' && n.workId) ids.add(n.workId);
+      if (n.kind === 'join' && n.integrateWorkId) ids.add(n.integrateWorkId);
+    }
+    return [...ids].join(',');
+  }, [activeCase]);
+
+  useEffect(() => {
+    const workIds = caseChildWorkIdsKey ? caseChildWorkIdsKey.split(',') : [];
+    if (workIds.length === 0) {
+      setWorkStatesById({});
+      return;
+    }
+    let cancelled = false;
+    const fetchOne = async (wid: string) => {
+      const r = await client.getWork(asWorkId(wid));
+      if (!cancelled && r.ok) {
+        setWorkStatesById((prev) => ({ ...prev, [wid]: r.value }));
+      }
+    };
+    const unsubs: Array<() => void> = [];
+    for (const wid of workIds) {
+      void fetchOne(wid);
+      unsubs.push(
+        client.subscribe(makeStreamId('work', wid), { afterSeq: 0 }, () => {
+          void fetchOne(wid);
+        }),
+      );
+    }
+    return () => {
+      cancelled = true;
+      for (const u of unsubs) u();
+    };
+  }, [client, caseChildWorkIdsKey]);
+
+  const mergedWorkStatesById = useMemo(() => {
+    if (!activeWork) return workStatesById;
+    const existing = workStatesById[activeWork.id];
+    if (existing && existing.lastSeq >= activeWork.lastSeq) return workStatesById;
+    return { ...workStatesById, [activeWork.id]: activeWork };
+  }, [workStatesById, activeWork]);
+
+  // Re-clamp assistant width on viewport resize
+  useEffect(() => {
+    const onWinResize = () => {
+      const splitW = splitContainerRef.current?.getBoundingClientRect().width;
+      setAssistantWidth((prev) => clampAssistantWidth(prev, splitW));
+    };
+    window.addEventListener('resize', onWinResize);
+    return () => window.removeEventListener('resize', onWinResize);
+  }, []);
+
+  // Drag resize handlers for right assistant panel
+  useEffect(() => {
+    if (!resizingAssistant) return;
+    document.body.classList.add('is-resizing-col');
+    const onMove = (ev: MouseEvent) => {
+      const drag = resizeDragRef.current;
+      if (!drag) return;
+      const splitW = splitContainerRef.current?.getBoundingClientRect().width;
+      const delta = drag.startX - ev.clientX;
+      const next = clampAssistantWidth(drag.startWidth + delta, splitW);
+      setAssistantWidth(next);
+    };
+    const onUp = () => {
+      resizeDragRef.current = null;
+      setResizingAssistant(false);
+      document.body.classList.remove('is-resizing-col');
+      setAssistantWidth((cur) => {
+        saveAssistantWidth(cur);
+        return cur;
+      });
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      document.body.classList.remove('is-resizing-col');
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [resizingAssistant]);
+
+  // Esc closes secondary modals (settings / draft / wait / join / fork / leases)
+  useEffect(() => {
+    if (!caseModal) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setCaseModal(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, [caseModal]);
+
+  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+
   const allTags = useMemo(
-    () => collectUnifiedTags(buildUnifiedTaskItems({ cases, works, runs, inbox, leases })),
-    [cases, works, runs, inbox, leases],
+    () => collectUnifiedTags(buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap })),
+    [cases, works, runs, inbox, leases, extraCaseWorkMap],
   );
 
   const validFlows = useMemo(() => (config?.flows ?? []).filter((f) => f.status === 'valid'), [config]);
@@ -230,14 +398,16 @@ export function RuntimeCanvasShell() {
     await refresh();
   };
 
+  const inspectedWorkId = convModalState.workId ?? activeWorkId;
+
   const loadDecisionChain = useCallback(async () => {
-    if (!activeWorkId) {
+    if (!inspectedWorkId) {
       setDecisionChain([]);
       return;
     }
-    const r = await client.getDecisionChain(activeWorkId);
+    const r = await client.getDecisionChain(inspectedWorkId);
     if (r.ok) setDecisionChain(r.value);
-  }, [client, activeWorkId]);
+  }, [client, inspectedWorkId]);
 
   useEffect(() => {
     void loadDecisionChain();
@@ -261,19 +431,20 @@ export function RuntimeCanvasShell() {
     if (!created) return;
     pendingAutoSelectRef.current = null;
     setSelectedCaseNodeId(created.id);
+    setSelectedSubNode(null);
     if (pending.anchorAfter) {
       setAssistantAnchorNodeId(created.id);
+      setAssistantOpen(true);
     }
-    if (pending.nextDrawer) {
-      setDrawerMode(pending.nextDrawer);
-      setDrawerOpen(true);
+    if (pending.nextModal) {
+      setCaseModal(pending.nextModal);
     }
   }, [activeCase]);
 
   const runCaseCommand = useCallback(
     async (
       cmd: AnyCommand,
-      autoSelect?: { readonly nextDrawer?: DrawerMode; readonly anchorAfter?: boolean },
+      autoSelect?: { readonly nextModal?: CaseModalKind; readonly anchorAfter?: boolean },
     ): Promise<boolean> => {
       if (autoSelect && activeCase) {
         pendingAutoSelectRef.current = {
@@ -297,7 +468,7 @@ export function RuntimeCanvasShell() {
     [activeCase, dispatchResult],
   );
 
-  // Single expanded Work card at a time on Canvas
+  // Single expanded Work subflow container at a time on Canvas
   const expandedWorkNodeId = useMemo(() => {
     if (!activeCase) return null;
     return activeCase.nodes.find((n) => n.kind === 'work' && !n.folded)?.id ?? null;
@@ -312,6 +483,9 @@ export function RuntimeCanvasShell() {
       if (!currentlyExpanded && target.workId) {
         selectWork(target.workId);
       }
+      if (currentlyExpanded) {
+        setSelectedSubNode((prev) => (prev?.caseNodeId === nodeId ? null : prev));
+      }
       void dispatch({
         type: 'case.branch_patch',
         caseId: activeCase.id,
@@ -321,12 +495,6 @@ export function RuntimeCanvasShell() {
     },
     [activeCase, dispatch, selectWork],
   );
-
-  const askItems = useMemo(() => inbox.filter((i) => i.kind === 'permission'), [inbox]);
-  const selectedPermissionItem = useMemo(() => {
-    if (askItems.length === 0) return null;
-    return askItems.find((i) => i.id === selectedPermissionId) ?? askItems[0] ?? null;
-  }, [askItems, selectedPermissionId]);
 
   const selectedCaseNode = useMemo(() => {
     if (!activeCase || !selectedCaseNodeId) return null;
@@ -414,12 +582,21 @@ export function RuntimeCanvasShell() {
   const mountedWorkIds = useMemo(() => {
     const ids = new Set<string>();
     for (const l of leases) {
-      if (l.status === 'mounted' && l.owner.kind === 'work') {
+      if (l.status !== 'released' && l.owner.kind === 'work') {
         ids.add(l.owner.workId);
       }
     }
     return ids;
   }, [leases]);
+
+  const caseLease = useMemo(() => {
+    if (!activeCase) return null;
+    return (
+      leases.find(
+        (l) => l.status !== 'released' && l.owner.kind === 'case' && l.owner.caseId === activeCase.id,
+      ) ?? null
+    );
+  }, [activeCase, leases]);
 
   const caseMountedLeases = useMemo(() => {
     if (!activeCase) return [];
@@ -428,9 +605,45 @@ export function RuntimeCanvasShell() {
       if (n.kind === 'work' && n.workId) caseWorkIdSet.add(n.workId);
     }
     return leases.filter(
-      (l) => l.status === 'mounted' && l.owner.kind === 'work' && caseWorkIdSet.has(l.owner.workId),
+      (l) => l.status !== 'released' && l.owner.kind === 'work' && caseWorkIdSet.has(l.owner.workId),
     );
   }, [activeCase, leases]);
+
+  const branchByWorkId = useMemo(() => {
+    const map: Record<string, LeaseSummary> = {};
+    for (const l of caseMountedLeases) {
+      if (l.owner.kind === 'work') {
+        map[l.owner.workId] = l;
+      }
+    }
+    return map;
+  }, [caseMountedLeases]);
+
+  const branchModalItems = useMemo<readonly BranchDiffModalItem[]>(() => {
+    if (!activeCase) return [];
+    const out: BranchDiffModalItem[] = [];
+    if (caseLease) {
+      const ws = config?.workspaces.find((w) => w.id === caseLease.workspaceId) ?? defaultMountWorkspace;
+      out.push({
+        lease: caseLease,
+        label: '规划图分支',
+        workspace: ws,
+        work: null,
+      });
+    }
+    for (const l of caseMountedLeases) {
+      const wid = l.owner.kind === 'work' ? l.owner.workId : null;
+      const node = wid ? activeCase.nodes.find((n) => n.kind === 'work' && n.workId === wid) : undefined;
+      const ws = config?.workspaces.find((w) => w.id === l.workspaceId) ?? defaultMountWorkspace;
+      out.push({
+        lease: l,
+        label: node?.title ?? '子轻度流',
+        workspace: ws,
+        work: wid ? (mergedWorkStatesById[wid] ?? null) : null,
+      });
+    }
+    return out;
+  }, [activeCase, caseLease, caseMountedLeases, config, defaultMountWorkspace, mergedWorkStatesById]);
 
   const allChildWorksCompleted = useMemo(() => {
     if (!activeCase) return false;
@@ -440,18 +653,37 @@ export function RuntimeCanvasShell() {
     return workNodes.length > 0 && workNodes.every((n) => n.status === 'completed');
   }, [activeCase]);
 
-  const handleOpenWorkDiff = useCallback(
-    (nodeId: CaseNodeId, workId: WorkId) => {
-      setSelectedCaseNodeId(nodeId);
-      selectWork(workId);
-      const linkedLease = leases.find(
-        (l) => l.owner.kind === 'work' && l.owner.workId === workId && l.status === 'mounted',
-      );
-      if (linkedLease) selectLease(linkedLease.id);
-      setDrawerMode('diff');
-      setDrawerOpen(true);
+  const openWorkNodeModal = useCallback(
+    (
+      caseNodeId: CaseNodeId,
+      workId?: WorkId,
+      workNodeId?: string | null,
+      initialTab: 'conversation' | 'diff' = 'conversation',
+    ) => {
+      setSelectedCaseNodeId(caseNodeId);
+      if (workId) {
+        selectWork(workId);
+        const linkedLease = leases.find(
+          (l) => l.owner.kind === 'work' && l.owner.workId === workId && l.status === 'mounted',
+        );
+        if (linkedLease) selectLease(linkedLease.id);
+      }
+      setConvModalState({
+        open: true,
+        caseNodeId,
+        ...(workId ? { workId } : {}),
+        workNodeId: workNodeId ?? null,
+        initialTab,
+      });
     },
     [leases, selectLease, selectWork],
+  );
+
+  const handleOpenWorkDiff = useCallback(
+    (nodeId: CaseNodeId, workId: WorkId) => {
+      openWorkNodeModal(nodeId, workId, null, 'diff');
+    },
+    [openWorkNodeModal],
   );
 
   const handleSelectCanvasNode = useCallback(
@@ -460,7 +692,6 @@ export function RuntimeCanvasShell() {
       if (!nodeId || !activeCase) return;
       const node = activeCase.nodes.find((n) => n.id === nodeId);
       if (!node) return;
-      setDrawerOpen(true);
       if (node.kind === 'work' && node.workId) {
         selectWork(asWorkId(node.workId));
         const linkedLease = leases.find(
@@ -468,17 +699,94 @@ export function RuntimeCanvasShell() {
         );
         if (linkedLease) selectLease(linkedLease.id);
       }
-      if (node.draft || node.pendingProposal) {
-        setDrawerMode('draft');
-      } else if (node.kind === 'wait') {
-        setDrawerMode('wait');
-      } else if (node.kind === 'join') {
-        setDrawerMode('join');
-      } else {
-        setDrawerMode('diff');
-      }
     },
     [activeCase, leases, selectLease, selectWork],
+  );
+
+  const handleSelectSubNode = useCallback(
+    (sel: SelectedSubflowNode | null) => {
+      setSelectedSubNode(sel);
+      if (sel?.workId) {
+        selectWork(sel.workId);
+        const linkedLease = leases.find(
+          (l) => l.owner.kind === 'work' && l.owner.workId === sel.workId && l.status === 'mounted',
+        );
+        if (linkedLease) selectLease(linkedLease.id);
+      }
+    },
+    [leases, selectLease, selectWork],
+  );
+
+  const handleDoubleClickCaseNode = useCallback(
+    (nodeId: CaseNodeId) => {
+      if (!activeCase) return;
+      const node = activeCase.nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      setSelectedCaseNodeId(node.id);
+      setSelectedSubNode(null);
+      if (node.draft || node.pendingProposal) {
+        setCaseModal('draft');
+        return;
+      }
+      if (node.kind === 'wait') {
+        setCaseModal('wait');
+        return;
+      }
+      if (node.kind === 'join') {
+        setCaseModal('join');
+        return;
+      }
+      if (node.kind === 'work') {
+        openWorkNodeModal(node.id, node.workId, null, 'conversation');
+        return;
+      }
+      if (node.kind === 'run' && node.runId) {
+        setConvModalState({
+          open: true,
+          caseNodeId: node.id,
+          directRunId: node.runId,
+          initialTab: 'conversation',
+        });
+      }
+    },
+    [activeCase, openWorkNodeModal],
+  );
+
+  const handleDoubleClickSubNode = useCallback(
+    (sel: SelectedSubflowNode) => {
+      setSelectedSubNode(sel);
+      openWorkNodeModal(sel.caseNodeId, sel.workId, sel.nodeId, 'conversation');
+    },
+    [openWorkNodeModal],
+  );
+
+  const handleApproveSubGate = useCallback(
+    async (workId: WorkId, nodeId: string, attempt: number) => {
+      await dispatchResult({
+        type: 'node.approve',
+        workId,
+        nodeId: nodeId as NodeId,
+        attempt,
+        comment: '在规划图子流中批准',
+      });
+      await loadDecisionChain();
+    },
+    [dispatchResult, loadDecisionChain],
+  );
+
+  const handleRejectSubGate = useCallback(
+    async (workId: WorkId, nodeId: string, attempt: number, reason: string, targetNodeId?: string) => {
+      await dispatchResult({
+        type: 'node.reject',
+        workId,
+        nodeId: nodeId as NodeId,
+        attempt,
+        reason,
+        ...(targetNodeId ? { targetNodeId: targetNodeId as NodeId } : {}),
+      });
+      await loadDecisionChain();
+    },
+    [dispatchResult, loadDecisionChain],
   );
 
   const handleConnectWire = useCallback(
@@ -521,7 +829,7 @@ export function RuntimeCanvasShell() {
             title: `分支任务 ${activeCase.nodes.length}`,
             draft: true,
           },
-          { nextDrawer: 'draft' },
+          {},
         );
       } else if (kind === 'wait') {
         await runCaseCommand(
@@ -534,7 +842,7 @@ export function RuntimeCanvasShell() {
             waitReason: '等待人工投喂输入',
             draft: true,
           },
-          { nextDrawer: 'draft' },
+          {},
         );
       } else {
         await runCaseCommand(
@@ -545,7 +853,7 @@ export function RuntimeCanvasShell() {
             dependsOn: [parentNodeId],
             draft: true,
           },
-          { nextDrawer: 'join' },
+          {},
         );
       }
     },
@@ -572,22 +880,28 @@ export function RuntimeCanvasShell() {
     return entry?.config?.name ?? activeCase.workTypeId;
   }, [activeCase, config]);
 
-  const drawerHeading =
-    drawerMode === 'wait'
-      ? '投喂 Wait'
-      : drawerMode === 'permission'
-        ? '答复 Ask'
-        : drawerMode === 'draft'
-          ? '确认与编辑 · Draft'
-          : drawerMode === 'join'
-            ? '汇合节点 · Join'
-            : drawerMode === 'fork'
-              ? '换路分叉 · B2'
-              : drawerMode === 'assistant'
-                ? '规划助理 · Orchestrator'
-                : drawerMode === 'settings'
-                  ? '执行设置与提示词'
-                  : '门禁评审 · Gate';
+  const convModalCaseNode = useMemo(() => {
+    if (!activeCase || !convModalState.caseNodeId) return null;
+    return activeCase.nodes.find((n) => n.id === convModalState.caseNodeId) ?? null;
+  }, [activeCase, convModalState.caseNodeId]);
+
+  const convModalWork = useMemo(() => {
+    if (!convModalState.workId) return null;
+    return (
+      workStatesById[convModalState.workId] ?? (activeWork?.id === convModalState.workId ? activeWork : null)
+    );
+  }, [convModalState.workId, workStatesById, activeWork]);
+
+  const convModalLease = useMemo(() => {
+    if (!convModalState.workId) return selectedLease;
+    return leases.find((l) => l.owner.kind === 'work' && l.owner.workId === convModalState.workId) ?? null;
+  }, [convModalState.workId, leases, selectedLease]);
+
+  const selectedSubWork = selectedSubNode?.workId ? workStatesById[selectedSubNode.workId] : undefined;
+  const selectedSubPlanNode = selectedSubWork?.plan.nodes.find((n) => n.id === selectedSubNode?.nodeId);
+  const selectedSubRuntime = selectedSubNode
+    ? selectedSubWork?.nodes[selectedSubNode.nodeId as never]
+    : undefined;
 
   if (!activeCase) {
     return (
@@ -629,7 +943,7 @@ export function RuntimeCanvasShell() {
           onClose={() => setCreateModalOpen(false)}
           onCreated={(cid) => {
             selectCase(cid);
-            setDrawerMode('assistant');
+            setAssistantOpen(true);
           }}
         />
       </div>
@@ -638,7 +952,7 @@ export function RuntimeCanvasShell() {
 
   return (
     <div className="canvas-shell-unified" data-testid="runtime-canvas-shell">
-      {/* Header strip: Title / Pin / Tags / Workspace Alias / Delete */}
+      {/* Header strip */}
       <header className="stage-header-bar">
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', flex: 1, minWidth: 0 }}>
           <span className="pill accent">规划图</span>
@@ -666,19 +980,51 @@ export function RuntimeCanvasShell() {
             </span>
           )}
         </div>
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          {(caseLease || caseMountedLeases.length > 0) && (
+            <button
+              type="button"
+              data-testid="case-open-leases-btn"
+              onClick={() => {
+                if (caseLease) selectLease(caseLease.id);
+                else if (caseMountedLeases[0]) selectLease(caseMountedLeases[0].id);
+                setCaseModal('leases');
+              }}
+            >
+              分支对比与合并 ({caseMountedLeases.length + (caseLease ? 1 : 0)})
+            </button>
+          )}
           <button
             type="button"
             data-testid="canvas-toggle-drawer-btn"
-            onClick={() => setDrawerOpen((v) => !v)}
+            onClick={() => setAssistantOpen((v) => !v)}
           >
-            {drawerOpen ? '收起抽屉' : '展开抽屉'}
+            {assistantOpen ? '收起助理' : '展开助理'}
           </button>
         </div>
       </header>
 
-      {/* Main Split: Canvas Left + Contextual Drawer Right */}
-      <div className="canvas-body-split">
+      <BranchStatusBar
+        lease={caseLease}
+        workspace={defaultMountWorkspace}
+        owner={{ kind: 'case', caseId: activeCase.id }}
+        childBranchCount={caseMountedLeases.length}
+        onOpenDiff={() => {
+          if (caseLease) selectLease(caseLease.id);
+          setCaseModal('leases');
+        }}
+        onOpenChildBranches={() => {
+          const firstChild = caseMountedLeases[0];
+          if (firstChild) selectLease(firstChild.id);
+          setCaseModal('leases');
+        }}
+        onBranchChanged={(lid) => {
+          if (lid) selectLease(lid);
+        }}
+      />
+
+      {/* Main Split: Canvas Left + Resizable Assistant Panel Right */}
+      <div className="canvas-body-split" ref={splitContainerRef}>
         <section className="canvas-pane-center">
           <div className="canvas-toolbar">
             <div className="toolbar-group">
@@ -687,10 +1033,7 @@ export function RuntimeCanvasShell() {
                 className="pill accent"
                 data-testid="active-work-type-badge"
                 title="点击查看与修改工作类型、执行设置及助理提示词轨迹"
-                onClick={() => {
-                  setDrawerMode('settings');
-                  setDrawerOpen(true);
-                }}
+                onClick={() => setCaseModal('settings')}
               >
                 类型: {activeWorkTypeName}
               </button>
@@ -780,7 +1123,7 @@ export function RuntimeCanvasShell() {
                       title: `草稿分支 ${activeCase.nodes.length}`,
                       draft: true,
                     },
-                    { nextDrawer: 'draft' },
+                    {},
                   )
                 }
               >
@@ -797,7 +1140,7 @@ export function RuntimeCanvasShell() {
                       title: '人工等待节点',
                       waitReason: '等待人工投喂输入',
                     },
-                    { nextDrawer: 'wait' },
+                    {},
                   )
                 }
               >
@@ -816,7 +1159,7 @@ export function RuntimeCanvasShell() {
                         dependsOn: activeCaseWorkIds.slice(-2),
                         draft: true,
                       },
-                      { nextDrawer: 'join' },
+                      {},
                     )
                   }
                 >
@@ -873,22 +1216,30 @@ export function RuntimeCanvasShell() {
               nodes={activeCase.nodes}
               edges={activeCase.edges}
               expandedWorkNodeId={expandedWorkNodeId}
-              expandedWorkState={activeWork}
+              workStatesById={mergedWorkStatesById}
+              flows={config?.flows ?? []}
+              agents={config?.agents ?? []}
               selectedNodeId={selectedCaseNodeId}
+              selectedSubNode={selectedSubNode}
               multiSelectedIds={multiSelectedIds}
               manualDrag={effectiveManualDrag}
               showArchived={showArchived}
               manualPositions={manualPositions}
               mountedWorkIds={mountedWorkIds}
+              branchByWorkId={branchByWorkId}
               allChildWorksCompleted={allChildWorksCompleted}
               onSelectNode={handleSelectCanvasNode}
+              onSelectSubNode={handleSelectSubNode}
+              onDoubleClickCaseNode={handleDoubleClickCaseNode}
+              onDoubleClickSubNode={handleDoubleClickSubNode}
+              onApproveSubGate={handleApproveSubGate}
+              onRejectSubGate={handleRejectSubGate}
               onToggleMultiSelect={(nodeId, checked) =>
                 setMultiSelectedIds((prev) =>
                   checked ? [...prev, nodeId] : prev.filter((id) => id !== nodeId),
                 )
               }
               onToggleExpandWork={handleToggleExpandWork}
-              onOpenChildWorkStage={(workId) => openWork(workId, { fromCaseId: activeCase.id })}
               onOpenWorkDiff={handleOpenWorkDiff}
               onAddChildBranch={handleAddChildBranch}
               onConnectWire={handleConnectWire}
@@ -903,22 +1254,178 @@ export function RuntimeCanvasShell() {
             />
           </div>
 
+          {/* Single-click lightweight selection action bar */}
+          {(selectedSubNode || (selectedCaseNode && selectedCaseNode.kind !== 'root')) && (
+            <div className="canvas-selection-bar" data-testid="canvas-selection-bar">
+              {selectedSubNode ? (
+                <>
+                  <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                    <span className="pill accent">子流步骤</span>
+                    <strong>{selectedSubPlanNode?.name ?? selectedSubNode.nodeId}</strong>
+                    <span className="pill mono">{selectedSubRuntime?.status ?? 'pending'}</span>
+                    <span className="muted" style={{ fontSize: 11.5 }}>
+                      双击节点查看对话
+                    </span>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    {selectedSubPlanNode?.kind === 'gate' &&
+                      selectedSubRuntime?.status === 'awaiting' &&
+                      selectedSubNode.workId && (
+                        <button
+                          type="button"
+                          className="btn-amber-solid"
+                          onClick={() =>
+                            void handleApproveSubGate(
+                              selectedSubNode.workId!,
+                              selectedSubNode.nodeId,
+                              selectedSubRuntime.attempt,
+                            )
+                          }
+                        >
+                          批准通过
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      className="btn-amber-outline"
+                      data-testid="selection-open-conv-btn"
+                      onClick={() =>
+                        openWorkNodeModal(
+                          selectedSubNode.caseNodeId,
+                          selectedSubNode.workId,
+                          selectedSubNode.nodeId,
+                          'conversation',
+                        )
+                      }
+                    >
+                      查看对话
+                    </button>
+                  </div>
+                </>
+              ) : (
+                selectedCaseNode && (
+                  <>
+                    <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                      <span className="pill">{selectedCaseNode.kind}</span>
+                      <strong>{selectedCaseNode.title}</strong>
+                      <span className="pill mono">{selectedCaseNode.status}</span>
+                      {(selectedCaseNode.kind === 'work' || selectedCaseNode.kind === 'run') && (
+                        <span className="muted" style={{ fontSize: 11.5 }}>
+                          双击查看对话
+                        </span>
+                      )}
+                    </div>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      {(selectedCaseNode.draft || selectedCaseNode.pendingProposal) && (
+                        <button
+                          type="button"
+                          className="btn-amber-outline"
+                          data-testid="selection-edit-draft-btn"
+                          onClick={() => setCaseModal('draft')}
+                        >
+                          编辑草稿
+                        </button>
+                      )}
+                      {selectedCaseNode.draft && (
+                        <button
+                          type="button"
+                          className="btn-amber-solid"
+                          onClick={() =>
+                            void runCaseCommand({
+                              type: 'case.branch_confirm',
+                              caseId: activeCase.id,
+                              caseNodeIds: [selectedCaseNode.id],
+                            })
+                          }
+                        >
+                          确认草稿
+                        </button>
+                      )}
+                      {selectedCaseNode.kind === 'wait' && (
+                        <button
+                          type="button"
+                          className="btn-amber-outline"
+                          data-testid="selection-edit-wait-btn"
+                          onClick={() => setCaseModal('wait')}
+                        >
+                          投喂 / 配置等待
+                        </button>
+                      )}
+                      {selectedCaseNode.kind === 'join' && (
+                        <button
+                          type="button"
+                          className="btn-amber-outline"
+                          data-testid="selection-edit-join-btn"
+                          onClick={() => setCaseModal('join')}
+                        >
+                          编辑依赖
+                        </button>
+                      )}
+                      {selectedCaseNode.kind === 'work' && !selectedCaseNode.draft && (
+                        <button type="button" onClick={() => handleToggleExpandWork(selectedCaseNode.id)}>
+                          {selectedCaseNode.folded ? '展开子流' : '收起子流'}
+                        </button>
+                      )}
+                      {(selectedCaseNode.kind === 'work' ||
+                        (selectedCaseNode.kind === 'run' && selectedCaseNode.runId)) && (
+                        <button
+                          type="button"
+                          className="btn-amber-outline"
+                          data-testid="selection-open-conv-btn"
+                          onClick={() => handleDoubleClickCaseNode(selectedCaseNode.id)}
+                        >
+                          查看对话
+                        </button>
+                      )}
+                      {selectedCaseNode.kind === 'work' && selectedCaseNode.workId && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openWorkNodeModal(selectedCaseNode.id, selectedCaseNode.workId, null, 'diff')
+                          }
+                        >
+                          分支 Diff
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssistantAnchorNodeId(selectedCaseNode.id);
+                          setAssistantOpen(true);
+                        }}
+                      >
+                        锚定给助理
+                      </button>
+                      {selectedCaseNode.kind !== 'join' && (
+                        <button type="button" onClick={() => setCaseModal('fork')}>
+                          换路 B2 / 归档
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )
+              )}
+            </div>
+          )}
+
           <div className="canvas-draft-bar" data-testid="canvas-draft-bar">
             <div className="row muted mono" style={{ fontSize: 12 }}>
               <span>
                 {draftNodes.length > 0
                   ? '草稿待确认'
                   : allChildWorksCompleted && caseMountedLeases.length > 0
-                    ? `子工作已完成 · ${caseMountedLeases.length} 路变更待核对合回或释放`
-                    : allChildWorksCompleted
-                      ? '所有子工作已完成 · 可归档结束'
-                      : '运行中拓扑'}{' '}
+                    ? `子工作已完成 · ${caseMountedLeases.length} 个子分支待核对合并`
+                    : allChildWorksCompleted && caseLease
+                      ? '子工作已完成 · 可合并规划图分支回目标分支'
+                      : allChildWorksCompleted
+                        ? '所有子工作已完成 · 可归档结束'
+                        : '运行中拓扑'}{' '}
                 · {activeCase.nodes.length} 个节点
                 {draftNodes.length > 0 ? ` · ${draftNodes.length} 个草稿` : ''}
                 {waitingNodesCount > 0 ? ` · ${waitingNodesCount} 个等待` : ''}
               </span>
             </div>
-            <div className="row" style={{ gap: 8 }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               {multiSelectedIds.length >= 2 && (
                 <button
                   type="button"
@@ -935,7 +1442,7 @@ export function RuntimeCanvasShell() {
                         dependsOn: deps,
                         draft: true,
                       },
-                      { nextDrawer: 'join' },
+                      {},
                     );
                   }}
                 >
@@ -964,11 +1471,10 @@ export function RuntimeCanvasShell() {
                       selectWork(firstLease.owner.workId);
                       selectLease(firstLease.id);
                     }
-                    setDrawerMode('diff');
-                    setDrawerOpen(true);
+                    setCaseModal('leases');
                   }}
                 >
-                  查看变更与合回 ({caseMountedLeases.length})
+                  查看分支对比与合并 ({caseMountedLeases.length})
                 </button>
               )}
               {draftNodes.length === 0 &&
@@ -994,73 +1500,158 @@ export function RuntimeCanvasShell() {
           </div>
         </section>
 
-        {drawerOpen && (
-          <aside
-            className={`canvas-pane canvas-pane-right ${drawerExpanded ? 'expanded' : ''}`}
-            data-testid="canvas-drawer"
-            data-drawer-mode={drawerMode}
-          >
-            <div className="pane-head">
-              <div className="col" style={{ gap: 2 }}>
-                <span>{drawerHeading}</span>
-                <span className="muted mono" style={{ fontSize: 11, fontWeight: 400 }}>
-                  {activeWork ? `${activeWork.id} · ${activeWork.title}` : activeCase.brief.title}
-                </span>
-              </div>
-              <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  data-testid="drawer-tab-assistant"
-                  className={drawerMode === 'assistant' ? 'btn-amber-outline' : ''}
-                  onClick={() => setDrawerMode('assistant')}
-                >
-                  助理
-                </button>
-                <button
-                  type="button"
-                  data-testid="drawer-tab-settings"
-                  className={drawerMode === 'settings' ? 'btn-amber-outline' : ''}
-                  onClick={() => setDrawerMode('settings')}
-                >
-                  设置
-                </button>
-                <button
-                  type="button"
-                  data-testid="drawer-tab-diff"
-                  className={drawerMode === 'diff' ? 'btn-amber-outline' : ''}
-                  onClick={() => setDrawerMode('diff')}
-                >
-                  变更/门禁{caseMountedLeases.length > 0 ? ` (${caseMountedLeases.length})` : ''}
-                </button>
-                <button
-                  type="button"
-                  data-testid="canvas-drawer-expand-btn"
-                  title={drawerExpanded ? '恢复默认宽度' : '加宽抽屉'}
-                  onClick={() => setDrawerExpanded((v) => !v)}
-                >
-                  {drawerExpanded ? '⇥' : '⇤'}
-                </button>
-              </div>
-            </div>
+        {assistantOpen && (
+          <>
+            <hr
+              aria-orientation="vertical"
+              aria-label="拖拽调整助理栏宽度（双击恢复默认）"
+              aria-valuemin={MIN_ASSISTANT_WIDTH}
+              aria-valuenow={assistantWidth}
+              tabIndex={0}
+              data-testid="assistant-resize-handle"
+              className={`canvas-resize-handle ${resizingAssistant ? 'is-dragging' : ''}`}
+              title="左右拖拽调整助理栏宽度，双击恢复默认宽度"
+              onMouseDown={(ev) => {
+                ev.preventDefault();
+                resizeDragRef.current = { startX: ev.clientX, startWidth: assistantWidth };
+                setResizingAssistant(true);
+              }}
+              onDoubleClick={() => {
+                const splitW = splitContainerRef.current?.getBoundingClientRect().width;
+                const resetW = clampAssistantWidth(DEFAULT_ASSISTANT_WIDTH, splitW);
+                setAssistantWidth(resetW);
+                saveAssistantWidth(resetW);
+              }}
+              onKeyDown={(ev) => {
+                const splitW = splitContainerRef.current?.getBoundingClientRect().width;
+                if (ev.key === 'ArrowLeft') {
+                  ev.preventDefault();
+                  const next = clampAssistantWidth(assistantWidth + 24, splitW);
+                  setAssistantWidth(next);
+                  saveAssistantWidth(next);
+                } else if (ev.key === 'ArrowRight') {
+                  ev.preventDefault();
+                  const next = clampAssistantWidth(assistantWidth - 24, splitW);
+                  setAssistantWidth(next);
+                  saveAssistantWidth(next);
+                }
+              }}
+            />
 
-            <div className="pane-body col" style={{ gap: 10 }}>
-              {drawerMode === 'assistant' && (
+            <aside
+              className="canvas-pane canvas-pane-right"
+              data-testid="canvas-drawer"
+              style={{ '--assistant-pane-width': `${assistantWidth}px` } as React.CSSProperties}
+            >
+              <div className="pane-head">
+                <div className="col" style={{ gap: 2, minWidth: 0 }}>
+                  <span>规划助理 · Orchestrator</span>
+                  <span className="muted mono" style={{ fontSize: 11, fontWeight: 400 }}>
+                    {activeCase.brief.title}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="assistant-open-settings-btn"
+                  onClick={() => setCaseModal('settings')}
+                >
+                  执行设置
+                </button>
+              </div>
+
+              <div className="pane-body col" style={{ gap: 10 }}>
                 <AssistantChatPanel
                   activeCase={activeCase}
-                  onOpenSettings={() => setDrawerMode('settings')}
+                  onOpenSettings={() => setCaseModal('settings')}
                   anchorNode={assistantAnchorNode}
                   onClearAnchor={() => setAssistantAnchorNodeId(null)}
                 />
-              )}
+              </div>
+            </aside>
+          </>
+        )}
+      </div>
 
-              {drawerMode === 'settings' && (
+      {/* Double-click node conversation & diff full-height modal */}
+      <NodeConversationModal
+        open={convModalState.open}
+        title={convModalCaseNode?.title ?? convModalWork?.title ?? '节点对话'}
+        subtitle={
+          convModalWork
+            ? `${convModalWork.id} · ${convModalWork.title}`
+            : convModalCaseNode
+              ? `${convModalCaseNode.id} · ${convModalCaseNode.kind}`
+              : ''
+        }
+        work={convModalWork}
+        initialWorkNodeId={convModalState.workNodeId ?? null}
+        directRunId={convModalState.directRunId ?? null}
+        lease={convModalLease}
+        defaultMountWorkspace={defaultMountWorkspace}
+        parentBranch={caseLease?.branchName ?? null}
+        decisionChain={decisionChain}
+        initialTab={convModalState.initialTab ?? 'conversation'}
+        {...(convModalCaseNode && convModalCaseNode.kind !== 'root'
+          ? {
+              caseNodeActions: {
+                onAnchorToAssistant: () => {
+                  setAssistantAnchorNodeId(convModalCaseNode.id);
+                  setAssistantOpen(true);
+                  setConvModalState({ open: false, caseNodeId: null });
+                },
+                ...(convModalCaseNode.kind !== 'join'
+                  ? {
+                      onForkAlternative: () => {
+                        setSelectedCaseNodeId(convModalCaseNode.id);
+                        setConvModalState({ open: false, caseNodeId: null });
+                        setCaseModal('fork');
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {})}
+        onDecisionMade={() => void loadDecisionChain()}
+        onLeaseMounted={(lid) => selectLease(lid)}
+        onClose={() => setConvModalState({ open: false, caseNodeId: null })}
+      />
+
+      {/* Secondary Case node / settings modals */}
+      {caseModal !== null && caseModal !== 'leases' && (
+        <div className="modal-backdrop" data-testid={`case-${caseModal}-modal`}>
+          <button
+            type="button"
+            className="modal-scrim-btn"
+            aria-label="关闭弹窗"
+            onClick={() => setCaseModal(null)}
+          />
+          <div className="card col case-editor-modal" role="dialog" aria-modal="true">
+            <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <strong style={{ fontSize: 15 }}>
+                {caseModal === 'settings'
+                  ? '执行设置与提示词'
+                  : caseModal === 'draft'
+                    ? '确认与编辑 · 草稿分支'
+                    : caseModal === 'wait'
+                      ? '投喂等待 · Wait'
+                      : caseModal === 'join'
+                        ? '汇合节点 · Join'
+                        : '换路分叉 · B2'}
+              </strong>
+              <button type="button" data-testid="case-modal-close-btn" onClick={() => setCaseModal(null)}>
+                关闭 (Esc)
+              </button>
+            </div>
+
+            <div className="case-editor-modal-body col" style={{ gap: 10 }}>
+              {caseModal === 'settings' && (
                 <WorkSettingsAndPromptPanel
                   activeCase={activeCase}
                   onSwitchLatchError={(attempt) => setSwitchLatchAttempt(attempt)}
                 />
               )}
 
-              {drawerMode === 'wait' && selectedCaseNode?.kind === 'wait' && (
+              {caseModal === 'wait' && selectedCaseNode?.kind === 'wait' && (
                 <div className="card-subtle col drawer-panel" data-testid="drawer-wait-panel">
                   <strong>投喂 Wait: {selectedCaseNode.waitArm.label}</strong>
                   <div className="muted">{selectedCaseNode.waitArm.reason}</div>
@@ -1097,7 +1688,7 @@ export function RuntimeCanvasShell() {
                       onSubmit={async () => {
                         const nodeId = selectedCaseNode.id;
                         const atts = waitAttachments[nodeId] ?? [];
-                        const note = waitNotes[nodeId]?.trim() || '已在抽屉确认投喂';
+                        const note = waitNotes[nodeId]?.trim() || '已确认投喂';
                         const ok = await runCaseCommand({
                           type: 'case.wait_feed',
                           caseId: activeCase.id,
@@ -1108,6 +1699,7 @@ export function RuntimeCanvasShell() {
                         if (ok) {
                           setWaitNotes((p) => ({ ...p, [nodeId]: '' }));
                           setWaitAttachments((p) => ({ ...p, [nodeId]: [] }));
+                          setCaseModal(null);
                         }
                       }}
                     />
@@ -1157,6 +1749,8 @@ export function RuntimeCanvasShell() {
                           caseId: activeCase.id,
                           caseNodeId: selectedCaseNode.id,
                           by: 'human',
+                        }).then((ok) => {
+                          if (ok) setCaseModal(null);
                         })
                       }
                     >
@@ -1166,48 +1760,7 @@ export function RuntimeCanvasShell() {
                 </div>
               )}
 
-              {drawerMode === 'permission' && selectedPermissionItem && (
-                <div className="card-subtle col drawer-panel" data-testid="drawer-permission-panel">
-                  <strong>答复 Ask: {selectedPermissionItem.tool}</strong>
-                  <div className="muted">
-                    Category: {selectedPermissionItem.category} · {selectedPermissionItem.summary}
-                  </div>
-                  <div className="row">
-                    <button
-                      type="button"
-                      className="btn-amber-solid"
-                      data-testid="drawer-permission-allow-btn"
-                      onClick={() =>
-                        void dispatch({
-                          type: 'permission.decide',
-                          runId: selectedPermissionItem.runId,
-                          requestId: selectedPermissionItem.requestId,
-                          decision: 'allow',
-                        })
-                      }
-                    >
-                      允许
-                    </button>
-                    <button
-                      type="button"
-                      className="danger"
-                      data-testid="drawer-permission-deny-btn"
-                      onClick={() =>
-                        void dispatch({
-                          type: 'permission.decide',
-                          runId: selectedPermissionItem.runId,
-                          requestId: selectedPermissionItem.requestId,
-                          decision: 'deny',
-                        })
-                      }
-                    >
-                      拒绝
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {drawerMode === 'draft' &&
+              {caseModal === 'draft' &&
                 selectedCaseNode &&
                 (selectedCaseNode.draft || selectedCaseNode.pendingProposal) && (
                   <div className="card-subtle col drawer-panel" data-testid="drawer-draft-panel">
@@ -1227,6 +1780,8 @@ export function RuntimeCanvasShell() {
                                 caseId: activeCase.id,
                                 caseNodeId: selectedCaseNode.id,
                                 action: 'accept',
+                              }).then((ok) => {
+                                if (ok) setCaseModal(null);
                               })
                             }
                           >
@@ -1240,6 +1795,8 @@ export function RuntimeCanvasShell() {
                                 caseId: activeCase.id,
                                 caseNodeId: selectedCaseNode.id,
                                 action: 'dismiss',
+                              }).then((ok) => {
+                                if (ok) setCaseModal(null);
                               })
                             }
                           >
@@ -1403,15 +1960,43 @@ export function RuntimeCanvasShell() {
                             type="button"
                             className="btn-amber-solid"
                             data-testid="drawer-draft-confirm-btn"
-                            onClick={() =>
-                              void runCaseCommand({
+                            onClick={async () => {
+                              const nextTitle = draftEdits[selectedCaseNode.id];
+                              const nextGoal = draftGoalEdits[selectedCaseNode.id];
+                              const nextAgent = draftAgentEdits[selectedCaseNode.id];
+                              const nextFlow = draftFlowEdits[selectedCaseNode.id];
+                              const nextGate = draftGateEdits[selectedCaseNode.id];
+                              const curParent = getParentNodeIdOf(selectedCaseNode.id);
+                              const nextParent = draftParentEdits[selectedCaseNode.id];
+                              if (
+                                nextTitle !== undefined ||
+                                nextGoal !== undefined ||
+                                nextAgent !== undefined ||
+                                nextFlow !== undefined ||
+                                nextGate !== undefined ||
+                                (nextParent && nextParent !== curParent)
+                              ) {
+                                await runCaseCommand({
+                                  type: 'case.branch_patch',
+                                  caseId: activeCase.id,
+                                  caseNodeId: selectedCaseNode.id,
+                                  title: nextTitle ?? selectedCaseNode.title,
+                                  ...(nextGoal !== undefined ? { goal: nextGoal } : {}),
+                                  ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
+                                  ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
+                                  ...(nextGate !== undefined ? { includeGate: nextGate } : {}),
+                                  ...(nextParent && nextParent !== curParent
+                                    ? { parentNodeId: asCaseNodeId(nextParent) }
+                                    : {}),
+                                });
+                              }
+                              const ok = await runCaseCommand({
                                 type: 'case.branch_confirm',
                                 caseId: activeCase.id,
                                 caseNodeIds: [selectedCaseNode.id],
-                              }).then((ok) => {
-                                if (ok) setDrawerMode('diff');
-                              })
-                            }
+                              });
+                              if (ok) setCaseModal(null);
+                            }}
                           >
                             确认草稿
                           </button>
@@ -1425,6 +2010,8 @@ export function RuntimeCanvasShell() {
                                 caseId: activeCase.id,
                                 caseNodeId: asCaseNodeId(selectedCaseNode.id),
                                 by: 'human',
+                              }).then((ok) => {
+                                if (ok) setCaseModal(null);
                               })
                             }
                           >
@@ -1436,7 +2023,7 @@ export function RuntimeCanvasShell() {
                   </div>
                 )}
 
-              {drawerMode === 'join' && selectedCaseNode?.kind === 'join' && (
+              {caseModal === 'join' && selectedCaseNode?.kind === 'join' && (
                 <div className="card-subtle col drawer-panel" data-testid="drawer-join-panel">
                   <strong>汇合节点 Join: {selectedCaseNode.title}</strong>
                   <label className="col" style={{ gap: 3 }}>
@@ -1495,6 +2082,8 @@ export function RuntimeCanvasShell() {
                             type: 'case.branch_confirm',
                             caseId: activeCase.id,
                             caseNodeIds: [selectedCaseNode.id],
+                          }).then((ok) => {
+                            if (ok) setCaseModal(null);
                           })
                         }
                       >
@@ -1511,6 +2100,8 @@ export function RuntimeCanvasShell() {
                           caseId: activeCase.id,
                           caseNodeId: selectedCaseNode.id,
                           by: 'human',
+                        }).then((ok) => {
+                          if (ok) setCaseModal(null);
                         })
                       }
                     >
@@ -1520,7 +2111,7 @@ export function RuntimeCanvasShell() {
                 </div>
               )}
 
-              {drawerMode === 'fork' &&
+              {caseModal === 'fork' &&
                 selectedCaseNode &&
                 selectedCaseNode.kind !== 'root' &&
                 selectedCaseNode.kind !== 'join' && (
@@ -1578,8 +2169,10 @@ export function RuntimeCanvasShell() {
                               draft: true,
                               by: 'human',
                             },
-                            { nextDrawer: 'assistant', anchorAfter: true },
-                          )
+                            { anchorAfter: true },
+                          ).then((ok) => {
+                            if (ok) setCaseModal(null);
+                          })
                         }
                       >
                         创建 B2 并和助理规划
@@ -1599,7 +2192,7 @@ export function RuntimeCanvasShell() {
                               draft: true,
                               by: 'human',
                             },
-                            { nextDrawer: 'draft' },
+                            { nextModal: 'draft' },
                           )
                         }
                       >
@@ -1616,6 +2209,8 @@ export function RuntimeCanvasShell() {
                             caseNodeId: selectedCaseNode.id,
                             archiveOnly: true,
                             by: 'human',
+                          }).then((ok) => {
+                            if (ok) setCaseModal(null);
                           })
                         }
                       >
@@ -1624,113 +2219,25 @@ export function RuntimeCanvasShell() {
                     </div>
                   </div>
                 )}
-
-              {drawerMode === 'diff' && (
-                <div className="col drawer-panel" style={{ gap: 10 }}>
-                  {activeWork && (
-                    <WorkNodeInspector
-                      work={activeWork}
-                      selectedNodeId={selectedWorkNodeId}
-                      onDecisionMade={() => void loadDecisionChain()}
-                    />
-                  )}
-                  {selectedCaseNode && selectedCaseNode.kind !== 'root' && !selectedCaseNode.draft && (
-                    <div
-                      className="row card-subtle"
-                      style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
-                    >
-                      <span style={{ fontSize: 12 }}>
-                        节点：<strong>{selectedCaseNode.title}</strong>
-                      </span>
-                      <div className="row" style={{ gap: 5 }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAssistantAnchorNodeId(selectedCaseNode.id);
-                            setDrawerMode('assistant');
-                          }}
-                        >
-                          锚定此节点对话
-                        </button>
-                        {selectedCaseNode.kind !== 'join' && (
-                          <button type="button" onClick={() => setDrawerMode('fork')}>
-                            换路 B2 / 归档
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                  {caseMountedLeases.length > 0 && (
-                    <div
-                      className="card-subtle col"
-                      style={{ gap: 6 }}
-                      data-testid="case-mounted-leases-list"
-                    >
-                      <div className="row" style={{ justifyContent: 'space-between' }}>
-                        <strong>未释放的 Worktree 租约 ({caseMountedLeases.length})</strong>
-                        <span className="muted" style={{ fontSize: 11 }}>
-                          删除规划图前需全部合回或释放
-                        </span>
-                      </div>
-                      <div className="col" style={{ gap: 4 }}>
-                        {caseMountedLeases.map((l) => {
-                          const ownerWorkId = l.owner.kind === 'work' ? l.owner.workId : null;
-                          const ownerNode = ownerWorkId
-                            ? activeCase.nodes.find((n) => n.kind === 'work' && n.workId === ownerWorkId)
-                            : undefined;
-                          const isCurrent = selectedLease?.id === l.id;
-                          return (
-                            <button
-                              key={l.id}
-                              type="button"
-                              className={isCurrent ? 'btn-amber-outline' : ''}
-                              data-testid={`case-lease-pick-${l.id}`}
-                              style={{ justifyContent: 'space-between', textAlign: 'left', fontSize: 12 }}
-                              onClick={() => {
-                                if (ownerNode) setSelectedCaseNodeId(ownerNode.id);
-                                if (ownerWorkId) selectWork(ownerWorkId);
-                                selectLease(l.id);
-                              }}
-                            >
-                              <span
-                                style={{
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                              >
-                                {ownerNode?.title ?? ownerWorkId ?? l.id}
-                              </span>
-                              <span className="mono muted" style={{ fontSize: 11, flexShrink: 0 }}>
-                                {l.id}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  <DiffPanelSection
-                    work={activeWork}
-                    lease={selectedLease}
-                    defaultMountWorkspace={defaultMountWorkspace}
-                    decisionChain={decisionChain}
-                    onDecisionMade={() => void loadDecisionChain()}
-                    onLeaseMounted={(lid) => selectLease(lid)}
-                  />
-                </div>
-              )}
             </div>
-          </aside>
-        )}
-      </div>
+          </div>
+        </div>
+      )}
+
+      <BranchDiffModal
+        open={caseModal === 'leases'}
+        title={`分支对比与合并 · ${activeCase.brief.title}`}
+        items={branchModalItems}
+        initialLeaseId={selectedLease?.id ?? caseLease?.id ?? caseMountedLeases[0]?.id ?? null}
+        onClose={() => setCaseModal(null)}
+      />
 
       <CreateCaseModal
         open={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         onCreated={(cid) => {
           selectCase(cid);
-          setDrawerMode('assistant');
+          setAssistantOpen(true);
         }}
       />
 

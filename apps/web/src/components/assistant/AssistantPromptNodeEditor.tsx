@@ -45,7 +45,7 @@ const KNOWN_FACET_PRESETS: readonly {
   { key: 'gatePolicy', label: '门禁策略 (gatePolicy)', examples: 'required, optional, none' },
   { key: 'branchAssist', label: '分支协助 (branchAssist)', examples: 'propose, auto, off' },
   { key: 'joinAssist', label: '汇合协助 (joinAssist)', examples: 'propose, auto, off' },
-  { key: 'leaseMounted', label: '存在活跃租约 (leaseMounted)', examples: 'true, false' },
+  { key: 'leaseMounted', label: '存在活跃工作分支 (leaseMounted)', examples: 'true, false' },
   { key: 'hasRequiredLocks', label: '已声明资源锁 (hasRequiredLocks)', examples: 'true, false' },
   { key: 'hasDraftNodes', label: '存在灰卡草稿 (hasDraftNodes)', examples: 'true, false' },
   { key: 'hasWaitNodes', label: '存在等待节点 (hasWaitNodes)', examples: 'true, false' },

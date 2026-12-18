@@ -158,7 +158,9 @@ export function WorkSettingsAndPromptPanel({
     setSaveFeedback(null);
     try {
       const activeCaseWorkLeases = leases.filter(
-        (l) => l.owner.kind === 'work' && activeCase.workIds.includes(l.owner.workId),
+        (l) =>
+          (l.owner.kind === 'work' && activeCase.workIds.includes(l.owner.workId)) ||
+          (l.owner.kind === 'case' && l.owner.caseId === activeCase.id),
       );
       const hasLandingOrConflict = activeCaseWorkLeases.some(
         (l) => l.status === 'landing' || l.status === 'conflict',
@@ -317,7 +319,7 @@ export function WorkSettingsAndPromptPanel({
           </label>
 
           <label className="col" style={{ gap: 3 }}>
-            <span className="muted">合回方式</span>
+            <span className="muted">合并方式</span>
             <select
               data-testid="settings-landing-mode-select"
               value={draftSettings.landingMode}

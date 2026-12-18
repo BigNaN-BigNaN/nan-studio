@@ -78,6 +78,7 @@ export const dispatchCommandSchema = z
       'permission.decide',
       'lease.mount',
       'lease.sync',
+      'lease.set_target_branch',
       'lease.land',
       'lease.continue_landing',
       'lease.abort_landing',

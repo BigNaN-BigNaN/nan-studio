@@ -50,7 +50,7 @@ export const WEB_DOGFOOD_TEMPLATES: readonly WebDogfoodTemplate[] = [
   {
     id: 'self/fix-bug',
     title: 'Single Bug Fix Slice',
-    summary: 'Reproduce -> Fix + Gate -> pnpm test:affected & Land',
+    summary: 'Reproduce -> Fix + Gate -> pnpm test:affected & Merge',
     branches: [
       {
         key: 'reproduce',
@@ -72,8 +72,8 @@ export const WEB_DOGFOOD_TEMPLATES: readonly WebDogfoodTemplate[] = [
       },
     ],
     join: {
-      title: 'Verify pnpm test:affected & Explicit Land',
-      goal: 'Run pnpm check, inspect two-stage diff, and explicitly land worktree',
+      title: 'Verify pnpm test:affected & Explicit Merge',
+      goal: 'Run pnpm check, inspect branch diff, and explicitly merge worktree branch',
       dependsOnKeys: ['reproduce', 'fix'],
       draft: true,
     },
@@ -81,7 +81,7 @@ export const WEB_DOGFOOD_TEMPLATES: readonly WebDogfoodTemplate[] = [
   {
     id: 'self/feat-slice',
     title: 'Feature Vertical Slice',
-    summary: 'Design -> Wait Spec -> Implement + Gate -> Check & Land',
+    summary: 'Design -> Wait Spec -> Implement + Gate -> Check & Merge',
     branches: [
       {
         key: 'design',
@@ -111,8 +111,8 @@ export const WEB_DOGFOOD_TEMPLATES: readonly WebDogfoodTemplate[] = [
       },
     ],
     join: {
-      title: 'Run pnpm check & Explicit Land',
-      goal: 'Verify pnpm check + pnpm build:release + explicit lease.land confirmation',
+      title: 'Run pnpm check & Explicit Merge',
+      goal: 'Verify pnpm check + pnpm build:release + explicit branch merge confirmation',
       dependsOnKeys: ['design', 'impl'],
       draft: true,
     },
@@ -229,8 +229,8 @@ export async function seedSelfHostInWeb(
         type: 'case.join_add',
         caseId,
         draft: true,
-        title: '集成验证 pnpm check + 显式 Land',
-        goal: 'Run pnpm test:affected & pnpm check, then explicitly land verified worktrees',
+        title: '集成验证 pnpm check + 显式合并分支',
+        goal: 'Run pnpm test:affected & pnpm check, then explicitly merge verified worktree branches',
         dependsOn: [n1Id, n2Id],
         ...(wsId ? { integrateWorkspaceId: wsId } : {}),
       });

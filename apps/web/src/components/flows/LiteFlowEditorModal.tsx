@@ -1284,7 +1284,7 @@ export function LiteFlowEditorModal({
                 {selectedNode.kind === 'join' && (
                   <div className="card-subtle muted" style={{ fontSize: 12 }}>
                     汇合收口节点会等待所有入边分支全部完成后自动推进下游；并行子 Worktree
-                    会在汇合时合回父租约。
+                    会在汇合时合并回父分支。
                   </div>
                 )}
               </div>

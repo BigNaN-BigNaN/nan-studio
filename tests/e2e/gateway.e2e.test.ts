@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { ServerInfo } from '@nan-studio/protocol';
-import { ASSISTANT_AGENT_ID, asLeaseId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
+import { ASSISTANT_AGENT_ID, asCaseId, asLeaseId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -140,6 +140,357 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
       await new Promise((r) => setTimeout(r, 100));
     }
     expect(readFileSync(join(repoDir, 'src', 'hello.txt'), 'utf8')).toBe('hello v2 from lease\n');
+
+    client.dispose();
+    await srv.kill();
+  });
+
+  it('enforces tree branch inheritance, locks child Work targetBranch to Case branch, allows unlocked target change, and performs ordinary merge + auto-cleanup', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+
+    const repoDir = await sb.createGitRepo('tree-repo', {
+      initialFiles: { 'app.txt': 'v1\n' },
+    });
+    expect((await sb.runGit(repoDir, ['branch', 'develop'])).code).toBe(0);
+
+    const srv = sb.spawnServer();
+    const info = await waitForServer(sb.home);
+    const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+
+    const snap = await client.getConfigSnapshot();
+    expect(snap.ok).toBe(true);
+    if (!snap.ok) return;
+
+    const wsId = asWorkspaceId('ws_tree');
+    await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: wsId,
+            title: 'Tree Repo',
+            rootPath: repoDir,
+            isolation: 'worktree',
+            worktree: { baseDir: sb.worktreesDir, carry: 'none' },
+          },
+        ],
+      }),
+      snap.value.workspacesEtag,
+    );
+
+    const branchesRes = await client.getWorkspaceBranches(wsId);
+    expect(branchesRes.ok).toBe(true);
+    if (branchesRes.ok) {
+      expect(branchesRes.value.branches.some((b) => b.name === 'main')).toBe(true);
+      expect(branchesRes.value.branches.some((b) => b.name === 'develop')).toBe(true);
+    }
+
+    // 1. Create Case and mount Case branch case/tree-1
+    const caseId = asCaseId('case-tree-1');
+    expect(
+      (
+        await client.dispatch({
+          type: 'case.create',
+          caseId,
+          scope: { kind: 'workspace', workspaceId: wsId },
+          defaultWorkspaceId: wsId,
+          title: 'Tree Case',
+          goal: 'Verify tree branch inheritance',
+          canvasIsolation: 'parallel',
+        })
+      ).ok,
+    ).toBe(true);
+
+    const caseLeaseId = asLeaseId('lease-case-tree');
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.mount',
+          leaseId: caseLeaseId,
+          owner: { kind: 'case', caseId },
+          workspaceId: wsId,
+          strategy: 'worktree',
+          branchName: 'case/tree-1',
+          targetBranch: 'main',
+        })
+      ).ok,
+    ).toBe(true);
+
+    for (let i = 0; i < 40; i++) {
+      const l = await client.getLease(caseLeaseId);
+      if (l.ok && l.value.status === 'mounted') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const caseLeaseMounted = await client.getLease(caseLeaseId);
+    expect(caseLeaseMounted.ok).toBe(true);
+    if (!caseLeaseMounted.ok || !caseLeaseMounted.value.mount) return;
+    expect(caseLeaseMounted.value.branchName).toBe('case/tree-1');
+    expect(caseLeaseMounted.value.targetBranch).toBe('main');
+    expect(caseLeaseMounted.value.targetBranchLocked).toBe(false);
+
+    // Case branch is unlocked -> can change targetBranch to develop and back to main
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.set_target_branch',
+          leaseId: caseLeaseId,
+          seenSeq: caseLeaseMounted.value.lastSeq,
+          targetBranch: 'develop',
+        })
+      ).ok,
+    ).toBe(true);
+    const caseLeaseAfterTarget = await client.getLease(caseLeaseId);
+    expect(caseLeaseAfterTarget.ok && caseLeaseAfterTarget.value.targetBranch).toBe('develop');
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.set_target_branch',
+          leaseId: caseLeaseId,
+          seenSeq: caseLeaseAfterTarget.ok ? caseLeaseAfterTarget.value.lastSeq : 1,
+          targetBranch: 'main',
+        })
+      ).ok,
+    ).toBe(true);
+
+    // 2. Add child Work branch under this branched Case -> auto-mounts child branch from case/tree-1 and locks targetBranch
+    expect(
+      (
+        await client.dispatch({
+          type: 'case.branch_add',
+          caseId,
+          kind: 'work',
+          title: 'Child Feature',
+          goal: 'Implement feature',
+          workspaceId: wsId,
+          draft: false,
+        })
+      ).ok,
+    ).toBe(true);
+
+    let childLeaseId: ReturnType<typeof asLeaseId> | undefined;
+    for (let i = 0; i < 60; i++) {
+      const leasesRes = await client.listLeases();
+      if (leasesRes.ok) {
+        const found = leasesRes.value.find(
+          (l) => l.owner.kind === 'work' && l.status === 'mounted' && l.workspaceId === wsId,
+        );
+        if (found) {
+          childLeaseId = found.id;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(childLeaseId).toBeDefined();
+    if (!childLeaseId) return;
+
+    const childLease = await client.getLease(childLeaseId);
+    expect(childLease.ok).toBe(true);
+    if (!childLease.ok || !childLease.value.mount) return;
+    expect(childLease.value.branchName?.startsWith('work/')).toBe(true);
+    expect(childLease.value.parentBranch).toBe('case/tree-1');
+    expect(childLease.value.targetBranch).toBe('case/tree-1');
+    expect(childLease.value.targetBranchLocked).toBe(true);
+
+    // 3. Reject changing child Work targetBranch to main or bypassing via lease.land(targetBranch: 'main')
+    const lockedSet = await client.dispatch({
+      type: 'lease.set_target_branch',
+      leaseId: childLeaseId,
+      seenSeq: childLease.value.lastSeq,
+      targetBranch: 'main',
+    });
+    expect(lockedSet.ok).toBe(false);
+    if (!lockedSet.ok) expect(lockedSet.error.code).toBe('TARGET_BRANCH_LOCKED');
+
+    const lockedBypassLand = await client.dispatch({
+      type: 'lease.land',
+      leaseId: childLeaseId,
+      seenSeq: childLease.value.lastSeq,
+      targetBranch: 'main',
+    });
+    expect(lockedBypassLand.ok).toBe(false);
+    if (!lockedBypassLand.ok) expect(lockedBypassLand.error.code).toBe('TARGET_BRANCH_LOCKED');
+
+    // Commit in child worktree -> check live ahead/behind via GET /api/leases
+    writeFileSync(join(childLease.value.mount.effectiveCwd, 'child.txt'), 'from child\n', 'utf8');
+    expect((await sb.runGit(childLease.value.mount.effectiveCwd, ['add', '-A'])).code).toBe(0);
+    expect(
+      (await sb.runGit(childLease.value.mount.effectiveCwd, ['commit', '-m', 'child feat commit'])).code,
+    ).toBe(0);
+
+    const leasesWithMetrics = await client.listLeases();
+    expect(leasesWithMetrics.ok).toBe(true);
+    if (leasesWithMetrics.ok) {
+      const item = leasesWithMetrics.value.find((l) => l.id === childLeaseId);
+      expect(item?.ahead).toBe(1);
+      expect(item?.behind).toBe(0);
+    }
+
+    // Cannot merge Case branch while child Work branch is still active
+    const caseLeaseCur = await client.getLease(caseLeaseId);
+    const blockedCaseLand = await client.dispatch({
+      type: 'lease.land',
+      leaseId: caseLeaseId,
+      seenSeq: caseLeaseCur.ok ? caseLeaseCur.value.lastSeq : 1,
+    });
+    expect(blockedCaseLand.ok).toBe(false);
+    if (!blockedCaseLand.ok) expect(blockedCaseLand.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
+
+    // 4. Merge child Work into case/tree-1 (default ordinary merge + auto-cleanup)
+    const childSeq = (await client.getLease(childLeaseId)).ok
+      ? ((await client.getLease(childLeaseId)) as { ok: true; value: { lastSeq: number } }).value.lastSeq
+      : 1;
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.land',
+          leaseId: childLeaseId,
+          seenSeq: childSeq,
+        })
+      ).ok,
+    ).toBe(true);
+
+    for (let i = 0; i < 40; i++) {
+      const l = await client.getLease(childLeaseId);
+      if (l.ok && l.value.status === 'released') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(existsSync(childLease.value.mount.effectiveCwd)).toBe(false);
+    expect(
+      readFileSync(join(caseLeaseMounted.value.mount.effectiveCwd, 'child.txt'), 'utf8').replace(
+        /\r\n/g,
+        '\n',
+      ),
+    ).toBe('from child\n');
+
+    // 5. Merge case/tree-1 into main (default ordinary merge + auto-cleanup)
+    const caseSeq2 = (await client.getLease(caseLeaseId)).ok
+      ? ((await client.getLease(caseLeaseId)) as { ok: true; value: { lastSeq: number } }).value.lastSeq
+      : 1;
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.land',
+          leaseId: caseLeaseId,
+          seenSeq: caseSeq2,
+        })
+      ).ok,
+    ).toBe(true);
+
+    for (let i = 0; i < 40; i++) {
+      const l = await client.getLease(caseLeaseId);
+      if (l.ok && l.value.status === 'released') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(existsSync(caseLeaseMounted.value.mount.effectiveCwd)).toBe(false);
+    expect(readFileSync(join(repoDir, 'child.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('from child\n');
+    const mainLogRes = await sb.runGit(repoDir, ['log', '-n', '5', '--oneline']);
+    expect(mainLogRes.code).toBe(0);
+    expect(mainLogRes.stdout).toContain('child feat commit');
+    expect(mainLogRes.stdout).toContain("Merge branch 'case/tree-1' into main");
+
+    // 6. Case WITHOUT a Case branch -> child Work is unlocked and can switch targetBranch to develop
+    const unbranchedCaseId = asCaseId('case-no-branch');
+    expect(
+      (
+        await client.dispatch({
+          type: 'case.create',
+          caseId: unbranchedCaseId,
+          scope: { kind: 'workspace', workspaceId: wsId },
+          defaultWorkspaceId: wsId,
+          title: 'Unbranched Case',
+          goal: 'No parent branch',
+          canvasIsolation: 'parallel',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'case.branch_add',
+          caseId: unbranchedCaseId,
+          kind: 'work',
+          title: 'Direct To Develop',
+          goal: 'Direct merge to develop',
+          workspaceId: wsId,
+          draft: false,
+        })
+      ).ok,
+    ).toBe(true);
+
+    let freeChildLeaseId: ReturnType<typeof asLeaseId> | undefined;
+    for (let i = 0; i < 60; i++) {
+      const leasesRes = await client.listLeases();
+      if (leasesRes.ok) {
+        const found = leasesRes.value.find(
+          (l) => l.owner.kind === 'work' && l.status === 'mounted' && l.id !== childLeaseId,
+        );
+        if (found) {
+          freeChildLeaseId = found.id;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(freeChildLeaseId).toBeDefined();
+    if (!freeChildLeaseId) return;
+
+    const freeChild = await client.getLease(freeChildLeaseId);
+    expect(freeChild.ok).toBe(true);
+    if (!freeChild.ok || !freeChild.value.mount) return;
+    expect(freeChild.value.targetBranchLocked).toBe(false);
+
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.set_target_branch',
+          leaseId: freeChildLeaseId,
+          seenSeq: freeChild.value.lastSeq,
+          targetBranch: 'develop',
+        })
+      ).ok,
+    ).toBe(true);
+    await new Promise((r) => setTimeout(r, 150));
+    writeFileSync(join(freeChild.value.mount.effectiveCwd, 'dev-only.txt'), 'for develop\n', 'utf8');
+    let addRes = await sb.runGit(freeChild.value.mount.effectiveCwd, ['add', '-A']);
+    for (let i = 0; i < 5 && addRes.code === 128; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      addRes = await sb.runGit(freeChild.value.mount.effectiveCwd, ['add', '-A']);
+    }
+    expect(addRes.code, addRes.stderr).toBe(0);
+    let commitRes = await sb.runGit(freeChild.value.mount.effectiveCwd, ['commit', '-m', 'develop feat']);
+    for (let i = 0; i < 5 && commitRes.code === 128; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      commitRes = await sb.runGit(freeChild.value.mount.effectiveCwd, ['commit', '-m', 'develop feat']);
+    }
+    expect(commitRes.code, commitRes.stderr).toBe(0);
+
+    const freeChildSeq = (await client.getLease(freeChildLeaseId)).ok
+      ? ((await client.getLease(freeChildLeaseId)) as { ok: true; value: { lastSeq: number } }).value.lastSeq
+      : 1;
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.land',
+          leaseId: freeChildLeaseId,
+          seenSeq: freeChildSeq,
+        })
+      ).ok,
+    ).toBe(true);
+    for (let i = 0; i < 40; i++) {
+      const l = await client.getLease(freeChildLeaseId);
+      if (l.ok && l.value.status === 'released') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(existsSync(freeChild.value.mount.effectiveCwd)).toBe(false);
+    const devFileRes = await sb.runGit(repoDir, ['show', 'develop:dev-only.txt']);
+    expect(devFileRes.code).toBe(0);
+    expect(devFileRes.stdout).toBe('for develop\n');
+    expect(existsSync(join(repoDir, 'dev-only.txt'))).toBe(false);
 
     client.dispose();
     await srv.kill();

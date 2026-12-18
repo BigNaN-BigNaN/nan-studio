@@ -523,7 +523,7 @@ export function SettingsView() {
                 当前通道：<span className="mono">{hello?.build.channel ?? 'dev'}</span>
               </span>
               <span className="pill mono">主配置目录：{config?.paths?.homeDir ?? '~/.ns-dev'}</span>
-              <span className="pill">默认策略：绝不静默执行 lease.land</span>
+              <span className="pill">默认策略：绝不静默合并分支</span>
             </div>
             <div className="muted">
               通道隔离规范：开发通道（<span className="mono">dev</span>）使用{' '}

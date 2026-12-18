@@ -14,6 +14,10 @@ export type LeaseCommand =
       readonly workspaceId: WorkspaceId;
       readonly strategy?: 'worktree' | 'shadow';
       readonly parent?: LeaseParentRef;
+      readonly branchName?: string;
+      readonly targetBranch?: string;
+      readonly parentBranch?: string;
+      readonly targetBranchLocked?: boolean;
     }
   | {
       readonly type: 'lease.sync';
@@ -21,10 +25,17 @@ export type LeaseCommand =
       readonly seenSeq: number;
     }
   | {
+      readonly type: 'lease.set_target_branch';
+      readonly leaseId: LeaseId;
+      readonly seenSeq: number;
+      readonly targetBranch: string;
+    }
+  | {
       readonly type: 'lease.land';
       readonly leaseId: LeaseId;
       readonly seenSeq: number;
       readonly style?: LandingStyle;
+      readonly targetBranch?: string;
       readonly repos?: readonly string[];
       readonly releaseAfter?: boolean;
     }
@@ -43,6 +54,7 @@ export type LeaseCommand =
       readonly leaseId: LeaseId;
       readonly seenSeq: number;
       readonly dirty?: 'snapshot' | 'discard';
+      readonly deleteBranch?: boolean;
     };
 
 export type LeaseEvent =
@@ -54,6 +66,10 @@ export type LeaseEvent =
         readonly workspaceId: WorkspaceId;
         readonly strategy: 'worktree' | 'shadow';
         readonly parent?: LeaseParentRef;
+        readonly branchName?: string;
+        readonly targetBranch?: string;
+        readonly parentBranch?: string;
+        readonly targetBranchLocked?: boolean;
       };
     }
   | {
@@ -77,8 +93,16 @@ export type LeaseEvent =
       readonly payload: { readonly conflictFiles: readonly string[]; readonly error: StudioError };
     }
   | {
+      readonly type: 'lease.target_branch_updated';
+      readonly payload: { readonly targetBranch: string };
+    }
+  | {
       readonly type: 'landing.started';
-      readonly payload: { readonly style: LandingStyle; readonly releaseAfter: boolean };
+      readonly payload: {
+        readonly style: LandingStyle;
+        readonly releaseAfter: boolean;
+        readonly targetBranch?: string;
+      };
     }
   | {
       readonly type: 'landing.repo_done';
@@ -102,7 +126,7 @@ export type LeaseEvent =
     }
   | {
       readonly type: 'lease.releasing';
-      readonly payload: { readonly dirty: 'snapshot' | 'discard' };
+      readonly payload: { readonly dirty: 'snapshot' | 'discard'; readonly deleteBranch?: boolean };
     }
   | {
       readonly type: 'lease.released';
@@ -132,11 +156,17 @@ export function evolveLease(
   switch (ev.type) {
     case 'lease.requested': {
       const p = ev.payload;
+      const parentBranch = p.parentBranch ?? p.parent?.branch;
+      const targetBranchLocked = p.targetBranchLocked ?? Boolean(parentBranch || p.parent);
       return {
         id: p.leaseId,
         owner: p.owner,
         workspaceId: p.workspaceId,
         strategy: p.strategy,
+        ...(p.branchName !== undefined ? { branchName: p.branchName } : {}),
+        ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+        ...(parentBranch !== undefined ? { parentBranch } : {}),
+        targetBranchLocked,
         ...(p.parent !== undefined ? { parent: p.parent } : {}),
         status: p.parent ? 'mounting' : 'waiting_slot',
         lastSeq: envelope.seq,
@@ -156,10 +186,23 @@ export function evolveLease(
 
     case 'lease.mounted': {
       const { error: _e, ...rest } = state;
+      const firstRepo = ev.payload.mount.repos[0];
+      const branchName = firstRepo?.branch ?? state.branchName;
+      const targetBranch = state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
+      const parentBranch = state.parentBranch ?? firstRepo?.parentBranch ?? state.parent?.branch;
+      const ahead = firstRepo?.ahead ?? state.ahead;
+      const behind = firstRepo?.behind ?? state.behind;
+      const dirty = firstRepo?.dirty ?? state.dirty;
       return {
         ...rest,
         status: 'mounted',
         mount: ev.payload.mount,
+        ...(branchName !== undefined ? { branchName } : {}),
+        ...(targetBranch !== undefined ? { targetBranch } : {}),
+        ...(parentBranch !== undefined ? { parentBranch } : {}),
+        ...(ahead !== undefined ? { ahead } : {}),
+        ...(behind !== undefined ? { behind } : {}),
+        ...(dirty !== undefined ? { dirty } : {}),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
@@ -176,10 +219,24 @@ export function evolveLease(
     }
 
     case 'lease.synced': {
+      const { error: _e, landing: _l, ...rest } = state;
+      const firstRepo = ev.payload.mount.repos[0];
+      const branchName = firstRepo?.branch ?? state.branchName;
+      const targetBranch = state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
+      const parentBranch = state.parentBranch ?? firstRepo?.parentBranch ?? state.parent?.branch;
+      const ahead = firstRepo?.ahead ?? state.ahead;
+      const behind = firstRepo?.behind ?? state.behind;
+      const dirty = firstRepo?.dirty ?? state.dirty;
       return {
-        ...state,
+        ...rest,
         status: 'mounted',
         mount: ev.payload.mount,
+        ...(branchName !== undefined ? { branchName } : {}),
+        ...(targetBranch !== undefined ? { targetBranch } : {}),
+        ...(parentBranch !== undefined ? { parentBranch } : {}),
+        ...(ahead !== undefined ? { ahead } : {}),
+        ...(behind !== undefined ? { behind } : {}),
+        ...(dirty !== undefined ? { dirty } : {}),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
@@ -191,7 +248,7 @@ export function evolveLease(
         status: 'conflict',
         error: ev.payload.error,
         landing: {
-          style: 'squash',
+          style: 'merge',
           releaseAfter: false,
           completedRepos: [],
           conflictFiles: ev.payload.conflictFiles,
@@ -201,13 +258,37 @@ export function evolveLease(
       };
     }
 
+    case 'lease.target_branch_updated': {
+      const nextTarget = ev.payload.targetBranch;
+      const nextMount = state.mount
+        ? {
+            ...state.mount,
+            repos: state.mount.repos.map((r) => ({
+              ...r,
+              targetBranch: nextTarget,
+              baseBranch: nextTarget,
+            })),
+          }
+        : undefined;
+      return {
+        ...state,
+        targetBranch: nextTarget,
+        ...(nextMount ? { mount: nextMount } : {}),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
     case 'landing.started': {
+      const nextTarget = ev.payload.targetBranch ?? state.targetBranch;
       return {
         ...state,
         status: 'landing',
+        ...(nextTarget !== undefined ? { targetBranch: nextTarget } : {}),
         landing: {
           style: ev.payload.style,
           releaseAfter: ev.payload.releaseAfter,
+          ...(nextTarget !== undefined ? { targetBranch: nextTarget } : {}),
           completedRepos: [],
         },
         lastSeq: envelope.seq,
@@ -234,7 +315,7 @@ export function evolveLease(
         status: 'conflict',
         error: ev.payload.error,
         landing: {
-          ...(state.landing ?? { style: 'squash', releaseAfter: false, completedRepos: [] }),
+          ...(state.landing ?? { style: 'merge', releaseAfter: false, completedRepos: [] }),
           conflictFiles: ev.payload.conflictFiles,
         },
         lastSeq: envelope.seq,
@@ -248,7 +329,7 @@ export function evolveLease(
         status: 'blocked',
         error: ev.payload.error,
         landing: {
-          ...(state.landing ?? { style: 'squash', releaseAfter: false, completedRepos: [] }),
+          ...(state.landing ?? { style: 'merge', releaseAfter: false, completedRepos: [] }),
           blockedError: ev.payload.error,
         },
         lastSeq: envelope.seq,

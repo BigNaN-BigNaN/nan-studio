@@ -1,9 +1,11 @@
-import type { LeaseId, NodeId, RunId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import type { CaseId, LeaseId, NodeId, RunId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { StudioError } from '../kernel/error.js';
 import type { LandingStyle } from './config.js';
 
 export type LeaseOwner =
-  { readonly kind: 'work'; readonly workId: WorkId } | { readonly kind: 'run'; readonly runId: RunId };
+  | { readonly kind: 'work'; readonly workId: WorkId }
+  | { readonly kind: 'run'; readonly runId: RunId }
+  | { readonly kind: 'case'; readonly caseId: CaseId };
 
 export type LeaseStatus =
   | 'waiting_slot'
@@ -22,6 +24,11 @@ export interface RepoMount {
   readonly branch: string;
   readonly baseCommit: string;
   readonly baseBranch?: string;
+  readonly targetBranch?: string;
+  readonly parentBranch?: string;
+  readonly ahead?: number;
+  readonly behind?: number;
+  readonly dirty?: boolean;
 }
 
 export interface LeaseMount {
@@ -33,6 +40,7 @@ export interface LeaseMount {
 export interface LandingState {
   readonly style: LandingStyle;
   readonly releaseAfter: boolean;
+  readonly targetBranch?: string;
   readonly completedRepos: readonly string[];
   readonly conflictFiles?: readonly string[];
   readonly blockedError?: StudioError;
@@ -49,6 +57,13 @@ export interface LeaseState {
   readonly owner: LeaseOwner;
   readonly workspaceId: WorkspaceId;
   readonly strategy: 'worktree' | 'shadow';
+  readonly branchName?: string;
+  readonly targetBranch?: string;
+  readonly parentBranch?: string;
+  readonly targetBranchLocked?: boolean;
+  readonly ahead?: number;
+  readonly behind?: number;
+  readonly dirty?: boolean;
   readonly parent?: LeaseParentRef;
   readonly status: LeaseStatus;
   readonly mount?: LeaseMount;
@@ -65,6 +80,12 @@ export interface LeaseSummary {
   readonly workspaceId: WorkspaceId;
   readonly strategy: 'worktree' | 'shadow';
   readonly status: LeaseStatus;
+  readonly branchName?: string;
+  readonly targetBranch?: string;
+  readonly parentBranch?: string;
+  readonly targetBranchLocked?: boolean;
+  readonly ahead?: number;
+  readonly behind?: number;
   readonly effectiveCwd?: string;
   readonly dirty?: boolean;
   readonly lastSeq: number;

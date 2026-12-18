@@ -3,16 +3,22 @@ import {
   type DecisionChainItem,
   getWorkspaceDisplayName,
   makeStreamId,
+  type NodeId,
   type WorkId,
 } from '@nan-studio/protocol';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { DiffPanelSection } from '../components/canvas/DiffPanelSection.js';
+import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { MarkdownView } from '../components/conversation/MarkdownView.js';
 import { LiteFlowCanvas } from '../components/flows/LiteFlowCanvas.js';
-import { WorkNodeInspector } from '../components/flows/WorkNodeInspector.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import { useStudio } from '../studio/StudioContext.js';
-import { buildUnifiedTaskItems, collectUnifiedTags } from '../studio/taskSidebarModel.js';
+import {
+  buildCaseWorkLinkMap,
+  buildUnifiedTaskItems,
+  collectUnifiedTags,
+} from '../studio/taskSidebarModel.js';
 
 type WorkSubTab = 'flow' | 'report' | 'diff';
 const EMPTY_AGENTS: readonly AgentCatalogEntry[] = [];
@@ -26,11 +32,22 @@ const WORK_STATUS_LABELS: Readonly<Record<string, string>> = {
   cancelled: '已取消',
 };
 
+const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending: '待执行',
+  queued: '排队中',
+  running: '执行中',
+  awaiting: '待拍板',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+};
+
 export function WorkStageView() {
   const {
     client,
     config,
     cases,
+    activeCase,
     works,
     runs,
     leases,
@@ -46,9 +63,21 @@ export function WorkStageView() {
 
   const [subTab, setSubTab] = useState<WorkSubTab>('flow');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [convModal, setConvModal] = useState<{
+    readonly open: boolean;
+    readonly nodeId: string | null;
+    readonly initialTab: 'conversation' | 'diff';
+  }>({ open: false, nodeId: null, initialTab: 'conversation' });
   const [decisionChain, setDecisionChain] = useState<readonly DecisionChainItem[]>([]);
   const [busy, setBusy] = useState(false);
+
+  const prevWorkIdRef = useRef<WorkId | null>(activeWorkId);
+  useEffect(() => {
+    if (prevWorkIdRef.current === activeWorkId) return;
+    prevWorkIdRef.current = activeWorkId;
+    setSelectedNodeId(null);
+    setConvModal({ open: false, nodeId: null, initialTab: 'conversation' });
+  }, [activeWorkId]);
 
   useEffect(() => {
     if (!activeWorkId) return;
@@ -70,9 +99,11 @@ export function WorkStageView() {
     void loadDecisionChain();
   }, [loadDecisionChain]);
 
+  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+
   const allTags = useMemo(
-    () => collectUnifiedTags(buildUnifiedTaskItems({ cases, works, runs, inbox, leases })),
-    [cases, works, runs, inbox, leases],
+    () => collectUnifiedTags(buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap })),
+    [cases, works, runs, inbox, leases, extraCaseWorkMap],
   );
 
   const boundWorkspace = useMemo(() => {
@@ -84,8 +115,26 @@ export function WorkStageView() {
 
   const workLease = useMemo(() => {
     if (!activeWork) return null;
-    return leases.find((l) => l.owner.kind === 'work' && l.owner.workId === activeWork.id) ?? null;
+    return (
+      leases.find(
+        (l) => l.status !== 'released' && l.owner.kind === 'work' && l.owner.workId === activeWork.id,
+      ) ?? null
+    );
   }, [leases, activeWork]);
+
+  const parentCaseId = useMemo(() => {
+    if (fromCaseId) return fromCaseId;
+    if (!activeWork) return null;
+    return works.find((w) => w.id === activeWork.id)?.caseId ?? null;
+  }, [fromCaseId, activeWork, works]);
+
+  const parentCaseBranch = useMemo(() => {
+    if (!parentCaseId) return null;
+    const cl = leases.find(
+      (l) => l.status !== 'released' && l.owner.kind === 'case' && l.owner.caseId === parentCaseId,
+    );
+    return cl?.branchName ?? null;
+  }, [leases, parentCaseId]);
 
   if (!activeWork) {
     return (
@@ -130,6 +179,26 @@ export function WorkStageView() {
     }
   };
 
+  const openNodeModal = (nodeId: string, initialTab: 'conversation' | 'diff' = 'conversation') => {
+    const targetNode = activeWork.plan.nodes.find((n) => n.id === nodeId);
+    if (!targetNode || (targetNode.kind !== 'task' && targetNode.kind !== 'gate')) return;
+    setSelectedNodeId(nodeId);
+    setConvModal({ open: true, nodeId, initialTab });
+  };
+
+  const selectedPlanNode = selectedNodeId
+    ? (activeWork.plan.nodes.find((n) => n.id === selectedNodeId) ?? null)
+    : null;
+  const selectedNodeState = selectedPlanNode ? activeWork.nodes[selectedPlanNode.id] : undefined;
+
+  const awaitingGatePlanNode = activeWork.plan.nodes.find(
+    (n) => n.kind === 'gate' && activeWork.nodes[n.id]?.status === 'awaiting',
+  );
+  const completedCount = activeWork.plan.nodes.filter(
+    (n) => (n.kind === 'task' || n.kind === 'gate') && activeWork.nodes[n.id]?.status === 'completed',
+  ).length;
+  const totalStepCount = activeWork.plan.nodes.filter((n) => n.kind === 'task' || n.kind === 'gate').length;
+
   const reportBlocks = activeWork.plan.nodes
     .filter((n) => n.kind === 'task' || n.kind === 'gate')
     .map((n) => {
@@ -142,7 +211,7 @@ export function WorkStageView() {
   return (
     <div className="work-stage-shell" data-testid="work-stage-view">
       <header className="stage-header-bar">
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap', flex: 1, minWidth: 0 }}>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', flex: '1 1 240px', minWidth: 0 }}>
           {fromCaseId && (
             <button
               type="button"
@@ -192,13 +261,13 @@ export function WorkStageView() {
           </span>
         </div>
 
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
           <div className="ns-seg-bar" role="tablist" aria-label="轻度流视图">
             {(
               [
                 ['flow', '流程画布'],
                 ['report', '交付报告'],
-                ['diff', '代码 Diff'],
+                ['diff', '分支 Diff'],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -231,21 +300,23 @@ export function WorkStageView() {
               中止
             </button>
           )}
-          {subTab === 'flow' && (
-            <button
-              type="button"
-              data-testid="work-toggle-drawer-btn"
-              onClick={() => setDrawerOpen((v) => !v)}
-            >
-              {drawerOpen ? '收起详情' : '展开详情'}
-            </button>
-          )}
         </div>
       </header>
 
+      <BranchStatusBar
+        lease={workLease}
+        workspace={boundWorkspace ?? config?.workspaces[0] ?? null}
+        owner={{ kind: 'work', workId: activeWork.id }}
+        parentBranch={parentCaseBranch}
+        onOpenDiff={() => setSubTab('diff')}
+        onBranchChanged={(lid) => {
+          if (lid) selectLease(lid);
+        }}
+      />
+
       <div className="work-stage-body">
         {subTab === 'flow' && (
-          <div className="work-stage-flow-split">
+          <div className="work-stage-flow-full">
             <div className="work-stage-canvas-col" data-testid="work-dag-canvas">
               <LiteFlowCanvas
                 nodes={activeWork.plan.nodes}
@@ -253,30 +324,126 @@ export function WorkStageView() {
                 agents={config?.agents ?? EMPTY_AGENTS}
                 workState={activeWork}
                 selectedNodeId={selectedNodeId}
-                onSelectNode={(nid) => {
-                  setSelectedNodeId(nid);
-                  if (nid) setDrawerOpen(true);
-                }}
+                showDoubleClickHint
+                onSelectNode={(nid) => setSelectedNodeId(nid)}
+                onDoubleClickNode={(nid) => openNodeModal(nid, 'conversation')}
               />
             </div>
 
-            {drawerOpen && (
-              <aside className="work-stage-drawer" data-testid="work-stage-drawer">
-                <WorkNodeInspector
-                  work={activeWork}
-                  selectedNodeId={selectedNodeId}
-                  onDecisionMade={() => void loadDecisionChain()}
-                />
-                <DiffPanelSection
-                  work={activeWork}
-                  lease={workLease}
-                  defaultMountWorkspace={boundWorkspace ?? config?.workspaces[0] ?? null}
-                  decisionChain={decisionChain}
-                  onDecisionMade={() => void loadDecisionChain()}
-                  onLeaseMounted={(lid) => selectLease(lid)}
-                />
-              </aside>
-            )}
+            <div className="work-canvas-bar" data-testid="work-canvas-bar">
+              {selectedPlanNode ? (
+                <>
+                  <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                    <span className="pill">{selectedPlanNode.kind}</span>
+                    <strong>{selectedPlanNode.name}</strong>
+                    <span className="pill mono">
+                      {STEP_STATUS_LABELS[selectedNodeState?.status ?? 'pending'] ??
+                        selectedNodeState?.status ??
+                        'pending'}
+                    </span>
+                    {(selectedPlanNode.kind === 'task' || selectedPlanNode.kind === 'gate') && (
+                      <span className="muted" style={{ fontSize: 11.5 }}>
+                        双击查看对话
+                      </span>
+                    )}
+                  </div>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    {selectedPlanNode.kind === 'gate' && selectedNodeState?.status === 'awaiting' && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-amber-solid"
+                          data-testid="work-bar-gate-approve-btn"
+                          disabled={busy}
+                          onClick={() => {
+                            setBusy(true);
+                            void dispatchResult({
+                              type: 'node.approve',
+                              workId: activeWork.id as WorkId,
+                              nodeId: selectedPlanNode.id as NodeId,
+                              attempt: selectedNodeState.attempt,
+                              comment: '在轻度流画布中批准',
+                            })
+                              .then(() => loadDecisionChain())
+                              .finally(() => setBusy(false));
+                          }}
+                        >
+                          批准通过
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={busy}
+                          onClick={() => openNodeModal(selectedPlanNode.id, 'conversation')}
+                        >
+                          打回重做…
+                        </button>
+                      </>
+                    )}
+                    {(selectedNodeState?.status === 'failed' ||
+                      selectedNodeState?.status === 'cancelled') && (
+                      <button
+                        type="button"
+                        className="btn-amber-outline"
+                        disabled={busy}
+                        onClick={() => {
+                          setBusy(true);
+                          void dispatchResult({
+                            type: 'node.retry',
+                            workId: activeWork.id as WorkId,
+                            nodeId: selectedPlanNode.id as NodeId,
+                            attempt: selectedNodeState.attempt,
+                          }).finally(() => setBusy(false));
+                        }}
+                      >
+                        重试此步
+                      </button>
+                    )}
+                    {(selectedPlanNode.kind === 'task' || selectedPlanNode.kind === 'gate') && (
+                      <button
+                        type="button"
+                        className="btn-amber-outline"
+                        data-testid="work-open-node-conv-btn"
+                        onClick={() => openNodeModal(selectedPlanNode.id, 'conversation')}
+                      >
+                        打开节点对话
+                      </button>
+                    )}
+                    {workLease && (
+                      <button type="button" onClick={() => setSubTab('diff')}>
+                        查看分支 Diff
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="row muted mono" style={{ fontSize: 12, gap: 8, flexWrap: 'wrap' }}>
+                    <span>
+                      步骤进度 {completedCount}/{totalStepCount} · 单击选中节点 ·
+                      双击任务/门禁节点查看对话与审批
+                    </span>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    {awaitingGatePlanNode && (
+                      <button
+                        type="button"
+                        className="btn-amber-solid"
+                        data-testid="work-bar-open-awaiting-gate-btn"
+                        onClick={() => openNodeModal(awaitingGatePlanNode.id, 'conversation')}
+                      >
+                        处理待审批门禁 ({awaitingGatePlanNode.name})
+                      </button>
+                    )}
+                    {workLease && (
+                      <button type="button" className="btn-amber-outline" onClick={() => setSubTab('diff')}>
+                        查看分支 Diff
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         )}
 
@@ -310,6 +477,7 @@ export function WorkStageView() {
               work={activeWork}
               lease={workLease}
               defaultMountWorkspace={boundWorkspace ?? config?.workspaces[0] ?? null}
+              parentBranch={parentCaseBranch}
               decisionChain={decisionChain}
               onDecisionMade={() => void loadDecisionChain()}
               onLeaseMounted={(lid) => selectLease(lid)}
@@ -317,6 +485,22 @@ export function WorkStageView() {
           </div>
         )}
       </div>
+
+      <NodeConversationModal
+        open={convModal.open}
+        title={activeWork.title}
+        subtitle={`${activeWork.id} · ${WORK_STATUS_LABELS[activeWork.status] ?? activeWork.status}`}
+        work={activeWork}
+        initialWorkNodeId={convModal.nodeId}
+        lease={workLease}
+        defaultMountWorkspace={boundWorkspace ?? config?.workspaces[0] ?? null}
+        parentBranch={parentCaseBranch}
+        decisionChain={decisionChain}
+        initialTab={convModal.initialTab}
+        onDecisionMade={() => void loadDecisionChain()}
+        onLeaseMounted={(lid) => selectLease(lid)}
+        onClose={() => setConvModal({ open: false, nodeId: null, initialTab: 'conversation' })}
+      />
     </div>
   );
 }

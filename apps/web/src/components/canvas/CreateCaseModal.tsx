@@ -269,14 +269,14 @@ export function CreateCaseModal({ open, onClose, onCreated }: CreateCaseModalPro
               </select>
             </label>
             <label className="col" style={{ gap: 3 }}>
-              <span className="muted">合回方式</span>
+              <span className="muted">合并方式</span>
               <select
                 value={settings.landingMode}
                 onChange={(e) =>
                   setSettings((prev) => ({ ...prev, landingMode: e.target.value as LandingMode }))
                 }
               >
-                <option value="merge_local">merge_local（本地合回）</option>
+                <option value="merge_local">merge_local（本地合并）</option>
                 <option value="push_branch">push_branch（推送分支）</option>
                 <option value="keep_branch">keep_branch（保留分支）</option>
               </select>

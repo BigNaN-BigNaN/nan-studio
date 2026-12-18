@@ -65,6 +65,7 @@ import type {
   OrphanWorktree,
   RegisterWorkspaceInput,
   RegisterWorkspaceResult,
+  WorkspaceBranchesResult,
   WorkspaceBrowseResult,
   WorkspaceInspectResult,
   WorkspaceTopology,
@@ -163,6 +164,7 @@ export function routeCommand(
       return { streamId: makeStreamId('lease', leaseId), command: { ...cmd, leaseId } };
     }
     case 'lease.sync':
+    case 'lease.set_target_branch':
     case 'lease.land':
     case 'lease.continue_landing':
     case 'lease.abort_landing':
@@ -361,6 +363,7 @@ export interface ExtendedStudioClient extends StudioClient {
   ): Promise<CommandResult<{ readonly activeWorkspaceId?: WorkspaceId }>>;
   getBlobText?(sha256: string): Promise<CommandResult<string>>;
   getWorkspaceTopology(workspaceId: WorkspaceId): Promise<CommandResult<WorkspaceTopology>>;
+  getWorkspaceBranches?(workspaceId: WorkspaceId): Promise<CommandResult<WorkspaceBranchesResult>>;
   getWorkspaceOrphans(workspaceId?: WorkspaceId): Promise<CommandResult<readonly OrphanWorktree[]>>;
   gcWorkspaceOrphan(path: string, mode: 'snapshot' | 'force'): Promise<CommandResult<void>>;
   getFederationStatus(): Promise<CommandResult<FederationStatus>>;

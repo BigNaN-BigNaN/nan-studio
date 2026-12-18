@@ -642,6 +642,39 @@ describe('sys-ops integration tests (AC-S1..S10)', () => {
 
     const aborted = await git.mergeAbort({ repo });
     expect(aborted.ok).toBe(true);
+
+    // revListCount, mergeBase, branchDelete, and untracked diffFile
+    const counts = await git.revListCount({ repo, leftRef: 'main', rightRef: 'branch-a' });
+    expect(counts.ok).toBe(true);
+    expect(counts.data?.behind).toBeGreaterThanOrEqual(1);
+    expect(counts.data?.ahead).toBeGreaterThanOrEqual(1);
+
+    const mb = await git.mergeBase({ repo, refA: 'main', refB: 'branch-a' });
+    expect(mb.ok).toBe(true);
+    expect(mb.data?.commit).toBeTruthy();
+
+    const delOk = await git.branchDelete({ repo, branch: 'branch-a', force: true });
+    expect(delOk.ok).toBe(true);
+    expect(delOk.data?.deleted).toBe(true);
+
+    const delMissing = await git.branchDelete({ repo, branch: 'branch-a', force: true });
+    expect(delMissing.ok).toBe(true);
+    expect(delMissing.data?.deleted).toBe(false);
+
+    const delCheckedOut = await git.branchDelete({ repo, branch: 'main', force: true });
+    expect(delCheckedOut.ok).toBe(false);
+    expect(delCheckedOut.status).toBe('blocked');
+
+    writeFileSync(join(repo, 'brand-new.txt'), 'lineA\nlineB\n', 'utf8');
+    const untrackedSum = await git.diffSummary({ repo, left: 'HEAD', includeUntracked: true });
+    expect(untrackedSum.ok).toBe(true);
+    expect(untrackedSum.data?.files.some((f) => f.path === 'brand-new.txt')).toBe(true);
+
+    const untrackedPatch = await git.diffFile({ repo, left: 'HEAD', path: 'brand-new.txt' });
+    expect(untrackedPatch.ok).toBe(true);
+    expect(untrackedPatch.data?.patch).toContain('new file mode 100644');
+    expect(untrackedPatch.data?.patch).toContain('+lineA');
+    expect(untrackedPatch.data?.patch).toContain('+lineB');
   });
 
   it('env & fs helpers: probeBinary, scanRepos, copyPaths, resolveSafePath, samePath, dirSize, listWorktreeDirs', async () => {

@@ -61,6 +61,35 @@ export interface GitBranchInfo {
   readonly remote: boolean;
 }
 
+export interface GitBranchDeleteOptions extends GitBaseOptions {
+  readonly branch: string;
+  readonly force?: boolean;
+}
+
+export interface GitBranchDeleteData {
+  readonly branch: string;
+  readonly deleted: boolean;
+}
+
+export interface GitRevListCountOptions extends GitBaseOptions {
+  readonly leftRef: string;
+  readonly rightRef: string;
+}
+
+export interface GitRevListCountData {
+  readonly ahead: number;
+  readonly behind: number;
+}
+
+export interface GitMergeBaseOptions extends GitBaseOptions {
+  readonly refA: string;
+  readonly refB: string;
+}
+
+export interface GitMergeBaseData {
+  readonly commit: string;
+}
+
 export interface GitBranchesOptions extends GitBaseOptions {
   readonly includeRemote?: boolean;
 }
@@ -911,6 +940,140 @@ export async function branches(options: GitBranchesOptions): Promise<SysOpResult
     }
 
     return okResult({ current, branches: list });
+  });
+}
+
+export async function branchDelete(
+  options: GitBranchDeleteOptions,
+): Promise<SysOpResult<GitBranchDeleteData>> {
+  const base = parseBaseOptions(options, 'git.branchDelete options');
+  const branch = requireNonEmptyString(base.obj, 'branch');
+  const force = optionalBoolean(base.obj, 'force') ?? true;
+  const timeoutMs = base.timeoutMs ?? TIMEOUT_WRITE_MS;
+
+  return runTimed(async () => {
+    const prep = await prepareGitContext(base.repo, base.gitBinary);
+    if (!prep.ok) return prep.err;
+    const { gitBin, repo } = prep.ctx;
+
+    const res = await spawnGitRaw({
+      gitBin,
+      cwd: repo,
+      args: ['branch', force ? '-D' : '-d', branch],
+      timeoutMs,
+      maxBufferBytes: MAX_BUFFER_DEFAULT,
+      ...(base.signal ? { signal: base.signal } : {}),
+    });
+
+    const commonFail = mapCommonGitFailure<GitBranchDeleteData>(res, repo);
+    if (commonFail) return commonFail;
+    if (res.code !== 0) {
+      const lower = res.stderr.toLowerCase();
+      if (/branch\s+['"]?.*['"]?\s+not found/i.test(res.stderr) || lower.includes('not found')) {
+        return okResult({ branch, deleted: false });
+      }
+      if (lower.includes('used by worktree') || lower.includes('checked out at')) {
+        return failResult('blocked', res.stderr.trim(), { diagnostics: makeGitDiagnostics(res) });
+      }
+      return failResult('error', res.stderr.trim() || `git branch delete failed for "${branch}"`, {
+        diagnostics: makeGitDiagnostics(res),
+      });
+    }
+
+    return okResult({ branch, deleted: true });
+  });
+}
+
+export async function revListCount(
+  options: GitRevListCountOptions,
+): Promise<SysOpResult<GitRevListCountData>> {
+  const base = parseBaseOptions(options, 'git.revListCount options');
+  const leftRef = requireNonEmptyString(base.obj, 'leftRef');
+  const rightRef = requireNonEmptyString(base.obj, 'rightRef');
+  const timeoutMs = base.timeoutMs ?? TIMEOUT_READ_MS;
+
+  return runTimed(async () => {
+    const prep = await prepareGitContext(base.repo, base.gitBinary);
+    if (!prep.ok) return prep.err;
+    const { gitBin, repo } = prep.ctx;
+
+    const res = await spawnGitRaw({
+      gitBin,
+      cwd: repo,
+      args: ['rev-list', '--left-right', '--count', `${leftRef}...${rightRef}`],
+      timeoutMs,
+      maxBufferBytes: MAX_BUFFER_DEFAULT,
+      ...(base.signal ? { signal: base.signal } : {}),
+    });
+
+    const commonFail = mapCommonGitFailure<GitRevListCountData>(res, repo);
+    if (commonFail) return commonFail;
+    if (res.code !== 0) {
+      const lower = res.stderr.toLowerCase();
+      if (
+        lower.includes('unknown revision') ||
+        lower.includes('ambiguous argument') ||
+        lower.includes('bad revision') ||
+        lower.includes('not a valid object name')
+      ) {
+        return failResult('not_found', res.stderr.trim() || 'Ref not found for rev-list', {
+          diagnostics: makeGitDiagnostics(res),
+        });
+      }
+      return failResult('error', res.stderr.trim() || 'git rev-list --count failed', {
+        diagnostics: makeGitDiagnostics(res),
+      });
+    }
+
+    const parts = res.stdout.trim().split(/\s+/);
+    const behind = Number.parseInt(parts[0] ?? '0', 10);
+    const ahead = Number.parseInt(parts[1] ?? '0', 10);
+    return okResult({
+      behind: Number.isFinite(behind) ? behind : 0,
+      ahead: Number.isFinite(ahead) ? ahead : 0,
+    });
+  });
+}
+
+export async function mergeBase(options: GitMergeBaseOptions): Promise<SysOpResult<GitMergeBaseData>> {
+  const base = parseBaseOptions(options, 'git.mergeBase options');
+  const refA = requireNonEmptyString(base.obj, 'refA');
+  const refB = requireNonEmptyString(base.obj, 'refB');
+  const timeoutMs = base.timeoutMs ?? TIMEOUT_READ_MS;
+
+  return runTimed(async () => {
+    const prep = await prepareGitContext(base.repo, base.gitBinary);
+    if (!prep.ok) return prep.err;
+    const { gitBin, repo } = prep.ctx;
+
+    const res = await spawnGitRaw({
+      gitBin,
+      cwd: repo,
+      args: ['merge-base', refA, refB],
+      timeoutMs,
+      maxBufferBytes: MAX_BUFFER_DEFAULT,
+      ...(base.signal ? { signal: base.signal } : {}),
+    });
+
+    const commonFail = mapCommonGitFailure<GitMergeBaseData>(res, repo);
+    if (commonFail) return commonFail;
+    if (res.code !== 0) {
+      const lower = res.stderr.toLowerCase();
+      if (
+        lower.includes('not a valid object name') ||
+        lower.includes('not a valid commit') ||
+        lower.includes('no merge base')
+      ) {
+        return failResult('not_found', res.stderr.trim() || 'No merge base found', {
+          diagnostics: makeGitDiagnostics(res),
+        });
+      }
+      return failResult('error', res.stderr.trim() || 'git merge-base failed', {
+        diagnostics: makeGitDiagnostics(res),
+      });
+    }
+
+    return okResult({ commit: res.stdout.trim() });
   });
 }
 
@@ -1911,6 +2074,13 @@ export async function commitTreeUpdateRef(
         });
       }
       const sourceCommit = srcCommitRes.stdout.trim();
+      if (sourceCommit === expectedOldCommit) {
+        return okResult({
+          ref: fullRef,
+          commit: expectedOldCommit,
+          previousCommit: expectedOldCommit,
+        });
+      }
 
       if (style === 'ff_only') {
         const ancRes = await spawnGitRaw({
@@ -2506,12 +2676,29 @@ export async function diffSummary(options: GitDiffSummaryOptions): Promise<SysOp
       if (untrackedRes.code === 0) {
         for (const uPath of untrackedRes.stdout.split('\0')) {
           if (uPath.length > 0 && !statusByPath.has(uPath)) {
+            let insertions = 0;
+            let binary = false;
+            try {
+              const absPath = join(repo, uPath);
+              const st = await stat(absPath);
+              if (st.isFile() && st.size <= 512 * 1024) {
+                const rawBuf = await readFile(absPath);
+                if (rawBuf.includes(0)) {
+                  binary = true;
+                } else if (rawBuf.length > 0) {
+                  const lines = rawBuf.toString('utf8').split(/\r?\n/);
+                  insertions = lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
+                }
+              }
+            } catch {
+              // ignore unreadable untracked entry
+            }
             files.push({
               path: uPath,
               status: 'added',
-              insertions: 0,
+              insertions,
               deletions: 0,
-              binary: false,
+              binary,
             });
           }
         }
@@ -2559,7 +2746,56 @@ export async function diffFile(options: GitDiffFileOptions): Promise<SysOpResult
       });
     }
 
-    const byteSize = Buffer.byteLength(res.stdout, 'utf8');
+    let patch = res.stdout;
+    if (sides.rightRef === undefined && patch.length === 0) {
+      const untrackedCheck = await spawnGitRaw({
+        gitBin,
+        cwd: repo,
+        args: ['ls-files', '--others', '--exclude-standard', '-z', '--', filePath],
+        timeoutMs: TIMEOUT_READ_MS,
+        maxBufferBytes: MAX_BUFFER_DEFAULT,
+        ...(base.signal ? { signal: base.signal } : {}),
+      });
+      const untrackedList =
+        untrackedCheck.code === 0 ? untrackedCheck.stdout.split('\0').filter((p) => p.length > 0) : [];
+      if (untrackedList.length > 0) {
+        const absFile = resolve(repo, filePath);
+        try {
+          const st = await stat(absFile);
+          if (st.isFile()) {
+            if (st.size > maxBytes) {
+              return failResult(
+                'blocked',
+                `Diff patch for "${filePath}" exceeds hard cap of ${maxBytes} bytes`,
+              );
+            }
+            const rawBuf = await readFile(absFile);
+            if (rawBuf.includes(0)) {
+              patch = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644\nBinary files /dev/null and b/${filePath} differ\n`;
+            } else {
+              const text = rawBuf.toString('utf8');
+              if (text.length === 0) {
+                patch = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644\n--- /dev/null\n+++ b/${filePath}\n`;
+              } else {
+                const normalized = text.replace(/\r\n/g, '\n');
+                const hasTrailingNewline = normalized.endsWith('\n');
+                const rawLines = hasTrailingNewline
+                  ? normalized.slice(0, -1).split('\n')
+                  : normalized.split('\n');
+                const body =
+                  rawLines.map((l) => `+${l}`).join('\n') +
+                  (hasTrailingNewline ? '' : '\n\\ No newline at end of file');
+                patch = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644\n--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${rawLines.length} @@\n${body}\n`;
+              }
+            }
+          }
+        } catch {
+          // ignore unreadable untracked file
+        }
+      }
+    }
+
+    const byteSize = Buffer.byteLength(patch, 'utf8');
     if (byteSize > maxBytes) {
       return failResult('blocked', `Diff patch for "${filePath}" exceeds hard cap of ${maxBytes} bytes`, {
         diagnostics: makeGitDiagnostics(res),
@@ -2568,7 +2804,7 @@ export async function diffFile(options: GitDiffFileOptions): Promise<SysOpResult
 
     return okResult({
       path: filePath,
-      patch: res.stdout,
+      patch,
       byteSize,
     });
   });

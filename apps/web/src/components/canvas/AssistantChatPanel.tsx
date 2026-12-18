@@ -33,8 +33,9 @@ export function AssistantChatPanel({
   anchorNode,
   onClearAnchor,
 }: AssistantChatPanelProps) {
-  const { client, config, dispatchResult, setView } = useStudio();
+  const { client, config, runs, dispatchResult, setView } = useStudio();
   const assistantRunId = asRunId(`assistant_${activeCase.id}`);
+  const hasAssistantRun = runs.some((r) => r.id === assistantRunId);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [runDetail, setRunDetail] = useState<RunState | null>(null);
@@ -57,6 +58,10 @@ export function AssistantChatPanel({
 
   useEffect(() => {
     setImages([]);
+    if (!hasAssistantRun) {
+      setRunDetail(null);
+      return;
+    }
     let cancelled = false;
     void fetchAssistantRun();
     const unsub = client.subscribe(makeStreamId('run', assistantRunId), { afterSeq: 0 }, () => {
@@ -66,7 +71,7 @@ export function AssistantChatPanel({
       cancelled = true;
       unsub();
     };
-  }, [client, assistantRunId, fetchAssistantRun]);
+  }, [client, assistantRunId, hasAssistantRun, fetchAssistantRun]);
 
   const activeTurnId = runDetail?.activeTurnId ?? null;
   useEffect(() => {
@@ -156,13 +161,13 @@ export function AssistantChatPanel({
     <div className="col drawer-panel assistant-drawer-panel" data-testid="drawer-assistant-panel">
       {/* Context strip showing bound WorkType + key Facets */}
       <div className="card-subtle col" style={{ gap: 6 }} data-testid="assistant-active-facets">
-        <div className="row" style={{ justifyContent: 'space-between' }}>
-          <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <span className="pill accent">{workTypeLabel}</span>
             <span className="pill mono">{activeCase.canvasIsolation}</span>
             <span className="pill mono">lock:{activeCase.settings.lockPolicy}</span>
           </div>
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <button
               type="button"
               data-testid="goto-assistant-settings-btn"

@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asLeaseId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
@@ -110,5 +110,182 @@ describe('workspace ops & two-stage review (T2)', () => {
 
     // Release
     await ops.release({ leaseId, workspaceId: asWorkspaceId('ws1'), dirty: 'discard' });
+  });
+
+  it('uses ordinary git merge preserving commit history, auto-cleans worktree & temp branch, supports ahead/behind + sync + target switch + parent worktree merge + clean discard', async () => {
+    const home = makeHome();
+    const repo = join(home, 'repo');
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, 'base.txt'), 'v1\n');
+
+    const { proc } = await import('@nan-studio/sys-ops');
+    await proc.shellExec({
+      command:
+        'git init -b main && git config user.name Test && git config user.email test@example.com && git add -A && git commit -m init && git branch develop',
+      cwd: repo,
+    });
+
+    const wtBase = join(home, 'worktrees');
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: 'ws1',
+            title: 'Repo',
+            rootPath: repo,
+            isolation: 'worktree',
+            worktree: { baseDir: wtBase, carry: 'none' },
+            landing: { mode: 'merge_local', style: 'merge' },
+          },
+        ],
+      }),
+    );
+
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const ops = new DefaultWorkspaceOps(() => snap);
+
+    // 1. Mount Case branch case/root from main
+    const caseLeaseId = asLeaseId('lease_case');
+    const caseMount = await ops.mount({
+      leaseId: caseLeaseId,
+      owner: { kind: 'case', caseId: 'case_root' as never },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'case/root',
+      targetBranch: 'main',
+    });
+    expect(caseMount.ok).toBe(true);
+    if (!caseMount.ok) return;
+
+    // Advance main by 1 commit -> case/root has behind === 1
+    writeFileSync(join(repo, 'main-only.txt'), 'upstream\n');
+    await git.snapshotCommit({ repo, message: 'main ahead commit' });
+
+    const caseMetricsBefore = await ops.getBranchMetrics({
+      leaseId: caseLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+    });
+    expect(caseMetricsBefore?.behind).toBe(1);
+    expect(caseMetricsBefore?.ahead).toBe(0);
+
+    // Sync main into case/root -> behind returns to 0
+    const syncRes = await ops.sync({
+      leaseId: caseLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      targetBranch: 'main',
+    });
+    expect(syncRes.ok).toBe(true);
+    const caseMetricsAfterSync = await ops.getBranchMetrics({
+      leaseId: caseLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+    });
+    expect(caseMetricsAfterSync?.behind).toBe(0);
+
+    // 2. Mount child Work branch from case/root
+    const childLeaseId = asLeaseId('lease_child');
+    const childMount = await ops.mount({
+      leaseId: childLeaseId,
+      owner: { kind: 'work', workId: asWorkId('work_child_1') },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'work/child-1',
+      targetBranch: 'case/root',
+      parentBranch: 'case/root',
+    });
+    expect(childMount.ok).toBe(true);
+    if (!childMount.ok) return;
+
+    // Make a commit on work/child-1
+    writeFileSync(join(childMount.value.effectiveCwd, 'child.txt'), 'child feature\n');
+    await git.snapshotCommit({ repo: childMount.value.effectiveCwd, message: 'feat: child commit' });
+
+    const childMetrics = await ops.getBranchMetrics({
+      leaseId: childLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+    });
+    expect(childMetrics?.ahead).toBe(1);
+
+    // Merge work/child-1 into checked-out parent worktree case/root with ordinary merge, then cleanup
+    const childLand = await ops.land({
+      leaseId: childLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'merge',
+      targetBranch: 'case/root',
+    });
+    expect(childLand.ok).toBe(true);
+    await ops.release({
+      leaseId: childLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+
+    // Verify child worktree & branch are cleaned up, and case/root worktree has child.txt + preserved commit history
+    expect(existsSync(childMount.value.effectiveCwd)).toBe(false);
+    const branchesAfterChild = await git.branches({ repo });
+    expect(branchesAfterChild.data?.branches.some((b) => b.name === 'work/child-1')).toBe(false);
+    expect(readFileSync(join(caseMount.value.effectiveCwd, 'child.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe(
+      'child feature\n',
+    );
+
+    // 3. Switch case/root target branch to unchecked-out 'develop' and merge with ordinary merge + cleanup
+    await ops.updateTargetBranch({
+      leaseId: caseLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      targetBranch: 'develop',
+    });
+    const caseLand = await ops.land({
+      leaseId: caseLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'merge',
+      targetBranch: 'develop',
+    });
+    expect(caseLand.ok).toBe(true);
+    await ops.release({
+      leaseId: caseLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+
+    expect(existsSync(caseMount.value.effectiveCwd)).toBe(false);
+    const branchesAfterCase = await git.branches({ repo });
+    expect(branchesAfterCase.data?.branches.some((b) => b.name === 'case/root')).toBe(false);
+
+    // Confirm 'develop' received the merge commit preserving 'feat: child commit' in log, while 'main' was untouched
+    const devLog = await proc.shellExec({ command: 'git log develop -n 6 --oneline', cwd: repo });
+    expect(devLog.data?.stdout).toContain('feat: child commit');
+    expect(existsSync(join(repo, 'child.txt'))).toBe(false);
+
+    // 4. Discard branch removes worktree and temp branch without touching target branch
+    const discardLeaseId = asLeaseId('lease_discard');
+    const discardMount = await ops.mount({
+      leaseId: discardLeaseId,
+      owner: { kind: 'work', workId: asWorkId('work_discard') },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'work/discard-me',
+      targetBranch: 'main',
+    });
+    expect(discardMount.ok).toBe(true);
+    if (!discardMount.ok) return;
+    writeFileSync(join(discardMount.value.effectiveCwd, 'unwanted.txt'), 'nope\n');
+    await git.snapshotCommit({ repo: discardMount.value.effectiveCwd, message: 'discardable' });
+    const mainHeadBefore = (await git.headCommit({ repo })).data?.commit;
+
+    await ops.release({
+      leaseId: discardLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+    expect(existsSync(discardMount.value.effectiveCwd)).toBe(false);
+    expect((await git.branches({ repo })).data?.branches.some((b) => b.name === 'work/discard-me')).toBe(
+      false,
+    );
+    expect((await git.headCommit({ repo })).data?.commit).toBe(mainHeadBefore);
+    expect(existsSync(join(repo, 'unwanted.txt'))).toBe(false);
   });
 });

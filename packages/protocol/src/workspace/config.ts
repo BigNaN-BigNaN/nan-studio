@@ -5,7 +5,7 @@ export type IsolationStrategy = 'direct' | 'serial' | 'worktree' | 'shadow';
 export type CanvasIsolation = 'shared' | 'parallel' | 'direct';
 export type DirtyCarryMode = 'move' | 'copy' | 'none';
 export type LandingMode = 'merge_local' | 'push_branch' | 'keep_branch';
-export type LandingStyle = 'squash' | 'no_ff' | 'ff_only';
+export type LandingStyle = 'merge' | 'squash' | 'no_ff' | 'ff_only';
 
 export interface ResourceLockRule {
   readonly id: string;
@@ -75,6 +75,20 @@ export interface OrphanWorktree {
   readonly branch?: string;
   readonly dirty: boolean;
   readonly reason: string;
+}
+
+export interface WorkspaceBranchInfo {
+  readonly name: string;
+  readonly commit: string;
+  readonly current: boolean;
+  readonly remote: boolean;
+}
+
+export interface WorkspaceBranchesResult {
+  readonly workspaceId: WorkspaceId;
+  readonly current: string | null;
+  readonly defaultBranch: string | null;
+  readonly branches: readonly WorkspaceBranchInfo[];
 }
 
 export interface WorkspaceBrowseEntry {

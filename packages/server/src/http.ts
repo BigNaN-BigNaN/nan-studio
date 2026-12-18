@@ -580,12 +580,51 @@ export class StudioHttpServer {
     }
 
     if (method === 'GET' && path === '/api/leases') {
-      sendResult(res, await this.deps.engine.client.listLeases());
+      const r = await this.deps.engine.client.listLeases();
+      if (!r.ok) {
+        sendResult(res, r);
+        return;
+      }
+      const enriched = await Promise.all(
+        r.value.map(async (item) => {
+          if (item.status !== 'mounted' && item.status !== 'blocked' && item.status !== 'conflict') {
+            return item;
+          }
+          const metrics = await this.deps.workspaceOps.getBranchMetrics({
+            leaseId: item.id,
+            workspaceId: item.workspaceId,
+            ...(item.branchName ? { branchName: item.branchName } : {}),
+            ...(item.targetBranch ? { targetBranch: item.targetBranch } : {}),
+            ...(item.effectiveCwd ? { worktreePath: item.effectiveCwd } : {}),
+          });
+          return metrics ? { ...item, ...metrics } : item;
+        }),
+      );
+      sendJson(res, 200, enriched);
       return;
     }
     const leaseMatch = /^\/api\/leases\/([^/]+)$/.exec(path);
     if (method === 'GET' && leaseMatch) {
-      sendResult(res, await this.deps.engine.client.getLease(asLeaseId(decodeURIComponent(leaseMatch[1]!))));
+      const lRes = await this.deps.engine.client.getLease(asLeaseId(decodeURIComponent(leaseMatch[1]!)));
+      if (!lRes.ok) {
+        sendResult(res, lRes);
+        return;
+      }
+      const lState = lRes.value;
+      if (lState.status === 'mounted' || lState.status === 'blocked' || lState.status === 'conflict') {
+        const metrics = await this.deps.workspaceOps.getBranchMetrics({
+          leaseId: lState.id,
+          workspaceId: lState.workspaceId,
+          ...(lState.branchName ? { branchName: lState.branchName } : {}),
+          ...(lState.targetBranch ? { targetBranch: lState.targetBranch } : {}),
+          ...(lState.mount?.effectiveCwd ? { worktreePath: lState.mount.effectiveCwd } : {}),
+        });
+        if (metrics) {
+          sendJson(res, 200, { ...lState, ...metrics });
+          return;
+        }
+      }
+      sendJson(res, 200, lState);
       return;
     }
 
@@ -1053,7 +1092,9 @@ export class StudioHttpServer {
         if (leasesRes.ok) {
           leaseMounted = leasesRes.value.some(
             (l) =>
-              l.status === 'mounted' && l.owner.kind === 'work' && caseState.workIds.includes(l.owner.workId),
+              l.status === 'mounted' &&
+              ((l.owner.kind === 'work' && caseState.workIds.includes(l.owner.workId)) ||
+                (l.owner.kind === 'case' && l.owner.caseId === caseState.id)),
           );
         }
       }
@@ -1600,6 +1641,13 @@ export class StudioHttpServer {
     if (method === 'GET' && wsTopoMatch) {
       const wsId = asWorkspaceId(decodeURIComponent(wsTopoMatch[1]!));
       sendResult(res, await this.deps.workspaceOps.probeTopology(wsId as WorkspaceId));
+      return;
+    }
+
+    const wsBranchesMatch = /^\/api\/workspaces\/([^/]+)\/branches$/.exec(path);
+    if (method === 'GET' && wsBranchesMatch) {
+      const wsId = asWorkspaceId(decodeURIComponent(wsBranchesMatch[1]!));
+      sendResult(res, await this.deps.workspaceOps.listBranches(wsId as WorkspaceId));
       return;
     }
 

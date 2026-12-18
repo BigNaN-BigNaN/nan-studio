@@ -63,6 +63,7 @@ export interface GenericGraphEdgeInput {
 export interface GenericLayoutResult {
   readonly positions: Readonly<Record<string, LayoutPoint>>;
   readonly routes: Readonly<Record<string, EdgeRoute | undefined>>;
+  readonly bounds?: { readonly width: number; readonly height: number };
 }
 
 export const ELK_ORTHOGONAL_OPTIONS: Readonly<Record<string, string>> = {
@@ -81,6 +82,16 @@ export const ELK_ORTHOGONAL_OPTIONS: Readonly<Record<string, string>> = {
   'elk.spacing.edgeNode': '24',
   'elk.spacing.edgeEdge': '14',
   'elk.layered.spacing.edgeEdgeBetweenLayers': '14',
+};
+
+export const SUBFLOW_ELK_OPTIONS: Readonly<Record<string, string>> = {
+  ...ELK_ORTHOGONAL_OPTIONS,
+  'elk.layered.spacing.nodeNodeBetweenLayers': '58',
+  'elk.spacing.nodeNode': '30',
+  'elk.layered.spacing.edgeNodeBetweenLayers': '22',
+  'elk.spacing.edgeNode': '18',
+  'elk.spacing.edgeEdge': '12',
+  'elk.layered.spacing.edgeEdgeBetweenLayers': '12',
 };
 
 const ORIGIN = 36;
@@ -199,6 +210,7 @@ export function layoutGenericGraphSync(
   nodes: readonly GenericGraphNodeInput[],
   edges: readonly GenericGraphEdgeInput[],
   measured?: ReadonlyMap<string, NodeGeometry>,
+  origin = ORIGIN,
 ): GenericLayoutResult {
   const geometry = resolveGraphGeometry(nodes, measured);
   const nodeIds = new Set(nodes.map((n) => n.id));
@@ -266,23 +278,36 @@ export function layoutGenericGraphSync(
   }
 
   const colX = new Map<number, number>();
-  let curX = ORIGIN;
+  let curX = origin;
   for (const l of sortedLayers) {
     colX.set(l, curX);
     curX += (colWidth.get(l) ?? 232) + 86;
   }
 
   const positions: Record<string, LayoutPoint> = {};
+  let maxX = origin;
+  let maxY = origin;
   for (const l of sortedLayers) {
-    let curY = ORIGIN;
+    let curY = origin;
     for (const n of byLayer.get(l) ?? []) {
+      const w = geometry.get(n.id)?.width ?? 232;
       const h = geometry.get(n.id)?.height ?? 96;
-      positions[n.id] = { x: colX.get(l) ?? ORIGIN, y: curY };
+      const x = colX.get(l) ?? origin;
+      positions[n.id] = { x, y: curY };
+      maxX = Math.max(maxX, x + w);
+      maxY = Math.max(maxY, curY + h);
       curY += h + 48;
     }
   }
 
-  return { positions, routes: {} };
+  return {
+    positions,
+    routes: {},
+    bounds: {
+      width: Math.max(0, round1(maxX - origin)),
+      height: Math.max(0, round1(maxY - origin)),
+    },
+  };
 }
 
 export async function layoutGenericGraphWithElk(
@@ -292,10 +317,13 @@ export async function layoutGenericGraphWithElk(
   opts: {
     readonly measured?: ReadonlyMap<string, NodeGeometry>;
     readonly measureLabel?: (text: string) => { readonly width: number; readonly height: number };
+    readonly layoutOptions?: Readonly<Record<string, string>>;
+    readonly origin?: number;
   } = {},
 ): Promise<GenericLayoutResult> {
-  if (nodes.length === 0) return { positions: {}, routes: {} };
+  if (nodes.length === 0) return { positions: {}, routes: {}, bounds: { width: 0, height: 0 } };
 
+  const origin = opts.origin ?? ORIGIN;
   const geometry = resolveGraphGeometry(nodes, opts.measured);
   const nodeIds = new Set(nodes.map((n) => n.id));
   const validEdges = edges.filter(
@@ -353,7 +381,7 @@ export async function layoutGenericGraphWithElk(
 
   const elkGraph = {
     id: 'root',
-    layoutOptions: { ...ELK_ORTHOGONAL_OPTIONS },
+    layoutOptions: { ...ELK_ORTHOGONAL_OPTIONS, ...(opts.layoutOptions ?? {}) },
     children,
     edges: elkEdges,
   };
@@ -399,14 +427,21 @@ export async function layoutGenericGraphWithElk(
       minY = Math.min(minY, l.y);
     }
   }
-  const dx = Number.isFinite(minX) ? Math.round(ORIGIN - minX) : 0;
-  const dy = Number.isFinite(minY) ? Math.round(ORIGIN - minY) : 0;
+  const dx = Number.isFinite(minX) ? Math.round(origin - minX) : 0;
+  const dy = Number.isFinite(minY) ? Math.round(origin - minY) : 0;
 
   const positions: Record<string, LayoutPoint> = {};
+  let maxX = origin;
+  let maxY = origin;
   for (const n of nodes) {
     const p = rawPos.get(n.id);
     if (p) {
-      positions[n.id] = { x: round1(p.x + dx), y: round1(p.y + dy) };
+      const x = round1(p.x + dx);
+      const y = round1(p.y + dy);
+      const geo = geometry.get(n.id)!;
+      positions[n.id] = { x, y };
+      maxX = Math.max(maxX, x + geo.width);
+      maxY = Math.max(maxY, y + geo.height);
     }
   }
 
@@ -443,6 +478,14 @@ export async function layoutGenericGraphWithElk(
       y: round1(p.y),
     }));
     const lb = r.labels?.[0];
+    for (const p of points) {
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+    if (lb) {
+      maxX = Math.max(maxX, round1(lb.x + dx + lb.width));
+      maxY = Math.max(maxY, round1(lb.y + dy + lb.height));
+    }
     routes[e.id] = {
       points,
       ...(lb
@@ -458,7 +501,34 @@ export async function layoutGenericGraphWithElk(
     };
   }
 
-  return { positions, routes };
+  return {
+    positions,
+    routes,
+    bounds: {
+      width: Math.max(0, round1(maxX - origin)),
+      height: Math.max(0, round1(maxY - origin)),
+    },
+  };
+}
+
+export function translateEdgeRoute(
+  route: EdgeRoute | undefined,
+  dx: number,
+  dy: number,
+): EdgeRoute | undefined {
+  if (!route) return undefined;
+  return {
+    points: route.points.map((p) => ({ x: round1(p.x + dx), y: round1(p.y + dy) })),
+    ...(route.label
+      ? {
+          label: {
+            ...route.label,
+            x: round1(route.label.x + dx),
+            y: round1(route.label.y + dy),
+          },
+        }
+      : {}),
+  };
 }
 
 export function routeMatches(

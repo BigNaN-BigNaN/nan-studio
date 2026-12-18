@@ -15,7 +15,7 @@ import { UnifiedTaskSidebar } from './components/tasks/UnifiedTaskSidebar.js';
 import { useInteraction } from './interaction/InteractionContext.js';
 import { getPrimaryDisplayShortcut } from './interaction/keymapModel.js';
 import { type StudioViewId, useStudio } from './studio/StudioContext.js';
-import { buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
+import { buildCaseWorkLinkMap, buildUnifiedTaskItems } from './studio/taskSidebarModel.js';
 import { AgentCenterView } from './views/AgentCenterView.js';
 import { ChatView } from './views/ChatView.js';
 import { FederationView } from './views/FederationView.js';
@@ -31,6 +31,7 @@ export function App() {
     hello,
     config,
     cases,
+    activeCase,
     works,
     runs,
     inbox,
@@ -48,16 +49,22 @@ export function App() {
   const { prefs, isMac } = useInteraction();
 
   const [tokenInput, setTokenInput] = useState('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 640 : false,
+  );
   const [launchModalOpen, setLaunchModalOpen] = useState(false);
   const [launchInitialMode, setLaunchInitialMode] = useState<LaunchMode>('chat');
   const [launchInitialWsId, setLaunchInitialWsId] = useState<WorkspaceId | null>(null);
 
+  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+
   const waitingCount = useMemo(
     () =>
-      buildUnifiedTaskItems({ cases, works, runs, inbox, leases }).filter((item) => item.bucket === 'waiting')
-        .length,
-    [cases, works, runs, inbox, leases],
+      buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap }).reduce(
+        (sum, item) => (item.bucket === 'waiting' ? sum + Math.max(1, item.attentionCount) : sum),
+        0,
+      ),
+    [cases, works, runs, inbox, leases, extraCaseWorkMap],
   );
 
   if (authRequired) {
@@ -66,7 +73,7 @@ export function App() {
         <div className="auth-gate-screen" data-testid="auth-required-gate">
           <div className="auth-gate-console">
             <NaNBrandMark size="lg" />
-            <p className="auth-gate-desc">本地工作区驾驶舱 · 智能体单聊 · 显式 Land 安全门禁</p>
+            <p className="auth-gate-desc">本地工作区驾驶舱 · 智能体单聊 · 显式分支合并门禁</p>
             {authError && <span className="pill red">{authError}</span>}
             <div className="auth-input-wrap">
               <span className="auth-input-icon">
