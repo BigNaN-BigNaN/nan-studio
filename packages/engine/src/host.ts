@@ -1459,38 +1459,54 @@ export class AggregateHost {
         }
         if (eff.op === 'mount') {
           const leaseState = mb.getState();
-          const res = await ops.mount({
-            leaseId: eff.leaseId,
-            owner: leaseState.owner,
-            workspaceId: eff.workspaceId,
-            strategy: eff.strategy,
-            ...(leaseState.branchName ? { branchName: leaseState.branchName } : {}),
-            ...(leaseState.targetBranch ? { targetBranch: leaseState.targetBranch } : {}),
-            ...(leaseState.parentBranch ? { parentBranch: leaseState.parentBranch } : {}),
-          });
-          await mb.enqueueSignal(
-            res.ok
-              ? { type: 'ws_op.mounted', ok: true, mount: res.value }
-              : { type: 'ws_op.mounted', ok: false, error: res.error },
-          );
+          try {
+            const res = await ops.mount({
+              leaseId: eff.leaseId,
+              owner: leaseState.owner,
+              workspaceId: eff.workspaceId,
+              strategy: eff.strategy,
+              ...(leaseState.branchName ? { branchName: leaseState.branchName } : {}),
+              ...(leaseState.targetBranch ? { targetBranch: leaseState.targetBranch } : {}),
+              ...(leaseState.parentBranch ? { parentBranch: leaseState.parentBranch } : {}),
+            });
+            await mb.enqueueSignal(
+              res.ok
+                ? { type: 'ws_op.mounted', ok: true, mount: res.value }
+                : { type: 'ws_op.mounted', ok: false, error: res.error },
+            );
+          } catch (cause) {
+            await mb.enqueueSignal({
+              type: 'ws_op.mounted',
+              ok: false,
+              error: makeError('INTERNAL_ERROR', cause instanceof Error ? cause.message : String(cause)),
+            });
+          }
         } else if (eff.op === 'sync') {
           const leaseState = mb.getState();
-          const res = await ops.sync({
-            leaseId: eff.leaseId,
-            workspaceId: eff.workspaceId,
-            ...(leaseState.targetBranch ? { targetBranch: leaseState.targetBranch } : {}),
-            ...(leaseState.mount ? { mount: leaseState.mount } : {}),
-          });
-          await mb.enqueueSignal(
-            res.ok
-              ? { type: 'ws_op.synced', ok: true, mount: res.mount }
-              : {
-                  type: 'ws_op.synced',
-                  ok: false,
-                  ...(res.conflictFiles ? { conflictFiles: res.conflictFiles } : {}),
-                  error: res.error,
-                },
-          );
+          try {
+            const res = await ops.sync({
+              leaseId: eff.leaseId,
+              workspaceId: eff.workspaceId,
+              ...(leaseState.targetBranch ? { targetBranch: leaseState.targetBranch } : {}),
+              ...(leaseState.mount ? { mount: leaseState.mount } : {}),
+            });
+            await mb.enqueueSignal(
+              res.ok
+                ? { type: 'ws_op.synced', ok: true, mount: res.mount }
+                : {
+                    type: 'ws_op.synced',
+                    ok: false,
+                    ...(res.conflictFiles ? { conflictFiles: res.conflictFiles } : {}),
+                    error: res.error,
+                  },
+            );
+          } catch (cause) {
+            await mb.enqueueSignal({
+              type: 'ws_op.synced',
+              ok: false,
+              error: makeError('INTERNAL_ERROR', cause instanceof Error ? cause.message : String(cause)),
+            });
+          }
         } else if (eff.op === 'update_target') {
           if (eff.targetBranch) {
             await ops.updateTargetBranch?.({
@@ -1502,35 +1518,74 @@ export class AggregateHost {
         } else if (eff.op === 'land') {
           const leaseState = mb.getState();
           const targetBranch = eff.targetBranch ?? leaseState.targetBranch;
-          const res = await ops.land({
-            leaseId: eff.leaseId,
-            workspaceId: eff.workspaceId,
-            style: eff.style ?? 'merge',
-            ...(targetBranch ? { targetBranch } : {}),
-            ...(leaseState.mount ? { mount: leaseState.mount } : {}),
-            onRepoDone: (relPath) => {
-              void mb.enqueueSignal({ type: 'ws_op.land_repo_done', relPath });
-            },
-          });
-          await mb.enqueueSignal({ type: 'ws_op.landed', result: res });
+          try {
+            const res = await ops.land({
+              leaseId: eff.leaseId,
+              workspaceId: eff.workspaceId,
+              style: eff.style ?? 'merge',
+              ...(targetBranch ? { targetBranch } : {}),
+              ...(leaseState.mount ? { mount: leaseState.mount } : {}),
+              onRepoDone: (relPath) => {
+                void mb.enqueueSignal({ type: 'ws_op.land_repo_done', relPath });
+              },
+            });
+            await mb.enqueueSignal({ type: 'ws_op.landed', result: res });
+          } catch (cause) {
+            await mb.enqueueSignal({
+              type: 'ws_op.landed',
+              result: {
+                ok: false,
+                kind: 'blocked',
+                error: makeError('INTERNAL_ERROR', cause instanceof Error ? cause.message : String(cause)),
+              },
+            });
+          }
         } else if (eff.op === 'abort_landing') {
           await ops.abortLanding({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
         } else if (eff.op === 'release') {
           const leaseState = mb.getState();
-          await ops.release({
-            leaseId: eff.leaseId,
-            workspaceId: eff.workspaceId,
-            dirty: eff.dirty ?? 'discard',
-            ...(eff.deleteBranch !== undefined ? { deleteBranch: eff.deleteBranch } : {}),
-            ...(leaseState.mount ? { mount: leaseState.mount } : {}),
-          });
-          await mb.enqueueSignal({ type: 'ws_op.released' });
+          try {
+            await ops.release({
+              leaseId: eff.leaseId,
+              workspaceId: eff.workspaceId,
+              dirty: eff.dirty ?? 'discard',
+              ...(eff.deleteBranch !== undefined ? { deleteBranch: eff.deleteBranch } : {}),
+              ...(leaseState.mount ? { mount: leaseState.mount } : {}),
+            });
+            await mb.enqueueSignal({ type: 'ws_op.released' });
+          } catch (cause) {
+            await mb.enqueueSignal({
+              type: 'ws_op.released',
+              reason: `release_error: ${cause instanceof Error ? cause.message : String(cause)}`,
+            });
+          }
         } else if (eff.op === 'verify') {
-          const res = await ops.verify({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
-          if (!res.intact) {
-            await mb.enqueueSignal({ type: 'ws_op.released', reason: 'missing' });
-          } else if (res.mount) {
-            await mb.enqueueSignal({ type: 'ws_op.mounted', ok: true, mount: res.mount });
+          try {
+            const res = await ops.verify({ leaseId: eff.leaseId, workspaceId: eff.workspaceId });
+            if (!res.intact) {
+              await mb.enqueueSignal({ type: 'ws_op.released', reason: 'missing' });
+            } else if (res.mount) {
+              await mb.enqueueSignal({ type: 'ws_op.mounted', ok: true, mount: res.mount });
+            }
+          } catch (cause) {
+            const error = makeError('INTERNAL_ERROR', cause instanceof Error ? cause.message : String(cause));
+            console.error(`[lease:${eff.leaseId}] verify failed:`, cause);
+            const leaseState = mb.getState();
+            if (leaseState.status === 'mounting') {
+              await mb.enqueueSignal({ type: 'ws_op.mounted', ok: false, error });
+            } else if (leaseState.status === 'syncing') {
+              await mb.enqueueSignal({ type: 'ws_op.synced', ok: false, error });
+            } else if (leaseState.status === 'landing') {
+              await mb.enqueueSignal({
+                type: 'ws_op.landed',
+                result: { ok: false, kind: 'blocked', error },
+              });
+            } else if (leaseState.status === 'releasing') {
+              await mb.enqueueSignal({
+                type: 'ws_op.released',
+                reason: `verify_error: ${error.message}`,
+              });
+            }
           }
         }
         return;

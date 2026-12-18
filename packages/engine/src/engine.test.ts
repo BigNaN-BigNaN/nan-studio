@@ -4,6 +4,7 @@ import {
   asAgentId,
   asAgentRef,
   asCaseId,
+  asLeaseId,
   asNodeId,
   asRunId,
   asTurnId,
@@ -1605,6 +1606,146 @@ describe('StudioEngine (T1)', () => {
         expect(relWork.value.workspaces[wsId]?.leaseId).toBeNull();
         expect(relWork.value.goal).toContain('target_direct');
       }
+    }
+  });
+
+  it('transitions lease from landing to blocked with INTERNAL_ERROR when workspaceOps.land throws', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(9000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    const wsId = asWorkspaceId('ws_land_throw');
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'LandThrowWS',
+            rootPath: '/repo-land-throw',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'LandThrowWS',
+              rootPath: '/repo-land-throw',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 9000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => ({
+          ok: true as const,
+          value: {
+            effectiveCwd: `/repo-land-throw/.worktrees/${req.leaseId}`,
+            repos: [
+              {
+                relPath: '.',
+                worktreePath: `/repo-land-throw/.worktrees/${req.leaseId}`,
+                branch: `work/${req.leaseId}`,
+                baseCommit: 'abc123',
+                baseBranch: 'main',
+                targetBranch: 'main',
+              },
+            ],
+          },
+        }),
+        sync: async () => {
+          throw new Error('sync exploded');
+        },
+        land: async () => {
+          throw new Error('land exploded');
+        },
+        abortLanding: async () => {},
+        release: async () => {
+          throw new Error('release exploded');
+        },
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    const leaseId = asLeaseId('l_land_throw');
+    await engine.client.dispatch({
+      type: 'lease.mount',
+      leaseId,
+      owner: { kind: 'work', workId: asWorkId('w_land_throw') },
+      workspaceId: wsId,
+      strategy: 'worktree',
+      targetBranch: 'main',
+    });
+    await flushMicrotasks(12);
+
+    const mountedRes = await engine.client.getLease(leaseId);
+    expect(mountedRes.ok).toBe(true);
+    if (!mountedRes.ok) return;
+    expect(mountedRes.value.status).toBe('mounted');
+
+    await engine.client.dispatch({
+      type: 'lease.land',
+      leaseId,
+      seenSeq: mountedRes.value.lastSeq,
+      style: 'merge',
+      targetBranch: 'main',
+    });
+    await flushMicrotasks(12);
+
+    const blockedRes = await engine.client.getLease(leaseId);
+    expect(blockedRes.ok).toBe(true);
+    if (!blockedRes.ok) return;
+    expect(blockedRes.value.status).toBe('blocked');
+    expect(blockedRes.value.error?.code).toBe('INTERNAL_ERROR');
+    expect(blockedRes.value.error?.message).toContain('land exploded');
+    expect(blockedRes.value.landing?.blockedError?.code).toBe('INTERNAL_ERROR');
+    expect(blockedRes.value.landing?.blockedError?.message).toContain('land exploded');
+
+    // Also verify release throwing still transitions lease to released instead of getting stuck
+    await engine.client.dispatch({
+      type: 'lease.release',
+      leaseId,
+      seenSeq: blockedRes.value.lastSeq,
+      dirty: 'discard',
+    });
+    await flushMicrotasks(12);
+
+    const releasedRes = await engine.client.getLease(leaseId);
+    expect(releasedRes.ok).toBe(true);
+    if (releasedRes.ok) {
+      expect(releasedRes.value.status).toBe('released');
     }
   });
 });
