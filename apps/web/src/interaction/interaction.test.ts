@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   type ContextMenuItem,
+  type ContextTargetElement,
   computeMenuPosition,
   computeSubmenuPosition,
   dedupeSeparators,
+  resolveContextTarget,
 } from './contextMenuModel.js';
 import {
   DEFAULT_KEYMAP_PREFS,
@@ -187,5 +189,171 @@ describe('contextMenuModel', () => {
     ];
     const cleaned = dedupeSeparators(raw);
     expect(cleaned.map((it) => it.id)).toEqual(['a', 's2', 'b']);
+  });
+});
+
+interface MockElementInit {
+  readonly attrs?: Readonly<Record<string, string>>;
+  readonly classes?: readonly string[];
+  readonly parent?: ContextTargetElement | null;
+}
+
+function matchesSingleSelector(
+  attrs: Readonly<Record<string, string>>,
+  classes: ReadonlySet<string>,
+  selector: string,
+): boolean {
+  let rest = selector.trim();
+  const classMatches = rest.match(/\.[a-zA-Z0-9_-]+/g) ?? [];
+  for (const cls of classMatches) {
+    if (!classes.has(cls.slice(1))) return false;
+    rest = rest.replace(cls, '');
+  }
+  const attrRegex = /\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g;
+  let match: RegExpExecArray | null = attrRegex.exec(rest);
+  while (match !== null) {
+    const key = match[1];
+    const expected = match[2];
+    if (!key || !(key in attrs)) return false;
+    if (expected !== undefined && attrs[key] !== expected) return false;
+    match = attrRegex.exec(rest);
+  }
+  return true;
+}
+
+function createMockElement(init: MockElementInit): ContextTargetElement {
+  const attrs = init.attrs ?? {};
+  const classes = new Set(init.classes ?? []);
+  const parent = init.parent ?? null;
+
+  const el: ContextTargetElement = {
+    getAttribute(name: string): string | null {
+      return name in attrs ? (attrs[name] ?? null) : null;
+    },
+    closest(selector: string): ContextTargetElement | null {
+      const parts = selector.split(',').map((s) => s.trim());
+      if (parts.some((p) => matchesSingleSelector(attrs, classes, p))) {
+        return el;
+      }
+      return parent ? parent.closest(selector) : null;
+    },
+  };
+
+  return el;
+}
+
+describe('resolveContextTarget (canvas targets)', () => {
+  it('resolves global when element is null or has no marker', () => {
+    expect(resolveContextTarget(null)).toEqual({ kind: 'global' });
+    expect(resolveContextTarget(createMockElement({}))).toEqual({ kind: 'global' });
+  });
+
+  it('resolves case-subnode > case-node > case-pane by specificity', () => {
+    const casePane = createMockElement({ attrs: { 'data-cm-type': 'case-pane' } });
+    const caseNode = createMockElement({
+      attrs: { 'data-cm-type': 'case-node', 'data-cm-id': 'cn-1' },
+      parent: casePane,
+    });
+    const subnodeWithWork = createMockElement({
+      attrs: {
+        'data-cm-type': 'case-subnode',
+        'data-cm-id': 'sub-1',
+        'data-cm-work-id': 'work-9',
+      },
+      parent: caseNode,
+    });
+    const subnodeWithoutWork = createMockElement({
+      attrs: {
+        'data-cm-type': 'case-subnode',
+        'data-cm-node-id': 'sub-2',
+        'data-cm-case-node-id': 'cn-explicit',
+      },
+      parent: casePane,
+    });
+    const leafInsideSubnode = createMockElement({ parent: subnodeWithWork });
+    const leafInsideNode = createMockElement({ parent: caseNode });
+    const leafInsidePane = createMockElement({ parent: casePane });
+
+    expect(resolveContextTarget(leafInsidePane)).toEqual({ kind: 'case-pane' });
+    expect(resolveContextTarget(leafInsideNode)).toEqual({ kind: 'case-node', nodeId: 'cn-1' });
+    expect(resolveContextTarget(leafInsideSubnode)).toEqual({
+      kind: 'case-subnode',
+      caseNodeId: 'cn-1',
+      nodeId: 'sub-1',
+      workId: 'work-9',
+    });
+    expect(resolveContextTarget(subnodeWithoutWork)).toEqual({
+      kind: 'case-subnode',
+      caseNodeId: 'cn-explicit',
+      nodeId: 'sub-2',
+    });
+  });
+
+  it('resolves flow-node, explicit flow-edge, and flow-pane with editable inheritance', () => {
+    const editablePane = createMockElement({
+      attrs: { 'data-cm-type': 'flow-pane', 'data-cm-editable': 'true' },
+    });
+    const readonlyPane = createMockElement({
+      attrs: { 'data-cm-type': 'flow-pane', 'data-cm-editable': 'false' },
+    });
+
+    const nodeInEditable = createMockElement({
+      attrs: { 'data-cm-type': 'flow-node', 'data-cm-id': 'fn-1' },
+      parent: editablePane,
+    });
+    const nodeOverrideReadonly = createMockElement({
+      attrs: { 'data-cm-type': 'flow-node', 'data-cm-node-id': 'fn-2', 'data-cm-editable': 'false' },
+      parent: editablePane,
+    });
+    const explicitEdge = createMockElement({
+      attrs: { 'data-cm-type': 'flow-edge', 'data-cm-id': 'fe-1' },
+      parent: readonlyPane,
+    });
+
+    expect(resolveContextTarget(editablePane)).toEqual({ kind: 'flow-pane', editable: true });
+    expect(resolveContextTarget(readonlyPane)).toEqual({ kind: 'flow-pane', editable: false });
+    expect(resolveContextTarget(nodeInEditable)).toEqual({
+      kind: 'flow-node',
+      nodeId: 'fn-1',
+      editable: true,
+    });
+    expect(resolveContextTarget(nodeOverrideReadonly)).toEqual({
+      kind: 'flow-node',
+      nodeId: 'fn-2',
+      editable: false,
+    });
+    expect(resolveContextTarget(explicitEdge)).toEqual({
+      kind: 'flow-edge',
+      edgeId: 'fe-1',
+      editable: false,
+    });
+  });
+
+  it('resolves ReactFlow SVG .react-flow__edge[data-id] inside flow-pane as flow-edge', () => {
+    const editablePane = createMockElement({
+      attrs: { 'data-cm-type': 'flow-pane', 'data-cm-editable': 'true' },
+    });
+    const svgEdgeGroup = createMockElement({
+      classes: ['react-flow__edge', 'selected'],
+      attrs: { 'data-id': 'e-a-b' },
+      parent: editablePane,
+    });
+    const svgEdgePath = createMockElement({
+      classes: ['react-flow__edge-path'],
+      parent: svgEdgeGroup,
+    });
+
+    expect(resolveContextTarget(svgEdgePath)).toEqual({
+      kind: 'flow-edge',
+      edgeId: 'e-a-b',
+      editable: true,
+    });
+
+    // Edge outside [data-cm-type="flow-pane"] must not resolve to flow-edge
+    const outsideEdge = createMockElement({
+      classes: ['react-flow__edge'],
+      attrs: { 'data-id': 'e-outside' },
+    });
+    expect(resolveContextTarget(outsideEdge)).toEqual({ kind: 'global' });
   });
 });

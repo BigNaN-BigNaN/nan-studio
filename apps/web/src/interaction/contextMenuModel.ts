@@ -32,6 +32,17 @@ export type ContextTargetInfo =
   | { readonly kind: 'agent'; readonly id: string }
   | { readonly kind: 'asset'; readonly key: string }
   | { readonly kind: 'nav-tab'; readonly viewId: string }
+  | { readonly kind: 'case-pane' }
+  | { readonly kind: 'case-node'; readonly nodeId: string }
+  | {
+      readonly kind: 'case-subnode';
+      readonly caseNodeId: string;
+      readonly nodeId: string;
+      readonly workId?: string;
+    }
+  | { readonly kind: 'flow-pane'; readonly editable: boolean }
+  | { readonly kind: 'flow-node'; readonly nodeId: string; readonly editable: boolean }
+  | { readonly kind: 'flow-edge'; readonly edgeId: string; readonly editable: boolean }
   | { readonly kind: 'global' };
 
 export interface ContextMenuRequest {
@@ -110,4 +121,85 @@ export function dedupeSeparators(items: readonly ContextMenuItem[]): readonly Co
     result.pop();
   }
   return result;
+}
+
+export interface ContextTargetElement {
+  getAttribute(name: string): string | null;
+  closest(selector: string): ContextTargetElement | null;
+}
+
+function resolveFlowEditable(el: ContextTargetElement | null, marker: ContextTargetElement): boolean {
+  const attr =
+    marker.getAttribute('data-cm-editable') ??
+    el?.closest('[data-cm-editable]')?.getAttribute('data-cm-editable') ??
+    marker.closest('[data-cm-type="flow-pane"]')?.getAttribute('data-cm-editable');
+  return attr === 'true';
+}
+
+export function resolveContextTarget(el: ContextTargetElement | null): ContextTargetInfo {
+  const marker = el?.closest('[data-cm-type]');
+  if (!marker) return { kind: 'global' };
+  const cmType = marker.getAttribute('data-cm-type');
+  const cmId = marker.getAttribute('data-cm-id') ?? '';
+  if (cmType === 'sidebar-task' && cmId) {
+    const taskKind = marker.getAttribute('data-cm-kind');
+    if (taskKind === 'case' || taskKind === 'work' || taskKind === 'chat') {
+      return { kind: 'sidebar-task', taskKind, id: cmId };
+    }
+  }
+  if (cmType === 'chat-run' && cmId) return { kind: 'chat-run', id: cmId };
+  if (cmType === 'chat-turn') {
+    const turnId = marker.getAttribute('data-cm-turn-id') ?? cmId;
+    const roleAttr = el?.closest('[data-cm-role]')?.getAttribute('data-cm-role');
+    const role = roleAttr === 'user' || roleAttr === 'assistant' ? roleAttr : undefined;
+    return role ? { kind: 'chat-turn', turnId, role } : { kind: 'chat-turn', turnId };
+  }
+  if (cmType === 'chat-stage') return { kind: 'chat-stage' };
+  if (cmType === 'workspace' && cmId) return { kind: 'workspace', id: cmId };
+  if (cmType === 'agent' && cmId) return { kind: 'agent', id: cmId };
+  if (cmType === 'asset' && cmId) return { kind: 'asset', key: cmId };
+  if (cmType === 'nav-tab' && cmId) return { kind: 'nav-tab', viewId: cmId };
+  if (cmType === 'case-subnode') {
+    const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
+    const caseNodeMarker = marker.closest('[data-cm-type="case-node"]');
+    const caseNodeId =
+      marker.getAttribute('data-cm-case-node-id') ??
+      caseNodeMarker?.getAttribute('data-cm-node-id') ??
+      caseNodeMarker?.getAttribute('data-cm-id') ??
+      '';
+    const workId = marker.getAttribute('data-cm-work-id') ?? '';
+    if (nodeId && caseNodeId) {
+      return workId
+        ? { kind: 'case-subnode', caseNodeId, nodeId, workId }
+        : { kind: 'case-subnode', caseNodeId, nodeId };
+    }
+  }
+  if (cmType === 'case-node') {
+    const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
+    if (nodeId) return { kind: 'case-node', nodeId };
+  }
+  if (cmType === 'case-pane') return { kind: 'case-pane' };
+  if (cmType === 'flow-node') {
+    const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
+    if (nodeId) {
+      return { kind: 'flow-node', nodeId, editable: resolveFlowEditable(el, marker) };
+    }
+  }
+  if (cmType === 'flow-edge') {
+    const edgeId = marker.getAttribute('data-cm-edge-id') ?? cmId;
+    if (edgeId) {
+      return { kind: 'flow-edge', edgeId, editable: resolveFlowEditable(el, marker) };
+    }
+  }
+  if (cmType === 'flow-pane') {
+    const rfEdge = el?.closest('.react-flow__edge[data-id]');
+    if (rfEdge && rfEdge.closest('[data-cm-type="flow-pane"]') === marker) {
+      const edgeId = rfEdge.getAttribute('data-id') ?? '';
+      if (edgeId) {
+        return { kind: 'flow-edge', edgeId, editable: resolveFlowEditable(rfEdge, rfEdge) };
+      }
+    }
+    return { kind: 'flow-pane', editable: resolveFlowEditable(el, marker) };
+  }
+  return { kind: 'global' };
 }
