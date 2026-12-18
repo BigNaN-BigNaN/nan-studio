@@ -1,5 +1,6 @@
 import {
   type AgentCatalogEntry,
+  computeWorkStepProgress,
   type DecisionChainItem,
   getWorkspaceDisplayName,
   makeStreamId,
@@ -194,10 +195,7 @@ export function WorkStageView() {
   const awaitingGatePlanNode = activeWork.plan.nodes.find(
     (n) => n.kind === 'gate' && activeWork.nodes[n.id]?.status === 'awaiting',
   );
-  const completedCount = activeWork.plan.nodes.filter(
-    (n) => (n.kind === 'task' || n.kind === 'gate') && activeWork.nodes[n.id]?.status === 'completed',
-  ).length;
-  const totalStepCount = activeWork.plan.nodes.filter((n) => n.kind === 'task' || n.kind === 'gate').length;
+  const stepProgress = computeWorkStepProgress(activeWork);
 
   const reportBlocks = activeWork.plan.nodes
     .filter((n) => n.kind === 'task' || n.kind === 'gate')
@@ -413,9 +411,13 @@ export function WorkStageView() {
               ) : (
                 <>
                   <div className="row muted mono" style={{ fontSize: 12, gap: 8, flexWrap: 'wrap' }}>
+<<<<<<< HEAD
                     <span>
                       步骤进度 {completedCount}/{totalStepCount}
                     </span>
+=======
+                    <span>步骤进度 {stepProgress.text} · 单击选中节点 · 双击任务/门禁节点查看对话与审批</span>
+>>>>>>> case/mxsvgxjp
                   </div>
                   <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                     {awaitingGatePlanNode && (

@@ -1898,4 +1898,96 @@ describe('StudioEngine (T1)', () => {
       { nodeId: 'check_fallback', cwd: boundCwd },
     ]);
   });
+
+  it('syncLinkedCaseFromWork computes branch-pruned stepProgress (2/2 instead of 2/5) on completed linked work', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(5000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+
+    const branchedFlowDoc = {
+      schemaVersion: 1,
+      id: 'bp_branch_progress',
+      name: 'Branched Progress Flow',
+      profile: 'blueprint' as const,
+      blackboard: { vars: [{ name: 'fast', type: 'boolean' as const, default: true }], files: [] },
+      nodes: [
+        { id: 'start', kind: 'start' as const, name: 'Start' },
+        { id: 't1', kind: 'task' as const, name: 'T1', executor: { kind: 'simulated' as const } },
+        { id: 'b1', kind: 'branch' as const, name: 'B1', condition: 'vars.fast == true' },
+        { id: 't2', kind: 'task' as const, name: 'T2', executor: { kind: 'simulated' as const } },
+        { id: 't3', kind: 'task' as const, name: 'T3', executor: { kind: 'simulated' as const } },
+        { id: 't4', kind: 'task' as const, name: 'T4', executor: { kind: 'simulated' as const } },
+        { id: 't5', kind: 'task' as const, name: 'T5', executor: { kind: 'simulated' as const } },
+        { id: 'end', kind: 'end' as const, name: 'End' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 't1' },
+        { id: 'e2', from: 't1', to: 'b1' },
+        { id: 'e3', from: 'b1', to: 't2', exit: 'true' },
+        { id: 'e4', from: 't2', to: 'end' },
+        { id: 'e5', from: 'b1', to: 't3', exit: 'false' },
+        { id: 'e6', from: 't3', to: 't4' },
+        { id: 'e7', from: 't4', to: 't5' },
+        { id: 'e8', from: 't5', to: 'end' },
+      ],
+    };
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {},
+        templates: { bp_branch_progress: branchedFlowDoc },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: () => undefined,
+      getDefaultWorkspaceId: () => undefined,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+    });
+
+    const cid = asCaseId('c_branch_prog');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId: cid,
+      scope: { kind: 'global' },
+      title: 'Branch Progress Case',
+      goal: 'Verify pruned stepProgress',
+    });
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      kind: 'work',
+      title: 'Branched Work',
+      flowId: 'bp_branch_progress',
+      draft: true,
+    });
+    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+    await flushMicrotasks(30);
+
+    const cRes = await engine.client.getCase(cid);
+    expect(cRes.ok).toBe(true);
+    if (!cRes.ok) return;
+    const workNode = cRes.value.nodes.find((n) => n.kind === 'work');
+    expect(workNode?.kind).toBe('work');
+    if (workNode?.kind !== 'work') return;
+    expect(workNode.workStatus).toBe('completed');
+    expect(workNode.stepProgress).toBe('2/2');
+  });
 });
