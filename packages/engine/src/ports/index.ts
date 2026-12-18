@@ -197,6 +197,11 @@ export interface TurnCredentialIssuer {
   revoke(turnId: TurnId): void;
 }
 
+export interface LandingCommitContext {
+  readonly title?: string;
+  readonly items?: readonly string[];
+}
+
 export interface WorkspaceOps {
   probeTopology(workspaceId: WorkspaceId): Promise<Result<WorkspaceTopology, StudioError>>;
   listBranches?(workspaceId: WorkspaceId): Promise<Result<WorkspaceBranchesResult, StudioError>>;
@@ -236,6 +241,8 @@ export interface WorkspaceOps {
     readonly style: LandingStyle;
     readonly targetBranch?: string;
     readonly mount?: LeaseMount;
+    readonly commitMessage?: string;
+    readonly commitContext?: LandingCommitContext;
     readonly onRepoDone?: (relPath: string) => void;
   }): Promise<
     | { readonly ok: true }
@@ -376,6 +383,31 @@ export interface FederationRouter {
   ): Promise<Result<{ readonly summary?: string }, StudioError>>;
 }
 
+export interface LeaseConflictPromptInput {
+  readonly leaseId: LeaseId;
+  readonly workspaceId: WorkspaceId;
+  readonly effectiveCwd: string;
+  readonly branchName?: string;
+  readonly targetBranch?: string;
+  readonly conflictFiles: readonly string[];
+  readonly verifyCommand?: string;
+  readonly agent: AgentConfig;
+  readonly userNote?: string;
+}
+
+export interface LeaseConflictPromptOutput {
+  readonly prompt: string;
+  readonly systemPrompt?: string;
+}
+
+export interface LeaseConflictResolver {
+  inspectConflicts(opts: {
+    readonly effectiveCwd: string;
+    readonly fallbackFiles?: readonly string[];
+  }): Promise<readonly string[]>;
+  buildConflictPrompt(opts: LeaseConflictPromptInput): Result<LeaseConflictPromptOutput, StudioError>;
+}
+
 export interface StudioEnginePorts {
   readonly eventStore: EventStore;
   readonly streamStore: StreamStore;
@@ -389,6 +421,7 @@ export interface StudioEnginePorts {
   readonly promptAssembler: PromptAssembler;
   readonly credentials: TurnCredentialIssuer;
   readonly workspaceOps?: WorkspaceOps;
+  readonly leaseConflictResolver?: LeaseConflictResolver;
   readonly assistantPlanner?: AssistantPlanner;
   readonly federationRouter?: FederationRouter;
 }

@@ -27,5 +27,6 @@ export * from './store/event-store.js';
 export * from './store/lock.js';
 export * from './store/process-registry.js';
 export * from './store/stream-store.js';
+export * from './workspace/conflict-resolver.js';
 export * from './workspace/ops.js';
 export * from './workspace/pick-directory.js';

@@ -367,7 +367,7 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
       ),
     ).toBe('from child\n');
 
-    // 5. Merge case/tree-1 into main (default ordinary merge + auto-cleanup)
+    // 5. Merge case/tree-1 into main (default squash + auto-cleanup, clean commit message without Merge branch noise)
     const caseSeq2 = (await client.getLease(caseLeaseId)).ok
       ? ((await client.getLease(caseLeaseId)) as { ok: true; value: { lastSeq: number } }).value.lastSeq
       : 1;
@@ -388,10 +388,12 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     }
     expect(existsSync(caseLeaseMounted.value.mount.effectiveCwd)).toBe(false);
     expect(readFileSync(join(repoDir, 'child.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe('from child\n');
-    const mainLogRes = await sb.runGit(repoDir, ['log', '-n', '5', '--oneline']);
+    const mainLogRes = await sb.runGit(repoDir, ['log', '-n', '1', '--format=%B']);
     expect(mainLogRes.code).toBe(0);
-    expect(mainLogRes.stdout).toContain('child feat commit');
-    expect(mainLogRes.stdout).toContain("Merge branch 'case/tree-1' into main");
+    expect(mainLogRes.stdout).toContain('Tree Case');
+    expect(mainLogRes.stdout).toContain('Child Feature');
+    expect(mainLogRes.stdout).toContain('child.txt (+1/-0)');
+    expect(mainLogRes.stdout).not.toContain("Merge branch 'case/tree-1'");
 
     // 6. Case WITHOUT a Case branch -> child Work is unlocked and can switch targetBranch to develop
     const unbranchedCaseId = asCaseId('case-no-branch');

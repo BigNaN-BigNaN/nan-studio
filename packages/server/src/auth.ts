@@ -25,6 +25,7 @@ const AGENT_DENIED_COMMANDS = new Set([
   'lease.set_target_branch',
   'lease.continue_landing',
   'lease.abort_landing',
+  'lease.resolve_conflict',
   'permission.decide',
   'blackboard.patch',
   'case.land_approve',

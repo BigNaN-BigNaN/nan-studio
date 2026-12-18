@@ -372,6 +372,7 @@ export async function runWorkspaceCommand(
         const seenSeq = await resolveSeq(leaseId);
         const style = strFlag(args, 'style') as LandingStyle | undefined;
         const releaseAfter = boolFlag(args, 'release');
+        const commitMessage = strFlag(args, 'message') ?? strFlag(args, 'm');
         return emitResult(
           'lease.land',
           await client.dispatch({
@@ -379,6 +380,7 @@ export async function runWorkspaceCommand(
             leaseId,
             seenSeq,
             ...(style ? { style } : {}),
+            ...(commitMessage ? { commitMessage } : {}),
             releaseAfter,
           }),
           json,

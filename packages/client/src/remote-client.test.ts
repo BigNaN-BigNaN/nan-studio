@@ -15,6 +15,7 @@ import type {
   WsServerFrame,
 } from '@nan-studio/protocol';
 import {
+  asAgentId,
   asEventId,
   asFederatedNodeId,
   asLeaseId,
@@ -669,6 +670,7 @@ describe('RemoteStudioClient', () => {
     await client.getCliJob('job_1');
     await client.sendCliJobInput('job_1', 'https://cb');
     await client.cancelCliJob('job_1');
+    await client.resolveLeaseConflict(leaseId, { agentId: asAgentId('coder') });
 
     const endpoints = calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`);
     expect(endpoints).toEqual([
@@ -714,6 +716,7 @@ describe('RemoteStudioClient', () => {
       'GET /api/cli-jobs/job_1',
       'POST /api/cli-jobs/job_1/input',
       'POST /api/cli-jobs/job_1/cancel',
+      'POST /api/leases/l_1/resolve-conflict',
     ]);
 
     const putCall = calls.find((c) => c.method === 'PUT');

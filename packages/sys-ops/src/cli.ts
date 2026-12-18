@@ -53,6 +53,7 @@ const DOMAIN_DISPATCH = new Map<string, Map<string, SysOpHandler>>([
       ['applyPatch', (p) => gitOps.applyPatch(p as unknown as gitOps.GitApplyPatchOptions)],
       ['diffSummary', (p) => gitOps.diffSummary(p as unknown as gitOps.GitDiffSummaryOptions)],
       ['diffFile', (p) => gitOps.diffFile(p as unknown as gitOps.GitDiffFileOptions)],
+      ['logRange', (p) => gitOps.logRange(p as unknown as gitOps.GitLogRangeOptions)],
     ]),
   ],
   [

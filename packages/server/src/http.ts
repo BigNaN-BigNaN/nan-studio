@@ -15,6 +15,8 @@ import type {
   DiffQuery,
   DispatchAck,
   EngineId,
+  EventEnvelope,
+  LeaseEvent,
   Result,
   StreamId,
   StudioError,
@@ -24,6 +26,7 @@ import type {
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
+  asAgentId,
   asCaseId,
   asLeaseId,
   asRunId,
@@ -81,6 +84,7 @@ import {
   hubJoinSchema,
   orphanGcBodySchema,
   putConfigBodySchema,
+  resolveLeaseConflictBodySchema,
   validateConfigBodySchema,
   workspaceActiveBodySchema,
   workspaceInspectBodySchema,
@@ -628,6 +632,96 @@ export class StudioHttpServer {
         }
       }
       sendJson(res, 200, lState);
+      return;
+    }
+
+    const leaseResolveConflictMatch = /^\/api\/leases\/([^/]+)\/resolve-conflict$/.exec(path);
+    if (method === 'POST' && leaseResolveConflictMatch) {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权指派智能体解冲突'));
+        return;
+      }
+      const lid = asLeaseId(decodeURIComponent(leaseResolveConflictMatch[1]!));
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = resolveLeaseConflictBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            'Invalid resolve-conflict payload',
+            parsed.error.issues as never,
+          ),
+        );
+        return;
+      }
+
+      let seenSeq = parsed.data.seenSeq;
+      if (seenSeq === undefined) {
+        const lRes = await this.deps.engine.client.getLease(lid);
+        if (!lRes.ok) {
+          sendResult(res, lRes);
+          return;
+        }
+        seenSeq = lRes.value.lastSeq;
+      }
+
+      const dispatchRes = await this.deps.engine.client.dispatch({
+        type: 'lease.resolve_conflict',
+        leaseId: lid,
+        seenSeq,
+        ...(parsed.data.agentId ? { agentId: asAgentId(parsed.data.agentId) } : {}),
+        ...(parsed.data.engine ? { engine: parsed.data.engine } : {}),
+        ...(parsed.data.model ? { model: parsed.data.model } : {}),
+        ...(parsed.data.prompt ? { prompt: parsed.data.prompt } : {}),
+      });
+      if (!dispatchRes.ok) {
+        this.deps.onAuditLog({
+          kind: 'lease.resolve_conflict',
+          leaseId: lid,
+          ok: false,
+          by: subject.subjectId,
+        });
+        sendResult(res, dispatchRes);
+        return;
+      }
+
+      const ack = dispatchRes.value;
+      const eventsRes = await this.deps.engine.client.getStreamEvents(ack.streamId, ack.fromSeq - 1);
+      type ConflictStartedPayload = Extract<
+        LeaseEvent,
+        { type: 'lease.conflict_resolve_started' }
+      >['payload'];
+      const startedEv = eventsRes.ok
+        ? eventsRes.value.find(
+            (e): e is EventEnvelope<'lease.conflict_resolve_started', ConflictStartedPayload> =>
+              e.seq === ack.toSeq && e.type === 'lease.conflict_resolve_started',
+          )
+        : undefined;
+      if (!startedEv) {
+        sendError(res, 500, makeError('INTERNAL_ERROR', 'Missing lease.conflict_resolve_started event'));
+        return;
+      }
+
+      await this.deps.engine.host.waitForLeaseConflictRun(startedEv.payload.runId);
+      this.deps.onAuditLog({
+        kind: 'lease.resolve_conflict',
+        leaseId: lid,
+        runId: startedEv.payload.runId,
+        agentId: startedEv.payload.agentId,
+        ok: true,
+        by: subject.subjectId,
+      });
+      sendJson(res, 200, {
+        leaseId: lid,
+        runId: startedEv.payload.runId,
+        agentId: startedEv.payload.agentId,
+        effectiveCwd: startedEv.payload.effectiveCwd,
+        conflictFiles: startedEv.payload.conflictFiles,
+        ack,
+      });
       return;
     }
 

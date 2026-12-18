@@ -1,10 +1,12 @@
 import type {
   CaseEffect,
   CaseSignal,
+  LeaseCommandInput,
   LeaseEffect,
   LeaseSignal,
   LockEffect,
   LockSignal,
+  PreprocessedLeaseResolveConflict,
   PreprocessedRunCreate,
   PreprocessedRunSend,
   PreprocessedWorkCreate,
@@ -26,8 +28,11 @@ import {
   workDecider,
 } from '@nan-studio/core';
 import type {
+  AgentConfig,
+  AgentId,
   AnyCommand,
   AnyEnvelope,
+  BlobRef,
   BusyReport,
   CaseCommand,
   CaseId,
@@ -38,6 +43,7 @@ import type {
   CompileEnv,
   DispatchAck,
   EngineCapabilities,
+  EngineId,
   EventEnvelope,
   FederatedNodeId,
   FlowDocument,
@@ -46,6 +52,7 @@ import type {
   LandPreflightReport,
   LeaseCommand,
   LeaseId,
+  LeaseOwner,
   LeaseState,
   LeaseSummary,
   LinearSource,
@@ -54,7 +61,9 @@ import type {
   PlanSource,
   RequestId,
   Result,
+  RunConfig,
   RunId,
+  RunOrigin,
   RunState,
   RunSummary,
   StreamFrame,
@@ -63,6 +72,7 @@ import type {
   StudioError,
   StudioErrorCode,
   TurnId,
+  TurnOrigin,
   Unsubscribe,
   WorkDefinitions,
   WorkId,
@@ -89,7 +99,13 @@ import {
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { Mailbox } from './mailbox.js';
-import type { AssistantFormalTurnSpec, StudioEnginePorts, TurnOutcome } from './ports/index.js';
+import type {
+  AssistantFormalTurnSpec,
+  LandingCommitContext,
+  LeaseConflictPromptInput,
+  StudioEnginePorts,
+  TurnOutcome,
+} from './ports/index.js';
 import { StreamHub } from './stream-hub.js';
 
 const DEFAULT_EXT_CAPS: EngineCapabilities = {
@@ -114,7 +130,7 @@ export class AggregateHost {
   >();
   private readonly leaseMailboxes = new Map<
     LeaseId,
-    Mailbox<LeaseState, LeaseCommand, LeaseSignal, AnyEnvelope, LeaseEffect>
+    Mailbox<LeaseState, LeaseCommandInput, LeaseSignal, AnyEnvelope, LeaseEffect>
   >();
   private readonly caseMailboxes = new Map<
     CaseId,
@@ -141,6 +157,18 @@ export class AggregateHost {
   private readonly caseLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
   private readonly queuedAutoMergeLeaseIds = new Set<LeaseId>();
   private readonly leaseLandWaiters = new Map<LeaseId, (state: LeaseState) => void>();
+  private readonly pendingLeaseConflictSpecs = new Map<
+    RunId,
+    {
+      readonly turnId: TurnId;
+      readonly title: string;
+      readonly openConfig: RunConfig;
+      readonly model: string;
+      readonly inputRef: BlobRef;
+      readonly drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'>;
+    }
+  >();
+  private readonly leaseConflictRunInitPromises = new Map<RunId, Promise<void>>();
 
   private readonly streamListeners = new Map<StreamId, Set<(env: AnyEnvelope) => void>>();
   private readonly listListeners = new Map<
@@ -596,7 +624,339 @@ export class AggregateHost {
       return ok(cmd);
     }
 
+    if (cmd.type === 'lease.resolve_conflict') {
+      if (
+        state.lastSeq === 0 ||
+        cmd.seenSeq !== state.lastSeq ||
+        state.status !== 'conflict' ||
+        !state.mount?.effectiveCwd
+      ) {
+        return ok(cmd);
+      }
+      return this.preprocessLeaseResolveConflict(state, cmd, state.mount.effectiveCwd);
+    }
+
     return ok(cmd);
+  }
+
+  private validateConflictAgent(
+    workspaceId: WorkspaceId,
+    agentId: AgentId,
+  ): Result<AgentConfig, StudioError> {
+    if (agentId === ASSISTANT_AGENT_ID) {
+      return err(makeError('PERMISSION_UNSUPPORTED', '统筹助理仅支持只读模式，不能用于解决合并冲突'));
+    }
+    const ag = this.ports.compileEnv.getAgent(agentId);
+    if (!ag) {
+      const envAgent = this.ports.compileEnv.getCompileEnv(workspaceId).agents[agentId];
+      if (envAgent && envAgent.status === 'invalid') {
+        return err(
+          makeError(
+            (envAgent.errorCode as StudioErrorCode | undefined) ?? 'AGENT_UNAVAILABLE',
+            envAgent.errorMessage ?? `智能体 "${agentId}" 不可用`,
+          ),
+        );
+      }
+      return err(makeError('AGENT_NOT_FOUND', `未找到智能体 "${agentId}"`));
+    }
+    if (ag.permission.mode === 'read_only') {
+      return err(
+        makeError('PERMISSION_UNSUPPORTED', `智能体 "${ag.name}" 为只读权限 (read_only)，无法执行冲突解算`),
+      );
+    }
+    return ok(ag);
+  }
+
+  private collectBoundConflictAgents(state: LeaseState): AgentId[] {
+    const out: AgentId[] = [];
+    const seen = new Set<AgentId>();
+    const push = (id?: AgentId) => {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    };
+
+    const pushFromWork = (work: WorkState | undefined) => {
+      if (!work) return;
+      const priority: string[] = [];
+      const fallback: string[] = [];
+      for (const n of work.plan.nodes) {
+        if (n.kind !== 'task' || n.executor?.kind !== 'agent') continue;
+        const ns = work.nodes[n.id];
+        if (
+          ns &&
+          (ns.status === 'running' ||
+            ns.status === 'failed' ||
+            ns.status === 'awaiting' ||
+            ns.status === 'completed')
+        ) {
+          priority.push(n.executor.agentRef);
+        } else {
+          fallback.push(n.executor.agentRef);
+        }
+      }
+      for (const id of [...priority, ...fallback]) {
+        push(asAgentId(id));
+      }
+    };
+
+    if (state.owner.kind === 'work') {
+      const work = this.getWork(state.owner.workId);
+      const link = this.caseWorkLinks.get(state.owner.workId);
+      const linkedCase = link ? this.getCase(link.caseId) : undefined;
+      const linkedNode = linkedCase?.nodes.find((n) => n.id === link?.caseNodeId);
+      push(linkedNode?.agentId);
+      pushFromWork(work);
+    } else if (state.owner.kind === 'case') {
+      const cs = this.getCase(state.owner.caseId);
+      if (cs) {
+        for (const n of cs.nodes) {
+          if (n.mergeStatus === 'conflict') push(n.agentId);
+        }
+        for (const n of cs.nodes) {
+          if (n.kind === 'work' || n.kind === 'run') push(n.agentId);
+        }
+        for (const wid of cs.workIds) {
+          pushFromWork(this.getWork(wid));
+        }
+      }
+    } else if (state.owner.kind === 'run') {
+      const rs = this.getRun(state.owner.runId);
+      if (rs && (rs.origin.kind === 'chat' || rs.origin.kind === 'lease')) {
+        push(rs.origin.agentId);
+      }
+    }
+    return out;
+  }
+
+  private resolveConflictAgent(
+    state: LeaseState,
+    requestedAgentId?: AgentId,
+  ): Result<AgentConfig, StudioError> {
+    if (requestedAgentId) {
+      return this.validateConflictAgent(state.workspaceId, requestedAgentId);
+    }
+
+    for (const candidateId of this.collectBoundConflictAgents(state)) {
+      const v = this.validateConflictAgent(state.workspaceId, candidateId);
+      if (v.ok) return v;
+    }
+
+    const cEnv = this.ports.compileEnv.getCompileEnv(state.workspaceId);
+    const validRoster = Object.values(cEnv.agents)
+      .filter(
+        (a) =>
+          a.status === 'valid' &&
+          (a.id as string) !== (ASSISTANT_AGENT_ID as string) &&
+          (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
+      )
+      .map((a) => this.ports.compileEnv.getAgent(a.id))
+      .filter((ag): ag is AgentConfig => Boolean(ag && ag.permission.mode !== 'read_only'));
+
+    validRoster.sort((a, b) => {
+      const aBuiltin = a.layer === 'builtin' ? 1 : 0;
+      const bBuiltin = b.layer === 'builtin' ? 1 : 0;
+      if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin;
+      const aAuto = a.permission.mode === 'auto' ? 0 : 1;
+      const bAuto = b.permission.mode === 'auto' ? 0 : 1;
+      return aAuto - bAuto;
+    });
+
+    if (validRoster[0]) {
+      return ok(validRoster[0]);
+    }
+
+    return err(
+      makeError(
+        'AGENT_NOT_FOUND',
+        '未找到可用于解冲突的非只读执行智能体，请先在智能体中心配置或在弹窗中指定执行智能体',
+      ),
+    );
+  }
+
+  private buildFallbackConflictPrompt(opts: LeaseConflictPromptInput): {
+    readonly prompt: string;
+    readonly systemPrompt?: string;
+  } {
+    const conflictSection =
+      opts.conflictFiles.length > 0
+        ? opts.conflictFiles.map((f) => `- \`${f}\``).join('\n')
+        : '- （当前未检出未解决标记，请使用 `git status` 检查合并状态）';
+    const verifyStep = opts.verifyCommand?.trim()
+      ? `4. 运行项目校验指令：\`${opts.verifyCommand.trim()}\``
+      : '4. 运行项目基础校验/测试命令（如 `pnpm check` 或对应测试脚本）确认修改无误。';
+    const prompt = [
+      '你当前被指派解决工作分支的 Git 合并冲突。',
+      '',
+      '## 冲突上下文',
+      `- Lease ID: \`${opts.leaseId}\``,
+      `- Worktree 工作目录: \`${opts.effectiveCwd}\``,
+      `- 当前分支: \`${opts.branchName ?? '未知'}\``,
+      `- 目标分支: \`${opts.targetBranch ?? '未知'}\``,
+      '- 冲突文件清单:',
+      conflictSection,
+      '',
+      '## 执行与验证步骤',
+      `1. 仅在 \`${opts.effectiveCwd}\` 内解决上述冲突文件中的冲突标记，保持语义正确。`,
+      '2. 执行 `git add` 暂存已解决文件，并用 `git status` / `git diff --check` 核对无残留冲突。',
+      '3. 执行 `git commit --no-edit` 完成当前分支合并提交。',
+      verifyStep,
+      '',
+      '## 安全红线',
+      '- 严禁执行 `lease.land`、`lease.continue_landing` 或自动继续合并，严禁切换或修改目标分支。',
+      '- 完成后仅输出精简处理摘要，等待用户人工点击「继续合并」。',
+      ...(opts.userNote?.trim() ? ['', '## 补充指令', opts.userNote.trim()] : []),
+    ].join('\n');
+
+    let systemPrompt: string | undefined;
+    if (opts.agent.persona.trim()) {
+      if (this.ports.promptAssembler.expandPersona) {
+        const exp = this.ports.promptAssembler.expandPersona(opts.agent.persona, {
+          cwd: opts.effectiveCwd,
+          workspaceId: opts.workspaceId,
+        });
+        systemPrompt = exp.ok ? exp.value : opts.agent.persona;
+      } else {
+        systemPrompt = opts.agent.persona;
+      }
+    }
+    return { prompt, ...(systemPrompt !== undefined ? { systemPrompt } : {}) };
+  }
+
+  private async preprocessLeaseResolveConflict(
+    state: LeaseState,
+    cmd: Extract<LeaseCommand, { type: 'lease.resolve_conflict' }>,
+    effectiveCwd: string,
+  ): Promise<Result<PreprocessedLeaseResolveConflict, StudioError>> {
+    const agRes = this.resolveConflictAgent(state, cmd.agentId);
+    if (!agRes.ok) return agRes;
+    const ag = agRes.value;
+
+    let engine: EngineId = cmd.engine ?? ag.engine;
+    let driver = this.ports.engines.get(engine);
+    if (!driver) {
+      return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
+    }
+    let status = await driver.probe();
+    if (!cmd.engine && ag.layer === 'builtin' && status && !status.available) {
+      const listed = await this.ports.engines.list(false).catch(() => []);
+      const firstAvail = listed.find(
+        (e) => e.available && e.capabilities.permissionModes.includes('auto') && this.ports.engines.get(e.id),
+      );
+      if (firstAvail) {
+        const fallbackDriver = this.ports.engines.get(firstAvail.id);
+        if (fallbackDriver) {
+          engine = firstAvail.id;
+          driver = fallbackDriver;
+          status = await fallbackDriver.probe();
+        }
+      }
+    }
+    const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+    if (!caps.permissionModes.includes('auto')) {
+      return err(makeError('PERMISSION_UNSUPPORTED', `引擎 "${engine}" 不支持解冲突所需的 auto 权限模式`));
+    }
+
+    const explicitForTarget = cmd.model?.trim()
+      ? cmd.model.trim()
+      : engine === ag.engine
+        ? ag.rawModel
+        : undefined;
+    let resolvedModel: string;
+    if (this.ports.compileEnv.resolveModel) {
+      const res = this.ports.compileEnv.resolveModel(engine, explicitForTarget);
+      if (!res.ok) return err(res.error);
+      resolvedModel = res.value;
+    } else {
+      resolvedModel = explicitForTarget ?? (engine === ag.engine ? ag.model : undefined) ?? 'default';
+    }
+
+    const fallbackFiles = state.landing?.conflictFiles ?? [];
+    const conflictFiles = this.ports.leaseConflictResolver
+      ? await this.ports.leaseConflictResolver.inspectConflicts({ effectiveCwd, fallbackFiles })
+      : fallbackFiles;
+
+    const firstRepo = state.mount?.repos[0];
+    const branchName = state.branchName ?? firstRepo?.branch;
+    const targetBranch =
+      state.landing?.targetBranch ?? state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
+    const ws = this.ports.compileEnv.getWorkspace(state.workspaceId);
+    const verifyCommand = ws?.landing?.verifyCommand;
+
+    const promptInput: LeaseConflictPromptInput = {
+      leaseId: state.id,
+      workspaceId: state.workspaceId,
+      effectiveCwd,
+      ...(branchName ? { branchName } : {}),
+      ...(targetBranch ? { targetBranch } : {}),
+      conflictFiles,
+      ...(verifyCommand ? { verifyCommand } : {}),
+      agent: ag,
+      ...(cmd.prompt ? { userNote: cmd.prompt } : {}),
+    };
+
+    const built = this.ports.leaseConflictResolver
+      ? this.ports.leaseConflictResolver.buildConflictPrompt(promptInput)
+      : ok(this.buildFallbackConflictPrompt(promptInput));
+    if (!built.ok) return built;
+
+    const inputRef = await this.ports.blobStore.put(
+      new TextEncoder().encode(built.value.prompt),
+      'text/plain',
+    );
+    const runId = cmd.runId ?? this.ports.ids.next('run');
+    const turnId = this.ports.ids.next('turn');
+    const title = `解冲突: ${branchName ?? state.id}${targetBranch ? ` → ${targetBranch}` : ''}`;
+
+    const openConfig: RunConfig = {
+      engine,
+      cwd: effectiveCwd,
+      capabilities: caps,
+      systemPrompt: ag.personaRef,
+      workspaceId: state.workspaceId,
+      leaseId: state.id,
+      model: resolvedModel,
+      permission: { mode: 'auto' },
+    };
+    const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
+      agentId: ag.id,
+      cwd: effectiveCwd,
+      engine,
+      model: resolvedModel,
+      prompt: built.value.prompt,
+      ...(built.value.systemPrompt ? { systemPrompt: built.value.systemPrompt } : {}),
+      permission: { mode: 'auto' },
+      timeouts: {
+        idleMs: ag.timeouts.idleSec * 1000,
+        hardMs: ag.timeouts.hardSec !== null ? ag.timeouts.hardSec * 1000 : null,
+      },
+      origin: { kind: 'lease', leaseId: state.id, agentId: ag.id },
+      studioAccess: ag.studioAccess,
+    };
+
+    this.pendingLeaseConflictSpecs.set(runId, {
+      turnId,
+      title,
+      openConfig,
+      model: resolvedModel,
+      inputRef,
+      drive,
+    });
+
+    return ok({
+      ...cmd,
+      agentId: ag.id,
+      runId,
+      engine,
+      model: resolvedModel,
+      conflictFiles,
+    });
+  }
+
+  async waitForLeaseConflictRun(runId: RunId): Promise<void> {
+    const p = this.leaseConflictRunInitPromises.get(runId);
+    if (p) await p;
   }
 
   private async preprocessWorkCreate(
@@ -917,7 +1277,8 @@ export class AggregateHost {
       });
     }
 
-    const agentId = state.origin.kind === 'chat' ? state.origin.agentId : '';
+    const agentId =
+      state.origin.kind === 'chat' || state.origin.kind === 'lease' ? (state.origin.agentId ?? '') : '';
     const ag = agentId ? this.ports.compileEnv.getAgent(agentId) : undefined;
     const resolvedModel = state.config.model ?? ag?.model ?? 'default';
     const fallbackPermission = state.config.permission ?? ag?.permission ?? { mode: 'read_only' };
@@ -1525,13 +1886,16 @@ export class AggregateHost {
         } else if (eff.op === 'land') {
           const leaseState = mb.getState();
           const targetBranch = eff.targetBranch ?? leaseState.targetBranch;
+          const commitContext = this.buildLandingCommitContext(leaseState.owner);
           try {
             const res = await ops.land({
               leaseId: eff.leaseId,
               workspaceId: eff.workspaceId,
-              style: eff.style ?? 'merge',
+              style: eff.style ?? 'squash',
               ...(targetBranch ? { targetBranch } : {}),
               ...(leaseState.mount ? { mount: leaseState.mount } : {}),
+              ...(eff.commitMessage !== undefined ? { commitMessage: eff.commitMessage } : {}),
+              ...(commitContext ? { commitContext } : {}),
               onRepoDone: (relPath) => {
                 void mb.enqueueSignal({ type: 'ws_op.land_repo_done', relPath });
               },
@@ -1607,6 +1971,127 @@ export class AggregateHost {
             leaseId: eff.cwd ? eff.leaseId : null,
             cwd: eff.cwd ?? ws?.rootPath ?? '.',
           });
+        }
+        return;
+      }
+      case 'resolve_conflict': {
+        const prepared = this.pendingLeaseConflictSpecs.get(eff.runId);
+        this.pendingLeaseConflictSpecs.delete(eff.runId);
+        if (prepared) {
+          const origin: RunOrigin = {
+            kind: 'lease',
+            leaseId: eff.leaseId,
+            agentId: eff.agentId,
+          };
+          const turnOrigin: TurnOrigin = {
+            kind: 'lease',
+            leaseId: eff.leaseId,
+            agentId: eff.agentId,
+          };
+          const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
+            type: 'turn.requested',
+            targetRunId: eff.runId,
+            turnId: prepared.turnId,
+            title: prepared.title,
+            origin: turnOrigin,
+            runOrigin: origin,
+            open: prepared.openConfig,
+            model: prepared.model,
+            permission: { mode: 'auto' },
+            inputRef: prepared.inputRef,
+            mode: 'new',
+            drive: prepared.drive,
+          };
+          this.pendingTurnSpecs.set(prepared.turnId, prepared.drive);
+          this.pendingTurnSignals.set(prepared.turnId, sig);
+          const initPromise = this.getOrCreateRunMailbox(eff.runId)
+            .enqueueSignal(sig)
+            .finally(() => {
+              this.leaseConflictRunInitPromises.delete(eff.runId);
+            });
+          this.leaseConflictRunInitPromises.set(eff.runId, initPromise);
+          await initPromise;
+        } else {
+          const fallbackInit = (async () => {
+            const ag = this.ports.compileEnv.getAgent(eff.agentId);
+            const leaseState = this.getLease(eff.leaseId);
+            const firstRepo = leaseState?.mount?.repos[0];
+            const branchName = leaseState?.branchName ?? firstRepo?.branch;
+            const targetBranch =
+              leaseState?.landing?.targetBranch ??
+              leaseState?.targetBranch ??
+              firstRepo?.targetBranch ??
+              firstRepo?.baseBranch;
+            const ws = this.ports.compileEnv.getWorkspace(eff.workspaceId);
+            const verifyCommand = ws?.landing?.verifyCommand;
+            const engine: EngineId = eff.engine ?? ag?.engine ?? 'codex';
+            const driver = this.ports.engines.get(engine);
+            const status = driver ? await driver.probe() : undefined;
+            const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+            const model = eff.model ?? ag?.model ?? 'default';
+            const fallbackPrompt = [
+              `请解决 Lease ${eff.leaseId} 在 ${eff.effectiveCwd} 的合并冲突。`,
+              ...(eff.conflictFiles.length > 0 ? [`冲突文件：${eff.conflictFiles.join(', ')}`] : []),
+              ...(verifyCommand ? [`校验指令：${verifyCommand}`] : []),
+              '请解决冲突、git add、git commit 并跑校验；严禁调用 lease.land 或自动继续合并。',
+            ].join('\n');
+            const inputRef = await this.ports.blobStore.put(
+              new TextEncoder().encode(fallbackPrompt),
+              'text/plain',
+            );
+            const turnId = this.ports.ids.next('turn');
+            const origin: RunOrigin = { kind: 'lease', leaseId: eff.leaseId, agentId: eff.agentId };
+            const turnOrigin: TurnOrigin = { kind: 'lease', leaseId: eff.leaseId, agentId: eff.agentId };
+            const openConfig: RunConfig = {
+              engine,
+              cwd: eff.effectiveCwd,
+              capabilities: caps,
+              ...(ag ? { systemPrompt: ag.personaRef } : {}),
+              workspaceId: eff.workspaceId,
+              leaseId: eff.leaseId,
+              model,
+              permission: { mode: 'auto' },
+            };
+            const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
+              agentId: eff.agentId,
+              cwd: eff.effectiveCwd,
+              engine,
+              model,
+              prompt: fallbackPrompt,
+              ...(ag?.persona ? { systemPrompt: ag.persona } : {}),
+              permission: { mode: 'auto' },
+              timeouts: {
+                idleMs: (ag?.timeouts.idleSec ?? 1800) * 1000,
+                hardMs:
+                  ag?.timeouts.hardSec !== null && ag?.timeouts.hardSec !== undefined
+                    ? ag.timeouts.hardSec * 1000
+                    : null,
+              },
+              origin,
+              studioAccess: ag?.studioAccess ?? [],
+            };
+            const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
+              type: 'turn.requested',
+              targetRunId: eff.runId,
+              turnId,
+              title: `解冲突: ${branchName ?? eff.leaseId}${targetBranch ? ` → ${targetBranch}` : ''}`,
+              origin: turnOrigin,
+              runOrigin: origin,
+              open: openConfig,
+              model,
+              permission: { mode: 'auto' },
+              inputRef,
+              mode: 'new',
+              drive,
+            };
+            this.pendingTurnSpecs.set(turnId, drive);
+            this.pendingTurnSignals.set(turnId, sig);
+            await this.getOrCreateRunMailbox(eff.runId).enqueueSignal(sig);
+          })().finally(() => {
+            this.leaseConflictRunInitPromises.delete(eff.runId);
+          });
+          this.leaseConflictRunInitPromises.set(eff.runId, fallbackInit);
+          await fallbackInit;
         }
         return;
       }
@@ -1884,7 +2369,7 @@ export class AggregateHost {
           type: 'lease.land',
           leaseId: caseLease.id,
           seenSeq: caseLease.lastSeq,
-          style: eff.style,
+          style: eff.style ?? 'squash',
           releaseAfter: eff.releaseAfter,
           targetBranch,
         });
@@ -2972,6 +3457,41 @@ export class AggregateHost {
     };
   }
 
+  private buildLandingCommitContext(owner: LeaseOwner): LandingCommitContext | undefined {
+    if (owner.kind === 'case') {
+      const caseState = this.caseMailboxes.get(owner.caseId)?.getState();
+      if (!caseState || caseState.lastSeq === 0) return undefined;
+      const title = caseState.brief.title.trim() || undefined;
+      const items = caseState.nodes
+        .filter((n) => n.kind === 'work' && !n.draft && n.status === 'completed')
+        .map((n) => n.title.trim())
+        .filter((t) => t.length > 0);
+      if (!title && items.length === 0) return undefined;
+      return {
+        ...(title ? { title } : {}),
+        ...(items.length > 0 ? { items } : {}),
+      };
+    }
+    if (owner.kind === 'work') {
+      const workState = this.workMailboxes.get(owner.workId)?.getState();
+      let title = workState && workState.lastSeq > 0 ? workState.title.trim() : '';
+      if (!title) {
+        const link = this.caseWorkLinks.get(owner.workId);
+        if (link) {
+          const caseNode = this.caseMailboxes
+            .get(link.caseId)
+            ?.getState()
+            ?.nodes.find((n) => n.id === link.caseNodeId);
+          title = caseNode?.title.trim() ?? '';
+        }
+      }
+      return title ? { title } : undefined;
+    }
+    const runState = this.runMailboxes.get(owner.runId)?.getState();
+    const title = runState && runState.lastSeq > 0 ? runState.title.trim() : '';
+    return title ? { title } : undefined;
+  }
+
   private toLeaseSummary(ls: LeaseState): LeaseSummary {
     const firstRepo = ls.mount?.repos[0];
     const branchName = ls.branchName ?? firstRepo?.branch;
@@ -2980,6 +3500,7 @@ export class AggregateHost {
     const ahead = ls.ahead ?? firstRepo?.ahead;
     const behind = ls.behind ?? firstRepo?.behind;
     const dirty = ls.dirty ?? firstRepo?.dirty;
+    const conflictFiles = ls.landing?.conflictFiles;
     return {
       id: ls.id,
       owner: ls.owner,
@@ -2994,6 +3515,8 @@ export class AggregateHost {
       ...(behind !== undefined ? { behind } : {}),
       ...(dirty !== undefined ? { dirty } : {}),
       ...(ls.mount ? { effectiveCwd: ls.mount.effectiveCwd } : {}),
+      ...(conflictFiles !== undefined ? { conflictFiles } : {}),
+      ...(ls.conflictResolveRunId !== undefined ? { conflictResolveRunId: ls.conflictResolveRunId } : {}),
       lastSeq: ls.lastSeq,
       updatedAtMs: ls.updatedAtMs,
     };

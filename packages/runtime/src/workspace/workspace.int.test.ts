@@ -334,4 +334,164 @@ describe('workspace ops & two-stage review (T2)', () => {
       deleteBranch: true,
     });
   });
+
+  it('builds structured commit messages without Merge branch noise across squash, merge, CAS update-ref, snapshotCommit, and explicit commitMessage', async () => {
+    const home = makeHome();
+    const repo = join(home, 'repo');
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, 'base.txt'), 'v1\n');
+
+    const { proc } = await import('@nan-studio/sys-ops');
+    await proc.shellExec({
+      command:
+        'git init -b main && git config user.name Test && git config user.email test@example.com && git add -A && git commit -m init && git branch develop',
+      cwd: repo,
+    });
+
+    const wtBase = join(home, 'worktrees');
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: 'ws1',
+            title: 'Repo',
+            rootPath: repo,
+            isolation: 'worktree',
+            worktree: { baseDir: wtBase, carry: 'none' },
+            landing: { mode: 'merge_local', style: 'squash' },
+          },
+        ],
+      }),
+    );
+
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const ops = new DefaultWorkspaceOps(() => snap);
+
+    // 1. Squash into checked-out main with commitContext, filtering nan(...)/Merge branch noise and truncating >20 files
+    const sqLeaseId = asLeaseId('lease_sq_msg');
+    const sqMount = await ops.mount({
+      leaseId: sqLeaseId,
+      owner: { kind: 'case', caseId: 'case_sq_msg' as never },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'case/sq-msg',
+      targetBranch: 'main',
+    });
+    expect(sqMount.ok).toBe(true);
+    if (!sqMount.ok) return;
+
+    writeFileSync(join(sqMount.value.effectiveCwd, 'alpha.txt'), 'a1\n');
+    await git.snapshotCommit({ repo: sqMount.value.effectiveCwd, message: 'feat: add alpha feature' });
+    writeFileSync(join(sqMount.value.effectiveCwd, 'noise.txt'), 'n1\n');
+    await git.snapshotCommit({ repo: sqMount.value.effectiveCwd, message: 'nan(case/sq-msg): noise' });
+    for (let i = 1; i <= 22; i++) {
+      writeFileSync(join(sqMount.value.effectiveCwd, `batch-${i}.txt`), `line-${i}\n`);
+    }
+    // Leave batch files dirty so snapshotCommit creates wip(<branch>): <title>
+    const sqLand = await ops.land({
+      leaseId: sqLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'squash',
+      targetBranch: 'main',
+      commitContext: {
+        title: '完成登录态改造',
+        items: ['子任务一：令牌校验', '子任务二：刷新逻辑'],
+      },
+    });
+    expect(sqLand.ok).toBe(true);
+
+    const sqMsgRes = await proc.shellExec({ command: 'git log -1 --format=%B main', cwd: repo });
+    const sqMsg = sqMsgRes.data?.stdout ?? '';
+    expect(sqMsg).toContain('完成登录态改造');
+    expect(sqMsg).toContain('子任务一：令牌校验');
+    expect(sqMsg).toContain('feat: add alpha feature');
+    expect(sqMsg).not.toContain('nan(case/sq-msg)');
+    expect(sqMsg).not.toContain('wip(case/sq-msg)');
+    expect(sqMsg).not.toContain("Merge branch 'case/sq-msg'");
+    expect(sqMsg).toContain('Files (24):');
+    expect(sqMsg).toContain('... and 4 more files');
+
+    // Also verify snapshotCommit inside worktree used wip(<branch>): <title>
+    const wtLogRes = await proc.shellExec({
+      command: 'git log -1 --format=%s',
+      cwd: sqMount.value.effectiveCwd,
+    });
+    expect(wtLogRes.data?.stdout.trim()).toBe('wip(case/sq-msg): 完成登录态改造');
+    await ops.release({
+      leaseId: sqLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+
+    // 2. Ordinary merge (noFfInto on checked-out main) reuses single commit title + diffSummary without Merge branch noise
+    const mgLeaseId = asLeaseId('lease_mg_msg');
+    const mgMount = await ops.mount({
+      leaseId: mgLeaseId,
+      owner: { kind: 'work', workId: asWorkId('work_mg_msg') },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'work/mg-msg',
+      targetBranch: 'main',
+    });
+    expect(mgMount.ok).toBe(true);
+    if (!mgMount.ok) return;
+
+    writeFileSync(join(mgMount.value.effectiveCwd, 'merge-feature.txt'), 'mf\n');
+    await git.snapshotCommit({ repo: mgMount.value.effectiveCwd, message: 'fix: resolve merge noise' });
+    const mgLand = await ops.land({
+      leaseId: mgLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'merge',
+      targetBranch: 'main',
+    });
+    expect(mgLand.ok).toBe(true);
+
+    const mgMsgRes = await proc.shellExec({ command: 'git log -1 --format=%B main', cwd: repo });
+    const mgMsg = mgMsgRes.data?.stdout ?? '';
+    expect(mgMsg).toContain('fix: resolve merge noise');
+    expect(mgMsg).toContain('merge-feature.txt (+1/-0)');
+    expect(mgMsg).not.toContain("Merge branch 'work/mg-msg'");
+    await ops.release({
+      leaseId: mgLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+
+    // 3. Explicit commitMessage overrides auto-generation on unchecked-out develop (commitTreeUpdateRef)
+    const casLeaseId = asLeaseId('lease_cas_msg');
+    const casMount = await ops.mount({
+      leaseId: casLeaseId,
+      owner: { kind: 'work', workId: asWorkId('work_cas_msg') },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'work/cas-msg',
+      targetBranch: 'develop',
+    });
+    expect(casMount.ok).toBe(true);
+    if (!casMount.ok) return;
+
+    writeFileSync(join(casMount.value.effectiveCwd, 'cas.txt'), 'cas\n');
+    await git.snapshotCommit({ repo: casMount.value.effectiveCwd, message: 'chore: internal wip' });
+    const casLand = await ops.land({
+      leaseId: casLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'squash',
+      targetBranch: 'develop',
+      commitMessage: 'feat(custom): explicit landing message\n\nCustom body',
+    });
+    expect(casLand.ok).toBe(true);
+
+    const casMsgRes = await proc.shellExec({ command: 'git log -1 --format=%B develop', cwd: repo });
+    expect(casMsgRes.data?.stdout.trim()).toBe('feat(custom): explicit landing message\n\nCustom body');
+    await ops.release({
+      leaseId: casLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+  });
 });

@@ -43,6 +43,7 @@ export const FEDERATED_SUMMARY_ALLOWED_EVENT_TYPES: ReadonlySet<string> = new Se
   'lease.landing_started',
   'lease.landed',
   'lease.landing_conflict',
+  'lease.conflict_resolve_started',
   'lease.released',
 ]);
 

@@ -2,13 +2,16 @@ import type {
   LeaseId,
   LeaseOwner,
   LeaseSummary,
+  RunId,
   WorkspaceBranchInfo,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { NodeConversationModal } from '../canvas/NodeConversationModal.js';
 import { IconAlertTriangle, IconGitBranch, IconLock, IconRefresh } from '../Icons.js';
 import { BranchCreateModal, BranchDiscardModal, BranchMergeModal } from './BranchActionModals.js';
+import { BranchConflictResolveModal } from './BranchConflictResolveModal.js';
 
 const BRANCH_STATUS_LABELS: Readonly<Record<string, string>> = {
   waiting_slot: '等待槽位',
@@ -57,6 +60,9 @@ export function BranchStatusBar({
   const [createOpen, setCreateOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
+  const [conflictResolveOpen, setConflictResolveOpen] = useState(false);
+  const [startedResolveRunId, setStartedResolveRunId] = useState<RunId | null>(null);
+  const [resolveModalRunId, setResolveModalRunId] = useState<RunId | null>(null);
   const [targetPickerOpen, setTargetPickerOpen] = useState(false);
   const [targetOptions, setTargetOptions] = useState<readonly WorkspaceBranchInfo[]>([]);
   const [busy, setBusy] = useState(false);
@@ -67,6 +73,9 @@ export function BranchStatusBar({
   const [prevLeaseId, setPrevLeaseId] = useState<string | null>(activeLeaseId);
   if (activeLeaseId !== prevLeaseId) {
     setPrevLeaseId(activeLeaseId);
+    setConflictResolveOpen(false);
+    setStartedResolveRunId(null);
+    setResolveModalRunId(null);
     setTargetPickerOpen(false);
     setOpError(null);
   }
@@ -231,6 +240,7 @@ export function BranchStatusBar({
   const behind = activeLease.behind ?? 0;
   const isMounted = activeLease.status === 'mounted';
   const isConflict = activeLease.status === 'conflict';
+  const activeResolveRunId = activeLease.conflictResolveRunId ?? startedResolveRunId;
   const isBusyState =
     busy ||
     activeLease.status === 'mounting' ||
@@ -359,21 +369,55 @@ export function BranchStatusBar({
       </div>
 
       {isConflict && (
-        <div className="notice-banner error" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <div
+          className="notice-banner error"
+          data-testid="branch-conflict-banner"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+        >
           <div className="row" style={{ gap: 6 }}>
             <IconAlertTriangle />
-            <span>合并存在冲突，请在 Worktree 目录解决冲突后点击继续合并，或中止合并。</span>
+            <span>
+              合并存在冲突
+              {activeLease.conflictFiles && activeLease.conflictFiles.length > 0
+                ? `（${activeLease.conflictFiles.length} 个文件）`
+                : ''}
+              ，可派智能体解决冲突或手动处理后点击继续合并。
+            </span>
           </div>
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-amber-outline"
+              data-testid="branch-resolve-conflict-btn"
+              disabled={isBusyState}
+              onClick={() => setConflictResolveOpen(true)}
+            >
+              派智能体解冲突
+            </button>
+            {activeResolveRunId && (
+              <button
+                type="button"
+                data-testid="branch-resolve-progress-btn"
+                onClick={() => setResolveModalRunId(activeResolveRunId)}
+              >
+                查看解冲突进度
+              </button>
+            )}
             <button
               type="button"
               className="btn-amber-solid"
+              data-testid="branch-continue-merge-btn"
               disabled={busy}
               onClick={() => void handleContinueConflictMerge()}
             >
               继续合并
             </button>
-            <button type="button" disabled={busy} onClick={() => void handleAbortConflictMerge()}>
+            <button
+              type="button"
+              data-testid="branch-abort-merge-btn"
+              disabled={busy}
+              onClick={() => void handleAbortConflictMerge()}
+            >
               中止合并
             </button>
           </div>
@@ -400,6 +444,26 @@ export function BranchStatusBar({
           onBranchRemoved?.();
         }}
         onClose={() => setDiscardOpen(false)}
+      />
+
+      <BranchConflictResolveModal
+        open={conflictResolveOpen}
+        lease={activeLease}
+        onStarted={(result) => {
+          setStartedResolveRunId(result.runId);
+          setResolveModalRunId(result.runId);
+          onBranchChanged?.(activeLease.id);
+        }}
+        onClose={() => setConflictResolveOpen(false)}
+      />
+
+      <NodeConversationModal
+        open={Boolean(resolveModalRunId)}
+        title={`智能体解冲突 · ${branchName}`}
+        subtitle={`${branchName} → ${targetBranch}`}
+        directRunId={resolveModalRunId}
+        lease={activeLease}
+        onClose={() => setResolveModalRunId(null)}
       />
     </div>
   );

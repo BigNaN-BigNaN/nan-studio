@@ -6,16 +6,19 @@ import { RemoteStudioClient } from '@nan-studio/client';
 import type { FederatedNodeSummaryDto, FederatedSummaryEnvelope } from '@nan-studio/protocol';
 import {
   ASSISTANT_AGENT_ID,
+  asAgentId,
   asCaseId,
   asFederatedNodeId,
   asLeaseId,
   asNodeId,
   asRunId,
+  asTurnId,
   asWorkId,
   asWorkspaceId,
   BUILTIN_THEMES,
+  makeError,
 } from '@nan-studio/protocol';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isSummaryEventAllowed } from './federation/index.js';
 import { compareSemverVersions } from './http.js';
 import { type StudioServerHandle, startStudioServer } from './index.js';
@@ -892,5 +895,215 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
       if (prevNoCheck !== undefined) process.env['NAN_STUDIO_NO_UPDATE_CHECK'] = prevNoCheck;
       await new Promise<void>((r) => stubRegistry.close(() => r()));
     }
+  });
+
+  it('supports POST /api/leases/:id/resolve-conflict on conflict lease, injects context, forbids agent token, and never auto-lands', async () => {
+    const home = makeTempHome('nan-srv-conf-');
+    const repo = join(home, 'repo');
+    const wtPath = join(home, 'worktrees', 'lease_srv_conf');
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(wtPath, { recursive: true });
+    mkdirSync(join(home, 'config'), { recursive: true });
+    mkdirSync(join(home, 'config', 'agents'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: 'ws_srv_conf',
+            title: 'ConflictRepo',
+            rootPath: repo,
+            isolation: 'worktree',
+            worktree: { baseDir: join(home, 'worktrees'), carry: 'none' },
+            landing: { mode: 'merge_local', style: 'merge', verifyCommand: 'pnpm check' },
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(home, 'config', 'agents', 'dev-fixer.md'),
+      `---
+schemaVersion: 1
+name: 冲突解算员
+engine: native
+permission: auto
+---
+你在 {{workspace.path}} 中修复冲突。
+`,
+    );
+    writeFileSync(
+      join(home, 'config', 'agents', 'ro-guard.md'),
+      `---
+schemaVersion: 1
+name: 只读守卫
+engine: native
+permission: read_only
+---
+只读分析。
+`,
+    );
+
+    const capturedRequests: { readonly systemPrompt?: string; readonly prompt: string }[] = [];
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+      fakeNativeProvider: {
+        async *streamTurn(req) {
+          const userMsg = req.messages.find((m) => m.role === 'user')?.content ?? '';
+          capturedRequests.push({
+            ...(req.systemPrompt !== undefined ? { systemPrompt: req.systemPrompt } : {}),
+            prompt: userMsg,
+          });
+          yield { kind: 'text', text: '已解决冲突并提交' };
+          yield { kind: 'done', stopReason: 'end_turn', sessionId: 'sess_native_conf' };
+        },
+      },
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const wsOps = started.value.engine.host.ports.workspaceOps!;
+    vi.spyOn(wsOps, 'mount').mockResolvedValue({
+      ok: true,
+      value: {
+        effectiveCwd: wtPath,
+        repos: [
+          {
+            relPath: '.',
+            worktreePath: wtPath,
+            branch: 'feat/srv-conflict',
+            baseCommit: 'abc123',
+            baseBranch: 'main',
+            targetBranch: 'main',
+          },
+        ],
+      },
+    });
+    const landSpy = vi.spyOn(wsOps, 'land').mockResolvedValue({
+      ok: false,
+      kind: 'conflict',
+      conflictFiles: ['conflict.txt'],
+      error: makeError('LANDING_CONFLICT', 'Merge conflict in conflict.txt'),
+    });
+    Object.assign(wsOps, { getBranchMetrics: async () => null });
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+    const leaseId = asLeaseId('lease_srv_conf');
+    const mountAck = await client.dispatch({
+      type: 'lease.mount',
+      leaseId,
+      owner: { kind: 'run', runId: asRunId('r_owner') },
+      workspaceId: asWorkspaceId('ws_srv_conf'),
+      branchName: 'feat/srv-conflict',
+      targetBranch: 'main',
+    });
+    expect(mountAck.ok).toBe(true);
+
+    let mountedLease = await client.getLease(leaseId);
+    for (let i = 0; i < 40 && (!mountedLease.ok || mountedLease.value.status !== 'mounted'); i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      mountedLease = await client.getLease(leaseId);
+    }
+    expect(mountedLease.ok && mountedLease.value.status).toBe('mounted');
+    if (!mountedLease.ok) return;
+
+    // Trigger conflict via lease.land
+    await client.dispatch({
+      type: 'lease.land',
+      leaseId,
+      seenSeq: mountedLease.value.lastSeq,
+      style: 'merge',
+    });
+    let confLease = await client.getLease(leaseId);
+    for (let i = 0; i < 40 && (!confLease.ok || confLease.value.status !== 'conflict'); i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      confLease = await client.getLease(leaseId);
+    }
+    expect(confLease.ok && confLease.value.status).toBe('conflict');
+    expect(landSpy).toHaveBeenCalledTimes(1);
+
+    // Read-only agent should fail with PERMISSION_UNSUPPORTED
+    const roRes = await client.resolveLeaseConflict(leaseId, { agentId: asAgentId('ro-guard') });
+    expect(roRes.ok).toBe(false);
+    if (!roRes.ok) expect(roRes.error.code).toBe('PERMISSION_UNSUPPORTED');
+
+    // Valid conflict resolution via REST endpoint
+    const resolveRes = await client.resolveLeaseConflict(leaseId, { agentId: asAgentId('dev-fixer') });
+    expect(resolveRes.ok).toBe(true);
+    if (!resolveRes.ok) return;
+    expect(resolveRes.value.leaseId).toBe(leaseId);
+    expect(resolveRes.value.agentId).toBe(asAgentId('dev-fixer'));
+    expect(resolveRes.value.effectiveCwd).toBe(wtPath);
+    expect(resolveRes.value.conflictFiles).toContain('conflict.txt');
+
+    // Immediately fetching Run must succeed without race
+    const runRes = await client.getRun(resolveRes.value.runId);
+    expect(runRes.ok).toBe(true);
+    if (runRes.ok) {
+      expect(runRes.value.origin).toEqual({ kind: 'lease', leaseId, agentId: asAgentId('dev-fixer') });
+      expect(runRes.value.config.cwd).toBe(wtPath);
+      expect(runRes.value.config.permission?.mode).toBe('auto');
+    }
+
+    // Wait for run completion
+    let finalRun = await client.getRun(resolveRes.value.runId);
+    for (let i = 0; i < 40 && (!finalRun.ok || finalRun.value.status !== 'idle'); i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      finalRun = await client.getRun(resolveRes.value.runId);
+    }
+    expect(finalRun.ok && finalRun.value.status).toBe('idle');
+    expect(capturedRequests).toHaveLength(1);
+    expect(capturedRequests[0]!.systemPrompt).toContain(wtPath);
+    expect(capturedRequests[0]!.prompt).toContain('feat/srv-conflict');
+    expect(capturedRequests[0]!.prompt).toContain('main');
+    expect(capturedRequests[0]!.prompt).toContain('conflict.txt');
+    expect(capturedRequests[0]!.prompt).toContain('pnpm check');
+    expect(landSpy).toHaveBeenCalledTimes(1);
+
+    // Lease remains in conflict and exposes conflictFiles + conflictResolveRunId
+    const leaseListRes = await client.listLeases();
+    expect(leaseListRes.ok).toBe(true);
+    if (leaseListRes.ok) {
+      const sum = leaseListRes.value.find((l) => l.id === leaseId);
+      expect(sum?.status).toBe('conflict');
+      expect(sum?.conflictFiles).toContain('conflict.txt');
+      expect(sum?.conflictResolveRunId).toBe(resolveRes.value.runId);
+    }
+
+    // Agent token is denied from dispatching lease.resolve_conflict
+    const agentCreds = started.value.engine.host.ports.credentials.issue({
+      turnId: asTurnId('t_test'),
+      runId: resolveRes.value.runId,
+      origin: { kind: 'lease' },
+      scopes: ['read'],
+    });
+    const agentHttpRes = await fetch(`${started.value.baseUrl}/api/leases/${leaseId}/resolve-conflict`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${agentCreds['NAN_STUDIO_TOKEN']}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    expect(agentHttpRes.status).toBe(403);
+    const agentCmdRes = await fetch(`${started.value.baseUrl}/api/commands`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${agentCreds['NAN_STUDIO_TOKEN']}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        command: { type: 'lease.resolve_conflict', leaseId, seenSeq: 1 },
+      }),
+    });
+    expect(agentCmdRes.status).toBe(403);
+
+    client.dispose();
   });
 });

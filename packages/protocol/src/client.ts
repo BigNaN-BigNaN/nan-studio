@@ -20,6 +20,7 @@ import type {
 } from './federation/types.js';
 import type { BlobRef } from './kernel/blob.js';
 import type {
+  AgentId,
   CaseId,
   FederatedNodeId,
   LeaseId,
@@ -81,6 +82,23 @@ export interface DispatchAck {
   readonly streamId: StreamId;
   readonly fromSeq: number;
   readonly toSeq: number;
+}
+
+export interface ResolveLeaseConflictInput {
+  readonly agentId?: AgentId;
+  readonly engine?: EngineId;
+  readonly model?: string;
+  readonly prompt?: string;
+  readonly seenSeq?: number;
+}
+
+export interface ResolveLeaseConflictResult {
+  readonly leaseId: LeaseId;
+  readonly runId: RunId;
+  readonly agentId: AgentId;
+  readonly effectiveCwd: string;
+  readonly conflictFiles: readonly string[];
+  readonly ack: DispatchAck;
 }
 
 export type CommandResult<T> = Result<T, StudioError>;
@@ -168,6 +186,7 @@ export function routeCommand(
     case 'lease.land':
     case 'lease.continue_landing':
     case 'lease.abort_landing':
+    case 'lease.resolve_conflict':
     case 'lease.release':
       return { streamId: makeStreamId('lease', cmd.leaseId), command: cmd };
 
@@ -289,6 +308,10 @@ export interface ExtendedStudioClient extends StudioClient {
     path: string,
     opts?: { readonly relPath?: string; readonly vs?: 'worktree' | 'targetBranch' },
   ): Promise<CommandResult<DiffFileResult>>;
+  resolveLeaseConflict?(
+    leaseId: LeaseId,
+    input?: ResolveLeaseConflictInput,
+  ): Promise<CommandResult<ResolveLeaseConflictResult>>;
   queryDiffSummary?(query: DiffQuery): Promise<CommandResult<DiffSummaryResult>>;
   getDecisionChain(workId: WorkId): Promise<CommandResult<readonly DecisionChainItem[]>>;
   getConfigSnapshot(): Promise<CommandResult<ConfigSnapshotPublic>>;

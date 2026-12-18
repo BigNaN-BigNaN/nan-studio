@@ -82,6 +82,7 @@ export const dispatchCommandSchema = z
       'lease.land',
       'lease.continue_landing',
       'lease.abort_landing',
+      'lease.resolve_conflict',
       'lease.release',
       'case.create',
       'case.branch_add',
@@ -186,6 +187,16 @@ export const orphanGcBodySchema = z
   .object({
     path: z.string().min(1),
     mode: z.enum(['snapshot', 'force']),
+  })
+  .readonly();
+
+export const resolveLeaseConflictBodySchema = z
+  .object({
+    agentId: z.string().min(1).optional(),
+    engine: z.enum(['agy', 'cursor', 'codebuddy', 'codex', 'native']).optional(),
+    model: z.string().min(1).optional(),
+    prompt: z.string().optional(),
+    seenSeq: z.number().int().nonnegative().optional(),
   })
   .readonly();
 

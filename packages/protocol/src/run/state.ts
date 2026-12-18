@@ -123,7 +123,7 @@ export interface EngineStatus {
 
 export type RunOrigin =
   | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId }
-  | { readonly kind: 'lease'; readonly leaseId: LeaseId }
+  | { readonly kind: 'lease'; readonly leaseId: LeaseId; readonly agentId?: AgentId }
   | { readonly kind: 'chat'; readonly agentId: AgentId; readonly workspaceId: WorkspaceId }
   | { readonly kind: 'assistant'; readonly caseId: CaseId; readonly agentId: AgentId };
 
@@ -167,7 +167,7 @@ export interface TokenUsage {
 
 export type TurnOrigin =
   | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId; readonly attempt: number }
-  | { readonly kind: 'lease'; readonly leaseId: LeaseId }
+  | { readonly kind: 'lease'; readonly leaseId: LeaseId; readonly agentId?: AgentId }
   | { readonly kind: 'chat' }
   | { readonly kind: 'assistant'; readonly caseId: CaseId };
 

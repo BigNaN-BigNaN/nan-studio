@@ -1054,7 +1054,7 @@ export const caseDecider: Decider<
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
-              landingStyle: cmd.landingStyle ?? 'merge',
+              landingStyle: cmd.landingStyle ?? 'squash',
               releaseAfter: cmd.releaseAfter ?? true,
             };
           } else {
@@ -1546,7 +1546,7 @@ export const caseDecider: Decider<
               ),
             );
           }
-          const style = cmd.style ?? target.landingStyle ?? 'merge';
+          const style = cmd.style ?? target.landingStyle ?? 'squash';
           const targetBranch = cmd.targetBranch ?? target.targetBranch;
           const releaseAfter = cmd.releaseAfter ?? target.releaseAfter ?? true;
           return ok([

@@ -2105,4 +2105,59 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
     expect(s.nodes.length).toBe(nodeCountBefore);
   });
+
+  it('defaults land node landingStyle and case.land_approve style to squash', () => {
+    const ctx = makeCtx();
+    let s = step(
+      caseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'case.create',
+          caseId: asCaseId('c_land_squash'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Default Squash Case',
+          goal: 'Verify default squash landing style',
+          canvasIsolation: 'parallel',
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'case.branch_add',
+          caseId: s.id,
+          parentNodeId: rootId,
+          kind: 'land',
+          title: '合入 main',
+          targetBranch: 'main',
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const landNode = s.nodes.find((n) => n.kind === 'land')!;
+    expect(landNode.kind === 'land' ? landNode.landingStyle : undefined).toBe('squash');
+
+    const approveRes = caseDecider.decide(
+      s,
+      { source: 'command', command: { type: 'case.land_approve', caseId: s.id, caseNodeId: landNode.id } },
+      ctx,
+    );
+    expect(approveRes.ok).toBe(true);
+    if (!approveRes.ok) return;
+    s = caseDecider.evolve(s, approveRes.value[0]!);
+    const effects = caseDecider.react(s, approveRes.value[0]!);
+    expect(effects).toEqual([
+      expect.objectContaining({
+        kind: 'execute_land',
+        caseNodeId: landNode.id,
+        style: 'squash',
+      }),
+    ]);
+  });
 });

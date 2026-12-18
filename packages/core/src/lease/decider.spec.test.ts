@@ -1,5 +1,5 @@
-import type { IdKind, IdOf, LeaseState } from '@nan-studio/protocol';
-import { asLeaseId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
+import type { IdKind, IdOf, LeaseEvent, LeaseState } from '@nan-studio/protocol';
+import { asAgentId, asLeaseId, asRunId, asWorkId, asWorkspaceId, makeError } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
 import { type LeaseInput, leaseDecider } from './decider.js';
@@ -166,7 +166,7 @@ describe('leaseDecider (T0)', () => {
     expect(unlocked.targetBranch).toBe('develop');
     expect(unlocked.mount?.repos[0]?.targetBranch).toBe('develop');
 
-    // Default land uses style='merge' & releaseAfter=true, and ws_op.landed triggers lease.releasing with deleteBranch=true
+    // Default land uses style='squash' & releaseAfter=true, and ws_op.landed triggers lease.releasing with deleteBranch=true
     const landDec = leaseDecider.decide(
       unlocked,
       { source: 'command', command: { type: 'lease.land', leaseId: unlocked.id, seenSeq: unlocked.lastSeq } },
@@ -176,7 +176,7 @@ describe('leaseDecider (T0)', () => {
     if (landDec.ok) {
       unlocked = landDec.value.reduce((st, ev) => leaseDecider.evolve(st, ev), unlocked);
     }
-    expect(unlocked.landing?.style).toBe('merge');
+    expect(unlocked.landing?.style).toBe('squash');
     expect(unlocked.landing?.releaseAfter).toBe(true);
 
     const landedDec = leaseDecider.decide(
@@ -377,5 +377,278 @@ describe('leaseDecider (T0)', () => {
     expect(releasedState.status).toBe('released');
     expect(releasedState.mount).toBeUndefined();
     expect(releasedState.landing).toBeUndefined();
+  });
+
+  it('forwards commitMessage through landing.started, ws_op effect, and continue_landing', () => {
+    const ctx = makeCtx();
+    const mount = {
+      effectiveCwd: '/wt/msg',
+      repos: [{ relPath: '.', worktreePath: '/wt/msg', branch: 'work/msg', baseCommit: 'abc' }],
+    };
+
+    let s = step(
+      leaseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.mount',
+          leaseId: asLeaseId('l_msg'),
+          owner: { kind: 'work', workId: asWorkId('w_msg') },
+          workspaceId: asWorkspaceId('ws1'),
+        },
+      },
+      ctx,
+    );
+    s = step(s, { source: 'signal', signal: { type: 'lock.granted', bucket: 'slot:ws1' as never } }, ctx);
+    s = step(s, { source: 'signal', signal: { type: 'ws_op.mounted', ok: true, mount } }, ctx);
+
+    const landRes = leaseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.land',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          commitMessage: '  feat: custom landing message  \n\nBody line  ',
+        },
+      },
+      ctx,
+    );
+    expect(landRes.ok).toBe(true);
+    if (!landRes.ok) return;
+    const firstEv = landRes.value[0];
+    expect(firstEv?.type).toBe('landing.started');
+    if (firstEv?.type === 'landing.started') {
+      const payload = firstEv.payload as Extract<LeaseEvent, { type: 'landing.started' }>['payload'];
+      expect(payload.style).toBe('squash');
+      expect(payload.commitMessage).toBe('feat: custom landing message  \n\nBody line');
+    }
+    s = leaseDecider.evolve(s, landRes.value[0]!);
+    const landEffects = leaseDecider.react?.(s, landRes.value[0]!) ?? [];
+    expect(landEffects).toEqual([
+      expect.objectContaining({
+        kind: 'ws_op',
+        op: 'land',
+        style: 'squash',
+        commitMessage: 'feat: custom landing message  \n\nBody line',
+      }),
+    ]);
+
+    // Hit conflict and continue_landing -> preserves commitMessage & style
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'ws_op.landed',
+          result: {
+            ok: false,
+            kind: 'conflict',
+            conflictFiles: ['a.ts'],
+            error: makeError('LANDING_CONFLICT', 'conflict'),
+          },
+        },
+      },
+      ctx,
+    );
+    const contRes = leaseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'lease.continue_landing', leaseId: s.id, seenSeq: s.lastSeq },
+      },
+      ctx,
+    );
+    expect(contRes.ok).toBe(true);
+    if (!contRes.ok) return;
+    s = leaseDecider.evolve(s, contRes.value[0]!);
+    const contEffects = leaseDecider.react?.(s, contRes.value[0]!) ?? [];
+    expect(contEffects).toEqual([
+      expect.objectContaining({
+        kind: 'ws_op',
+        op: 'land',
+        style: 'squash',
+        commitMessage: 'feat: custom landing message  \n\nBody line',
+      }),
+    ]);
+
+    // Blank commitMessage is ignored
+    const { landing: _ignoredLanding, ...mountedBase } = s;
+    const blankRes = leaseDecider.decide(
+      { ...mountedBase, status: 'mounted' },
+      {
+        source: 'command',
+        command: {
+          type: 'lease.land',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          commitMessage: '   \n  ',
+        },
+      },
+      ctx,
+    );
+    expect(blankRes.ok).toBe(true);
+    if (blankRes.ok && blankRes.value[0]?.type === 'landing.started') {
+      const payload = blankRes.value[0].payload as Extract<
+        LeaseEvent,
+        { type: 'landing.started' }
+      >['payload'];
+      expect(payload.commitMessage).toBeUndefined();
+    }
+  });
+
+  it('handles lease.resolve_conflict in conflict state without auto-landing and clears run ref on landing transition', () => {
+    const ctx = makeCtx();
+    const mount = {
+      effectiveCwd: '/wt/conflict-1',
+      repos: [{ relPath: '.', worktreePath: '/wt/conflict-1', branch: 'feat/x', baseCommit: 'abc' }],
+    };
+
+    let s = step(
+      leaseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.mount',
+          leaseId: asLeaseId('l_conf'),
+          owner: { kind: 'work', workId: asWorkId('w_conf') },
+          workspaceId: asWorkspaceId('ws1'),
+        },
+      },
+      ctx,
+    );
+    s = step(s, { source: 'signal', signal: { type: 'lock.granted', bucket: 'slot:ws1' as never } }, ctx);
+    s = step(s, { source: 'signal', signal: { type: 'ws_op.mounted', ok: true, mount } }, ctx);
+
+    // Reject resolve_conflict when not in conflict state
+    const notConflict = leaseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.resolve_conflict',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          agentId: asAgentId('coder'),
+        },
+      },
+      ctx,
+    );
+    expect(notConflict.ok).toBe(false);
+    if (!notConflict.ok) expect(notConflict.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Enter conflict state
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.land',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          style: 'merge',
+          releaseAfter: true,
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'ws_op.landed',
+          result: {
+            ok: false,
+            kind: 'conflict',
+            conflictFiles: ['src/app.ts'],
+            error: makeError('LANDING_CONFLICT', 'conflict in src/app.ts'),
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.status).toBe('conflict');
+
+    // Stale seenSeq & missing agentId rejected
+    const stale = leaseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.resolve_conflict',
+          leaseId: s.id,
+          seenSeq: s.lastSeq - 1,
+          agentId: asAgentId('coder'),
+        },
+      },
+      ctx,
+    );
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error.code).toBe('STALE_VIEW');
+
+    const missingAgent = leaseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'lease.resolve_conflict', leaseId: s.id, seenSeq: s.lastSeq },
+      },
+      ctx,
+    );
+    expect(missingAgent.ok).toBe(false);
+    if (!missingAgent.ok) expect(missingAgent.error.code).toBe('AGENT_NOT_FOUND');
+
+    // Valid resolve_conflict
+    const resolveDecide = leaseDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.resolve_conflict',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          agentId: asAgentId('coder'),
+          runId: asRunId('run_conf_1'),
+          conflictFiles: ['src/app.ts', 'README.md'],
+        },
+      },
+      ctx,
+    );
+    expect(resolveDecide.ok).toBe(true);
+    if (!resolveDecide.ok) return;
+    expect(resolveDecide.value).toHaveLength(1);
+    const ev = resolveDecide.value[0]!;
+    expect(ev.type).toBe('lease.conflict_resolve_started');
+
+    const afterResolve = leaseDecider.evolve(s, ev);
+    expect(afterResolve.status).toBe('conflict');
+    expect(afterResolve.conflictResolveRunId).toBe(asRunId('run_conf_1'));
+    expect(afterResolve.landing?.conflictFiles).toEqual(['src/app.ts', 'README.md']);
+
+    const effects = leaseDecider.react(afterResolve, ev);
+    expect(effects).toEqual([
+      {
+        kind: 'resolve_conflict',
+        leaseId: s.id,
+        runId: asRunId('run_conf_1'),
+        agentId: asAgentId('coder'),
+        workspaceId: s.workspaceId,
+        effectiveCwd: '/wt/conflict-1',
+        conflictFiles: ['src/app.ts', 'README.md'],
+      },
+    ]);
+
+    // Continue landing clears conflictResolveRunId
+    const resumedLanding = step(
+      afterResolve,
+      {
+        source: 'command',
+        command: { type: 'lease.continue_landing', leaseId: s.id, seenSeq: afterResolve.lastSeq },
+      },
+      ctx,
+    );
+    expect(resumedLanding.status).toBe('landing');
+    expect(resumedLanding.conflictResolveRunId).toBeUndefined();
   });
 });
