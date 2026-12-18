@@ -719,10 +719,11 @@ export class AggregateHost {
       'kind' in cmd.source && cmd.source.kind === 'template'
         ? (env.templates?.[cmd.source.ref] as FlowDocument | undefined)
         : undefined;
+    const nodeExecMode = linkedCaseNode?.kind === 'work' ? linkedCaseNode.executionMode : undefined;
     const effectiveExecMode =
-      (linkedCaseNode?.kind === 'work' ? linkedCaseNode.executionMode : undefined) ??
-      templateDoc?.executionMode ??
-      'inherit';
+      nodeExecMode === 'target_direct'
+        ? 'target_direct'
+        : (templateDoc?.executionMode ?? nodeExecMode ?? 'inherit');
     const finalPlan =
       parentCaseId !== undefined
         ? {
@@ -1571,7 +1572,10 @@ export class AggregateHost {
         const templateDoc = eff.flowId
           ? (cEnv.templates?.[eff.flowId] as FlowDocument | undefined)
           : undefined;
-        const effectiveExecMode = eff.executionMode ?? templateDoc?.executionMode ?? 'inherit';
+        const effectiveExecMode =
+          eff.executionMode === 'target_direct'
+            ? 'target_direct'
+            : (templateDoc?.executionMode ?? eff.executionMode ?? 'inherit');
         const isTargetDirect = effectiveExecMode === 'target_direct' || eff.canvasIsolation === 'direct';
         if (
           !isTargetDirect &&
@@ -1957,9 +1961,20 @@ export class AggregateHost {
           activeCaseLease?.mount?.repos[0]?.targetBranch ??
           wsCfg?.worktree?.defaultBaseBranch ??
           'main';
+        const anchorTemplateDoc =
+          anchorNodeFound?.kind === 'work' && anchorNodeFound.flowId
+            ? (this.ports.compileEnv.getCompileEnv().templates?.[anchorNodeFound.flowId] as
+                | FlowDocument
+                | undefined)
+            : undefined;
+        const anchorEffectiveExecMode =
+          anchorNodeFound?.kind === 'work'
+            ? anchorNodeFound.executionMode === 'target_direct'
+              ? 'target_direct'
+              : (anchorTemplateDoc?.executionMode ?? anchorNodeFound.executionMode)
+            : undefined;
         const currentBranch =
-          (anchorNodeFound?.kind === 'work' && anchorNodeFound.executionMode === 'target_direct') ||
-          state.canvasIsolation === 'direct'
+          anchorEffectiveExecMode === 'target_direct' || state.canvasIsolation === 'direct'
             ? targetBranch
             : (subNodeWorkLease?.branchName ??
               subNodeWorkLease?.mount?.repos[0]?.branch ??
@@ -1977,18 +1992,14 @@ export class AggregateHost {
           ...(currentBranch ? { currentBranch } : {}),
           ...(caseBranch ? { caseBranch } : {}),
           ...(targetBranch ? { targetBranch } : {}),
-          ...(anchorNodeFound?.kind === 'work' && anchorNodeFound.executionMode
-            ? { executionMode: anchorNodeFound.executionMode }
-            : {}),
+          ...(anchorEffectiveExecMode ? { executionMode: anchorEffectiveExecMode } : {}),
           ...(repo0?.ahead !== undefined ? { ahead: repo0.ahead } : {}),
           ...(repo0?.behind !== undefined ? { behind: repo0.behind } : {}),
           ...(mergedNodes.length > 0 ? { mergedNodes } : {}),
         };
         const effectiveTurnCwd =
           subNodeWorkLease?.mount?.effectiveCwd ??
-          (isScopedSubNode &&
-          anchorNodeFound?.kind === 'work' &&
-          anchorNodeFound.executionMode !== 'target_direct'
+          (isScopedSubNode && anchorNodeFound?.kind === 'work' && anchorEffectiveExecMode !== 'target_direct'
             ? activeCaseLease?.mount?.effectiveCwd
             : undefined) ??
           scopedCwd;

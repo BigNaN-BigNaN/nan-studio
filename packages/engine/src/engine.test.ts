@@ -1444,4 +1444,167 @@ describe('StudioEngine (T1)', () => {
       }
     }
   });
+
+  it('honors template target_direct executionMode even when case work node specifies inherit', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(8000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const wsId = asWorkspaceId('ws_inherit_rel');
+    const registry = new InMemoryEngineRegistry();
+    const mountedOwners: string[] = [];
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {},
+        workspaces: {
+          [wsId]: {
+            id: wsId,
+            name: 'InheritRelWS',
+            rootPath: '/repo-inherit-rel',
+            repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+            isolation: { mode: 'worktree' as const, maxSlots: 4, baseBranch: 'main' },
+          },
+        },
+        templates: {
+          'nan-release-flow': {
+            schemaVersion: 1,
+            id: 'nan-release-flow',
+            name: '自动发版流',
+            profile: 'lite' as const,
+            executionMode: 'target_direct' as const,
+            nodes: [
+              { id: 'start', kind: 'start' as const, name: '开始' },
+              {
+                id: 'prepare',
+                kind: 'task' as const,
+                name: '发版准备',
+                workspace: wsId,
+                autoMount: true,
+                executor: { kind: 'simulated' as const },
+              },
+              { id: 'end', kind: 'end' as const, name: '完成' },
+            ],
+            edges: [
+              { id: 'e1', from: 'start', to: 'prepare' },
+              { id: 'e2', from: 'prepare', to: 'end' },
+            ],
+          },
+        },
+      }),
+      getAgent: () => undefined,
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              id: wsId,
+              name: 'InheritRelWS',
+              rootPath: '/repo-inherit-rel',
+              repos: [{ relPath: '.', vcs: 'git' as const, defaultBranch: 'main' }],
+              isolation: 'worktree' as const,
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 8000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (req) => {
+          mountedOwners.push(req.owner.kind);
+          return {
+            ok: true as const,
+            value: {
+              effectiveCwd: `/repo-inherit-rel/.worktrees/${req.leaseId}`,
+              repos: [
+                {
+                  relPath: '.',
+                  worktreePath: `/repo-inherit-rel/.worktrees/${req.leaseId}`,
+                  branch: req.owner.kind === 'case' ? 'case/c_inherit_rel' : `work/${req.leaseId}`,
+                  baseCommit: 'head0',
+                  baseBranch: req.parentBranch ?? 'main',
+                  targetBranch: req.targetBranch ?? req.parentBranch ?? 'main',
+                  ...(req.parentBranch ? { parentBranch: req.parentBranch } : {}),
+                },
+              ],
+            },
+          };
+        },
+        sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/repo-inherit-rel', repos: [] } }),
+        land: async () => ({ ok: true as const }),
+        abortLanding: async () => {},
+        release: async () => {},
+        verify: async () => ({ intact: true }),
+      },
+    });
+
+    const cid = asCaseId('c_inherit_rel');
+    await engine.client.dispatch({
+      type: 'case.create',
+      caseId: cid,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'v0.1.6 直接发版',
+      goal: '测试节点 inherit 回落到模板 target_direct',
+      canvasIsolation: 'parallel',
+    });
+    const initCase = await engine.client.getCase(cid);
+    const rootId = initCase.ok ? initCase.value.nodes[0]!.id : ('' as never);
+
+    await engine.client.dispatch({
+      type: 'case.branch_add',
+      caseId: cid,
+      parentNodeId: rootId,
+      kind: 'work',
+      title: '发布 v0.1.6',
+      flowId: 'nan-release-flow',
+      executionMode: 'inherit',
+      draft: true,
+    });
+    await engine.client.dispatch({ type: 'case.branch_confirm', caseId: cid });
+
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      const c = await engine.client.getCase(cid);
+      const rel = c.ok ? c.value.nodes.find((n) => n.title === '发布 v0.1.6') : undefined;
+      if (rel?.status === 'completed') break;
+    }
+
+    const doneCase = await engine.client.getCase(cid);
+    expect(doneCase.ok).toBe(true);
+    if (!doneCase.ok) return;
+    const relNode = doneCase.value.nodes.find((n) => n.title === '发布 v0.1.6');
+    expect(relNode?.status).toBe('completed');
+    // Neither case lease nor work lease should be mounted for a target_direct flow.
+    expect(mountedOwners).toHaveLength(0);
+    if (relNode?.kind === 'work' && relNode.workId) {
+      const relWork = await engine.client.getWork(relNode.workId);
+      expect(relWork.ok).toBe(true);
+      if (relWork.ok) {
+        expect(relWork.value.plan.nodes.find((n) => n.id === 'prepare')?.autoMount).toBe(false);
+        expect(relWork.value.workspaces[wsId]?.leaseId).toBeNull();
+        expect(relWork.value.goal).toContain('target_direct');
+      }
+    }
+  });
 });

@@ -37,7 +37,9 @@
     "build:release": "tsx scripts/build-release.ts",
     "ux:shot": "tsx scripts/ux-shot.ts",
     "git:commit": "tsx scripts/git-safe-commit.ts",
+    "release:guard": "tsx scripts/release-publish.ts --guard",
     "release:preflight": "tsx scripts/release-preflight.ts",
+    "release:publish": "tsx scripts/release-publish.ts",
     "release:pack": "pnpm build:release && pnpm release:preflight --skip-check --skip-build",
     "nan": "tsx apps/cli/src/main.ts",
     "dev:web": "pnpm --filter @nan-studio/web dev"
