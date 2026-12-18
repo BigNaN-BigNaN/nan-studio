@@ -78,6 +78,7 @@ import {
   asNodeId,
   asRequestId,
   asRunId,
+  computeWorkStepProgress,
   err,
   makeAssistantNodeRunId,
   makeError,
@@ -2366,10 +2367,7 @@ export class AggregateHost {
   private syncLinkedCaseFromWork(ws: WorkState): void {
     const link = this.caseWorkLinks.get(ws.id);
     if (!link) return;
-    const total = ws.plan.nodes.filter((n) => n.kind === 'task' || n.kind === 'gate').length;
-    const done = ws.plan.nodes.filter(
-      (n) => (n.kind === 'task' || n.kind === 'gate') && ws.nodes[n.id]?.status === 'completed',
-    ).length;
+    const progress = computeWorkStepProgress(ws);
     let deliverySummary: string | undefined;
     for (const n of ws.plan.nodes) {
       const ns = ws.nodes[n.id];
@@ -2384,7 +2382,7 @@ export class AggregateHost {
       caseNodeId: link.caseNodeId,
       workId: ws.id,
       workStatus: ws.status,
-      stepProgress: `${done}/${total}`,
+      stepProgress: progress.text,
       ...(deliverySummary !== undefined ? { deliverySummary } : {}),
       ...(willAutoMerge ? { mergeStatus: 'queued' } : {}),
     });

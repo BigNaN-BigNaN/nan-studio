@@ -35,6 +35,7 @@ export * from './work/commands.js';
 export * from './work/events.js';
 export * from './work/evolve.js';
 export * from './work/meta.js';
+export * from './work/progress.js';
 export * from './work/state.js';
 export * from './work/summary.js';
 export * from './workspace/config.js';
