@@ -5,7 +5,7 @@ Keep this file short (≤120 lines). Details live in `docs/` — do not duplicat
 
 ## Current milestone (M1)
 - Ship: Chinese Web UI, workspace init → `<root>/.ns/`, agents/assets under `.ns`, single-chat with all four engines.
-- Defer: Case tree, work canvas, Hub federation UI/shell.
+- Defer: Plan tree, work canvas, Hub federation UI/shell.
 - Do not expand scope into deferred surfaces in the same change set.
 
 ## Common Commands
@@ -36,7 +36,7 @@ Enforced by `tsc -b` + Biome + AST check. Summary only:
 - Default server is single-machine; **no** federation shell by default. Never silently execute `lease.land`.
 - Web user-facing copy: **Simplified Chinese** for M1. Do not leave English chrome in primary flows.
 - Automation / CI: do not call real model providers; use stubs or recorded fixtures.
-- Honest acceptance: do not claim Case / Canvas / Hub / multi-agent topology done unless covered by tests and DoD ([23](docs/design/23-reliability-and-iteration.md)).
+- Honest acceptance: do not claim Plan / Canvas / Hub / multi-agent topology done unless covered by tests and DoD ([23](docs/design/23-reliability-and-iteration.md)).
 
 ## Authoritative specs (read, don't fork)
 - Index: `docs/README.md`
