@@ -5539,6 +5539,23 @@ body.is-resizing-col {
   gap: 8px;
 }
 
+.home-history-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+
+.home-history-toggle-btn:hover {
+  color: var(--text);
+}
+
 .home-task-list {
   display: flex;
   flex-direction: column;

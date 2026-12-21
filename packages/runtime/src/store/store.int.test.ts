@@ -1,8 +1,16 @@
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AnyEnvelope } from '@nan-studio/protocol';
-import { asEventId, asStreamId, asTurnId, asWorkId, makeStreamId } from '@nan-studio/protocol';
+import type { AnyEnvelope, PlanEventEnvelope } from '@nan-studio/protocol';
+import {
+  asEventId,
+  asStreamId,
+  asTurnId,
+  asWorkId,
+  evolvePlan,
+  initialPlanState,
+  makeStreamId,
+} from '@nan-studio/protocol';
 import { proc } from '@nan-studio/sys-ops';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NodeSqliteDriver } from '../sqlite/driver.js';
@@ -184,5 +192,217 @@ describe('runtime persistence & recovery (T2)', () => {
     expect(testMissing.ok).toBe(false);
     if (!testMissing.ok) expect(testMissing.error.code).toBe('HOME_REQUIRED');
     void asStreamId;
+  });
+
+  it('migrates legacy case:* streams, case.* events, assistant run origins, and case lease owners to plan:* on initAndMigrate', async () => {
+    const dir = makeTempDir();
+    const db = new NodeSqliteDriver().open(join(dir, 'studio.db'));
+    try {
+      const store1 = new SqliteEventStore(db, dir);
+      store1.initAndMigrate();
+
+      // Seed pre-rename v0.1.7 rows directly in SQLite
+      db.prepare(
+        'INSERT INTO streams (stream_id, kind, last_seq, terminal, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run('case:c_hist', 'case', 6, 1, 1000, 5000);
+      db.prepare(
+        'INSERT INTO streams (stream_id, kind, last_seq, terminal, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run('run:assistant_c_hist', 'run', 2, 0, 1100, 1200);
+      db.prepare(
+        'INSERT INTO streams (stream_id, kind, last_seq, terminal, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run('lease:l_hist', 'lease', 1, 0, 1300, 1300);
+
+      const insertEvent = db.prepare(
+        'INSERT INTO events (stream_id, seq, event_id, type, schema_v, occurred_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      );
+      insertEvent.run(
+        'case:c_hist',
+        1,
+        'ev_c1',
+        'case.created',
+        1,
+        1000,
+        JSON.stringify({
+          caseId: 'c_hist',
+          scope: { kind: 'global' },
+          brief: { title: 'Legacy Historical Plan', goal: 'Verify migration', revision: 1 },
+          rootNodeId: 'root',
+          canvasIsolation: 'parallel',
+          branchAssist: 'propose',
+          joinAssist: 'propose',
+        }),
+      );
+      insertEvent.run(
+        'case:c_hist',
+        2,
+        'ev_c2',
+        'case.branch_added',
+        1,
+        2000,
+        JSON.stringify({
+          node: { id: 'n_1', kind: 'work', title: 'Branch 1', draft: false, status: 'pending', folded: true },
+          edge: { id: 'e_1', from: 'root', to: 'n_1', kind: 'branch', draft: false },
+          by: 'human',
+        }),
+      );
+      insertEvent.run(
+        'case:c_hist',
+        3,
+        'ev_c2b',
+        'case.branch_patched',
+        1,
+        2500,
+        JSON.stringify({ caseNodeId: 'n_1', title: 'Branch 1 (Patched)' }),
+      );
+      insertEvent.run(
+        'case:c_hist',
+        4,
+        'ev_c3',
+        'case.plan_proposed',
+        1,
+        3000,
+        JSON.stringify({
+          plan: {
+            summary: 'Propose next',
+            steps: [
+              { kind: 'propose_patch_node', caseNodeId: 'n_1', title: 'Patched' },
+              { kind: 'close_case', reason: 'done' },
+            ],
+          },
+        }),
+      );
+      insertEvent.run(
+        'case:c_hist',
+        5,
+        'ev_c4',
+        'case.meta_updated',
+        1,
+        4000,
+        JSON.stringify({ title: 'Legacy Historical Plan (Edited)', pinned: true, tags: ['legacy'] }),
+      );
+      insertEvent.run(
+        'case:c_hist',
+        6,
+        'ev_c5',
+        'case.closed',
+        1,
+        5000,
+        JSON.stringify({ status: 'done', reason: 'shipped' }),
+      );
+
+      insertEvent.run(
+        'run:assistant_c_hist',
+        1,
+        'ev_r1',
+        'run.opened',
+        1,
+        1100,
+        JSON.stringify({
+          runId: 'assistant_c_hist',
+          title: 'Assistant',
+          origin: { kind: 'assistant', caseId: 'c_hist', agentId: 'orchestrator' },
+          config: { engine: 'codex', model: 'gpt-5', cwd: dir, permission: { mode: 'read_only' } },
+        }),
+      );
+      insertEvent.run(
+        'run:assistant_c_hist',
+        2,
+        'ev_r2',
+        'turn.started',
+        1,
+        1200,
+        JSON.stringify({
+          turnId: 't_hist',
+          index: 1,
+          origin: { kind: 'assistant', caseId: 'c_hist' },
+          session: 'new',
+          model: 'gpt-5',
+          permission: { mode: 'read_only' },
+          inputRef: { sha256: 'abc', size: 3, mime: 'text/plain' },
+        }),
+      );
+      insertEvent.run(
+        'lease:l_hist',
+        1,
+        'ev_l1',
+        'lease.requested',
+        1,
+        1300,
+        JSON.stringify({
+          leaseId: 'l_hist',
+          owner: { kind: 'case', caseId: 'c_hist' },
+          workspaceId: 'ws_1',
+          strategy: 'worktree',
+        }),
+      );
+
+      // Seed stale snapshot that must be purged during migration
+      store1.saveSnapshot(asStreamId('case:c_hist'), 5, 1, { id: 'c_hist', legacy: true });
+
+      const store2 = new SqliteEventStore(db, dir);
+      store2.initAndMigrate();
+
+      expect(existsSync(join(dir, 'backups'))).toBe(true);
+      expect(await store2.listStreams('case:')).toEqual([]);
+      expect(await store2.listStreams('plan:')).toEqual([asStreamId('plan:c_hist')]);
+
+      const planEvents = await store2.read(asStreamId('plan:c_hist'), 0);
+      expect(planEvents).toHaveLength(6);
+      expect(planEvents.map((e) => e.type)).toEqual([
+        'plan.created',
+        'plan.branch_added',
+        'plan.branch_patched',
+        'plan.proposal_proposed',
+        'plan.meta_updated',
+        'plan.closed',
+      ]);
+
+      let planState = initialPlanState;
+      for (const ev of planEvents) {
+        planState = evolvePlan(planState, ev as PlanEventEnvelope);
+      }
+      expect(planState.id).toBe('c_hist');
+      expect(planState.status).toBe('done');
+      expect(planState.brief.title).toBe('Legacy Historical Plan (Edited)');
+      expect(planState.nodes.find((n) => n.id === 'n_1')?.title).toBe('Branch 1 (Patched)');
+      expect(planState.pinned).toBe(true);
+      expect(planState.tags).toEqual(['legacy']);
+      expect(planEvents[3]?.payload).toEqual({
+        proposal: {
+          summary: 'Propose next',
+          steps: [
+            { kind: 'propose_patch_node', planNodeId: 'n_1', title: 'Patched' },
+            { kind: 'close_plan', reason: 'done' },
+          ],
+        },
+      });
+      expect(planState.timeline.some((t) => t.kind === 'decision' && t.summary === 'Propose next')).toBe(
+        true,
+      );
+
+      const runEvents = await store2.read(asStreamId('run:assistant_c_hist'), 0);
+      expect((runEvents[0]?.payload as { origin?: unknown } | undefined)?.origin).toEqual({
+        kind: 'assistant',
+        planId: 'c_hist',
+        agentId: 'orchestrator',
+      });
+      expect((runEvents[1]?.payload as { origin?: unknown } | undefined)?.origin).toEqual({
+        kind: 'assistant',
+        planId: 'c_hist',
+      });
+
+      const leaseEvents = await store2.read(asStreamId('lease:l_hist'), 0);
+      expect((leaseEvents[0]?.payload as { owner?: unknown } | undefined)?.owner).toEqual({
+        kind: 'plan',
+        planId: 'c_hist',
+      });
+      expect(store2.loadSnapshot(asStreamId('case:c_hist'), 1)).toBeNull();
+
+      // Idempotent second run creates no duplicate work or failure
+      store2.initAndMigrate();
+      expect(await store2.listStreams('plan:')).toEqual([asStreamId('plan:c_hist')]);
+    } finally {
+      db.close();
+    }
   });
 });

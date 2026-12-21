@@ -102,6 +102,7 @@ export function OverviewView() {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pinningKeys, setPinningKeys] = useState<Record<string, boolean>>({});
+  const [historyExpanded, setHistoryExpanded] = useState(false);
 
   // Lightweight "新建规划" modal state
   const [planModalOpen, setPlanModalOpen] = useState(false);
@@ -163,7 +164,7 @@ export function OverviewView() {
     [plans, works, runs, inbox, leases, extraPlanWorkMap],
   );
 
-  const { waitingItems, focusItems } = useMemo(() => partitionHomeTasks(allItems), [allItems]);
+  const { waitingItems, focusItems, historyItems } = useMemo(() => partitionHomeTasks(allItems), [allItems]);
 
   const needsWorkspaceForMode = mode === 'chat' && !effectiveWsId;
   const sendShortcutLabel = isMac ? '⌘+Enter' : 'Ctrl+Enter';
@@ -334,7 +335,7 @@ export function OverviewView() {
     }
   };
 
-  const renderTaskRow = (item: UnifiedTaskItem, variant: 'waiting' | 'focus') => {
+  const renderTaskRow = (item: UnifiedTaskItem, variant: 'waiting' | 'focus' | 'history') => {
     const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
     const wsLabel = ws ? getWorkspaceDisplayName(ws) : '全局';
     const detailText =
@@ -519,6 +520,32 @@ export function OverviewView() {
                 )}
               </section>
             </>
+          )}
+
+          {historyItems.length > 0 && (
+            <section className="home-list-section" data-testid="home-history-section">
+              <div className="home-list-head">
+                <button
+                  type="button"
+                  className="home-history-toggle-btn"
+                  data-testid="home-history-toggle-btn"
+                  aria-expanded={historyExpanded}
+                  onClick={() => setHistoryExpanded((prev) => !prev)}
+                >
+                  <span aria-hidden="true">{historyExpanded ? '▼' : '▶'}</span>
+                  <span className="section-title">历史记录</span>
+                  <span className="home-count-badge">{historyItems.length}</span>
+                </button>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  已完成与已归档
+                </span>
+              </div>
+              {historyExpanded && (
+                <div className="home-task-list" data-testid="home-history-list">
+                  {historyItems.map((item) => renderTaskRow(item, 'history'))}
+                </div>
+              )}
+            </section>
           )}
         </div>
       </div>

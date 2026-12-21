@@ -18,6 +18,7 @@ import {
   BUILTIN_THEMES,
   makeError,
 } from '@nan-studio/protocol';
+import { NodeSqliteDriver } from '@nan-studio/runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isSummaryEventAllowed } from './federation/index.js';
 import { compareSemverVersions } from './http.js';
@@ -1105,5 +1106,157 @@ permission: read_only
     expect(agentCmdRes.status).toBe(403);
 
     client.dispose();
+  });
+
+  it('recovers historical done/cancelled plans and legacy case:* streams via GET /api/plans across restart', async () => {
+    const home = makeTempHome('nan-srv-hist-plan-');
+    const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+
+    const client1 = new RemoteStudioClient({
+      baseUrl: started1.value.baseUrl,
+      token: started1.value.info.token,
+    });
+
+    const donePlanId = asPlanId('plan_hist_done');
+    const cancelledPlanId = asPlanId('plan_hist_cancelled');
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.create',
+          planId: donePlanId,
+          scope: { kind: 'global' },
+          title: '已完成规划',
+          goal: '验证历史已完成规划返回',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.update_meta',
+          planId: donePlanId,
+          pinned: true,
+          tags: ['历史'],
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.close',
+          planId: donePlanId,
+          status: 'done',
+          reason: 'completed',
+        })
+      ).ok,
+    ).toBe(true);
+
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.create',
+          planId: cancelledPlanId,
+          scope: { kind: 'global' },
+          title: '已取消规划',
+          goal: '验证历史已取消规划返回',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.close',
+          planId: cancelledPlanId,
+          status: 'cancelled',
+          reason: 'aborted',
+        })
+      ).ok,
+    ).toBe(true);
+    client1.dispose();
+
+    await started1.value.stop();
+    handles.pop();
+
+    // Inject a pre-rename legacy case:* closed stream directly into studio.db
+    const db = new NodeSqliteDriver().open(join(home, 'runtime', 'studio.db'));
+    const legacyCaseId = 'c_legacy_hist';
+    db.prepare(
+      'INSERT INTO streams (stream_id, kind, last_seq, terminal, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(`case:${legacyCaseId}`, 'case', 2, 1, 1000, 2000);
+    const insEv = db.prepare(
+      'INSERT INTO events (stream_id, seq, event_id, type, schema_v, occurred_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    insEv.run(
+      `case:${legacyCaseId}`,
+      1,
+      'ev_leg_1',
+      'case.created',
+      1,
+      1000,
+      JSON.stringify({
+        caseId: legacyCaseId,
+        scope: { kind: 'global' },
+        brief: { title: '旧版历史规划', goal: '旧版 Case 迁移恢复', revision: 1 },
+        rootNodeId: 'root',
+        canvasIsolation: 'parallel',
+        branchAssist: 'propose',
+        joinAssist: 'propose',
+      }),
+    );
+    insEv.run(
+      `case:${legacyCaseId}`,
+      2,
+      'ev_leg_2',
+      'case.closed',
+      1,
+      2000,
+      JSON.stringify({ status: 'done', reason: 'legacy_done' }),
+    );
+    db.close();
+
+    const started2 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+
+    const client2 = new RemoteStudioClient({
+      baseUrl: started2.value.baseUrl,
+      token: started2.value.info.token,
+    });
+    const plansRes = await client2.listPlans();
+    expect(plansRes.ok).toBe(true);
+    if (plansRes.ok) {
+      const doneSum = plansRes.value.find((p) => p.id === donePlanId);
+      const cancelledSum = plansRes.value.find((p) => p.id === cancelledPlanId);
+      const legacySum = plansRes.value.find((p) => p.id === asPlanId(legacyCaseId));
+      expect(doneSum).toMatchObject({
+        id: donePlanId,
+        title: '已完成规划',
+        status: 'done',
+        pinned: true,
+        tags: ['历史'],
+      });
+      expect(cancelledSum).toMatchObject({
+        id: cancelledPlanId,
+        title: '已取消规划',
+        status: 'cancelled',
+      });
+      expect(legacySum).toMatchObject({
+        id: legacyCaseId,
+        title: '旧版历史规划',
+        status: 'done',
+      });
+    }
+
+    const legacyDetail = await client2.getPlan(asPlanId(legacyCaseId));
+    expect(legacyDetail.ok).toBe(true);
+    if (legacyDetail.ok) {
+      expect(legacyDetail.value.status).toBe('done');
+      expect(legacyDetail.value.brief.title).toBe('旧版历史规划');
+    }
+    client2.dispose();
   });
 });

@@ -142,6 +142,83 @@ const TERMINAL_EVENT_TYPES = new Set([
   'plan.closed',
 ]);
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function renameKeyIfMissing(obj: Record<string, unknown>, fromKey: string, toKey: string): boolean {
+  if (!(fromKey in obj)) return false;
+  if (!(toKey in obj)) {
+    obj[toKey] = obj[fromKey];
+  }
+  delete obj[fromKey];
+  return true;
+}
+
+function normalizeLegacyProposalStep(step: unknown): unknown {
+  if (!isPlainRecord(step)) return step;
+  const copy: Record<string, unknown> = { ...step };
+  let changed = false;
+  if (copy['kind'] === 'close_case') {
+    copy['kind'] = 'close_plan';
+    changed = true;
+  }
+  if (renameKeyIfMissing(copy, 'caseNodeId', 'planNodeId')) {
+    changed = true;
+  }
+  return changed ? copy : step;
+}
+
+function normalizeLegacyCaseEvent(
+  type: string,
+  payload: unknown,
+): { readonly type: string; readonly payload: unknown; readonly changed: boolean } {
+  if (type.startsWith('case.')) {
+    const nextType =
+      type === 'case.plan_proposed' ? 'plan.proposal_proposed' : `plan.${type.slice('case.'.length)}`;
+    if (!isPlainRecord(payload)) {
+      return { type: nextType, payload, changed: true };
+    }
+    const copy: Record<string, unknown> = { ...payload };
+    renameKeyIfMissing(copy, 'caseId', 'planId');
+    renameKeyIfMissing(copy, 'caseNodeId', 'planNodeId');
+    renameKeyIfMissing(copy, 'caseNodeIds', 'planNodeIds');
+    if (type === 'case.plan_proposed' && 'plan' in copy) {
+      const rawPlan = copy['plan'];
+      if (isPlainRecord(rawPlan) && Array.isArray(rawPlan['steps'])) {
+        copy['proposal'] = {
+          ...rawPlan,
+          steps: rawPlan['steps'].map(normalizeLegacyProposalStep),
+        };
+      } else if (!('proposal' in copy)) {
+        copy['proposal'] = rawPlan;
+      }
+      delete copy['plan'];
+    }
+    return { type: nextType, payload: copy, changed: true };
+  }
+
+  if ((type === 'run.opened' || type === 'turn.started') && isPlainRecord(payload)) {
+    const origin = payload['origin'];
+    if (isPlainRecord(origin) && origin['kind'] === 'assistant' && 'caseId' in origin) {
+      const nextOrigin: Record<string, unknown> = { ...origin };
+      renameKeyIfMissing(nextOrigin, 'caseId', 'planId');
+      return { type, payload: { ...payload, origin: nextOrigin }, changed: true };
+    }
+  }
+
+  if (type === 'lease.requested' && isPlainRecord(payload)) {
+    const owner = payload['owner'];
+    if (isPlainRecord(owner) && owner['kind'] === 'case') {
+      const nextOwner: Record<string, unknown> = { ...owner, kind: 'plan' };
+      renameKeyIfMissing(nextOwner, 'caseId', 'planId');
+      return { type, payload: { ...payload, owner: nextOwner }, changed: true };
+    }
+  }
+
+  return { type, payload, changed: false };
+}
+
 export class SqliteEventStore implements EventStore {
   constructor(
     private readonly db: SqliteDb,
@@ -185,7 +262,118 @@ export class SqliteEventStore implements EventStore {
       }
     }
 
+    this.migrateLegacyCaseStreams();
     this.ensureProjections();
+  }
+
+  private migrateLegacyCaseStreams(): void {
+    const hasStreams = this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'streams'")
+      .get<{ readonly name: string }>();
+    if (!hasStreams) return;
+
+    const legacyStreamRow = this.db
+      .prepare("SELECT 1 AS found FROM streams WHERE stream_id LIKE 'case:%' OR kind = 'case' LIMIT 1")
+      .get<{ readonly found: number }>();
+    const legacyEventRow = this.db
+      .prepare(
+        `SELECT 1 AS found FROM events
+         WHERE stream_id LIKE 'case:%'
+            OR type LIKE 'case.%'
+            OR ((type = 'run.opened' OR type = 'turn.started') AND payload LIKE '%"caseId"%')
+            OR (type = 'lease.requested' AND (payload LIKE '%"kind":"case"%' OR payload LIKE '%"kind": "case"%'))
+         LIMIT 1`,
+      )
+      .get<{ readonly found: number }>();
+
+    if (!legacyStreamRow && !legacyEventRow) return;
+
+    this.createBackup();
+
+    this.db.transaction(() => {
+      const streamRows = this.db
+        .prepare("SELECT stream_id, kind FROM streams WHERE stream_id LIKE 'case:%' OR kind = 'case'")
+        .all<{ readonly stream_id: string; readonly kind: string }>();
+
+      const streamIdMap = new Map<string, string>();
+      const touchedStreams = new Set<string>();
+
+      const checkStreamExists = this.db.prepare('SELECT 1 AS found FROM streams WHERE stream_id = ?');
+      const updateStreamStmt = this.db.prepare(
+        "UPDATE streams SET stream_id = ?, kind = 'plan' WHERE stream_id = ?",
+      );
+      const updateStreamKindStmt = this.db.prepare("UPDATE streams SET kind = 'plan' WHERE stream_id = ?");
+
+      for (const row of streamRows) {
+        if (row.stream_id.startsWith('case:')) {
+          const targetId = `plan:${row.stream_id.slice('case:'.length)}`;
+          const exists = checkStreamExists.get<{ readonly found: number }>(targetId);
+          if (!exists) {
+            updateStreamStmt.run(targetId, row.stream_id);
+            streamIdMap.set(row.stream_id, targetId);
+            touchedStreams.add(row.stream_id);
+            touchedStreams.add(targetId);
+          } else if (row.kind === 'case') {
+            updateStreamKindStmt.run(row.stream_id);
+            touchedStreams.add(row.stream_id);
+          }
+        } else if (row.kind === 'case') {
+          updateStreamKindStmt.run(row.stream_id);
+          touchedStreams.add(row.stream_id);
+        }
+      }
+
+      const eventRows = this.db
+        .prepare(
+          `SELECT global_pos, stream_id, type, payload FROM events
+           WHERE stream_id LIKE 'case:%'
+              OR type LIKE 'case.%'
+              OR ((type = 'run.opened' OR type = 'turn.started') AND payload LIKE '%"caseId"%')
+              OR (type = 'lease.requested' AND (payload LIKE '%"kind":"case"%' OR payload LIKE '%"kind": "case"%'))
+           ORDER BY global_pos ASC`,
+        )
+        .all<{
+          readonly global_pos: number;
+          readonly stream_id: string;
+          readonly type: string;
+          readonly payload: string;
+        }>();
+
+      const updateEventStmt = this.db.prepare(
+        'UPDATE events SET stream_id = ?, type = ?, payload = ? WHERE global_pos = ?',
+      );
+
+      for (const row of eventRows) {
+        let nextStreamId = streamIdMap.get(row.stream_id) ?? row.stream_id;
+        if (nextStreamId === row.stream_id && row.stream_id.startsWith('case:')) {
+          const candidate = `plan:${row.stream_id.slice('case:'.length)}`;
+          if (!checkStreamExists.get<{ readonly found: number }>(candidate)) {
+            nextStreamId = candidate;
+          }
+        }
+
+        let parsedPayload: unknown;
+        try {
+          parsedPayload = JSON.parse(row.payload);
+        } catch {
+          parsedPayload = row.payload;
+        }
+        const normalized = normalizeLegacyCaseEvent(row.type, parsedPayload);
+        const nextPayload = normalized.changed ? JSON.stringify(normalized.payload) : row.payload;
+
+        if (nextStreamId !== row.stream_id || normalized.type !== row.type || nextPayload !== row.payload) {
+          updateEventStmt.run(nextStreamId, normalized.type, nextPayload, row.global_pos);
+          touchedStreams.add(row.stream_id);
+          touchedStreams.add(nextStreamId);
+        }
+      }
+
+      this.db.prepare("DELETE FROM snapshots WHERE stream_id LIKE 'case:%'").run();
+      const deleteSnapshotStmt = this.db.prepare('DELETE FROM snapshots WHERE stream_id = ?');
+      for (const sid of touchedStreams) {
+        deleteSnapshotStmt.run(sid);
+      }
+    });
   }
 
   private runMigrationBatch(scripts: readonly MigrationScript[]): void {

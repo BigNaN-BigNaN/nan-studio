@@ -85,9 +85,24 @@ describe('overviewModel', () => {
         updatedAtMs: 500,
         summary: {} as never,
       },
+      {
+        kind: 'plan',
+        id: asPlanId('p-history'),
+        key: 'plan:p-history',
+        title: '已完成历史规划',
+        workspaceId: ws1,
+        pinned: false,
+        tags: [],
+        bucket: 'history',
+        statusLabel: '已完成',
+        attentionCount: 0,
+        sortTimestamp: 650,
+        updatedAtMs: 650,
+        summary: {} as never,
+      },
     ];
 
-    const { waitingItems, focusItems } = partitionHomeTasks(items);
+    const { waitingItems, focusItems, historyItems } = partitionHomeTasks(items);
 
     expect(waitingItems.map((i) => i.key)).toEqual(['plan:c-wait-pinned']);
     expect(focusItems.map((i) => i.key)).toEqual([
@@ -95,11 +110,13 @@ describe('overviewModel', () => {
       'chat:r-pinned-history',
       'work:w-active',
     ]);
+    expect(historyItems.map((i) => i.key)).toEqual(['plan:p-history', 'chat:r-history']);
   });
 
   it('returns empty arrays when no items match todo or focus', () => {
-    const { waitingItems, focusItems } = partitionHomeTasks([]);
+    const { waitingItems, focusItems, historyItems } = partitionHomeTasks([]);
     expect(waitingItems).toEqual([]);
     expect(focusItems).toEqual([]);
+    expect(historyItems).toEqual([]);
   });
 });

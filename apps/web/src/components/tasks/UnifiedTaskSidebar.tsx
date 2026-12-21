@@ -133,6 +133,15 @@ export function UnifiedTaskSidebar({
     [filteredItems, workspaces, prefs.showCompleted],
   );
 
+  const hiddenHistoryCount = useMemo(
+    () =>
+      Math.max(
+        0,
+        statusGroups.historyTotalCount - statusGroups.pinned.filter((it) => it.bucket === 'history').length,
+      ),
+    [statusGroups],
+  );
+
   const dispatchMeta = async (
     item: UnifiedTaskItem,
     patch: { readonly title?: string; readonly pinned?: boolean; readonly tags?: readonly string[] },
@@ -505,10 +514,27 @@ export function UnifiedTaskSidebar({
             {renderSection('waiting', '⚡ 待处理', statusGroups.waiting, 'tone-waiting')}
             {renderSection('active', '🔵 进行中', statusGroups.active, 'tone-active')}
             {renderSection('waitingRule', '⏳ 等待中', statusGroups.waitingRule)}
-            {prefs.showCompleted &&
-              statusGroups.historyGroups.map((hg) =>
-                renderSection(`history-${hg.key}`, `✅ 已完成 · ${hg.label}`, hg.items),
-              )}
+            {prefs.showCompleted
+              ? statusGroups.historyGroups.map((hg) =>
+                  renderSection(`history-${hg.key}`, `✅ 已完成 · ${hg.label}`, hg.items, 'tone-history'),
+                )
+              : hiddenHistoryCount > 0 && (
+                  <div
+                    className="ns-sidebar-section tone-history"
+                    data-testid="sidebar-section-history-collapsed"
+                  >
+                    <button
+                      type="button"
+                      className="ns-sidebar-section-head"
+                      data-testid="sidebar-show-history-btn"
+                      title="展开查看历史规划与已完成工作"
+                      onClick={() => updatePrefs({ showCompleted: true })}
+                    >
+                      <span>▶ ✅ 历史与已完成</span>
+                      <span className="mono ns-sidebar-count">{hiddenHistoryCount}</span>
+                    </button>
+                  </div>
+                )}
             {statusGroups.pinned.length === 0 &&
               statusGroups.waiting.length === 0 &&
               statusGroups.active.length === 0 &&
@@ -584,6 +610,23 @@ export function UnifiedTaskSidebar({
                 </div>
               );
             })}
+            {!prefs.showCompleted && hiddenHistoryCount > 0 && (
+              <div
+                className="ns-sidebar-section tone-history"
+                data-testid="sidebar-section-history-collapsed"
+              >
+                <button
+                  type="button"
+                  className="ns-sidebar-section-head"
+                  data-testid="sidebar-show-history-btn"
+                  title="展开查看历史规划与已完成工作"
+                  onClick={() => updatePrefs({ showCompleted: true })}
+                >
+                  <span>▶ ✅ 历史与已完成</span>
+                  <span className="mono ns-sidebar-count">{hiddenHistoryCount}</span>
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
