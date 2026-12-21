@@ -1,7 +1,7 @@
-import type { CaseNode, CaseNodeId, NodeId, WorkId, WorkState } from '@nan-studio/protocol';
+import type { NodeId, PlanNode, PlanNodeId, WorkId, WorkState } from '@nan-studio/protocol';
 
 export interface PendingGateEntry {
-  readonly caseNodeId: CaseNodeId;
+  readonly planNodeId: PlanNodeId;
   readonly workId: WorkId;
   readonly workTitle: string;
   readonly nodeId: NodeId;
@@ -10,12 +10,12 @@ export interface PendingGateEntry {
   readonly subFlowRfId: string;
 }
 
-export function buildSubFlowRfId(caseNodeId: string, subNodeId: string): string {
-  return `${caseNodeId}::sub::${subNodeId}`;
+export function buildSubFlowRfId(planNodeId: string, subNodeId: string): string {
+  return `${planNodeId}::sub::${subNodeId}`;
 }
 
 export function collectPendingGates(
-  nodes: readonly CaseNode[],
+  nodes: readonly PlanNode[],
   workStatesById: Readonly<Record<string, WorkState | undefined>>,
 ): readonly PendingGateEntry[] {
   const result: PendingGateEntry[] = [];
@@ -31,7 +31,7 @@ export function collectPendingGates(
       const runtime = ws.nodes[planNode.id];
       if (runtime?.status !== 'awaiting') continue;
       result.push({
-        caseNodeId: node.id,
+        planNodeId: node.id,
         workId: ws.id,
         workTitle: node.title,
         nodeId: planNode.id,

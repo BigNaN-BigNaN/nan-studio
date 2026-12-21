@@ -95,7 +95,7 @@ afterAll(async () => {
 });
 
 describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint sidecar, Cookie isolation', () => {
-  it('hides Federation in single-machine mode, upgrades Chat C0 to Case Canvas with draft editing, reviews two-stage Diff & lands Lease, and saves Blueprint .canvas.json', async () => {
+  it('hides Federation in single-machine mode, upgrades Chat C0 to Plan Canvas with draft editing, reviews two-stage Diff & lands Lease, and saves Blueprint .canvas.json', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -147,7 +147,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     // Scenario 1: Single-machine default hides Federation nav
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
 
-    // Scenario 2: Launch Chat C0 -> send prompt -> upgrade to Case Canvas -> draft branch editing
+    // Scenario 2: Launch Chat C0 -> send prompt -> upgrade to Plan Canvas -> draft branch editing
     await page.getByTestId('nav-work').click();
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
@@ -159,7 +159,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('chat-input').fill('Refactor login module');
     await page.getByTestId('chat-send-btn').click();
     await page.waitForTimeout(400);
-    await page.getByTestId('chat-upgrade-to-case-btn').click();
+    await page.getByTestId('chat-upgrade-to-plan-btn').click();
 
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
     await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
@@ -187,7 +187,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       const widenedBox = await page.getByTestId('canvas-drawer').boundingBox();
       expect(widenedBox?.width ?? 0).toBeGreaterThan((beforeDrawerBox.width ?? 0) + 50);
       const storedW = await page.evaluate(() =>
-        window.localStorage.getItem('nan-studio:case-assistant-width:v1'),
+        window.localStorage.getItem('nan-studio:plan-assistant-width:v1'),
       );
       expect(Number(storedW)).toBeGreaterThan(360);
 
@@ -199,7 +199,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // B1: Before any isolation switch, isolation=parallel and switchLatch=idle (never fake red/green)
     expect(await page.getByTestId('isolation-select').inputValue()).toBe('parallel');
-    expect(await page.getByTestId('isolation-mode').textContent()).toContain('parallel');
+    expect(await page.getByTestId('isolation-mode').count()).toBe(0);
+    expect(await page.getByTestId('branch-assist-select').count()).toBe(0);
+    expect(await page.getByTestId('join-assist-select').count()).toBe(0);
+    expect(await page.getByTestId('add-draft-branch-btn').count()).toBe(0);
     expect(await page.getByTestId('isolation-latch').getAttribute('data-latch')).toBe('idle');
     expect(await page.getByTestId('isolation-latch').textContent()).toContain('idle');
 
@@ -212,40 +215,43 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.waitForTimeout(250);
     expect(await page.getByTestId('isolation-select').inputValue()).toBe('parallel');
 
-    await page.getByTestId('branch-assist-select').selectOption('auto');
-    await page.getByTestId('add-draft-branch-btn').click();
+    // Create draft branch via canvas pane context menu
+    await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
+    await page.getByRole('menuitem', { name: '新建草稿分支' }).click();
 
     const draftNode = page.locator('[data-draft="true"]').first();
     await draftNode.waitFor({ state: 'visible' });
 
-    // Single-clicking draft node keeps Assistant visible; double-clicking opens Draft editor modal
+    // Single-clicking draft node keeps Assistant visible without bottom selection bar
     await draftNode.click();
-    await page.getByTestId('canvas-selection-bar').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('canvas-selection-bar').count()).toBe(0);
     expect(await page.getByTestId('drawer-assistant-panel').isVisible()).toBe(true);
-    expect(await page.getByTestId('case-draft-modal').count()).toBe(0);
+    expect(await page.getByTestId('plan-draft-modal').count()).toBe(0);
 
-    await draftNode.dblclick();
-    await page.getByTestId('case-draft-modal').waitFor({ state: 'visible' });
+    // Right-clicking draft node opens context menu -> 编辑草稿 opens Draft editor modal
+    await draftNode.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '编辑草稿' }).click();
+    await page.getByTestId('plan-draft-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-draft-panel').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-draft-title-input').fill('API Harden Branch');
     await page.getByTestId('drawer-draft-confirm-btn').click();
     await page.waitForTimeout(300);
     expect(await page.locator('[data-draft="true"]').count()).toBe(0);
 
-    // M1 + M2(wait) + M5: Build 2 work branches + blocking wait + join on the active Case
-    const casesList = await client.listCases();
-    expect(casesList.ok).toBe(true);
-    const activeCid = casesList.ok ? casesList.value[0]!.id : undefined;
+    // M1 + M2(wait) + M5: Build 2 work branches + blocking wait + join on the active Plan
+    const plansList = await client.listPlans();
+    expect(plansList.ok).toBe(true);
+    const activeCid = plansList.ok ? plansList.value[0]!.id : undefined;
     expect(activeCid).toBeDefined();
     if (activeCid) {
       await client.dispatch({
-        type: 'case.branch_add',
-        caseId: activeCid,
+        type: 'plan.branch_add',
+        planId: activeCid,
         kind: 'work',
         title: 'Secondary UI Branch',
         draft: false,
       });
-      const cCur = await client.getCase(activeCid);
+      const cCur = await client.getPlan(activeCid);
       expect(cCur.ok).toBe(true);
       if (cCur.ok) {
         const workNodes = cCur.value.nodes.filter(
@@ -256,8 +262,8 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         const w2 = workNodes[1]!;
 
         await client.dispatch({
-          type: 'case.branch_add',
-          caseId: activeCid,
+          type: 'plan.branch_add',
+          planId: activeCid,
           kind: 'wait',
           title: 'Design Spec Wait',
           waitReason: 'Need schema spec',
@@ -265,18 +271,18 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           draft: false,
         });
         await client.dispatch({
-          type: 'case.join_add',
-          caseId: activeCid,
+          type: 'plan.join_add',
+          planId: activeCid,
           title: 'Final Join Assembly',
           dependsOn: [w1.id, w2.id],
           draft: false,
         });
 
         for (let i = 0; i < 40; i++) {
-          const checkCase = await client.getCase(activeCid);
-          if (checkCase.ok) {
-            const cw1 = checkCase.value.nodes.find((n) => n.id === w1.id);
-            const cw2 = checkCase.value.nodes.find((n) => n.id === w2.id);
+          const checkPlan = await client.getPlan(activeCid);
+          if (checkPlan.ok) {
+            const cw1 = checkPlan.value.nodes.find((n) => n.id === w1.id);
+            const cw2 = checkPlan.value.nodes.find((n) => n.id === w2.id);
             if (cw1?.workId && cw2?.workId) break;
           }
           await new Promise((r) => setTimeout(r, 100));
@@ -285,15 +291,15 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         await page.getByTestId('nav-refresh-btn').click();
         await page.waitForTimeout(500);
 
-        const cWithJoin = await client.getCase(activeCid);
+        const cWithJoin = await client.getPlan(activeCid);
         const joinNode = cWithJoin.ok ? cWithJoin.value.nodes.find((n) => n.kind === 'join') : undefined;
         const waitNode = cWithJoin.ok ? cWithJoin.value.nodes.find((n) => n.kind === 'wait') : undefined;
         expect(joinNode).toBeDefined();
         expect(waitNode).toBeDefined();
         if (joinNode) {
           // Join node is laid out downstream (strictly to the right of upstream work branch)
-          const branchBox = await page.getByTestId(`case-node-${w1.id}`).boundingBox();
-          const joinBox = await page.getByTestId(`case-node-${joinNode.id}`).boundingBox();
+          const branchBox = await page.getByTestId(`plan-node-${w1.id}`).boundingBox();
+          const joinBox = await page.getByTestId(`plan-node-${joinNode.id}`).boundingBox();
           expect(branchBox).not.toBeNull();
           expect(joinBox).not.toBeNull();
           if (branchBox && joinBox) {
@@ -307,7 +313,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           expect(await waitBlockPath.getAttribute('style')).toContain('stroke-dasharray');
         }
 
-        // No standalone-Work jump button on Case nodes & child Works never appear in top-level sidebar
+        // No standalone-Work jump button on Plan nodes & child Works never appear in top-level sidebar
         expect(await page.locator('[data-testid^="work-open-stage-"]').count()).toBe(0);
         const cw1Final = cWithJoin.ok ? cWithJoin.value.nodes.find((n) => n.id === w1.id) : undefined;
         const cw2Final = cWithJoin.ok ? cWithJoin.value.nodes.find((n) => n.id === w2.id) : undefined;
@@ -320,36 +326,36 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
         // Single-clicking wait node selects it cleanly; double-clicking opens Wait feed modal (Esc closes)
         if (waitNode) {
-          await page.getByTestId(`case-node-${waitNode.id}`).click();
+          await page.getByTestId(`plan-node-${waitNode.id}`).click();
           expect(await page.getByTestId('drawer-assistant-panel').isVisible()).toBe(true);
-          expect(await page.getByTestId('case-wait-modal').count()).toBe(0);
-          await page.getByTestId(`case-node-${waitNode.id}`).dblclick();
-          await page.getByTestId('case-wait-modal').waitFor({ state: 'visible' });
+          expect(await page.getByTestId('plan-wait-modal').count()).toBe(0);
+          await page.getByTestId(`plan-node-${waitNode.id}`).dblclick();
+          await page.getByTestId('plan-wait-modal').waitFor({ state: 'visible' });
           await page.getByTestId('drawer-wait-panel').waitFor({ state: 'visible' });
           await page.keyboard.press('Escape');
-          await page.getByTestId('case-wait-modal').waitFor({ state: 'hidden' });
+          await page.getByTestId('plan-wait-modal').waitFor({ state: 'hidden' });
         }
 
         // Expanding w1 renders inner subflow nodes in-place with zero overlaps; expanding w2 keeps at most 1 container expanded
-        await assertNoOverlappingBoxes(page, '[data-case-node-id]');
+        await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
         await page.getByTestId(`work-expand-${w1.id}`).click();
         await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'visible' });
         await page
-          .locator(`[data-testid^="case-subflow-node-${w1.id}-"]`)
+          .locator(`[data-testid^="plan-subflow-node-${w1.id}-"]`)
           .first()
           .waitFor({ state: 'visible', timeout: 8000 });
         await page.waitForTimeout(300);
         expect(await page.locator('[data-expanded="true"]').count()).toBe(1);
-        expect(await page.getByTestId(`case-node-${w1.id}`).getAttribute('data-expanded')).toBe('true');
+        expect(await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')).toBe('true');
         expect(
-          await page.locator(`[data-testid^="case-subflow-node-${w1.id}-"]`).count(),
+          await page.locator(`[data-testid^="plan-subflow-node-${w1.id}-"]`).count(),
         ).toBeGreaterThanOrEqual(2);
-        await assertNoOverlappingBoxes(page, '[data-case-node-id]');
+        await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
         await assertNoOverlappingBoxes(page, '[data-subflow-node-id]');
 
         // Double-clicking an expanded subflow task node opens NodeConversationModal; Esc returns to canvas
         const firstSubTask = page
-          .locator(`[data-testid^="case-subflow-node-${w1.id}-"][data-kind="task"]`)
+          .locator(`[data-testid^="plan-subflow-node-${w1.id}-"][data-kind="task"]`)
           .first();
         await firstSubTask.dblclick();
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
@@ -359,17 +365,17 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         await page.getByTestId(`work-expand-${w2.id}`).click();
         await page.getByTestId(`expanded-work-${w2.id}`).waitFor({ state: 'visible' });
         await page
-          .locator(`[data-testid^="case-subflow-node-${w2.id}-"]`)
+          .locator(`[data-testid^="plan-subflow-node-${w2.id}-"]`)
           .first()
           .waitFor({ state: 'visible', timeout: 8000 });
         await page.waitForTimeout(300);
         expect(await page.locator('[data-expanded="true"]').count()).toBe(1);
-        expect(await page.getByTestId(`case-node-${w1.id}`).getAttribute('data-expanded')).toBe('false');
-        expect(await page.getByTestId(`case-node-${w2.id}`).getAttribute('data-expanded')).toBe('true');
+        expect(await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')).toBe('false');
+        expect(await page.getByTestId(`plan-node-${w2.id}`).getAttribute('data-expanded')).toBe('true');
         expect(
-          await page.locator(`[data-testid^="case-subflow-node-${w2.id}-"]`).count(),
+          await page.locator(`[data-testid^="plan-subflow-node-${w2.id}-"]`).count(),
         ).toBeGreaterThanOrEqual(2);
-        await assertNoOverlappingBoxes(page, '[data-case-node-id]');
+        await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
         await assertNoOverlappingBoxes(page, '[data-subflow-node-id]');
       }
     }
@@ -564,7 +570,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await devSrv.kill();
   });
 
-  it('supports empty-state Web Seed CTA, auto-routing to Canvas when active Case exists, and Graphite Instrument design tokens', async () => {
+  it('supports empty-state Web Seed CTA, auto-routing to Canvas when active Plan exists, and Graphite Instrument design tokens', async () => {
     const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -644,7 +650,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('nav-work').click();
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('launch-mode-case').click();
+    await page.getByTestId('launch-mode-plan').click();
     await page.getByTestId('launch-seed-self-host-btn').click();
 
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
@@ -660,8 +666,8 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await autoPage.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await autoPage.getByTestId('nav-work').click();
     await autoPage.getByTestId('work-shell').waitFor({ state: 'visible' });
-    await autoPage.getByTestId('sidebar-task-case-self-host-boot').waitFor({ state: 'visible' });
-    await autoPage.getByTestId('sidebar-task-case-self-host-boot').click();
+    await autoPage.getByTestId('sidebar-task-plan-self-host-boot').waitFor({ state: 'visible' });
+    await autoPage.getByTestId('sidebar-task-plan-self-host-boot').click();
     await autoPage.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
 
     // Explicit ?view=canvas opens Canvas directly
@@ -717,26 +723,26 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
 
-    // Open LaunchTaskModal -> 规划图 -> choose bugfix preset -> create case
+    // Open LaunchTaskModal -> 规划图 -> choose bugfix preset -> create plan
     await page.getByTestId('nav-work').click();
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('launch-mode-case').click();
+    await page.getByTestId('launch-mode-plan').click();
     await page.getByTestId('launch-worktype-bugfix').click();
     await page.getByTestId('launch-title-input').fill('修复构建竞态');
-    await page.getByTestId('launch-case-goal-input').fill('修复多任务构建锁冲突并补充回归测试');
+    await page.getByTestId('launch-plan-goal-input').fill('修复多任务构建锁冲突并补充回归测试');
     await page.getByTestId('launch-submit-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
 
-    // Active Case reflects bugfix work type and Assistant panel opens
+    // Active Plan reflects bugfix work type and Assistant panel opens
     await page.getByTestId('active-work-type-badge').waitFor({ state: 'visible' });
     expect(await page.getByTestId('active-work-type-badge').textContent()).toContain('缺陷排查与修复');
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
 
     // Open Settings & Prompt Trace modal via WorkType badge -> verify bugfix facets & trace hit, add extraFacet & save
     await page.getByTestId('active-work-type-badge').click();
-    await page.getByTestId('case-settings-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('plan-settings-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-settings-panel').waitFor({ state: 'visible' });
     await page.getByTestId('prompt-trace-list').waitFor({ state: 'visible' });
     expect(await page.getByTestId('prompt-trace-item-plan.root-protocol').getAttribute('data-status')).toBe(
@@ -766,30 +772,30 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(await page.getByTestId('prompt-facet-snapshot').textContent()).toContain('envTier=staging');
 
     // Close Settings modal and send a planning message in Assistant panel
-    await page.getByTestId('case-modal-close-btn').click();
-    await page.getByTestId('case-settings-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('plan-modal-close-btn').click();
+    await page.getByTestId('plan-settings-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-chat-input').fill('请帮我拆解排查与验证分支');
     await page.getByTestId('assistant-chat-send-btn').click();
     await page.waitForTimeout(500);
 
-    // Delete active Case via left sidebar right-click menu + Enter confirmation and verify removal
-    const bugfixCid = (await client.listCases()).ok
-      ? ((await client.listCases()) as { ok: true; value: readonly { id: string }[] }).value.at(0)?.id
+    // Delete active Plan via left sidebar right-click menu + Enter confirmation and verify removal
+    const bugfixCid = (await client.listPlans()).ok
+      ? ((await client.listPlans()) as { ok: true; value: readonly { id: string }[] }).value.at(0)?.id
       : undefined;
     expect(bugfixCid).toBeTruthy();
     await page
-      .getByTestId(`sidebar-task-case-${bugfixCid}`)
+      .getByTestId(`sidebar-task-plan-${bugfixCid}`)
       .click({ button: 'right', position: { x: 24, y: 14 } });
     await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
     await page.getByTestId('cm-item-sidebar-task-delete').click();
     await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'visible' });
     await page.keyboard.press('Enter');
     await page.getByTestId('sidebar-delete-confirm-modal').waitFor({ state: 'hidden' });
-    const casesAfterDelete = await client.listCases();
-    expect(casesAfterDelete.ok).toBe(true);
-    if (casesAfterDelete.ok && bugfixCid) {
-      expect(casesAfterDelete.value.some((c) => c.id === bugfixCid)).toBe(false);
+    const plansAfterDelete = await client.listPlans();
+    expect(plansAfterDelete.ok).toBe(true);
+    if (plansAfterDelete.ok && bugfixCid) {
+      expect(plansAfterDelete.value.some((c) => c.id === bugfixCid)).toBe(false);
     }
 
     await ctx.close();

@@ -139,7 +139,7 @@ const TERMINAL_EVENT_TYPES = new Set([
   'run.closed',
   'lease.released',
   'lease.mount_failed',
-  'case.closed',
+  'plan.closed',
 ]);
 
 export class SqliteEventStore implements EventStore {

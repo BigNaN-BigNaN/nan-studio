@@ -7,13 +7,13 @@ import type {
   AssistantInteractionMode,
   AssistantPromptPreview,
   AssistMode,
-  CaseBrief,
-  CaseNodeMergeStatus,
   EngineId,
   EngineStatus,
   FacetKey,
   FacetSnapshot,
   FacetValue,
+  PlanBrief,
+  PlanNodeMergeStatus,
   PromptAssetLike,
   PromptContributionNode,
   PromptHealthWarning,
@@ -49,7 +49,7 @@ export interface FacetNodeSummaryItem {
   readonly draft: boolean;
   readonly goal?: string;
   readonly stepProgress?: string;
-  readonly mergeStatus?: CaseNodeMergeStatus;
+  readonly mergeStatus?: PlanNodeMergeStatus;
   readonly mergeConflictFiles?: readonly string[];
 }
 
@@ -61,7 +61,7 @@ export interface BuildFacetSnapshotInput {
   readonly workTypeDefaultSettings?: WorkExecutionSettings;
   readonly leaseMounted?: boolean;
   readonly engineId?: EngineId;
-  readonly brief?: CaseBrief;
+  readonly brief?: PlanBrief;
   readonly hasTimeline?: boolean;
   readonly hasDraftNodes?: boolean;
   readonly hasWaitNodes?: boolean;
@@ -147,6 +147,44 @@ export function readWorkspaceGitSummary(
   }
 }
 
+function buildCompactPlanRoster(configSnapshot: ConfigSnapshot): string {
+  const compactRosterLines: string[] = [];
+  const workerAgents = configSnapshot.agents.filter(
+    (a) => a.status === 'valid' && a.config && a.id !== STUDIO_GUIDE_AGENT_ID,
+  );
+  if (workerAgents.length > 0) {
+    const items = workerAgents.map((a) => {
+      const cfg = a.config!;
+      const desc = cfg.description ? `：${cfg.description}` : '';
+      return `\`${cfg.id}\` (${cfg.name}${desc})`;
+    });
+    compactRosterLines.push(`- 可派活智能体（Agents）：${items.join(' | ')}`);
+  } else {
+    compactRosterLines.push(
+      '- 可派活智能体（Agents）：⚠️ 当前工作区尚未配置业务执行智能体（内置 `studio-guide` 仅负责配置与答疑，不承接业务代码分支；请先提醒用户前往「对话」找『Studio 配置与答疑 (studio-guide)』创建工作区智能体后再拆分支派活）',
+    );
+  }
+
+  const validFlows = configSnapshot.flows.filter((f) => f.status === 'valid');
+  if (validFlows.length > 0) {
+    const fItems = validFlows.map((f) => {
+      let name = f.id;
+      if (f.rawJson) {
+        try {
+          const parsed = JSON.parse(f.rawJson) as { name?: string };
+          if (typeof parsed.name === 'string' && parsed.name.trim()) name = parsed.name.trim();
+        } catch {
+          // ignore
+        }
+      }
+      return `\`${f.id}\` (${name})`;
+    });
+    compactRosterLines.push(`- Flows：${fItems.join(' | ')}`);
+  }
+
+  return compactRosterLines.join('\n');
+}
+
 export function buildAssistantRuntimeSlots(
   configSnapshot: ConfigSnapshot,
   scope: { readonly kind: 'workspace'; readonly workspaceId: string } | { readonly kind: 'global' },
@@ -167,9 +205,10 @@ export function buildAssistantRuntimeSlots(
     const dirLine = effectiveRootPath
       ? `- 工作目录：\`${effectiveRootPath}\``
       : '- 当前作用域：全局（未指定工作目录）';
+    const roster = opts?.branchAssist === 'off' ? '' : buildCompactPlanRoster(configSnapshot);
     return {
       workspaceContext: dirLine,
-      roster: '',
+      roster,
       ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
     };
   }
@@ -189,43 +228,9 @@ export function buildAssistantRuntimeSlots(
       };
     }
 
-    const compactRosterLines: string[] = [];
-    const workerAgents = configSnapshot.agents.filter(
-      (a) => a.status === 'valid' && a.config && a.id !== STUDIO_GUIDE_AGENT_ID,
-    );
-    if (workerAgents.length > 0) {
-      const items = workerAgents.map((a) => {
-        const cfg = a.config!;
-        const desc = cfg.description ? `：${cfg.description}` : '';
-        return `\`${cfg.id}\` (${cfg.name}${desc})`;
-      });
-      compactRosterLines.push(`- 可派活智能体（Agents）：${items.join(' | ')}`);
-    } else {
-      compactRosterLines.push(
-        '- 可派活智能体（Agents）：⚠️ 当前工作区尚未配置业务执行智能体（内置 `studio-guide` 仅负责配置与答疑，不承接业务代码分支；请先提醒用户前往「对话」找『Studio 配置与答疑 (studio-guide)』创建工作区智能体后再拆分支派活）',
-      );
-    }
-
-    const validFlows = configSnapshot.flows.filter((f) => f.status === 'valid');
-    if (validFlows.length > 0) {
-      const fItems = validFlows.map((f) => {
-        let name = f.id;
-        if (f.rawJson) {
-          try {
-            const parsed = JSON.parse(f.rawJson) as { name?: string };
-            if (typeof parsed.name === 'string' && parsed.name.trim()) name = parsed.name.trim();
-          } catch {
-            // ignore
-          }
-        }
-        return `\`${f.id}\` (${name})`;
-      });
-      compactRosterLines.push(`- Flows：${fItems.join(' | ')}`);
-    }
-
     return {
       workspaceContext: wsLine,
-      roster: compactRosterLines.join('\n'),
+      roster: buildCompactPlanRoster(configSnapshot),
       ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
     };
   }
@@ -385,7 +390,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     gatePolicy: settings.gatePolicy,
     branchAssist: settings.branchAssist,
     joinAssist: settings.joinAssist,
-    topologyEditAssist: settings.topologyEditAssist ?? 'off',
+    topologyEditAssist: interactionMode === 'plan_node' ? 'off' : (settings.topologyEditAssist ?? 'off'),
     manualDrag: settings.manualDrag ?? false,
     autoConfirmDrafts: settings.autoConfirmDrafts,
     autoMergeToParentBranch: settings.autoMergeToParentBranch ?? true,
@@ -408,6 +413,9 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
         `- 所属规划图：${input.brief.title.trim() || '未命名规划'}${input.brief.goal.trim() ? `（总目标：${input.brief.goal.trim()}）` : ''}`,
       );
     }
+    nodeLines.push(
+      `- 分支协助与执行策略：branchAssist=${settings.branchAssist} | joinAssist=${settings.joinAssist} | topologyEditAssist=off | isolation=${settings.isolation} | gate=${settings.gatePolicy}`,
+    );
     if (input.anchorNode) {
       const n = input.anchorNode;
       const progressPart = n.stepProgress ? `，阶段进度：\`${n.stepProgress}\`` : '';
@@ -425,11 +433,22 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
         nodeLines.push(`- 冲突文件清单：${n.mergeConflictFiles.map((f) => `\`${f}\``).join(', ')}`);
       }
+      slots['anchorNode'] =
+        `当前用户锚定节点：${n.title} (id=${n.id}, kind=${n.kind}, status=${n.draft ? 'draft' : n.status})。`;
+      if (settings.branchAssist === 'off') {
+        nodeLines.push(
+          '- 锚点向下追加约束：当前 `branchAssist=off`，禁止输出 `propose_branch` / `propose_join` / `arm_wait`，仅可通过 `reply` 或 `request_human` 进行只读分析与建议。',
+        );
+      } else {
+        nodeLines.push(
+          `- 锚点向下追加约束：仅允许从当前锚点 \`${n.id}\` 往下追加（\`propose_branch\` / \`propose_join\` / \`arm_wait\` / \`reply\` / \`request_human\`）；\`propose_branch.parentNodeId\` 仅可省略或填 \`${n.id}\` / 本轮下游 \`tempId\`，\`propose_join.dependsOn\` 仅限 \`${n.id}\` 与本轮新建 \`tempId\`；严禁改删既有节点或挂载到其他分支。`,
+        );
+      }
     }
     if (input.gitContext) {
       const gc = input.gitContext;
       if (gc.currentBranch) nodeLines.push(`- 当前工作区分支：\`${gc.currentBranch}\``);
-      if (gc.caseBranch) nodeLines.push(`- 所属规划分支：\`${gc.caseBranch}\``);
+      if (gc.planBranch) nodeLines.push(`- 所属规划分支：\`${gc.planBranch}\``);
       if (gc.targetBranch) nodeLines.push(`- 目标主线分支：\`${gc.targetBranch}\``);
       if (gc.executionMode) nodeLines.push(`- 节点执行模式：\`${gc.executionMode}\``);
       if (gc.ahead !== undefined || gc.behind !== undefined) {
@@ -451,7 +470,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       if (input.brief.constraints?.trim()) {
         briefLines.push(`约束：${input.brief.constraints.trim()}`);
       }
-      slots['caseBrief'] = briefLines.join('\n');
+      slots['planBrief'] = briefLines.join('\n');
       planLines.push(`- 标题：${input.brief.title}`);
       planLines.push(`- 目标：${input.brief.goal}`);
       if (input.brief.constraints?.trim()) {
@@ -490,7 +509,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     if (input.gitContext) {
       const gc = input.gitContext;
       const parts: string[] = [];
-      if (gc.caseBranch) parts.push(`规划分支=\`${gc.caseBranch}\``);
+      if (gc.planBranch) parts.push(`规划分支=\`${gc.planBranch}\``);
       if (gc.targetBranch) parts.push(`目标分支=\`${gc.targetBranch}\``);
       if (gc.ahead !== undefined || gc.behind !== undefined) {
         parts.push(`+${gc.ahead ?? 0}/-${gc.behind ?? 0}`);
@@ -670,7 +689,7 @@ function expandBlockText(
 }
 
 export interface AssembleAssistantPromptOptions {
-  readonly caseId?: string;
+  readonly planId?: string;
   readonly workTypeId: string;
   readonly workType?: WorkTypeConfig;
   readonly snapshot: FacetSnapshot;
@@ -987,7 +1006,7 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
   const warnings = [...treeWarnings, ...expansionWarnings];
 
   return {
-    ...(opts.caseId !== undefined ? { caseId: opts.caseId } : {}),
+    ...(opts.planId !== undefined ? { planId: opts.planId } : {}),
     workTypeId: opts.workTypeId,
     snapshot: opts.snapshot,
     systemPrompt,

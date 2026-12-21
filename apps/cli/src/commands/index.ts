@@ -3,12 +3,12 @@ import { boolFlag, parseCliArgs } from '../args.js';
 import { checkAgentCredentialGuard, resolveCliTarget } from '../connect.js';
 import { emitResult } from '../output.js';
 import { runAdminCommand } from './admin.js';
-import { runCaseCommand } from './case.js';
 import { runConfigCommand } from './config.js';
 import { runDemoCommand } from './demo.js';
 import { runDogfoodCommand } from './dogfood.js';
 import { runEngineCommand } from './engine.js';
 import { runHubCommand } from './hub.js';
+import { runPlanCommand } from './plan.js';
 import { runRunCommand } from './run.js';
 import { runServerCommand } from './server.js';
 import { runStartCommand } from './start.js';
@@ -23,11 +23,11 @@ Usage: nan <domain> [action] [args] [flags]
 
 Domains:
   start        Ensure local server is running and open Web UI in browser (--no-open|--port|--view)
-  demo         Run an interactive sample workflow & case
+  demo         Run an interactive sample workflow & plan
   dogfood      seed|new|templates (self-host workspace & rich seed)
   work         create|list|show|start|approve|reject|retry|rerun|cancel|diff|export
   run          create|list|show|send|decide|abort|close|handoff|transcript
-  case         create|list|show|claim-handoff|chat|branch-add|branch-confirm|join-add|wait-feed|isolation|assist|ask-next|close
+  plan         create|list|show|claim-handoff|chat|branch-add|branch-confirm|join-add|wait-feed|isolation|assist|ask-next|close
   config       snapshot|show|validate|reload|put|delete
   workspace    register|topology|orphans|gc|lease list|mount|sync|land|release
   engine       list|probe|models|default|alias|auth|install|update|login|logout|codebuddy-key
@@ -35,7 +35,7 @@ Domains:
   hub          init|join|status|members|workspaces|sync|dispatch|diff
   admin        version|backup|rebuild|diagnostics
   update       check|apply (prod channel only)
-  web          Mint one-time browser login ticket URL (--next|--view|--case)
+  web          Mint one-time browser login ticket URL (--next|--view|--plan)
 
 Global flags:
   --channel prod|dev|test   --home <dir>   --server <url>   --token <tok>   --json   --help`;
@@ -76,8 +76,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return runWorkCommand(args, action, target, json);
     case 'run':
       return runRunCommand(args, action, target, json);
-    case 'case':
-      return runCaseCommand(args, action, target, json);
+    case 'plan':
+      return runPlanCommand(args, action, target, json);
     case 'config':
       return runConfigCommand(args, action, target, json);
     case 'workspace':

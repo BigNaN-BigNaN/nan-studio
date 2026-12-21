@@ -9,9 +9,9 @@ export type TurnId = Brand<string, 'TurnId'>;
 export type RunId = Brand<string, 'RunId'>;
 export type WorkspaceId = Brand<string, 'WorkspaceId'>;
 export type LeaseId = Brand<string, 'LeaseId'>;
-export type CaseId = Brand<string, 'CaseId'>;
-export type CaseNodeId = Brand<string, 'CaseNodeId'>;
-export type CaseEdgeId = Brand<string, 'CaseEdgeId'>;
+export type PlanId = Brand<string, 'PlanId'>;
+export type PlanNodeId = Brand<string, 'PlanNodeId'>;
+export type PlanEdgeId = Brand<string, 'PlanEdgeId'>;
 export type LockBucketId = Brand<string, 'LockBucketId'>;
 export type AgentId = Brand<string, 'AgentId'>;
 export type AgentRef = Brand<string, 'AgentRef'>;
@@ -27,9 +27,9 @@ export type IdKind =
   | 'turn'
   | 'run'
   | 'lease'
-  | 'case'
-  | 'case_node'
-  | 'case_edge'
+  | 'plan'
+  | 'plan_node'
+  | 'plan_edge'
   | 'event'
   | 'request';
 
@@ -40,9 +40,9 @@ export interface IdKindMap {
   readonly turn: TurnId;
   readonly run: RunId;
   readonly lease: LeaseId;
-  readonly case: CaseId;
-  readonly case_node: CaseNodeId;
-  readonly case_edge: CaseEdgeId;
+  readonly plan: PlanId;
+  readonly plan_node: PlanNodeId;
+  readonly plan_edge: PlanEdgeId;
   readonly event: EventId;
   readonly request: RequestId;
 }
@@ -56,9 +56,9 @@ export const asTurnId = (v: string): TurnId => v as TurnId;
 export const asRunId = (v: string): RunId => v as RunId;
 export const asWorkspaceId = (v: string): WorkspaceId => v as WorkspaceId;
 export const asLeaseId = (v: string): LeaseId => v as LeaseId;
-export const asCaseId = (v: string): CaseId => v as CaseId;
-export const asCaseNodeId = (v: string): CaseNodeId => v as CaseNodeId;
-export const asCaseEdgeId = (v: string): CaseEdgeId => v as CaseEdgeId;
+export const asPlanId = (v: string): PlanId => v as PlanId;
+export const asPlanNodeId = (v: string): PlanNodeId => v as PlanNodeId;
+export const asPlanEdgeId = (v: string): PlanEdgeId => v as PlanEdgeId;
 export const asLockBucketId = (v: string): LockBucketId => v as LockBucketId;
 export const asAgentId = (v: string): AgentId => v as AgentId;
 export const asAgentRef = (v: string): AgentRef => v as AgentRef;

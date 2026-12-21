@@ -1,7 +1,7 @@
 import type {
   Attachment,
-  CaseNode,
-  CaseState,
+  PlanNode,
+  PlanState,
   RunState,
   StreamFrame,
   Transcript,
@@ -13,20 +13,22 @@ import { keyAttachments } from '../common/attachmentKeys.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
+import { getAssistantAnchorCopy } from './assistantAnchorCopy.js';
 
 export interface AssistantChatPanelProps {
-  readonly activeCase: CaseState;
+  readonly activePlan: PlanState;
   readonly onOpenSettings?: () => void;
-  readonly anchorNode?: CaseNode | null;
+  readonly anchorNode?: PlanNode | null;
   readonly onClearAnchor?: () => void;
   readonly autoFocusSignal?: number;
 }
 
-export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: AssistantChatPanelProps) {
+export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: AssistantChatPanelProps) {
   const { client, runs, dispatchResult } = useStudio();
-  const rootNodeId = activeCase.nodes.find((n) => n.kind === 'root')?.id ?? null;
-  const assistantRunId = makeAssistantNodeRunId(activeCase.id, anchorNode?.id ?? null, rootNodeId);
+  const rootNodeId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
+  const assistantRunId = makeAssistantNodeRunId(activePlan.id, anchorNode?.id ?? null, rootNodeId);
   const isScopedSubNode = Boolean(anchorNode && anchorNode.id !== rootNodeId);
+  const anchorCopy = getAssistantAnchorCopy(anchorNode?.title, isScopedSubNode);
   const hasAssistantRun = runs.some((r) => r.id === assistantRunId);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -136,7 +138,7 @@ export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: 
     try {
       const res = await dispatchResult({
         type: 'assistant.chat',
-        caseId: activeCase.id,
+        planId: activePlan.id,
         text: content || '请结合附带图片进行规划',
         ...(anchorNode ? { anchorNodeId: anchorNode.id } : {}),
         ...(attached.length > 0 ? { images: attached } : {}),
@@ -158,8 +160,8 @@ export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: 
   return (
     <div className="col drawer-panel assistant-drawer-panel" data-testid="drawer-assistant-panel">
       {/* Pending Lite Flow drafts proposed by orchestrator (AC-F6) */}
-      {(activeCase.pendingFlowDrafts?.length ?? 0) > 0 && (
-        <FlowDraftConfirmList caseId={activeCase.id} drafts={activeCase.pendingFlowDrafts ?? []} />
+      {(activePlan.pendingFlowDrafts?.length ?? 0) > 0 && (
+        <FlowDraftConfirmList planId={activePlan.id} drafts={activePlan.pendingFlowDrafts ?? []} />
       )}
 
       {/* Transcript or timeline fallback */}
@@ -181,7 +183,7 @@ export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: 
             <div className="muted" style={{ fontSize: 12 }}>
               向助理（编排师）发送规划指令。当前设置会自动拼接为专项提示词并驱动分支/汇合提议。
             </div>
-            {activeCase.timeline
+            {activePlan.timeline
               .filter((entry) => {
                 if (entry.kind !== 'note') return !isScopedSubNode;
                 if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
@@ -264,12 +266,18 @@ export function AssistantChatPanel({ activeCase, anchorNode, autoFocusSignal }: 
         testId="assistant-chat-input"
         submitTestId="assistant-chat-send-btn"
         submitLabel={sending ? '规划中...' : '发送'}
-        placeholder={
-          anchorNode
-            ? `基于「${anchorNode.title}」描述下一步分支、并行或等待规划...`
-            : '告诉助理你想如何拆解、调整分支或评估风险...'
-        }
+        placeholder={anchorCopy.placeholder}
       />
+
+      {anchorCopy.bottomScopeHint && (
+        <div
+          className="muted"
+          data-testid="assistant-anchor-scope-hint"
+          style={{ fontSize: 11, lineHeight: 1.4, padding: '0 2px', flexShrink: 0 }}
+        >
+          {anchorCopy.bottomScopeHint}
+        </div>
+      )}
     </div>
   );
 }

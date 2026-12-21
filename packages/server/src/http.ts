@@ -5,7 +5,6 @@ import type { AssistantPlanner, StudioEngine } from '@nan-studio/engine';
 import type {
   AnyCommand,
   BuildInfo,
-  CaseState,
   CliAssetEngineStatus,
   CliAssetSyncApplyResult,
   CliAssetSyncPreviewResult,
@@ -15,6 +14,9 @@ import type {
   DiffQuery,
   DispatchAck,
   EngineId,
+  EventEnvelope,
+  LeaseEvent,
+  PlanState,
   Result,
   StreamId,
   StudioError,
@@ -24,8 +26,9 @@ import type {
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
-  asCaseId,
+  asAgentId,
   asLeaseId,
+  asPlanId,
   asRunId,
   asStreamId,
   asTurnId,
@@ -81,6 +84,7 @@ import {
   hubJoinSchema,
   orphanGcBodySchema,
   putConfigBodySchema,
+  resolveLeaseConflictBodySchema,
   validateConfigBodySchema,
   workspaceActiveBodySchema,
   workspaceInspectBodySchema,
@@ -631,27 +635,117 @@ export class StudioHttpServer {
       return;
     }
 
-    if (method === 'GET' && path === '/api/cases') {
-      sendResult(res, await this.deps.engine.client.listCases());
+    const leaseResolveConflictMatch = /^\/api\/leases\/([^/]+)\/resolve-conflict$/.exec(path);
+    if (method === 'POST' && leaseResolveConflictMatch) {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权指派智能体解冲突'));
+        return;
+      }
+      const lid = asLeaseId(decodeURIComponent(leaseResolveConflictMatch[1]!));
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = resolveLeaseConflictBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            'Invalid resolve-conflict payload',
+            parsed.error.issues as never,
+          ),
+        );
+        return;
+      }
+
+      let seenSeq = parsed.data.seenSeq;
+      if (seenSeq === undefined) {
+        const lRes = await this.deps.engine.client.getLease(lid);
+        if (!lRes.ok) {
+          sendResult(res, lRes);
+          return;
+        }
+        seenSeq = lRes.value.lastSeq;
+      }
+
+      const dispatchRes = await this.deps.engine.client.dispatch({
+        type: 'lease.resolve_conflict',
+        leaseId: lid,
+        seenSeq,
+        ...(parsed.data.agentId ? { agentId: asAgentId(parsed.data.agentId) } : {}),
+        ...(parsed.data.engine ? { engine: parsed.data.engine } : {}),
+        ...(parsed.data.model ? { model: parsed.data.model } : {}),
+        ...(parsed.data.prompt ? { prompt: parsed.data.prompt } : {}),
+      });
+      if (!dispatchRes.ok) {
+        this.deps.onAuditLog({
+          kind: 'lease.resolve_conflict',
+          leaseId: lid,
+          ok: false,
+          by: subject.subjectId,
+        });
+        sendResult(res, dispatchRes);
+        return;
+      }
+
+      const ack = dispatchRes.value;
+      const eventsRes = await this.deps.engine.client.getStreamEvents(ack.streamId, ack.fromSeq - 1);
+      type ConflictStartedPayload = Extract<
+        LeaseEvent,
+        { type: 'lease.conflict_resolve_started' }
+      >['payload'];
+      const startedEv = eventsRes.ok
+        ? eventsRes.value.find(
+            (e): e is EventEnvelope<'lease.conflict_resolve_started', ConflictStartedPayload> =>
+              e.seq === ack.toSeq && e.type === 'lease.conflict_resolve_started',
+          )
+        : undefined;
+      if (!startedEv) {
+        sendError(res, 500, makeError('INTERNAL_ERROR', 'Missing lease.conflict_resolve_started event'));
+        return;
+      }
+
+      await this.deps.engine.host.waitForLeaseConflictRun(startedEv.payload.runId);
+      this.deps.onAuditLog({
+        kind: 'lease.resolve_conflict',
+        leaseId: lid,
+        runId: startedEv.payload.runId,
+        agentId: startedEv.payload.agentId,
+        ok: true,
+        by: subject.subjectId,
+      });
+      sendJson(res, 200, {
+        leaseId: lid,
+        runId: startedEv.payload.runId,
+        agentId: startedEv.payload.agentId,
+        effectiveCwd: startedEv.payload.effectiveCwd,
+        conflictFiles: startedEv.payload.conflictFiles,
+        ack,
+      });
       return;
     }
-    const caseMatch = /^\/api\/cases\/([^/]+)$/.exec(path);
-    if (method === 'GET' && caseMatch) {
-      sendResult(res, await this.deps.engine.client.getCase(decodeURIComponent(caseMatch[1]!) as never));
+
+    if (method === 'GET' && path === '/api/plans') {
+      sendResult(res, await this.deps.engine.client.listPlans());
       return;
     }
-    if (method === 'DELETE' && caseMatch) {
+    const planMatch = /^\/api\/plans\/([^/]+)$/.exec(path);
+    if (method === 'GET' && planMatch) {
+      sendResult(res, await this.deps.engine.client.getPlan(decodeURIComponent(planMatch[1]!) as never));
+      return;
+    }
+    if (method === 'DELETE' && planMatch) {
       if (subject.kind !== 'admin' && subject.kind !== 'browser') {
         sendError(res, 403, makeError('FORBIDDEN', '无权删除工作规划图'));
         return;
       }
-      const cid = asCaseId(decodeURIComponent(caseMatch[1]!));
-      if (!this.deps.engine.client.deleteCase) {
-        sendError(res, 501, makeError('INTERNAL_ERROR', 'deleteCase is not supported'));
+      const pid = asPlanId(decodeURIComponent(planMatch[1]!));
+      if (!this.deps.engine.client.deletePlan) {
+        sendError(res, 501, makeError('INTERNAL_ERROR', 'deletePlan is not supported'));
         return;
       }
-      const r = await this.deps.engine.client.deleteCase(cid);
-      this.deps.onAuditLog({ kind: 'case.delete', caseId: cid, ok: r.ok, by: subject.subjectId });
+      const r = await this.deps.engine.client.deletePlan(pid);
+      this.deps.onAuditLog({ kind: 'plan.delete', planId: pid, ok: r.ok, by: subject.subjectId });
       sendResult(res, r);
       return;
     }
@@ -1079,36 +1173,36 @@ export class StudioHttpServer {
       }
 
       const snap = this.deps.configManager.getSnapshot();
-      let caseState: CaseState | undefined;
-      if (parsed.data.caseId) {
-        const cr = await this.deps.engine.client.getCase(asCaseId(parsed.data.caseId));
+      let planState: PlanState | undefined;
+      if (parsed.data.planId) {
+        const cr = await this.deps.engine.client.getPlan(asPlanId(parsed.data.planId));
         if (!cr.ok) {
           sendResult(res, cr);
           return;
         }
-        caseState = cr.value;
+        planState = cr.value;
       }
 
       let leaseMounted = parsed.data.simulateLeaseMounted ?? false;
-      if (caseState && parsed.data.simulateLeaseMounted === undefined) {
+      if (planState && parsed.data.simulateLeaseMounted === undefined) {
         const leasesRes = await this.deps.engine.client.listLeases();
         if (leasesRes.ok) {
           leaseMounted = leasesRes.value.some(
             (l) =>
               l.status === 'mounted' &&
-              ((l.owner.kind === 'work' && caseState.workIds.includes(l.owner.workId)) ||
-                (l.owner.kind === 'case' && l.owner.caseId === caseState.id)),
+              ((l.owner.kind === 'work' && planState.workIds.includes(l.owner.workId)) ||
+                (l.owner.kind === 'plan' && l.owner.planId === planState.id)),
           );
         }
       }
 
       await this.deps.engines.list(false).catch(() => []);
 
-      const workTypeId = parsed.data.workTypeId ?? caseState?.workTypeId ?? 'code-feature';
+      const workTypeId = parsed.data.workTypeId ?? planState?.workTypeId ?? 'code-feature';
       const wtEntry = snap.workTypesById.get(workTypeId);
       const wtDefault = wtEntry?.status === 'valid' ? wtEntry.config?.defaultSettings : undefined;
       const baseSettings: WorkExecutionSettings =
-        caseState?.settings ?? wtDefault ?? DEFAULT_WORK_EXECUTION_SETTINGS;
+        planState?.settings ?? wtDefault ?? DEFAULT_WORK_EXECUTION_SETTINGS;
       const mergedSettings: WorkExecutionSettings = normalizeWorkExecutionSettings(
         baseSettings,
         parsed.data.settings,
@@ -1116,7 +1210,7 @@ export class StudioHttpServer {
 
       const reqWsId = parsed.data.workspaceId ? asWorkspaceId(parsed.data.workspaceId) : undefined;
       const scope =
-        caseState?.scope ??
+        planState?.scope ??
         (reqWsId
           ? { kind: 'workspace' as const, workspaceId: reqWsId }
           : snap.activeWorkspaceId
@@ -1129,14 +1223,14 @@ export class StudioHttpServer {
             .filter((n): n is PromptContributionNode => n !== null)
         : undefined;
 
-      const rootNodeId = caseState?.nodes.find((n) => n.kind === 'root')?.id;
+      const rootNodeId = planState?.nodes.find((n) => n.kind === 'root')?.id;
       const foundAnchor = parsed.data.anchorNodeId
-        ? caseState?.nodes.find((n) => n.id === parsed.data.anchorNodeId)
+        ? planState?.nodes.find((n) => n.id === parsed.data.anchorNodeId)
         : undefined;
       const simulatedNodeForPreview =
         parsed.data.interactionMode === 'plan_node' && !foundAnchor
           ? {
-              id: 'case_node_sample',
+              id: 'plan_node_sample',
               kind: 'work',
               title: '示例工作节点',
               status: 'running',
@@ -1163,13 +1257,13 @@ export class StudioHttpServer {
           }
         : simulatedNodeForPreview;
       const previewBrief =
-        caseState?.brief ??
+        planState?.brief ??
         (parsed.data.interactionMode === 'plan_node'
           ? { title: '示例规划图', goal: '多分支并行推进与整体合回', revision: 1 }
           : undefined);
 
       const preview = this.deps.assistantPlanner.previewPrompt({
-        caseId: parsed.data.caseId ?? 'preview',
+        planId: parsed.data.planId ?? 'preview',
         prompt: parsed.data.prompt ?? '',
         scope,
         ...(parsed.data.interactionMode !== undefined
@@ -1180,12 +1274,12 @@ export class StudioHttpServer {
         settings: mergedSettings,
         leaseMounted,
         ...(previewBrief ? { brief: previewBrief } : {}),
-        hasTimeline: Boolean(caseState && caseState.timeline.length > 0),
-        hasDraftNodes: Boolean(caseState?.nodes.some((n) => n.draft)),
-        hasWaitNodes: Boolean(caseState?.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed')),
-        ...(caseState
+        hasTimeline: Boolean(planState && planState.timeline.length > 0),
+        hasDraftNodes: Boolean(planState?.nodes.some((n) => n.draft)),
+        hasWaitNodes: Boolean(planState?.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed')),
+        ...(planState
           ? {
-              nodesSummary: caseState.nodes.map((n) => ({
+              nodesSummary: planState.nodes.map((n) => ({
                 id: n.id,
                 kind: n.kind,
                 title: n.title,

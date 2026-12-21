@@ -44,7 +44,7 @@ const KNOWN_ORCHESTRATOR_STEP_KINDS = new Set([
   'propose_fork_alternative',
   'suggest_land',
   'request_human',
-  'close_case',
+  'close_plan',
 ]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -156,7 +156,7 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       };
     }
     case 'propose_patch_node': {
-      const nodeId = asNonEmptyString(step['caseNodeId']) ?? '目标节点';
+      const nodeId = asNonEmptyString(step['planNodeId']) ?? '目标节点';
       const title = asNonEmptyString(step['title']) ?? nodeId;
       const detail = asNonEmptyString(step['reason']) ?? asNonEmptyString(step['goal']);
       return {
@@ -168,7 +168,7 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       };
     }
     case 'propose_remove_node': {
-      const nodeId = asNonEmptyString(step['caseNodeId']) ?? '目标节点';
+      const nodeId = asNonEmptyString(step['planNodeId']) ?? '目标节点';
       const reason = asNonEmptyString(step['reason']);
       return {
         kind,
@@ -211,7 +211,7 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       return { kind, icon: '✓', label: '采纳草稿', title: workId };
     }
     case 'suggest_land': {
-      const target = asNonEmptyString(step['caseNodeId']) ?? asNonEmptyString(step['leaseId']) ?? '工作分支';
+      const target = asNonEmptyString(step['planNodeId']) ?? asNonEmptyString(step['leaseId']) ?? '工作分支';
       const reason = asNonEmptyString(step['reason']);
       return {
         kind,
@@ -230,7 +230,7 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
         title: prompt,
       };
     }
-    case 'close_case': {
+    case 'close_plan': {
       const reason = asNonEmptyString(step['reason']) ?? '建议结束当前规划图';
       return {
         kind,

@@ -40,7 +40,7 @@ describe('elkOrthogonalLayout', () => {
     expect(check.issues).toEqual([]);
   });
 
-  it('re-layouts Case graph without overlaps when a child Work node expands in-place', async () => {
+  it('re-layouts Plan graph without overlaps when a child Work node expands in-place', async () => {
     const elk = createElkInstance();
     const nodes: GenericGraphNodeInput[] = [
       { id: 'root', defaultWidth: 244, defaultHeight: 112, targetHandleIds: [] },
@@ -73,7 +73,7 @@ describe('elkOrthogonalLayout', () => {
     expect(verticalSeparation).toBeGreaterThanOrEqual(20);
   });
 
-  it('lays out nested subflow graph + outer Case container cleanly with zero overlaps in both levels', async () => {
+  it('lays out nested subflow graph + outer Plan container cleanly with zero overlaps in both levels', async () => {
     const elk = createElkInstance();
     const subNodes: GenericGraphNodeInput[] = [
       { id: 's', defaultWidth: 124, defaultHeight: 60, sourceHandleIds: ['out'], targetHandleIds: [] },

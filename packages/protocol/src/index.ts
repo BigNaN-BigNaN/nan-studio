@@ -1,9 +1,5 @@
 export const PROTOCOL_VERSION = { major: 1, minor: 0 } as const;
 
-export * from './case/commands.js';
-export * from './case/events.js';
-export * from './case/evolve.js';
-export * from './case/state.js';
 export * from './channels/types.js';
 export * from './client.js';
 export * from './config/prompt-format.js';
@@ -23,6 +19,10 @@ export * from './kernel/json.js';
 export * from './kernel/result.js';
 export * from './kernel/stream.js';
 export * from './kernel/upcast.js';
+export * from './plan/commands.js';
+export * from './plan/events.js';
+export * from './plan/evolve.js';
+export * from './plan/state.js';
 export * from './review/diff.js';
 export * from './review/project.js';
 export * from './review/review.js';
@@ -35,6 +35,7 @@ export * from './work/commands.js';
 export * from './work/events.js';
 export * from './work/evolve.js';
 export * from './work/meta.js';
+export * from './work/progress.js';
 export * from './work/state.js';
 export * from './work/summary.js';
 export * from './workspace/config.js';

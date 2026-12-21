@@ -1,5 +1,5 @@
-import type { CaseNode, NodeId, NodeState, WorkState } from '@nan-studio/protocol';
-import { asCaseNodeId, asNodeId, asWorkId } from '@nan-studio/protocol';
+import type { NodeId, NodeState, PlanNode, WorkState } from '@nan-studio/protocol';
+import { asNodeId, asPlanNodeId, asWorkId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { buildSubFlowRfId, collectPendingGates } from './pendingGates.js';
 
@@ -78,12 +78,12 @@ describe('collectPendingGates', () => {
     const w1 = asWorkId('work_1');
     const w2 = asWorkId('work_2');
     const wArch = asWorkId('work_arch');
-    const cn1 = asCaseNodeId('cn_1');
-    const cn2 = asCaseNodeId('cn_2');
-    const cnArch = asCaseNodeId('cn_arch');
+    const cn1 = asPlanNodeId('cn_1');
+    const cn2 = asPlanNodeId('cn_2');
+    const cnArch = asPlanNodeId('cn_arch');
 
-    const caseNodes: readonly CaseNode[] = [
-      { id: asCaseNodeId('root'), kind: 'root', title: 'Root', draft: false, status: 'running' },
+    const planNodes: readonly PlanNode[] = [
+      { id: asPlanNodeId('root'), kind: 'root', title: 'Root', draft: false, status: 'running' },
       { id: cn1, kind: 'work', title: '后端开发', draft: false, status: 'running', workId: w1, folded: true },
       {
         id: cn2,
@@ -104,7 +104,7 @@ describe('collectPendingGates', () => {
         folded: true,
       },
       {
-        id: asCaseNodeId('cn_join'),
+        id: asPlanNodeId('cn_join'),
         kind: 'join',
         title: '汇合',
         draft: false,
@@ -124,10 +124,10 @@ describe('collectPendingGates', () => {
       ]),
     };
 
-    const result = collectPendingGates(caseNodes, workStatesById);
+    const result = collectPendingGates(planNodes, workStatesById);
     expect(result).toEqual([
       {
-        caseNodeId: cn1,
+        planNodeId: cn1,
         workId: w1,
         workTitle: '后端开发',
         nodeId: asNodeId('gate_b'),
@@ -136,7 +136,7 @@ describe('collectPendingGates', () => {
         subFlowRfId: buildSubFlowRfId(cn1, 'gate_b'),
       },
       {
-        caseNodeId: cn2,
+        planNodeId: cn2,
         workId: w2,
         workTitle: '前端开发',
         nodeId: asNodeId('gate_c'),
@@ -148,8 +148,8 @@ describe('collectPendingGates', () => {
   });
 
   it('returns empty array when no workStates or no awaiting gates exist', () => {
-    const cn1 = asCaseNodeId('cn_1');
-    const caseNodes: readonly CaseNode[] = [
+    const cn1 = asPlanNodeId('cn_1');
+    const planNodes: readonly PlanNode[] = [
       {
         id: cn1,
         kind: 'work',
@@ -160,6 +160,6 @@ describe('collectPendingGates', () => {
         folded: true,
       },
     ];
-    expect(collectPendingGates(caseNodes, {})).toEqual([]);
+    expect(collectPendingGates(planNodes, {})).toEqual([]);
   });
 });

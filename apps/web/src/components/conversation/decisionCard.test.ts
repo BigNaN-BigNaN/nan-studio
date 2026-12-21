@@ -1,5 +1,5 @@
 import type { AssistantDecisionOption, AssistantDecisionQuestion, Part } from '@nan-studio/protocol';
-import { asCaseId, asTurnId } from '@nan-studio/protocol';
+import { asPlanId, asTurnId } from '@nan-studio/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -123,8 +123,8 @@ describe('decisionReply helpers', () => {
     expect(opts[1]?.label).toContain('方案 B');
   });
 
-  it('unwraps Case prompt wrapper when matching historical replies', () => {
-    const wrapped = 'Case case-1 prompt:\n按方案 A 执行增量重构\nContext:\n{"nodeCount":2}';
+  it('unwraps Plan prompt wrapper when matching historical replies', () => {
+    const wrapped = 'Plan plan-1 prompt:\n按方案 A 执行增量重构\nContext:\n{"nodeCount":2}';
     expect(unwrapUserReplyText(wrapped)).toBe('按方案 A 执行增量重构');
   });
 });
@@ -223,7 +223,7 @@ describe('orchestratorPlanFormat structured request_human & compact rendering', 
           session: 'new',
           status: 'completed',
           model: 'gemini-4-neon-medium',
-          origin: { kind: 'assistant', caseId: asCaseId('case-1') },
+          origin: { kind: 'assistant', planId: asPlanId('plan-1') },
           permission: { mode: 'ask' },
           startedAtMs: 1,
           endedAtMs: 2,

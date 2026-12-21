@@ -1,8 +1,9 @@
-import type { LeaseId, WorkspaceId } from '../kernel/brand.js';
+import type { AgentId, LeaseId, RunId, WorkspaceId } from '../kernel/brand.js';
 import { asLeaseId, asWorkId, asWorkspaceId } from '../kernel/brand.js';
 import type { EventEnvelope } from '../kernel/envelope.js';
 import type { StudioError } from '../kernel/error.js';
 import { assertNever } from '../kernel/result.js';
+import type { EngineId } from '../run/state.js';
 import type { LandingStyle } from './config.js';
 import type { LeaseMount, LeaseOwner, LeaseParentRef, LeaseState } from './lease.js';
 
@@ -38,6 +39,7 @@ export type LeaseCommand =
       readonly targetBranch?: string;
       readonly repos?: readonly string[];
       readonly releaseAfter?: boolean;
+      readonly commitMessage?: string;
     }
   | {
       readonly type: 'lease.continue_landing';
@@ -48,6 +50,16 @@ export type LeaseCommand =
       readonly type: 'lease.abort_landing';
       readonly leaseId: LeaseId;
       readonly seenSeq: number;
+    }
+  | {
+      readonly type: 'lease.resolve_conflict';
+      readonly leaseId: LeaseId;
+      readonly seenSeq: number;
+      readonly agentId?: AgentId;
+      readonly runId?: RunId;
+      readonly engine?: EngineId;
+      readonly model?: string;
+      readonly prompt?: string;
     }
   | {
       readonly type: 'lease.release';
@@ -102,6 +114,7 @@ export type LeaseEvent =
         readonly style: LandingStyle;
         readonly releaseAfter: boolean;
         readonly targetBranch?: string;
+        readonly commitMessage?: string;
       };
     }
   | {
@@ -123,6 +136,18 @@ export type LeaseEvent =
   | {
       readonly type: 'landing.aborted';
       readonly payload: Record<string, never>;
+    }
+  | {
+      readonly type: 'lease.conflict_resolve_started';
+      readonly payload: {
+        readonly runId: RunId;
+        readonly agentId: AgentId;
+        readonly effectiveCwd: string;
+        readonly conflictFiles: readonly string[];
+        readonly engine?: EngineId;
+        readonly model?: string;
+        readonly prompt?: string;
+      };
     }
   | {
       readonly type: 'lease.releasing';
@@ -185,7 +210,7 @@ export function evolveLease(
     }
 
     case 'lease.mounted': {
-      const { error: _e, landing: _l, ...rest } = state;
+      const { error: _e, landing: _l, conflictResolveRunId: _cr, ...rest } = state;
       const firstRepo = ev.payload.mount.repos[0];
       const branchName = firstRepo?.branch ?? state.branchName;
       const targetBranch = state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
@@ -219,7 +244,7 @@ export function evolveLease(
     }
 
     case 'lease.synced': {
-      const { error: _e, landing: _l, ...rest } = state;
+      const { error: _e, landing: _l, conflictResolveRunId: _cr, ...rest } = state;
       const firstRepo = ev.payload.mount.repos[0];
       const branchName = firstRepo?.branch ?? state.branchName;
       const targetBranch = state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
@@ -280,15 +305,17 @@ export function evolveLease(
     }
 
     case 'landing.started': {
+      const { conflictResolveRunId: _cr, ...rest } = state;
       const nextTarget = ev.payload.targetBranch ?? state.targetBranch;
       return {
-        ...state,
+        ...rest,
         status: 'landing',
         ...(nextTarget !== undefined ? { targetBranch: nextTarget } : {}),
         landing: {
           style: ev.payload.style,
           releaseAfter: ev.payload.releaseAfter,
           ...(nextTarget !== undefined ? { targetBranch: nextTarget } : {}),
+          ...(ev.payload.commitMessage !== undefined ? { commitMessage: ev.payload.commitMessage } : {}),
           completedRepos: [],
         },
         lastSeq: envelope.seq,
@@ -338,7 +365,7 @@ export function evolveLease(
     }
 
     case 'landing.completed': {
-      const { landing: _l, error: _e, ...rest } = state;
+      const { landing: _l, error: _e, conflictResolveRunId: _cr, ...rest } = state;
       return {
         ...rest,
         status: 'mounted',
@@ -348,10 +375,23 @@ export function evolveLease(
     }
 
     case 'landing.aborted': {
-      const { landing: _l, error: _e, ...rest } = state;
+      const { landing: _l, error: _e, conflictResolveRunId: _cr, ...rest } = state;
       return {
         ...rest,
         status: 'mounted',
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'lease.conflict_resolve_started': {
+      return {
+        ...state,
+        conflictResolveRunId: ev.payload.runId,
+        landing: {
+          ...(state.landing ?? { style: 'merge', releaseAfter: false, completedRepos: [] }),
+          conflictFiles: ev.payload.conflictFiles,
+        },
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
@@ -367,7 +407,7 @@ export function evolveLease(
     }
 
     case 'lease.released': {
-      const { mount: _m, landing: _l, ...rest } = state;
+      const { mount: _m, landing: _l, conflictResolveRunId: _cr, ...rest } = state;
       return {
         ...rest,
         status: 'released',

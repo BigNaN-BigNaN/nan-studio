@@ -1,7 +1,7 @@
 import type { EventId, StreamId } from './brand.js';
 import { asStreamId } from './brand.js';
 
-export type AggregateKind = 'work' | 'run' | 'lease' | 'locks' | 'case';
+export type AggregateKind = 'work' | 'run' | 'lease' | 'locks' | 'plan';
 
 export interface EventEnvelope<T extends string = string, P = unknown> {
   readonly streamId: StreamId;
@@ -26,7 +26,7 @@ export function parseStreamId(
   if (idx <= 0) return null;
   const kind = streamId.slice(0, idx);
   const id = streamId.slice(idx + 1);
-  if (kind === 'work' || kind === 'run' || kind === 'lease' || kind === 'locks' || kind === 'case') {
+  if (kind === 'work' || kind === 'run' || kind === 'lease' || kind === 'locks' || kind === 'plan') {
     return { kind, id };
   }
   return null;

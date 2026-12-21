@@ -1,16 +1,16 @@
-import type { Attachment, CaseNode, CaseState, IdKind, IdOf } from '@nan-studio/protocol';
+import type { Attachment, IdKind, IdOf, PlanNode, PlanState } from '@nan-studio/protocol';
 import {
   asAgentId,
-  asCaseId,
-  asCaseNodeId,
   asFederatedNodeId,
+  asPlanId,
+  asPlanNodeId,
   asRunId,
   asWorkId,
   asWorkspaceId,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
-import { type CaseEffect, type CaseInput, caseDecider } from './decider.js';
+import { type PlanEffect, type PlanInput, planDecider } from './decider.js';
 
 function makeCtx(): DecideContext {
   let i = 0;
@@ -20,22 +20,22 @@ function makeCtx(): DecideContext {
   };
 }
 
-function step(state: CaseState, input: CaseInput, ctx: DecideContext): CaseState {
-  const res = caseDecider.decide(state, input, ctx);
+function step(state: PlanState, input: PlanInput, ctx: DecideContext): PlanState {
+  const res = planDecider.decide(state, input, ctx);
   if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
-  return res.value.reduce((s, e) => caseDecider.evolve(s, e), state);
+  return res.value.reduce((s, e) => planDecider.evolve(s, e), state);
 }
 
-describe('caseDecider topological tree & latches (T0)', () => {
+describe('planDecider topological tree & latches (T0)', () => {
   it('stores draft gray cards as events (A6), defaults isolation to parallel (A7), and confirms into spawn_work', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c1'),
+          type: 'plan.create',
+          planId: asPlanId('c1'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Big Feature',
           goal: 'Ship multi-branch feature',
@@ -54,8 +54,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           kind: 'work',
           title: 'Backend API',
           agentId: asAgentId('developer'),
@@ -68,8 +68,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           kind: 'work',
           title: 'Frontend UI',
           agentId: asAgentId('developer'),
@@ -87,8 +87,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.join_add',
-          caseId: s.id,
+          type: 'plan.join_add',
+          planId: s.id,
           title: 'Integrate',
           dependsOn: workBranches.map((b) => b.id),
           integrateNodeId: asFederatedNodeId('node-b'),
@@ -98,29 +98,29 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
 
     // Latch: cannot remove branch still referenced by Join
-    const rmBlocked = caseDecider.decide(
+    const rmBlocked = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: workBranches[0]!.id },
+        command: { type: 'plan.branch_remove', planId: s.id, planNodeId: workBranches[0]!.id },
       },
       ctx,
     );
     expect(rmBlocked.ok).toBe(false);
-    if (!rmBlocked.ok) expect(rmBlocked.error.code).toBe('CASE_BRANCH_REFERENCED');
+    if (!rmBlocked.ok) expect(rmBlocked.error.code).toBe('PLAN_BRANCH_REFERENCED');
 
     // Confirm drafts emits spawn_work with nodeId
-    const confRes = caseDecider.decide(
+    const confRes = planDecider.decide(
       s,
-      { source: 'command', command: { type: 'case.branch_confirm', caseId: s.id } },
+      { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id } },
       ctx,
     );
     expect(confRes.ok).toBe(true);
     if (!confRes.ok) return;
     let next = s;
     const spawnEffects = confRes.value.flatMap((ev) => {
-      next = caseDecider.evolve(next, ev);
-      return caseDecider.react(next, ev);
+      next = planDecider.evolve(next, ev);
+      return planDecider.react(next, ev);
     });
     expect(spawnEffects.filter((e) => e.kind === 'spawn_work')).toHaveLength(2);
   });
@@ -128,12 +128,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('enforces assist switches, workspace scope (AC-S4), never silent land (AC-S5), isolation latches, and wait rehydrate (AC-S2)', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c2'),
+          type: 'plan.create',
+          planId: asPlanId('c2'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Scoped',
           goal: 'G',
@@ -143,13 +143,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
 
     // Cross-workspace branch forbidden
-    const cross = caseDecider.decide(
+    const cross = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           kind: 'work',
           title: 'Escape',
           workspaceId: asWorkspaceId('ws_other'),
@@ -160,13 +160,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(cross.ok).toBe(false);
 
     // Isolation switch latches
-    const redSwitch = caseDecider.decide(
+    const redSwitch = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
-          type: 'case.set_isolation',
-          caseId: s.id,
+          type: 'plan.set_isolation',
+          planId: s.id,
           isolation: 'shared',
           hasDirtyOrLanding: 'landing_or_conflict',
         },
@@ -176,13 +176,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(redSwitch.ok).toBe(false);
     if (!redSwitch.ok) expect(redSwitch.error.code).toBe('ISOLATION_SWITCH_BLOCKED');
 
-    const yellowBlocked = caseDecider.decide(
+    const yellowBlocked = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
-          type: 'case.set_isolation',
-          caseId: s.id,
+          type: 'plan.set_isolation',
+          planId: s.id,
           isolation: 'shared',
           hasDirtyOrLanding: 'dirty_unlanded',
         },
@@ -196,8 +196,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.set_isolation',
-          caseId: s.id,
+          type: 'plan.set_isolation',
+          planId: s.id,
           isolation: 'shared',
           hasDirtyOrLanding: 'dirty_unlanded',
           confirmDiscard: true,
@@ -213,8 +213,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           kind: 'wait',
           title: 'Art delivery',
           draft: false,
@@ -223,7 +223,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       },
       ctx,
     );
-    const rehydrateEffects = caseDecider.rehydrate?.(s) ?? [];
+    const rehydrateEffects = planDecider.rehydrate?.(s) ?? [];
     expect(rehydrateEffects.some((e) => e.kind === 'schedule_wake' && e.atMs === 99999)).toBe(true);
 
     // Planner proposing suggest_land + cross-workspace spawn_work does NOT land or spawn cross-workspace
@@ -233,7 +233,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          plan: {
+          proposal: {
             summary: 'plan',
             steps: [
               { kind: 'suggest_land', leaseId: 'l1' as never },
@@ -258,8 +258,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.claim_handoff',
-          caseId: s.id,
+          type: 'plan.claim_handoff',
+          planId: s.id,
           runId: asRunId('r1'),
           draftWorkId: asWorkId('w_draft'),
           title: 'From chat',
@@ -273,12 +273,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('forbids assistant branch_remove and join_remove by default while allowing human removal (B2) and enforces mutually exclusive work unfold (M5)', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_b2'),
+          type: 'plan.create',
+          planId: asPlanId('c_b2'),
           scope: { kind: 'global' },
           title: 'Removal & Fold Test',
           goal: 'Verify B2 and M5',
@@ -291,7 +291,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Branch A', draft: true },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'Branch A', draft: true },
       },
       ctx,
     );
@@ -299,7 +299,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Branch B', draft: true },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'Branch B', draft: true },
       },
       ctx,
     );
@@ -308,15 +308,15 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const branchA = workNodes[0]!;
     const branchB = workNodes[1]!;
 
-    const findWork = (st: CaseState, id: string) =>
-      st.nodes.find((n): n is Extract<CaseNode, { kind: 'work' }> => n.id === id && n.kind === 'work');
+    const findWork = (st: PlanState, id: string) =>
+      st.nodes.find((n): n is Extract<PlanNode, { kind: 'work' }> => n.id === id && n.kind === 'work');
 
     // Unfolding A then unfolding B keeps both unfolded; folding A leaves B unfolded
     s = step(
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: branchA.id, folded: false },
+        command: { type: 'plan.branch_patch', planId: s.id, planNodeId: branchA.id, folded: false },
       },
       ctx,
     );
@@ -326,7 +326,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: branchB.id, folded: false },
+        command: { type: 'plan.branch_patch', planId: s.id, planNodeId: branchB.id, folded: false },
       },
       ctx,
     );
@@ -337,7 +337,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: branchA.id, folded: true },
+        command: { type: 'plan.branch_patch', planId: s.id, planNodeId: branchA.id, folded: true },
       },
       ctx,
     );
@@ -349,18 +349,18 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.join_add', caseId: s.id, title: 'Join A', dependsOn: [branchA.id] },
+        command: { type: 'plan.join_add', planId: s.id, title: 'Join A', dependsOn: [branchA.id] },
       },
       ctx,
     );
     const joinNode = s.nodes.find((n) => n.kind === 'join')!;
 
     // B2: assistant remove join -> FORBIDDEN
-    const assistantJoinRm = caseDecider.decide(
+    const assistantJoinRm = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'case.join_remove', caseId: s.id, caseNodeId: joinNode.id, by: 'assistant' },
+        command: { type: 'plan.join_remove', planId: s.id, planNodeId: joinNode.id, by: 'assistant' },
       },
       ctx,
     );
@@ -368,11 +368,11 @@ describe('caseDecider topological tree & latches (T0)', () => {
     if (!assistantJoinRm.ok) expect(assistantJoinRm.error.code).toBe('FORBIDDEN');
 
     // B2: assistant remove branch -> FORBIDDEN
-    const assistantBranchRm = caseDecider.decide(
+    const assistantBranchRm = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: branchB.id, by: 'assistant' },
+        command: { type: 'plan.branch_remove', planId: s.id, planNodeId: branchB.id, by: 'assistant' },
       },
       ctx,
     );
@@ -384,7 +384,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.join_remove', caseId: s.id, caseNodeId: joinNode.id, by: 'human' },
+        command: { type: 'plan.join_remove', planId: s.id, planNodeId: joinNode.id, by: 'human' },
       },
       ctx,
     );
@@ -394,24 +394,24 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: branchB.id },
+        command: { type: 'plan.branch_remove', planId: s.id, planNodeId: branchB.id },
       },
       ctx,
     );
     expect(s.nodes.some((n) => n.id === branchB.id)).toBe(false);
   });
 
-  it('stores workTypeId + execution settings on case.create, enforces latches and forbids assistant on case.set_settings, and syncs legacy fields', () => {
+  it('stores workTypeId + execution settings on plan.create, enforces latches and forbids assistant on plan.set_settings, and syncs legacy fields', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_settings'),
+          type: 'plan.create',
+          planId: asPlanId('c_settings'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
-          title: 'Bugfix Case',
+          title: 'Bugfix Plan',
           goal: 'Fix crash',
           workTypeId: 'bugfix',
           settings: {
@@ -439,13 +439,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(s.settings.extraFacets).toEqual({ severity: 'p0' });
 
     // Assistant cannot mutate execution settings directly
-    const byAssistant = caseDecider.decide(
+    const byAssistant = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
-          type: 'case.set_settings',
-          caseId: s.id,
+          type: 'plan.set_settings',
+          planId: s.id,
           settings: { lockPolicy: 'none' },
           by: 'assistant',
         },
@@ -455,14 +455,14 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(byAssistant.ok).toBe(false);
     if (!byAssistant.ok) expect(byAssistant.error.code).toBe('FORBIDDEN');
 
-    // Isolation switch through case.set_settings respects latch
-    const blockedIso = caseDecider.decide(
+    // Isolation switch through plan.set_settings respects latch
+    const blockedIso = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
-          type: 'case.set_settings',
-          caseId: s.id,
+          type: 'plan.set_settings',
+          planId: s.id,
           settings: { isolation: 'direct' },
           hasDirtyOrLanding: 'landing_or_conflict',
         },
@@ -478,8 +478,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.set_settings',
-          caseId: s.id,
+          type: 'plan.set_settings',
+          planId: s.id,
           workTypeId: 'doc-design',
           settings: {
             isolation: 'direct',
@@ -510,8 +510,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           kind: 'work',
           title: 'Write Doc',
         },
@@ -525,12 +525,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('cascade-removes dashed draft subtrees, cleans waits/blocks, and respects Join latch unless detachFromJoins', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_cascade'),
+          type: 'plan.create',
+          planId: asPlanId('c_cascade'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Cascade Remove',
           goal: 'Test draft subtree deletion',
@@ -544,7 +544,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Node A', draft: false },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'Node A', draft: false },
       },
       ctx,
     );
@@ -555,8 +555,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: nodeA.id,
           kind: 'work',
           title: 'Draft B',
@@ -572,8 +572,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: nodeB.id,
           kind: 'wait',
           title: 'Draft Wait C',
@@ -592,8 +592,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.join_add',
-          caseId: s.id,
+          type: 'plan.join_add',
+          planId: s.id,
           title: 'Draft Join',
           dependsOn: [nodeB.id],
           draft: true,
@@ -608,7 +608,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: nodeB.id },
+        command: { type: 'plan.branch_remove', planId: s.id, planNodeId: nodeB.id },
       },
       ctx,
     );
@@ -624,8 +624,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: nodeA.id,
           kind: 'work',
           title: 'Draft D',
@@ -640,8 +640,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: nodeA.id,
           kind: 'wait',
           title: 'Wait X',
@@ -657,8 +657,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.join_add',
-          caseId: s.id,
+          type: 'plan.join_add',
+          planId: s.id,
           title: 'Solid Join',
           dependsOn: [nodeA.id, nodeD.id],
           draft: false,
@@ -669,13 +669,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const solidJoin = s.nodes.find((n) => n.kind === 'join')!;
 
     // Blocked without detachFromJoins
-    const blocked = caseDecider.decide(
+    const blocked = planDecider.decide(
       s,
-      { source: 'command', command: { type: 'case.branch_remove', caseId: s.id, caseNodeId: nodeD.id } },
+      { source: 'command', command: { type: 'plan.branch_remove', planId: s.id, planNodeId: nodeD.id } },
       ctx,
     );
     expect(blocked.ok).toBe(false);
-    if (!blocked.ok) expect(blocked.error.code).toBe('CASE_BRANCH_REFERENCED');
+    if (!blocked.ok) expect(blocked.error.code).toBe('PLAN_BRANCH_REFERENCED');
 
     // Succeeds with detachFromJoins: true and cleans waitX.blocks
     s = step(
@@ -683,9 +683,9 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_remove',
-          caseId: s.id,
-          caseNodeId: nodeD.id,
+          type: 'plan.branch_remove',
+          planId: s.id,
+          planNodeId: nodeD.id,
           detachFromJoins: true,
         },
       },
@@ -701,12 +701,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('forks alternative B2 from upstream A when replacing committed B, supersedes/cancels B, prunes draft C, and supports parallel B2', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_fork'),
+          type: 'plan.create',
+          planId: asPlanId('c_fork'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Fork Alternative',
           goal: 'Fork B2 from A',
@@ -719,7 +719,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Node A', draft: false },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'Node A', draft: false },
       },
       ctx,
     );
@@ -730,8 +730,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: nodeA.id,
           kind: 'work',
           title: 'Node B',
@@ -749,7 +749,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'work.linked_status',
-          caseNodeId: nodeB.id,
+          planNodeId: nodeB.id,
           workId: asWorkId('work_b'),
           workStatus: 'running',
         },
@@ -763,8 +763,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: nodeB.id,
           kind: 'work',
           title: 'Draft C under B',
@@ -776,13 +776,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const nodeC = s.nodes.find((n) => n.title === 'Draft C under B')!;
 
     // Fork B2 replacing B
-    const forkRes = caseDecider.decide(
+    const forkRes = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
-          type: 'case.branch_fork_alternative',
-          caseId: s.id,
+          type: 'plan.branch_fork_alternative',
+          planId: s.id,
           targetNodeId: nodeB.id,
           title: 'Node B2',
           goal: 'New approach',
@@ -795,8 +795,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
     if (!forkRes.ok) return;
 
     const forkEffects = forkRes.value.flatMap((ev) => {
-      s = caseDecider.evolve(s, ev);
-      return caseDecider.react(s, ev);
+      s = planDecider.evolve(s, ev);
+      return planDecider.react(s, ev);
     });
 
     expect(forkEffects.some((e) => e.kind === 'cancel_work' && e.workId === 'work_b')).toBe(true);
@@ -815,8 +815,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: nodeA.id,
           kind: 'work',
           title: 'Node D',
@@ -831,8 +831,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_fork_alternative',
-          caseId: s.id,
+          type: 'plan.branch_fork_alternative',
+          planId: s.id,
           targetNodeId: nodeD.id,
           title: 'Node D2',
           cancelOriginal: false,
@@ -847,12 +847,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('enforces topologyEditAssist (off/propose/auto), resolves proposals, and routes anchorNodeId through planner', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_assist'),
+          type: 'plan.create',
+          planId: asPlanId('c_assist'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Assist Switch',
           goal: 'Check topologyEditAssist',
@@ -866,26 +866,26 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'Anchor A', draft: false },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'Anchor A', draft: false },
       },
       ctx,
     );
     const anchorA = s.nodes.find((n) => n.title === 'Anchor A')!;
 
     // 1. assistant.chat with anchorNodeId emits run_planner with anchorNodeId, and planner.proposed uses it
-    const chatRes = caseDecider.decide(
+    const chatRes = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'assistant.chat', caseId: s.id, text: 'Add child', anchorNodeId: anchorA.id },
+        command: { type: 'assistant.chat', planId: s.id, text: 'Add child', anchorNodeId: anchorA.id },
       },
       ctx,
     );
     expect(chatRes.ok).toBe(true);
     if (!chatRes.ok) return;
     const chatEffects = chatRes.value.flatMap((ev) => {
-      s = caseDecider.evolve(s, ev);
-      return caseDecider.react(s, ev);
+      s = planDecider.evolve(s, ev);
+      return planDecider.react(s, ev);
     });
     expect(chatEffects.some((e) => e.kind === 'run_planner' && e.anchorNodeId === anchorA.id)).toBe(true);
 
@@ -896,11 +896,11 @@ describe('caseDecider topological tree & latches (T0)', () => {
         signal: {
           type: 'planner.proposed',
           anchorNodeId: anchorA.id,
-          plan: {
+          proposal: {
             summary: 'Add child under A & try remove A',
             steps: [
               { kind: 'propose_branch', title: 'Child Draft', goal: 'Do child' },
-              { kind: 'propose_remove_node', caseNodeId: anchorA.id, reason: 'Off should ignore' },
+              { kind: 'propose_remove_node', planNodeId: anchorA.id, reason: 'Off should ignore' },
             ],
           },
         },
@@ -916,7 +916,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.set_assist', caseId: s.id, topologyEditAssist: 'propose' },
+        command: { type: 'plan.set_assist', planId: s.id, topologyEditAssist: 'propose' },
       },
       ctx,
     );
@@ -926,18 +926,18 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          plan: {
+          proposal: {
             summary: 'Propose patch and fork',
             steps: [
               {
                 kind: 'propose_patch_node',
-                caseNodeId: childDraft.id,
+                planNodeId: childDraft.id,
                 title: 'Child Renamed',
                 reason: 'Clarify',
               },
               {
                 kind: 'propose_fork_alternative',
-                caseNodeId: anchorA.id,
+                planNodeId: anchorA.id,
                 title: 'Anchor A2',
                 cancelOriginal: false,
               },
@@ -955,7 +955,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.proposal_resolve', caseId: s.id, caseNodeId: childDraft.id, action: 'accept' },
+        command: { type: 'plan.proposal_resolve', planId: s.id, planNodeId: childDraft.id, action: 'accept' },
       },
       ctx,
     );
@@ -966,7 +966,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.proposal_resolve', caseId: s.id, caseNodeId: anchorA.id, action: 'dismiss' },
+        command: { type: 'plan.proposal_resolve', planId: s.id, planNodeId: anchorA.id, action: 'dismiss' },
       },
       ctx,
     );
@@ -975,7 +975,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
     // 3. topologyEditAssist = auto lets assistant remove draft directly, while committed node removal still proposes
     s = step(
       s,
-      { source: 'command', command: { type: 'case.set_assist', caseId: s.id, topologyEditAssist: 'auto' } },
+      { source: 'command', command: { type: 'plan.set_assist', planId: s.id, topologyEditAssist: 'auto' } },
       ctx,
     );
     s = step(
@@ -984,11 +984,11 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          plan: {
+          proposal: {
             summary: 'Auto delete draft & propose delete committed',
             steps: [
-              { kind: 'propose_remove_node', caseNodeId: childDraft.id },
-              { kind: 'propose_remove_node', caseNodeId: anchorA.id, reason: 'Needs human check' },
+              { kind: 'propose_remove_node', planNodeId: childDraft.id },
+              { kind: 'propose_remove_node', planNodeId: anchorA.id, reason: 'Needs human check' },
             ],
           },
         },
@@ -1000,15 +1000,15 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(s.nodes.find((n) => n.id === anchorA.id)?.pendingProposal?.kind).toBe('remove');
   });
 
-  it('supports reparenting via case.branch_patch while rejecting cycles, and wait blocks editing', () => {
+  it('supports reparenting via plan.branch_patch while rejecting cycles, and wait blocks editing', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_reparent'),
+          type: 'plan.create',
+          planId: asPlanId('c_reparent'),
           scope: { kind: 'global' },
           title: 'Reparent & Wait Blocks',
           goal: 'Check reparenting',
@@ -1020,7 +1020,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'W1', draft: true },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'W1', draft: true },
       },
       ctx,
     );
@@ -1028,7 +1028,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'work', title: 'W2', draft: true },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'W2', draft: true },
       },
       ctx,
     );
@@ -1036,7 +1036,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_add', caseId: s.id, kind: 'wait', title: 'Wait1', draft: true },
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'wait', title: 'Wait1', draft: true },
       },
       ctx,
     );
@@ -1049,18 +1049,18 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: w2.id, parentNodeId: w1.id },
+        command: { type: 'plan.branch_patch', planId: s.id, planNodeId: w2.id, parentNodeId: w1.id },
       },
       ctx,
     );
     expect(s.edges.some((e) => e.from === w1.id && e.to === w2.id)).toBe(true);
 
     // Reparenting W1 under W2 must reject cycle
-    const cyc = caseDecider.decide(
+    const cyc = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_patch', caseId: s.id, caseNodeId: w1.id, parentNodeId: w2.id },
+        command: { type: 'plan.branch_patch', planId: s.id, planNodeId: w1.id, parentNodeId: w2.id },
       },
       ctx,
     );
@@ -1073,10 +1073,10 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_patch',
-          caseId: s.id,
-          caseNodeId: wait1.id,
-          blocks: [w2.id, asCaseNodeId('missing')],
+          type: 'plan.branch_patch',
+          planId: s.id,
+          planNodeId: wait1.id,
+          blocks: [w2.id, asPlanNodeId('missing')],
         },
       },
       ctx,
@@ -1085,15 +1085,15 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(updatedWait?.kind === 'wait' ? updatedWait.blocks : []).toEqual([w2.id]);
   });
 
-  it('binds Lite Flow flowId on Case work branches and handles orchestrator draft_lite_flow with workspace ACL', () => {
+  it('binds Lite Flow flowId on Plan work branches and handles orchestrator draft_lite_flow with workspace ACL', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_lite_bind'),
+          type: 'plan.create',
+          planId: asPlanId('c_lite_bind'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Lite Bind',
           goal: 'Bind Lite Flow template',
@@ -1108,8 +1108,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           kind: 'work',
           title: 'Run Feature Flow',
           goal: 'Implement feature',
@@ -1122,19 +1122,19 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const workNode = s.nodes.find((n) => n.title === 'Run Feature Flow')!;
     expect(workNode.kind === 'work' ? workNode.flowId : undefined).toBe('dev-review');
 
-    const confirmRes = caseDecider.decide(
+    const confirmRes = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'case.branch_confirm', caseId: s.id, caseNodeIds: [workNode.id] },
+        command: { type: 'plan.branch_confirm', planId: s.id, planNodeIds: [workNode.id] },
       },
       ctx,
     );
     expect(confirmRes.ok).toBe(true);
     if (!confirmRes.ok) return;
     const effects = confirmRes.value.flatMap((ev) => {
-      s = caseDecider.evolve(s, ev);
-      return caseDecider.react(s, ev);
+      s = planDecider.evolve(s, ev);
+      return planDecider.react(s, ev);
     });
     const spawnEff = effects.find((e) => e.kind === 'spawn_work');
     expect(spawnEff?.kind === 'spawn_work' ? spawnEff.flowId : undefined).toBe('dev-review');
@@ -1147,7 +1147,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          plan: {
+          proposal: {
             summary: 'Propose lite flows',
             steps: [
               {
@@ -1190,16 +1190,16 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.flow_draft_resolve', caseId: s.id, draftId, action: 'accept' },
+        command: { type: 'plan.flow_draft_resolve', planId: s.id, draftId, action: 'accept' },
       },
       ctx,
     );
     expect(s.pendingFlowDrafts?.length).toBe(0);
 
-    // case.update_meta works even after case.close and preserves updatedAtMs
+    // plan.update_meta works even after plan.close and preserves updatedAtMs
     const closed = step(
       s,
-      { source: 'command', command: { type: 'case.close', caseId: s.id, status: 'done' } },
+      { source: 'command', command: { type: 'plan.close', planId: s.id, status: 'done' } },
       ctx,
     );
     const prevUpdated = closed.updatedAtMs;
@@ -1208,34 +1208,34 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.update_meta',
-          caseId: closed.id,
-          title: 'New Case Title',
+          type: 'plan.update_meta',
+          planId: closed.id,
+          title: 'New Plan Title',
           pinned: true,
           tags: ['架构', '发布'],
         },
       },
       { ...ctx, nowMs: prevUpdated + 4000 },
     );
-    expect(updated.brief.title).toBe('New Case Title');
-    expect(updated.nodes.find((n) => n.kind === 'root')?.title).toBe('New Case Title');
+    expect(updated.brief.title).toBe('New Plan Title');
+    expect(updated.nodes.find((n) => n.kind === 'root')?.title).toBe('New Plan Title');
     expect(updated.pinned).toBe(true);
     expect(updated.pinnedAtMs).toBe(prevUpdated + 4000);
     expect(updated.tags).toEqual(['架构', '发布']);
     expect(updated.updatedAtMs).toBe(prevUpdated);
   });
 
-  it('forwards images through assistant.chat into case.timeline_appended and run_planner effect', () => {
+  it('forwards images through assistant.chat into plan.timeline_appended and run_planner effect', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_images'),
+          type: 'plan.create',
+          planId: asPlanId('c_images'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
-          title: 'Image Chat Case',
+          title: 'Image Chat Plan',
           goal: 'Plan from screenshot',
         },
       },
@@ -1249,13 +1249,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
       },
     ];
 
-    const res = caseDecider.decide(
+    const res = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
           type: 'assistant.chat',
-          caseId: s.id,
+          planId: s.id,
           text: '按截图拆分模块',
           images,
         },
@@ -1266,8 +1266,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
     if (!res.ok) return;
 
     const effects = res.value.flatMap((ev) => {
-      s = caseDecider.evolve(s, ev);
-      return caseDecider.react(s, ev);
+      s = planDecider.evolve(s, ev);
+      return planDecider.react(s, ev);
     });
 
     const lastEntry = s.timeline[s.timeline.length - 1];
@@ -1286,12 +1286,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('resolves same-turn tempId in propose_branch + propose_join, strips dangling dependsOn, and waits for merged before firing Join', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_tempid_join'),
+          type: 'plan.create',
+          planId: asPlanId('c_tempid_join'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: '10-Branch Polish',
           goal: 'Parallel polish + overall delivery',
@@ -1306,7 +1306,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          plan: {
+          proposal: {
             summary: 'Split 2 branches and wire join via tempId',
             steps: [
               { kind: 'propose_branch', tempId: 'b1', title: 'Part 1', goal: 'Edit header' },
@@ -1317,7 +1317,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
                 dependsOn: ['b1' as never, 'b2' as never, 'nonexistent' as never],
               },
               { kind: 'request_human', prompt: '请确认上述 2 个分支草稿' },
-              { kind: 'suggest_land', caseNodeId: 'b1' as never, reason: '待全部完成后合回 main' },
+              { kind: 'suggest_land', planNodeId: 'b1' as never, reason: '待全部完成后合回 main' },
             ],
           },
         },
@@ -1347,9 +1347,9 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_confirm',
-          caseId: s.id,
-          caseNodeIds: [b1.id, b2.id, joinNode.id],
+          type: 'plan.branch_confirm',
+          planId: s.id,
+          planNodeIds: [b1.id, b2.id, joinNode.id],
         },
       },
       ctx,
@@ -1362,7 +1362,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'work.linked_status',
-          caseNodeId: b1.id,
+          planNodeId: b1.id,
           workId: asWorkId('w1'),
           workStatus: 'completed',
           mergeStatus: 'queued',
@@ -1370,13 +1370,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
       },
       ctx,
     );
-    const res2Queued = caseDecider.decide(
+    const res2Queued = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'work.linked_status',
-          caseNodeId: b2.id,
+          planNodeId: b2.id,
           workId: asWorkId('w2'),
           workStatus: 'completed',
           mergeStatus: 'queued',
@@ -1386,8 +1386,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
     expect(res2Queued.ok).toBe(true);
     if (!res2Queued.ok) return;
-    expect(res2Queued.value.some((e) => e.type === 'case.branch_confirmed')).toBe(false);
-    for (const ev of res2Queued.value) s = caseDecider.evolve(s, ev);
+    expect(res2Queued.value.some((e) => e.type === 'plan.branch_confirmed')).toBe(false);
+    for (const ev of res2Queued.value) s = planDecider.evolve(s, ev);
 
     // b1 merges first -> still waiting on b2
     s = step(
@@ -1396,7 +1396,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'work.merge_status',
-          caseNodeId: b1.id,
+          planNodeId: b1.id,
           workId: asWorkId('w1'),
           mergeStatus: 'merged',
           targetBranch: 'plan/c_tempid_join',
@@ -1406,13 +1406,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
 
     // b2 finishes merging -> Join completes as a pure sync barrier without spawning CLI!
-    const res2Merged = caseDecider.decide(
+    const res2Merged = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'work.merge_status',
-          caseNodeId: b2.id,
+          planNodeId: b2.id,
           workId: asWorkId('w2'),
           mergeStatus: 'merged',
           targetBranch: 'plan/c_tempid_join',
@@ -1425,13 +1425,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(
       res2Merged.value.some(
         (e) =>
-          e.type === 'case.join_completed' &&
-          (e.payload as { readonly caseNodeId?: string }).caseNodeId === joinNode.id,
+          e.type === 'plan.join_completed' &&
+          (e.payload as { readonly planNodeId?: string }).planNodeId === joinNode.id,
       ),
     ).toBe(true);
     for (const ev of res2Merged.value) {
-      s = caseDecider.evolve(s, ev);
-      const effs = caseDecider.react(s, ev);
+      s = planDecider.evolve(s, ev);
+      const effs = planDecider.react(s, ev);
       expect(effs.some((ef) => (ef as { kind: string }).kind === 'spawn_integration_work')).toBe(false);
     }
     const doneJoin = s.nodes.find((n) => n.id === joinNode.id);
@@ -1442,12 +1442,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('orchestrates [Work A, Work B] -> Join -> Land Gate -> target_direct Release Work', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_land_release'),
+          type: 'plan.create',
+          planId: asPlanId('c_land_release'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'v0.1.6 研发到发布',
           goal: '并行开发 -> 捆扎 -> 合入 main -> 发布',
@@ -1462,8 +1462,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: rootId,
           kind: 'work',
           title: '功能 A',
@@ -1477,8 +1477,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: rootId,
           kind: 'work',
           title: '功能 B',
@@ -1496,8 +1496,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.join_add',
-          caseId: s.id,
+          type: 'plan.join_add',
+          planId: s.id,
           title: '捆扎汇总',
           dependsOn: [wA.id, wB.id],
           draft: true,
@@ -1512,8 +1512,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: joinNode.id,
           kind: 'land',
           title: '合入 main',
@@ -1532,8 +1532,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: landNode.id,
           kind: 'work',
           title: '自动发版 v0.1.6',
@@ -1547,20 +1547,20 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const releaseNode = s.nodes.find((n) => n.kind === 'work' && n.title === '自动发版 v0.1.6')!;
 
     // Confirm all drafts -> ONLY wA & wB should spawn; releaseNode must wait behind Land Gate
-    const confirmRes = caseDecider.decide(
+    const confirmRes = planDecider.decide(
       s,
-      { source: 'command', command: { type: 'case.branch_confirm', caseId: s.id } },
+      { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id } },
       ctx,
     );
     expect(confirmRes.ok).toBe(true);
     if (!confirmRes.ok) return;
-    const confirmEffects: CaseEffect[] = [];
+    const confirmEffects: PlanEffect[] = [];
     for (const ev of confirmRes.value) {
-      s = caseDecider.evolve(s, ev);
-      confirmEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      confirmEffects.push(...planDecider.react(s, ev));
     }
     const initialSpawns = confirmEffects.filter((e) => e.kind === 'spawn_work');
-    expect(initialSpawns.map((e) => e.caseNodeId)).toEqual([wA.id, wB.id]);
+    expect(initialSpawns.map((e) => e.planNodeId)).toEqual([wA.id, wB.id]);
 
     // Complete & merge wA and wB -> Join auto-completes and Land Gate transitions to awaiting_approval + preflight_land
     s = step(
@@ -1569,7 +1569,7 @@ describe('caseDecider topological tree & latches (T0)', () => {
         source: 'signal',
         signal: {
           type: 'work.linked_status',
-          caseNodeId: wA.id,
+          planNodeId: wA.id,
           workId: asWorkId('w_a'),
           workStatus: 'completed',
           deliverySummary: 'A 已完成',
@@ -1578,13 +1578,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
       },
       ctx,
     );
-    const bDoneRes = caseDecider.decide(
+    const bDoneRes = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'work.linked_status',
-          caseNodeId: wB.id,
+          planNodeId: wB.id,
           workId: asWorkId('w_b'),
           workStatus: 'completed',
           deliverySummary: 'B 已完成',
@@ -1595,50 +1595,50 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
     expect(bDoneRes.ok).toBe(true);
     if (!bDoneRes.ok) return;
-    const bDoneEffects: CaseEffect[] = [];
+    const bDoneEffects: PlanEffect[] = [];
     for (const ev of bDoneRes.value) {
-      s = caseDecider.evolve(s, ev);
-      bDoneEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      bDoneEffects.push(...planDecider.react(s, ev));
     }
     expect(s.nodes.find((n) => n.id === joinNode.id)?.status).toBe('completed');
     expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('awaiting_approval');
-    expect(bDoneEffects.some((e) => e.kind === 'preflight_land' && e.caseNodeId === landNode.id)).toBe(true);
+    expect(bDoneEffects.some((e) => e.kind === 'preflight_land' && e.planNodeId === landNode.id)).toBe(true);
     expect(bDoneEffects.some((e) => e.kind === 'spawn_work')).toBe(false);
 
     // Approve Land Gate -> emits execute_land
-    const approveRes = caseDecider.decide(
+    const approveRes = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'case.land_approve', caseId: s.id, caseNodeId: landNode.id },
+        command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id },
       },
       ctx,
     );
     expect(approveRes.ok).toBe(true);
     if (!approveRes.ok) return;
-    const approveEffects: CaseEffect[] = [];
+    const approveEffects: PlanEffect[] = [];
     for (const ev of approveRes.value) {
-      s = caseDecider.evolve(s, ev);
-      approveEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      approveEffects.push(...planDecider.react(s, ev));
     }
     expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('running');
     expect(approveEffects).toEqual([
       expect.objectContaining({
         kind: 'execute_land',
-        caseNodeId: landNode.id,
+        planNodeId: landNode.id,
         style: 'merge',
         releaseAfter: true,
       }),
     ]);
 
     // If landing fails -> stays awaiting_approval and does NOT spawn release work
-    const failRes = caseDecider.decide(
+    const failRes = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'land.failed',
-          caseNodeId: landNode.id,
+          planNodeId: landNode.id,
           errorCode: 'LANDING_BLOCKED_DIRTY',
           errorMessage: 'main has uncommitted changes',
         },
@@ -1648,8 +1648,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
     expect(failRes.ok).toBe(true);
     if (!failRes.ok) return;
     for (const ev of failRes.value) {
-      s = caseDecider.evolve(s, ev);
-      expect(caseDecider.react(s, ev)).toEqual([]);
+      s = planDecider.evolve(s, ev);
+      expect(planDecider.react(s, ev)).toEqual([]);
     }
     expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('awaiting_approval');
 
@@ -1658,35 +1658,35 @@ describe('caseDecider topological tree & latches (T0)', () => {
       s,
       {
         source: 'command',
-        command: { type: 'case.land_approve', caseId: s.id, caseNodeId: landNode.id },
+        command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id },
       },
       ctx,
     );
-    const landedRes = caseDecider.decide(
+    const landedRes = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'land.completed',
-          caseNodeId: landNode.id,
+          planNodeId: landNode.id,
           targetBranch: 'main',
-          sourceBranch: 'case/c_land_release',
+          sourceBranch: 'plan/c_land_release',
         },
       },
       ctx,
     );
     expect(landedRes.ok).toBe(true);
     if (!landedRes.ok) return;
-    const landedEffects: CaseEffect[] = [];
+    const landedEffects: PlanEffect[] = [];
     for (const ev of landedRes.value) {
-      s = caseDecider.evolve(s, ev);
-      landedEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      landedEffects.push(...planDecider.react(s, ev));
     }
     expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('completed');
     const relSpawn = landedEffects.find((e) => e.kind === 'spawn_work');
     expect(relSpawn).toMatchObject({
       kind: 'spawn_work',
-      caseNodeId: releaseNode.id,
+      planNodeId: releaseNode.id,
       executionMode: 'target_direct',
     });
   });
@@ -1694,12 +1694,12 @@ describe('caseDecider topological tree & latches (T0)', () => {
   it('waits for parent work node completion and auto-merge before spawning chained child work nodes', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_chain_works'),
+          type: 'plan.create',
+          planId: asPlanId('c_chain_works'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Sequential Work Chain',
           goal: 'Ensure child work waits for parent work to finish and merge',
@@ -1716,8 +1716,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: rootId,
           kind: 'work',
           title: 'Work A',
@@ -1733,8 +1733,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: workA.id,
           kind: 'work',
           title: 'Work B',
@@ -1750,8 +1750,8 @@ describe('caseDecider topological tree & latches (T0)', () => {
       {
         source: 'command',
         command: {
-          type: 'case.branch_add',
-          caseId: s.id,
+          type: 'plan.branch_add',
+          planId: s.id,
           parentNodeId: workB.id,
           kind: 'work',
           title: 'Work C',
@@ -1763,31 +1763,31 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const workC = s.nodes.find((n) => n.title === 'Work C')!;
 
     // Confirm all three at once -> ONLY Work A should spawn; Work B and Work C must wait
-    const confirmRes = caseDecider.decide(
+    const confirmRes = planDecider.decide(
       s,
-      { source: 'command', command: { type: 'case.branch_confirm', caseId: s.id } },
+      { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id } },
       ctx,
     );
     expect(confirmRes.ok).toBe(true);
     if (!confirmRes.ok) return;
-    const confirmEffects: CaseEffect[] = [];
+    const confirmEffects: PlanEffect[] = [];
     for (const ev of confirmRes.value) {
-      s = caseDecider.evolve(s, ev);
-      confirmEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      confirmEffects.push(...planDecider.react(s, ev));
     }
-    const initialSpawns = confirmEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId);
+    const initialSpawns = confirmEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId);
     expect(initialSpawns).toEqual([workA.id]);
     expect(s.nodes.find((n) => n.id === workB.id)?.status).toBe('pending');
     expect(s.nodes.find((n) => n.id === workC.id)?.status).toBe('pending');
 
     // Work A completes but auto-merge is queued -> Work B MUST still wait
-    const aQueuedRes = caseDecider.decide(
+    const aQueuedRes = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'work.linked_status',
-          caseNodeId: workA.id,
+          planNodeId: workA.id,
           workId: asWorkId('w_a'),
           workStatus: 'completed',
           mergeStatus: 'queued',
@@ -1798,50 +1798,50 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
     expect(aQueuedRes.ok).toBe(true);
     if (!aQueuedRes.ok) return;
-    const aQueuedEffects: CaseEffect[] = [];
+    const aQueuedEffects: PlanEffect[] = [];
     for (const ev of aQueuedRes.value) {
-      s = caseDecider.evolve(s, ev);
-      aQueuedEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      aQueuedEffects.push(...planDecider.react(s, ev));
     }
     expect(aQueuedEffects.filter((e) => e.kind === 'spawn_work')).toEqual([]);
     expect(s.nodes.find((n) => n.id === workB.id)?.status).toBe('pending');
 
     // Work A finishes merging -> Work B wakes up and spawns; Work C still waits
-    const aMergedRes = caseDecider.decide(
+    const aMergedRes = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'work.merge_status',
-          caseNodeId: workA.id,
+          planNodeId: workA.id,
           workId: asWorkId('w_a'),
           mergeStatus: 'merged',
-          targetBranch: 'case/c_chain_works',
+          targetBranch: 'plan/c_chain_works',
         },
       },
       ctx,
     );
     expect(aMergedRes.ok).toBe(true);
     if (!aMergedRes.ok) return;
-    const aMergedEffects: CaseEffect[] = [];
+    const aMergedEffects: PlanEffect[] = [];
     for (const ev of aMergedRes.value) {
-      s = caseDecider.evolve(s, ev);
-      aMergedEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      aMergedEffects.push(...planDecider.react(s, ev));
     }
-    expect(aMergedEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([
+    expect(aMergedEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId)).toEqual([
       workB.id,
     ]);
     expect(s.nodes.find((n) => n.id === workB.id)?.status).toBe('running');
     expect(s.nodes.find((n) => n.id === workC.id)?.status).toBe('pending');
 
     // Work B completes without auto-merge -> Work C immediately wakes up and spawns
-    const bDoneRes = caseDecider.decide(
+    const bDoneRes = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'work.linked_status',
-          caseNodeId: workB.id,
+          planNodeId: workB.id,
           workId: asWorkId('w_b'),
           workStatus: 'completed',
           deliverySummary: 'Work B done',
@@ -1851,24 +1851,24 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
     expect(bDoneRes.ok).toBe(true);
     if (!bDoneRes.ok) return;
-    const bDoneEffects: CaseEffect[] = [];
+    const bDoneEffects: PlanEffect[] = [];
     for (const ev of bDoneRes.value) {
-      s = caseDecider.evolve(s, ev);
-      bDoneEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      bDoneEffects.push(...planDecider.react(s, ev));
     }
-    expect(bDoneEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([workC.id]);
+    expect(bDoneEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId)).toEqual([workC.id]);
     expect(s.nodes.find((n) => n.id === workC.id)?.status).toBe('running');
   });
 
   it('blocks auto-mode planner chained branches until parent completes and unblocks on reparent to ready parent', () => {
     const ctx = makeCtx();
     let s = step(
-      caseDecider.initial,
+      planDecider.initial,
       {
         source: 'command',
         command: {
-          type: 'case.create',
-          caseId: asCaseId('c_auto_chain'),
+          type: 'plan.create',
+          planId: asPlanId('c_auto_chain'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Auto Chain',
           goal: 'Planner auto chain',
@@ -1880,13 +1880,13 @@ describe('caseDecider topological tree & latches (T0)', () => {
     const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
 
     // Planner proposes b1 -> b2 in auto mode: only b1 spawns immediately
-    const planRes = caseDecider.decide(
+    const planRes = planDecider.decide(
       s,
       {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          plan: {
+          proposal: {
             summary: 'Chain b1 -> b2',
             steps: [
               { kind: 'propose_branch', tempId: 'b1', title: 'Step 1', goal: 'First' },
@@ -1905,25 +1905,25 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
     expect(planRes.ok).toBe(true);
     if (!planRes.ok) return;
-    const planEffects: CaseEffect[] = [];
+    const planEffects: PlanEffect[] = [];
     for (const ev of planRes.value) {
-      s = caseDecider.evolve(s, ev);
-      planEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      planEffects.push(...planDecider.react(s, ev));
     }
     const b1 = s.nodes.find((n) => n.title === 'Step 1')!;
     const b2 = s.nodes.find((n) => n.title === 'Step 2')!;
-    expect(planEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([b1.id]);
+    expect(planEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId)).toEqual([b1.id]);
     expect(b2.status).toBe('pending');
 
     // Reparenting pending b2 to root immediately unblocks and spawns b2
-    const reparentRes = caseDecider.decide(
+    const reparentRes = planDecider.decide(
       s,
       {
         source: 'command',
         command: {
-          type: 'case.branch_patch',
-          caseId: s.id,
-          caseNodeId: b2.id,
+          type: 'plan.branch_patch',
+          planId: s.id,
+          planNodeId: b2.id,
           parentNodeId: rootId,
         },
       },
@@ -1931,12 +1931,233 @@ describe('caseDecider topological tree & latches (T0)', () => {
     );
     expect(reparentRes.ok).toBe(true);
     if (!reparentRes.ok) return;
-    const reparentEffects: CaseEffect[] = [];
+    const reparentEffects: PlanEffect[] = [];
     for (const ev of reparentRes.value) {
-      s = caseDecider.evolve(s, ev);
-      reparentEffects.push(...caseDecider.react(s, ev));
+      s = planDecider.evolve(s, ev);
+      reparentEffects.push(...planDecider.react(s, ev));
     }
-    expect(reparentEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.caseNodeId)).toEqual([b2.id]);
+    expect(reparentEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId)).toEqual([b2.id]);
     expect(s.nodes.find((n) => n.id === b2.id)?.status).toBe('running');
+  });
+
+  it('guards anchored sub-node planner.proposed against mutating existing nodes or mounting outside anchor subtree even when topologyEditAssist is auto', () => {
+    const ctx = makeCtx();
+    let s = step(
+      planDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.create',
+          planId: asPlanId('c_anchor_guard'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Anchor Guard',
+          goal: 'Ensure anchored sub-node cannot mutate sibling or root',
+          settings: {
+            branchAssist: 'propose',
+            joinAssist: 'propose',
+            topologyEditAssist: 'auto',
+          },
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'Anchor Node', draft: false },
+      },
+      ctx,
+    );
+    const anchorNode = s.nodes.find((n) => n.title === 'Anchor Node')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_add', planId: s.id, kind: 'work', title: 'Sibling Node', draft: true },
+      },
+      ctx,
+    );
+    const siblingNode = s.nodes.find((n) => n.title === 'Sibling Node')!;
+
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: anchorNode.id,
+          proposal: {
+            summary: 'Mixed valid downward and unauthorized steps',
+            steps: [
+              { kind: 'propose_branch', tempId: 'c1', title: 'Downstream 1', goal: 'Attached to anchor' },
+              {
+                kind: 'propose_branch',
+                tempId: 'c2',
+                title: 'Downstream 2',
+                goal: 'Explicit anchor parent',
+                parentNodeId: anchorNode.id,
+              },
+              {
+                kind: 'propose_branch',
+                tempId: 'c3',
+                title: 'Chained Downstream 3',
+                goal: 'Attached to c1',
+                parentNodeId: 'c1' as never,
+              },
+              {
+                kind: 'propose_branch',
+                tempId: 'bad_b',
+                title: 'Unauthorized Root Child',
+                goal: 'Should be blocked',
+                parentNodeId: rootId,
+              },
+              {
+                kind: 'propose_branch',
+                title: 'Unauthorized Sibling Child',
+                goal: 'Should be blocked',
+                parentNodeId: siblingNode.id,
+              },
+              {
+                kind: 'propose_branch',
+                title: 'Unauthorized Missing Temp Parent',
+                goal: 'Should be blocked because bad_b was rejected',
+                parentNodeId: 'bad_b' as never,
+              },
+              {
+                kind: 'propose_join',
+                title: 'Downstream Join',
+                dependsOn: ['c2' as never, 'c3' as never],
+              },
+              {
+                kind: 'propose_join',
+                title: 'Cross-Branch Join',
+                dependsOn: ['c1' as never, siblingNode.id],
+              },
+              {
+                kind: 'arm_wait',
+                wait: { waitId: 'w_ok', label: 'Wait Under Anchor', reason: 'Verify', status: 'armed' },
+              },
+              {
+                kind: 'arm_wait',
+                wait: { waitId: 'w_bad', label: 'Wait Under Sibling', reason: 'Hijack', status: 'armed' },
+                parentNodeId: siblingNode.id,
+              },
+              { kind: 'propose_patch_node', planNodeId: siblingNode.id, title: 'Hijacked Sibling' },
+              { kind: 'propose_remove_node', planNodeId: siblingNode.id },
+              { kind: 'propose_fork_alternative', planNodeId: anchorNode.id, title: 'Hijack Fork' },
+              { kind: 'reply', markdown: 'Anchored reply kept' },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+
+    const d1 = s.nodes.find((n) => n.title === 'Downstream 1')!;
+    const d2 = s.nodes.find((n) => n.title === 'Downstream 2')!;
+    const d3 = s.nodes.find((n) => n.title === 'Chained Downstream 3')!;
+    const joinOk = s.nodes.find((n) => n.title === 'Downstream Join')!;
+    const waitOk = s.nodes.find((n) => n.title === 'Wait Under Anchor')!;
+    expect(d1).toBeDefined();
+    expect(d2).toBeDefined();
+    expect(d3).toBeDefined();
+    expect(joinOk).toBeDefined();
+    expect(waitOk).toBeDefined();
+
+    // Edges attach strictly inside anchorNode subtree
+    expect(s.edges.some((e) => e.from === anchorNode.id && e.to === d1.id)).toBe(true);
+    expect(s.edges.some((e) => e.from === anchorNode.id && e.to === d2.id)).toBe(true);
+    expect(s.edges.some((e) => e.from === d1.id && e.to === d3.id)).toBe(true);
+    expect(s.edges.some((e) => e.from === anchorNode.id && e.to === waitOk.id)).toBe(true);
+
+    // Blocked steps produced zero nodes/proposals/mutations
+    expect(s.nodes.some((n) => n.title === 'Unauthorized Root Child')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Unauthorized Sibling Child')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Unauthorized Missing Temp Parent')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Cross-Branch Join')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Wait Under Sibling')).toBe(false);
+    expect(s.nodes.some((n) => n.title === 'Hijack Fork')).toBe(false);
+    expect(s.nodes.find((n) => n.id === siblingNode.id)?.title).toBe('Sibling Node');
+    expect(s.nodes.find((n) => n.id === siblingNode.id)?.pendingProposal).toBeUndefined();
+    expect(s.nodes.find((n) => n.id === anchorNode.id)?.pendingProposal).toBeUndefined();
+    expect(s.timeline.some((e) => e.kind === 'note' && e.text === 'Anchored reply kept')).toBe(true);
+
+    // Missing/deleted anchorNodeId blocks topology mutation fallback to root
+    const nodeCountBefore = s.nodes.length;
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: 'deleted_node_id' as never,
+          proposal: {
+            summary: 'Missing anchor fallback guard',
+            steps: [{ kind: 'propose_branch', title: 'Should Not Attach To Root', goal: 'Blocked' }],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.length).toBe(nodeCountBefore);
+  });
+
+  it('defaults land node landingStyle and plan.land_approve style to squash', () => {
+    const ctx = makeCtx();
+    let s = step(
+      planDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.create',
+          planId: asPlanId('c_land_squash'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Default Squash Plan',
+          goal: 'Verify default squash landing style',
+          canvasIsolation: 'parallel',
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: rootId,
+          kind: 'land',
+          title: '合入 main',
+          targetBranch: 'main',
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const landNode = s.nodes.find((n) => n.kind === 'land')!;
+    expect(landNode.kind === 'land' ? landNode.landingStyle : undefined).toBe('squash');
+
+    const approveRes = planDecider.decide(
+      s,
+      { source: 'command', command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id } },
+      ctx,
+    );
+    expect(approveRes.ok).toBe(true);
+    if (!approveRes.ok) return;
+    s = planDecider.evolve(s, approveRes.value[0]!);
+    const effects = planDecider.react(s, approveRes.value[0]!);
+    expect(effects).toEqual([
+      expect.objectContaining({
+        kind: 'execute_land',
+        planNodeId: landNode.id,
+        style: 'squash',
+      }),
+    ]);
   });
 });

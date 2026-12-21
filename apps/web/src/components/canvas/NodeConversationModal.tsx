@@ -32,7 +32,7 @@ export interface NodeConversationModalProps {
   readonly parentBranch?: string | null;
   readonly decisionChain?: readonly DecisionChainItem[];
   readonly initialTab?: 'conversation' | 'diff';
-  readonly caseNodeActions?: {
+  readonly planNodeActions?: {
     readonly onAnchorToAssistant?: () => void;
     readonly onForkAlternative?: () => void;
   };
@@ -63,7 +63,7 @@ export function NodeConversationModal({
   parentBranch = null,
   decisionChain = [],
   initialTab = 'conversation',
-  caseNodeActions,
+  planNodeActions,
   onDecisionMade,
   onLeaseMounted,
   onClose,
@@ -351,13 +351,13 @@ export function NodeConversationModal({
                 </button>
               </div>
             )}
-            {caseNodeActions?.onAnchorToAssistant && (
-              <button type="button" onClick={caseNodeActions.onAnchorToAssistant}>
+            {planNodeActions?.onAnchorToAssistant && (
+              <button type="button" onClick={planNodeActions.onAnchorToAssistant}>
                 锚定给助理
               </button>
             )}
-            {caseNodeActions?.onForkAlternative && (
-              <button type="button" onClick={caseNodeActions.onForkAlternative}>
+            {planNodeActions?.onForkAlternative && (
+              <button type="button" onClick={planNodeActions.onForkAlternative}>
                 换路 B2 / 归档
               </button>
             )}

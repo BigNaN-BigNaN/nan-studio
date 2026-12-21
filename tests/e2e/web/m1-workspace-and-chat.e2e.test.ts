@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import { asCaseId, asNodeId, asWorkId, asWorkspaceId, type ServerInfo } from '@nan-studio/protocol';
+import { asNodeId, asPlanId, asWorkId, asWorkspaceId, type ServerInfo } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { type Browser, chromium } from 'playwright';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -478,7 +478,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await srv.kill();
   }, 60_000);
 
-  it('supports unified task sidebar (chat/work/case stages, excludes child works), workspace alias, inline meta tracking, and sidebar settings filters', async () => {
+  it('supports unified task sidebar (chat/work/plan stages, excludes child works), workspace alias, inline meta tracking, and sidebar settings filters', async () => {
     const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
     sandboxes.push(sb);
     const repoDir = await sb.createGitRepo('sidebar-repo', {
@@ -522,7 +522,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       );
     }
 
-    // Seed a completed standalone work, plus a Case with a child work (child work must stay excluded from sidebar)
+    // Seed a completed standalone work, plus a Plan with a child work (child work must stay excluded from sidebar)
     const doneWorkId = asWorkId('work-done');
     await client.dispatch({
       type: 'work.create',
@@ -550,25 +550,25 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       await new Promise((r) => setTimeout(r, 100));
     }
 
-    const childCaseId = asCaseId('case-with-child');
+    const childPlanId = asPlanId('plan-with-child');
     await client.dispatch({
-      type: 'case.create',
-      caseId: childCaseId,
+      type: 'plan.create',
+      planId: childPlanId,
       scope: { kind: 'workspace', workspaceId: wsId },
       title: '含子工作规划图',
       goal: 'Verify child work is excluded from sidebar',
     });
     await client.dispatch({
-      type: 'case.branch_add',
-      caseId: childCaseId,
+      type: 'plan.branch_add',
+      planId: childPlanId,
       kind: 'work',
       title: '子工作不应出现在侧栏',
-      goal: 'Child work inside case',
+      goal: 'Child work inside plan',
       draft: false,
     });
     let childWorkId: ReturnType<typeof asWorkId> | undefined;
     for (let i = 0; i < 30; i++) {
-      const cRes = await client.getCase(childCaseId);
+      const cRes = await client.getPlan(childPlanId);
       const wn = cRes.ok ? cRes.value.nodes.find((n) => n.kind === 'work' && n.workId) : undefined;
       if (wn?.workId) {
         childWorkId = wn.workId;
@@ -586,20 +586,20 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('nav-work').click();
     await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
 
-    // Child work inside a Case must NEVER appear in the sidebar (even though it exists in listWorks)
+    // Child work inside a Plan must NEVER appear in the sidebar (even though it exists in listWorks)
     const worksRes = await client.listWorks();
     expect(worksRes.ok).toBe(true);
     if (worksRes.ok && childWorkId) {
       const childSummary = worksRes.value.find((w) => w.id === childWorkId);
-      expect(childSummary?.caseId).toBe(childCaseId);
+      expect(childSummary?.planId).toBe(childPlanId);
       expect(await page.getByTestId(`sidebar-task-work-${childWorkId}`).count()).toBe(0);
     }
     // Completed unpinned work is hidden by default (showCompleted=false)
     expect(await page.getByTestId(`sidebar-task-work-${doneWorkId}`).count()).toBe(0);
     // Status grouping mode displays workspace alias on task line 2
-    expect(await page.getByTestId(`sidebar-task-case-${childCaseId}`).textContent()).toContain('支付中台');
+    expect(await page.getByTestId(`sidebar-task-plan-${childPlanId}`).textContent()).toContain('支付中台');
 
-    // Create Chat, standalone Work, and Case via unified LaunchTaskModal
+    // Create Chat, standalone Work, and Plan via unified LaunchTaskModal
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-mode-chat').click();
@@ -620,15 +620,15 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('launch-mode-case').click();
+    await page.getByTestId('launch-mode-plan').click();
     await page.getByTestId('launch-title-input').fill('新规划图任务');
-    await page.getByTestId('launch-case-goal-input').fill('Plan multi-branch case');
+    await page.getByTestId('launch-plan-goal-input').fill('Plan multi-branch workflow');
     await page.getByTestId('launch-submit-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
     await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
 
-    // Clicking back on chat item renders ChatView; clicking Case renders RuntimeCanvasShell
+    // Clicking back on chat item renders ChatView; clicking Plan renders RuntimeCanvasShell
     const chatRow = page.locator('[data-testid^="sidebar-task-chat-"]').first();
     await chatRow.click();
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });

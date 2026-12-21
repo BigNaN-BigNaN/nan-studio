@@ -1,4 +1,4 @@
-import { asCaseId, asRunId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
+import { asPlanId, asRunId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { UnifiedTaskItem } from '../studio/taskSidebarModel.js';
 import { partitionHomeTasks } from './overviewModel.js';
@@ -8,9 +8,9 @@ describe('overviewModel', () => {
     const ws1 = asWorkspaceId('ws-1');
     const items: readonly UnifiedTaskItem[] = [
       {
-        kind: 'case',
-        id: asCaseId('c-wait-pinned'),
-        key: 'case:c-wait-pinned',
+        kind: 'plan',
+        id: asPlanId('c-wait-pinned'),
+        key: 'plan:c-wait-pinned',
         title: '待确认且置顶的规划',
         workspaceId: ws1,
         pinned: true,
@@ -55,9 +55,9 @@ describe('overviewModel', () => {
         summary: {} as never,
       },
       {
-        kind: 'case',
-        id: asCaseId('c-pinned-newer'),
-        key: 'case:c-pinned-newer',
+        kind: 'plan',
+        id: asPlanId('c-pinned-newer'),
+        key: 'plan:c-pinned-newer',
         title: '更新置顶的规划',
         workspaceId: ws1,
         pinned: true,
@@ -89,9 +89,9 @@ describe('overviewModel', () => {
 
     const { waitingItems, focusItems } = partitionHomeTasks(items);
 
-    expect(waitingItems.map((i) => i.key)).toEqual(['case:c-wait-pinned']);
+    expect(waitingItems.map((i) => i.key)).toEqual(['plan:c-wait-pinned']);
     expect(focusItems.map((i) => i.key)).toEqual([
-      'case:c-pinned-newer',
+      'plan:c-pinned-newer',
       'chat:r-pinned-history',
       'work:w-active',
     ]);

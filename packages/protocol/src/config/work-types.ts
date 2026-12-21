@@ -223,7 +223,7 @@ export const ASSISTANT_SLOT_META: readonly {
     defaultPrefix: '## 锚定规划上下文',
   },
   {
-    key: 'caseBrief',
+    key: 'planBrief',
     label: '工作摘要（Brief）',
     description: '当前工作规划图的标题、目标与约束条件',
     defaultPrefix: '## 当前工作摘要（Brief）',
@@ -254,7 +254,7 @@ export interface PromptTraceItem {
 }
 
 export interface AssistantPromptPreview {
-  readonly caseId?: string;
+  readonly planId?: string;
   readonly workTypeId: string;
   readonly snapshot: FacetSnapshot;
   readonly systemPrompt: string;
@@ -267,7 +267,7 @@ export interface AssistantPromptPreview {
 
 export interface AssistantPromptPreviewRequest {
   readonly interactionMode?: AssistantInteractionMode;
-  readonly caseId?: string;
+  readonly planId?: string;
   readonly anchorNodeId?: string;
   readonly workspaceId?: WorkspaceId;
   readonly workTypeId?: string;

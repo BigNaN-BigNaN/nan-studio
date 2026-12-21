@@ -27,6 +27,8 @@ import {
   useNodesState,
 } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
+import { useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import {
   createElkInstance,
   type EdgeRoute,
@@ -57,10 +59,10 @@ export interface LiteFlowCanvasProps {
   readonly diagnostics?: readonly ClientFlowDiagnostic[];
   readonly onSelectNode?: (nodeId: string | null) => void;
   readonly onDoubleClickNode?: (nodeId: string) => void;
-  readonly showDoubleClickHint?: boolean;
   readonly onSelectEdge?: (edgeId: string | null) => void;
   readonly onPositionsChange?: (next: Readonly<Record<string, FlowPoint>>) => void;
   readonly onConnect?: (fromId: string, toId: string, kind: 'forward' | 'reject') => void;
+  readonly onDeleteNode?: (nodeId: string) => void;
   readonly onDeleteEdge?: (edgeId: string) => void;
   readonly onQuickAdd?: (kind: 'task' | 'parallel' | 'fork' | 'join' | 'gate') => void;
   readonly onAutoLayout?: () => void;
@@ -119,7 +121,6 @@ interface LfRfNodeData extends Record<string, unknown> {
   readonly ctxCount: number;
   readonly hasError: boolean;
   readonly hasWarning: boolean;
-  readonly showDoubleClickHint: boolean;
 }
 
 interface LfRfEdgeData extends Record<string, unknown> {
@@ -135,18 +136,7 @@ function getBoxDefaults(kind: string): { readonly width: number; readonly height
 }
 
 function LiteFlowRfNode({ data, selected }: NodeProps<Node<LfRfNodeData>>) {
-  const {
-    node,
-    editable,
-    status,
-    attempt,
-    agentLabel,
-    continueFrom,
-    ctxCount,
-    hasError,
-    hasWarning,
-    showDoubleClickHint,
-  } = data;
+  const { node, editable, status, attempt, agentLabel, continueFrom, ctxCount, hasError, hasWarning } = data;
   const isGate = node.kind === 'gate';
 
   return (
@@ -155,6 +145,9 @@ function LiteFlowRfNode({ data, selected }: NodeProps<Node<LfRfNodeData>>) {
       data-testid={`lf-node-${node.id}`}
       data-kind={node.kind}
       data-status={status ?? 'idle'}
+      data-cm-type="flow-node"
+      data-cm-node-id={node.id}
+      data-cm-editable={editable ? 'true' : 'false'}
       className={`lf-node-card lf-rf-card ${selected ? 'selected' : ''} ${hasError ? 'has-error' : hasWarning ? 'has-warn' : ''}`}
     >
       {node.kind !== 'start' && (
@@ -204,9 +197,6 @@ function LiteFlowRfNode({ data, selected }: NodeProps<Node<LfRfNodeData>>) {
         {ctxCount > 0 && <span className="lf-tag">上下文:{ctxCount}</span>}
         {attempt !== undefined && attempt > 0 && <span className="lf-tag">第 {attempt} 轮</span>}
         {hasError && <span className="lf-tag err">有错误</span>}
-        {showDoubleClickHint && (node.kind === 'task' || node.kind === 'gate') && (
-          <span className="node-dblclick-hint">双击查看对话</span>
-        )}
       </div>
 
       {node.kind !== 'end' && !isGate && (
@@ -275,6 +265,8 @@ function LiteFlowOrthogonalEdge({
         {label ? (
           <EdgeLabelRenderer>
             <div
+              data-cm-type="flow-edge"
+              data-cm-edge-id={id}
               className={`lf-edge-label lf-rf-edge-label ${isBack ? 'reject' : ''} ${selected ? 'selected' : ''}`}
               style={
                 lb
@@ -317,6 +309,8 @@ function LiteFlowOrthogonalEdge({
       {label ? (
         <EdgeLabelRenderer>
           <div
+            data-cm-type="flow-edge"
+            data-cm-edge-id={id}
             className={`lf-edge-label lf-rf-edge-label ${isBack ? 'reject' : ''} ${selected ? 'selected' : ''}`}
             style={{ transform: `translate(-50%, -50%) translate(${midX}px, ${midY}px)` }}
           >
@@ -367,10 +361,10 @@ export function LiteFlowCanvas({
   diagnostics = EMPTY_DIAGNOSTICS,
   onSelectNode,
   onDoubleClickNode,
-  showDoubleClickHint = false,
   onSelectEdge,
   onPositionsChange,
   onConnect,
+  onDeleteNode,
   onDeleteEdge,
   onQuickAdd,
   onAutoLayout,
@@ -504,7 +498,6 @@ export function LiteFlowCanvas({
             ctxCount,
             hasError,
             hasWarning,
-            showDoubleClickHint,
           },
         };
       });
@@ -567,7 +560,6 @@ export function LiteFlowCanvas({
       selectedNodeId,
       selectedEdgeId,
       editable,
-      showDoubleClickHint,
     ],
   );
 
@@ -662,52 +654,124 @@ export function LiteFlowCanvas({
     [editable, onConnect],
   );
 
-  const selectedEdgeObj = useMemo(
-    () => graphInputs.gEdges.find((e) => e.id === selectedEdgeId) ?? null,
-    [graphInputs.gEdges, selectedEdgeId],
-  );
+  useRegisterContextMenuProvider('lite-flow-canvas', (req) => {
+    if (req.target.kind === 'flow-pane') {
+      const items: ContextMenuItem[] = [];
+      if (editable && req.target.editable) {
+        items.push(
+          {
+            kind: 'item',
+            id: 'lf-add-task',
+            label: '+ 任务节点',
+            onSelect: () => onQuickAdd?.('task'),
+          },
+          {
+            kind: 'item',
+            id: 'lf-add-parallel',
+            label: '+ 并行分支',
+            onSelect: () => onQuickAdd?.('parallel'),
+          },
+          {
+            kind: 'item',
+            id: 'lf-add-join',
+            label: '+ 汇合收口',
+            onSelect: () => onQuickAdd?.('join'),
+          },
+          {
+            kind: 'item',
+            id: 'lf-add-gate',
+            label: '+ 人工 Gate',
+            onSelect: () => onQuickAdd?.('gate'),
+          },
+          { kind: 'separator', id: 'lf-pane-sep' },
+        );
+      }
+      items.push(
+        {
+          kind: 'item',
+          id: 'lf-auto-layout',
+          label: '自动整理布局',
+          onSelect: () => {
+            onAutoLayout?.();
+            void runElkLayout(true);
+          },
+        },
+        {
+          kind: 'item',
+          id: 'lf-fit-view',
+          label: '适应画布',
+          onSelect: () => {
+            rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 });
+          },
+        },
+      );
+      return items;
+    }
+
+    if (req.target.kind === 'flow-node') {
+      const { nodeId, editable: targetEditable } = req.target;
+      const targetNode = nodes.find((n) => n.id === nodeId);
+      if (!targetNode) return null;
+      if (editable && targetEditable) {
+        const items: ContextMenuItem[] = [
+          {
+            kind: 'item',
+            id: 'lf-node-edit',
+            label: '编辑节点属性',
+            onSelect: () => {
+              onSelectEdge?.(null);
+              onSelectNode?.(targetNode.id);
+            },
+          },
+        ];
+        if (targetNode.kind !== 'start' && targetNode.kind !== 'end' && onDeleteNode) {
+          items.push({
+            kind: 'item',
+            id: 'lf-node-delete',
+            label: '删除节点',
+            danger: true,
+            onSelect: () => onDeleteNode(targetNode.id),
+          });
+        }
+        return items;
+      }
+      if ((targetNode.kind === 'task' || targetNode.kind === 'gate') && onDoubleClickNode) {
+        return [
+          {
+            kind: 'item',
+            id: 'lf-node-view-conv',
+            label: '查看步骤对话',
+            onSelect: () => onDoubleClickNode(targetNode.id),
+          },
+        ];
+      }
+      return null;
+    }
+
+    if (req.target.kind === 'flow-edge') {
+      if (editable && req.target.editable && onDeleteEdge) {
+        const edgeId = req.target.edgeId;
+        return [
+          {
+            kind: 'item',
+            id: 'lf-edge-delete',
+            label: '删除此连线',
+            danger: true,
+            onSelect: () => onDeleteEdge(edgeId),
+          },
+        ];
+      }
+      return null;
+    }
+
+    return null;
+  });
 
   return (
     <div className="lf-canvas-root" data-testid="lite-flow-canvas">
       <div className="lf-canvas-toolbar" data-testid="lite-flow-toolbar">
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} />
         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          {editable && (
-            <>
-              <button type="button" data-testid="lf-add-task-btn" onClick={() => onQuickAdd?.('task')}>
-                + 任务节点
-              </button>
-              <button
-                type="button"
-                data-testid="lf-add-parallel-btn"
-                onClick={() => onQuickAdd?.('parallel')}
-              >
-                + 并行分支
-              </button>
-              <button type="button" data-testid="lf-add-join-btn" onClick={() => onQuickAdd?.('join')}>
-                + 汇合收口
-              </button>
-              <button type="button" data-testid="lf-add-gate-btn" onClick={() => onQuickAdd?.('gate')}>
-                + 人工 Gate
-              </button>
-            </>
-          )}
-        </div>
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          {showDoubleClickHint && (
-            <span className="muted canvas-interaction-hint" data-testid="work-canvas-interaction-hint">
-              单击选中 · 双击节点查看对话
-            </span>
-          )}
-          {editable && selectedEdgeObj && onDeleteEdge && (
-            <button
-              type="button"
-              className="danger"
-              data-testid="lf-delete-edge-btn"
-              onClick={() => onDeleteEdge(selectedEdgeObj.id)}
-            >
-              删除选中连线 ({selectedEdgeObj.source} → {selectedEdgeObj.target})
-            </button>
-          )}
           <button
             type="button"
             data-testid="lf-auto-layout-btn"
@@ -728,7 +792,7 @@ export function LiteFlowCanvas({
         </div>
       </div>
 
-      <div className="lf-rf-stage">
+      <div className="lf-rf-stage" data-cm-type="flow-pane" data-cm-editable={editable ? 'true' : 'false'}>
         <ReactFlow<Node<LfRfNodeData>, Edge<LfRfEdgeData>>
           nodes={rfNodes}
           edges={rfEdges}

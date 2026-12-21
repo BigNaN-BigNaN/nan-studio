@@ -1,9 +1,9 @@
 import type { Attachment, BlobRef } from '../kernel/blob.js';
 import type {
   AgentId,
-  CaseId,
   LeaseId,
   NodeId,
+  PlanId,
   RequestId,
   RunId,
   TurnId,
@@ -123,9 +123,9 @@ export interface EngineStatus {
 
 export type RunOrigin =
   | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId }
-  | { readonly kind: 'lease'; readonly leaseId: LeaseId }
+  | { readonly kind: 'lease'; readonly leaseId: LeaseId; readonly agentId?: AgentId }
   | { readonly kind: 'chat'; readonly agentId: AgentId; readonly workspaceId: WorkspaceId }
-  | { readonly kind: 'assistant'; readonly caseId: CaseId; readonly agentId: AgentId };
+  | { readonly kind: 'assistant'; readonly planId: PlanId; readonly agentId: AgentId };
 
 export interface RunConfig {
   readonly engine: EngineId;
@@ -167,9 +167,9 @@ export interface TokenUsage {
 
 export type TurnOrigin =
   | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId; readonly attempt: number }
-  | { readonly kind: 'lease'; readonly leaseId: LeaseId }
+  | { readonly kind: 'lease'; readonly leaseId: LeaseId; readonly agentId?: AgentId }
   | { readonly kind: 'chat' }
-  | { readonly kind: 'assistant'; readonly caseId: CaseId };
+  | { readonly kind: 'assistant'; readonly planId: PlanId };
 
 export interface TurnRecord {
   readonly turnId: TurnId;
@@ -260,8 +260,8 @@ export type InboxItem =
   | {
       readonly kind: 'wait';
       readonly id: string;
-      readonly caseId: string;
-      readonly caseNodeId: string;
+      readonly planId: string;
+      readonly planNodeId: string;
       readonly label: string;
       readonly reason: string;
       readonly createdAtMs: number;
@@ -269,8 +269,8 @@ export type InboxItem =
   | {
       readonly kind: 'draft';
       readonly id: string;
-      readonly caseId: string;
-      readonly caseNodeId: string;
+      readonly planId: string;
+      readonly planNodeId: string;
       readonly title: string;
       readonly createdAtMs: number;
     };

@@ -1,12 +1,12 @@
 import type {
   AnyEnvelope,
   BlobRef,
-  CaseId,
   ConfigKind,
   DispatchAck,
   FederatedCommand,
   FederatedNodeId,
   HelloResponse,
+  PlanId,
   RunId,
   StreamFrame,
   StreamId,
@@ -15,6 +15,7 @@ import type {
   WsServerFrame,
 } from '@nan-studio/protocol';
 import {
+  asAgentId,
   asEventId,
   asFederatedNodeId,
   asLeaseId,
@@ -607,7 +608,7 @@ describe('RemoteStudioClient', () => {
     const workId = asWorkId('w_1');
     const runId = 'r_1' as RunId;
     const leaseId = asLeaseId('l_1');
-    const caseId = 'c_1' as CaseId;
+    const planId = 'p_1' as PlanId;
     const turnId = asTurnId('t_1');
     const streamId = asStreamId('work:w_1');
     const wsId = asWorkspaceId('ws_1');
@@ -619,8 +620,8 @@ describe('RemoteStudioClient', () => {
     await client.listRuns();
     await client.getLease(leaseId);
     await client.listLeases();
-    await client.getCase(caseId);
-    await client.listCases();
+    await client.getPlan(planId);
+    await client.listPlans();
     await client.getTranscript(turnId);
     await client.getInbox();
     await client.getStreamEvents(streamId, 5);
@@ -669,6 +670,7 @@ describe('RemoteStudioClient', () => {
     await client.getCliJob('job_1');
     await client.sendCliJobInput('job_1', 'https://cb');
     await client.cancelCliJob('job_1');
+    await client.resolveLeaseConflict(leaseId, { agentId: asAgentId('coder') });
 
     const endpoints = calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`);
     expect(endpoints).toEqual([
@@ -678,8 +680,8 @@ describe('RemoteStudioClient', () => {
       'GET /api/runs',
       'GET /api/leases/l_1',
       'GET /api/leases',
-      'GET /api/cases/c_1',
-      'GET /api/cases',
+      'GET /api/plans/p_1',
+      'GET /api/plans',
       'GET /api/turns/t_1/transcript',
       'GET /api/inbox',
       'GET /api/streams/work%3Aw_1/events?afterSeq=5',
@@ -714,6 +716,7 @@ describe('RemoteStudioClient', () => {
       'GET /api/cli-jobs/job_1',
       'POST /api/cli-jobs/job_1/input',
       'POST /api/cli-jobs/job_1/cancel',
+      'POST /api/leases/l_1/resolve-conflict',
     ]);
 
     const putCall = calls.find((c) => c.method === 'PUT');

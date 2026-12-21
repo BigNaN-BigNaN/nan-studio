@@ -1,4 +1,4 @@
-import { asCaseId, asNodeId, asWorkId, ok } from '@nan-studio/protocol';
+import { asNodeId, asPlanId, asWorkId, ok } from '@nan-studio/protocol';
 import type { ParsedArgs } from '../args.js';
 import { connectClient, type ResolvedTarget } from '../connect.js';
 import { emitResult } from '../output.js';
@@ -15,14 +15,14 @@ export async function runDemoCommand(
   try {
     const suffix = Date.now().toString(36);
     const workId = asWorkId(`demo-work-${suffix}`);
-    const caseId = asCaseId(`demo-case-${suffix}`);
+    const planId = asPlanId(`demo-plan-${suffix}`);
 
     const cRes = await client.dispatch({
-      type: 'case.create',
-      caseId,
+      type: 'plan.create',
+      planId,
       scope: { kind: 'global' },
-      title: 'Demo Case Topology',
-      goal: 'Demonstrate live topological Case + simulated Work',
+      title: 'Demo Plan Topology',
+      goal: 'Demonstrate live topological Plan + simulated Work',
     });
     if (!cRes.ok) return emitResult('demo', cRes, json);
 
@@ -44,9 +44,9 @@ export async function runDemoCommand(
     await client.dispatch({ type: 'work.start', workId });
     return emitResult(
       'demo',
-      ok({ caseId, workId }),
+      ok({ planId, workId }),
       json,
-      (v) => `Created demo case=${v.caseId} and started work=${v.workId}`,
+      (v) => `Created demo plan=${v.planId} and started work=${v.workId}`,
     );
   } finally {
     client.dispose();

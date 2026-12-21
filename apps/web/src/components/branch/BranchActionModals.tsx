@@ -11,7 +11,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { IconAlertTriangle, IconGitBranch, IconLock } from '../Icons.js';
 
 export function makeSuggestedBranchName(owner: LeaseOwner): string {
-  const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.caseId;
+  const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.planId;
   const prefixRegex = new RegExp(`^${owner.kind}[_-]?`, 'i');
   const stripped = rawId.replace(prefixRegex, '');
   const slug = (stripped || rawId).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch';
@@ -130,7 +130,7 @@ export function BranchCreateModal({
           <div className="row" style={{ gap: 8 }}>
             <IconGitBranch />
             <strong style={{ fontSize: 15 }}>
-              {owner.kind === 'case' ? '拉取规划图工作分支' : '拉取工作分支'}
+              {owner.kind === 'plan' ? '拉取规划图工作分支' : '拉取工作分支'}
             </strong>
           </div>
           <button type="button" onClick={onClose}>
@@ -226,6 +226,8 @@ export function BranchMergeModal({ open, lease, onMerged, onClose }: BranchMerge
   const { client, dispatchResult } = useStudio();
   const [branches, setBranches] = useState<readonly WorkspaceBranchInfo[]>([]);
   const [selectedTarget, setSelectedTarget] = useState<string>(lease.targetBranch ?? 'main');
+  const [mergeStyle, setMergeStyle] = useState<'squash' | 'merge'>('squash');
+  const [commitMessage, setCommitMessage] = useState('');
   const [updatingTarget, setUpdatingTarget] = useState(false);
   const [merging, setMerging] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -236,6 +238,8 @@ export function BranchMergeModal({ open, lease, onMerged, onClose }: BranchMerge
   useEffect(() => {
     if (!open) return;
     setSelectedTarget(lease.targetBranch ?? lease.parentBranch ?? 'main');
+    setMergeStyle('squash');
+    setCommitMessage('');
     setErrorMsg(null);
     if (isLocked) {
       setBranches([]);
@@ -302,13 +306,15 @@ export function BranchMergeModal({ open, lease, onMerged, onClose }: BranchMerge
     try {
       const latest = await client.getLease(lease.id);
       const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
+      const trimmedMessage = commitMessage.trim();
       const res = await dispatchResult({
         type: 'lease.land',
         leaseId: lease.id,
         seenSeq,
-        style: 'merge',
+        style: mergeStyle,
         releaseAfter: true,
         ...(selectedTarget ? { targetBranch: selectedTarget } : {}),
+        ...(trimmedMessage ? { commitMessage: trimmedMessage } : {}),
       });
       if (!res.ok) {
         setErrorMsg(res.error.message);
@@ -379,12 +385,53 @@ export function BranchMergeModal({ open, lease, onMerged, onClose }: BranchMerge
           )}
         </div>
 
+        <div className="col" style={{ gap: 6 }}>
+          <span className="muted">合并方式</span>
+          <div className="nan-seg" style={{ flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`nan-seg-btn${mergeStyle === 'squash' ? ' active' : ''}`}
+              data-testid="branch-merge-style-squash"
+              aria-pressed={mergeStyle === 'squash'}
+              disabled={merging}
+              onClick={() => setMergeStyle('squash')}
+            >
+              压缩合并（推荐）
+            </button>
+            <button
+              type="button"
+              className={`nan-seg-btn${mergeStyle === 'merge' ? ' active' : ''}`}
+              data-testid="branch-merge-style-merge"
+              aria-pressed={mergeStyle === 'merge'}
+              disabled={merging}
+              onClick={() => setMergeStyle('merge')}
+            >
+              保留分支合并
+            </button>
+          </div>
+        </div>
+
+        <label className="col" style={{ gap: 4 }}>
+          <span className="muted">提交说明（可选）</span>
+          <textarea
+            data-testid="branch-merge-commit-message"
+            rows={3}
+            value={commitMessage}
+            disabled={merging}
+            onChange={(e) => setCommitMessage(e.target.value)}
+            placeholder="留空将根据任务标题、有效提交与变更文件自动生成"
+          />
+        </label>
+
         <div className="notice-banner" data-testid="branch-merge-policy-notice">
           <div className="col" style={{ gap: 4 }}>
-            <strong>普通 Merge 合并并自动清理工作分支</strong>
+            <strong>
+              {mergeStyle === 'squash' ? '压缩合并并自动清理工作分支' : '保留分支提交记录并自动清理工作分支'}
+            </strong>
             <span className="muted" style={{ fontSize: 12 }}>
-              将使用普通 git merge（保留完整提交记录）把「{sourceBranch}」合并到「{selectedTarget}
-              」，合并成功后自动清理对应的 worktree 目录并删除临时工作分支。
+              {mergeStyle === 'squash'
+                ? `将「${sourceBranch}」上的改动压缩为单个提交合并到「${selectedTarget}」，合并成功后自动清理对应的 worktree 目录并删除临时工作分支。`
+                : `将使用 git merge（保留完整提交记录）把「${sourceBranch}」合并到「${selectedTarget}」，合并成功后自动清理对应的 worktree 目录并删除临时工作分支。`}
             </span>
           </div>
         </div>

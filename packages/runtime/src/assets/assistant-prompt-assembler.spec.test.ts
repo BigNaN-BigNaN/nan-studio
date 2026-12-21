@@ -82,7 +82,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     });
     const parallelWt = snap.workTypesById.get('code-feature')?.config;
     const rootRes = assembleAssistantPrompt({
-      caseId: 'c1',
+      planId: 'c1',
       workTypeId: 'code-feature',
       ...(parallelWt ? { workType: parallelWt } : {}),
       snapshot: rootFacet,
@@ -99,6 +99,8 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(rootRes.systemPrompt).toContain('propose_branch');
     expect(rootRes.systemPrompt).toContain('tempId');
     expect(rootRes.systemPrompt).toContain('最高红线（严禁亲自干活）');
+    expect(rootRes.systemPrompt).toContain('define_subagent');
+    expect(rootRes.systemPrompt).toContain('invoke_subagent');
     expect(rootRes.systemPrompt).toContain('尚未配置业务执行智能体');
     expect(rootRes.systemPrompt).toContain('Feature X');
     expect(rootRes.systemPrompt).not.toContain('Unrelated WS');
@@ -132,7 +134,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     });
     const researchWt = snap.workTypesById.get('research')?.config;
     const researchRes = assembleAssistantPrompt({
-      caseId: 'c1',
+      planId: 'c1',
       workTypeId: 'research',
       ...(researchWt ? { workType: researchWt } : {}),
       snapshot: researchFacet,
@@ -145,24 +147,35 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(researchRes.systemPrompt).toContain('build');
     expect(researchRes.systemPrompt).not.toContain('propose_branch');
 
-    // 3. plan_node mode (scoped child work node session with merge conflict)
+    // 3. plan_node mode (scoped child work node session with merge conflict + roster + anchor constraint)
     const nodeSlots = buildAssistantRuntimeSlots(
       snap,
       { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
       undefined,
-      { interactionMode: 'plan_node', cwd: `${wsRoot}/.worktrees/node_4` },
+      { interactionMode: 'plan_node', branchAssist: 'propose', cwd: `${wsRoot}/.worktrees/node_4` },
     );
     const nodeFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-1' },
       workTypeId: 'code-feature',
+      settings: {
+        isolation: 'parallel',
+        lockPolicy: 'advisory',
+        requiredLocks: [],
+        landingMode: 'merge_local',
+        gatePolicy: 'required',
+        branchAssist: 'propose',
+        joinAssist: 'propose',
+        topologyEditAssist: 'auto',
+        autoConfirmDrafts: false,
+      },
       brief: { title: 'Feature X', goal: 'Polish 10 UI areas', revision: 1 },
       anchorNode: {
-        id: 'case_node_4',
+        id: 'plan_node_4',
         kind: 'work',
         title: '卡片密度收敛',
         status: 'completed',
         draft: false,
-        goal: '仅修改 CaseTopologyCanvas.tsx 卡片内边距',
+        goal: '仅修改 PlanTopologyCanvas.tsx 卡片内边距',
         stepProgress: '2/2',
         mergeStatus: 'conflict',
         mergeConflictFiles: ['apps/web/src/styles.css'],
@@ -173,8 +186,9 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       },
     });
     expect(nodeFacet.facets['interactionMode']).toBe('plan_node');
+    expect(nodeFacet.facets['topologyEditAssist']).toBe('off');
     const nodeRes = assembleAssistantPrompt({
-      caseId: 'c1',
+      planId: 'c1',
       workTypeId: 'code-feature',
       ...(parallelWt ? { workType: parallelWt } : {}),
       snapshot: nodeFacet,
@@ -183,14 +197,61 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     const nodeHits = new Set(nodeRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
     expect(nodeHits.has('plan.node-focus')).toBe(true);
     expect(nodeHits.has('slot.plan-context')).toBe(true);
+    expect(nodeHits.has('slot.roster')).toBe(true);
     expect(nodeHits.has('plan.root-protocol')).toBe(false);
     expect(nodeHits.has('chat.qa-and-ns-spec')).toBe(false);
-    expect(nodeHits.has('slot.roster')).toBe(false);
     expect(nodeHits.has('worktype.worktype-code-feature')).toBe(false);
     expect(nodeRes.systemPrompt).toContain('卡片密度收敛');
     expect(nodeRes.systemPrompt).toContain('只读顾问边界');
+    expect(nodeRes.systemPrompt).toContain('define_subagent');
+    expect(nodeRes.systemPrompt).toContain('invoke_subagent');
+    expect(nodeRes.systemPrompt).toContain('branchAssist=propose');
+    expect(nodeRes.systemPrompt).toContain('锚点向下追加约束');
+    expect(nodeRes.systemPrompt).toContain('plan_node_4');
     expect(nodeRes.systemPrompt).toContain('apps/web/src/styles.css');
-    expect(nodeRes.totalChars).toBeLessThan(1000);
+    expect(nodeRes.totalChars).toBeLessThan(2300);
+
+    // 3b. plan_node with branchAssist=off prunes roster and blocks proposing branches
+    const nodeOffSlots = buildAssistantRuntimeSlots(
+      snap,
+      { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      undefined,
+      { interactionMode: 'plan_node', branchAssist: 'off', cwd: `${wsRoot}/.worktrees/node_4` },
+    );
+    const nodeOffFacet = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'ws-1' },
+      workTypeId: 'code-feature',
+      settings: {
+        isolation: 'parallel',
+        lockPolicy: 'advisory',
+        requiredLocks: [],
+        landingMode: 'merge_local',
+        gatePolicy: 'required',
+        branchAssist: 'off',
+        joinAssist: 'off',
+        autoConfirmDrafts: false,
+      },
+      anchorNode: {
+        id: 'plan_node_4',
+        kind: 'work',
+        title: '卡片密度收敛',
+        status: 'completed',
+        draft: false,
+      },
+      extraSlots: {
+        workspaceContext: nodeOffSlots.workspaceContext,
+        roster: nodeOffSlots.roster,
+      },
+    });
+    const nodeOffRes = assembleAssistantPrompt({
+      planId: 'c1',
+      workTypeId: 'code-feature',
+      snapshot: nodeOffFacet,
+      configSnapshot: snap,
+    });
+    const nodeOffHits = new Set(nodeOffRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
+    expect(nodeOffHits.has('slot.roster')).toBe(false);
+    expect(nodeOffRes.systemPrompt).toContain('branchAssist=off');
 
     // 4. chat mode (workbench single-chat: zero canvas pollution + real engine status)
     const chatSlots = buildAssistantRuntimeSlots(
@@ -307,7 +368,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
 
     const codeWt = snap.workTypesById.get('code-feature')?.config;
     const res = assembleAssistantPrompt({
-      caseId: 'c-ov',
+      planId: 'c-ov',
       workTypeId: 'code-feature',
       ...(codeWt ? { workType: codeWt } : {}),
       snapshot: facetSnap,
@@ -359,7 +420,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       },
       gitContext: {
         currentBranch: 'main',
-        caseBranch: 'case/mxsigvng',
+        planBranch: 'plan/mxsigvng',
         targetBranch: 'main',
         executionMode: 'target_direct',
         ahead: 2,
@@ -368,14 +429,14 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       },
     });
     const gitNodeRes = assembleAssistantPrompt({
-      caseId: 'c-ov',
+      planId: 'c-ov',
       workTypeId: 'code-feature',
       ...(codeWt ? { workType: codeWt } : {}),
       snapshot: gitFacet,
       configSnapshot: snap,
       workspacePath: wsRoot,
     });
-    expect(gitNodeRes.systemPrompt).toContain('case/mxsigvng');
+    expect(gitNodeRes.systemPrompt).toContain('plan/mxsigvng');
     expect(gitNodeRes.systemPrompt).toContain('target_direct');
     expect(gitNodeRes.systemPrompt).toContain('修复弹窗遮挡');
   });

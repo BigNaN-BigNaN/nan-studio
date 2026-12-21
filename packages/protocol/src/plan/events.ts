@@ -4,10 +4,10 @@ import type { ArtifactTransferRef } from '../federation/types.js';
 import type { Attachment } from '../kernel/blob.js';
 import type {
   AgentId,
-  CaseEdgeId,
-  CaseId,
-  CaseNodeId,
   FederatedNodeId,
+  PlanEdgeId,
+  PlanId,
+  PlanNodeId,
   RunId,
   WorkId,
   WorkspaceId,
@@ -16,29 +16,29 @@ import type { EventEnvelope } from '../kernel/envelope.js';
 import type { WorkStatus } from '../work/state.js';
 import type { CanvasIsolation } from '../workspace/config.js';
 import type {
-  AssistantPlan,
-  CaseBrief,
-  CaseEdge,
-  CaseNode,
-  CaseNodeExecutionMode,
-  CaseNodeMergeStatus,
-  CaseNodeProposal,
   IsolationLatch,
   LandPreflightReport,
   PendingFlowDraft,
+  PlanBrief,
+  PlanEdge,
+  PlanNode,
+  PlanNodeExecutionMode,
+  PlanNodeMergeStatus,
+  PlanNodeProposal,
+  PlanProposal,
   TimelineEntry,
 } from './state.js';
 
-export type CaseEvent =
+export type PlanEvent =
   | {
-      readonly type: 'case.created';
+      readonly type: 'plan.created';
       readonly payload: {
-        readonly caseId: CaseId;
+        readonly planId: PlanId;
         readonly scope:
           | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
           | { readonly kind: 'global' };
-        readonly brief: CaseBrief;
-        readonly rootNodeId: CaseNodeId;
+        readonly brief: PlanBrief;
+        readonly rootNodeId: PlanNodeId;
         readonly workTypeId?: string;
         readonly settings?: WorkExecutionSettings;
         readonly canvasIsolation: CanvasIsolation;
@@ -49,150 +49,150 @@ export type CaseEvent =
       };
     }
   | {
-      readonly type: 'case.branch_added';
+      readonly type: 'plan.branch_added';
       readonly payload: {
-        readonly node: CaseNode;
-        readonly edge: CaseEdge;
+        readonly node: PlanNode;
+        readonly edge: PlanEdge;
         readonly by: 'human' | 'assistant';
       };
     }
   | {
-      readonly type: 'case.branch_patched';
+      readonly type: 'plan.branch_patched';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly title?: string;
         readonly goal?: string;
         readonly agentId?: AgentId;
         readonly flowId?: string;
-        readonly executionMode?: CaseNodeExecutionMode;
+        readonly executionMode?: PlanNodeExecutionMode;
         readonly includeGate?: boolean;
         readonly nodeId?: FederatedNodeId;
         readonly workspaceId?: WorkspaceId;
         readonly folded?: boolean;
-        readonly blocks?: readonly CaseNodeId[];
-        readonly parentNodeId?: CaseNodeId;
-        readonly newParentEdgeId?: CaseEdgeId;
+        readonly blocks?: readonly PlanNodeId[];
+        readonly parentNodeId?: PlanNodeId;
+        readonly newParentEdgeId?: PlanEdgeId;
         readonly targetBranch?: string;
         readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
         readonly releaseAfter?: boolean;
       };
     }
   | {
-      readonly type: 'case.branch_confirmed';
+      readonly type: 'plan.branch_confirmed';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly workId?: WorkId;
         readonly runId?: RunId;
       };
     }
   | {
-      readonly type: 'case.branch_removed';
+      readonly type: 'plan.branch_removed';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly archived: boolean;
         readonly cancelledWorkId?: WorkId;
         readonly nodeId?: FederatedNodeId;
-        readonly cascadeRemovedIds?: readonly CaseNodeId[];
+        readonly cascadeRemovedIds?: readonly PlanNodeId[];
       };
     }
   | {
-      readonly type: 'case.branch_forked';
+      readonly type: 'plan.branch_forked';
       readonly payload: {
-        readonly originalNodeId: CaseNodeId;
+        readonly originalNodeId: PlanNodeId;
         readonly markSuperseded: boolean;
         readonly cancelledWorkId?: WorkId;
         readonly originalNodeRemoteId?: FederatedNodeId;
-        readonly prunedDraftIds?: readonly CaseNodeId[];
-        readonly newNode: CaseNode;
-        readonly newEdge: CaseEdge;
+        readonly prunedDraftIds?: readonly PlanNodeId[];
+        readonly newNode: PlanNode;
+        readonly newEdge: PlanEdge;
         readonly by: 'human' | 'assistant';
       };
     }
   | {
-      readonly type: 'case.proposal_recorded';
+      readonly type: 'plan.proposal_recorded';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
-        readonly proposal: CaseNodeProposal;
+        readonly planNodeId: PlanNodeId;
+        readonly proposal: PlanNodeProposal;
       };
     }
   | {
-      readonly type: 'case.proposal_resolved';
+      readonly type: 'plan.proposal_resolved';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly action: 'accept' | 'dismiss';
       };
     }
   | {
-      readonly type: 'case.join_added';
+      readonly type: 'plan.join_added';
       readonly payload: {
-        readonly node: CaseNode;
-        readonly edges: readonly CaseEdge[];
+        readonly node: PlanNode;
+        readonly edges: readonly PlanEdge[];
         readonly by: 'human' | 'assistant';
       };
     }
   | {
-      readonly type: 'case.join_patched';
+      readonly type: 'plan.join_patched';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
-        readonly dependsOn?: readonly CaseNodeId[];
-        readonly newEdges?: readonly CaseEdge[];
+        readonly planNodeId: PlanNodeId;
+        readonly dependsOn?: readonly PlanNodeId[];
+        readonly newEdges?: readonly PlanEdge[];
         readonly integrateNodeId?: FederatedNodeId;
         readonly integrateWorkspaceId?: WorkspaceId;
         readonly title?: string;
       };
     }
   | {
-      readonly type: 'case.join_removed';
+      readonly type: 'plan.join_removed';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
       };
     }
   | {
-      readonly type: 'case.join_completed';
+      readonly type: 'plan.join_completed';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly deliverySummary: string;
         readonly artifactRefs?: readonly ArtifactTransferRef[];
       };
     }
   | {
-      readonly type: 'case.node_ready';
+      readonly type: 'plan.node_ready';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
       };
     }
   | {
-      readonly type: 'case.land_ready';
+      readonly type: 'plan.land_ready';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
       };
     }
   | {
-      readonly type: 'case.land_preflight_requested';
+      readonly type: 'plan.land_preflight_requested';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
       };
     }
   | {
-      readonly type: 'case.land_preflight_updated';
+      readonly type: 'plan.land_preflight_updated';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly report: LandPreflightReport;
       };
     }
   | {
-      readonly type: 'case.land_approved';
+      readonly type: 'plan.land_approved';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly style: 'merge' | 'squash' | 'ff_only';
         readonly targetBranch?: string;
         readonly releaseAfter: boolean;
       };
     }
   | {
-      readonly type: 'case.land_completed';
+      readonly type: 'plan.land_completed';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly targetBranch: string;
         readonly sourceBranch?: string;
         readonly landedCommit?: string;
@@ -200,9 +200,9 @@ export type CaseEvent =
       };
     }
   | {
-      readonly type: 'case.land_failed';
+      readonly type: 'plan.land_failed';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly errorCode: string;
         readonly errorMessage: string;
         readonly conflictFiles?: readonly string[];
@@ -210,37 +210,37 @@ export type CaseEvent =
       };
     }
   | {
-      readonly type: 'case.node_synced';
+      readonly type: 'plan.node_synced';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly workId?: WorkId;
         readonly workStatus?: WorkStatus;
         readonly stepProgress?: string;
         readonly deliverySummary?: string;
         readonly artifactRefs?: readonly ArtifactTransferRef[];
-        readonly mergeStatus?: CaseNodeMergeStatus;
+        readonly mergeStatus?: PlanNodeMergeStatus;
         readonly mergedAtMs?: number;
         readonly mergeConflictFiles?: readonly string[];
       };
     }
   | {
-      readonly type: 'case.wait_fed';
+      readonly type: 'plan.wait_fed';
       readonly payload: {
-        readonly caseNodeId: CaseNodeId;
+        readonly planNodeId: PlanNodeId;
         readonly waitId: string;
         readonly note: string;
         readonly attachments?: readonly Attachment[];
       };
     }
   | {
-      readonly type: 'case.wake_fired';
+      readonly type: 'plan.wake_fired';
       readonly payload: {
         readonly waitId: string;
         readonly late: boolean;
       };
     }
   | {
-      readonly type: 'case.isolation_set';
+      readonly type: 'plan.isolation_set';
       readonly payload: {
         readonly from: CanvasIsolation;
         readonly to: CanvasIsolation;
@@ -249,7 +249,7 @@ export type CaseEvent =
       };
     }
   | {
-      readonly type: 'case.assist_set';
+      readonly type: 'plan.assist_set';
       readonly payload: {
         readonly branchAssist?: AssistMode;
         readonly joinAssist?: AssistMode;
@@ -257,7 +257,7 @@ export type CaseEvent =
       };
     }
   | {
-      readonly type: 'case.settings_set';
+      readonly type: 'plan.settings_set';
       readonly payload: {
         readonly workTypeId?: string;
         readonly settings: WorkExecutionSettings;
@@ -266,56 +266,56 @@ export type CaseEvent =
       };
     }
   | {
-      readonly type: 'case.timeline_appended';
+      readonly type: 'plan.timeline_appended';
       readonly payload: {
         readonly entry: TimelineEntry;
       };
     }
   | {
-      readonly type: 'case.plan_proposed';
+      readonly type: 'plan.proposal_proposed';
       readonly payload: {
-        readonly plan: AssistantPlan;
+        readonly proposal: PlanProposal;
       };
     }
   | {
-      readonly type: 'case.flow_draft_proposed';
+      readonly type: 'plan.flow_draft_proposed';
       readonly payload: {
         readonly draft: PendingFlowDraft;
       };
     }
   | {
-      readonly type: 'case.flow_draft_resolved';
+      readonly type: 'plan.flow_draft_resolved';
       readonly payload: {
         readonly draftId: string;
         readonly action: 'accept' | 'dismiss';
       };
     }
   | {
-      readonly type: 'case.handoff_claimed';
+      readonly type: 'plan.handoff_claimed';
       readonly payload: {
         readonly runId: RunId;
         readonly draftWorkId?: WorkId;
-        readonly caseNodeId: CaseNodeId;
-        readonly edgeId: CaseEdgeId;
+        readonly planNodeId: PlanNodeId;
+        readonly edgeId: PlanEdgeId;
         readonly title: string;
         readonly nodeId?: FederatedNodeId;
         readonly workspaceId?: WorkspaceId;
       };
     }
   | {
-      readonly type: 'case.paused';
+      readonly type: 'plan.paused';
       readonly payload: { readonly reason?: string };
     }
   | {
-      readonly type: 'case.resumed';
+      readonly type: 'plan.resumed';
       readonly payload: Record<string, never>;
     }
   | {
-      readonly type: 'case.closed';
+      readonly type: 'plan.closed';
       readonly payload: { readonly status: 'done' | 'cancelled'; readonly reason?: string };
     }
   | {
-      readonly type: 'case.meta_updated';
+      readonly type: 'plan.meta_updated';
       readonly payload: {
         readonly title?: string;
         readonly pinned?: boolean;
@@ -324,4 +324,4 @@ export type CaseEvent =
       };
     };
 
-export type CaseEventEnvelope = EventEnvelope<CaseEvent['type'], CaseEvent['payload']>;
+export type PlanEventEnvelope = EventEnvelope<PlanEvent['type'], PlanEvent['payload']>;

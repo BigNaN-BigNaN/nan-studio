@@ -1,10 +1,10 @@
 import type {
   AgentCatalogEntry,
   Attachment,
-  CaseId,
   EngineId,
   FlowDocument,
   JsonValue,
+  PlanId,
   RunId,
   WorkExecutionSettings,
   WorkId,
@@ -14,7 +14,7 @@ import type {
 } from '@nan-studio/protocol';
 import {
   asAgentId,
-  asCaseId,
+  asPlanId,
   asRunId,
   asWorkId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
@@ -23,7 +23,7 @@ import {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  createCaseFromTemplateInWeb,
+  createPlanFromTemplateInWeb,
   seedSelfHostInWeb,
   WEB_DOGFOOD_TEMPLATES,
   type WebDogfoodTemplateId,
@@ -38,14 +38,14 @@ import {
 import { ModelSelect } from '../ModelSelect.js';
 import { TagPickerPopover } from './WorkMetaControls.js';
 
-export type LaunchMode = 'chat' | 'work' | 'case';
+export type LaunchMode = 'chat' | 'work' | 'plan';
 
 export interface LaunchTaskModalProps {
   readonly open: boolean;
   readonly initialMode?: LaunchMode;
   readonly initialWorkspaceId?: WorkspaceId | null;
   readonly onClose: () => void;
-  readonly onLaunched: (result: { readonly kind: LaunchMode; readonly id: RunId | WorkId | CaseId }) => void;
+  readonly onLaunched: (result: { readonly kind: LaunchMode; readonly id: RunId | WorkId | PlanId }) => void;
   readonly onGoWorkspaces: () => void;
 }
 
@@ -57,7 +57,7 @@ export function LaunchTaskModal({
   onLaunched,
   onGoWorkspaces,
 }: LaunchTaskModalProps) {
-  const { client, config, engines, activeWorkspaceId, cases, dispatchResult, refreshEngineModels, refresh } =
+  const { client, config, engines, activeWorkspaceId, plans, dispatchResult, refreshEngineModels, refresh } =
     useStudio();
 
   const workspaces: readonly WorkspaceConfig[] = config?.workspaces ?? [];
@@ -100,12 +100,12 @@ export function LaunchTaskModal({
   const [workImages, setWorkImages] = useState<readonly Attachment[]>([]);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
 
-  // Case state
+  // Plan state
   const [selectedWorkTypeId, setSelectedWorkTypeId] = useState('code-feature');
-  const [caseGoal, setCaseGoal] = useState('');
-  const [caseImages, setCaseImages] = useState<readonly Attachment[]>([]);
-  const [caseConstraints, setCaseConstraints] = useState('');
-  const [caseSettings, setCaseSettings] = useState<WorkExecutionSettings>(DEFAULT_WORK_EXECUTION_SETTINGS);
+  const [planGoal, setPlanGoal] = useState('');
+  const [planImages, setPlanImages] = useState<readonly Attachment[]>([]);
+  const [planConstraints, setPlanConstraints] = useState('');
+  const [planSettings, setPlanSettings] = useState<WorkExecutionSettings>(DEFAULT_WORK_EXECUTION_SETTINGS);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -133,15 +133,15 @@ export function LaunchTaskModal({
     setWorkGoal('');
     setWorkImages([]);
 
-    // Case defaults
+    // Plan defaults
     const firstWt = workTypes.find((w) => w.id === 'code-feature') ?? workTypes[0];
     const ws = workspaces.find((w) => w.id === defaultWs);
     const base = firstWt?.defaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
     setSelectedWorkTypeId(firstWt?.id ?? 'code-feature');
-    setCaseGoal('');
-    setCaseImages([]);
-    setCaseConstraints('');
-    setCaseSettings({
+    setPlanGoal('');
+    setPlanImages([]);
+    setPlanConstraints('');
+    setPlanSettings({
       ...base,
       manualDrag: ws?.canvas?.manualDrag ?? base.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? base.topologyEditAssist ?? 'off',
@@ -315,27 +315,27 @@ export function LaunchTaskModal({
     }
   };
 
-  const handleSubmitCase = async () => {
-    const cleanTitle = title.trim() || `规划图 ${cases.length + 1}`;
-    const cleanGoal = caseGoal.trim() || cleanTitle;
-    const cid = asCaseId(`case-${Date.now().toString(36)}`);
+  const handleSubmitPlan = async () => {
+    const cleanTitle = title.trim() || `规划图 ${plans.length + 1}`;
+    const cleanGoal = planGoal.trim() || cleanTitle;
+    const cid = asPlanId(`plan-${Date.now().toString(36)}`);
     setSubmitting(true);
     setErrorMsg(null);
     try {
       const res = await dispatchResult({
-        type: 'case.create',
-        caseId: cid,
+        type: 'plan.create',
+        planId: cid,
         scope: workspaceId
           ? { kind: 'workspace', workspaceId: workspaceId as WorkspaceId }
           : { kind: 'global' },
         title: cleanTitle,
         goal: cleanGoal,
-        ...(caseConstraints.trim() ? { constraints: caseConstraints.trim() } : {}),
+        ...(planConstraints.trim() ? { constraints: planConstraints.trim() } : {}),
         workTypeId: selectedWorkTypeId,
-        settings: caseSettings,
-        canvasIsolation: caseSettings.isolation,
-        branchAssist: caseSettings.branchAssist,
-        joinAssist: caseSettings.joinAssist,
+        settings: planSettings,
+        canvasIsolation: planSettings.isolation,
+        branchAssist: planSettings.branchAssist,
+        joinAssist: planSettings.joinAssist,
         ...(workspaceId ? { defaultWorkspaceId: workspaceId as WorkspaceId } : {}),
       });
       if (!res.ok) {
@@ -343,18 +343,18 @@ export function LaunchTaskModal({
         return;
       }
       if (tags.length > 0) {
-        await dispatchResult({ type: 'case.update_meta', caseId: cid, tags });
+        await dispatchResult({ type: 'plan.update_meta', planId: cid, tags });
       }
-      if (caseImages.length > 0) {
+      if (planImages.length > 0) {
         await dispatchResult({
           type: 'assistant.chat',
-          caseId: cid,
+          planId: cid,
           text: cleanGoal,
-          images: caseImages,
+          images: planImages,
         });
       }
       onClose();
-      onLaunched({ kind: 'case', id: cid });
+      onLaunched({ kind: 'plan', id: cid });
     } finally {
       setSubmitting(false);
     }
@@ -367,7 +367,7 @@ export function LaunchTaskModal({
       const seeded = await seedSelfHostInWeb(client, config);
       await refresh();
       onClose();
-      onLaunched({ kind: 'case', id: seeded.caseId });
+      onLaunched({ kind: 'plan', id: seeded.planId });
     } finally {
       setSubmitting(false);
     }
@@ -377,10 +377,10 @@ export function LaunchTaskModal({
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      const cid = await createCaseFromTemplateInWeb(client, config, templateId);
+      const cid = await createPlanFromTemplateInWeb(client, config, templateId);
       await refresh();
       onClose();
-      onLaunched({ kind: 'case', id: cid });
+      onLaunched({ kind: 'plan', id: cid });
     } finally {
       setSubmitting(false);
     }
@@ -405,7 +405,7 @@ export function LaunchTaskModal({
               [
                 ['chat', '💬 对话'],
                 ['work', '⚡ 轻度流'],
-                ['case', '🗺 规划图'],
+                ['plan', '🗺 规划图'],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -618,8 +618,8 @@ export function LaunchTaskModal({
           </div>
         )}
 
-        {mode === 'case' && (
-          <div className="col" style={{ gap: 10 }} data-testid="launch-panel-case">
+        {mode === 'plan' && (
+          <div className="col" style={{ gap: 10 }} data-testid="launch-panel-plan">
             <div className="col" style={{ gap: 4 }}>
               <span className="muted">工作类型模板</span>
               <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
@@ -632,7 +632,7 @@ export function LaunchTaskModal({
                     onClick={() => {
                       setSelectedWorkTypeId(wt.id);
                       const ws = workspaces.find((w) => w.id === workspaceId);
-                      setCaseSettings({
+                      setPlanSettings({
                         ...wt.defaultSettings,
                         manualDrag: ws?.canvas?.manualDrag ?? wt.defaultSettings.manualDrag ?? false,
                         topologyEditAssist:
@@ -652,12 +652,12 @@ export function LaunchTaskModal({
                 variant="compact"
                 rows={2}
                 showSubmitButton={false}
-                testId="launch-case-goal-input"
+                testId="launch-plan-goal-input"
                 placeholder="描述复杂多分支项目的总目标..."
-                value={caseGoal}
-                onChange={setCaseGoal}
-                attachments={caseImages}
-                onChangeAttachments={setCaseImages}
+                value={planGoal}
+                onChange={setPlanGoal}
+                attachments={planImages}
+                onChangeAttachments={setPlanImages}
               />
             </div>
 
@@ -665,8 +665,8 @@ export function LaunchTaskModal({
               <span className="muted">全局约束（可选）</span>
               <input
                 placeholder="例如：不可破坏公开 API、需跑通 pnpm check"
-                value={caseConstraints}
-                onChange={(e) => setCaseConstraints(e.target.value)}
+                value={planConstraints}
+                onChange={(e) => setPlanConstraints(e.target.value)}
               />
             </label>
 
@@ -710,11 +710,11 @@ export function LaunchTaskModal({
             type="button"
             className="btn-amber-solid"
             data-testid="launch-submit-btn"
-            disabled={submitting || (mode !== 'case' && !workspaceId)}
+            disabled={submitting || (mode !== 'plan' && !workspaceId)}
             onClick={() => {
               if (mode === 'chat') void handleSubmitChat();
               else if (mode === 'work') void handleSubmitWork();
-              else void handleSubmitCase();
+              else void handleSubmitPlan();
             }}
           >
             {submitting

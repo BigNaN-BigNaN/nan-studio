@@ -1,6 +1,6 @@
-import type { CaseNodeExecutionMode } from '../case/state.js';
 import type { EdgeId, NodeId } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
+import type { PlanNodeExecutionMode } from '../plan/state.js';
 import type { ExecutorSpec, SessionSpec } from './ir.js';
 
 export type LinearStep =
@@ -111,7 +111,7 @@ export interface FlowDocument {
   readonly id: string;
   readonly name: string;
   readonly profile: 'lite' | 'blueprint';
-  readonly executionMode?: CaseNodeExecutionMode;
+  readonly executionMode?: PlanNodeExecutionMode;
   readonly description?: string;
   readonly inputSchema?: InputSchema;
   readonly blackboard?: BlackboardSchema;

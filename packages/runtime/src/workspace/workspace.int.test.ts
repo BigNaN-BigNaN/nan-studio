@@ -146,44 +146,44 @@ describe('workspace ops & two-stage review (T2)', () => {
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
     const ops = new DefaultWorkspaceOps(() => snap);
 
-    // 1. Mount Case branch case/root from main
-    const caseLeaseId = asLeaseId('lease_case');
-    const caseMount = await ops.mount({
-      leaseId: caseLeaseId,
-      owner: { kind: 'case', caseId: 'case_root' as never },
+    // 1. Mount Plan branch plan/root from main
+    const planLeaseId = asLeaseId('lease_plan');
+    const planMount = await ops.mount({
+      leaseId: planLeaseId,
+      owner: { kind: 'plan', planId: 'plan_root' as never },
       workspaceId: asWorkspaceId('ws1'),
       strategy: 'worktree',
-      branchName: 'case/root',
+      branchName: 'plan/root',
       targetBranch: 'main',
     });
-    expect(caseMount.ok).toBe(true);
-    if (!caseMount.ok) return;
+    expect(planMount.ok).toBe(true);
+    if (!planMount.ok) return;
 
-    // Advance main by 1 commit -> case/root has behind === 1
+    // Advance main by 1 commit -> plan/root has behind === 1
     writeFileSync(join(repo, 'main-only.txt'), 'upstream\n');
     await git.snapshotCommit({ repo, message: 'main ahead commit' });
 
-    const caseMetricsBefore = await ops.getBranchMetrics({
-      leaseId: caseLeaseId,
+    const planMetricsBefore = await ops.getBranchMetrics({
+      leaseId: planLeaseId,
       workspaceId: asWorkspaceId('ws1'),
     });
-    expect(caseMetricsBefore?.behind).toBe(1);
-    expect(caseMetricsBefore?.ahead).toBe(0);
+    expect(planMetricsBefore?.behind).toBe(1);
+    expect(planMetricsBefore?.ahead).toBe(0);
 
-    // Sync main into case/root -> behind returns to 0
+    // Sync main into plan/root -> behind returns to 0
     const syncRes = await ops.sync({
-      leaseId: caseLeaseId,
+      leaseId: planLeaseId,
       workspaceId: asWorkspaceId('ws1'),
       targetBranch: 'main',
     });
     expect(syncRes.ok).toBe(true);
-    const caseMetricsAfterSync = await ops.getBranchMetrics({
-      leaseId: caseLeaseId,
+    const planMetricsAfterSync = await ops.getBranchMetrics({
+      leaseId: planLeaseId,
       workspaceId: asWorkspaceId('ws1'),
     });
-    expect(caseMetricsAfterSync?.behind).toBe(0);
+    expect(planMetricsAfterSync?.behind).toBe(0);
 
-    // 2. Mount child Work branch from case/root
+    // 2. Mount child Work branch from plan/root
     const childLeaseId = asLeaseId('lease_child');
     const childMount = await ops.mount({
       leaseId: childLeaseId,
@@ -191,8 +191,8 @@ describe('workspace ops & two-stage review (T2)', () => {
       workspaceId: asWorkspaceId('ws1'),
       strategy: 'worktree',
       branchName: 'work/child-1',
-      targetBranch: 'case/root',
-      parentBranch: 'case/root',
+      targetBranch: 'plan/root',
+      parentBranch: 'plan/root',
     });
     expect(childMount.ok).toBe(true);
     if (!childMount.ok) return;
@@ -207,12 +207,12 @@ describe('workspace ops & two-stage review (T2)', () => {
     });
     expect(childMetrics?.ahead).toBe(1);
 
-    // Merge work/child-1 into checked-out parent worktree case/root with ordinary merge, then cleanup
+    // Merge work/child-1 into checked-out parent worktree plan/root with ordinary merge, then cleanup
     const childLand = await ops.land({
       leaseId: childLeaseId,
       workspaceId: asWorkspaceId('ws1'),
       style: 'merge',
-      targetBranch: 'case/root',
+      targetBranch: 'plan/root',
     });
     expect(childLand.ok).toBe(true);
     await ops.release({
@@ -222,37 +222,37 @@ describe('workspace ops & two-stage review (T2)', () => {
       deleteBranch: true,
     });
 
-    // Verify child worktree & branch are cleaned up, and case/root worktree has child.txt + preserved commit history
+    // Verify child worktree & branch are cleaned up, and plan/root worktree has child.txt + preserved commit history
     expect(existsSync(childMount.value.effectiveCwd)).toBe(false);
     const branchesAfterChild = await git.branches({ repo });
     expect(branchesAfterChild.data?.branches.some((b) => b.name === 'work/child-1')).toBe(false);
-    expect(readFileSync(join(caseMount.value.effectiveCwd, 'child.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe(
+    expect(readFileSync(join(planMount.value.effectiveCwd, 'child.txt'), 'utf8').replace(/\r\n/g, '\n')).toBe(
       'child feature\n',
     );
 
-    // 3. Switch case/root target branch to unchecked-out 'develop' and merge with ordinary merge + cleanup
+    // 3. Switch plan/root target branch to unchecked-out 'develop' and merge with ordinary merge + cleanup
     await ops.updateTargetBranch({
-      leaseId: caseLeaseId,
+      leaseId: planLeaseId,
       workspaceId: asWorkspaceId('ws1'),
       targetBranch: 'develop',
     });
-    const caseLand = await ops.land({
-      leaseId: caseLeaseId,
+    const planLand = await ops.land({
+      leaseId: planLeaseId,
       workspaceId: asWorkspaceId('ws1'),
       style: 'merge',
       targetBranch: 'develop',
     });
-    expect(caseLand.ok).toBe(true);
+    expect(planLand.ok).toBe(true);
     await ops.release({
-      leaseId: caseLeaseId,
+      leaseId: planLeaseId,
       workspaceId: asWorkspaceId('ws1'),
       dirty: 'discard',
       deleteBranch: true,
     });
 
-    expect(existsSync(caseMount.value.effectiveCwd)).toBe(false);
-    const branchesAfterCase = await git.branches({ repo });
-    expect(branchesAfterCase.data?.branches.some((b) => b.name === 'case/root')).toBe(false);
+    expect(existsSync(planMount.value.effectiveCwd)).toBe(false);
+    const branchesAfterPlan = await git.branches({ repo });
+    expect(branchesAfterPlan.data?.branches.some((b) => b.name === 'plan/root')).toBe(false);
 
     // Confirm 'develop' received the merge commit preserving 'feat: child commit' in log, while 'main' was untouched
     const devLog = await proc.shellExec({ command: 'git log develop -n 6 --oneline', cwd: repo });
@@ -292,10 +292,10 @@ describe('workspace ops & two-stage review (T2)', () => {
     const pfLeaseId = asLeaseId('lease_pf');
     const pfMount = await ops.mount({
       leaseId: pfLeaseId,
-      owner: { kind: 'case', caseId: 'case_pf' as never },
+      owner: { kind: 'plan', planId: 'plan_pf' as never },
       workspaceId: asWorkspaceId('ws1'),
       strategy: 'worktree',
-      branchName: 'case/pf-check',
+      branchName: 'plan/pf-check',
       targetBranch: 'main',
     });
     expect(pfMount.ok).toBe(true);
@@ -307,7 +307,7 @@ describe('workspace ops & two-stage review (T2)', () => {
     const pfDirty = await ops.preflightLand({
       workspaceId: asWorkspaceId('ws1'),
       leaseId: pfLeaseId,
-      branchName: 'case/pf-check',
+      branchName: 'plan/pf-check',
       targetBranch: 'main',
       worktreePath: pfMount.value.effectiveCwd,
     });
@@ -319,7 +319,7 @@ describe('workspace ops & two-stage review (T2)', () => {
     const pfClean = await ops.preflightLand({
       workspaceId: asWorkspaceId('ws1'),
       leaseId: pfLeaseId,
-      branchName: 'case/pf-check',
+      branchName: 'plan/pf-check',
       targetBranch: 'main',
       worktreePath: pfMount.value.effectiveCwd,
     });
@@ -329,6 +329,166 @@ describe('workspace ops & two-stage review (T2)', () => {
 
     await ops.release({
       leaseId: pfLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+  });
+
+  it('builds structured commit messages without Merge branch noise across squash, merge, CAS update-ref, snapshotCommit, and explicit commitMessage', async () => {
+    const home = makeHome();
+    const repo = join(home, 'repo');
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, 'base.txt'), 'v1\n');
+
+    const { proc } = await import('@nan-studio/sys-ops');
+    await proc.shellExec({
+      command:
+        'git init -b main && git config user.name Test && git config user.email test@example.com && git add -A && git commit -m init && git branch develop',
+      cwd: repo,
+    });
+
+    const wtBase = join(home, 'worktrees');
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: 'ws1',
+            title: 'Repo',
+            rootPath: repo,
+            isolation: 'worktree',
+            worktree: { baseDir: wtBase, carry: 'none' },
+            landing: { mode: 'merge_local', style: 'squash' },
+          },
+        ],
+      }),
+    );
+
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const ops = new DefaultWorkspaceOps(() => snap);
+
+    // 1. Squash into checked-out main with commitContext, filtering nan(...)/Merge branch noise and truncating >20 files
+    const sqLeaseId = asLeaseId('lease_sq_msg');
+    const sqMount = await ops.mount({
+      leaseId: sqLeaseId,
+      owner: { kind: 'plan', planId: 'plan_sq_msg' as never },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'plan/sq-msg',
+      targetBranch: 'main',
+    });
+    expect(sqMount.ok).toBe(true);
+    if (!sqMount.ok) return;
+
+    writeFileSync(join(sqMount.value.effectiveCwd, 'alpha.txt'), 'a1\n');
+    await git.snapshotCommit({ repo: sqMount.value.effectiveCwd, message: 'feat: add alpha feature' });
+    writeFileSync(join(sqMount.value.effectiveCwd, 'noise.txt'), 'n1\n');
+    await git.snapshotCommit({ repo: sqMount.value.effectiveCwd, message: 'nan(plan/sq-msg): noise' });
+    for (let i = 1; i <= 22; i++) {
+      writeFileSync(join(sqMount.value.effectiveCwd, `batch-${i}.txt`), `line-${i}\n`);
+    }
+    // Leave batch files dirty so snapshotCommit creates wip(<branch>): <title>
+    const sqLand = await ops.land({
+      leaseId: sqLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'squash',
+      targetBranch: 'main',
+      commitContext: {
+        title: '完成登录态改造',
+        items: ['子任务一：令牌校验', '子任务二：刷新逻辑'],
+      },
+    });
+    expect(sqLand.ok).toBe(true);
+
+    const sqMsgRes = await proc.shellExec({ command: 'git log -1 --format=%B main', cwd: repo });
+    const sqMsg = sqMsgRes.data?.stdout ?? '';
+    expect(sqMsg).toContain('完成登录态改造');
+    expect(sqMsg).toContain('子任务一：令牌校验');
+    expect(sqMsg).toContain('feat: add alpha feature');
+    expect(sqMsg).not.toContain('nan(plan/sq-msg)');
+    expect(sqMsg).not.toContain('wip(plan/sq-msg)');
+    expect(sqMsg).not.toContain("Merge branch 'plan/sq-msg'");
+    expect(sqMsg).toContain('Files (24):');
+    expect(sqMsg).toContain('... and 4 more files');
+
+    // Also verify snapshotCommit inside worktree used wip(<branch>): <title>
+    const wtLogRes = await proc.shellExec({
+      command: 'git log -1 --format=%s',
+      cwd: sqMount.value.effectiveCwd,
+    });
+    expect(wtLogRes.data?.stdout.trim()).toBe('wip(plan/sq-msg): 完成登录态改造');
+    await ops.release({
+      leaseId: sqLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+
+    // 2. Ordinary merge (noFfInto on checked-out main) reuses single commit title + diffSummary without Merge branch noise
+    const mgLeaseId = asLeaseId('lease_mg_msg');
+    const mgMount = await ops.mount({
+      leaseId: mgLeaseId,
+      owner: { kind: 'work', workId: asWorkId('work_mg_msg') },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'work/mg-msg',
+      targetBranch: 'main',
+    });
+    expect(mgMount.ok).toBe(true);
+    if (!mgMount.ok) return;
+
+    writeFileSync(join(mgMount.value.effectiveCwd, 'merge-feature.txt'), 'mf\n');
+    await git.snapshotCommit({ repo: mgMount.value.effectiveCwd, message: 'fix: resolve merge noise' });
+    const mgLand = await ops.land({
+      leaseId: mgLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'merge',
+      targetBranch: 'main',
+    });
+    expect(mgLand.ok).toBe(true);
+
+    const mgMsgRes = await proc.shellExec({ command: 'git log -1 --format=%B main', cwd: repo });
+    const mgMsg = mgMsgRes.data?.stdout ?? '';
+    expect(mgMsg).toContain('fix: resolve merge noise');
+    expect(mgMsg).toContain('merge-feature.txt (+1/-0)');
+    expect(mgMsg).not.toContain("Merge branch 'work/mg-msg'");
+    await ops.release({
+      leaseId: mgLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      dirty: 'discard',
+      deleteBranch: true,
+    });
+
+    // 3. Explicit commitMessage overrides auto-generation on unchecked-out develop (commitTreeUpdateRef)
+    const casLeaseId = asLeaseId('lease_cas_msg');
+    const casMount = await ops.mount({
+      leaseId: casLeaseId,
+      owner: { kind: 'work', workId: asWorkId('work_cas_msg') },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+      branchName: 'work/cas-msg',
+      targetBranch: 'develop',
+    });
+    expect(casMount.ok).toBe(true);
+    if (!casMount.ok) return;
+
+    writeFileSync(join(casMount.value.effectiveCwd, 'cas.txt'), 'cas\n');
+    await git.snapshotCommit({ repo: casMount.value.effectiveCwd, message: 'chore: internal wip' });
+    const casLand = await ops.land({
+      leaseId: casLeaseId,
+      workspaceId: asWorkspaceId('ws1'),
+      style: 'squash',
+      targetBranch: 'develop',
+      commitMessage: 'feat(custom): explicit landing message\n\nCustom body',
+    });
+    expect(casLand.ok).toBe(true);
+
+    const casMsgRes = await proc.shellExec({ command: 'git log -1 --format=%B develop', cwd: repo });
+    expect(casMsgRes.data?.stdout.trim()).toBe('feat(custom): explicit landing message\n\nCustom body');
+    await ops.release({
+      leaseId: casLeaseId,
       workspaceId: asWorkspaceId('ws1'),
       dirty: 'discard',
       deleteBranch: true,

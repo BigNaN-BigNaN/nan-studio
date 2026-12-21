@@ -1,5 +1,5 @@
 import type { ConfigLayer, FlowCatalogEntry, FlowDocument } from '@nan-studio/protocol';
-import { asCaseId } from '@nan-studio/protocol';
+import { asPlanId } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { parseFlowDocumentSafe, summarizeFlowDocument } from './flowGraphLayout.js';
@@ -20,7 +20,7 @@ const LAYER_BADGE: Readonly<Record<ConfigLayer, { readonly label: string; readon
 };
 
 export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToast }: LiteFlowListPanelProps) {
-  const { client, config, works, cases, activeWorkspaceId, dispatchResult, openInCanvas, refresh } =
+  const { client, config, works, plans, activeWorkspaceId, dispatchResult, openInCanvas, refresh } =
     useStudio();
 
   const [editorState, setEditorState] = useState<{
@@ -80,13 +80,13 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
   const handleAskOrchestrator = async (opts?: { readonly flow?: FlowDocument }) => {
     setBusyAi(true);
     try {
-      const existingCase = cases[0];
-      let targetCaseId = existingCase?.id;
-      if (!targetCaseId) {
-        const cid = asCaseId(`case-flow-${Date.now().toString(36)}`);
+      const existingPlan = plans[0];
+      let targetPlanId = existingPlan?.id;
+      if (!targetPlanId) {
+        const cid = asPlanId(`plan-flow-${Date.now().toString(36)}`);
         const res = await dispatchResult({
-          type: 'case.create',
-          caseId: cid,
+          type: 'plan.create',
+          planId: cid,
           scope: activeWorkspaceId
             ? { kind: 'workspace', workspaceId: activeWorkspaceId }
             : { kind: 'global' },
@@ -100,17 +100,17 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
           onFlashToast(`无法打开 AI 编排：${res.error.message}`);
           return;
         }
-        targetCaseId = cid;
+        targetPlanId = cid;
         await refresh();
       }
       if (opts?.flow) {
         await dispatchResult({
           type: 'assistant.chat',
-          caseId: targetCaseId,
+          planId: targetPlanId,
           text: `请基于当前轻度流 \`${opts.flow.id}\`（${opts.flow.name}）给出改进版 draft_lite_flow 草稿，原定义如下：\n\`\`\`json\n${JSON.stringify(opts.flow, null, 2)}\n\`\`\``,
         });
       }
-      openInCanvas({ caseId: targetCaseId });
+      openInCanvas({ planId: targetPlanId });
     } finally {
       setBusyAi(false);
     }

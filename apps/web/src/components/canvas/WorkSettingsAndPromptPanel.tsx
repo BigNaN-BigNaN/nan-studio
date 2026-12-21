@@ -2,12 +2,12 @@ import type {
   AssistantPromptPreview,
   AssistMode,
   CanvasIsolation,
-  CaseState,
   FacetValue,
   GatePolicy,
   IsolationLatch,
   LandingMode,
   LockPolicy,
+  PlanState,
   WorkExecutionSettings,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
@@ -16,7 +16,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 
 export interface WorkSettingsAndPromptPanelProps {
-  readonly activeCase: CaseState;
+  readonly activePlan: PlanState;
   readonly onSwitchLatchError?: (attempt: {
     readonly latch: IsolationLatch;
     readonly target: CanvasIsolation;
@@ -34,7 +34,7 @@ function parseFacetInputValue(raw: string): FacetValue {
 }
 
 export function WorkSettingsAndPromptPanel({
-  activeCase,
+  activePlan,
   onSwitchLatchError,
 }: WorkSettingsAndPromptPanelProps) {
   const { client, config, leases, dispatchResult, refresh, reloadConfig, setView } = useStudio();
@@ -47,11 +47,11 @@ export function WorkSettingsAndPromptPanel({
     [config],
   );
 
-  const [workTypeId, setWorkTypeId] = useState<string>(activeCase.workTypeId || 'code-feature');
+  const [workTypeId, setWorkTypeId] = useState<string>(activePlan.workTypeId || 'code-feature');
   const [draftSettings, setDraftSettings] = useState<WorkExecutionSettings>(
-    activeCase.settings ?? DEFAULT_WORK_EXECUTION_SETTINGS,
+    activePlan.settings ?? DEFAULT_WORK_EXECUTION_SETTINGS,
   );
-  const [locksInput, setLocksInput] = useState<string>((activeCase.settings?.requiredLocks ?? []).join(', '));
+  const [locksInput, setLocksInput] = useState<string>((activePlan.settings?.requiredLocks ?? []).join(', '));
   const [extraKey, setExtraKey] = useState('');
   const [extraVal, setExtraVal] = useState('');
   const [saving, setSaving] = useState(false);
@@ -70,14 +70,14 @@ export function WorkSettingsAndPromptPanel({
   const [showFullPrompt, setShowFullPrompt] = useState(false);
 
   useEffect(() => {
-    setWorkTypeId(activeCase.workTypeId || 'code-feature');
-    const st = activeCase.settings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
+    setWorkTypeId(activePlan.workTypeId || 'code-feature');
+    const st = activePlan.settings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
     setDraftSettings(st);
     setLocksInput(st.requiredLocks.join(', '));
     setSaveFeedback(null);
     setSaveError(null);
     setConfirmDiscardPending(false);
-  }, [activeCase.workTypeId, activeCase.settings]);
+  }, [activePlan.workTypeId, activePlan.settings]);
 
   const parsedLocks = useMemo(
     () =>
@@ -102,7 +102,7 @@ export function WorkSettingsAndPromptPanel({
     setPreviewError(null);
     try {
       const res = await client.previewAssistantPrompt({
-        caseId: activeCase.id,
+        planId: activePlan.id,
         workTypeId,
         settings: effectiveDraftSettings,
       });
@@ -114,7 +114,7 @@ export function WorkSettingsAndPromptPanel({
     } finally {
       setPreviewLoading(false);
     }
-  }, [client, activeCase.id, workTypeId, effectiveDraftSettings]);
+  }, [client, activePlan.id, workTypeId, effectiveDraftSettings]);
 
   useEffect(() => {
     void loadPreview();
@@ -157,19 +157,19 @@ export function WorkSettingsAndPromptPanel({
     setSaveError(null);
     setSaveFeedback(null);
     try {
-      const activeCaseWorkLeases = leases.filter(
+      const activePlanWorkLeases = leases.filter(
         (l) =>
-          (l.owner.kind === 'work' && activeCase.workIds.includes(l.owner.workId)) ||
-          (l.owner.kind === 'case' && l.owner.caseId === activeCase.id),
+          (l.owner.kind === 'work' && activePlan.workIds.includes(l.owner.workId)) ||
+          (l.owner.kind === 'plan' && l.owner.planId === activePlan.id),
       );
-      const hasLandingOrConflict = activeCaseWorkLeases.some(
+      const hasLandingOrConflict = activePlanWorkLeases.some(
         (l) => l.status === 'landing' || l.status === 'conflict',
       );
-      const hasDirty = activeCaseWorkLeases.some((l) => Boolean(l.dirty));
+      const hasDirty = activePlanWorkLeases.some((l) => Boolean(l.dirty));
 
       const res = await dispatchResult({
-        type: 'case.set_settings',
-        caseId: activeCase.id,
+        type: 'plan.set_settings',
+        planId: activePlan.id,
         workTypeId,
         settings: effectiveDraftSettings,
         ...(hasLandingOrConflict
@@ -215,7 +215,7 @@ export function WorkSettingsAndPromptPanel({
       schemaVersion: 1,
       id: cleanId,
       name: cleanName,
-      description: saveAsDesc.trim() || `基于工作 ${activeCase.brief.title} 沉淀的工作类型模板`,
+      description: saveAsDesc.trim() || `基于工作 ${activePlan.brief.title} 沉淀的工作类型模板`,
       defaultSettings: effectiveDraftSettings,
       promptAssets: workTypes.find((w) => w.id === workTypeId)?.promptAssets ?? [],
     };

@@ -1,12 +1,12 @@
 import type { StudioEngine } from '@nan-studio/engine';
 import type {
   BuildInfo,
-  FederatedCaseSummaryView,
   FederatedInboxItem,
   FederatedLeaseFlagSummary,
   FederatedNode,
   FederatedNodeId,
   FederatedNodeSummaryDto,
+  FederatedPlanSummaryView,
   FederatedRunView,
   FederatedSummaryEnvelope,
   FederatedWorkspace,
@@ -213,7 +213,7 @@ export class HubFederationService {
     return this.opts.engine.host.listLeases().map((l) => {
       const full = this.opts.engine.host.getLease(l.id);
       const ownerId =
-        l.owner.kind === 'work' ? l.owner.workId : l.owner.kind === 'run' ? l.owner.runId : l.owner.caseId;
+        l.owner.kind === 'work' ? l.owner.workId : l.owner.kind === 'run' ? l.owner.runId : l.owner.planId;
       const dirty = Boolean(
         l.dirty || full?.mount?.carried || l.status === 'conflict' || l.status === 'blocked',
       );
@@ -230,10 +230,10 @@ export class HubFederationService {
     });
   }
 
-  private projectLocalCases(selfNodeId: FederatedNodeId): readonly FederatedCaseSummaryView[] {
-    const out: FederatedCaseSummaryView[] = [];
-    for (const c of this.opts.engine.host.listCases()) {
-      const full = this.opts.engine.host.getCase(c.id);
+  private projectLocalPlans(selfNodeId: FederatedNodeId): readonly FederatedPlanSummaryView[] {
+    const out: FederatedPlanSummaryView[] = [];
+    for (const c of this.opts.engine.host.listPlans()) {
+      const full = this.opts.engine.host.getPlan(c.id);
       if (!full) continue;
       out.push({
         nodeId: selfNodeId,
@@ -270,8 +270,8 @@ export class HubFederationService {
         .getInbox()
         .filter((item) => item.kind === 'gate' || item.kind === 'permission'),
       leases: this.projectLocalLeases(),
-      // Case authority remains on Hub: Nodes do not push authoritative Case streams
-      cases: [],
+      // Plan authority remains on Hub: Nodes do not push authoritative Plan streams
+      plans: [],
     };
   }
 
@@ -297,7 +297,7 @@ export class HubFederationService {
         runs: [],
         inbox: [],
         leases: [],
-        cases: [],
+        plans: [],
       };
     }
 
@@ -312,7 +312,7 @@ export class HubFederationService {
       .getInbox()
       .map((item) => ({ nodeId: selfNodeId, item }));
     const localLeases = this.projectLocalLeases();
-    const localCases = this.projectLocalCases(selfNodeId);
+    const localPlans = this.projectLocalPlans(selfNodeId);
 
     return {
       enabled: true,
@@ -325,7 +325,7 @@ export class HubFederationService {
       runs: [...localRuns, ...this.syncer.getRemoteRuns()],
       inbox: [...localInbox, ...this.syncer.getRemoteInbox()],
       leases: [...localLeases, ...this.syncer.getRemoteLeases()],
-      cases: localCases,
+      plans: localPlans,
     };
   }
 }

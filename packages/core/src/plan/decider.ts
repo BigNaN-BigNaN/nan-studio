@@ -1,23 +1,23 @@
 import type {
   AgentId,
   ArtifactTransferRef,
-  AssistantPlan,
   Attachment,
   CanvasIsolation,
-  CaseCommand,
-  CaseEdge,
-  CaseEvent,
-  CaseId,
-  CaseNode,
-  CaseNodeExecutionMode,
-  CaseNodeId,
-  CaseNodeMergeStatus,
-  CaseState,
   EventEnvelope,
   FederatedNodeId,
   IsolationLatch,
   LandPreflightReport,
+  PlanCommand,
+  PlanEdge,
+  PlanEvent,
+  PlanId,
+  PlanNode,
+  PlanNodeExecutionMode,
+  PlanNodeId,
+  PlanNodeMergeStatus,
+  PlanProposal,
   PlanSource,
+  PlanState,
   Result,
   StudioError,
   WorkExecutionSettings,
@@ -30,8 +30,8 @@ import {
   asWorkspaceId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
-  evolveCase,
-  initialCaseState,
+  evolvePlan,
+  initialPlanState,
   makeError,
   makeStreamId,
   normalizeTaskTags,
@@ -40,22 +40,22 @@ import {
 } from '@nan-studio/protocol';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
 
-export type CaseSignal =
+export type PlanSignal =
   | {
       readonly type: 'work.linked_status';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly workId: WorkId;
       readonly workStatus: WorkStatus;
       readonly stepProgress?: string;
       readonly deliverySummary?: string;
       readonly artifactRefs?: readonly ArtifactTransferRef[];
-      readonly mergeStatus?: CaseNodeMergeStatus;
+      readonly mergeStatus?: PlanNodeMergeStatus;
     }
   | {
       readonly type: 'work.merge_status';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly workId?: WorkId;
-      readonly mergeStatus: CaseNodeMergeStatus;
+      readonly mergeStatus: PlanNodeMergeStatus;
       readonly mergedAtMs?: number;
       readonly mergeConflictFiles?: readonly string[];
       readonly targetBranch?: string;
@@ -67,17 +67,17 @@ export type CaseSignal =
     }
   | {
       readonly type: 'planner.proposed';
-      readonly plan: AssistantPlan;
-      readonly anchorNodeId?: CaseNodeId;
+      readonly proposal: PlanProposal;
+      readonly anchorNodeId?: PlanNodeId;
     }
   | {
       readonly type: 'land.preflight_result';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly report: LandPreflightReport;
     }
   | {
       readonly type: 'land.completed';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly targetBranch: string;
       readonly sourceBranch?: string;
       readonly landedCommit?: string;
@@ -85,7 +85,7 @@ export type CaseSignal =
     }
   | {
       readonly type: 'land.failed';
-      readonly caseNodeId: CaseNodeId;
+      readonly planNodeId: PlanNodeId;
       readonly errorCode: string;
       readonly errorMessage: string;
       readonly conflictFiles?: readonly string[];
@@ -93,18 +93,18 @@ export type CaseSignal =
     }
   | { readonly type: 'host.recovered' };
 
-export type CaseInput = AggregateInput<CaseCommand, CaseSignal>;
+export type PlanInput = AggregateInput<PlanCommand, PlanSignal>;
 
-export type CaseEffect =
+export type PlanEffect =
   | {
       readonly kind: 'spawn_work';
-      readonly caseId: CaseId;
-      readonly caseNodeId: CaseNodeId;
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
       readonly title: string;
       readonly goal: string;
       readonly source: PlanSource;
       readonly flowId?: string;
-      readonly executionMode?: CaseNodeExecutionMode;
+      readonly executionMode?: PlanNodeExecutionMode;
       readonly agentId?: string;
       readonly includeGate?: boolean;
       readonly workspaceId?: WorkspaceId;
@@ -113,15 +113,15 @@ export type CaseEffect =
     }
   | {
       readonly kind: 'preflight_land';
-      readonly caseId: CaseId;
-      readonly caseNodeId: CaseNodeId;
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
       readonly workspaceId?: WorkspaceId;
       readonly targetBranch?: string;
     }
   | {
       readonly kind: 'execute_land';
-      readonly caseId: CaseId;
-      readonly caseNodeId: CaseNodeId;
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
       readonly workspaceId?: WorkspaceId;
       readonly targetBranch?: string;
       readonly style: 'merge' | 'squash' | 'ff_only';
@@ -135,26 +135,26 @@ export type CaseEffect =
     }
   | {
       readonly kind: 'schedule_wake';
-      readonly caseId: CaseId;
+      readonly planId: PlanId;
       readonly waitId: string;
       readonly atMs: number;
     }
   | {
       readonly kind: 'run_planner';
-      readonly caseId: CaseId;
+      readonly planId: PlanId;
       readonly prompt: string;
-      readonly anchorNodeId?: CaseNodeId;
+      readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
     };
 
-function makeEnv<E extends CaseEvent>(
-  caseId: CaseId,
+function makeEnv<E extends PlanEvent>(
+  planId: PlanId,
   seq: number,
   ev: E,
   ctx: DecideContext,
 ): EventEnvelope<E['type'], E['payload']> {
   return {
-    streamId: makeStreamId('case', caseId),
+    streamId: makeStreamId('plan', planId),
     seq,
     eventId: ctx.newId('event'),
     occurredAtMs: ctx.nowMs,
@@ -164,7 +164,7 @@ function makeEnv<E extends CaseEvent>(
 }
 
 export function evaluateIsolationLatch(
-  state: CaseState,
+  state: PlanState,
   target: CanvasIsolation,
   opts?: {
     readonly workspaceSupportsWorktree?: boolean;
@@ -264,11 +264,11 @@ function collectChangedSettingsKeys(
   return changed;
 }
 
-function collectDraftDescendants(state: CaseState, rootNodeId: CaseNodeId): readonly CaseNodeId[] {
-  const byId = new Map<CaseNodeId, CaseNode>(state.nodes.map((n) => [n.id, n]));
-  const result: CaseNodeId[] = [];
-  const visited = new Set<CaseNodeId>([rootNodeId]);
-  const queue: CaseNodeId[] = [rootNodeId];
+function collectDraftDescendants(state: PlanState, rootNodeId: PlanNodeId): readonly PlanNodeId[] {
+  const byId = new Map<PlanNodeId, PlanNode>(state.nodes.map((n) => [n.id, n]));
+  const result: PlanNodeId[] = [];
+  const visited = new Set<PlanNodeId>([rootNodeId]);
+  const queue: PlanNodeId[] = [rootNodeId];
 
   while (queue.length > 0) {
     const cur = queue.shift()!;
@@ -286,8 +286,8 @@ function collectDraftDescendants(state: CaseState, rootNodeId: CaseNodeId): read
   return result;
 }
 
-function hasCommittedBranchDescendants(state: CaseState, nodeId: CaseNodeId): boolean {
-  const byId = new Map<CaseNodeId, CaseNode>(state.nodes.map((n) => [n.id, n]));
+function hasCommittedBranchDescendants(state: PlanState, nodeId: PlanNodeId): boolean {
+  const byId = new Map<PlanNodeId, PlanNode>(state.nodes.map((n) => [n.id, n]));
   return state.edges.some((edge) => {
     if (edge.from !== nodeId) return false;
     if (edge.kind !== 'branch' && edge.kind !== 'wait' && edge.kind !== 'land') return false;
@@ -296,10 +296,10 @@ function hasCommittedBranchDescendants(state: CaseState, nodeId: CaseNodeId): bo
   });
 }
 
-function isAncestor(state: CaseState, maybeAncestorId: CaseNodeId, nodeId: CaseNodeId): boolean {
+function isAncestor(state: PlanState, maybeAncestorId: PlanNodeId, nodeId: PlanNodeId): boolean {
   if (maybeAncestorId === nodeId) return true;
-  const visited = new Set<CaseNodeId>([nodeId]);
-  const queue: CaseNodeId[] = [nodeId];
+  const visited = new Set<PlanNodeId>([nodeId]);
+  const queue: PlanNodeId[] = [nodeId];
   while (queue.length > 0) {
     const cur = queue.shift()!;
     for (const edge of state.edges) {
@@ -314,7 +314,7 @@ function isAncestor(state: CaseState, maybeAncestorId: CaseNodeId, nodeId: CaseN
   return false;
 }
 
-function findParentNodeId(state: CaseState, nodeId: CaseNodeId): CaseNodeId {
+function findParentNodeId(state: PlanState, nodeId: PlanNodeId): PlanNodeId {
   const incoming = state.edges.find(
     (e) => e.to === nodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land'),
   );
@@ -325,14 +325,14 @@ function findParentNodeId(state: CaseState, nodeId: CaseNodeId): CaseNodeId {
 }
 
 function buildDetachJoinEvents(
-  state: CaseState,
-  removedSet: ReadonlySet<CaseNodeId>,
+  state: PlanState,
+  removedSet: ReadonlySet<PlanNodeId>,
   allowNonDraftDetach: boolean,
   ctx: DecideContext,
   startSeq: number,
-  extraCascadeOut: CaseNodeId[],
-): Result<readonly EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[], StudioError> {
-  const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [];
+  extraCascadeOut: PlanNodeId[],
+): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
+  const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
   let seq = startSeq;
   for (const n of state.nodes) {
     if (n.kind !== 'join') continue;
@@ -342,7 +342,7 @@ function buildDetachJoinEvents(
       const firstHit = n.dependsOn.find((dep) => removedSet.has(dep)) ?? n.id;
       return err(
         makeError(
-          'CASE_BRANCH_REFERENCED',
+          'PLAN_BRANCH_REFERENCED',
           `Branch "${firstHit}" is referenced by join "${n.id}"; patch or remove join first`,
         ),
       );
@@ -350,14 +350,14 @@ function buildDetachJoinEvents(
     const remainingDeps = n.dependsOn.filter((dep) => !removedSet.has(dep));
     if (n.draft && remainingDeps.length === 0) {
       events.push(
-        makeEnv(state.id, seq++, { type: 'case.join_removed', payload: { caseNodeId: n.id } }, ctx),
+        makeEnv(state.id, seq++, { type: 'plan.join_removed', payload: { planNodeId: n.id } }, ctx),
       );
       for (const desc of collectDraftDescendants(state, n.id)) {
         extraCascadeOut.push(desc);
       }
     } else {
-      const newEdges: CaseEdge[] = remainingDeps.map((dep) => ({
-        id: ctx.newId('case_edge'),
+      const newEdges: PlanEdge[] = remainingDeps.map((dep) => ({
+        id: ctx.newId('plan_edge'),
         from: dep,
         to: n.id,
         kind: 'join',
@@ -368,8 +368,8 @@ function buildDetachJoinEvents(
           state.id,
           seq++,
           {
-            type: 'case.join_patched',
-            payload: { caseNodeId: n.id, dependsOn: remainingDeps, newEdges },
+            type: 'plan.join_patched',
+            payload: { planNodeId: n.id, dependsOn: remainingDeps, newEdges },
           },
           ctx,
         ),
@@ -380,19 +380,19 @@ function buildDetachJoinEvents(
 }
 
 function buildBranchRemoveEvents(
-  state: CaseState,
-  target: CaseNode,
+  state: PlanState,
+  target: PlanNode,
   opts: { readonly archiveOnly?: boolean; readonly detachFromJoins?: boolean },
   ctx: DecideContext,
   startSeq: number,
-): Result<readonly EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[], StudioError> {
+): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
   if (target.kind === 'root') {
     return err(makeError('INVALID_STATE_TRANSITION', 'Cannot remove root node'));
   }
 
   if (target.draft) {
     const cascade = [...collectDraftDescendants(state, target.id)];
-    const removedSet = new Set<CaseNodeId>([target.id, ...cascade]);
+    const removedSet = new Set<PlanNodeId>([target.id, ...cascade]);
     const joinEventsRes = buildDetachJoinEvents(
       state,
       removedSet,
@@ -409,9 +409,9 @@ function buildBranchRemoveEvents(
         state.id,
         seq,
         {
-          type: 'case.branch_removed',
+          type: 'plan.branch_removed',
           payload: {
-            caseNodeId: target.id,
+            planNodeId: target.id,
             archived: false,
             ...(cascade.length > 0 ? { cascadeRemovedIds: cascade } : {}),
           },
@@ -431,7 +431,7 @@ function buildBranchRemoveEvents(
   const archived =
     opts.archiveOnly ?? (target.status === 'completed' || hasCommittedBranchDescendants(state, target.id));
   const cascade = archived ? [] : [...collectDraftDescendants(state, target.id)];
-  const removedSet = new Set<CaseNodeId>(archived ? [target.id] : [target.id, ...cascade]);
+  const removedSet = new Set<PlanNodeId>(archived ? [target.id] : [target.id, ...cascade]);
 
   if (!archived) {
     const joinEventsRes = buildDetachJoinEvents(
@@ -451,9 +451,9 @@ function buildBranchRemoveEvents(
         state.id,
         seq,
         {
-          type: 'case.branch_removed',
+          type: 'plan.branch_removed',
           payload: {
-            caseNodeId: target.id,
+            planNodeId: target.id,
             archived: false,
             ...(cancelledWorkId !== undefined ? { cancelledWorkId } : {}),
             ...(target.nodeId !== undefined ? { nodeId: target.nodeId } : {}),
@@ -473,9 +473,9 @@ function buildBranchRemoveEvents(
       state.id,
       startSeq,
       {
-        type: 'case.branch_removed',
+        type: 'plan.branch_removed',
         payload: {
-          caseNodeId: target.id,
+          planNodeId: target.id,
           archived: true,
           ...(cancelledWorkId !== undefined ? { cancelledWorkId } : {}),
           ...(target.nodeId !== undefined ? { nodeId: target.nodeId } : {}),
@@ -487,8 +487,8 @@ function buildBranchRemoveEvents(
 }
 
 function buildForkAlternativeEvents(
-  state: CaseState,
-  target: CaseNode,
+  state: PlanState,
+  target: PlanNode,
   opts: {
     readonly title?: string;
     readonly goal?: string;
@@ -501,7 +501,7 @@ function buildForkAlternativeEvents(
   },
   ctx: DecideContext,
   startSeq: number,
-): Result<readonly EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[], StudioError> {
+): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
   if (target.kind === 'root') {
     return err(makeError('INVALID_STATE_TRANSITION', 'Cannot fork alternative from root node'));
   }
@@ -509,8 +509,8 @@ function buildForkAlternativeEvents(
   const newKind: 'work' | 'run' | 'wait' =
     opts.kind ?? (target.kind === 'wait' ? 'wait' : target.kind === 'run' ? 'run' : 'work');
   const isDraft = opts.draft ?? true;
-  const cnId = ctx.newId('case_node');
-  const ceId = ctx.newId('case_edge');
+  const cnId = ctx.newId('plan_node');
+  const ceId = ctx.newId('plan_edge');
   const newTitle = opts.title?.trim() || `${target.title} (备选)`;
   const newGoal = opts.goal ?? target.goal;
   const nodeId = target.nodeId ?? state.defaultNodeId;
@@ -521,7 +521,7 @@ function buildForkAlternativeEvents(
       ? opts.includeGate
       : (target.includeGate ?? state.settings.gatePolicy === 'required');
 
-  let newNode: CaseNode;
+  let newNode: PlanNode;
   if (newKind === 'wait') {
     newNode = {
       id: cnId,
@@ -571,7 +571,7 @@ function buildForkAlternativeEvents(
     };
   }
 
-  const newEdge: CaseEdge = {
+  const newEdge: PlanEdge = {
     id: ceId,
     from: parentId,
     to: cnId,
@@ -581,11 +581,11 @@ function buildForkAlternativeEvents(
 
   const markSuperseded = opts.cancelOriginal ?? target.status !== 'completed';
   const prunedDrafts = markSuperseded ? [...collectDraftDescendants(state, target.id)] : [];
-  const prunedSet = new Set<CaseNodeId>(prunedDrafts);
+  const prunedSet = new Set<PlanNodeId>(prunedDrafts);
   const joinEventsRes =
     prunedDrafts.length > 0
       ? buildDetachJoinEvents(state, prunedSet, true, ctx, startSeq, prunedDrafts)
-      : ok([] as readonly EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[]);
+      : ok([] as readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[]);
   if (!joinEventsRes.ok) return joinEventsRes;
 
   const seq = startSeq + joinEventsRes.value.length;
@@ -606,7 +606,7 @@ function buildForkAlternativeEvents(
       state.id,
       seq,
       {
-        type: 'case.branch_forked',
+        type: 'plan.branch_forked',
         payload: {
           originalNodeId: target.id,
           markSuperseded,
@@ -623,7 +623,7 @@ function buildForkAlternativeEvents(
   ]);
 }
 
-function isUpstreamNodeReady(node: CaseNode): boolean {
+function isUpstreamNodeReady(node: PlanNode): boolean {
   if (node.kind === 'root') return true;
   if (node.status !== 'completed') return false;
   if (node.mergeStatus === 'queued' || node.mergeStatus === 'merging' || node.mergeStatus === 'conflict') {
@@ -632,7 +632,7 @@ function isUpstreamNodeReady(node: CaseNode): boolean {
   return true;
 }
 
-function areJoinDependenciesReady(state: CaseState, joinNode: Extract<CaseNode, { kind: 'join' }>): boolean {
+function areJoinDependenciesReady(state: PlanState, joinNode: Extract<PlanNode, { kind: 'join' }>): boolean {
   if (joinNode.dependsOn.length === 0) return false;
   return joinNode.dependsOn.every((depId) => {
     const dep = state.nodes.find((n) => n.id === depId);
@@ -640,11 +640,11 @@ function areJoinDependenciesReady(state: CaseState, joinNode: Extract<CaseNode, 
   });
 }
 
-function isBlockedByUnfedWait(state: CaseState, nodeId: CaseNodeId): boolean {
+function isBlockedByUnfedWait(state: PlanState, nodeId: PlanNodeId): boolean {
   return state.nodes.some((n) => n.kind === 'wait' && n.status !== 'completed' && n.blocks.includes(nodeId));
 }
 
-function areUpstreamParentsReady(state: CaseState, nodeId: CaseNodeId): boolean {
+function areUpstreamParentsReady(state: PlanState, nodeId: PlanNodeId): boolean {
   const incoming = state.edges.filter((e) => e.to === nodeId && e.kind !== 'join');
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
@@ -656,7 +656,7 @@ function areUpstreamParentsReady(state: CaseState, nodeId: CaseNodeId): boolean 
   return true;
 }
 
-function areLandDependenciesReady(state: CaseState, landNode: Extract<CaseNode, { kind: 'land' }>): boolean {
+function areLandDependenciesReady(state: PlanState, landNode: Extract<PlanNode, { kind: 'land' }>): boolean {
   const incoming = state.edges.filter((e) => e.to === landNode.id);
   const checkAllNonDescendantWorks = () => {
     const works = state.nodes.filter(
@@ -698,8 +698,8 @@ function areLandDependenciesReady(state: CaseState, landNode: Extract<CaseNode, 
 }
 
 function buildJoinAggregatedSummary(
-  state: CaseState,
-  joinNode: Extract<CaseNode, { kind: 'join' }>,
+  state: PlanState,
+  joinNode: Extract<PlanNode, { kind: 'join' }>,
 ): { readonly deliverySummary: string; readonly artifactRefs: readonly ArtifactTransferRef[] } {
   const lines: string[] = [];
   const artifactRefs: ArtifactTransferRef[] = [];
@@ -720,9 +720,9 @@ function buildJoinAggregatedSummary(
 }
 
 function isUnblockedByCompletedIds(
-  state: CaseState,
-  nodeId: CaseNodeId,
-  completedIds: ReadonlySet<CaseNodeId>,
+  state: PlanState,
+  nodeId: PlanNodeId,
+  completedIds: ReadonlySet<PlanNodeId>,
 ): boolean {
   if (completedIds.size === 0) return false;
   if (state.edges.some((e) => e.to === nodeId && completedIds.has(e.from))) {
@@ -732,16 +732,16 @@ function isUnblockedByCompletedIds(
 }
 
 function buildReadyCascadeEvents(
-  stateAfter: CaseState,
+  stateAfter: PlanState,
   ctx: DecideContext,
   startSeq: number,
   opts?: {
-    readonly initialCompletedIds?: ReadonlySet<CaseNodeId>;
-    readonly excludeWorkNodeIds?: ReadonlySet<CaseNodeId>;
+    readonly initialCompletedIds?: ReadonlySet<PlanNodeId>;
+    readonly excludeWorkNodeIds?: ReadonlySet<PlanNodeId>;
   },
-): readonly EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] {
-  const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [];
-  const completedIds = new Set<CaseNodeId>(opts?.initialCompletedIds);
+): readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] {
+  const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+  const completedIds = new Set<PlanNodeId>(opts?.initialCompletedIds);
   let cur = stateAfter;
   let seq = startSeq;
   for (let iter = 0; iter < cur.nodes.length + 2; iter++) {
@@ -758,9 +758,9 @@ function buildReadyCascadeEvents(
           cur.id,
           seq++,
           {
-            type: 'case.join_completed',
+            type: 'plan.join_completed',
             payload: {
-              caseNodeId: n.id,
+              planNodeId: n.id,
               deliverySummary: agg.deliverySummary,
               ...(agg.artifactRefs.length > 0 ? { artifactRefs: agg.artifactRefs } : {}),
             },
@@ -768,7 +768,7 @@ function buildReadyCascadeEvents(
           ctx,
         );
         events.push(ev);
-        cur = evolveCase(cur, ev);
+        cur = evolvePlan(cur, ev);
         completedIds.add(n.id);
         progressed = true;
       } else if (
@@ -778,9 +778,9 @@ function buildReadyCascadeEvents(
         !isBlockedByUnfedWait(cur, n.id) &&
         areLandDependenciesReady(cur, n)
       ) {
-        const ev = makeEnv(cur.id, seq++, { type: 'case.land_ready', payload: { caseNodeId: n.id } }, ctx);
+        const ev = makeEnv(cur.id, seq++, { type: 'plan.land_ready', payload: { planNodeId: n.id } }, ctx);
         events.push(ev);
-        cur = evolveCase(cur, ev);
+        cur = evolvePlan(cur, ev);
         progressed = true;
       } else if (
         n.kind === 'work' &&
@@ -792,9 +792,9 @@ function buildReadyCascadeEvents(
         areUpstreamParentsReady(cur, n.id) &&
         isUnblockedByCompletedIds(cur, n.id, completedIds)
       ) {
-        const ev = makeEnv(cur.id, seq++, { type: 'case.node_ready', payload: { caseNodeId: n.id } }, ctx);
+        const ev = makeEnv(cur.id, seq++, { type: 'plan.node_ready', payload: { planNodeId: n.id } }, ctx);
         events.push(ev);
-        cur = evolveCase(cur, ev);
+        cur = evolvePlan(cur, ev);
         progressed = true;
       }
     }
@@ -803,28 +803,28 @@ function buildReadyCascadeEvents(
   return events;
 }
 
-export const caseDecider: Decider<
-  CaseState,
-  CaseInput,
-  EventEnvelope<CaseEvent['type'], CaseEvent['payload']>,
-  CaseEffect
+export const planDecider: Decider<
+  PlanState,
+  PlanInput,
+  EventEnvelope<PlanEvent['type'], PlanEvent['payload']>,
+  PlanEffect
 > = {
-  initial: initialCaseState,
+  initial: initialPlanState,
 
   decide(
     state,
     input,
     ctx,
-  ): Result<readonly EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[], StudioError> {
+  ): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
     if (input.source === 'command') {
       const cmd = input.command;
 
-      if (cmd.type === 'case.create') {
+      if (cmd.type === 'plan.create') {
         if (state.lastSeq > 0) {
-          return err(makeError('INVALID_STATE_TRANSITION', `Case "${state.id}" already exists`));
+          return err(makeError('INVALID_STATE_TRANSITION', `Plan "${state.id}" already exists`));
         }
-        const caseId = cmd.caseId ?? ctx.newId('case');
-        const rootNodeId = ctx.newId('case_node');
+        const planId = cmd.planId ?? ctx.newId('plan');
+        const rootNodeId = ctx.newId('plan_node');
         const workTypeId = cmd.workTypeId ?? 'code-feature';
         const settings = mergeWorkExecutionSettings(DEFAULT_WORK_EXECUTION_SETTINGS, cmd.settings, {
           ...(cmd.canvasIsolation !== undefined ? { isolation: cmd.canvasIsolation } : {}),
@@ -833,12 +833,12 @@ export const caseDecider: Decider<
         });
         return ok([
           makeEnv(
-            caseId,
+            planId,
             1,
             {
-              type: 'case.created',
+              type: 'plan.created',
               payload: {
-                caseId,
+                planId,
                 scope: cmd.scope,
                 brief: {
                   title: cmd.title,
@@ -865,22 +865,22 @@ export const caseDecider: Decider<
         ]);
       }
 
-      if (cmd.type === 'case.claim_handoff' && state.lastSeq === 0) {
-        const caseId = cmd.caseId ?? ctx.newId('case');
-        const rootNodeId = ctx.newId('case_node');
-        const handoffNodeId = ctx.newId('case_node');
-        const edgeId = ctx.newId('case_edge');
+      if (cmd.type === 'plan.claim_handoff' && state.lastSeq === 0) {
+        const planId = cmd.planId ?? ctx.newId('plan');
+        const rootNodeId = ctx.newId('plan_node');
+        const handoffNodeId = ctx.newId('plan_node');
+        const edgeId = ctx.newId('plan_edge');
         const wsId = cmd.workspaceId;
         const created = makeEnv(
-          caseId,
+          planId,
           1,
           {
-            type: 'case.created',
+            type: 'plan.created',
             payload: {
-              caseId,
+              planId,
               scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
               brief: {
-                title: cmd.title ?? 'Claimed Handoff Case',
+                title: cmd.title ?? 'Claimed Handoff Plan',
                 goal: cmd.goal ?? 'Continue from chat handoff',
                 revision: 1,
               },
@@ -895,14 +895,14 @@ export const caseDecider: Decider<
           ctx,
         );
         const claimed = makeEnv(
-          caseId,
+          planId,
           2,
           {
-            type: 'case.handoff_claimed',
+            type: 'plan.handoff_claimed',
             payload: {
               runId: cmd.runId,
               ...(cmd.draftWorkId !== undefined ? { draftWorkId: cmd.draftWorkId } : {}),
-              caseNodeId: handoffNodeId,
+              planNodeId: handoffNodeId,
               edgeId,
               title: cmd.title ?? 'Handoff Branch',
               ...(cmd.nodeId !== undefined ? { nodeId: cmd.nodeId } : {}),
@@ -915,15 +915,15 @@ export const caseDecider: Decider<
       }
 
       if (state.lastSeq === 0) {
-        return err(makeError('CASE_NOT_FOUND', 'Case not found'));
+        return err(makeError('PLAN_NOT_FOUND', 'Plan not found'));
       }
 
-      if (cmd.type === 'case.update_meta') {
+      if (cmd.type === 'plan.update_meta') {
         let nextTitle: string | undefined;
         if (cmd.title !== undefined) {
           const norm = normalizeTaskTitle(cmd.title);
           if (norm === null) {
-            return err(makeError('INVALID_COMMAND_PAYLOAD', 'Case title cannot be empty'));
+            return err(makeError('INVALID_COMMAND_PAYLOAD', 'Plan title cannot be empty'));
           }
           nextTitle = norm;
         }
@@ -935,7 +935,7 @@ export const caseDecider: Decider<
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.meta_updated',
+              type: 'plan.meta_updated',
               payload: {
                 ...(nextTitle !== undefined ? { title: nextTitle } : {}),
                 ...(cmd.pinned !== undefined ? { pinned: cmd.pinned } : {}),
@@ -949,23 +949,23 @@ export const caseDecider: Decider<
       }
 
       if (state.status === 'done' || state.status === 'cancelled') {
-        return err(makeError('CASE_ALREADY_TERMINAL', `Case "${state.id}" is ${state.status}`));
+        return err(makeError('PLAN_ALREADY_TERMINAL', `Plan "${state.id}" is ${state.status}`));
       }
 
       switch (cmd.type) {
-        case 'case.claim_handoff': {
-          const caseNodeId = ctx.newId('case_node');
-          const edgeId = ctx.newId('case_edge');
+        case 'plan.claim_handoff': {
+          const planNodeId = ctx.newId('plan_node');
+          const edgeId = ctx.newId('plan_edge');
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.handoff_claimed',
+                type: 'plan.handoff_claimed',
                 payload: {
                   runId: cmd.runId,
                   ...(cmd.draftWorkId !== undefined ? { draftWorkId: cmd.draftWorkId } : {}),
-                  caseNodeId,
+                  planNodeId,
                   edgeId,
                   title: cmd.title ?? 'Handoff Branch',
                   ...(cmd.nodeId !== undefined
@@ -985,7 +985,7 @@ export const caseDecider: Decider<
           ]);
         }
 
-        case 'case.branch_add': {
+        case 'plan.branch_add': {
           const by = cmd.by ?? 'human';
           if (by === 'assistant' && state.branchAssist === 'off') {
             return err(makeError('FORBIDDEN', 'Assistant branchAssist is off'));
@@ -993,7 +993,7 @@ export const caseDecider: Decider<
           const root = state.nodes.find((n) => n.kind === 'root');
           const parentId = cmd.parentNodeId ?? root?.id;
           if (!parentId || !state.nodes.some((n) => n.id === parentId)) {
-            return err(makeError('CASE_NODE_NOT_FOUND', 'Parent case node not found'));
+            return err(makeError('PLAN_NODE_NOT_FOUND', 'Parent plan node not found'));
           }
           const isDraft =
             cmd.draft !== undefined
@@ -1005,12 +1005,12 @@ export const caseDecider: Decider<
           const workspaceId = cmd.workspaceId ?? state.defaultWorkspaceId;
 
           if (state.scope.kind === 'workspace' && workspaceId && workspaceId !== state.scope.workspaceId) {
-            return err(makeError('FORBIDDEN', 'Workspace-scoped Case cannot branch into another workspace'));
+            return err(makeError('FORBIDDEN', 'Workspace-scoped Plan cannot branch into another workspace'));
           }
 
-          const cnId = ctx.newId('case_node');
-          const ceId = ctx.newId('case_edge');
-          let node: CaseNode;
+          const cnId = ctx.newId('plan_node');
+          const ceId = ctx.newId('plan_edge');
+          let node: PlanNode;
           if (cmd.kind === 'wait') {
             const waitId = `wait_${cnId}`;
             node = {
@@ -1054,7 +1054,7 @@ export const caseDecider: Decider<
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
-              landingStyle: cmd.landingStyle ?? 'merge',
+              landingStyle: cmd.landingStyle ?? 'squash',
               releaseAfter: cmd.releaseAfter ?? true,
             };
           } else {
@@ -1076,7 +1076,7 @@ export const caseDecider: Decider<
               includeGate,
             };
           }
-          const edge: CaseEdge = {
+          const edge: PlanEdge = {
             id: ceId,
             from: parentId,
             to: cnId,
@@ -1086,56 +1086,56 @@ export const caseDecider: Decider<
           const addedEv = makeEnv(
             state.id,
             state.lastSeq + 1,
-            { type: 'case.branch_added', payload: { node, edge, by } },
+            { type: 'plan.branch_added', payload: { node, edge, by } },
             ctx,
           );
           if (isDraft) return ok([addedEv]);
-          const afterAdd = evolveCase(state, addedEv);
-          const excl = new Set<CaseNodeId>(cmd.kind === 'work' ? [cnId] : []);
+          const afterAdd = evolvePlan(state, addedEv);
+          const excl = new Set<PlanNodeId>(cmd.kind === 'work' ? [cnId] : []);
           const cascade = buildReadyCascadeEvents(afterAdd, ctx, addedEv.seq + 1, {
             excludeWorkNodeIds: excl,
           });
           return ok([addedEv, ...cascade]);
         }
 
-        case 'case.branch_patch': {
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId);
+        case 'plan.branch_patch': {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Case node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Plan node "${cmd.planNodeId}" not found`));
           }
-          let newParentEdgeId: CaseEdge['id'] | undefined;
+          let newParentEdgeId: PlanEdge['id'] | undefined;
           if (cmd.parentNodeId !== undefined) {
             if (target.kind === 'root' || target.kind === 'join') {
               return err(
                 makeError('INVALID_STATE_TRANSITION', `Cannot reparent node of kind "${target.kind}"`),
               );
             }
-            if (cmd.parentNodeId === cmd.caseNodeId || !state.nodes.some((n) => n.id === cmd.parentNodeId)) {
+            if (cmd.parentNodeId === cmd.planNodeId || !state.nodes.some((n) => n.id === cmd.parentNodeId)) {
               return err(
-                makeError('CASE_NODE_NOT_FOUND', `Parent case node "${cmd.parentNodeId}" not found`),
+                makeError('PLAN_NODE_NOT_FOUND', `Parent plan node "${cmd.parentNodeId}" not found`),
               );
             }
-            if (isAncestor(state, cmd.parentNodeId, cmd.caseNodeId)) {
+            if (isAncestor(state, cmd.parentNodeId, cmd.planNodeId)) {
               return err(makeError('INVALID_STATE_TRANSITION', 'Reparenting would introduce a cycle'));
             }
-            newParentEdgeId = ctx.newId('case_edge');
+            newParentEdgeId = ctx.newId('plan_edge');
           }
-          let sanitizedBlocks: readonly CaseNodeId[] | undefined;
+          let sanitizedBlocks: readonly PlanNodeId[] | undefined;
           if (cmd.blocks !== undefined) {
             if (target.kind !== 'wait') {
               return err(makeError('INVALID_STATE_TRANSITION', 'Only wait nodes can configure blocks'));
             }
             sanitizedBlocks = cmd.blocks.filter(
-              (bId) => bId !== cmd.caseNodeId && state.nodes.some((n) => n.id === bId),
+              (bId) => bId !== cmd.planNodeId && state.nodes.some((n) => n.id === bId),
             );
           }
           const patchedEv = makeEnv(
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.branch_patched',
+              type: 'plan.branch_patched',
               payload: {
-                caseNodeId: cmd.caseNodeId,
+                planNodeId: cmd.planNodeId,
                 ...(cmd.title !== undefined ? { title: cmd.title } : {}),
                 ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
                 ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
@@ -1159,9 +1159,9 @@ export const caseDecider: Decider<
           if (cmd.parentNodeId === undefined) {
             return ok([patchedEv]);
           }
-          const afterPatch = evolveCase(state, patchedEv);
-          const excludeOtherWorks = new Set<CaseNodeId>(
-            afterPatch.nodes.filter((n) => n.kind === 'work' && n.id !== cmd.caseNodeId).map((n) => n.id),
+          const afterPatch = evolvePlan(state, patchedEv);
+          const excludeOtherWorks = new Set<PlanNodeId>(
+            afterPatch.nodes.filter((n) => n.kind === 'work' && n.id !== cmd.planNodeId).map((n) => n.id),
           );
           const newParent = afterPatch.nodes.find((n) => n.id === cmd.parentNodeId);
           const initialCompletedIds =
@@ -1173,28 +1173,28 @@ export const caseDecider: Decider<
           return ok([patchedEv, ...cascade]);
         }
 
-        case 'case.branch_confirm': {
+        case 'plan.branch_confirm': {
           const targets = state.nodes.filter(
             (n) =>
               n.draft &&
               n.kind !== 'root' &&
-              (cmd.caseNodeIds === undefined || cmd.caseNodeIds.includes(n.id)),
+              (cmd.planNodeIds === undefined || cmd.planNodeIds.includes(n.id)),
           );
           if (targets.length === 0) return ok([]);
-          const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [];
+          const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
           let cur = state;
           let seq = state.lastSeq + 1;
           for (const t of targets) {
             const ev = makeEnv(
               state.id,
               seq++,
-              { type: 'case.branch_confirmed', payload: { caseNodeId: t.id } },
+              { type: 'plan.branch_confirmed', payload: { planNodeId: t.id } },
               ctx,
             );
             events.push(ev);
-            cur = evolveCase(cur, ev);
+            cur = evolvePlan(cur, ev);
           }
-          const spawningAtConfirm = new Set<CaseNodeId>();
+          const spawningAtConfirm = new Set<PlanNodeId>();
           for (const t of targets) {
             const n = cur.nodes.find((x) => x.id === t.id);
             if (
@@ -1213,11 +1213,11 @@ export const caseDecider: Decider<
           return ok([...events, ...cascade]);
         }
 
-        case 'case.branch_remove': {
+        case 'plan.branch_remove': {
           const by = cmd.by ?? 'human';
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId);
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Case node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Plan node "${cmd.planNodeId}" not found`));
           }
           if (by === 'assistant') {
             const topologyEditAssist = state.settings.topologyEditAssist ?? 'off';
@@ -1225,7 +1225,7 @@ export const caseDecider: Decider<
               return err(
                 makeError(
                   'FORBIDDEN',
-                  'Assistant cannot remove case branches directly; human confirmation is required',
+                  'Assistant cannot remove plan branches directly; human confirmation is required',
                 ),
               );
             }
@@ -1242,14 +1242,14 @@ export const caseDecider: Decider<
           );
         }
 
-        case 'case.branch_fork_alternative': {
+        case 'plan.branch_fork_alternative': {
           const by = cmd.by ?? 'human';
           if (by === 'assistant' && (state.settings.topologyEditAssist ?? 'off') === 'off') {
             return err(makeError('FORBIDDEN', 'Assistant topologyEditAssist is off'));
           }
           const target = state.nodes.find((n) => n.id === cmd.targetNodeId);
           if (!target) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Case node "${cmd.targetNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Plan node "${cmd.targetNodeId}" not found`));
           }
           return buildForkAlternativeEvents(
             state,
@@ -1269,7 +1269,7 @@ export const caseDecider: Decider<
           );
         }
 
-        case 'case.flow_draft_resolve': {
+        case 'plan.flow_draft_resolve': {
           const existing = state.pendingFlowDrafts ?? [];
           const found = existing.find((d) => d.draftId === cmd.draftId);
           if (!found) {
@@ -1280,7 +1280,7 @@ export const caseDecider: Decider<
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.flow_draft_resolved',
+                type: 'plan.flow_draft_resolved',
                 payload: { draftId: cmd.draftId, action: cmd.action },
               },
               ctx,
@@ -1288,31 +1288,31 @@ export const caseDecider: Decider<
           ]);
         }
 
-        case 'case.proposal_resolve': {
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId);
+        case 'plan.proposal_resolve': {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Case node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Plan node "${cmd.planNodeId}" not found`));
           }
           const proposal = target.pendingProposal;
           if (!proposal) {
             return err(
-              makeError('INVALID_STATE_TRANSITION', `Case node "${cmd.caseNodeId}" has no pending proposal`),
+              makeError('INVALID_STATE_TRANSITION', `Plan node "${cmd.planNodeId}" has no pending proposal`),
             );
           }
           const resolveEv = makeEnv(
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.proposal_resolved',
-              payload: { caseNodeId: cmd.caseNodeId, action: cmd.action },
+              type: 'plan.proposal_resolved',
+              payload: { planNodeId: cmd.planNodeId, action: cmd.action },
             },
             ctx,
           );
           if (cmd.action === 'dismiss') {
             return ok([resolveEv]);
           }
-          const afterResolve = evolveCase(state, resolveEv);
-          const resolvedTarget = afterResolve.nodes.find((n) => n.id === cmd.caseNodeId) ?? target;
+          const afterResolve = evolvePlan(state, resolveEv);
+          const resolvedTarget = afterResolve.nodes.find((n) => n.id === cmd.planNodeId) ?? target;
           if (proposal.kind === 'patch') {
             return ok([
               resolveEv,
@@ -1320,9 +1320,9 @@ export const caseDecider: Decider<
                 afterResolve.id,
                 afterResolve.lastSeq + 1,
                 {
-                  type: 'case.branch_patched',
+                  type: 'plan.branch_patched',
                   payload: {
-                    caseNodeId: cmd.caseNodeId,
+                    planNodeId: cmd.planNodeId,
                     ...(proposal.title !== undefined ? { title: proposal.title } : {}),
                     ...(proposal.goal !== undefined ? { goal: proposal.goal } : {}),
                     ...(proposal.agentId !== undefined ? { agentId: proposal.agentId } : {}),
@@ -1361,22 +1361,22 @@ export const caseDecider: Decider<
           return ok([resolveEv, ...forkRes.value]);
         }
 
-        case 'case.join_add': {
+        case 'plan.join_add': {
           const by = cmd.by ?? 'human';
           if (by === 'assistant' && state.joinAssist === 'off') {
             return err(makeError('FORBIDDEN', 'Assistant joinAssist is off'));
           }
           for (const dep of cmd.dependsOn) {
             if (!state.nodes.some((n) => n.id === dep)) {
-              return err(makeError('CASE_NODE_NOT_FOUND', `Dependency "${dep}" not found`));
+              return err(makeError('PLAN_NODE_NOT_FOUND', `Dependency "${dep}" not found`));
             }
           }
           const isDraft =
             cmd.draft !== undefined ? cmd.draft : by === 'assistant' && state.joinAssist !== 'auto';
-          const jId = ctx.newId('case_node');
+          const jId = ctx.newId('plan_node');
           const integrateNodeId = cmd.integrateNodeId ?? state.defaultNodeId;
           const integrateWorkspaceId = cmd.integrateWorkspaceId ?? state.defaultWorkspaceId;
-          const node: CaseNode = {
+          const node: PlanNode = {
             id: jId,
             kind: 'join',
             title: cmd.title,
@@ -1387,8 +1387,8 @@ export const caseDecider: Decider<
             ...(integrateNodeId !== undefined ? { integrateNodeId } : {}),
             ...(integrateWorkspaceId !== undefined ? { integrateWorkspaceId } : {}),
           };
-          const edges: CaseEdge[] = cmd.dependsOn.map((dep) => ({
-            id: ctx.newId('case_edge'),
+          const edges: PlanEdge[] = cmd.dependsOn.map((dep) => ({
+            id: ctx.newId('plan_edge'),
             from: dep,
             to: jId,
             kind: 'join',
@@ -1397,24 +1397,24 @@ export const caseDecider: Decider<
           const addedEv = makeEnv(
             state.id,
             state.lastSeq + 1,
-            { type: 'case.join_added', payload: { node, edges, by } },
+            { type: 'plan.join_added', payload: { node, edges, by } },
             ctx,
           );
           if (isDraft) return ok([addedEv]);
-          const afterAdd = evolveCase(state, addedEv);
+          const afterAdd = evolvePlan(state, addedEv);
           return ok([addedEv, ...buildReadyCascadeEvents(afterAdd, ctx, addedEv.seq + 1)]);
         }
 
-        case 'case.join_patch': {
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'join');
+        case 'plan.join_patch': {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'join');
           if (!target) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Join node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Join node "${cmd.planNodeId}" not found`));
           }
           const newEdges = cmd.dependsOn
             ? cmd.dependsOn.map((dep) => ({
-                id: ctx.newId('case_edge'),
+                id: ctx.newId('plan_edge'),
                 from: dep,
-                to: cmd.caseNodeId,
+                to: cmd.planNodeId,
                 kind: 'join' as const,
                 draft: target.draft,
               }))
@@ -1423,9 +1423,9 @@ export const caseDecider: Decider<
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.join_patched',
+              type: 'plan.join_patched',
               payload: {
-                caseNodeId: cmd.caseNodeId,
+                planNodeId: cmd.planNodeId,
                 ...(cmd.dependsOn !== undefined ? { dependsOn: cmd.dependsOn } : {}),
                 ...(newEdges !== undefined ? { newEdges } : {}),
                 ...(cmd.integrateNodeId !== undefined ? { integrateNodeId: cmd.integrateNodeId } : {}),
@@ -1438,47 +1438,47 @@ export const caseDecider: Decider<
             ctx,
           );
           if (target.draft) return ok([patchedEv]);
-          const afterPatch = evolveCase(state, patchedEv);
+          const afterPatch = evolvePlan(state, patchedEv);
           return ok([patchedEv, ...buildReadyCascadeEvents(afterPatch, ctx, patchedEv.seq + 1)]);
         }
 
-        case 'case.join_remove': {
+        case 'plan.join_remove': {
           const by = cmd.by ?? 'human';
           if (by === 'assistant') {
             return err(
               makeError(
                 'FORBIDDEN',
-                'Assistant cannot remove case joins directly; human confirmation is required',
+                'Assistant cannot remove plan joins directly; human confirmation is required',
               ),
             );
           }
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'join');
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'join');
           if (!target) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Join node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Join node "${cmd.planNodeId}" not found`));
           }
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
-              { type: 'case.join_removed', payload: { caseNodeId: cmd.caseNodeId } },
+              { type: 'plan.join_removed', payload: { planNodeId: cmd.planNodeId } },
               ctx,
             ),
           ]);
         }
 
-        case 'case.wait_feed': {
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'wait');
+        case 'plan.wait_feed': {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'wait');
           if (target?.kind !== 'wait') {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Wait node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Wait node "${cmd.planNodeId}" not found`));
           }
-          const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [
+          const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.wait_fed',
+                type: 'plan.wait_fed',
                 payload: {
-                  caseNodeId: cmd.caseNodeId,
+                  planNodeId: cmd.planNodeId,
                   waitId: target.waitArm.waitId,
                   note: cmd.note,
                   ...(cmd.attachments ? { attachments: cmd.attachments } : {}),
@@ -1487,20 +1487,20 @@ export const caseDecider: Decider<
               ctx,
             ),
           ];
-          let afterFeed = evolveCase(state, events[0]!);
+          let afterFeed = evolvePlan(state, events[0]!);
           let seq = events[0]!.seq + 1;
-          const spawningOnConfirm = new Set<CaseNodeId>();
+          const spawningOnConfirm = new Set<PlanNodeId>();
           for (const blockedId of target.blocks) {
             const bNode = afterFeed.nodes.find((n) => n.id === blockedId);
             if (bNode?.draft && !isBlockedByUnfedWait(afterFeed, bNode.id)) {
               const ev = makeEnv(
                 afterFeed.id,
                 seq++,
-                { type: 'case.branch_confirmed', payload: { caseNodeId: bNode.id } },
+                { type: 'plan.branch_confirmed', payload: { planNodeId: bNode.id } },
                 ctx,
               );
               events.push(ev);
-              afterFeed = evolveCase(afterFeed, ev);
+              afterFeed = evolvePlan(afterFeed, ev);
               if (bNode.kind === 'work' && areUpstreamParentsReady(afterFeed, bNode.id)) {
                 spawningOnConfirm.add(bNode.id);
               }
@@ -1508,32 +1508,32 @@ export const caseDecider: Decider<
           }
           events.push(
             ...buildReadyCascadeEvents(afterFeed, ctx, seq, {
-              initialCompletedIds: new Set([cmd.caseNodeId]),
+              initialCompletedIds: new Set([cmd.planNodeId]),
               excludeWorkNodeIds: spawningOnConfirm,
             }),
           );
           return ok(events);
         }
 
-        case 'case.land_preflight': {
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'land');
+        case 'plan.land_preflight': {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'land');
           if (!target) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Land node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Land node "${cmd.planNodeId}" not found`));
           }
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
-              { type: 'case.land_preflight_requested', payload: { caseNodeId: cmd.caseNodeId } },
+              { type: 'plan.land_preflight_requested', payload: { planNodeId: cmd.planNodeId } },
               ctx,
             ),
           ]);
         }
 
-        case 'case.land_approve': {
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'land');
+        case 'plan.land_approve': {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'land');
           if (target?.kind !== 'land') {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Land node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Land node "${cmd.planNodeId}" not found`));
           }
           if (target.draft) {
             return err(makeError('INVALID_STATE_TRANSITION', 'Confirm land draft before approving'));
@@ -1542,11 +1542,11 @@ export const caseDecider: Decider<
             return err(
               makeError(
                 'INVALID_STATE_TRANSITION',
-                `Land node "${cmd.caseNodeId}" is "${target.status}", cannot approve`,
+                `Land node "${cmd.planNodeId}" is "${target.status}", cannot approve`,
               ),
             );
           }
-          const style = cmd.style ?? target.landingStyle ?? 'merge';
+          const style = cmd.style ?? target.landingStyle ?? 'squash';
           const targetBranch = cmd.targetBranch ?? target.targetBranch;
           const releaseAfter = cmd.releaseAfter ?? target.releaseAfter ?? true;
           return ok([
@@ -1554,9 +1554,9 @@ export const caseDecider: Decider<
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.land_approved',
+                type: 'plan.land_approved',
                 payload: {
-                  caseNodeId: cmd.caseNodeId,
+                  planNodeId: cmd.planNodeId,
                   style,
                   ...(targetBranch !== undefined ? { targetBranch } : {}),
                   releaseAfter,
@@ -1567,10 +1567,10 @@ export const caseDecider: Decider<
           ]);
         }
 
-        case 'case.land_confirm_manual': {
-          const target = state.nodes.find((n) => n.id === cmd.caseNodeId && n.kind === 'land');
+        case 'plan.land_confirm_manual': {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'land');
           if (target?.kind !== 'land') {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Land node "${cmd.caseNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Land node "${cmd.planNodeId}" not found`));
           }
           if (target.draft) {
             return err(makeError('INVALID_STATE_TRANSITION', 'Confirm land draft before completing'));
@@ -1583,25 +1583,25 @@ export const caseDecider: Decider<
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.land_completed',
+              type: 'plan.land_completed',
               payload: {
-                caseNodeId: cmd.caseNodeId,
+                planNodeId: cmd.planNodeId,
                 targetBranch,
                 note: cmd.note?.trim() || `已人工确认合入 ${targetBranch}`,
               },
             },
             ctx,
           );
-          const next = evolveCase(state, doneEv);
+          const next = evolvePlan(state, doneEv);
           return ok([
             doneEv,
             ...buildReadyCascadeEvents(next, ctx, doneEv.seq + 1, {
-              initialCompletedIds: new Set([cmd.caseNodeId]),
+              initialCompletedIds: new Set([cmd.planNodeId]),
             }),
           ]);
         }
 
-        case 'case.set_isolation': {
+        case 'plan.set_isolation': {
           const evalRes = evaluateIsolationLatch(state, cmd.isolation, {
             ...(cmd.workspaceSupportsWorktree !== undefined
               ? { workspaceSupportsWorktree: cmd.workspaceSupportsWorktree }
@@ -1621,7 +1621,7 @@ export const caseDecider: Decider<
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.isolation_set',
+                type: 'plan.isolation_set',
                 payload: {
                   from: state.canvasIsolation,
                   to: cmd.isolation,
@@ -1634,13 +1634,13 @@ export const caseDecider: Decider<
           ]);
         }
 
-        case 'case.set_assist': {
+        case 'plan.set_assist': {
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.assist_set',
+                type: 'plan.assist_set',
                 payload: {
                   ...(cmd.branchAssist !== undefined ? { branchAssist: cmd.branchAssist } : {}),
                   ...(cmd.joinAssist !== undefined ? { joinAssist: cmd.joinAssist } : {}),
@@ -1654,13 +1654,13 @@ export const caseDecider: Decider<
           ]);
         }
 
-        case 'case.set_settings': {
+        case 'plan.set_settings': {
           const by = cmd.by ?? 'human';
           if (by === 'assistant') {
-            return err(makeError('FORBIDDEN', 'Assistant cannot modify case execution settings directly'));
+            return err(makeError('FORBIDDEN', 'Assistant cannot modify plan execution settings directly'));
           }
           const nextSettings = mergeWorkExecutionSettings(state.settings, cmd.settings);
-          const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [];
+          const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
           let seq = state.lastSeq + 1;
           if (nextSettings.isolation !== state.canvasIsolation) {
             const evalRes = evaluateIsolationLatch(state, nextSettings.isolation, {
@@ -1682,7 +1682,7 @@ export const caseDecider: Decider<
                 state.id,
                 seq++,
                 {
-                  type: 'case.isolation_set',
+                  type: 'plan.isolation_set',
                   payload: {
                     from: state.canvasIsolation,
                     to: nextSettings.isolation,
@@ -1705,7 +1705,7 @@ export const caseDecider: Decider<
               state.id,
               seq++,
               {
-                type: 'case.settings_set',
+                type: 'plan.settings_set',
                 payload: {
                   ...(cmd.workTypeId !== undefined ? { workTypeId: cmd.workTypeId } : {}),
                   settings: nextSettings,
@@ -1719,13 +1719,13 @@ export const caseDecider: Decider<
           return ok(events);
         }
 
-        case 'case.ask_next': {
+        case 'plan.ask_next': {
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.timeline_appended',
+                type: 'plan.timeline_appended',
                 payload: {
                   entry: {
                     kind: 'note',
@@ -1742,14 +1742,14 @@ export const caseDecider: Decider<
 
         case 'assistant.chat': {
           if (cmd.anchorNodeId && !state.nodes.some((n) => n.id === cmd.anchorNodeId)) {
-            return err(makeError('CASE_NODE_NOT_FOUND', `Anchor case node "${cmd.anchorNodeId}" not found`));
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Anchor plan node "${cmd.anchorNodeId}" not found`));
           }
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.timeline_appended',
+                type: 'plan.timeline_appended',
                 payload: {
                   entry: {
                     kind: 'note',
@@ -1766,28 +1766,28 @@ export const caseDecider: Decider<
           ]);
         }
 
-        case 'case.pause': {
+        case 'plan.pause': {
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
-              { type: 'case.paused', payload: { ...(cmd.reason ? { reason: cmd.reason } : {}) } },
+              { type: 'plan.paused', payload: { ...(cmd.reason ? { reason: cmd.reason } : {}) } },
               ctx,
             ),
           ]);
         }
 
-        case 'case.resume': {
-          return ok([makeEnv(state.id, state.lastSeq + 1, { type: 'case.resumed', payload: {} }, ctx)]);
+        case 'plan.resume': {
+          return ok([makeEnv(state.id, state.lastSeq + 1, { type: 'plan.resumed', payload: {} }, ctx)]);
         }
 
-        case 'case.close': {
+        case 'plan.close': {
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
-                type: 'case.closed',
+                type: 'plan.closed',
                 payload: { status: cmd.status ?? 'done', ...(cmd.reason ? { reason: cmd.reason } : {}) },
               },
               ctx,
@@ -1803,14 +1803,14 @@ export const caseDecider: Decider<
 
     switch (sig.type) {
       case 'work.linked_status': {
-        const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [
+        const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [
           makeEnv(
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.node_synced',
+              type: 'plan.node_synced',
               payload: {
-                caseNodeId: sig.caseNodeId,
+                planNodeId: sig.planNodeId,
                 workId: sig.workId,
                 workStatus: sig.workStatus,
                 ...(sig.stepProgress !== undefined ? { stepProgress: sig.stepProgress } : {}),
@@ -1822,11 +1822,11 @@ export const caseDecider: Decider<
             ctx,
           ),
         ];
-        const next = evolveCase(state, events[0]!);
+        const next = evolvePlan(state, events[0]!);
         const seq = events[0]!.seq + 1;
-        const syncedNode = next.nodes.find((n) => n.id === sig.caseNodeId);
+        const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.caseNodeId]) : undefined;
+          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ...events,
           ...buildReadyCascadeEvents(next, ctx, seq, {
@@ -1836,16 +1836,16 @@ export const caseDecider: Decider<
       }
 
       case 'work.merge_status': {
-        const node = state.nodes.find((n) => n.id === sig.caseNodeId);
+        const node = state.nodes.find((n) => n.id === sig.planNodeId);
         if (!node) return ok([]);
-        const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [
+        const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [
           makeEnv(
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.node_synced',
+              type: 'plan.node_synced',
               payload: {
-                caseNodeId: sig.caseNodeId,
+                planNodeId: sig.planNodeId,
                 ...(sig.workId !== undefined ? { workId: sig.workId } : {}),
                 mergeStatus: sig.mergeStatus,
                 ...(sig.mergedAtMs !== undefined ? { mergedAtMs: sig.mergedAtMs } : {}),
@@ -1863,7 +1863,7 @@ export const caseDecider: Decider<
               state.id,
               state.lastSeq + 2,
               {
-                type: 'case.timeline_appended',
+                type: 'plan.timeline_appended',
                 payload: {
                   entry: {
                     kind: 'decision',
@@ -1879,12 +1879,12 @@ export const caseDecider: Decider<
         }
         let next = state;
         for (const ev of events) {
-          next = evolveCase(next, ev);
+          next = evolvePlan(next, ev);
         }
         const seq = next.lastSeq + 1;
-        const syncedNode = next.nodes.find((n) => n.id === sig.caseNodeId);
+        const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.caseNodeId]) : undefined;
+          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ...events,
           ...buildReadyCascadeEvents(next, ctx, seq, {
@@ -1894,15 +1894,15 @@ export const caseDecider: Decider<
       }
 
       case 'land.preflight_result': {
-        const node = state.nodes.find((n) => n.id === sig.caseNodeId && n.kind === 'land');
+        const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'land');
         if (!node) return ok([]);
         return ok([
           makeEnv(
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.land_preflight_updated',
-              payload: { caseNodeId: sig.caseNodeId, report: sig.report },
+              type: 'plan.land_preflight_updated',
+              payload: { planNodeId: sig.planNodeId, report: sig.report },
             },
             ctx,
           ),
@@ -1910,15 +1910,15 @@ export const caseDecider: Decider<
       }
 
       case 'land.completed': {
-        const node = state.nodes.find((n) => n.id === sig.caseNodeId && n.kind === 'land');
+        const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'land');
         if (!node) return ok([]);
         const ev = makeEnv(
           state.id,
           state.lastSeq + 1,
           {
-            type: 'case.land_completed',
+            type: 'plan.land_completed',
             payload: {
-              caseNodeId: sig.caseNodeId,
+              planNodeId: sig.planNodeId,
               targetBranch: sig.targetBranch,
               ...(sig.sourceBranch !== undefined ? { sourceBranch: sig.sourceBranch } : {}),
               ...(sig.landedCommit !== undefined ? { landedCommit: sig.landedCommit } : {}),
@@ -1927,26 +1927,26 @@ export const caseDecider: Decider<
           },
           ctx,
         );
-        const next = evolveCase(state, ev);
+        const next = evolvePlan(state, ev);
         return ok([
           ev,
           ...buildReadyCascadeEvents(next, ctx, ev.seq + 1, {
-            initialCompletedIds: new Set([sig.caseNodeId]),
+            initialCompletedIds: new Set([sig.planNodeId]),
           }),
         ]);
       }
 
       case 'land.failed': {
-        const node = state.nodes.find((n) => n.id === sig.caseNodeId && n.kind === 'land');
+        const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'land');
         if (!node) return ok([]);
         return ok([
           makeEnv(
             state.id,
             state.lastSeq + 1,
             {
-              type: 'case.land_failed',
+              type: 'plan.land_failed',
               payload: {
-                caseNodeId: sig.caseNodeId,
+                planNodeId: sig.planNodeId,
                 errorCode: sig.errorCode,
                 errorMessage: sig.errorMessage,
                 ...(sig.conflictFiles !== undefined ? { conflictFiles: sig.conflictFiles } : {}),
@@ -1963,25 +1963,47 @@ export const caseDecider: Decider<
           makeEnv(
             state.id,
             state.lastSeq + 1,
-            { type: 'case.wake_fired', payload: { waitId: sig.waitId, late: sig.late ?? false } },
+            { type: 'plan.wake_fired', payload: { waitId: sig.waitId, late: sig.late ?? false } },
             ctx,
           ),
         ]);
       }
 
       case 'planner.proposed': {
-        const events: EventEnvelope<CaseEvent['type'], CaseEvent['payload']>[] = [];
+        const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
         let cur = state;
         let seq = state.lastSeq + 1;
-        const pEv = makeEnv(cur.id, seq++, { type: 'case.plan_proposed', payload: { plan: sig.plan } }, ctx);
+        const pEv = makeEnv(
+          cur.id,
+          seq++,
+          { type: 'plan.proposal_proposed', payload: { proposal: sig.proposal } },
+          ctx,
+        );
         events.push(pEv);
-        cur = evolveCase(cur, pEv);
+        cur = evolvePlan(cur, pEv);
 
         const root = cur.nodes.find((n) => n.kind === 'root');
-        const tempNodeMap = new Map<string, CaseNodeId>();
-        for (const step of sig.plan.steps) {
+        const anchorNode = sig.anchorNodeId ? cur.nodes.find((n) => n.id === sig.anchorNodeId) : undefined;
+        const hasMissingAnchor = sig.anchorNodeId !== undefined && !anchorNode;
+        const isAnchoredSubNode = Boolean(anchorNode && anchorNode.kind !== 'root');
+        const anchorId = isAnchoredSubNode ? anchorNode!.id : undefined;
+        const tempNodeMap = new Map<string, PlanNodeId>();
+        const downstreamNodeIds = new Set<PlanNodeId>();
+
+        const resolveAnchoredParent = (rawParent?: PlanNodeId): PlanNodeId | null => {
+          const trimmed = rawParent?.trim();
+          if (!trimmed) return anchorId ?? null;
+          const resolved = (tempNodeMap.get(trimmed) ?? trimmed) as PlanNodeId;
+          if (resolved === anchorId || downstreamNodeIds.has(resolved)) {
+            return resolved;
+          }
+          return null;
+        };
+
+        for (const step of sig.proposal.steps) {
           // Enforce Workspace scope boundary (AC-S4)
           if (step.kind === 'propose_branch') {
+            if (hasMissingAnchor) continue;
             if (cur.branchAssist === 'off') continue;
             if (
               cur.scope.kind === 'workspace' &&
@@ -1990,12 +2012,28 @@ export const caseDecider: Decider<
             ) {
               continue;
             }
-            const cnId = ctx.newId('case_node');
-            const ceId = ctx.newId('case_edge');
+            const cnId = ctx.newId('plan_node');
+            const ceId = ctx.newId('plan_edge');
+            let parentFrom: PlanNodeId;
+            if (isAnchoredSubNode) {
+              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
+              if (!anchoredParent) continue;
+              parentFrom = anchoredParent;
+            } else {
+              const resolvedParentId = step.parentNodeId
+                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
+                : undefined;
+              parentFrom =
+                resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
+                  ? resolvedParentId
+                  : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
+                    ? sig.anchorNodeId
+                    : (root?.id ?? cnId);
+            }
             const isDraft = cur.branchAssist !== 'auto';
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
-            const node: CaseNode = {
+            const node: PlanNode = {
               id: cnId,
               kind: 'work',
               title: step.title,
@@ -2017,18 +2055,9 @@ export const caseDecider: Decider<
                   ? { workspaceId: cur.defaultWorkspaceId }
                   : {}),
             };
-            const resolvedParentId = step.parentNodeId
-              ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-              : undefined;
-            const parentFrom =
-              resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
-                ? resolvedParentId
-                : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
-                  ? sig.anchorNodeId
-                  : (root?.id ?? cnId);
-            const edge: CaseEdge = {
+            const edge: PlanEdge = {
               id: ceId,
-              from: parentFrom,
+              from: parentFrom || cnId,
               to: cnId,
               kind: 'branch',
               draft: isDraft,
@@ -2036,29 +2065,50 @@ export const caseDecider: Decider<
             const bEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'case.branch_added', payload: { node, edge, by: 'assistant' } },
+              { type: 'plan.branch_added', payload: { node, edge, by: 'assistant' } },
               ctx,
             );
             events.push(bEv);
-            cur = evolveCase(cur, bEv);
-            if (step.tempId?.trim()) {
-              tempNodeMap.set(step.tempId.trim(), cnId);
+            cur = evolvePlan(cur, bEv);
+            downstreamNodeIds.add(cnId);
+            const trimmedTemp = step.tempId?.trim();
+            if (trimmedTemp && trimmedTemp !== anchorId) {
+              tempNodeMap.set(trimmedTemp, cnId);
             }
           } else if (step.kind === 'propose_join') {
+            if (hasMissingAnchor) continue;
             if (cur.joinAssist === 'off') continue;
-            const resolvedDeps: CaseNodeId[] = [];
-            const seenDeps = new Set<CaseNodeId>();
+            const resolvedDeps: PlanNodeId[] = [];
+            const seenDeps = new Set<PlanNodeId>();
+            let hasUnauthorizedDep = false;
             for (const rawDep of step.dependsOn) {
-              const resolved = tempNodeMap.get(rawDep) ?? rawDep;
-              if (!seenDeps.has(resolved) && cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')) {
+              const trimmedDep = rawDep.trim();
+              if (!trimmedDep) {
+                hasUnauthorizedDep = true;
+                break;
+              }
+              const resolved = (tempNodeMap.get(trimmedDep) ?? trimmedDep) as PlanNodeId;
+              if (isAnchoredSubNode) {
+                if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
+                  hasUnauthorizedDep = true;
+                  break;
+                }
+                if (!seenDeps.has(resolved)) {
+                  seenDeps.add(resolved);
+                  resolvedDeps.push(resolved);
+                }
+              } else if (
+                !seenDeps.has(resolved) &&
+                cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')
+              ) {
                 seenDeps.add(resolved);
                 resolvedDeps.push(resolved);
               }
             }
-            if (resolvedDeps.length === 0) continue;
-            const jId = ctx.newId('case_node');
+            if (hasUnauthorizedDep || resolvedDeps.length === 0) continue;
+            const jId = ctx.newId('plan_node');
             const isDraft = cur.joinAssist !== 'auto';
-            const node: CaseNode = {
+            const node: PlanNode = {
               id: jId,
               kind: 'join',
               title: step.title,
@@ -2072,8 +2122,8 @@ export const caseDecider: Decider<
                   : {}),
               ...(cur.defaultWorkspaceId ? { integrateWorkspaceId: cur.defaultWorkspaceId } : {}),
             };
-            const edges: CaseEdge[] = resolvedDeps.map((dep) => ({
-              id: ctx.newId('case_edge'),
+            const edges: PlanEdge[] = resolvedDeps.map((dep) => ({
+              id: ctx.newId('plan_edge'),
               from: dep,
               to: jId,
               kind: 'join',
@@ -2082,19 +2132,20 @@ export const caseDecider: Decider<
             const jEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'case.join_added', payload: { node, edges, by: 'assistant' } },
+              { type: 'plan.join_added', payload: { node, edges, by: 'assistant' } },
               ctx,
             );
             events.push(jEv);
-            cur = evolveCase(cur, jEv);
+            cur = evolvePlan(cur, jEv);
           } else if (step.kind === 'spawn_work') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             if (cur.scope.kind === 'workspace' && step.workspaceId !== cur.scope.workspaceId) {
               continue;
             }
-            const cnId = ctx.newId('case_node');
-            const ceId = ctx.newId('case_edge');
+            const cnId = ctx.newId('plan_node');
+            const ceId = ctx.newId('plan_edge');
             const isDraft = cur.branchAssist === 'propose';
-            const node: CaseNode = {
+            const node: PlanNode = {
               id: cnId,
               kind: 'work',
               title: step.title,
@@ -2110,7 +2161,7 @@ export const caseDecider: Decider<
                   : {}),
               ...(step.agentId ? { agentId: step.agentId } : {}),
             };
-            const edge: CaseEdge = {
+            const edge: PlanEdge = {
               id: ceId,
               from: root?.id ?? cnId,
               to: cnId,
@@ -2120,22 +2171,30 @@ export const caseDecider: Decider<
             const bEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'case.branch_added', payload: { node, edge, by: 'assistant' } },
+              { type: 'plan.branch_added', payload: { node, edge, by: 'assistant' } },
               ctx,
             );
             events.push(bEv);
-            cur = evolveCase(cur, bEv);
+            cur = evolvePlan(cur, bEv);
           } else if (step.kind === 'arm_wait') {
-            const cnId = ctx.newId('case_node');
-            const ceId = ctx.newId('case_edge');
-            const resolvedWaitParent = step.parentNodeId
-              ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-              : undefined;
-            const waitFrom =
-              resolvedWaitParent && cur.nodes.some((n) => n.id === resolvedWaitParent)
-                ? resolvedWaitParent
-                : (root?.id ?? cnId);
-            const node: CaseNode = {
+            if (hasMissingAnchor) continue;
+            let waitFrom: PlanNodeId | undefined;
+            if (isAnchoredSubNode) {
+              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
+              if (!anchoredParent) continue;
+              waitFrom = anchoredParent;
+            } else {
+              const resolvedWaitParent = step.parentNodeId
+                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
+                : undefined;
+              waitFrom =
+                resolvedWaitParent && cur.nodes.some((n) => n.id === resolvedWaitParent)
+                  ? resolvedWaitParent
+                  : root?.id;
+            }
+            const cnId = ctx.newId('plan_node');
+            const ceId = ctx.newId('plan_edge');
+            const node: PlanNode = {
               id: cnId,
               kind: 'wait',
               title: step.wait.label,
@@ -2144,9 +2203,9 @@ export const caseDecider: Decider<
               waitArm: step.wait,
               blocks: [],
             };
-            const edge: CaseEdge = {
+            const edge: PlanEdge = {
               id: ceId,
-              from: waitFrom,
+              from: waitFrom ?? cnId,
               to: cnId,
               kind: 'wait',
               draft: false,
@@ -2154,24 +2213,26 @@ export const caseDecider: Decider<
             const wEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'case.branch_added', payload: { node, edge, by: 'assistant' } },
+              { type: 'plan.branch_added', payload: { node, edge, by: 'assistant' } },
               ctx,
             );
             events.push(wEv);
-            cur = evolveCase(cur, wEv);
+            cur = evolvePlan(cur, wEv);
+            downstreamNodeIds.add(cnId);
           } else if (step.kind === 'propose_patch_node') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') continue;
-            const target = cur.nodes.find((n) => n.id === step.caseNodeId);
+            const target = cur.nodes.find((n) => n.id === step.planNodeId);
             if (!target || target.kind === 'root') continue;
             if (topologyEditAssist === 'auto' && target.draft) {
               const patchEv = makeEnv(
                 cur.id,
                 seq++,
                 {
-                  type: 'case.branch_patched',
+                  type: 'plan.branch_patched',
                   payload: {
-                    caseNodeId: target.id,
+                    planNodeId: target.id,
                     ...(step.title !== undefined ? { title: step.title } : {}),
                     ...(step.goal !== undefined ? { goal: step.goal } : {}),
                     ...(step.agentId !== undefined ? { agentId: step.agentId } : {}),
@@ -2181,15 +2242,15 @@ export const caseDecider: Decider<
                 ctx,
               );
               events.push(patchEv);
-              cur = evolveCase(cur, patchEv);
+              cur = evolvePlan(cur, patchEv);
             } else {
               const propEv = makeEnv(
                 cur.id,
                 seq++,
                 {
-                  type: 'case.proposal_recorded',
+                  type: 'plan.proposal_recorded',
                   payload: {
-                    caseNodeId: target.id,
+                    planNodeId: target.id,
                     proposal: {
                       kind: 'patch',
                       ...(step.title !== undefined ? { title: step.title } : {}),
@@ -2204,19 +2265,20 @@ export const caseDecider: Decider<
                 ctx,
               );
               events.push(propEv);
-              cur = evolveCase(cur, propEv);
+              cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'propose_remove_node') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') continue;
-            const target = cur.nodes.find((n) => n.id === step.caseNodeId);
+            const target = cur.nodes.find((n) => n.id === step.planNodeId);
             if (!target || target.kind === 'root') continue;
             if (topologyEditAssist === 'auto' && target.draft) {
               const rmRes = buildBranchRemoveEvents(cur, target, { detachFromJoins: true }, ctx, seq);
               if (rmRes.ok) {
                 for (const ev of rmRes.value) {
                   events.push(ev);
-                  cur = evolveCase(cur, ev);
+                  cur = evolvePlan(cur, ev);
                   seq = cur.lastSeq + 1;
                 }
               }
@@ -2225,9 +2287,9 @@ export const caseDecider: Decider<
                 cur.id,
                 seq++,
                 {
-                  type: 'case.proposal_recorded',
+                  type: 'plan.proposal_recorded',
                   payload: {
-                    caseNodeId: target.id,
+                    planNodeId: target.id,
                     proposal: {
                       kind: 'remove',
                       ...(step.reason !== undefined ? { reason: step.reason } : {}),
@@ -2238,12 +2300,13 @@ export const caseDecider: Decider<
                 ctx,
               );
               events.push(propEv);
-              cur = evolveCase(cur, propEv);
+              cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'propose_fork_alternative') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') continue;
-            const target = cur.nodes.find((n) => n.id === step.caseNodeId);
+            const target = cur.nodes.find((n) => n.id === step.planNodeId);
             if (!target || target.kind === 'root') continue;
             if (topologyEditAssist === 'auto') {
               const forkRes = buildForkAlternativeEvents(
@@ -2262,7 +2325,7 @@ export const caseDecider: Decider<
               if (forkRes.ok) {
                 for (const ev of forkRes.value) {
                   events.push(ev);
-                  cur = evolveCase(cur, ev);
+                  cur = evolvePlan(cur, ev);
                   seq = cur.lastSeq + 1;
                 }
               }
@@ -2271,9 +2334,9 @@ export const caseDecider: Decider<
                 cur.id,
                 seq++,
                 {
-                  type: 'case.proposal_recorded',
+                  type: 'plan.proposal_recorded',
                   payload: {
-                    caseNodeId: target.id,
+                    planNodeId: target.id,
                     proposal: {
                       kind: 'fork_alternative',
                       title: step.title,
@@ -2287,10 +2350,11 @@ export const caseDecider: Decider<
                 ctx,
               );
               events.push(propEv);
-              cur = evolveCase(cur, propEv);
+              cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'draft_lite_flow') {
-            // Enforce workspace ACL (AC-S4): workspace-scoped Case cannot propose global layer
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
+            // Enforce workspace ACL (AC-S4): workspace-scoped Plan cannot propose global layer
             if (cur.scope.kind === 'workspace' && step.layer === 'global') {
               continue;
             }
@@ -2299,7 +2363,7 @@ export const caseDecider: Decider<
               cur.id,
               seq++,
               {
-                type: 'case.flow_draft_proposed',
+                type: 'plan.flow_draft_proposed',
                 payload: {
                   draft: {
                     draftId,
@@ -2313,34 +2377,35 @@ export const caseDecider: Decider<
               ctx,
             );
             events.push(fdEv);
-            cur = evolveCase(cur, fdEv);
+            cur = evolvePlan(cur, fdEv);
           } else if (step.kind === 'reply') {
             const tEv = makeEnv(
               cur.id,
               seq++,
               {
-                type: 'case.timeline_appended',
+                type: 'plan.timeline_appended',
                 payload: { entry: { kind: 'note', at: ctx.nowMs, text: step.markdown, by: 'assistant' } },
               },
               ctx,
             );
             events.push(tEv);
-            cur = evolveCase(cur, tEv);
+            cur = evolvePlan(cur, tEv);
           } else if (step.kind === 'request_human') {
             const tEv = makeEnv(
               cur.id,
               seq++,
               {
-                type: 'case.timeline_appended',
+                type: 'plan.timeline_appended',
                 payload: { entry: { kind: 'note', at: ctx.nowMs, text: step.prompt, by: 'assistant' } },
               },
               ctx,
             );
             events.push(tEv);
-            cur = evolveCase(cur, tEv);
+            cur = evolvePlan(cur, tEv);
           } else if (step.kind === 'suggest_land') {
+            if (hasMissingAnchor || isAnchoredSubNode) continue;
             // 'suggest_land' NEVER emits lease.land — only records timeline suggestion (AC-S5)
-            const targetRef = step.caseNodeId ?? step.leaseId ?? '当前分支';
+            const targetRef = step.planNodeId ?? step.leaseId ?? '当前分支';
             const noteText = step.reason?.trim()
               ? `建议审阅总 Diff 后手动合并分支（${targetRef}）：${step.reason.trim()}`
               : `建议审阅总 Diff 后手动合并分支（${targetRef}）`;
@@ -2348,13 +2413,13 @@ export const caseDecider: Decider<
               cur.id,
               seq++,
               {
-                type: 'case.timeline_appended',
+                type: 'plan.timeline_appended',
                 payload: { entry: { kind: 'note', at: ctx.nowMs, text: noteText, by: 'assistant' } },
               },
               ctx,
             );
             events.push(tEv);
-            cur = evolveCase(cur, tEv);
+            cur = evolvePlan(cur, tEv);
           }
         }
         return ok(events);
@@ -2366,19 +2431,19 @@ export const caseDecider: Decider<
     }
   },
 
-  evolve: evolveCase,
+  evolve: evolvePlan,
 
-  react(stateAfter, envelope): readonly CaseEffect[] {
-    const ev = { type: envelope.type, payload: envelope.payload } as CaseEvent;
-    const effects: CaseEffect[] = [];
+  react(stateAfter, envelope): readonly PlanEffect[] {
+    const ev = { type: envelope.type, payload: envelope.payload } as PlanEvent;
+    const effects: PlanEffect[] = [];
 
-    const buildSpawnWorkEffect = (node: Extract<CaseNode, { kind: 'work' }>): CaseEffect => {
+    const buildSpawnWorkEffect = (node: Extract<PlanNode, { kind: 'work' }>): PlanEffect => {
       const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
       const nodeId = node.nodeId ?? stateAfter.defaultNodeId;
       return {
         kind: 'spawn_work',
-        caseId: stateAfter.id,
-        caseNodeId: node.id,
+        planId: stateAfter.id,
+        planNodeId: node.id,
         title: node.title,
         goal: node.goal ?? node.title,
         source: node.flowId
@@ -2394,8 +2459,8 @@ export const caseDecider: Decider<
       };
     };
 
-    if (ev.type === 'case.branch_confirmed') {
-      const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
+    if (ev.type === 'plan.branch_confirmed') {
+      const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
       if (
         node &&
         node.kind === 'work' &&
@@ -2405,8 +2470,8 @@ export const caseDecider: Decider<
       ) {
         effects.push(buildSpawnWorkEffect(node));
       }
-    } else if (ev.type === 'case.node_ready') {
-      const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
+    } else if (ev.type === 'plan.node_ready') {
+      const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
       if (
         node &&
         node.kind === 'work' &&
@@ -2417,33 +2482,33 @@ export const caseDecider: Decider<
       ) {
         effects.push(buildSpawnWorkEffect(node));
       }
-    } else if (ev.type === 'case.land_ready' || ev.type === 'case.land_preflight_requested') {
-      const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
+    } else if (ev.type === 'plan.land_ready' || ev.type === 'plan.land_preflight_requested') {
+      const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
       if (node && node.kind === 'land' && !node.draft) {
         const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
         effects.push({
           kind: 'preflight_land',
-          caseId: stateAfter.id,
-          caseNodeId: node.id,
+          planId: stateAfter.id,
+          planNodeId: node.id,
           ...(wsId !== undefined ? { workspaceId: wsId } : {}),
           ...(node.targetBranch !== undefined ? { targetBranch: node.targetBranch } : {}),
         });
       }
-    } else if (ev.type === 'case.land_approved') {
-      const node = stateAfter.nodes.find((n) => n.id === ev.payload.caseNodeId);
+    } else if (ev.type === 'plan.land_approved') {
+      const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
       if (node && node.kind === 'land') {
         const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
         effects.push({
           kind: 'execute_land',
-          caseId: stateAfter.id,
-          caseNodeId: node.id,
+          planId: stateAfter.id,
+          planNodeId: node.id,
           ...(wsId !== undefined ? { workspaceId: wsId } : {}),
           ...(ev.payload.targetBranch !== undefined ? { targetBranch: ev.payload.targetBranch } : {}),
           style: ev.payload.style,
           releaseAfter: ev.payload.releaseAfter,
         });
       }
-    } else if (ev.type === 'case.branch_added') {
+    } else if (ev.type === 'plan.branch_added') {
       const node = ev.payload.node;
       if (
         !node.draft &&
@@ -2455,19 +2520,19 @@ export const caseDecider: Decider<
       } else if (node.kind === 'wait' && node.waitArm.wakeAtMs !== undefined) {
         effects.push({
           kind: 'schedule_wake',
-          caseId: stateAfter.id,
+          planId: stateAfter.id,
           waitId: node.waitArm.waitId,
           atMs: node.waitArm.wakeAtMs,
         });
       }
-    } else if (ev.type === 'case.branch_removed' && ev.payload.cancelledWorkId) {
+    } else if (ev.type === 'plan.branch_removed' && ev.payload.cancelledWorkId) {
       effects.push({
         kind: 'cancel_work',
         workId: ev.payload.cancelledWorkId,
         ...(ev.payload.nodeId !== undefined ? { nodeId: ev.payload.nodeId } : {}),
         reason: 'branch_removed',
       });
-    } else if (ev.type === 'case.branch_forked') {
+    } else if (ev.type === 'plan.branch_forked') {
       if (ev.payload.cancelledWorkId) {
         effects.push({
           kind: 'cancel_work',
@@ -2488,13 +2553,13 @@ export const caseDecider: Decider<
         effects.push(buildSpawnWorkEffect(newNode));
       }
     } else if (
-      ev.type === 'case.timeline_appended' &&
+      ev.type === 'plan.timeline_appended' &&
       ev.payload.entry.kind === 'note' &&
       ev.payload.entry.by === 'human'
     ) {
       effects.push({
         kind: 'run_planner',
-        caseId: stateAfter.id,
+        planId: stateAfter.id,
         prompt: ev.payload.entry.text,
         ...(ev.payload.entry.anchorNodeId !== undefined
           ? { anchorNodeId: ev.payload.entry.anchorNodeId }
@@ -2503,7 +2568,7 @@ export const caseDecider: Decider<
           ? { images: ev.payload.entry.images }
           : {}),
       });
-    } else if (ev.type === 'case.handoff_claimed') {
+    } else if (ev.type === 'plan.handoff_claimed') {
       if (ev.payload.draftWorkId) {
         // Adopted draft is linked; host can optionally ask planner
       }
@@ -2512,14 +2577,14 @@ export const caseDecider: Decider<
     return effects;
   },
 
-  rehydrate(state): readonly CaseEffect[] {
+  rehydrate(state): readonly PlanEffect[] {
     if (state.status === 'done' || state.status === 'cancelled') return [];
-    const effects: CaseEffect[] = [];
+    const effects: PlanEffect[] = [];
     for (const w of state.waits) {
       if (w.status === 'armed' && w.wakeAtMs !== undefined) {
         effects.push({
           kind: 'schedule_wake',
-          caseId: state.id,
+          planId: state.id,
           waitId: w.waitId,
           atMs: w.wakeAtMs,
         });
@@ -2529,7 +2594,7 @@ export const caseDecider: Decider<
   },
 };
 
-export function checkWorkspaceScopeAllowed(state: CaseState, targetWorkspaceId: WorkspaceId): boolean {
+export function checkWorkspaceScopeAllowed(state: PlanState, targetWorkspaceId: WorkspaceId): boolean {
   if (state.scope.kind === 'global') return true;
   return state.scope.workspaceId === targetWorkspaceId;
 }

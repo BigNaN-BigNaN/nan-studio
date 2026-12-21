@@ -1,5 +1,6 @@
 import {
   type AgentCatalogEntry,
+  computeWorkStepProgress,
   type DecisionChainItem,
   getWorkspaceDisplayName,
   makeStreamId,
@@ -15,7 +16,7 @@ import { LiteFlowCanvas } from '../components/flows/LiteFlowCanvas.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import { useStudio } from '../studio/StudioContext.js';
 import {
-  buildCaseWorkLinkMap,
+  buildPlanWorkLinkMap,
   buildUnifiedTaskItems,
   collectUnifiedTags,
 } from '../studio/taskSidebarModel.js';
@@ -46,16 +47,16 @@ export function WorkStageView() {
   const {
     client,
     config,
-    cases,
-    activeCase,
+    plans,
+    activePlan,
     works,
     runs,
     leases,
     inbox,
     activeWork,
     activeWorkId,
-    fromCaseId,
-    openCase,
+    fromPlanId,
+    openPlan,
     selectLease,
     dispatchResult,
     refresh,
@@ -99,11 +100,11 @@ export function WorkStageView() {
     void loadDecisionChain();
   }, [loadDecisionChain]);
 
-  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+  const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
 
   const allTags = useMemo(
-    () => collectUnifiedTags(buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap })),
-    [cases, works, runs, inbox, leases, extraCaseWorkMap],
+    () => collectUnifiedTags(buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap })),
+    [plans, works, runs, inbox, leases, extraPlanWorkMap],
   );
 
   const boundWorkspace = useMemo(() => {
@@ -122,19 +123,19 @@ export function WorkStageView() {
     );
   }, [leases, activeWork]);
 
-  const parentCaseId = useMemo(() => {
-    if (fromCaseId) return fromCaseId;
+  const parentPlanId = useMemo(() => {
+    if (fromPlanId) return fromPlanId;
     if (!activeWork) return null;
-    return works.find((w) => w.id === activeWork.id)?.caseId ?? null;
-  }, [fromCaseId, activeWork, works]);
+    return works.find((w) => w.id === activeWork.id)?.planId ?? null;
+  }, [fromPlanId, activeWork, works]);
 
-  const parentCaseBranch = useMemo(() => {
-    if (!parentCaseId) return null;
+  const parentPlanBranch = useMemo(() => {
+    if (!parentPlanId) return null;
     const cl = leases.find(
-      (l) => l.status !== 'released' && l.owner.kind === 'case' && l.owner.caseId === parentCaseId,
+      (l) => l.status !== 'released' && l.owner.kind === 'plan' && l.owner.planId === parentPlanId,
     );
     return cl?.branchName ?? null;
-  }, [leases, parentCaseId]);
+  }, [leases, parentPlanId]);
 
   if (!activeWork) {
     return (
@@ -194,10 +195,7 @@ export function WorkStageView() {
   const awaitingGatePlanNode = activeWork.plan.nodes.find(
     (n) => n.kind === 'gate' && activeWork.nodes[n.id]?.status === 'awaiting',
   );
-  const completedCount = activeWork.plan.nodes.filter(
-    (n) => (n.kind === 'task' || n.kind === 'gate') && activeWork.nodes[n.id]?.status === 'completed',
-  ).length;
-  const totalStepCount = activeWork.plan.nodes.filter((n) => n.kind === 'task' || n.kind === 'gate').length;
+  const stepProgress = computeWorkStepProgress(activeWork);
 
   const reportBlocks = activeWork.plan.nodes
     .filter((n) => n.kind === 'task' || n.kind === 'gate')
@@ -212,12 +210,12 @@ export function WorkStageView() {
     <div className="work-stage-shell" data-testid="work-stage-view">
       <header className="stage-header-bar">
         <div className="row" style={{ gap: 8, flexWrap: 'wrap', flex: '1 1 240px', minWidth: 0 }}>
-          {fromCaseId && (
+          {fromPlanId && (
             <button
               type="button"
               className="btn-amber-outline"
-              data-testid="work-back-to-case-btn"
-              onClick={() => openCase(fromCaseId)}
+              data-testid="work-back-to-plan-btn"
+              onClick={() => openPlan(fromPlanId)}
             >
               ← 返回所属规划图
             </button>
@@ -307,7 +305,7 @@ export function WorkStageView() {
         lease={workLease}
         workspace={boundWorkspace ?? config?.workspaces[0] ?? null}
         owner={{ kind: 'work', workId: activeWork.id }}
-        parentBranch={parentCaseBranch}
+        parentBranch={parentPlanBranch}
         onOpenDiff={() => setSubTab('diff')}
         onBranchChanged={(lid) => {
           if (lid) selectLease(lid);
@@ -324,7 +322,6 @@ export function WorkStageView() {
                 agents={config?.agents ?? EMPTY_AGENTS}
                 workState={activeWork}
                 selectedNodeId={selectedNodeId}
-                showDoubleClickHint
                 onSelectNode={(nid) => setSelectedNodeId(nid)}
                 onDoubleClickNode={(nid) => openNodeModal(nid, 'conversation')}
               />
@@ -341,11 +338,6 @@ export function WorkStageView() {
                         selectedNodeState?.status ??
                         'pending'}
                     </span>
-                    {(selectedPlanNode.kind === 'task' || selectedPlanNode.kind === 'gate') && (
-                      <span className="muted" style={{ fontSize: 11.5 }}>
-                        双击查看对话
-                      </span>
-                    )}
                   </div>
                   <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                     {selectedPlanNode.kind === 'gate' && selectedNodeState?.status === 'awaiting' && (
@@ -419,10 +411,7 @@ export function WorkStageView() {
               ) : (
                 <>
                   <div className="row muted mono" style={{ fontSize: 12, gap: 8, flexWrap: 'wrap' }}>
-                    <span>
-                      步骤进度 {completedCount}/{totalStepCount} · 单击选中节点 ·
-                      双击任务/门禁节点查看对话与审批
-                    </span>
+                    <span>步骤进度 {stepProgress.text}</span>
                   </div>
                   <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                     {awaitingGatePlanNode && (
@@ -477,7 +466,7 @@ export function WorkStageView() {
               work={activeWork}
               lease={workLease}
               defaultMountWorkspace={boundWorkspace ?? config?.workspaces[0] ?? null}
-              parentBranch={parentCaseBranch}
+              parentBranch={parentPlanBranch}
               decisionChain={decisionChain}
               onDecisionMade={() => void loadDecisionChain()}
               onLeaseMounted={(lid) => selectLease(lid)}
@@ -494,7 +483,7 @@ export function WorkStageView() {
         initialWorkNodeId={convModal.nodeId}
         lease={workLease}
         defaultMountWorkspace={boundWorkspace ?? config?.workspaces[0] ?? null}
-        parentBranch={parentCaseBranch}
+        parentBranch={parentPlanBranch}
         decisionChain={decisionChain}
         initialTab={convModal.initialTab}
         onDecisionMade={() => void loadDecisionChain()}

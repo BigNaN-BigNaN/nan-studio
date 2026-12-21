@@ -675,6 +675,28 @@ describe('sys-ops integration tests (AC-S1..S10)', () => {
     expect(untrackedPatch.data?.patch).toContain('new file mode 100644');
     expect(untrackedPatch.data?.patch).toContain('+lineA');
     expect(untrackedPatch.data?.patch).toContain('+lineB');
+
+    // logRange filters out merge commits and returns real commit subjects
+    await proc.shellExec({ cwd: repo, command: 'git checkout -b log-feat' });
+    writeFileSync(join(repo, 'log1.txt'), '1\n', 'utf8');
+    await git.snapshotCommit({ repo, message: 'feat: first range commit' });
+    await proc.shellExec({ cwd: repo, command: 'git checkout main' });
+    writeFileSync(join(repo, 'main-extra.txt'), 'm\n', 'utf8');
+    await git.snapshotCommit({ repo, message: 'chore: main advance' });
+    await proc.shellExec({ cwd: repo, command: 'git checkout log-feat' });
+    const mergeMain = await git.merge({ repo, branch: 'main', message: "Merge branch 'main' into log-feat" });
+    expect(mergeMain.ok).toBe(true);
+    writeFileSync(join(repo, 'log2.txt'), '2\n', 'utf8');
+    await git.snapshotCommit({ repo, message: 'fix: second range commit' });
+
+    const rangeRes = await git.logRange({ repo, baseRef: 'main', headRef: 'log-feat' });
+    expect(rangeRes.ok).toBe(true);
+    expect(rangeRes.data?.subjects).toEqual(['fix: second range commit', 'feat: first range commit']);
+
+    const emptyRangeRes = await git.logRange({ repo, baseRef: 'main', headRef: 'main' });
+    expect(emptyRangeRes.ok).toBe(true);
+    expect(emptyRangeRes.data?.subjects).toEqual([]);
+    await proc.shellExec({ cwd: repo, command: 'git checkout main' });
   });
 
   it('env & fs helpers: probeBinary, scanRepos, copyPaths, resolveSafePath, samePath, dirSize, listWorktreeDirs', async () => {

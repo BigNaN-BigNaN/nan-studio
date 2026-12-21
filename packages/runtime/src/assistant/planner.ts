@@ -11,13 +11,13 @@ import type {
   AssistantDecisionOption,
   AssistantDecisionQuestion,
   AssistantInteractionMode,
-  AssistantPlan,
   AssistantPromptPreview,
   AssistantStep,
   AssistMode,
   EngineId,
   EngineStatus,
   PermissionPolicy,
+  PlanProposal,
   Result,
   StudioError,
   WorkExecutionSettings,
@@ -61,6 +61,14 @@ const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
   'request_human',
 ]);
 
+const PLAN_NODE_ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
+  'propose_branch',
+  'propose_join',
+  'arm_wait',
+  'reply',
+  'request_human',
+]);
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -93,16 +101,17 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
       return (
         typeof step['title'] === 'string' &&
         typeof step['goal'] === 'string' &&
-        (step['tempId'] === undefined || typeof step['tempId'] === 'string')
+        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
+        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
       );
     case 'propose_join':
       return typeof step['title'] === 'string' && Array.isArray(step['dependsOn']);
     case 'propose_patch_node':
-      return typeof step['caseNodeId'] === 'string';
+      return typeof step['planNodeId'] === 'string';
     case 'propose_remove_node':
-      return typeof step['caseNodeId'] === 'string';
+      return typeof step['planNodeId'] === 'string';
     case 'propose_fork_alternative':
-      return typeof step['caseNodeId'] === 'string' && typeof step['title'] === 'string';
+      return typeof step['planNodeId'] === 'string' && typeof step['title'] === 'string';
     case 'spawn_work':
       return (
         typeof step['title'] === 'string' &&
@@ -111,7 +120,11 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
         isRecord(step['source'])
       );
     case 'arm_wait':
-      return isRecord(step['wait']) && typeof step['wait']['label'] === 'string';
+      return (
+        isRecord(step['wait']) &&
+        typeof step['wait']['label'] === 'string' &&
+        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
+      );
     case 'request_human': {
       if (typeof step['prompt'] !== 'string') return false;
       if (step['options'] !== undefined) {
@@ -129,7 +142,7 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
     case 'suggest_land':
       return (
         (typeof step['leaseId'] === 'string' && step['leaseId'].trim().length > 0) ||
-        (typeof step['caseNodeId'] === 'string' && step['caseNodeId'].trim().length > 0)
+        (typeof step['planNodeId'] === 'string' && step['planNodeId'].trim().length > 0)
       );
     case 'draft_lite_flow':
       return (
@@ -161,37 +174,91 @@ function extractJsonCandidates(rawText: string): readonly string[] {
   return candidates;
 }
 
-export function parseAssistantPlan(
+export function parsePlanProposal(
   rawText: string,
   opts?: {
     readonly branchAssist?: AssistMode;
     readonly joinAssist?: AssistMode;
     readonly topologyEditAssist?: AssistMode;
+    readonly interactionMode?: AssistantInteractionMode;
+    readonly anchorNodeId?: string;
   },
-): AssistantPlan {
+): PlanProposal {
+  const anchorId = opts?.anchorNodeId?.trim() || undefined;
+  const isPlanNode = opts?.interactionMode === 'plan_node' || Boolean(anchorId);
+  const effectiveTopologyEditAssist: AssistMode = isPlanNode ? 'off' : (opts?.topologyEditAssist ?? 'off');
+
   for (const candidate of extractJsonCandidates(rawText)) {
     try {
       const parsed = JSON.parse(candidate) as unknown;
       if (!isRecord(parsed) || typeof parsed['summary'] !== 'string' || !Array.isArray(parsed['steps'])) {
         continue;
       }
-      const filteredSteps = parsed['steps'].filter(isValidAssistantStep).filter((step) => {
+      const downstreamTempIds = new Set<string>();
+      const filteredSteps: AssistantStep[] = [];
+      for (const rawStep of parsed['steps']) {
+        if (!isValidAssistantStep(rawStep)) continue;
+        let step: AssistantStep = rawStep;
+
+        if (isPlanNode && !PLAN_NODE_ALLOWED_STEP_KINDS.has(step.kind)) {
+          continue;
+        }
         if (opts?.branchAssist === 'off' && (step.kind === 'propose_branch' || step.kind === 'spawn_work')) {
-          return false;
+          continue;
         }
         if (opts?.joinAssist === 'off' && step.kind === 'propose_join') {
-          return false;
+          continue;
         }
         if (
-          (opts?.topologyEditAssist ?? 'off') === 'off' &&
+          effectiveTopologyEditAssist === 'off' &&
           (step.kind === 'propose_patch_node' ||
             step.kind === 'propose_remove_node' ||
             step.kind === 'propose_fork_alternative')
         ) {
-          return false;
+          continue;
         }
-        return true;
-      });
+
+        if (isPlanNode) {
+          if (
+            !anchorId &&
+            (step.kind === 'propose_branch' || step.kind === 'propose_join' || step.kind === 'arm_wait')
+          ) {
+            continue;
+          }
+          if (anchorId) {
+            if (step.kind === 'propose_branch') {
+              const rawParent = step.parentNodeId?.trim();
+              if (rawParent && rawParent !== anchorId && !downstreamTempIds.has(rawParent)) {
+                continue;
+              }
+              if (step.parentNodeId !== undefined && !rawParent) {
+                const { parentNodeId: _drop, ...rest } = step;
+                step = rest;
+              }
+              const trimmedTemp = step.tempId?.trim();
+              if (trimmedTemp && trimmedTemp !== anchorId) {
+                downstreamTempIds.add(trimmedTemp);
+              }
+            } else if (step.kind === 'arm_wait') {
+              const rawParent = step.parentNodeId?.trim();
+              if (rawParent && rawParent !== anchorId && !downstreamTempIds.has(rawParent)) {
+                continue;
+              }
+              if (step.parentNodeId !== undefined && !rawParent) {
+                const { parentNodeId: _drop, ...rest } = step;
+                step = rest;
+              }
+            } else if (step.kind === 'propose_join') {
+              const deps = step.dependsOn.map((d) => d.trim()).filter(Boolean);
+              if (deps.length === 0 || deps.some((d) => d !== anchorId && !downstreamTempIds.has(d))) {
+                continue;
+              }
+            }
+          }
+        }
+
+        filteredSteps.push(step);
+      }
       return {
         summary: parsed['summary'],
         steps: filteredSteps,
@@ -268,7 +335,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   ): SessionContextDigest {
     if (interactionMode === 'plan_node' && ctx.anchorNode) {
       const n = ctx.anchorNode;
-      const policySummary = `status=${n.draft ? 'draft' : n.status}${n.stepProgress ? ` (${n.stepProgress})` : ''}`;
+      const policySummary =
+        `status=${n.draft ? 'draft' : n.status}${n.stepProgress ? ` (${n.stepProgress})` : ''}` +
+        ` | branchAssist=${settings.branchAssist} | joinAssist=${settings.joinAssist}`;
       const nodeDetails: string[] = [];
       if (n.goal?.trim()) nodeDetails.push(`本节点目标：${n.goal.trim()}`);
       if (n.mergeStatus && n.mergeStatus !== 'idle') {
@@ -280,7 +349,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       if (ctx.gitContext) {
         const gc = ctx.gitContext;
         nodeDetails.push(
-          `分支上下文：current=${gc.currentBranch ?? '-'} | case=${gc.caseBranch ?? '-'} | target=${gc.targetBranch ?? '-'} | mode=${gc.executionMode ?? 'inherit'}`,
+          `分支上下文：current=${gc.currentBranch ?? '-'} | plan=${gc.planBranch ?? '-'} | target=${gc.targetBranch ?? '-'} | mode=${gc.executionMode ?? 'inherit'}`,
         );
       }
       return {
@@ -318,7 +387,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const isSubNode = interactionMode === 'plan_node' && ctx.anchorNode;
     const sessionKey =
       ctx.sessionKey ??
-      (isSubNode ? `assistant_${ctx.caseId}_${ctx.anchorNode!.id}` : `assistant_${ctx.caseId}`);
+      (isSubNode ? `assistant_${ctx.planId}_${ctx.anchorNode!.id}` : `assistant_${ctx.planId}`);
     const currentDigest = this.buildSessionDigest(ctx, interactionMode, workTypeId, settings);
     const prevDigest = this.lastSessionDigestByKey.get(sessionKey);
     this.lastSessionDigestByKey.set(sessionKey, currentDigest);
@@ -454,7 +523,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     });
 
     return assembleAssistantPrompt({
-      caseId: ctx.caseId,
+      planId: ctx.planId,
       workTypeId,
       ...(workType ? { workType } : {}),
       snapshot: facetSnapshot,
@@ -469,7 +538,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     });
   }
 
-  async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<AssistantPlan, StudioError>> {
+  async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<PlanProposal, StudioError>> {
     const snap = this.getSnapshot();
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const customOrch = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
@@ -557,18 +626,13 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       return ok({ summary: 'Aborted', steps: [] });
     }
 
-    // Scoped sub-node sessions are strictly focused natural-language helpers (never mutate global topology)
-    if (interactionMode === 'plan_node') {
-      return ok({
-        summary: outcome.finalText.trim().slice(0, 200) || 'Assistant response',
-        steps: [{ kind: 'reply', markdown: outcome.finalText }],
-      });
-    }
-
-    const parsed = parseAssistantPlan(outcome.finalText, {
+    const isPlanNode = interactionMode === 'plan_node';
+    const parsed = parsePlanProposal(outcome.finalText, {
       branchAssist: mergedSettings.branchAssist,
       joinAssist: mergedSettings.joinAssist,
-      topologyEditAssist: mergedSettings.topologyEditAssist ?? 'off',
+      topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
+      interactionMode,
+      ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
     });
 
     if (parsed.steps.some((s) => s.kind === 'propose_branch')) {

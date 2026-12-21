@@ -2,18 +2,18 @@ import { resolve } from 'node:path';
 import type { RemoteStudioClient } from '@nan-studio/client';
 import type {
   AgentId,
-  CaseId,
-  CaseNodeId,
   ConfigSnapshotPublic,
+  PlanId,
+  PlanNodeId,
   Result,
   StudioError,
   WorkId,
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
-  asCaseId,
   asLeaseId,
   asNodeId,
+  asPlanId,
   asWorkId,
   asWorkspaceId,
   err,
@@ -26,7 +26,7 @@ import { emitResult } from '../output.js';
 import { registerWorkspaceEntry } from './workspace.js';
 
 export const DEFAULT_SELF_HOST_WORKSPACE_ID = 'nan-studio-self';
-export const DEFAULT_SELF_HOST_CASE_ID = 'self-host-boot';
+export const DEFAULT_SELF_HOST_PLAN_ID = 'self-host-boot';
 export const DEFAULT_SELF_HOST_WORK_ID = 'work-self-host-gate';
 
 export interface DogfoodBranchTemplateSpec {
@@ -158,8 +158,8 @@ export const DOGFOOD_TEMPLATES: readonly DogfoodTemplateSpec[] = [
   },
 ];
 
-async function latestCaseNodeId(client: RemoteStudioClient, caseId: CaseId): Promise<CaseNodeId | undefined> {
-  const cRes = await client.getCase(caseId);
+async function latestPlanNodeId(client: RemoteStudioClient, planId: PlanId): Promise<PlanNodeId | undefined> {
+  const cRes = await client.getPlan(planId);
   if (!cRes.ok) return undefined;
   return cRes.value.nodes.at(-1)?.id;
 }
@@ -188,7 +188,7 @@ async function seedSelfHost(
   Result<
     {
       readonly workspaceId: WorkspaceId;
-      readonly caseId: CaseId;
+      readonly planId: PlanId;
       readonly workId: WorkId;
       readonly skipped: boolean;
       readonly gitReady: boolean;
@@ -208,20 +208,20 @@ async function seedSelfHost(
   const wsId = regRes.value.workspace.id;
   const gitReady = regRes.value.topology.kind !== 'non_git';
 
-  let targetCaseId = asCaseId(DEFAULT_SELF_HOST_CASE_ID);
-  const existingCase = await client.getCase(targetCaseId);
+  let targetPlanId = asPlanId(DEFAULT_SELF_HOST_PLAN_ID);
+  const existingPlan = await client.getPlan(targetPlanId);
   let skipped = false;
 
-  if (existingCase.ok && !opts.force) {
+  if (existingPlan.ok && !opts.force) {
     skipped = true;
   } else {
-    if (existingCase.ok && opts.force) {
-      targetCaseId = asCaseId(`${DEFAULT_SELF_HOST_CASE_ID}-${Date.now().toString(36)}`);
+    if (existingPlan.ok && opts.force) {
+      targetPlanId = asPlanId(`${DEFAULT_SELF_HOST_PLAN_ID}-${Date.now().toString(36)}`);
     }
 
     const createRes = await client.dispatch({
-      type: 'case.create',
-      caseId: targetCaseId,
+      type: 'plan.create',
+      planId: targetPlanId,
       scope: { kind: 'workspace', workspaceId: wsId },
       defaultWorkspaceId: wsId,
       title: 'Self-host NaN-Studio',
@@ -238,8 +238,8 @@ async function seedSelfHost(
     const revAgentId = resolveDogfoodAgentId(snap, ['reviewer', 'researcher']);
 
     const b1Res = await client.dispatch({
-      type: 'case.branch_add',
-      caseId: targetCaseId,
+      type: 'plan.branch_add',
+      planId: targetPlanId,
       kind: 'work',
       draft: true,
       title: '核验 Web Latch 语义与视觉 (REVIEW B1 / P0.5)',
@@ -249,11 +249,11 @@ async function seedSelfHost(
       includeGate: true,
     });
     if (!b1Res.ok) return b1Res;
-    const n1Id = await latestCaseNodeId(client, targetCaseId);
+    const n1Id = await latestPlanNodeId(client, targetPlanId);
 
     const b2Res = await client.dispatch({
-      type: 'case.branch_add',
-      caseId: targetCaseId,
+      type: 'plan.branch_add',
+      planId: targetPlanId,
       kind: 'work',
       draft: true,
       title: '复核助理删分支闸与联邦白名单 (REVIEW B2/B3)',
@@ -263,12 +263,12 @@ async function seedSelfHost(
       includeGate: true,
     });
     if (!b2Res.ok) return b2Res;
-    const n2Id = await latestCaseNodeId(client, targetCaseId);
+    const n2Id = await latestPlanNodeId(client, targetPlanId);
 
     if (n2Id) {
       const waitRes = await client.dispatch({
-        type: 'case.branch_add',
-        caseId: targetCaseId,
+        type: 'plan.branch_add',
+        planId: targetPlanId,
         kind: 'wait',
         draft: false,
         title: '确认本机引擎 CLI / API Key 就绪',
@@ -280,8 +280,8 @@ async function seedSelfHost(
 
     if (n1Id && n2Id) {
       const joinRes = await client.dispatch({
-        type: 'case.join_add',
-        caseId: targetCaseId,
+        type: 'plan.join_add',
+        planId: targetPlanId,
         draft: true,
         title: '集成验证 pnpm check + 显式 Land',
         goal: 'Run pnpm test:affected & pnpm check, then explicitly land verified worktrees',
@@ -340,7 +340,7 @@ async function seedSelfHost(
 
   return ok({
     workspaceId: wsId,
-    caseId: targetCaseId,
+    planId: targetPlanId,
     workId,
     skipped,
     gitReady,
@@ -349,7 +349,7 @@ async function seedSelfHost(
   });
 }
 
-async function createCaseFromTemplate(
+async function createPlanFromTemplate(
   client: RemoteStudioClient,
   opts: {
     readonly templateId: string;
@@ -359,7 +359,7 @@ async function createCaseFromTemplate(
     readonly confirm: boolean;
   },
 ): Promise<
-  Result<{ readonly caseId: CaseId; readonly templateId: string; readonly confirmed: boolean }, StudioError>
+  Result<{ readonly planId: PlanId; readonly templateId: string; readonly confirmed: boolean }, StudioError>
 > {
   const tpl = DOGFOOD_TEMPLATES.find((t) => t.id === opts.templateId);
   if (!tpl) {
@@ -380,10 +380,10 @@ async function createCaseFromTemplate(
     }
   }
 
-  const caseId = asCaseId(`case-${Date.now().toString(36)}`);
+  const planId = asPlanId(`plan-${Date.now().toString(36)}`);
   const cRes = await client.dispatch({
-    type: 'case.create',
-    caseId,
+    type: 'plan.create',
+    planId,
     scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
     ...(wsId ? { defaultWorkspaceId: wsId } : {}),
     title: opts.title,
@@ -396,13 +396,13 @@ async function createCaseFromTemplate(
 
   const tplSnapRes = await client.getConfigSnapshot();
   const tplSnap = tplSnapRes.ok ? tplSnapRes.value : undefined;
-  const createdIds = new Map<string, CaseNodeId>();
+  const createdIds = new Map<string, PlanNodeId>();
   for (const b of tpl.branches) {
     if (b.kind === 'wait') {
       const blockedId = b.blocksKey ? createdIds.get(b.blocksKey) : undefined;
       const wRes = await client.dispatch({
-        type: 'case.branch_add',
-        caseId,
+        type: 'plan.branch_add',
+        planId,
         kind: 'wait',
         title: b.title,
         draft: b.draft,
@@ -410,15 +410,15 @@ async function createCaseFromTemplate(
         ...(blockedId ? { blocks: [blockedId] } : {}),
       });
       if (!wRes.ok) return wRes;
-      const nodeId = await latestCaseNodeId(client, caseId);
+      const nodeId = await latestPlanNodeId(client, planId);
       if (nodeId) createdIds.set(b.key, nodeId);
       continue;
     }
 
     const resolvedAgentId = b.agentId ? resolveDogfoodAgentId(tplSnap, [b.agentId]) : undefined;
     const bRes = await client.dispatch({
-      type: 'case.branch_add',
-      caseId,
+      type: 'plan.branch_add',
+      planId,
       kind: 'work',
       title: b.title,
       draft: b.draft,
@@ -428,18 +428,18 @@ async function createCaseFromTemplate(
       ...(wsId ? { workspaceId: wsId } : {}),
     });
     if (!bRes.ok) return bRes;
-    const nodeId = await latestCaseNodeId(client, caseId);
+    const nodeId = await latestPlanNodeId(client, planId);
     if (nodeId) createdIds.set(b.key, nodeId);
   }
 
   const dependsOn = tpl.join.dependsOnKeys
     .map((k) => createdIds.get(k))
-    .filter((id): id is CaseNodeId => Boolean(id));
+    .filter((id): id is PlanNodeId => Boolean(id));
 
   if (dependsOn.length > 0) {
     const jRes = await client.dispatch({
-      type: 'case.join_add',
-      caseId,
+      type: 'plan.join_add',
+      planId,
       title: tpl.join.title,
       goal: tpl.join.goal,
       dependsOn,
@@ -451,13 +451,13 @@ async function createCaseFromTemplate(
 
   if (opts.confirm) {
     const confirmRes = await client.dispatch({
-      type: 'case.branch_confirm',
-      caseId,
+      type: 'plan.branch_confirm',
+      planId,
     });
     if (!confirmRes.ok) return confirmRes;
   }
 
-  return ok({ caseId, templateId: tpl.id, confirmed: opts.confirm });
+  return ok({ planId, templateId: tpl.id, confirmed: opts.confirm });
 }
 
 export async function runDogfoodCommand(
@@ -493,8 +493,8 @@ export async function runDogfoodCommand(
       return emitResult('dogfood.seed', res, json, (v) => {
         const lines = [
           v.skipped
-            ? `Dogfood seed already exists: case=${v.caseId} workspace=${v.workspaceId} work=${v.workId}`
-            : `Seeded dogfood workspace=${v.workspaceId} case=${v.caseId} work=${v.workId}`,
+            ? `Dogfood seed already exists: plan=${v.planId} workspace=${v.workspaceId} work=${v.workId}`
+            : `Seeded dogfood workspace=${v.workspaceId} plan=${v.planId} work=${v.workId}`,
           `Git topology: ${v.topologyKind} (worktreeReady=${v.gitReady})`,
         ];
         if (v.warning) lines.push(`Warning: ${v.warning}`);
@@ -520,7 +520,7 @@ export async function runDogfoodCommand(
       const goal = strFlag(args, 'goal');
       const workspaceId = strFlag(args, 'workspace');
       const confirm = boolFlag(args, 'confirm');
-      const res = await createCaseFromTemplate(client, {
+      const res = await createPlanFromTemplate(client, {
         templateId,
         title,
         ...(goal ? { goal } : {}),
@@ -531,7 +531,7 @@ export async function runDogfoodCommand(
         'dogfood.new',
         res,
         json,
-        (v) => `Created Case ${v.caseId} from template=${v.templateId} (confirmed=${v.confirmed})`,
+        (v) => `Created Plan ${v.planId} from template=${v.templateId} (confirmed=${v.confirmed})`,
       );
     }
 

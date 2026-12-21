@@ -95,16 +95,16 @@
         "apps/web/src/views/ChatView.tsx",
         "apps/web/src/views/SettingsView.tsx"
       ],
-      "tests": ["tests/e2e/chat-and-case.e2e.test.ts", "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"]
+      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts", "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"]
     },
     "assistant": {
       "sources": [
-        "packages/protocol/src/case/**",
+        "packages/protocol/src/plan/**",
         "packages/protocol/src/channels/**",
-        "packages/core/src/case/**",
+        "packages/core/src/plan/**",
         "packages/runtime/src/assistant/**"
       ],
-      "tests": ["tests/e2e/chat-and-case.e2e.test.ts"]
+      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts"]
     },
     "federation": {
       "sources": [

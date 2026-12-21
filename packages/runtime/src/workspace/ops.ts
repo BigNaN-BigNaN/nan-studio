@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { WorkspaceOps } from '@nan-studio/engine';
+import type { LandingCommitContext, WorkspaceOps } from '@nan-studio/engine';
 import type {
   DiffFileResult,
   DiffQuery,
@@ -29,6 +29,28 @@ import { canonicalPath } from '../channels/home.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 
 const TOPOLOGY_TTL_MS = 60_000;
+const MAX_LANDING_ITEMS = 15;
+const MAX_LANDING_COMMITS = 20;
+const MAX_LANDING_FILES = 20;
+
+const NOISE_COMMIT_PATTERNS = [
+  /^Merge\s+(?:branch|remote-tracking branch|pull request|tag)\b/i,
+  /^nan(?:\([^)]*\))?:/i,
+  /^wip\([^)]*\):/i,
+];
+
+function isNoiseCommitSubject(subject: string): boolean {
+  return NOISE_COMMIT_PATTERNS.some((re) => re.test(subject));
+}
+
+function truncateList(
+  lines: readonly string[],
+  limit: number,
+  overflowLabel: (rest: number) => string,
+): string[] {
+  if (lines.length <= limit) return [...lines];
+  return [...lines.slice(0, limit), overflowLabel(lines.length - limit)];
+}
 
 const NS_README_CONTENT = `# .ns 工作区配置目录（NaN-Studio）
 
@@ -120,7 +142,7 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
   }
 
   private makeDefaultBranchName(owner: LeaseOwner): string {
-    const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.caseId;
+    const rawId = owner.kind === 'work' ? owner.workId : owner.kind === 'run' ? owner.runId : owner.planId;
     const prefixRegex = new RegExp(`^${owner.kind}[_-]?`, 'i');
     const stripped = rawId.replace(prefixRegex, '');
     const slug = (stripped || rawId).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch';
@@ -703,12 +725,89 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     return { ok: true as const, mount: nextMount };
   }
 
+  private async buildLandingCommitMessage(opts: {
+    readonly mainRepo: string;
+    readonly branch: string;
+    readonly targetBranch: string;
+    readonly wsTitle: string;
+    readonly commitMessage?: string;
+    readonly commitContext?: LandingCommitContext;
+  }): Promise<string> {
+    const explicit = opts.commitMessage?.trim();
+    if (explicit) return explicit;
+
+    const [logRes, diffRes] = await Promise.all([
+      git.logRange({ repo: opts.mainRepo, baseRef: opts.targetBranch, headRef: opts.branch }),
+      git.diffSummary({ repo: opts.mainRepo, left: opts.targetBranch, right: opts.branch }),
+    ]);
+
+    const cleanCommits = (logRes.ok && logRes.data ? logRes.data.subjects : [])
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && !isNoiseCommitSubject(s));
+
+    const contextTitle = opts.commitContext?.title?.replace(/[\r\n]+/g, ' ').trim() || undefined;
+    const contextItems = (opts.commitContext?.items ?? [])
+      .map((s) => s.replace(/[\r\n]+/g, ' ').trim())
+      .filter((s) => s.length > 0);
+
+    let title: string;
+    if (contextTitle) {
+      title = contextTitle;
+    } else if (cleanCommits.length === 1) {
+      title = cleanCommits[0]!;
+    } else if (contextItems.length === 1) {
+      title = contextItems[0]!;
+    } else if (cleanCommits.length > 1) {
+      title = `${cleanCommits[0]!} (+${cleanCommits.length - 1} commits)`;
+    } else {
+      title = `${opts.wsTitle}: update from ${opts.branch}`;
+    }
+
+    const sections: string[] = [];
+
+    const filteredItems = contextItems.filter((item) => item !== title);
+    if (filteredItems.length > 0) {
+      const itemLines = truncateList(
+        filteredItems.map((item) => `- ${item}`),
+        MAX_LANDING_ITEMS,
+        (rest) => `- ... (+${rest} more)`,
+      );
+      sections.push(['Sub-works:', ...itemLines].join('\n'));
+    }
+
+    const filteredCommits = cleanCommits.filter((c) => c !== title);
+    if (filteredCommits.length > 0) {
+      const commitLines = truncateList(
+        filteredCommits.map((c) => `- ${c}`),
+        MAX_LANDING_COMMITS,
+        (rest) => `- ... (+${rest} more)`,
+      );
+      sections.push(['Commits:', ...commitLines].join('\n'));
+    }
+
+    const files = diffRes.ok && diffRes.data ? diffRes.data.files : [];
+    if (files.length > 0) {
+      const fileLines = truncateList(
+        files.map((f) =>
+          f.binary ? `- ${f.path} (binary)` : `- ${f.path} (+${f.insertions}/-${f.deletions})`,
+        ),
+        MAX_LANDING_FILES,
+        (rest) => `- ... and ${rest} more files`,
+      );
+      sections.push([`Files (${files.length}):`, ...fileLines].join('\n'));
+    }
+
+    return sections.length > 0 ? [title, ...sections].join('\n\n') : title;
+  }
+
   async land(opts: {
     readonly leaseId: LeaseId;
     readonly workspaceId: WorkspaceId;
     readonly style: LandingStyle;
     readonly targetBranch?: string;
     readonly mount?: LeaseMount;
+    readonly commitMessage?: string;
+    readonly commitContext?: LandingCommitContext;
     readonly onRepoDone?: (relPath: string) => void;
   }) {
     let mount = this.activeMounts.get(opts.leaseId);
@@ -754,9 +853,10 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
       try {
         const res = await this.mutex.run(mainRepo, async () => {
           // 1. Snapshot worktree if dirty
+          const snapshotTitle = opts.commitContext?.title?.trim() || ws.title;
           await git.snapshotCommit({
             repo: r.worktreePath,
-            message: `nan(${r.branch}): ${ws.title}`.slice(0, 120),
+            message: `wip(${r.branch}): ${snapshotTitle}`.slice(0, 120),
           });
 
           if (landingMode === 'keep_branch') {
@@ -824,7 +924,17 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
             return { ok: true as const };
           }
 
-          const mergeMessage = `Merge branch '${r.branch}' into ${targetBranch}`;
+          const mergeMessage =
+            opts.style === 'ff_only'
+              ? ''
+              : await this.buildLandingCommitMessage({
+                  mainRepo,
+                  branch: r.branch,
+                  targetBranch,
+                  wsTitle: ws.title,
+                  ...(opts.commitMessage !== undefined ? { commitMessage: opts.commitMessage } : {}),
+                  ...(opts.commitContext !== undefined ? { commitContext: opts.commitContext } : {}),
+                });
           const wtListRes = await git.worktreeList({ repo: mainRepo });
           const checkedOutTargetWt = wtListRes.data?.worktrees.find(
             (w) => !w.prunable && w.branch === targetBranch,

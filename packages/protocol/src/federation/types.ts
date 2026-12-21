@@ -1,17 +1,17 @@
-import type { CaseNodeKind, CaseNodeStatus, CaseStatus } from '../case/state.js';
 import type { BlobRef } from '../kernel/blob.js';
 import type {
-  CaseId,
-  CaseNodeId,
   EventId,
   FederatedNodeId,
   LeaseId,
+  PlanId,
+  PlanNodeId,
   RunId,
   StreamId,
   WorkId,
   WorkspaceId,
 } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
+import type { PlanNodeKind, PlanNodeStatus, PlanStatus } from '../plan/state.js';
 import type { InboxItem, RunSummary } from '../run/state.js';
 import type { RuntimeChannel } from '../system/build.js';
 import type { WorkSummary } from '../work/summary.js';
@@ -54,30 +54,30 @@ export interface ArtifactTransferRef {
 export interface FederatedLeaseFlagSummary {
   readonly leaseId: LeaseId;
   readonly workspaceId: WorkspaceId;
-  readonly ownerKind: 'work' | 'run' | 'case';
+  readonly ownerKind: 'work' | 'run' | 'plan';
   readonly ownerId: string;
   readonly status: LeaseStatus;
   readonly dirty: boolean;
   readonly landing: boolean;
 }
 
-export interface FederatedCaseTopologyNodeSummary {
-  readonly id: CaseNodeId;
-  readonly kind: CaseNodeKind;
+export interface FederatedPlanTopologyNodeSummary {
+  readonly id: PlanNodeId;
+  readonly kind: PlanNodeKind;
   readonly title: string;
-  readonly status: CaseNodeStatus;
+  readonly status: PlanNodeStatus;
   readonly draft: boolean;
   readonly nodeId?: FederatedNodeId;
   readonly workId?: WorkId;
 }
 
-export interface FederatedCaseSummaryView {
+export interface FederatedPlanSummaryView {
   readonly nodeId: FederatedNodeId;
-  readonly id: CaseId;
+  readonly id: PlanId;
   readonly title: string;
-  readonly status: CaseStatus;
+  readonly status: PlanStatus;
   readonly canvasIsolation: CanvasIsolation;
-  readonly nodes: readonly FederatedCaseTopologyNodeSummary[];
+  readonly nodes: readonly FederatedPlanTopologyNodeSummary[];
   readonly lastSeq: number;
   readonly updatedAtMs: number;
 }
@@ -91,7 +91,7 @@ export interface FederatedNodeSummaryDto {
   readonly runs: readonly RunSummary[];
   readonly inbox: readonly InboxItem[];
   readonly leases: readonly FederatedLeaseFlagSummary[];
-  readonly cases: readonly FederatedCaseSummaryView[];
+  readonly plans: readonly FederatedPlanSummaryView[];
 }
 
 export interface FederatedSummaryEvent {
@@ -164,7 +164,7 @@ export interface FederationStatus {
   readonly runs: readonly FederatedRunView[];
   readonly inbox: readonly FederatedInboxItem[];
   readonly leases: readonly FederatedLeaseFlagSummary[];
-  readonly cases: readonly FederatedCaseSummaryView[];
+  readonly plans: readonly FederatedPlanSummaryView[];
 }
 
 export interface FederatedCommand {
@@ -173,8 +173,8 @@ export interface FederatedCommand {
   readonly idempotencyKey: string;
 }
 
-export interface FederatedCaseBinding {
-  readonly caseId: CaseId;
+export interface FederatedPlanBinding {
+  readonly planId: PlanId;
   readonly hubNodeId: FederatedNodeId;
   readonly workNodeId: FederatedNodeId;
   readonly leaseId?: LeaseId;

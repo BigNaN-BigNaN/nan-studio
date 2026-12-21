@@ -14,7 +14,7 @@ import type { HubDirectory, MemberRecord } from './directory.js';
 
 /**
  * A2 strict allowlist: Hub pulls lifecycle summary events only.
- * Case events remain authoritative on Hub; raw turn frames, transcripts, diffs, and file blobs
+ * Plan events remain authoritative on Hub; raw turn frames, transcripts, diffs, and file blobs
  * never cross summary sync.
  */
 export const FEDERATED_SUMMARY_ALLOWED_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -43,6 +43,7 @@ export const FEDERATED_SUMMARY_ALLOWED_EVENT_TYPES: ReadonlySet<string> = new Se
   'lease.landing_started',
   'lease.landed',
   'lease.landing_conflict',
+  'lease.conflict_resolve_started',
   'lease.released',
 ]);
 
@@ -213,8 +214,8 @@ export class SummarySyncPoller {
         return -1;
       }
 
-      // Case authority remains on Hub: ignore any remote Case list
-      this.summariesByNode.set(nodeId, { ...dto, nodeId, cases: [] });
+      // Plan authority remains on Hub: ignore any remote Plan list
+      this.summariesByNode.set(nodeId, { ...dto, nodeId, plans: [] });
       if (dto.globalPos > afterPos) afterPos = dto.globalPos;
       this.directory.updateMemberProgress(nodeId, afterPos, Date.now());
       this.onRemoteWorksUpdated?.(nodeId, dto.works);

@@ -4,9 +4,6 @@ import type {
   AssistantPromptPreview,
   AssistantPromptPreviewRequest,
   BlobRef,
-  CaseId,
-  CaseState,
-  CaseSummary,
   CliAssetEngineStatus,
   CliAssetSyncApplyResult,
   CliAssetSyncPreviewResult,
@@ -46,8 +43,13 @@ import type {
   LeaseSummary,
   LockSnapshot,
   OrphanWorktree,
+  PlanId,
+  PlanState,
+  PlanSummary,
   RegisterWorkspaceInput,
   RegisterWorkspaceResult,
+  ResolveLeaseConflictInput,
+  ResolveLeaseConflictResult,
   RunId,
   RunState,
   RunSummary,
@@ -441,20 +443,20 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
-  getCase(caseId: CaseId): Promise<CommandResult<CaseState>> {
-    return this.requestJson('GET', `/api/cases/${encodeURIComponent(caseId)}`, {
-      map: (raw) => unwrapField<CaseState>(raw, 'state'),
+  getPlan(planId: PlanId): Promise<CommandResult<PlanState>> {
+    return this.requestJson('GET', `/api/plans/${encodeURIComponent(planId)}`, {
+      map: (raw) => unwrapField<PlanState>(raw, 'state'),
     });
   }
 
-  listCases(): Promise<CommandResult<readonly CaseSummary[]>> {
-    return this.requestJson('GET', '/api/cases', {
-      map: (raw) => unwrapItems<CaseSummary>(raw, 'items', 'cases'),
+  listPlans(): Promise<CommandResult<readonly PlanSummary[]>> {
+    return this.requestJson('GET', '/api/plans', {
+      map: (raw) => unwrapItems<PlanSummary>(raw, 'items', 'plans'),
     });
   }
 
-  async deleteCase(caseId: CaseId): Promise<CommandResult<void>> {
-    const res = await this.requestRaw('DELETE', `/api/cases/${encodeURIComponent(caseId)}`);
+  async deletePlan(planId: PlanId): Promise<CommandResult<void>> {
+    const res = await this.requestRaw('DELETE', `/api/plans/${encodeURIComponent(planId)}`);
     if (!res.ok) return res;
     return ok(undefined);
   }
@@ -559,6 +561,15 @@ export class RemoteStudioClient implements ExtendedStudioClient {
       vs: opts?.vs,
     });
     return this.requestJson('GET', `/api/leases/${encodeURIComponent(leaseId)}/diff/file${q}`);
+  }
+
+  resolveLeaseConflict(
+    leaseId: LeaseId,
+    input?: ResolveLeaseConflictInput,
+  ): Promise<CommandResult<ResolveLeaseConflictResult>> {
+    return this.requestJson('POST', `/api/leases/${encodeURIComponent(leaseId)}/resolve-conflict`, {
+      json: input ?? {},
+    });
   }
 
   queryDiffSummary(query: DiffQuery): Promise<CommandResult<DiffSummaryResult>> {
@@ -953,7 +964,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
   }
 
   subscribeList(
-    kind: 'works' | 'runs' | 'leases' | 'cases',
+    kind: 'works' | 'runs' | 'leases' | 'plans',
     listener: (change: { readonly kind: string; readonly items: readonly unknown[] }) => void,
   ): Unsubscribe {
     const topic = `list:${kind}`;

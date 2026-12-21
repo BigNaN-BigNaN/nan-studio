@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { FederatedNodeSummaryDto, FederatedSummaryEnvelope, ServerInfo } from '@nan-studio/protocol';
-import { asCaseId, asFederatedNodeId, asNodeId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
+import { asFederatedNodeId, asNodeId, asPlanId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -288,17 +288,17 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
     await hubSrv.kill();
   });
 
-  it('coordinates Hub Case -> remote Node B branch_confirm -> Work/Lease on B -> Hub Gate approval & B3 summary checks (M6/B3)', async () => {
+  it('coordinates Hub Plan -> remote Node B branch_confirm -> Work/Lease on B -> Hub Gate approval & B3 summary checks (M6/B3)', async () => {
     const sbHub = createTestSandbox({ channel: 'test', fakeEngines: true });
     const sbNodeB = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sbHub, sbNodeB);
 
-    const repoB = await sbNodeB.createGitRepo('case-repo-b', {
+    const repoB = await sbNodeB.createGitRepo('plan-repo-b', {
       initialFiles: { 'feature.ts': 'export const ok = true;\n' },
     });
 
     const hubSrv = sbHub.spawnServer({
-      args: ['--federated-bind', '--roles', 'hub', '--node-id', 'hub-main', '--join-token', 'tok-case-m6'],
+      args: ['--federated-bind', '--roles', 'hub', '--node-id', 'hub-main', '--join-token', 'tok-plan-m6'],
     });
     const hubInfo = await waitForServer(sbHub.home);
     const hubBase = `http://${hubInfo.host}:${hubInfo.port}`;
@@ -314,7 +314,7 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
         '--hub-url',
         hubBase,
         '--join-token',
-        'tok-case-m6',
+        'tok-plan-m6',
       ],
     });
     const nodeBInfo = await waitForServer(sbNodeB.home);
@@ -343,15 +343,15 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
       snapB.value.workspacesEtag,
     );
 
-    // 1. Hub creates Case and adds a draft branch targeted at node-b
-    const caseId = asCaseId('case-m6-cross');
+    // 1. Hub creates Plan and adds a draft branch targeted at node-b
+    const planId = asPlanId('plan-m6-cross');
     expect(
       (
         await hubClient.dispatch({
-          type: 'case.create',
-          caseId,
+          type: 'plan.create',
+          planId,
           scope: { kind: 'global' },
-          title: 'Cross-Machine Case',
+          title: 'Cross-Machine Plan',
           goal: 'Execute branch on Node B only',
           canvasIsolation: 'parallel',
         })
@@ -361,8 +361,8 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
     expect(
       (
         await hubClient.dispatch({
-          type: 'case.branch_add',
-          caseId,
+          type: 'plan.branch_add',
+          planId,
           kind: 'work',
           title: 'Remote Feature Arm',
           goal: 'Run simulated task + gate on Node B',
@@ -381,11 +381,11 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
     expect(leasesBefore.ok && leasesBefore.value.length).toBe(0);
 
     // 2. Confirm draft branch on Hub -> federationRouter dispatches Work to Node B
-    expect((await hubClient.dispatch({ type: 'case.branch_confirm', caseId })).ok).toBe(true);
+    expect((await hubClient.dispatch({ type: 'plan.branch_confirm', planId })).ok).toBe(true);
 
     let remoteWorkId: ReturnType<typeof asWorkId> | undefined;
     for (let i = 0; i < 60; i++) {
-      const cRes = await hubClient.getCase(caseId);
+      const cRes = await hubClient.getPlan(planId);
       const wRes = await nodeBClient.listWorks();
       const lRes = await nodeBClient.listLeases();
       if (cRes.ok) {
@@ -442,16 +442,16 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
         ),
       ).toBe(true);
       expect(fedStatus.value.leases.some((l) => l.status === 'mounted' && l.landing === false)).toBe(true);
-      expect(fedStatus.value.cases.some((c) => c.id === caseId)).toBe(true);
+      expect(fedStatus.value.plans.some((c) => c.id === planId)).toBe(true);
     }
 
-    // B3: Verify Node B /api/federation/summary & /api/federation/summary-events never leak transcript/frame/patch/blob or case.*
+    // B3: Verify Node B /api/federation/summary & /api/federation/summary-events never leak transcript/frame/patch/blob or plan.*
     const dtoRes = await fetch(`${nodeBBase}/api/federation/summary`, {
       headers: { Authorization: `Bearer ${nodeBInfo.token}` },
     });
     expect(dtoRes.status).toBe(200);
     const dto = (await dtoRes.json()) as FederatedNodeSummaryDto;
-    expect(dto.cases).toEqual([]);
+    expect(dto.plans).toEqual([]);
     expect(
       dto.leases.some(
         (l) => l.status === 'mounted' && typeof l.dirty === 'boolean' && typeof l.landing === 'boolean',
@@ -466,14 +466,14 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
     const evList = JSON.parse(evText) as readonly FederatedSummaryEnvelope[];
     expect(evList.length).toBeGreaterThanOrEqual(1);
     for (const item of evList) {
-      expect(item.event.type.startsWith('case.')).toBe(false);
+      expect(item.event.type.startsWith('plan.')).toBe(false);
     }
     expect(evText).not.toContain('turn.frame');
     expect(evText).not.toContain('transcript');
     expect(evText).not.toContain('"patch"');
     expect(evText).not.toContain('"bytes"');
 
-    // 4. Hub forwards Gate approval via FederatedCommand -> Work completes on Node B -> sync updates Hub Case
+    // 4. Hub forwards Gate approval via FederatedCommand -> Work completes on Node B -> sync updates Hub Plan
     const gateItem = fedStatus.ok
       ? fedStatus.value.inbox.find(
           (it) => it.nodeId === 'node-b' && it.item.kind === 'gate' && it.item.workId === remoteWorkId,
@@ -503,18 +503,18 @@ describe('T3 E2E: 1-Hub + 2-Node Federation (join, A3 summary pull, command forw
     const completedWork = await nodeBClient.getWork(remoteWorkId);
     expect(completedWork.ok && completedWork.value.status).toBe('completed');
 
-    // Sync Hub again -> Hub Case branch synced to completed
+    // Sync Hub again -> Hub Plan branch synced to completed
     const syncRes2 = await sbHub.spawnCli(['hub', 'sync', '--json']).wait();
     expect(syncRes2.code).toBe(0);
     for (let i = 0; i < 20; i++) {
-      const c = await hubClient.getCase(caseId);
+      const c = await hubClient.getPlan(planId);
       if (c.ok && c.value.nodes.some((n) => n.kind === 'work' && n.status === 'completed')) break;
       await new Promise((r) => setTimeout(r, 50));
     }
-    const hubCaseAfter = await hubClient.getCase(caseId);
-    expect(hubCaseAfter.ok).toBe(true);
-    if (hubCaseAfter.ok) {
-      expect(hubCaseAfter.value.nodes.some((n) => n.kind === 'work' && n.status === 'completed')).toBe(true);
+    const hubPlanAfter = await hubClient.getPlan(planId);
+    expect(hubPlanAfter.ok).toBe(true);
+    if (hubPlanAfter.ok) {
+      expect(hubPlanAfter.value.nodes.some((n) => n.kind === 'work' && n.status === 'completed')).toBe(true);
     }
 
     // Never silently landed: Lease on Node B remains mounted

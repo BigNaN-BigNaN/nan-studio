@@ -14,7 +14,7 @@ import {
 } from '../../studio/updateCheck.js';
 
 export function StatusBar() {
-  const { hello, config, activeWorkspaceId, inbox, cases, works, runs, leases, openTask, setView } =
+  const { hello, config, activeWorkspaceId, inbox, plans, works, runs, leases, openTask, setView } =
     useStudio();
   const { prefs, isMac, pendingChord, toast, openPalette, executeAction } = useInteraction();
   const [updateHint, setUpdateHint] = useState<UpdateHint | null>(null);
@@ -42,11 +42,11 @@ export function StatusBar() {
   const pendingAskCount = inbox.filter((i) => i.kind === 'permission').length;
 
   const openFirstWaiting = () => {
-    const firstWaiting = buildUnifiedTaskItems({ cases, works, runs, inbox, leases }).find(
+    const firstWaiting = buildUnifiedTaskItems({ plans, works, runs, inbox, leases }).find(
       (item) => item.bucket === 'waiting',
     );
     if (firstWaiting) {
-      if (firstWaiting.kind === 'case') openTask({ kind: 'case', id: firstWaiting.id });
+      if (firstWaiting.kind === 'plan') openTask({ kind: 'plan', id: firstWaiting.id });
       else if (firstWaiting.kind === 'work') openTask({ kind: 'work', id: firstWaiting.id });
       else openTask({ kind: 'chat', id: firstWaiting.id });
       return;

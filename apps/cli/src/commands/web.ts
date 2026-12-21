@@ -16,14 +16,14 @@ export async function runWebCommand(
   try {
     const nextFlag = strFlag(args, 'next');
     const viewFlag = strFlag(args, 'view');
-    const caseFlag = strFlag(args, 'case');
+    const planFlag = strFlag(args, 'plan');
     const workFlag = strFlag(args, 'work');
 
     let nextPath = nextFlag;
-    if (!nextPath && (viewFlag || caseFlag || workFlag)) {
+    if (!nextPath && (viewFlag || planFlag || workFlag)) {
       const qs = new URLSearchParams();
       if (viewFlag) qs.set('view', viewFlag);
-      if (caseFlag) qs.set('case', caseFlag);
+      if (planFlag) qs.set('plan', planFlag);
       if (workFlag) qs.set('work', workFlag);
       nextPath = `/?${qs.toString()}`;
     }

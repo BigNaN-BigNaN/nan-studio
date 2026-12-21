@@ -20,8 +20,8 @@ import {
   type ContextMenuItem,
   type ContextMenuProviderFn,
   type ContextMenuRequest,
-  type ContextTargetInfo,
   dedupeSeparators,
+  resolveContextTarget,
 } from './contextMenuModel.js';
 import {
   type ActionId,
@@ -148,32 +148,6 @@ function viewToScope(
     return 'agents';
   }
   return 'global';
-}
-
-function resolveContextTarget(el: Element | null): ContextTargetInfo {
-  const marker = el?.closest('[data-cm-type]');
-  if (!marker) return { kind: 'global' };
-  const cmType = marker.getAttribute('data-cm-type');
-  const cmId = marker.getAttribute('data-cm-id') ?? '';
-  if (cmType === 'sidebar-task' && cmId) {
-    const taskKind = marker.getAttribute('data-cm-kind');
-    if (taskKind === 'case' || taskKind === 'work' || taskKind === 'chat') {
-      return { kind: 'sidebar-task', taskKind, id: cmId };
-    }
-  }
-  if (cmType === 'chat-run' && cmId) return { kind: 'chat-run', id: cmId };
-  if (cmType === 'chat-turn') {
-    const turnId = marker.getAttribute('data-cm-turn-id') ?? cmId;
-    const roleAttr = el?.closest('[data-cm-role]')?.getAttribute('data-cm-role');
-    const role = roleAttr === 'user' || roleAttr === 'assistant' ? roleAttr : undefined;
-    return role ? { kind: 'chat-turn', turnId, role } : { kind: 'chat-turn', turnId };
-  }
-  if (cmType === 'chat-stage') return { kind: 'chat-stage' };
-  if (cmType === 'workspace' && cmId) return { kind: 'workspace', id: cmId };
-  if (cmType === 'agent' && cmId) return { kind: 'agent', id: cmId };
-  if (cmType === 'asset' && cmId) return { kind: 'asset', key: cmId };
-  if (cmType === 'nav-tab' && cmId) return { kind: 'nav-tab', viewId: cmId };
-  return { kind: 'global' };
 }
 
 function getSelectedTextForElement(el: Element | null): {

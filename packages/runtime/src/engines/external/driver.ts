@@ -13,6 +13,8 @@ import type {
   EngineModelOption,
   EngineModelsResult,
   EngineStatus,
+  Part,
+  PermissionMode,
   StudioError,
 } from '@nan-studio/protocol';
 import { makeError } from '@nan-studio/protocol';
@@ -26,11 +28,15 @@ import {
   clearNpmDiscoveryCache,
   type ExternalCliAdapter,
   extractCliVersion,
+  formatHeadlessPermissionDeniedMessage,
+  formatReadOnlyHeadlessDeniedLog,
   getCachedNpmLatestVersion,
+  isHeadlessPermissionDeniedText,
   isVersionOlder,
   type LaunchSpec,
   NPM_CLI_PACKAGES,
   type ProbeExecResult,
+  READ_ONLY_HEADLESS_COMMAND_DISABLED_HINT,
   stripAnsi,
 } from './adapters.js';
 import { materializeTurnImages } from './attachments.js';
@@ -41,11 +47,29 @@ const MAX_STDERR_TAIL = 4096;
 const AUTH_ERROR_RE =
   /not\s+logged\s+in|unauthenticated|unauthorized|auth(?:entication)?\s+required|please\s+sign\s+in|sign\s+in\s+required|login\s+required|invalid[_\s-]?api[_\s-]?key|missing[_\s-]?api[_\s-]?key|api[_\s-]?key\s+(?:not\s+found|missing|invalid|required)|expired\s+token|\b401\b|\b403\b|未登录|请先登录|凭据已失效|缺少\s*api\s*key/i;
 
-const HEADLESS_DENIED_OR_EMPTY_RE =
-  /no\s+output\s+produced|auto-denied|cannot\s+prompt\s+for|permission\s+check\s+failed/i;
-
 export function isAuthErrorText(text: string): boolean {
   return AUTH_ERROR_RE.test(text);
+}
+
+function firstDiagnosticLine(raw: string): string {
+  return (
+    stripAnsi(raw)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean)
+      ?.slice(0, 260) ?? ''
+  );
+}
+
+function lastDiagnosticLine(raw: string): string {
+  return (
+    stripAnsi(raw)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('warning:'))
+      .at(-1)
+      ?.slice(0, 260) ?? ''
+  );
 }
 
 function classifyExternalCliError(
@@ -54,14 +78,11 @@ function classifyExternalCliError(
   parsedErrorText: string | undefined,
   stderrTail: string,
   stdoutText: string,
+  permissionMode: PermissionMode,
+  toolErrorText: string,
 ): StudioError {
   const combined = stripAnsi([parsedErrorText, stderrTail, stdoutText].filter(Boolean).join('\n')).trim();
-  const detailLine =
-    stripAnsi(parsedErrorText || stderrTail || stdoutText)
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find(Boolean)
-      ?.slice(0, 260) ?? '';
+  const detailLine = firstDiagnosticLine(parsedErrorText || stderrTail || stdoutText);
   if (isAuthErrorText(combined)) {
     const why = detailLine || '未检测到有效登录态或 API Key';
     return makeError(
@@ -71,6 +92,26 @@ function classifyExternalCliError(
         ...(exitCode !== null ? { exitCode } : {}),
         stderrTail,
         loginHint: adapter.loginHint,
+      },
+    );
+  }
+  const combinedDiag = [parsedErrorText, stderrTail, toolErrorText].filter(Boolean).join('\n');
+  if (isHeadlessPermissionDeniedText(combinedDiag)) {
+    const diagLine = lastDiagnosticLine(stderrTail || toolErrorText || parsedErrorText || '');
+    return makeError(
+      'ENGINE_EXIT_NONZERO',
+      formatHeadlessPermissionDeniedMessage({
+        adapterLabel: adapter.label,
+        permissionMode,
+        detailLine: diagLine || detailLine,
+        emptyOutput: !stdoutText.trim(),
+      }),
+      {
+        exitCode,
+        stderrTail,
+        permissionMode,
+        headlessPermissionDenied: true,
+        ...(permissionMode === 'read_only' ? { reasonHint: READ_ONLY_HEADLESS_COMMAND_DISABLED_HINT } : {}),
       },
     );
   }
@@ -470,12 +511,25 @@ export class ExternalCliDriver implements EngineDriver {
           finish({ kind: 'aborted' });
           return;
         }
-        const parsed = parser.buildResult();
-        const emptyText = !parsed.finalText.trim();
+        parser.flush();
+        const initialParsed = parser.buildResult();
+        const toolErrorText = initialParsed.transcript.parts
+          .filter((p): p is Extract<Part, { kind: 'tool' }> => p.kind === 'tool' && p.status === 'error')
+          .map((p) => p.output ?? '')
+          .filter(Boolean)
+          .join('\n');
+        const combinedDiag = [initialParsed.errorText, stderrTail, toolErrorText].filter(Boolean).join('\n');
         const hasAuthFailure =
-          isAuthErrorText(parsed.errorText ?? '') ||
+          isAuthErrorText(initialParsed.errorText ?? '') ||
           isAuthErrorText(stderrTail) ||
-          (code !== 0 && isAuthErrorText(parsed.finalText));
+          (code !== 0 && isAuthErrorText(initialParsed.finalText));
+        const hasHeadlessDenied = !hasAuthFailure && isHeadlessPermissionDeniedText(combinedDiag);
+        if (hasHeadlessDenied && req.permission.mode === 'read_only') {
+          parser.recordLog(formatReadOnlyHeadlessDeniedLog(this.adapter.label));
+        }
+        const parsed =
+          hasHeadlessDenied && req.permission.mode === 'read_only' ? parser.buildResult() : initialParsed;
+        const emptyText = !parsed.finalText.trim();
         if (parsed.isError || code !== 0 || (hasAuthFailure && emptyText)) {
           finish({
             kind: 'failed',
@@ -485,24 +539,24 @@ export class ExternalCliDriver implements EngineDriver {
               parsed.errorText,
               stderrTail,
               parsed.finalText,
+              req.permission.mode,
+              toolErrorText,
             ),
             transcript: parsed.transcript,
           });
           return;
         }
-        const hasHeadlessDenied = emptyText && HEADLESS_DENIED_OR_EMPTY_RE.test(stderrTail);
         const hasToolErrorWithEmptyText =
           emptyText && parsed.transcript.parts.some((p) => p.kind === 'tool' && p.status === 'error');
-        if (hasHeadlessDenied || hasToolErrorWithEmptyText) {
-          const detailLine =
-            stripAnsi(stderrTail)
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .filter((l) => l.length > 0 && !l.startsWith('warning:'))
-              .at(-1)
-              ?.slice(0, 260) ?? '';
+        if ((emptyText && hasHeadlessDenied) || hasToolErrorWithEmptyText) {
+          const detailLine = lastDiagnosticLine(stderrTail || toolErrorText);
           const message = hasHeadlessDenied
-            ? `${this.adapter.label} 无头模式因权限被自动拦截而提前终止，未产生回复${detailLine ? `：${detailLine}` : ''}`
+            ? formatHeadlessPermissionDeniedMessage({
+                adapterLabel: this.adapter.label,
+                permissionMode: req.permission.mode,
+                detailLine,
+                emptyOutput: true,
+              })
             : `${this.adapter.label} 在工具调用失败后提前退出且未返回文本回复，请展开工具详情查看或重试`;
           finish({
             kind: 'failed',
@@ -510,6 +564,11 @@ export class ExternalCliDriver implements EngineDriver {
               exitCode: code,
               stderrTail,
               emptyOutput: true,
+              permissionMode: req.permission.mode,
+              ...(hasHeadlessDenied ? { headlessPermissionDenied: true } : {}),
+              ...(hasHeadlessDenied && req.permission.mode === 'read_only'
+                ? { reasonHint: READ_ONLY_HEADLESS_COMMAND_DISABLED_HINT }
+                : {}),
             }),
             transcript: parsed.transcript,
           });

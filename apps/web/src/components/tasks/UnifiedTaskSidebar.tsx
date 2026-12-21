@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import {
-  buildCaseWorkLinkMap,
+  buildPlanWorkLinkMap,
   buildStatusGroupedSidebar,
   buildUnifiedTaskItems,
   buildWorkspaceGroupedSidebar,
@@ -17,10 +17,10 @@ import {
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from './WorkMetaControls.js';
 
 export interface UnifiedTaskSidebarProps {
-  readonly activeTask: { readonly kind: 'case' | 'work' | 'chat'; readonly id: string } | null;
+  readonly activeTask: { readonly kind: 'plan' | 'work' | 'chat'; readonly id: string } | null;
   readonly onSelectTask: (item: UnifiedTaskItem) => void;
   readonly onOpenLaunchModal: (opts?: {
-    readonly mode?: 'chat' | 'work' | 'case';
+    readonly mode?: 'chat' | 'work' | 'plan';
     readonly workspaceId?: WorkspaceId;
   }) => void;
   readonly onOpenWorkspaceSettings: () => void;
@@ -28,13 +28,13 @@ export interface UnifiedTaskSidebarProps {
 }
 
 const KIND_ICON: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  case: '🗺',
+  plan: '🗺',
   work: '⚡',
   chat: '💬',
 };
 
 const KIND_TITLE: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  case: '规划图',
+  plan: '规划图',
   work: '轻度流',
   chat: '对话',
 };
@@ -58,8 +58,8 @@ export function UnifiedTaskSidebar({
   onCollapse,
 }: UnifiedTaskSidebarProps) {
   const {
-    activeCase,
-    cases,
+    activePlan,
+    plans,
     works,
     runs,
     inbox,
@@ -68,7 +68,7 @@ export function UnifiedTaskSidebar({
     dispatchResult,
     deleteRun,
     deleteWork,
-    deleteCase,
+    deletePlan,
   } = useStudio();
   const { showToast } = useInteraction();
   const [prefs, setPrefs] = useState<SidebarPrefs>(loadSidebarPrefs);
@@ -113,11 +113,11 @@ export function UnifiedTaskSidebar({
     });
   };
 
-  const extraCaseWorkMap = useMemo(() => buildCaseWorkLinkMap(activeCase), [activeCase]);
+  const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
 
   const allItems = useMemo(
-    () => buildUnifiedTaskItems({ cases, works, runs, inbox, leases, extraCaseWorkMap }),
-    [cases, works, runs, inbox, leases, extraCaseWorkMap],
+    () => buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap }),
+    [plans, works, runs, inbox, leases, extraPlanWorkMap],
   );
 
   const allTags = useMemo(() => collectUnifiedTags(allItems), [allItems]);
@@ -137,8 +137,8 @@ export function UnifiedTaskSidebar({
     item: UnifiedTaskItem,
     patch: { readonly title?: string; readonly pinned?: boolean; readonly tags?: readonly string[] },
   ) => {
-    if (item.kind === 'case') {
-      const res = await dispatchResult({ type: 'case.update_meta', caseId: item.id, ...patch });
+    if (item.kind === 'plan') {
+      const res = await dispatchResult({ type: 'plan.update_meta', planId: item.id, ...patch });
       if (!res.ok) throw new Error(res.error.message);
     } else if (item.kind === 'work') {
       const res = await dispatchResult({ type: 'work.update_meta', workId: item.id, ...patch });
@@ -170,8 +170,8 @@ export function UnifiedTaskSidebar({
     setDeleteError(null);
     try {
       const res =
-        target.kind === 'case'
-          ? await deleteCase(target.id)
+        target.kind === 'plan'
+          ? await deletePlan(target.id)
           : target.kind === 'work'
             ? await deleteWork(target.id)
             : await deleteRun(target.id);
@@ -186,7 +186,7 @@ export function UnifiedTaskSidebar({
     } finally {
       setDeletingTask(false);
     }
-  }, [pendingDeleteItem, deletingTask, deleteCase, deleteWork, deleteRun, showToast]);
+  }, [pendingDeleteItem, deletingTask, deletePlan, deleteWork, deleteRun, showToast]);
 
   const handleConfirmDeleteRef = useRef(handleConfirmDelete);
   handleConfirmDeleteRef.current = handleConfirmDelete;

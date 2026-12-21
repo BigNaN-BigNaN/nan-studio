@@ -1,11 +1,11 @@
-import type { CaseId, LeaseId, NodeId, RunId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import type { LeaseId, NodeId, PlanId, RunId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { StudioError } from '../kernel/error.js';
 import type { LandingStyle } from './config.js';
 
 export type LeaseOwner =
   | { readonly kind: 'work'; readonly workId: WorkId }
   | { readonly kind: 'run'; readonly runId: RunId }
-  | { readonly kind: 'case'; readonly caseId: CaseId };
+  | { readonly kind: 'plan'; readonly planId: PlanId };
 
 export type LeaseStatus =
   | 'waiting_slot'
@@ -41,6 +41,7 @@ export interface LandingState {
   readonly style: LandingStyle;
   readonly releaseAfter: boolean;
   readonly targetBranch?: string;
+  readonly commitMessage?: string;
   readonly completedRepos: readonly string[];
   readonly conflictFiles?: readonly string[];
   readonly blockedError?: StudioError;
@@ -68,6 +69,7 @@ export interface LeaseState {
   readonly status: LeaseStatus;
   readonly mount?: LeaseMount;
   readonly landing?: LandingState;
+  readonly conflictResolveRunId?: RunId;
   readonly error?: StudioError;
   readonly lastSeq: number;
   readonly createdAtMs: number;
@@ -88,6 +90,8 @@ export interface LeaseSummary {
   readonly behind?: number;
   readonly effectiveCwd?: string;
   readonly dirty?: boolean;
+  readonly conflictFiles?: readonly string[];
+  readonly conflictResolveRunId?: RunId;
   readonly lastSeq: number;
   readonly updatedAtMs: number;
 }

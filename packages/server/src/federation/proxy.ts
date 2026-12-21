@@ -279,7 +279,7 @@ export function httpStatusFromResult<T>(res: CommandResult<T>): number {
     case 'NODE_NOT_FOUND':
     case 'RUN_NOT_FOUND':
     case 'LEASE_NOT_FOUND':
-    case 'CASE_NOT_FOUND':
+    case 'PLAN_NOT_FOUND':
     case 'BLOB_NOT_FOUND':
     case 'FEDERATED_NODE_NOT_FOUND':
     case 'AGENT_NOT_FOUND':

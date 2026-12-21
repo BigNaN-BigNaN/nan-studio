@@ -28,11 +28,11 @@ export interface DecisionSubmitLabelInput {
   readonly hasRemark: boolean;
 }
 
-const CASE_PROMPT_WRAPPER_RE = /^Case\s+[^\n]+\s+prompt:\n([\s\S]*?)\nContext:\n(\{[\s\S]*\})\s*$/;
+const PLAN_PROMPT_WRAPPER_RE = /^Plan\s+[^\n]+\s+prompt:\n([\s\S]*?)\nContext:\n(\{[\s\S]*\})\s*$/;
 
 export function unwrapUserReplyText(raw?: string): string {
   if (!raw) return '';
-  const m = CASE_PROMPT_WRAPPER_RE.exec(raw);
+  const m = PLAN_PROMPT_WRAPPER_RE.exec(raw);
   if (!m) return raw.trim();
   return (m[1] ?? '').trim();
 }

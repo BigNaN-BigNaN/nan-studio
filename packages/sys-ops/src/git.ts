@@ -90,6 +90,16 @@ export interface GitMergeBaseData {
   readonly commit: string;
 }
 
+export interface GitLogRangeOptions extends GitBaseOptions {
+  readonly baseRef: string;
+  readonly headRef: string;
+  readonly maxCount?: number;
+}
+
+export interface GitLogRangeData {
+  readonly subjects: readonly string[];
+}
+
 export interface GitBranchesOptions extends GitBaseOptions {
   readonly includeRemote?: boolean;
 }
@@ -1074,6 +1084,61 @@ export async function mergeBase(options: GitMergeBaseOptions): Promise<SysOpResu
     }
 
     return okResult({ commit: res.stdout.trim() });
+  });
+}
+
+export async function logRange(options: GitLogRangeOptions): Promise<SysOpResult<GitLogRangeData>> {
+  const base = parseBaseOptions(options, 'git.logRange options');
+  const baseRef = requireNonEmptyString(base.obj, 'baseRef');
+  const headRef = requireNonEmptyString(base.obj, 'headRef');
+  const maxCount = optionalPositiveInt(base.obj, 'maxCount');
+  const timeoutMs = base.timeoutMs ?? TIMEOUT_READ_MS;
+
+  return runTimed(async () => {
+    const prep = await prepareGitContext(base.repo, base.gitBinary);
+    if (!prep.ok) return prep.err;
+    const { gitBin, repo } = prep.ctx;
+
+    const args = [
+      'log',
+      '--no-merges',
+      '--format=%s',
+      ...(maxCount !== undefined ? [`-n${maxCount}`] : []),
+      `${baseRef}..${headRef}`,
+    ];
+    const res = await spawnGitRaw({
+      gitBin,
+      cwd: repo,
+      args,
+      timeoutMs,
+      maxBufferBytes: MAX_BUFFER_DEFAULT,
+      ...(base.signal ? { signal: base.signal } : {}),
+    });
+
+    const commonFail = mapCommonGitFailure<GitLogRangeData>(res, repo);
+    if (commonFail) return commonFail;
+    if (res.code !== 0) {
+      const lower = res.stderr.toLowerCase();
+      if (
+        lower.includes('unknown revision') ||
+        lower.includes('ambiguous argument') ||
+        lower.includes('bad revision') ||
+        lower.includes('not a valid object name')
+      ) {
+        return failResult('not_found', res.stderr.trim() || 'Ref not found for git log', {
+          diagnostics: makeGitDiagnostics(res),
+        });
+      }
+      return failResult('error', res.stderr.trim() || 'git log failed', {
+        diagnostics: makeGitDiagnostics(res),
+      });
+    }
+
+    const subjects = res.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    return okResult({ subjects });
   });
 }
 
