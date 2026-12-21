@@ -221,6 +221,7 @@ export function routeCommand(
     case 'plan.close':
     case 'plan.update_meta':
     case 'assistant.chat':
+    case 'assistant.reset':
       return { streamId: makeStreamId('plan', cmd.planId), command: cmd };
 
     default:
@@ -285,6 +286,8 @@ export interface ExtendedStudioClient extends StudioClient {
   logoutBrowserSession?(): Promise<CommandResult<{ readonly ok: true }>>;
   uploadBlob(data: Uint8Array, mime: string): Promise<CommandResult<BlobRef>>;
   getBlobUrl(sha256: string): string;
+  fetchBlob?(sha256: string): Promise<CommandResult<{ readonly bytes: Uint8Array; readonly mime: string }>>;
+  establishBrowserSession?(): Promise<CommandResult<void>>;
   getWorkDiffSummary(
     workId: WorkId,
     opts?: {

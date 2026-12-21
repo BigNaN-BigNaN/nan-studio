@@ -880,6 +880,28 @@ export function evolvePlan(
       };
     }
 
+    case 'plan.assistant_reset': {
+      const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+      const targetAnchor = ev.payload.anchorNodeId;
+      const isScopedSubNode = Boolean(targetAnchor && targetAnchor !== rootNodeId);
+      const nextTimeline = state.timeline.filter((entry) => {
+        if (isScopedSubNode) {
+          return !(entry.kind === 'note' && entry.anchorNodeId === targetAnchor);
+        }
+        if (entry.kind === 'decision') return false;
+        if (entry.kind === 'note') {
+          return Boolean(entry.anchorNodeId && entry.anchorNodeId !== rootNodeId);
+        }
+        return true;
+      });
+      return {
+        ...state,
+        timeline: nextTimeline,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
     default:
       return assertNever(ev);
   }

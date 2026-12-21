@@ -354,6 +354,12 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return this.requestJson<BrowserSessionResult>('POST', '/api/auth/session');
   }
 
+  async establishBrowserSession(): Promise<CommandResult<void>> {
+    const res = await this.createBrowserSession();
+    if (!res.ok) return res;
+    return ok(undefined);
+  }
+
   logoutBrowserSession(): Promise<CommandResult<{ readonly ok: true }>> {
     return this.requestJson<{ readonly ok: true }>('POST', '/api/auth/logout');
   }
@@ -511,6 +517,28 @@ export class RemoteStudioClient implements ExtendedStudioClient {
 
   getBlobUrl(sha256: string): string {
     return `${this.baseUrl}/api/blobs/${encodeURIComponent(sha256)}`;
+  }
+
+  async fetchBlob(
+    sha256: string,
+  ): Promise<CommandResult<{ readonly bytes: Uint8Array; readonly mime: string }>> {
+    const url = this.getBlobUrl(sha256);
+    try {
+      const res = await this.fetchFn(url, {
+        method: 'GET',
+        headers: this.buildHeaders(),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        return err(parseErrorBody(res.status, res.statusText, text));
+      }
+      const buf = await res.arrayBuffer();
+      const mime = res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
+      return ok({ bytes: new Uint8Array(buf), mime });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return err(makeError('STORE_UNAVAILABLE', `Network error: ${msg}`));
+    }
   }
 
   // --- Two-Stage Diff & Decision Chain ---

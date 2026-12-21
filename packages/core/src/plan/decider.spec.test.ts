@@ -2160,4 +2160,148 @@ describe('planDecider topological tree & latches (T0)', () => {
       }),
     ]);
   });
+
+  it('assistant.reset clears scoped timeline chat entries while preserving isolation/settings/other anchors and emits reset_assistant_session', () => {
+    const ctx = makeCtx();
+    let s = step(
+      planDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.create',
+          planId: asPlanId('c_reset'),
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+          title: 'Reset Chat Plan',
+          goal: 'Verify assistant.reset',
+          canvasIsolation: 'shared',
+        },
+      },
+      ctx,
+    );
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: rootId,
+          kind: 'work',
+          title: 'Branch A',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    const branchA = s.nodes.find((n) => n.kind === 'work')!;
+
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.set_isolation',
+          planId: s.id,
+          isolation: 'parallel',
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'assistant.chat', planId: s.id, text: 'Root user note' },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          proposal: { summary: 'Root decision', steps: [{ kind: 'reply', markdown: 'Root reply' }] },
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'assistant.chat', planId: s.id, anchorNodeId: branchA.id, text: 'Branch A note' },
+      },
+      ctx,
+    );
+
+    // Unknown anchorNodeId fails
+    const badReset = planDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'assistant.reset', planId: s.id, anchorNodeId: 'missing_node' as never },
+      },
+      ctx,
+    );
+    expect(badReset.ok).toBe(false);
+
+    // Reset sub-node first: removes only Branch A note, keeps root note/decision and isolation_changed
+    const branchResetRes = planDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'assistant.reset', planId: s.id, anchorNodeId: branchA.id },
+      },
+      ctx,
+    );
+    expect(branchResetRes.ok).toBe(true);
+    if (!branchResetRes.ok) return;
+    s = planDecider.evolve(s, branchResetRes.value[0]!);
+    const branchEffects = planDecider.react(s, branchResetRes.value[0]!);
+    expect(branchEffects).toEqual([
+      {
+        kind: 'reset_assistant_session',
+        planId: s.id,
+        anchorNodeId: branchA.id,
+        rootNodeId: rootId,
+      },
+    ]);
+    expect(s.timeline.some((e) => e.kind === 'note' && e.anchorNodeId === branchA.id)).toBe(false);
+    expect(s.timeline.some((e) => e.kind === 'note' && e.text === 'Root user note')).toBe(true);
+    expect(s.timeline.some((e) => e.kind === 'decision' && e.summary === 'Root decision')).toBe(true);
+    expect(s.timeline.some((e) => e.kind === 'isolation_changed')).toBe(true);
+
+    // Re-add branch note, then reset root: clears root notes & decisions, preserves branch note & isolation_changed
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'assistant.chat', planId: s.id, anchorNodeId: branchA.id, text: 'Branch A note 2' },
+      },
+      ctx,
+    );
+    const rootResetRes = planDecider.decide(
+      s,
+      { source: 'command', command: { type: 'assistant.reset', planId: s.id } },
+      ctx,
+    );
+    expect(rootResetRes.ok).toBe(true);
+    if (!rootResetRes.ok) return;
+    s = planDecider.evolve(s, rootResetRes.value[0]!);
+    const rootEffects = planDecider.react(s, rootResetRes.value[0]!);
+    expect(rootEffects).toEqual([
+      {
+        kind: 'reset_assistant_session',
+        planId: s.id,
+        rootNodeId: rootId,
+      },
+    ]);
+    expect(s.timeline.some((e) => e.kind === 'note' && !e.anchorNodeId)).toBe(false);
+    expect(s.timeline.some((e) => e.kind === 'decision')).toBe(false);
+    expect(s.timeline.some((e) => e.kind === 'note' && e.anchorNodeId === branchA.id)).toBe(true);
+    expect(s.timeline.some((e) => e.kind === 'isolation_changed')).toBe(true);
+  });
 });

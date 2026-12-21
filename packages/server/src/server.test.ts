@@ -1108,6 +1108,125 @@ permission: read_only
     client.dispose();
   });
 
+  it('supports HTTPS reverse-proxy Host/Origin headers, POST /api/auth/session cookie exchange for blob previews, and assistant.reset over HTTP', async () => {
+    const home = makeTempHome('nan-srv-proxy-blob-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const baseUrl = started.value.baseUrl;
+    const token = started.value.info.token;
+
+    // 1. Exchange Bearer token for HttpOnly browser session cookie via POST /api/auth/session
+    //    Simulates reverse proxy forwarding Origin: https://proxy.example.com with X-Forwarded-* headers
+    const sessionRes = await fetch(`${baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: 'https://proxy.example.com',
+        'X-Forwarded-Host': 'proxy.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    expect(sessionRes.status).toBe(200);
+    const setCookie = sessionRes.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain(`nan_sid_test_${started.value.info.port}=`);
+    const cookieVal = setCookie.split(';')[0]!;
+
+    // 2. Upload PNG blob via reverse proxy (cookie auth + Origin: https://proxy.example.com + X-Forwarded-*)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const uploadRes = await fetch(`${baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookieVal,
+        'Content-Type': 'image/png',
+        Origin: 'https://proxy.example.com',
+        'X-Forwarded-Host': 'proxy.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+      body: pngBytes,
+    });
+    expect(uploadRes.status).toBe(201);
+    const blobRef = (await uploadRes.json()) as { sha256: string; size: number; mime: string };
+    expect(blobRef.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(blobRef.mime).toBe('image/png');
+
+    // 3. Browser <img> preview (Cookie only, NO Authorization header) succeeds with private Cache-Control
+    const imgRes = await fetch(`${baseUrl}/api/blobs/${blobRef.sha256}`, {
+      headers: { Cookie: cookieVal },
+    });
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get('content-type')).toBe('image/png');
+    expect(imgRes.headers.get('cache-control')).toContain('private');
+    const gotBytes = new Uint8Array(await imgRes.arrayBuffer());
+    expect(Array.from(gotBytes)).toEqual(Array.from(pngBytes));
+
+    // 4. Minimal reverse proxy without X-Forwarded-* headers still works with valid Bearer token
+    const minimalProxyUpload = await fetch(`${baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'image/png',
+        Origin: 'https://minimal-proxy.example.com',
+      },
+      body: pngBytes,
+    });
+    expect(minimalProxyUpload.status).toBe(201);
+
+    // 5. CSRF guard remains active for cookie-only requests with foreign Origin & no proxy headers
+    const csrfBlocked = await fetch(`${baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookieVal,
+        'Content-Type': 'image/png',
+        Origin: 'https://evil.example.com',
+      },
+      body: pngBytes,
+    });
+    expect(csrfBlocked.status).toBe(403);
+
+    // 6. Unauthenticated <img> request without cookie or Bearer still fails with 401
+    const unauthImg = await fetch(`${baseUrl}/api/blobs/${blobRef.sha256}`);
+    expect(unauthImg.status).toBe(401);
+
+    // 7. assistant.reset over HTTP clears plan timeline notes
+    const client = new RemoteStudioClient({ baseUrl, token });
+    const planId = asPlanId('plan_srv_reset');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: 'HTTP Reset Plan',
+          goal: 'Verify assistant.reset over HTTP',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'assistant.chat',
+          planId,
+          text: 'Initial prompt before reset',
+        })
+      ).ok,
+    ).toBe(true);
+    const resetAck = await client.dispatch({ type: 'assistant.reset', planId });
+    expect(resetAck.ok).toBe(true);
+    const planAfter = await client.getPlan(planId);
+    expect(planAfter.ok).toBe(true);
+    if (planAfter.ok) {
+      expect(planAfter.value.timeline.filter((e) => e.kind === 'note' || e.kind === 'decision')).toEqual([]);
+    }
+    client.dispose();
+  });
+
   it('persists browser sessions from /auth/redeem and POST /api/auth/session across server restarts and revokes on logout', async () => {
     const home = makeTempHome('nan-srv-auth-persist-');
 

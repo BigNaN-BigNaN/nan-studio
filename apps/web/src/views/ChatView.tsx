@@ -724,6 +724,8 @@ export function ChatView() {
               liveFrames={liveFrames}
               inputTexts={inputTexts}
               engine={runDetail.config.engine}
+              getBlobUrl={(sha) => client.getBlobUrl(sha)}
+              {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
               {...(config?.settings.engines[runDetail.config.engine]?.aliases
                 ? { aliases: config.settings.engines[runDetail.config.engine]!.aliases }
                 : {})}

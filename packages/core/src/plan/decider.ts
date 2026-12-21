@@ -145,6 +145,12 @@ export type PlanEffect =
       readonly prompt: string;
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+    }
+  | {
+      readonly kind: 'reset_assistant_session';
+      readonly planId: PlanId;
+      readonly anchorNodeId?: PlanNodeId;
+      readonly rootNodeId?: PlanNodeId;
     };
 
 function makeEnv<E extends PlanEvent>(
@@ -1766,6 +1772,25 @@ export const planDecider: Decider<
           ]);
         }
 
+        case 'assistant.reset': {
+          if (cmd.anchorNodeId && !state.nodes.some((n) => n.id === cmd.anchorNodeId)) {
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Anchor plan node "${cmd.anchorNodeId}" not found`));
+          }
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              {
+                type: 'plan.assistant_reset',
+                payload: {
+                  ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
+                },
+              },
+              ctx,
+            ),
+          ]);
+        }
+
         case 'plan.pause': {
           return ok([
             makeEnv(
@@ -2567,6 +2592,14 @@ export const planDecider: Decider<
         ...(ev.payload.entry.images && ev.payload.entry.images.length > 0
           ? { images: ev.payload.entry.images }
           : {}),
+      });
+    } else if (ev.type === 'plan.assistant_reset') {
+      const rootNodeId = stateAfter.nodes.find((n) => n.kind === 'root')?.id;
+      effects.push({
+        kind: 'reset_assistant_session',
+        planId: stateAfter.id,
+        ...(ev.payload.anchorNodeId !== undefined ? { anchorNodeId: ev.payload.anchorNodeId } : {}),
+        ...(rootNodeId !== undefined ? { rootNodeId } : {}),
       });
     } else if (ev.type === 'plan.handoff_claimed') {
       if (ev.payload.draftWorkId) {

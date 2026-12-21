@@ -29,6 +29,7 @@ import { NodeConversationModal } from '../components/canvas/NodeConversationModa
 import { PlanTopologyCanvas, type SelectedSubflowNode } from '../components/canvas/PlanTopologyCanvas.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../components/common/attachmentKeys.js';
+import { BlobImage } from '../components/common/BlobImage.js';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
 import { IconChevronRight } from '../components/Icons.js';
@@ -2412,11 +2413,13 @@ export function RuntimeCanvasShell() {
                     selectedPlanNode.waitArm.attachments.length > 0 && (
                       <div className="ns-conv-user-images" data-testid="drawer-wait-fed-images">
                         {keyAttachments(selectedPlanNode.waitArm.attachments).map(({ att, key, order }) => (
-                          <img
+                          <BlobImage
                             key={key}
                             className="ns-conv-user-img-thumb"
+                            sha256={att.blob.sha256}
                             src={client.getBlobUrl(att.blob.sha256)}
                             alt={att.name ?? `附件图片 ${order}`}
+                            {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
                           />
                         ))}
                       </div>

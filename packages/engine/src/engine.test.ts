@@ -2505,4 +2505,177 @@ describe('StudioEngine (T1)', () => {
     expect(turnRequests[2]!.permission).toEqual({ mode: 'auto' });
     expect(landCount).toBe(1);
   });
+
+  it('assistant.reset deletes the scoped assistant run, clears timeline history, aborts in-flight turns, and restarts a fresh session', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(7000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+
+    const capturedSessions: Array<{ readonly mode: string; readonly sessionId?: string }> = [];
+    const capturedContinuations: boolean[] = [];
+
+    const mockDriver: EngineDriver = {
+      id: 'codex',
+      async probe() {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['gpt-5'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(
+        req: TurnRequest,
+        signal: AbortSignal,
+        sink: StreamSink,
+        hooks: TurnHooks,
+      ): Promise<TurnOutcome> {
+        capturedSessions.push(req.session);
+        if (signal.aborted) return { kind: 'aborted' };
+        const sessionId = `sess_fresh_${capturedSessions.length}`;
+        hooks.onSession?.(sessionId);
+        sink.write('text', `reply:${req.prompt}`);
+        return {
+          kind: 'completed',
+          finalText: `reply:${req.prompt}`,
+          sessionId,
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: `reply:${req.prompt}` }] },
+        };
+      },
+    };
+    registry.register(mockDriver);
+
+    const compileEnv: InMemoryCompileEnvReader = {
+      getCompileEnv: () => ({ configGeneration: 1, agents: {}, workspaces: {} }),
+      getAgent: () => undefined,
+      getWorkspace: () => ({
+        id: asWorkspaceId('ws1'),
+        title: 'WS1',
+        rootPath: '/repo',
+        configMode: 'repo' as const,
+        isolation: 'worktree' as const,
+      }),
+      getDefaultWorkspaceId: () => asWorkspaceId('ws1'),
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      assistantPlanner: {
+        async propose(ctx, signal) {
+          capturedContinuations.push(Boolean(ctx.isContinuation));
+          const outcome = await ctx.executeFormalTurn!(
+            {
+              cwd: '/repo',
+              engine: 'codex',
+              model: 'gpt-5',
+              prompt: ctx.prompt,
+              permission: { mode: 'read_only' },
+              timeouts: { idleMs: 1000, hardMs: null },
+              studioAccess: [],
+            },
+            signal,
+          );
+          if (outcome.kind === 'aborted') {
+            return { ok: true, value: { summary: 'Aborted', steps: [] } };
+          }
+          return {
+            ok: true,
+            value: {
+              summary: 'Assistant reply',
+              steps: [{ kind: 'reply', markdown: outcome.kind === 'completed' ? outcome.finalText : '' }],
+            },
+          };
+        },
+      },
+    });
+
+    const cid = asPlanId('plan_reset_test');
+    await engine.client.dispatch({
+      type: 'plan.create',
+      planId: cid,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
+      title: 'Reset Assistant Plan',
+      goal: 'Verify session restart',
+    });
+    const p0 = await engine.client.getPlan(cid);
+    expect(p0.ok).toBe(true);
+    if (!p0.ok) return;
+    const rootNode = p0.value.nodes.find((n) => n.kind === 'root')!;
+    const rootRunId = makeAssistantNodeRunId(cid, rootNode.id, rootNode.id);
+
+    await engine.client.dispatch({ type: 'assistant.chat', planId: cid, text: 'Turn 1' });
+    for (let i = 0; i < 20; i++) {
+      await flushMicrotasks(6);
+      const r = await engine.client.getRun(rootRunId);
+      if (r.ok && r.value.turns.length === 1 && r.value.status === 'idle') break;
+      await new Promise((res) => setTimeout(res, 10));
+    }
+
+    await engine.client.dispatch({ type: 'assistant.chat', planId: cid, text: 'Turn 2' });
+    for (let i = 0; i < 20; i++) {
+      await flushMicrotasks(6);
+      const r = await engine.client.getRun(rootRunId);
+      if (r.ok && r.value.turns.length === 2 && r.value.status === 'idle') break;
+      await new Promise((res) => setTimeout(res, 10));
+    }
+
+    expect(capturedContinuations).toEqual([false, true]);
+    expect(capturedSessions[0]?.mode).toBe('new');
+    expect(capturedSessions[1]?.mode).toBe('resume');
+
+    // Reset session: deletes run and clears timeline notes/decisions
+    const resetRes = await engine.client.dispatch({ type: 'assistant.reset', planId: cid });
+    expect(resetRes.ok).toBe(true);
+
+    const deletedRun = await engine.client.getRun(rootRunId);
+    expect(deletedRun.ok).toBe(false);
+
+    const planAfterReset = await engine.client.getPlan(cid);
+    expect(planAfterReset.ok).toBe(true);
+    if (planAfterReset.ok) {
+      expect(planAfterReset.value.timeline.filter((e) => e.kind === 'note' || e.kind === 'decision')).toEqual(
+        [],
+      );
+    }
+
+    // Next chat starts a brand-new session (mode='new', isContinuation=false)
+    await engine.client.dispatch({ type: 'assistant.chat', planId: cid, text: 'Fresh Turn 1' });
+    for (let i = 0; i < 20; i++) {
+      await flushMicrotasks(6);
+      const r = await engine.client.getRun(rootRunId);
+      if (r.ok && r.value.turns.length === 1 && r.value.status === 'idle') break;
+      await new Promise((res) => setTimeout(res, 10));
+    }
+
+    const freshRun = await engine.client.getRun(rootRunId);
+    expect(freshRun.ok).toBe(true);
+    if (freshRun.ok) {
+      expect(freshRun.value.turns).toHaveLength(1);
+      expect(freshRun.value.turns[0]?.index).toBe(1);
+      expect(freshRun.value.turns[0]?.session).toBe('new');
+    }
+    expect(capturedContinuations[2]).toBe(false);
+    expect(capturedSessions[2]).toEqual({ mode: 'new' });
+  });
 });

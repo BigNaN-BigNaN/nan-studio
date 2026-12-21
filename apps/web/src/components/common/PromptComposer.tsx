@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { keyAttachments } from './attachmentKeys.js';
+import { BlobImage } from './BlobImage.js';
 
 export interface PromptComposerProps {
   readonly value: string;
@@ -257,7 +258,12 @@ export function PromptComposer({
                     title={`${label}（${formatBytesMb(att.blob.size)}，点击查看大图）`}
                     onClick={() => setPreviewAttachment(att)}
                   >
-                    <img src={url} alt={label} />
+                    <BlobImage
+                      sha256={att.blob.sha256}
+                      src={url}
+                      alt={label}
+                      {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
+                    />
                   </button>
                   <button
                     type="button"
@@ -370,9 +376,11 @@ export function PromptComposer({
             onClick={() => setPreviewAttachment(null)}
           />
           <div className="ns-img-lightbox-body">
-            <img
+            <BlobImage
+              sha256={previewAttachment.blob.sha256}
               src={client.getBlobUrl(previewAttachment.blob.sha256)}
               alt={previewAttachment.name ?? '附带图片'}
+              {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
             />
             <div className="ns-img-lightbox-bar">
               <span className="muted">

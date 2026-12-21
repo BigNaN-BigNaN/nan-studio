@@ -108,7 +108,15 @@ function OrchestratorPlanView({
                   </span>
                 )}
               </div>
-              {act.detail && <div className="ns-orch-action-detail muted">{act.detail}</div>}
+              {act.detail &&
+                (act.kind === 'propose_branch' ? (
+                  <details className="ns-orch-branch-fold" data-testid="orch-branch-prompt-fold">
+                    <summary className="ns-orch-branch-fold-summary">分支提示词</summary>
+                    <div className="ns-orch-action-detail muted">{act.detail}</div>
+                  </details>
+                ) : (
+                  <div className="ns-orch-action-detail muted">{act.detail}</div>
+                ))}
             </div>
           ))}
         </div>

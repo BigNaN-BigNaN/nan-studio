@@ -727,6 +727,52 @@ describe('RemoteStudioClient', () => {
     expect(fedCall?.headers['Idempotency-Key']).toBe('fed-key-1');
   });
 
+  it('supports establishBrowserSession and authenticated fetchBlob for remote proxy image previews', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const { fetchFn, calls } = createFakeFetch((req) => {
+      if (req.url.endsWith('/api/auth/session') && req.method === 'POST') {
+        return makeResponse(200, { ok: true });
+      }
+      if (req.url.endsWith('/api/blobs/abc123') && req.method === 'GET') {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      return makeResponse(404, { error: { code: 'BLOB_NOT_FOUND', message: 'Not found' } });
+    });
+
+    const client = new RemoteStudioClient({
+      baseUrl: 'https://proxy.example.com',
+      token: 'remote-tok',
+      fetchFn,
+    });
+
+    const sessRes = await client.establishBrowserSession();
+    expect(sessRes).toEqual({ ok: true, value: undefined });
+
+    const blobRes = await client.fetchBlob('abc123');
+    expect(blobRes.ok).toBe(true);
+    if (blobRes.ok) {
+      expect(blobRes.value.mime).toBe('image/png');
+      expect(Array.from(blobRes.value.bytes)).toEqual(Array.from(pngBytes));
+    }
+
+    const missingRes = await client.fetchBlob('missing');
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.error.code).toBe('BLOB_NOT_FOUND');
+    }
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST https://proxy.example.com/api/auth/session',
+      'GET https://proxy.example.com/api/blobs/abc123',
+      'GET https://proxy.example.com/api/blobs/missing',
+    ]);
+    expect(calls[0]?.headers['Authorization']).toBe('Bearer remote-tok');
+    expect(calls[1]?.headers['Authorization']).toBe('Bearer remote-tok');
+  });
+
   it('createBrowserSession and logoutBrowserSession call auth endpoints and validate empty tokens', async () => {
     const { fetchFn, calls } = createFakeFetch((req) => {
       if (req.url.endsWith('/api/auth/session')) {

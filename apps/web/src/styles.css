@@ -6817,6 +6817,28 @@ body.is-resizing-col {
   word-break: break-word;
 }
 
+.ns-orch-branch-fold {
+  margin-top: 2px;
+}
+
+.ns-orch-branch-fold-summary {
+  cursor: pointer;
+  user-select: none;
+  font-size: 11.5px;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ns-orch-branch-fold-summary:hover {
+  color: var(--text-secondary);
+}
+
+.ns-orch-branch-fold[open] .ns-orch-action-detail {
+  margin-top: 4px;
+}
+
 .ns-orch-raw-fold {
   margin-top: 2px;
 }

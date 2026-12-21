@@ -322,6 +322,12 @@ export type PlanEvent =
         readonly pinnedAtMs?: number | null;
         readonly tags?: readonly string[];
       };
+    }
+  | {
+      readonly type: 'plan.assistant_reset';
+      readonly payload: {
+        readonly anchorNodeId?: PlanNodeId;
+      };
     };
 
 export type PlanEventEnvelope = EventEnvelope<PlanEvent['type'], PlanEvent['payload']>;

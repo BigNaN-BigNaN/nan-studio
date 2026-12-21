@@ -153,6 +153,8 @@ export class AggregateHost {
   >();
   private readonly wakeCancels = new Map<string, () => void>();
   private readonly assistantTurnWaiters = new Map<TurnId, (outcome: TurnOutcome) => void>();
+  private readonly assistantPlannerAbortControllers = new Map<RunId, AbortController>();
+  private readonly assistantResetPromises = new Map<PlanId, Promise<void>>();
   private readonly planMergeQueues = new Map<PlanId, Promise<void>>();
   private readonly planLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
   private readonly queuedAutoMergeLeaseIds = new Set<LeaseId>();
@@ -314,7 +316,16 @@ export class AggregateHost {
           },
           onEffects: (effs) => {
             for (const eff of effs) {
-              void this.executePlanEffect(eff);
+              const p = this.executePlanEffect(eff);
+              if (eff.kind === 'reset_assistant_session') {
+                const tracked = p.finally(() => {
+                  if (this.assistantResetPromises.get(eff.planId) === tracked) {
+                    this.assistantResetPromises.delete(eff.planId);
+                  }
+                });
+                this.assistantResetPromises.set(eff.planId, tracked);
+              }
+              void p;
             }
           },
         },
@@ -361,7 +372,14 @@ export class AggregateHost {
       }
       case 'plan': {
         const mb = this.getOrCreatePlanMailbox(parsed.id as PlanId);
-        return mb.enqueueCommand(routed.command as never);
+        const ackRes = await mb.enqueueCommand(routed.command as never);
+        if (ackRes.ok && routed.command.type === 'assistant.reset') {
+          const pendingReset = this.assistantResetPromises.get(routed.command.planId);
+          if (pendingReset) {
+            await pendingReset;
+          }
+        }
+        return ackRes;
       }
       case 'locks':
         return err(makeError('INVALID_COMMAND_PAYLOAD', 'locks stream does not accept client commands'));
@@ -2554,50 +2572,74 @@ export class AggregateHost {
         const existingAssistantRun = this.getOrCreateRunMailbox(targetAssistantRunId).getState();
         const isContinuation = existingAssistantRun.lastSeq > 0 && Boolean(existingAssistantRun.sessionId);
         const ac = new AbortController();
-        const res = await this.ports.assistantPlanner.propose(
-          {
-            planId: eff.planId,
-            prompt: eff.prompt,
-            scope: state.scope,
-            interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
-            ...(rootNodeId ? { rootNodeId } : {}),
-            sessionKey: targetAssistantRunId,
-            isContinuation,
-            workTypeId: state.workTypeId,
-            settings: state.settings,
-            leaseMounted,
-            brief: state.brief,
-            hasTimeline: state.timeline.length > 0,
-            hasDraftNodes: state.nodes.some((n) => n.draft),
-            hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
-            nodesSummary,
-            ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
-            ...(anchorNode ? { anchorNode } : {}),
-            gitContext,
-            ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
-            branchAssist: state.branchAssist,
-            joinAssist: state.joinAssist,
-            topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
-            summarySnapshot: {
-              brief: state.brief as unknown as never,
-              nodeCount: state.nodes.length,
+        this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.abort();
+        this.assistantPlannerAbortControllers.set(targetAssistantRunId, ac);
+        let res: Awaited<ReturnType<NonNullable<typeof this.ports.assistantPlanner>['propose']>>;
+        try {
+          res = await this.ports.assistantPlanner.propose(
+            {
+              planId: eff.planId,
+              prompt: eff.prompt,
+              scope: state.scope,
+              interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
+              ...(rootNodeId ? { rootNodeId } : {}),
+              sessionKey: targetAssistantRunId,
+              isContinuation,
               workTypeId: state.workTypeId,
-              settings: state.settings as unknown as never,
-              canvasIsolation: state.canvasIsolation,
+              settings: state.settings,
               leaseMounted,
+              brief: state.brief,
+              hasTimeline: state.timeline.length > 0,
+              hasDraftNodes: state.nodes.some((n) => n.draft),
+              hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
+              nodesSummary,
+              ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
               ...(anchorNode ? { anchorNode } : {}),
+              gitContext,
+              ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
+              branchAssist: state.branchAssist,
+              joinAssist: state.joinAssist,
+              topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
+              summarySnapshot: {
+                brief: state.brief as unknown as never,
+                nodeCount: state.nodes.length,
+                workTypeId: state.workTypeId,
+                settings: state.settings as unknown as never,
+                canvasIsolation: state.canvasIsolation,
+                leaseMounted,
+                ...(anchorNode ? { anchorNode } : {}),
+              },
+              executeFormalTurn: (spec, sig) =>
+                this.executeAssistantOrchestratorTurn(eff.planId, spec, sig, eff.anchorNodeId, rootNodeId),
             },
-            executeFormalTurn: (spec, sig) =>
-              this.executeAssistantOrchestratorTurn(eff.planId, spec, sig, eff.anchorNodeId, rootNodeId),
-          },
-          ac.signal,
-        );
-        if (res.ok) {
+            ac.signal,
+          );
+        } finally {
+          if (this.assistantPlannerAbortControllers.get(targetAssistantRunId) === ac) {
+            this.assistantPlannerAbortControllers.delete(targetAssistantRunId);
+          }
+        }
+        if (res.ok && !ac.signal.aborted) {
           await mb.enqueueSignal({
             type: 'planner.proposed',
             proposal: res.value,
             ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
           });
+        }
+        return;
+      }
+
+      case 'reset_assistant_session': {
+        const targetRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, eff.rootNodeId);
+        const inflightAc = this.assistantPlannerAbortControllers.get(targetRunId);
+        if (inflightAc) {
+          this.assistantPlannerAbortControllers.delete(targetRunId);
+          inflightAc.abort();
+        }
+        if (this.getRun(targetRunId)) {
+          await this.deleteRun(targetRunId);
+        } else {
+          this.runMailboxes.delete(targetRunId);
         }
         return;
       }

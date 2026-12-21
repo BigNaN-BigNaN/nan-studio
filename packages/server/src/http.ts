@@ -854,7 +854,7 @@ export class StudioHttpServer {
       res.writeHead(200, {
         'Content-Type': mime,
         'Content-Length': bytes.byteLength,
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Cache-Control': 'private, max-age=31536000, immutable',
       });
       res.end(bytes);
       return;

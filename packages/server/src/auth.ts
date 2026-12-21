@@ -103,6 +103,41 @@ function hashSessionId(sid: string): string {
   return createHash('sha256').update(sid).digest('hex');
 }
 
+function firstForwardedValue(raw: string | string[] | undefined): string | undefined {
+  const str = Array.isArray(raw) ? raw[0] : raw;
+  if (!str) return undefined;
+  const first = str.split(',')[0]?.trim();
+  return first || undefined;
+}
+
+function stripDefaultPort(host: string, proto: string | undefined): string {
+  if (proto === 'https' && host.endsWith(':443')) return host.slice(0, -4);
+  if (proto === 'http' && host.endsWith(':80')) return host.slice(0, -3);
+  return host;
+}
+
+function parseForwardedHeader(raw: string | string[] | undefined): {
+  readonly host?: string;
+  readonly proto?: string;
+} {
+  const str = firstForwardedValue(raw);
+  if (!str) return {};
+  let host: string | undefined;
+  let proto: string | undefined;
+  for (const part of str.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim().toLowerCase();
+    const v = part
+      .slice(eq + 1)
+      .trim()
+      .replace(/^"|"$/g, '');
+    if (k === 'host' && v) host = v;
+    if (k === 'proto' && v) proto = v.toLowerCase();
+  }
+  return { ...(host ? { host } : {}), ...(proto ? { proto } : {}) };
+}
+
 export class AuthManager {
   private readonly tickets = new Map<string, number>();
   private readonly sessions = new Map<string, SessionRecord>();
@@ -199,47 +234,75 @@ export class AuthManager {
     this.memberTokens.set(token, nodeId);
   }
 
-  checkHostAndOrigin(req: IncomingMessage): StudioError | null {
+  checkHostAndOrigin(req: IncomingMessage, urlToken?: string): StudioError | null {
     const host = req.headers.host;
     if (!host) {
       return makeError('FORBIDDEN', 'Missing Host header');
     }
 
-    if (!this.opts.federatedBind) {
-      const allowedHosts = new Set([`127.0.0.1:${this.opts.port}`, `localhost:${this.opts.port}`]);
-      if (!allowedHosts.has(host)) {
+    const fwd = parseForwardedHeader(req.headers['forwarded']);
+    const fwdHost = firstForwardedValue(req.headers['x-forwarded-host']) ?? fwd.host;
+    const rawProto = firstForwardedValue(req.headers['x-forwarded-proto']) ?? fwd.proto;
+    const fwdProto = rawProto?.toLowerCase();
+    const hasProxyProto = fwdProto === 'http' || fwdProto === 'https';
+
+    const allowedLocalHosts = new Set([
+      `127.0.0.1:${this.opts.port}`,
+      `localhost:${this.opts.port}`,
+      `[::1]:${this.opts.port}`,
+    ]);
+    const isLocalHost = allowedLocalHosts.has(host);
+
+    if (!this.opts.federatedBind && !isLocalHost) {
+      const trustedForwardedHost = fwdHost !== undefined || hasProxyProto;
+      if (!trustedForwardedHost) {
         return makeError('FORBIDDEN', `Host "${host}" is not allowed in local mode`);
       }
     }
 
     const origin = req.headers.origin;
-    if (origin !== undefined) {
+    if (origin !== undefined && !this.opts.federatedBind) {
       const expectedLocal = new Set([
         `http://127.0.0.1:${this.opts.port}`,
         `http://localhost:${this.opts.port}`,
+        `http://[::1]:${this.opts.port}`,
       ]);
-      if (!this.opts.federatedBind && !expectedLocal.has(origin)) {
-        return makeError('ORIGIN_REJECTED', `Origin "${origin}" rejected`);
+      if (!expectedLocal.has(origin)) {
+        const externalHost = fwdHost ?? (!isLocalHost ? host : undefined);
+        const normalizedHost = externalHost ? stripDefaultPort(externalHost, fwdProto) : undefined;
+        const matchesForwardedOrigin =
+          Boolean(normalizedHost && hasProxyProto) &&
+          (origin === `${fwdProto}://${externalHost}` || origin === `${fwdProto}://${normalizedHost}`);
+        const hasValidBearer = this.authenticateBearer(req, urlToken) !== null;
+        if (!matchesForwardedOrigin && !hasValidBearer) {
+          return makeError('ORIGIN_REJECTED', `Origin "${origin}" rejected`);
+        }
       }
     }
 
     return null;
   }
 
-  authenticate(req: IncomingMessage, urlToken?: string): AuthSubject | null {
+  private authenticateBearer(req: IncomingMessage, urlToken?: string): AuthSubject | null {
     const auth = req.headers.authorization;
     const bearer = auth?.startsWith('Bearer ') ? auth.slice(7).trim() : urlToken;
-    if (bearer) {
-      if (bearer === this.opts.adminToken) {
-        return { kind: 'admin', subjectId: 'admin', scopes: ['read', 'config.validate'] };
-      }
-      const agent = this.opts.turnCredentials.verifyAgentToken(bearer);
-      if (agent) return agent;
-      const memberNode = this.memberTokens.get(bearer);
-      if (memberNode) {
-        return { kind: 'federated_member', subjectId: `node:${memberNode}`, scopes: ['read'] };
-      }
-      return null;
+    if (!bearer) return null;
+    if (bearer === this.opts.adminToken) {
+      return { kind: 'admin', subjectId: 'admin', scopes: ['read', 'config.validate'] };
+    }
+    const agent = this.opts.turnCredentials.verifyAgentToken(bearer);
+    if (agent) return agent;
+    const memberNode = this.memberTokens.get(bearer);
+    if (memberNode) {
+      return { kind: 'federated_member', subjectId: `node:${memberNode}`, scopes: ['read'] };
+    }
+    return null;
+  }
+
+  authenticate(req: IncomingMessage, urlToken?: string): AuthSubject | null {
+    const auth = req.headers.authorization;
+    if (auth?.startsWith('Bearer ') || urlToken) {
+      return this.authenticateBearer(req, urlToken);
     }
 
     const sid = this.extractCookieSessionId(req);

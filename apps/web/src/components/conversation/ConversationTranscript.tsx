@@ -1,5 +1,6 @@
 import type { EngineId, Part, StreamFrame, Transcript, TurnRecord } from '@nan-studio/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FetchBlobFn } from '../common/BlobImage.js';
 import { AssistantTurn } from './AssistantTurn.js';
 import { unwrapUserReplyText } from './decisionReply.js';
 import { normalizeLiveParts } from './normalizeLiveParts.js';
@@ -15,6 +16,8 @@ export interface ConversationTranscriptProps {
   readonly emptyHint?: string;
   readonly parseOrchestratorOutput?: boolean;
   readonly compact?: boolean;
+  readonly getBlobUrl?: (sha256: string) => string;
+  readonly fetchBlob?: FetchBlobFn;
   readonly onQuickReply?: (text: string) => void | Promise<void>;
 }
 
@@ -31,6 +34,8 @@ export function ConversationTranscript({
   emptyHint = '会话已就绪，请在下方输入问题或指令开始第一轮对话（同会话后续轮次将自动续聊）。',
   parseOrchestratorOutput = false,
   compact = false,
+  getBlobUrl,
+  fetchBlob,
   onQuickReply,
 }: ConversationTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -104,6 +109,8 @@ export function ConversationTranscript({
                 index={turn.index}
                 session={turn.session}
                 compact={compact}
+                {...(getBlobUrl ? { getBlobUrl } : {})}
+                {...(fetchBlob ? { fetchBlob } : {})}
                 {...(userText !== undefined ? { text: userText } : {})}
                 {...(turn.images && turn.images.length > 0 ? { images: turn.images } : {})}
               />
