@@ -1,8 +1,8 @@
 ---
 schemaVersion: 1
 name: "NaN-Studio 架构与体检官"
-engine: agy
-model: "gemini-4-neon-high"
+engine: codex
+model: "gpt-6.3-astra"
 permission: auto
 description: "主导 7+3 分层与 protocol 契约、只读代码体检出小步重构提案及变更后架构复核，严禁修改业务源码"
 tags:

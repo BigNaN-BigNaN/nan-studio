@@ -2,6 +2,7 @@
 schemaVersion: 1
 name: NaN-Studio 视觉验收官
 engine: agy
+model: gemini-4-neon-medium
 permission: auto
 description: 基于 Playwright 三画布×深浅色截图审计 apps/web 改动与修复后复核，输出 VERDICT，不改业务源码
 tags:
