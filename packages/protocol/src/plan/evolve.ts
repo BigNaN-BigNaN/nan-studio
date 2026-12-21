@@ -623,11 +623,32 @@ export function evolvePlan(
             const nextMergeConflictFiles =
               p.mergeConflictFiles !== undefined
                 ? p.mergeConflictFiles
-                : p.mergeStatus && p.mergeStatus !== 'conflict'
+                : p.mergeStatus && p.mergeStatus !== 'conflict' && p.mergeStatus !== 'resolving'
                   ? []
                   : n.mergeConflictFiles;
+            const nextMergeResolveRunId =
+              p.mergeResolveRunId === null
+                ? undefined
+                : p.mergeResolveRunId !== undefined
+                  ? p.mergeResolveRunId
+                  : p.mergeStatus === 'merged' || p.mergeStatus === 'idle'
+                    ? undefined
+                    : n.mergeResolveRunId;
+            const nextMergeErrorSummary =
+              p.mergeErrorSummary === null
+                ? undefined
+                : p.mergeErrorSummary !== undefined
+                  ? p.mergeErrorSummary
+                  : p.mergeStatus === 'merged' ||
+                      p.mergeStatus === 'resolving' ||
+                      p.mergeStatus === 'merging' ||
+                      p.mergeStatus === 'resolved' ||
+                      p.mergeStatus === 'idle'
+                    ? undefined
+                    : n.mergeErrorSummary;
+            const { mergeResolveRunId: _dropRunId, mergeErrorSummary: _dropErr, ...restNode } = n;
             const base = {
-              ...n,
+              ...restNode,
               draft: false,
               status,
               ...(p.deliverySummary !== undefined ? { deliverySummary: p.deliverySummary } : {}),
@@ -635,6 +656,8 @@ export function evolvePlan(
               ...(p.mergeStatus !== undefined ? { mergeStatus: p.mergeStatus } : {}),
               ...(p.mergedAtMs !== undefined ? { mergedAtMs: p.mergedAtMs } : {}),
               ...(nextMergeConflictFiles !== undefined ? { mergeConflictFiles: nextMergeConflictFiles } : {}),
+              ...(nextMergeResolveRunId !== undefined ? { mergeResolveRunId: nextMergeResolveRunId } : {}),
+              ...(nextMergeErrorSummary !== undefined ? { mergeErrorSummary: nextMergeErrorSummary } : {}),
             };
             if (base.kind === 'work') {
               return {

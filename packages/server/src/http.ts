@@ -724,6 +724,7 @@ export class StudioHttpServer {
         ...(parsed.data.engine ? { engine: parsed.data.engine } : {}),
         ...(parsed.data.model ? { model: parsed.data.model } : {}),
         ...(parsed.data.prompt ? { prompt: parsed.data.prompt } : {}),
+        ...(parsed.data.autoContinue !== undefined ? { autoContinue: parsed.data.autoContinue } : {}),
       });
       if (!dispatchRes.ok) {
         this.deps.onAuditLog({

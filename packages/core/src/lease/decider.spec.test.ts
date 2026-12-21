@@ -651,4 +651,250 @@ describe('leaseDecider (T0)', () => {
     expect(resumedLanding.status).toBe('landing');
     expect(resumedLanding.conflictResolveRunId).toBeUndefined();
   });
+
+  it('handles conflict_resolve.finished for autoContinue=true, autoContinue=false, failure, and recovery', () => {
+    const ctx = makeCtx();
+    const mount = {
+      effectiveCwd: '/wt/conflict-auto',
+      repos: [
+        {
+          relPath: '.',
+          worktreePath: '/wt/conflict-auto',
+          branch: 'work/child-1',
+          baseCommit: 'abc',
+          targetBranch: 'plan/root',
+          parentBranch: 'plan/root',
+        },
+      ],
+    };
+
+    let s = step(
+      leaseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.mount',
+          leaseId: asLeaseId('l_auto_conf'),
+          owner: { kind: 'work', workId: asWorkId('w_auto_conf') },
+          workspaceId: asWorkspaceId('ws1'),
+          branchName: 'work/child-1',
+          targetBranch: 'plan/root',
+          parentBranch: 'plan/root',
+          targetBranchLocked: true,
+        },
+      },
+      ctx,
+    );
+    s = step(s, { source: 'signal', signal: { type: 'lock.granted', bucket: 'slot:ws1' as never } }, ctx);
+    s = step(s, { source: 'signal', signal: { type: 'ws_op.mounted', ok: true, mount } }, ctx);
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.land',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          style: 'squash',
+          releaseAfter: true,
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'ws_op.landed',
+          result: {
+            ok: false,
+            kind: 'conflict',
+            conflictFiles: ['src/index.ts'],
+            error: makeError('LANDING_CONFLICT', 'conflict'),
+          },
+        },
+      },
+      ctx,
+    );
+
+    // 1. Start resolve with autoContinue: true -> duplicate resolve blocked while running
+    const started = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.resolve_conflict',
+          leaseId: s.id,
+          seenSeq: s.lastSeq,
+          agentId: asAgentId('coder'),
+          runId: asRunId('run_auto_1'),
+          autoContinue: true,
+          conflictFiles: ['src/index.ts'],
+        },
+      },
+      ctx,
+    );
+    expect(started.conflictResolveStatus).toBe('running');
+    expect(started.conflictResolveAutoContinue).toBe(true);
+
+    const dup = leaseDecider.decide(
+      started,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.resolve_conflict',
+          leaseId: s.id,
+          seenSeq: started.lastSeq,
+          agentId: asAgentId('coder'),
+        },
+      },
+      ctx,
+    );
+    expect(dup.ok).toBe(false);
+
+    // 2. Successful finish with autoContinue: true emits lease.conflict_resolved + landing.started atomically
+    const autoDoneRes = leaseDecider.decide(
+      started,
+      {
+        source: 'signal',
+        signal: { type: 'conflict_resolve.finished', runId: asRunId('run_auto_1'), ok: true },
+      },
+      ctx,
+    );
+    expect(autoDoneRes.ok).toBe(true);
+    if (!autoDoneRes.ok) return;
+    expect(autoDoneRes.value.map((e) => e.type)).toEqual(['lease.conflict_resolved', 'landing.started']);
+    let afterAutoDone = started;
+    for (const ev of autoDoneRes.value) {
+      afterAutoDone = leaseDecider.evolve(afterAutoDone, ev);
+    }
+    expect(afterAutoDone.status).toBe('landing');
+    const landEffects = leaseDecider.react(afterAutoDone, autoDoneRes.value[1]!);
+    expect(landEffects).toMatchObject([{ kind: 'ws_op', op: 'land', style: 'squash' }]);
+
+    // 3. Failure keeps status=conflict with failed status and error, allowing retry
+    const failed = step(
+      started,
+      {
+        source: 'signal',
+        signal: {
+          type: 'conflict_resolve.finished',
+          runId: asRunId('run_auto_1'),
+          ok: false,
+          conflictFiles: ['src/index.ts'],
+          error: '仍有 1 个文件残留冲突标记',
+        },
+      },
+      ctx,
+    );
+    expect(failed.status).toBe('conflict');
+    expect(failed.conflictResolveStatus).toBe('failed');
+    expect(failed.conflictResolveError).toContain('残留冲突标记');
+
+    // 4. Retry with autoContinue=false -> finishes into conflict + resolved (ready for manual continue)
+    const manualStarted = step(
+      failed,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.resolve_conflict',
+          leaseId: s.id,
+          seenSeq: failed.lastSeq,
+          agentId: asAgentId('coder'),
+          runId: asRunId('run_manual_2'),
+          autoContinue: false,
+        },
+      },
+      ctx,
+    );
+    const manualDone = step(
+      manualStarted,
+      {
+        source: 'signal',
+        signal: { type: 'conflict_resolve.finished', runId: asRunId('run_manual_2'), ok: true },
+      },
+      ctx,
+    );
+    expect(manualDone.status).toBe('conflict');
+    expect(manualDone.conflictResolveStatus).toBe('resolved');
+
+    // 5. host.recovered while running unsticks lease into failed
+    const recovered = step(started, { source: 'signal', signal: { type: 'host.recovered' } }, ctx);
+    expect(recovered.status).toBe('conflict');
+    expect(recovered.conflictResolveStatus).toBe('failed');
+  });
+
+  it('allows lease.sync and lease.abort_landing to recover a blocked lease', () => {
+    const ctx = makeCtx();
+    const mount = {
+      effectiveCwd: '/wt/blocked',
+      repos: [{ relPath: '.', worktreePath: '/wt/blocked', branch: 'plan/blocked', baseCommit: 'abc' }],
+    };
+
+    let s = step(
+      leaseDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'lease.mount',
+          leaseId: asLeaseId('l_blocked_recover'),
+          owner: { kind: 'work', workId: asWorkId('w_blocked_recover') },
+          workspaceId: asWorkspaceId('ws1'),
+        },
+      },
+      ctx,
+    );
+    s = step(s, { source: 'signal', signal: { type: 'lock.granted', bucket: 'slot:ws1' as never } }, ctx);
+    s = step(s, { source: 'signal', signal: { type: 'ws_op.mounted', ok: true, mount } }, ctx);
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'lease.land', leaseId: s.id, seenSeq: s.lastSeq, targetBranch: 'main' },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'ws_op.landed',
+          result: {
+            ok: false,
+            kind: 'blocked',
+            error: makeError('LANDING_BLOCKED_DIRTY', '目标分支存在未提交修改'),
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.status).toBe('blocked');
+    expect(s.landing?.blockedError?.code).toBe('LANDING_BLOCKED_DIRTY');
+
+    // abort_landing resets blocked lease back to mounted and clears landing/error
+    const aborted = step(
+      s,
+      { source: 'command', command: { type: 'lease.abort_landing', leaseId: s.id, seenSeq: s.lastSeq } },
+      ctx,
+    );
+    expect(aborted.status).toBe('mounted');
+    expect(aborted.landing).toBeUndefined();
+    expect(aborted.error).toBeUndefined();
+
+    // sync from blocked state succeeds and returns to mounted
+    const syncStarted = step(
+      s,
+      { source: 'command', command: { type: 'lease.sync', leaseId: s.id, seenSeq: s.lastSeq } },
+      ctx,
+    );
+    const synced = step(
+      syncStarted,
+      { source: 'signal', signal: { type: 'ws_op.synced', ok: true, mount } },
+      ctx,
+    );
+    expect(synced.status).toBe('mounted');
+    expect(synced.landing).toBeUndefined();
+  });
 });

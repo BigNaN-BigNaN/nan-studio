@@ -21,6 +21,7 @@ import {
   makeStreamId,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BranchConflictResolveModal } from '../components/branch/BranchConflictResolveModal.js';
 import { BranchDiffModal, type BranchDiffModalItem } from '../components/branch/BranchDiffView.js';
 import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { AssistantChatPanel } from '../components/canvas/AssistantChatPanel.js';
@@ -187,6 +188,17 @@ export function RuntimeCanvasShell() {
   const [draggingBubble, setDraggingBubble] = useState(false);
 
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
+  const [customConflictModal, setCustomConflictModal] = useState<{
+    readonly lease: LeaseSummary;
+    readonly planNodeId: PlanNodeId;
+  } | null>(null);
+  const [conflictProgressModal, setConflictProgressModal] = useState<{
+    readonly runId: RunId;
+    readonly title: string;
+    readonly subtitle?: string;
+    readonly lease?: LeaseSummary;
+  } | null>(null);
+  const [batchResolvingConflicts, setBatchResolvingConflicts] = useState(false);
   const [convModalState, setConvModalState] = useState<{
     readonly open: boolean;
     readonly planNodeId: PlanNodeId | null;
@@ -838,6 +850,128 @@ export function RuntimeCanvasShell() {
     }
     return map;
   }, [planMountedLeases]);
+
+  const conflictedWorkLeases = useMemo(
+    () =>
+      planMountedLeases.filter(
+        (l) =>
+          l.status === 'conflict' &&
+          l.conflictResolveStatus !== 'running' &&
+          l.conflictResolveStatus !== 'resolved',
+      ),
+    [planMountedLeases],
+  );
+
+  const resolvingWorkLeases = useMemo(
+    () => planMountedLeases.filter((l) => l.status === 'conflict' && l.conflictResolveStatus === 'running'),
+    [planMountedLeases],
+  );
+
+  const handleQuickResolveWorkConflict = useCallback(
+    async (_planNodeId: PlanNodeId, lease: LeaseSummary) => {
+      if (!client.resolveLeaseConflict) {
+        setCanvasOpError({ message: '当前客户端不支持智能体解冲突' });
+        return;
+      }
+      setCanvasOpError(null);
+      const latest = await client.getLease(lease.id);
+      const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
+      const res = await client.resolveLeaseConflict(lease.id, {
+        autoContinue: Boolean(lease.targetBranchLocked),
+        seenSeq,
+      });
+      if (!res.ok) {
+        setCanvasOpError({ message: res.error.message });
+      }
+    },
+    [client],
+  );
+
+  const handleBatchResolveConflicts = useCallback(async () => {
+    if (!client.resolveLeaseConflict || conflictedWorkLeases.length === 0) return;
+    setBatchResolvingConflicts(true);
+    setCanvasOpError(null);
+    try {
+      const errors: string[] = [];
+      for (const lease of conflictedWorkLeases) {
+        const latest = await client.getLease(lease.id);
+        const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
+        const res = await client.resolveLeaseConflict(lease.id, {
+          autoContinue: Boolean(lease.targetBranchLocked),
+          seenSeq,
+        });
+        if (!res.ok) {
+          errors.push(`${lease.branchName ?? lease.id}: ${res.error.message}`);
+        }
+      }
+      if (errors.length > 0) {
+        setCanvasOpError({ message: errors.join('；') });
+      }
+    } finally {
+      setBatchResolvingConflicts(false);
+    }
+  }, [client, conflictedWorkLeases]);
+
+  const handleContinueWorkMerge = useCallback(
+    async (_planNodeId: PlanNodeId, lease: LeaseSummary) => {
+      setCanvasOpError(null);
+      const latest = await client.getLease(lease.id);
+      const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
+      const res = await dispatchResult({
+        type: 'lease.continue_landing',
+        leaseId: lease.id,
+        seenSeq,
+      });
+      if (!res.ok) {
+        setCanvasOpError({ message: res.error.message });
+      }
+    },
+    [client, dispatchResult],
+  );
+
+  const handleAbortWorkMerge = useCallback(
+    async (_planNodeId: PlanNodeId, lease: LeaseSummary) => {
+      setCanvasOpError(null);
+      const latest = await client.getLease(lease.id);
+      const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
+      const res = await dispatchResult({
+        type: 'lease.abort_landing',
+        leaseId: lease.id,
+        seenSeq,
+      });
+      if (!res.ok) {
+        setCanvasOpError({ message: res.error.message });
+      }
+    },
+    [client, dispatchResult],
+  );
+
+  const handleOpenCustomResolveConflict = useCallback((planNodeId: PlanNodeId, lease: LeaseSummary) => {
+    setCustomConflictModal({ planNodeId, lease });
+  }, []);
+
+  const handleOpenWorkResolveProgress = useCallback(
+    (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => {
+      const node = activePlan?.nodes.find((n) => n.id === planNodeId);
+      const branchLabel = lease?.branchName ?? node?.title ?? '工作分支';
+      const targetLabel = lease?.targetBranch ?? lease?.parentBranch;
+      setConflictProgressModal({
+        runId,
+        title: `智能体解冲突 · ${branchLabel}`,
+        ...(targetLabel ? { subtitle: `${branchLabel} → ${targetLabel}` } : {}),
+        ...(lease ? { lease } : {}),
+      });
+    },
+    [activePlan],
+  );
+
+  const handleOpenWorkBranchDiff = useCallback(
+    (_planNodeId: PlanNodeId, lease: LeaseSummary) => {
+      selectLease(lease.id);
+      setPlanModal('leases');
+    },
+    [selectLease],
+  );
 
   const branchModalItems = useMemo<readonly BranchDiffModalItem[]>(() => {
     if (!activePlan) return [];
@@ -1854,6 +1988,54 @@ export function RuntimeCanvasShell() {
             </div>
           </div>
 
+          {(conflictedWorkLeases.length > 0 || resolvingWorkLeases.length > 0) && (
+            <div className="plan-conflict-alert-bar" data-testid="plan-conflict-alert-bar">
+              <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                {conflictedWorkLeases.length > 0 && (
+                  <span className="pill red mono">{conflictedWorkLeases.length} 个子工作合入冲突</span>
+                )}
+                {resolvingWorkLeases.length > 0 && (
+                  <span className="pill wait mono merge-resolving-pill">
+                    {resolvingWorkLeases.length} 个正在 AI 解冲突…
+                  </span>
+                )}
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {conflictedWorkLeases.length > 0
+                    ? '可一键自动匹配执行智能体解冲突、校验并继续合入规划分支。'
+                    : 'AI 解冲突完成后将自动复检并继续合入规划分支。'}
+                </span>
+              </div>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                {conflictedWorkLeases.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    data-testid="plan-batch-resolve-conflicts-btn"
+                    disabled={batchResolvingConflicts}
+                    onClick={() => void handleBatchResolveConflicts()}
+                  >
+                    {batchResolvingConflicts
+                      ? '正在派发…'
+                      : conflictedWorkLeases.length > 1
+                        ? `一键全部 AI 解冲突并合入 (${conflictedWorkLeases.length})`
+                        : 'AI 解冲突并合入'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="plan-conflict-open-branches-btn"
+                  onClick={() => {
+                    const first = conflictedWorkLeases[0] ?? resolvingWorkLeases[0];
+                    if (first) selectLease(first.id);
+                    setPlanModal('leases');
+                  }}
+                >
+                  查看分支对比
+                </button>
+              </div>
+            </div>
+          )}
+
           {canvasOpError && (
             <div className="canvas-op-error-banner" data-testid="canvas-op-error">
               <span>{canvasOpError.message}</span>
@@ -1917,6 +2099,12 @@ export function RuntimeCanvasShell() {
               }
               onToggleExpandWork={handleToggleExpandWork}
               onOpenLandGate={handleOpenLandGate}
+              onQuickResolveWorkConflict={handleQuickResolveWorkConflict}
+              onOpenCustomResolveConflict={handleOpenCustomResolveConflict}
+              onContinueWorkMerge={handleContinueWorkMerge}
+              onAbortWorkMerge={handleAbortWorkMerge}
+              onOpenWorkResolveProgress={handleOpenWorkResolveProgress}
+              onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
               onCreateJoinFromSelection={() => void handleCreateJoinFromSelection()}
               onCreateJoinAndLandFromSelection={() => void handleCreateJoinAndLandFromSelection()}
               onClearMultiSelection={() => setMultiSelectedIds([])}
@@ -3356,6 +3544,35 @@ export function RuntimeCanvasShell() {
         initialLeaseId={selectedLease?.id ?? planLease?.id ?? planMountedLeases[0]?.id ?? null}
         onClose={() => setPlanModal(null)}
       />
+
+      {customConflictModal && (
+        <BranchConflictResolveModal
+          open
+          lease={leases.find((l) => l.id === customConflictModal.lease.id) ?? customConflictModal.lease}
+          defaultAutoContinue={Boolean(customConflictModal.lease.targetBranchLocked)}
+          onStarted={(result) => {
+            const currentLease =
+              leases.find((l) => l.id === customConflictModal.lease.id) ?? customConflictModal.lease;
+            handleOpenWorkResolveProgress(customConflictModal.planNodeId, result.runId, currentLease);
+          }}
+          onClose={() => setCustomConflictModal(null)}
+        />
+      )}
+
+      {conflictProgressModal && (
+        <NodeConversationModal
+          open
+          title={conflictProgressModal.title}
+          {...(conflictProgressModal.subtitle ? { subtitle: conflictProgressModal.subtitle } : {})}
+          directRunId={conflictProgressModal.runId}
+          lease={
+            conflictProgressModal.lease
+              ? (leases.find((l) => l.id === conflictProgressModal.lease?.id) ?? conflictProgressModal.lease)
+              : null
+          }
+          onClose={() => setConflictProgressModal(null)}
+        />
+      )}
 
       <CreatePlanModal
         open={createModalOpen}

@@ -298,4 +298,90 @@ describe('BranchStatusBar & BranchConflictResolveModal', () => {
     const confirmBtn = findByTestId(tree, 'branch-conflict-resolve-confirm-btn');
     expect(confirmBtn?.props['disabled']).toBe(true);
   });
+
+  it('one-click resolves conflict directly with autoContinue for locked child branch without modal', async () => {
+    const lockedLease = makeConflictLease({
+      targetBranch: 'plan/v019',
+      parentBranch: 'plan/v019',
+      targetBranchLocked: true,
+    });
+    resolveLeaseConflictMock.mockResolvedValue(
+      ok({
+        leaseId: lockedLease.id,
+        runId: asRunId('run-quick-1'),
+        agentId: asAgentId('coder'),
+        effectiveCwd: '/tmp/wt-1',
+        conflictFiles: ['src/a.ts'],
+        ack: { ok: true, fromSeq: 5, toSeq: 6, streamId: makeStreamId('lease', 'lease-conflict-1') },
+      }),
+    );
+
+    hookHarness.resetCursor();
+    const tree = BranchStatusBar({
+      lease: lockedLease,
+      workspace: null,
+    });
+    const quickBtn = findByTestId(tree, 'branch-resolve-conflict-btn');
+    expect(quickBtn).toBeDefined();
+    expect(findByTestId(tree, 'branch-resolve-conflict-custom-btn')).toBeDefined();
+
+    await (quickBtn!.props['onClick'] as () => Promise<void>)();
+    expect(resolveLeaseConflictMock).toHaveBeenCalledWith(lockedLease.id, {
+      autoContinue: true,
+      seenSeq: 5,
+    });
+  });
+
+  it('hides resolve trigger and highlights progress/continue buttons during resolving and resolved states', () => {
+    const resolvingLease = makeConflictLease({
+      conflictResolveStatus: 'running',
+      conflictResolveRunId: asRunId('run-res-1'),
+    });
+    hookHarness.resetCursor();
+    const resolvingTree = BranchStatusBar({ lease: resolvingLease, workspace: null });
+    expect(findByTestId(resolvingTree, 'branch-resolve-conflict-btn')).toBeUndefined();
+    expect(findByTestId(resolvingTree, 'branch-resolve-progress-btn')).toBeDefined();
+    expect(findByTestId(resolvingTree, 'branch-continue-merge-btn')?.props['disabled']).toBe(true);
+
+    hookHarness.resetAll();
+    const resolvedLease = makeConflictLease({
+      conflictResolveStatus: 'resolved',
+      conflictResolveRunId: asRunId('run-res-1'),
+    });
+    hookHarness.resetCursor();
+    const resolvedTree = BranchStatusBar({ lease: resolvedLease, workspace: null });
+    expect(findByTestId(resolvedTree, 'branch-resolve-conflict-btn')).toBeUndefined();
+    expect(findByTestId(resolvedTree, 'branch-continue-merge-btn')?.props['disabled']).toBe(false);
+  });
+
+  it('renders blocked banner with blockedError details and recovery actions when lease is blocked', async () => {
+    const blockedLease = makeConflictLease({
+      status: 'blocked',
+      branchName: 'plan/mxwngvgu',
+      targetBranch: 'main',
+      blockedError: {
+        code: 'LANDING_BLOCKED_DIRTY',
+        message: '目标分支 "main" 所在工作目录存在未提交修改，请先提交或清理后再合并',
+      },
+    });
+    dispatchResultMock.mockResolvedValue({ ok: true, value: {} });
+
+    hookHarness.resetCursor();
+    const tree = BranchStatusBar({ lease: blockedLease, workspace: null });
+    const banner = findByTestId(tree, 'branch-blocked-banner');
+    expect(banner).toBeDefined();
+    expect(JSON.stringify(banner)).toContain('所在工作目录存在未提交修改');
+    expect(JSON.stringify(banner)).toContain('请先在目标分支 main 所在工作目录提交、暂存或清理未提交改动');
+    expect(findByTestId(tree, 'branch-blocked-retry-merge-btn')).toBeDefined();
+    expect(findByTestId(tree, 'branch-sync-btn')?.props['disabled']).toBe(false);
+
+    const clearBtn = findByTestId(tree, 'branch-blocked-clear-btn');
+    expect(clearBtn).toBeDefined();
+    await (clearBtn!.props['onClick'] as () => Promise<void>)();
+    expect(dispatchResultMock).toHaveBeenCalledWith({
+      type: 'lease.abort_landing',
+      leaseId: blockedLease.id,
+      seenSeq: 5,
+    });
+  });
 });

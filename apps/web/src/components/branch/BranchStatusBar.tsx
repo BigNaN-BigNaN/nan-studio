@@ -102,7 +102,7 @@ export function BranchStatusBar({
     setOpError(null);
     try {
       const latest = await client.getLease(activeLease.id);
-      const seenSeq = latest.ok ? latest.value.lastSeq : activeLease.lastSeq;
+      const seenSeq = latest?.ok ? latest.value.lastSeq : activeLease.lastSeq;
       const res = await dispatchResult({
         type: 'lease.set_target_branch',
         leaseId: activeLease.id,
@@ -125,7 +125,7 @@ export function BranchStatusBar({
     setOpError(null);
     try {
       const latest = await client.getLease(activeLease.id);
-      const seenSeq = latest.ok ? latest.value.lastSeq : activeLease.lastSeq;
+      const seenSeq = latest?.ok ? latest.value.lastSeq : activeLease.lastSeq;
       const res = await dispatchResult({
         type: 'lease.sync',
         leaseId: activeLease.id,
@@ -147,7 +147,7 @@ export function BranchStatusBar({
     setOpError(null);
     try {
       const latest = await client.getLease(activeLease.id);
-      const seenSeq = latest.ok ? latest.value.lastSeq : activeLease.lastSeq;
+      const seenSeq = latest?.ok ? latest.value.lastSeq : activeLease.lastSeq;
       const res = await dispatchResult({
         type: 'lease.continue_landing',
         leaseId: activeLease.id,
@@ -166,7 +166,7 @@ export function BranchStatusBar({
     setOpError(null);
     try {
       const latest = await client.getLease(activeLease.id);
-      const seenSeq = latest.ok ? latest.value.lastSeq : activeLease.lastSeq;
+      const seenSeq = latest?.ok ? latest.value.lastSeq : activeLease.lastSeq;
       const res = await dispatchResult({
         type: 'lease.abort_landing',
         leaseId: activeLease.id,
@@ -174,6 +174,33 @@ export function BranchStatusBar({
       });
       if (!res.ok) setOpError(res.error.message);
       else onBranchChanged?.(activeLease.id);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickResolveConflict = async () => {
+    if (!activeLease) return;
+    if (!client.resolveLeaseConflict) {
+      setOpError('当前客户端不支持智能体解冲突');
+      return;
+    }
+    setBusy(true);
+    setOpError(null);
+    try {
+      const latest = await client.getLease(activeLease.id);
+      const seenSeq = latest?.ok ? latest.value.lastSeq : activeLease.lastSeq;
+      const autoContinue = Boolean(activeLease.targetBranchLocked);
+      const res = await client.resolveLeaseConflict(activeLease.id, {
+        ...(autoContinue ? { autoContinue: true } : {}),
+        seenSeq,
+      });
+      if (!res.ok) {
+        setOpError(res.error.message);
+        return;
+      }
+      setStartedResolveRunId(res.value.runId);
+      onBranchChanged?.(activeLease.id);
     } finally {
       setBusy(false);
     }
@@ -240,6 +267,19 @@ export function BranchStatusBar({
   const behind = activeLease.behind ?? 0;
   const isMounted = activeLease.status === 'mounted';
   const isConflict = activeLease.status === 'conflict';
+  const isBlocked = activeLease.status === 'blocked';
+  const blockedMessage = activeLease.blockedError?.message;
+  const blockedHint =
+    activeLease.blockedError?.code === 'LANDING_BLOCKED_DIRTY'
+      ? `请先在目标分支 ${targetBranch} 所在工作目录提交、暂存或清理未提交改动，再重试合并。`
+      : activeLease.blockedError?.code === 'LANDING_TARGET_MOVED'
+        ? `目标分支 ${targetBranch} 已有新提交，请先拉取目标分支更新后再重试合并。`
+        : activeLease.blockedError?.code === 'LANDING_VERIFY_FAILED'
+          ? '合入前校验命令未通过，请修复后重试合并。'
+          : null;
+  const resolveStatus = activeLease.conflictResolveStatus;
+  const isResolvingConflict = isConflict && resolveStatus === 'running';
+  const isConflictResolved = isConflict && resolveStatus === 'resolved';
   const activeResolveRunId = activeLease.conflictResolveRunId ?? startedResolveRunId;
   const isBusyState =
     busy ||
@@ -247,16 +287,26 @@ export function BranchStatusBar({
     activeLease.status === 'syncing' ||
     activeLease.status === 'landing' ||
     activeLease.status === 'releasing';
+  const statusPillClass = isConflictResolved
+    ? 'green'
+    : isResolvingConflict
+      ? 'wait'
+      : isConflict
+        ? 'red'
+        : activeLease.status === 'mounted'
+          ? 'green'
+          : 'wait';
+  const statusPillLabel = isConflictResolved
+    ? '冲突已解 · 待合入'
+    : isResolvingConflict
+      ? 'AI 解冲突中'
+      : (BRANCH_STATUS_LABELS[activeLease.status] ?? activeLease.status);
 
   return (
     <div className="branch-status-bar col" data-testid="branch-status-bar">
       <div className="branch-status-main">
         <div className="branch-status-info">
-          <span
-            className={`pill ${isConflict ? 'red' : activeLease.status === 'mounted' ? 'green' : 'wait'}`}
-          >
-            {BRANCH_STATUS_LABELS[activeLease.status] ?? activeLease.status}
-          </span>
+          <span className={`pill ${statusPillClass}`}>{statusPillLabel}</span>
           <span className="branch-route-chip mono" data-testid="branch-route-badge">
             <IconGitBranch />
             <strong>{branchName}</strong>
@@ -338,7 +388,7 @@ export function BranchStatusBar({
             type="button"
             className={behind > 0 ? 'btn-amber-solid' : ''}
             data-testid="branch-sync-btn"
-            disabled={!isMounted || isBusyState}
+            disabled={(!isMounted && !isBlocked) || isBusyState}
             title={
               behind > 0 ? `落后 ${targetBranch} ${behind} 个提交，点击拉取最新代码` : '拉取目标分支最新更新'
             }
@@ -370,47 +420,71 @@ export function BranchStatusBar({
 
       {isConflict && (
         <div
-          className="notice-banner error"
+          className={`notice-banner ${isConflictResolved ? 'ok' : isResolvingConflict ? 'warn' : 'error'}`}
           data-testid="branch-conflict-banner"
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
-          <div className="row" style={{ gap: 6 }}>
-            <IconAlertTriangle />
-            <span>
-              合并存在冲突
-              {activeLease.conflictFiles && activeLease.conflictFiles.length > 0
-                ? `（${activeLease.conflictFiles.length} 个文件）`
-                : ''}
-              ，可派智能体解决冲突或手动处理后点击继续合并。
-            </span>
+          <div className="col" style={{ gap: 2, minWidth: 0 }}>
+            <div className="row" style={{ gap: 6 }}>
+              <IconAlertTriangle />
+              <span>
+                {isResolvingConflict
+                  ? 'AI 正在自动解决冲突并校验，完成后将更新合入状态…'
+                  : isConflictResolved
+                    ? `冲突已解决并校验通过，请确认继续合并到 ${targetBranch}。`
+                    : `合并存在冲突${
+                        activeLease.conflictFiles && activeLease.conflictFiles.length > 0
+                          ? `（${activeLease.conflictFiles.length} 个文件）`
+                          : ''
+                      }，可一键由 AI 自动解冲突${activeLease.targetBranchLocked ? '并合入' : ''}，或手动处理后继续合并。`}
+              </span>
+            </div>
+            {!isResolvingConflict && !isConflictResolved && activeLease.conflictResolveError && (
+              <span className="muted" style={{ fontSize: 12 }}>
+                上次 AI 解冲突未通过：{activeLease.conflictResolveError}
+              </span>
+            )}
           </div>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn-amber-outline"
-              data-testid="branch-resolve-conflict-btn"
-              disabled={isBusyState}
-              onClick={() => setConflictResolveOpen(true)}
-            >
-              派智能体解冲突
-            </button>
+            {!isResolvingConflict && !isConflictResolved && (
+              <>
+                <button
+                  type="button"
+                  className="btn-amber-solid"
+                  data-testid="branch-resolve-conflict-btn"
+                  disabled={isBusyState}
+                  onClick={() => void handleQuickResolveConflict()}
+                >
+                  {activeLease.targetBranchLocked ? 'AI 解冲突并合入' : 'AI 一键解冲突'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="branch-resolve-conflict-custom-btn"
+                  disabled={isBusyState}
+                  onClick={() => setConflictResolveOpen(true)}
+                >
+                  指定智能体…
+                </button>
+              </>
+            )}
             {activeResolveRunId && (
               <button
                 type="button"
+                className={isResolvingConflict ? 'btn-amber-outline' : ''}
                 data-testid="branch-resolve-progress-btn"
                 onClick={() => setResolveModalRunId(activeResolveRunId)}
               >
-                查看解冲突进度
+                {isResolvingConflict ? '查看解冲突进度' : '查看解冲突记录'}
               </button>
             )}
             <button
               type="button"
-              className="btn-amber-solid"
+              className={isConflictResolved ? 'btn-amber-solid' : ''}
               data-testid="branch-continue-merge-btn"
-              disabled={busy}
+              disabled={busy || isResolvingConflict}
               onClick={() => void handleContinueConflictMerge()}
             >
-              继续合并
+              {isConflictResolved ? `确认合入 ${targetBranch}` : '继续合并'}
             </button>
             <button
               type="button"
@@ -419,6 +493,53 @@ export function BranchStatusBar({
               onClick={() => void handleAbortConflictMerge()}
             >
               中止合并
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isBlocked && (
+        <div
+          className="notice-banner error"
+          data-testid="branch-blocked-banner"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+        >
+          <div className="col" style={{ gap: 2, minWidth: 0 }}>
+            <div className="row" style={{ gap: 6 }}>
+              <IconAlertTriangle />
+              <span>{blockedMessage ?? `合并到 ${targetBranch} 受阻，请先处理阻塞原因后重试合并。`}</span>
+            </div>
+            {blockedHint && (
+              <span className="muted" style={{ fontSize: 12 }}>
+                {blockedHint}
+              </span>
+            )}
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-amber-solid"
+              data-testid="branch-blocked-retry-merge-btn"
+              disabled={isBusyState}
+              onClick={() => setMergeOpen(true)}
+            >
+              重试合并到 {targetBranch}
+            </button>
+            <button
+              type="button"
+              data-testid="branch-blocked-sync-btn"
+              disabled={isBusyState}
+              onClick={() => void handleSync()}
+            >
+              拉取目标分支更新
+            </button>
+            <button
+              type="button"
+              data-testid="branch-blocked-clear-btn"
+              disabled={isBusyState}
+              onClick={() => void handleAbortConflictMerge()}
+            >
+              取消阻塞状态
             </button>
           </div>
         </div>

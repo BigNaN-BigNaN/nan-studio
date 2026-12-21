@@ -294,23 +294,7 @@ export class AggregateHost {
               this.leaseLandWaiters.delete(leaseId);
               waiter(leaseAfter);
             }
-            if (
-              leaseAfter.owner.kind === 'work' &&
-              leaseAfter.targetBranchLocked &&
-              envs.some((e) => e.type === 'lease.landed')
-            ) {
-              const link = this.planWorkLinks.get(leaseAfter.owner.workId);
-              if (link) {
-                void this.getOrCreatePlanMailbox(link.planId).enqueueSignal({
-                  type: 'work.merge_status',
-                  planNodeId: link.planNodeId,
-                  workId: leaseAfter.owner.workId,
-                  mergeStatus: 'merged',
-                  mergedAtMs: this.ports.clock.nowMs(),
-                  ...(leaseAfter.targetBranch ? { targetBranch: leaseAfter.targetBranch } : {}),
-                });
-              }
-            }
+            this.syncLinkedPlanFromLease(leaseAfter, envs);
           },
           onEffects: (effs) => {
             for (const eff of effs) {
@@ -847,7 +831,9 @@ export class AggregateHost {
       '',
       '## 安全红线',
       '- 严禁执行 `lease.land`、`lease.continue_landing` 或自动继续合并，严禁切换或修改目标分支。',
-      '- 完成后仅输出精简处理摘要，等待用户人工点击「继续合并」。',
+      opts.autoContinue
+        ? '- 完成后仅输出精简处理摘要，系统将自动复检冲突并继续合入规划分支。'
+        : '- 完成后仅输出精简处理摘要，等待用户人工点击「继续合并」。',
       ...(opts.userNote?.trim() ? ['', '## 补充指令', opts.userNote.trim()] : []),
     ].join('\n');
 
@@ -934,6 +920,7 @@ export class AggregateHost {
       ...(targetBranch ? { targetBranch } : {}),
       conflictFiles,
       ...(verifyCommand ? { verifyCommand } : {}),
+      ...(cmd.autoContinue !== undefined ? { autoContinue: cmd.autoContinue } : {}),
       agent: ag,
       ...(cmd.prompt ? { userNote: cmd.prompt } : {}),
     };
@@ -1785,6 +1772,10 @@ export class AggregateHost {
       }
 
       case 'report_outcome': {
+        if (eff.origin.kind === 'lease') {
+          await this.handleLeaseConflictRunOutcome(eff.origin.leaseId, eff.runId, eff.outcome);
+          return;
+        }
         if (eff.origin.kind !== 'work') return;
         const workMb = this.getOrCreateWorkMailbox(eff.origin.workId);
         if (eff.outcome.kind === 'completed') {
@@ -2821,6 +2812,224 @@ export class AggregateHost {
     return undefined;
   }
 
+  private syncLinkedPlanFromLease(leaseAfter: LeaseState, envs: readonly AnyEnvelope[]): void {
+    if (leaseAfter.owner.kind !== 'work' || !leaseAfter.targetBranchLocked) return;
+    const link = this.planWorkLinks.get(leaseAfter.owner.workId);
+    if (!link) return;
+
+    const planMb = this.getOrCreatePlanMailbox(link.planId);
+    const targetBranch = leaseAfter.landing?.targetBranch ?? leaseAfter.targetBranch;
+    const workId = leaseAfter.owner.workId;
+
+    if (envs.some((e) => e.type === 'landing.completed')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'merged',
+        mergedAtMs: this.ports.clock.nowMs(),
+        mergeConflictFiles: [],
+        mergeResolveRunId: null,
+        mergeErrorSummary: null,
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+      return;
+    }
+
+    if (envs.some((e) => e.type === 'landing.started')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'merging',
+        mergeErrorSummary: null,
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+      return;
+    }
+
+    if (envs.some((e) => e.type === 'lease.conflict_resolve_started')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'resolving',
+        ...(leaseAfter.landing?.conflictFiles
+          ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
+          : {}),
+        mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
+        mergeErrorSummary: null,
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+      return;
+    }
+
+    if (envs.some((e) => e.type === 'lease.conflict_resolved')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'resolved',
+        mergeConflictFiles: [],
+        mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
+        mergeErrorSummary: null,
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+      return;
+    }
+
+    if (envs.some((e) => e.type === 'lease.conflict_resolve_failed')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'conflict',
+        ...(leaseAfter.landing?.conflictFiles
+          ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
+          : {}),
+        mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
+        mergeErrorSummary: leaseAfter.conflictResolveError ?? 'AI 解冲突失败',
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+      return;
+    }
+
+    if (envs.some((e) => e.type === 'landing.conflict' || e.type === 'lease.sync_conflict')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'conflict',
+        ...(leaseAfter.landing?.conflictFiles
+          ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
+          : {}),
+        mergeErrorSummary: leaseAfter.error?.message ?? null,
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+      return;
+    }
+
+    if (envs.some((e) => e.type === 'landing.blocked')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'conflict',
+        mergeErrorSummary: leaseAfter.error?.message ?? '合入被阻塞',
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+      return;
+    }
+
+    if (envs.some((e) => e.type === 'landing.aborted')) {
+      void planMb.enqueueSignal({
+        type: 'work.merge_status',
+        planNodeId: link.planNodeId,
+        workId,
+        mergeStatus: 'idle',
+        mergeConflictFiles: [],
+        mergeResolveRunId: null,
+        mergeErrorSummary: null,
+        ...(targetBranch ? { targetBranch } : {}),
+      });
+    }
+  }
+
+  private async handleLeaseConflictRunOutcome(
+    leaseId: LeaseId,
+    runId: RunId,
+    outcome:
+      | { readonly kind: 'completed'; readonly finalText: string }
+      | { readonly kind: 'failed'; readonly error: StudioError }
+      | { readonly kind: 'aborted' },
+  ): Promise<void> {
+    const leaseMb = this.leaseMailboxes.get(leaseId);
+    if (!leaseMb) return;
+    const leaseState = leaseMb.getState();
+    if (leaseState.status !== 'conflict' || leaseState.conflictResolveRunId !== runId) {
+      return;
+    }
+
+    if (outcome.kind === 'failed') {
+      await leaseMb.enqueueSignal({
+        type: 'conflict_resolve.finished',
+        runId,
+        ok: false,
+        error: outcome.error.message || '解冲突智能体执行失败',
+      });
+      return;
+    }
+
+    if (outcome.kind === 'aborted') {
+      await leaseMb.enqueueSignal({
+        type: 'conflict_resolve.finished',
+        runId,
+        ok: false,
+        error: '解冲突已中止',
+      });
+      return;
+    }
+
+    const effectiveCwd = leaseState.mount?.effectiveCwd;
+    if (!effectiveCwd) {
+      await leaseMb.enqueueSignal({
+        type: 'conflict_resolve.finished',
+        runId,
+        ok: false,
+        error: '缺少有效的 Worktree 工作目录，无法校验解冲突结果',
+      });
+      return;
+    }
+
+    const ws = this.ports.compileEnv.getWorkspace(leaseState.workspaceId);
+    const verifyCommand = ws?.landing?.verifyCommand;
+
+    try {
+      const resolver = this.ports.leaseConflictResolver;
+      if (resolver?.verifyConflictResolved) {
+        const verified = await resolver.verifyConflictResolved({
+          effectiveCwd,
+          ...(verifyCommand ? { verifyCommand } : {}),
+        });
+        if (!verified.ok) {
+          await leaseMb.enqueueSignal({
+            type: 'conflict_resolve.finished',
+            runId,
+            ok: false,
+            ...(verified.conflictFiles ? { conflictFiles: verified.conflictFiles } : {}),
+            error: verified.error,
+          });
+          return;
+        }
+      } else if (resolver) {
+        const remaining = await resolver.inspectConflicts({ effectiveCwd });
+        if (remaining.length > 0) {
+          await leaseMb.enqueueSignal({
+            type: 'conflict_resolve.finished',
+            runId,
+            ok: false,
+            conflictFiles: remaining,
+            error: `仍有 ${remaining.length} 个文件未解决冲突`,
+          });
+          return;
+        }
+      }
+
+      await leaseMb.enqueueSignal({
+        type: 'conflict_resolve.finished',
+        runId,
+        ok: true,
+      });
+    } catch (cause) {
+      await leaseMb.enqueueSignal({
+        type: 'conflict_resolve.finished',
+        runId,
+        ok: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  }
+
   private maybeEnqueueAutoMergeToParentBranch(planId: PlanId, planNodeId: PlanNodeId, workId: WorkId): void {
     const planState = this.planMailboxes.get(planId)?.getState();
     if (!planState || planState.lastSeq === 0) return;
@@ -2884,6 +3093,7 @@ export class AggregateHost {
               planNodeId,
               workId,
               mergeStatus: 'conflict',
+              mergeErrorSummary: landRes.error.message,
               targetBranch: parentBranch,
             });
             return;
@@ -3668,6 +3878,7 @@ export class AggregateHost {
     const behind = ls.behind ?? firstRepo?.behind;
     const dirty = ls.dirty ?? firstRepo?.dirty;
     const conflictFiles = ls.landing?.conflictFiles;
+    const blockedError = ls.landing?.blockedError ?? (ls.status === 'blocked' ? ls.error : undefined);
     return {
       id: ls.id,
       owner: ls.owner,
@@ -3683,7 +3894,13 @@ export class AggregateHost {
       ...(dirty !== undefined ? { dirty } : {}),
       ...(ls.mount ? { effectiveCwd: ls.mount.effectiveCwd } : {}),
       ...(conflictFiles !== undefined ? { conflictFiles } : {}),
+      ...(blockedError !== undefined ? { blockedError } : {}),
       ...(ls.conflictResolveRunId !== undefined ? { conflictResolveRunId: ls.conflictResolveRunId } : {}),
+      ...(ls.conflictResolveStatus !== undefined ? { conflictResolveStatus: ls.conflictResolveStatus } : {}),
+      ...(ls.conflictResolveAutoContinue !== undefined
+        ? { conflictResolveAutoContinue: ls.conflictResolveAutoContinue }
+        : {}),
+      ...(ls.conflictResolveError !== undefined ? { conflictResolveError: ls.conflictResolveError } : {}),
       lastSeq: ls.lastSeq,
       updatedAtMs: ls.updatedAtMs,
     };

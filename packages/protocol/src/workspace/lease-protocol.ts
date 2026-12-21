@@ -60,6 +60,7 @@ export type LeaseCommand =
       readonly engine?: EngineId;
       readonly model?: string;
       readonly prompt?: string;
+      readonly autoContinue?: boolean;
     }
   | {
       readonly type: 'lease.release';
@@ -147,6 +148,22 @@ export type LeaseEvent =
         readonly engine?: EngineId;
         readonly model?: string;
         readonly prompt?: string;
+        readonly autoContinue?: boolean;
+      };
+    }
+  | {
+      readonly type: 'lease.conflict_resolved';
+      readonly payload: {
+        readonly runId: RunId;
+        readonly autoContinue: boolean;
+      };
+    }
+  | {
+      readonly type: 'lease.conflict_resolve_failed';
+      readonly payload: {
+        readonly runId: RunId;
+        readonly conflictFiles?: readonly string[];
+        readonly error: string;
       };
     }
   | {
@@ -210,7 +227,15 @@ export function evolveLease(
     }
 
     case 'lease.mounted': {
-      const { error: _e, landing: _l, conflictResolveRunId: _cr, ...rest } = state;
+      const {
+        error: _e,
+        landing: _l,
+        conflictResolveRunId: _cr,
+        conflictResolveStatus: _crs,
+        conflictResolveAutoContinue: _cra,
+        conflictResolveError: _cre,
+        ...rest
+      } = state;
       const firstRepo = ev.payload.mount.repos[0];
       const branchName = firstRepo?.branch ?? state.branchName;
       const targetBranch = state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
@@ -244,7 +269,15 @@ export function evolveLease(
     }
 
     case 'lease.synced': {
-      const { error: _e, landing: _l, conflictResolveRunId: _cr, ...rest } = state;
+      const {
+        error: _e,
+        landing: _l,
+        conflictResolveRunId: _cr,
+        conflictResolveStatus: _crs,
+        conflictResolveAutoContinue: _cra,
+        conflictResolveError: _cre,
+        ...rest
+      } = state;
       const firstRepo = ev.payload.mount.repos[0];
       const branchName = firstRepo?.branch ?? state.branchName;
       const targetBranch = state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
@@ -305,7 +338,13 @@ export function evolveLease(
     }
 
     case 'landing.started': {
-      const { conflictResolveRunId: _cr, ...rest } = state;
+      const {
+        conflictResolveRunId: _cr,
+        conflictResolveStatus: _crs,
+        conflictResolveAutoContinue: _cra,
+        conflictResolveError: _cre,
+        ...rest
+      } = state;
       const nextTarget = ev.payload.targetBranch ?? state.targetBranch;
       return {
         ...rest,
@@ -365,7 +404,15 @@ export function evolveLease(
     }
 
     case 'landing.completed': {
-      const { landing: _l, error: _e, conflictResolveRunId: _cr, ...rest } = state;
+      const {
+        landing: _l,
+        error: _e,
+        conflictResolveRunId: _cr,
+        conflictResolveStatus: _crs,
+        conflictResolveAutoContinue: _cra,
+        conflictResolveError: _cre,
+        ...rest
+      } = state;
       return {
         ...rest,
         status: 'mounted',
@@ -375,7 +422,15 @@ export function evolveLease(
     }
 
     case 'landing.aborted': {
-      const { landing: _l, error: _e, conflictResolveRunId: _cr, ...rest } = state;
+      const {
+        landing: _l,
+        error: _e,
+        conflictResolveRunId: _cr,
+        conflictResolveStatus: _crs,
+        conflictResolveAutoContinue: _cra,
+        conflictResolveError: _cre,
+        ...rest
+      } = state;
       return {
         ...rest,
         status: 'mounted',
@@ -385,12 +440,42 @@ export function evolveLease(
     }
 
     case 'lease.conflict_resolve_started': {
+      const { conflictResolveError: _cre, ...rest } = state;
       return {
-        ...state,
+        ...rest,
         conflictResolveRunId: ev.payload.runId,
+        conflictResolveStatus: 'running',
+        conflictResolveAutoContinue: ev.payload.autoContinue ?? false,
         landing: {
           ...(state.landing ?? { style: 'merge', releaseAfter: false, completedRepos: [] }),
           conflictFiles: ev.payload.conflictFiles,
+        },
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'lease.conflict_resolved': {
+      const { conflictResolveError: _cre, ...rest } = state;
+      return {
+        ...rest,
+        conflictResolveRunId: ev.payload.runId,
+        conflictResolveStatus: 'resolved',
+        conflictResolveAutoContinue: ev.payload.autoContinue,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'lease.conflict_resolve_failed': {
+      return {
+        ...state,
+        conflictResolveRunId: ev.payload.runId,
+        conflictResolveStatus: 'failed',
+        conflictResolveError: ev.payload.error,
+        landing: {
+          ...(state.landing ?? { style: 'merge', releaseAfter: false, completedRepos: [] }),
+          ...(ev.payload.conflictFiles !== undefined ? { conflictFiles: ev.payload.conflictFiles } : {}),
         },
         lastSeq: envelope.seq,
         updatedAtMs: now,
@@ -407,7 +492,15 @@ export function evolveLease(
     }
 
     case 'lease.released': {
-      const { mount: _m, landing: _l, conflictResolveRunId: _cr, ...rest } = state;
+      const {
+        mount: _m,
+        landing: _l,
+        conflictResolveRunId: _cr,
+        conflictResolveStatus: _crs,
+        conflictResolveAutoContinue: _cra,
+        conflictResolveError: _cre,
+        ...rest
+      } = state;
       return {
         ...rest,
         status: 'released',

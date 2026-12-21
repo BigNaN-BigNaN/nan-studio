@@ -72,7 +72,8 @@ export type PlanNodeProposal =
       readonly proposedAtMs: number;
     };
 
-export type PlanNodeMergeStatus = 'idle' | 'queued' | 'merging' | 'merged' | 'conflict';
+export type PlanNodeMergeStatus =
+  'idle' | 'queued' | 'merging' | 'conflict' | 'resolving' | 'resolved' | 'merged';
 
 export type PlanNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join' | 'land';
 
@@ -111,6 +112,8 @@ interface PlanNodeBase {
   readonly mergeStatus?: PlanNodeMergeStatus;
   readonly mergedAtMs?: number;
   readonly mergeConflictFiles?: readonly string[];
+  readonly mergeResolveRunId?: RunId;
+  readonly mergeErrorSummary?: string;
   readonly supersededBy?: PlanNodeId;
   readonly forkedFrom?: PlanNodeId;
   readonly pendingProposal?: PlanNodeProposal;

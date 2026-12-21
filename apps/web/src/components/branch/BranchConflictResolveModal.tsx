@@ -23,6 +23,7 @@ export function filterConflictAgents(entries: readonly AgentCatalogEntry[]): rea
 export interface BranchConflictResolveModalProps {
   readonly open: boolean;
   readonly lease: LeaseSummary;
+  readonly defaultAutoContinue?: boolean;
   readonly onStarted: (result: ResolveLeaseConflictResult) => void;
   readonly onClose: () => void;
 }
@@ -30,12 +31,15 @@ export interface BranchConflictResolveModalProps {
 export function BranchConflictResolveModal({
   open,
   lease,
+  defaultAutoContinue,
   onStarted,
   onClose,
 }: BranchConflictResolveModalProps) {
   const { client, config } = useStudio();
+  const initialAutoContinue = defaultAutoContinue ?? Boolean(lease.targetBranchLocked);
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [promptNote, setPromptNote] = useState('');
+  const [autoContinue, setAutoContinue] = useState<boolean>(initialAutoContinue);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -45,8 +49,9 @@ export function BranchConflictResolveModal({
     if (!open) return;
     setSelectedAgentId('');
     setPromptNote('');
+    setAutoContinue(defaultAutoContinue ?? Boolean(lease.targetBranchLocked));
     setErrorMsg(null);
-  }, [open]);
+  }, [open, defaultAutoContinue, lease.targetBranchLocked]);
 
   useEffect(() => {
     if (!open) return;
@@ -81,6 +86,7 @@ export function BranchConflictResolveModal({
       const res = await client.resolveLeaseConflict(lease.id, {
         ...(selectedAgentId ? { agentId: asAgentId(selectedAgentId) } : {}),
         ...(trimmedNote ? { prompt: trimmedNote } : {}),
+        ...(autoContinue ? { autoContinue: true } : {}),
         seenSeq: lease.lastSeq,
       });
       if (!res.ok) {
@@ -191,8 +197,23 @@ export function BranchConflictResolveModal({
           />
         </label>
 
+        <label className="row" style={{ gap: 8, alignItems: 'center', fontSize: 12.5, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            data-testid="branch-conflict-auto-continue-checkbox"
+            checked={autoContinue}
+            disabled={submitting || !hasEligibleAgent}
+            onChange={(e) => setAutoContinue(e.target.checked)}
+          />
+          <span>
+            解冲突并通过校验后自动继续合入 <span className="mono">{targetBranch}</span>
+          </span>
+        </label>
+
         <div className="muted" style={{ fontSize: 12 }}>
-          将以 auto 权限在 Worktree 内解决冲突并提交；完成后不会自动合入，仍需人工点击「继续合并」。
+          {autoContinue
+            ? `将以 auto 权限在 Worktree 内解决冲突并提交；系统复检无残留冲突标记且校验通过后，将自动继续合入「${targetBranch}」并清理分支。`
+            : '将以 auto 权限在 Worktree 内解决冲突并提交；完成后状态将切为「冲突已解 · 待合入」，需人工点击「继续合并」。'}
         </div>
 
         {errorMsg && (
@@ -212,7 +233,7 @@ export function BranchConflictResolveModal({
             disabled={submitting || !hasEligibleAgent}
             onClick={() => void handleConfirm()}
           >
-            {submitting ? '正在派发...' : '开始解冲突'}
+            {submitting ? '正在派发...' : autoContinue ? '开始解冲突并合入' : '开始解冲突'}
           </button>
         </div>
       </div>

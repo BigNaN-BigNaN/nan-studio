@@ -403,6 +403,10 @@ export function BranchDiffModal({
             </span>
             {items.map((item) => {
               const active = activeItem?.lease.id === item.lease.id;
+              const isConflict = item.lease.status === 'conflict';
+              const isBlocked = item.lease.status === 'blocked';
+              const isResolving = isConflict && item.lease.conflictResolveStatus === 'running';
+              const isResolved = isConflict && item.lease.conflictResolveStatus === 'resolved';
               return (
                 <button
                   key={item.lease.id}
@@ -411,6 +415,18 @@ export function BranchDiffModal({
                   className={`node-conv-step-pill ${active ? 'active' : ''}`}
                   onClick={() => setSelectedLeaseId(item.lease.id)}
                 >
+                  {isConflict && (
+                    <span
+                      className={`branch-switch-dot ${isResolved ? 'resolved' : isResolving ? 'resolving' : 'conflict'}`}
+                      title={isResolved ? '冲突已解·待合入' : isResolving ? 'AI 解冲突中' : '存在合入冲突'}
+                    />
+                  )}
+                  {isBlocked && (
+                    <span
+                      className="branch-switch-dot blocked"
+                      title={item.lease.blockedError?.message ?? '合并受阻'}
+                    />
+                  )}
                   <span className="mono">{item.lease.branchName ?? '工作分支'}</span>
                   <span className="muted">({item.label})</span>
                 </button>
