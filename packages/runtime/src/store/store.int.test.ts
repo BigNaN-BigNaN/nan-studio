@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AnyEnvelope, PlanEventEnvelope } from '@nan-studio/protocol';
+import type { AnyEnvelope, PlanCanvasSidecarState, PlanEventEnvelope } from '@nan-studio/protocol';
 import {
   asEventId,
+  asPlanId,
   asStreamId,
   asTurnId,
   asWorkId,
@@ -17,6 +18,7 @@ import { NodeSqliteDriver } from '../sqlite/driver.js';
 import { FsBlobStore } from '../store/blob-store.js';
 import { SqliteEventStore } from '../store/event-store.js';
 import { ExclusiveFileLock } from '../store/lock.js';
+import { FsPlanCanvasSidecarStore } from '../store/plan-canvas-sidecar-store.js';
 import { ProcessRegistry } from '../store/process-registry.js';
 import { JsonlStreamStore } from '../store/stream-store.js';
 
@@ -404,5 +406,97 @@ describe('runtime persistence & recovery (T2)', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('persists, updates, deletes, and guards PlanCanvasSidecarState in FsPlanCanvasSidecarStore', () => {
+    const dir = makeTempDir();
+    const store = new FsPlanCanvasSidecarStore(dir);
+    const planId = asPlanId('plan-sidecar-1');
+
+    const emptyRead = store.read(planId);
+    expect(emptyRead).toEqual({ ok: true, value: null });
+
+    const sample: PlanCanvasSidecarState = {
+      schemaVersion: 1,
+      areas: [
+        {
+          id: 'area-1',
+          title: 'Core Area',
+          color: 'blue',
+          x: 40,
+          y: 60,
+          width: 420,
+          height: 300,
+          collapsed: false,
+        },
+      ],
+      stickies: [
+        {
+          id: 'sticky-1',
+          areaId: 'area-1',
+          x: 80,
+          y: 120,
+          width: 220,
+          height: 140,
+          color: 'yellow',
+          tag: 'note',
+          text: 'Keep sidecar separate from FlowIR',
+        },
+      ],
+      strokes: [
+        {
+          id: 'stroke-1',
+          ownerType: 'area',
+          ownerId: 'area-1',
+          color: '#2563eb',
+          points: [
+            [10, 20],
+            [35, 45],
+          ],
+        },
+      ],
+      workOverrides: {
+        'node-1': { width: 320, height: 180, collapsed: false, areaId: 'area-1' },
+      },
+    };
+
+    const write1 = store.write(planId, sample);
+    expect(write1).toEqual({ ok: true, value: sample });
+    expect(store.read(planId)).toEqual({ ok: true, value: sample });
+
+    const updated: PlanCanvasSidecarState = {
+      ...sample,
+      workOverrides: {
+        'node-1': { collapsed: true, areaId: null },
+      },
+    };
+    expect(store.write(planId, updated)).toEqual({ ok: true, value: updated });
+    expect(store.read(planId)).toEqual({ ok: true, value: updated });
+
+    const sidecarsDir = join(dir, 'plan-canvas-sidecars');
+    expect(readdirSync(sidecarsDir).filter((f) => f.includes('.tmp-'))).toEqual([]);
+
+    // Traversal-like planId stays safely inside sidecarsDir
+    const traversalId = asPlanId('../escape/attempt');
+    expect(store.write(traversalId, sample).ok).toBe(true);
+    expect(existsSync(join(dir, 'escape', 'attempt.json'))).toBe(false);
+    expect(store.read(traversalId)).toEqual({ ok: true, value: sample });
+
+    // Empty planId is rejected
+    expect(store.read(asPlanId('')).ok).toBe(false);
+    expect(store.write(asPlanId(''), sample).ok).toBe(false);
+
+    // Corrupted JSON file returns STORE_UNAVAILABLE
+    writeFileSync(join(sidecarsDir, `${planId}.json`), '{broken-json', 'utf8');
+    const corruptRes = store.read(planId);
+    expect(corruptRes.ok).toBe(false);
+    if (!corruptRes.ok) {
+      expect(corruptRes.error.code).toBe('STORE_UNAVAILABLE');
+    }
+
+    // Delete removes sidecar and is idempotent
+    expect(store.delete(planId)).toEqual({ ok: true, value: undefined });
+    expect(store.read(planId)).toEqual({ ok: true, value: null });
+    expect(store.delete(planId)).toEqual({ ok: true, value: undefined });
   });
 });

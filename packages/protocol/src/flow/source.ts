@@ -1,3 +1,4 @@
+import type { StageExecutionMode } from '../config/stage-contract.js';
 import type { EdgeId, NodeId } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
 import type { PlanNodeExecutionMode } from '../plan/state.js';
@@ -8,6 +9,7 @@ export type LinearStep =
       readonly kind: 'task';
       readonly id?: NodeId;
       readonly name: string;
+      readonly mode?: StageExecutionMode;
       readonly executor: ExecutorSpec;
       readonly onInterrupt?: 'fail' | 'resume' | 'rerun';
       readonly session?: SessionSpec;
@@ -72,6 +74,7 @@ export interface FlowSourceNode {
   readonly kind: 'start' | 'end' | 'task' | 'gate' | 'branch' | 'fork' | 'join';
   readonly name: string;
   readonly stageId?: string;
+  readonly mode?: StageExecutionMode;
   readonly executor?: ExecutorSpec;
   readonly delivery?: boolean;
   readonly contextFrom?: readonly string[];

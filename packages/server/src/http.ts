@@ -36,6 +36,7 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  createEmptyCanvasSidecar,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   IMAGE_LIMITS,
   makeError,
@@ -51,6 +52,7 @@ import {
   type DefaultWorkspaceOps,
   ensureWorkspaceNsDir,
   type FsBlobStore,
+  type FsPlanCanvasSidecarStore,
   inspectCliAssetSync,
   isExternalCliEngine,
   type JsonlStreamStore,
@@ -85,6 +87,7 @@ import {
   federatedCommandSchema,
   hubJoinSchema,
   orphanGcBodySchema,
+  planCanvasSidecarStateSchema,
   putConfigBodySchema,
   resolveLeaseConflictBodySchema,
   validateConfigBodySchema,
@@ -232,6 +235,7 @@ export interface StudioHttpDeps {
   readonly configManager: ConfigManager;
   readonly eventStore: SqliteEventStore;
   readonly blobs: FsBlobStore;
+  readonly planCanvasSidecars: FsPlanCanvasSidecarStore;
   readonly streamStore: JsonlStreamStore;
   readonly processes: ProcessRegistry;
   readonly workspaceOps: DefaultWorkspaceOps;
@@ -794,8 +798,74 @@ export class StudioHttpServer {
         return;
       }
       const r = await this.deps.engine.client.deletePlan(pid);
+      if (r.ok) {
+        this.deps.planCanvasSidecars.delete(pid);
+      }
       this.deps.onAuditLog({ kind: 'plan.delete', planId: pid, ok: r.ok, by: subject.subjectId });
       sendResult(res, r);
+      return;
+    }
+
+    const planCanvasSidecarMatch = /^\/api\/plans\/([^/]+)\/canvas-sidecar$/.exec(path);
+    if (planCanvasSidecarMatch && (method === 'GET' || method === 'PUT')) {
+      let rawPlanId: string;
+      try {
+        rawPlanId = decodeURIComponent(planCanvasSidecarMatch[1]!);
+      } catch {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid planId encoding'));
+        return;
+      }
+      if (!rawPlanId) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId'));
+        return;
+      }
+      const pid = asPlanId(rawPlanId);
+      if (method === 'GET') {
+        const planRes = await this.deps.engine.client.getPlan(pid);
+        if (!planRes.ok) {
+          sendResult(res, planRes);
+          return;
+        }
+        const readRes = this.deps.planCanvasSidecars.read(pid);
+        if (!readRes.ok) {
+          sendResult(res, readRes);
+          return;
+        }
+        sendJson(res, 200, readRes.value ?? createEmptyCanvasSidecar());
+        return;
+      }
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权保存规划画布侧车状态'));
+        return;
+      }
+      const planRes = await this.deps.engine.client.getPlan(pid);
+      if (!planRes.ok) {
+        sendResult(res, planRes);
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = planCanvasSidecarStateSchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            'Invalid plan canvas sidecar payload',
+            parsed.error.issues as never,
+          ),
+        );
+        return;
+      }
+      const writeRes = this.deps.planCanvasSidecars.write(pid, parsed.data);
+      this.deps.onAuditLog({
+        kind: 'plan.canvas_sidecar.save',
+        planId: pid,
+        ok: writeRes.ok,
+        by: subject.subjectId,
+      });
+      sendResult(res, writeRes);
       return;
     }
 

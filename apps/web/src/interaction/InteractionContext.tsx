@@ -495,6 +495,8 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
           codeBlockText,
           isEditable,
           editableElement: editableEl,
+          clientX: x,
+          clientY: y,
         };
         for (const provider of contextProvidersRef.current.values()) {
           const provided = provider(req);

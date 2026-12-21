@@ -12,6 +12,7 @@ const EXECUTED_NODE_STATUSES: ReadonlySet<NodeState['status']> = new Set([
   'completed',
   'running',
   'awaiting',
+  'coworking',
   'failed',
 ]);
 

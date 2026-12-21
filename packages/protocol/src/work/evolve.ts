@@ -49,19 +49,58 @@ export function deriveWorkStatus(
   const values = Object.values(nodes);
   if (values.some((n) => n.status === 'failed')) return 'failed';
   if (values.some((n) => n.status === 'awaiting')) return 'awaiting_approval';
-  if (values.some((n) => n.status === 'running' || n.status === 'queued')) return 'running';
+  if (values.some((n) => n.status === 'running' || n.status === 'queued' || n.status === 'coworking')) {
+    return 'running';
+  }
   return 'running';
 }
 
 function getCauseForNode(node: NodeState): StartCause {
   if (
-    (node.status === 'running' || node.status === 'awaiting' || node.status === 'failed') &&
+    (node.status === 'running' ||
+      node.status === 'awaiting' ||
+      node.status === 'coworking' ||
+      node.status === 'failed') &&
     node.cause !== undefined
   ) {
     return node.cause;
   }
   const last = node.history[node.history.length - 1];
   return last ? last.cause : 'initial';
+}
+
+function archiveAndResetNode(
+  cur: NodeState,
+  now: number,
+  rejectInfo?: { readonly reason?: string; readonly targetNodeId: NodeId },
+): NodeState {
+  const startedAtMs =
+    cur.status === 'running' || cur.status === 'awaiting' || cur.status === 'coworking'
+      ? cur.startedAtMs
+      : now;
+  const turnId =
+    cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking' ? cur.turnId : null;
+  const runId =
+    cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking' ? cur.runId : null;
+  const rec: AttemptRecord = {
+    attempt: cur.attempt,
+    turnId,
+    runId,
+    startedAtMs,
+    endedAtMs: now,
+    result: rejectInfo ? 'rejected' : 'reset',
+    cause: getCauseForNode(cur),
+    ...(rejectInfo && rejectInfo.reason !== undefined
+      ? { rejection: { reason: rejectInfo.reason, targetNodeId: rejectInfo.targetNodeId } }
+      : {}),
+  };
+  return {
+    id: cur.id,
+    attempt: cur.attempt,
+    history: [...cur.history, rec],
+    stale: false,
+    status: 'pending',
+  };
 }
 
 export function evolveWork(
@@ -205,13 +244,129 @@ export function evolveWork(
       };
     }
 
+    case 'node.coworking': {
+      const p = ev.payload;
+      const cur = state.nodes[p.nodeId];
+      if (!cur) return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
+      const startedAtMs = cur.status === 'running' || cur.status === 'coworking' ? cur.startedAtMs : now;
+      const nextOutput =
+        p.output !== undefined ? p.output : cur.status === 'coworking' ? cur.output : undefined;
+      const nextNodes: Record<NodeId, NodeState> = {
+        ...state.nodes,
+        [p.nodeId]: {
+          id: cur.id,
+          attempt: p.attempt,
+          history: cur.history,
+          stale: false,
+          status: 'coworking',
+          turnId: p.turnId,
+          runId: p.runId,
+          startedAtMs,
+          cause: getCauseForNode(cur),
+          ...(nextOutput !== undefined ? { output: nextOutput } : {}),
+        },
+      };
+      let writes = state.blackboard.writes;
+      if (p.writes && p.writes.length > 0) {
+        const added: BlackboardWrite[] = p.writes.map((w) => ({
+          seq: envelope.seq,
+          name: w.name,
+          value: w.value,
+          by: { nodeId: p.nodeId, attempt: p.attempt },
+          voided: false,
+        }));
+        writes = [...writes, ...added];
+      }
+      const nextStatus = deriveWorkStatus('running', nextNodes);
+      return {
+        ...state,
+        nodes: nextNodes,
+        blackboard: {
+          writes,
+          ...(state.blackboard.lockedSeq !== undefined ? { lockedSeq: state.blackboard.lockedSeq } : {}),
+        },
+        status: nextStatus,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
+      };
+    }
+
+    case 'node.cowork_signed_off': {
+      return {
+        ...state,
+        blackboard: {
+          ...state.blackboard,
+          lockedSeq: ev.payload.lockedSeq,
+        },
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'work.stage_appended': {
+      const p = ev.payload;
+      const nextNodes: Record<NodeId, NodeState> = { ...state.nodes };
+      for (const nid of p.resetNodeIds ?? []) {
+        const cur = nextNodes[nid];
+        if (!cur || cur.status === 'pending') continue;
+        nextNodes[nid] = archiveAndResetNode(cur, now);
+      }
+      nextNodes[p.node.id] = {
+        id: p.node.id,
+        attempt: 0,
+        history: [],
+        stale: false,
+        status: 'pending',
+      };
+      const nextStatus = deriveWorkStatus(state.status === 'draft' ? 'draft' : 'running', nextNodes);
+      return {
+        ...state,
+        plan: p.plan,
+        nodes: nextNodes,
+        ...(p.agent
+          ? {
+              definitions: {
+                ...state.definitions,
+                agents: { ...state.definitions.agents, [p.agent.id]: p.agent },
+              },
+            }
+          : {}),
+        ...(p.workspaceBinding
+          ? {
+              workspaces: {
+                ...state.workspaces,
+                [p.workspaceBinding.workspaceId]: p.workspaceBinding.binding,
+              },
+            }
+          : {}),
+        status: nextStatus,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
+      };
+    }
+
     case 'node.completed': {
       const p = ev.payload;
       const cur = state.nodes[p.nodeId];
       if (!cur) return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
-      const startedAtMs = cur.status === 'running' || cur.status === 'awaiting' ? cur.startedAtMs : now;
-      const turnId = p.turnId !== undefined ? p.turnId : cur.status === 'running' ? cur.turnId : null;
-      const runId = p.runId !== undefined ? p.runId : cur.status === 'running' ? cur.runId : null;
+      const startedAtMs =
+        cur.status === 'running' || cur.status === 'awaiting' || cur.status === 'coworking'
+          ? cur.startedAtMs
+          : now;
+      const turnId =
+        p.turnId !== undefined
+          ? p.turnId
+          : cur.status === 'running' || cur.status === 'coworking'
+            ? cur.turnId
+            : null;
+      const runId =
+        p.runId !== undefined
+          ? p.runId
+          : cur.status === 'running' || cur.status === 'coworking'
+            ? cur.runId
+            : null;
       const rec: AttemptRecord = {
         attempt: p.attempt,
         turnId,
@@ -252,7 +407,10 @@ export function evolveWork(
       return {
         ...state,
         nodes: nextNodes,
-        blackboard: { writes },
+        blackboard: {
+          writes,
+          ...(state.blackboard.lockedSeq !== undefined ? { lockedSeq: state.blackboard.lockedSeq } : {}),
+        },
         status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
@@ -413,29 +571,17 @@ export function evolveWork(
       for (const nid of p.resetNodeIds) {
         const cur = nextNodes[nid];
         if (!cur || cur.status === 'pending') continue;
-        const startedAtMs = cur.status === 'running' || cur.status === 'awaiting' ? cur.startedAtMs : now;
-        const turnId = cur.status === 'running' || cur.status === 'failed' ? cur.turnId : null;
-        const runId = cur.status === 'running' || cur.status === 'failed' ? cur.runId : null;
         const isSourceGate = nid === p.sourceNodeId && p.kind === 'reject';
-        const rec: AttemptRecord = {
-          attempt: cur.attempt,
-          turnId,
-          runId,
-          startedAtMs,
-          endedAtMs: now,
-          result: isSourceGate ? 'rejected' : 'reset',
-          cause: getCauseForNode(cur),
-          ...(isSourceGate && p.reason !== undefined
-            ? { rejection: { reason: p.reason, targetNodeId: p.targetNodeId } }
-            : {}),
-        };
-        nextNodes[nid] = {
-          id: cur.id,
-          attempt: cur.attempt,
-          history: [...cur.history, rec],
-          stale: false,
-          status: 'pending',
-        };
+        nextNodes[nid] = archiveAndResetNode(
+          cur,
+          now,
+          isSourceGate
+            ? {
+                targetNodeId: p.targetNodeId,
+                ...(p.reason !== undefined ? { reason: p.reason } : {}),
+              }
+            : undefined,
+        );
       }
 
       const nextLoopCounters: Record<EdgeId, number> = { ...state.loopCounters };
@@ -500,7 +646,10 @@ export function evolveWork(
       };
       return {
         ...state,
-        blackboard: { writes: [...state.blackboard.writes, write] },
+        blackboard: {
+          writes: [...state.blackboard.writes, write],
+          ...(state.blackboard.lockedSeq !== undefined ? { lockedSeq: state.blackboard.lockedSeq } : {}),
+        },
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
@@ -573,9 +722,18 @@ export function evolveWork(
       for (const nid of p.cancelledNodeIds) {
         const cur = nextNodes[nid];
         if (!cur) continue;
-        const startedAtMs = cur.status === 'running' || cur.status === 'awaiting' ? cur.startedAtMs : now;
-        const turnId = cur.status === 'running' || cur.status === 'failed' ? cur.turnId : null;
-        const runId = cur.status === 'running' || cur.status === 'failed' ? cur.runId : null;
+        const startedAtMs =
+          cur.status === 'running' || cur.status === 'awaiting' || cur.status === 'coworking'
+            ? cur.startedAtMs
+            : now;
+        const turnId =
+          cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking'
+            ? cur.turnId
+            : null;
+        const runId =
+          cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking'
+            ? cur.runId
+            : null;
         const rec: AttemptRecord = {
           attempt: cur.attempt,
           turnId,

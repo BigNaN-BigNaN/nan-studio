@@ -90,6 +90,7 @@ export interface PreprocessedRunSend {
   readonly inputRef?: BlobRef;
   readonly model?: string;
   readonly permission?: PermissionPolicy;
+  readonly turnOrigin?: TurnOrigin;
   readonly drive?: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'>;
 }
 
@@ -286,7 +287,7 @@ export const runDecider: Decider<
                 payload: {
                   turnId,
                   index: state.turns.length + 1,
-                  origin: { kind: 'chat' },
+                  origin: pre.turnOrigin ?? { kind: 'chat' },
                   session,
                   model: pre.model ?? 'default',
                   permission: pre.permission ?? { mode: 'read_only' },

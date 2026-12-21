@@ -1,3 +1,4 @@
+import type { StageExecutionMode } from '../config/stage-contract.js';
 import type { AgentRef, EdgeId, NodeId, WorkspaceId } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
 import type { EngineCapabilities, EngineId, PermissionPolicy } from '../run/state.js';
@@ -46,7 +47,7 @@ export type ExecutorSpec =
     };
 
 export interface SessionSpec {
-  readonly firstRun?: 'new' | { readonly continueFrom: NodeId };
+  readonly firstRun?: 'new' | 'continue_agent' | { readonly continueFrom: NodeId };
   readonly onRestart?: 'continue' | 'new';
 }
 
@@ -60,6 +61,7 @@ export interface FlowNode {
   readonly kind: NodeKind;
   readonly name: string;
   readonly stageId?: string;
+  readonly mode?: StageExecutionMode;
   readonly executor?: ExecutorSpec;
   readonly delivery?: boolean;
   readonly inputs?: Readonly<Record<string, BindingRef>>;

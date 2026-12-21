@@ -24,6 +24,14 @@ function makeNodeState(
         startedAtMs: 1000,
         context: { form: 'both', rejectTargets: [] },
       };
+    case 'coworking':
+      return {
+        ...base,
+        status: 'coworking',
+        turnId: asTurnId(`turn_${id}`),
+        runId: null,
+        startedAtMs: 1000,
+      };
     case 'completed':
       return {
         ...base,

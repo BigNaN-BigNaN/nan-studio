@@ -1,9 +1,14 @@
 import type {
+  AgentRef,
   Attachment,
+  EdgeId,
   EventEnvelope,
+  ExecutorSpec,
   FileVersionRef,
+  FlowEdge,
   FlowIR,
   FlowNode,
+  FrozenAgent,
   JsonValue,
   LeaseId,
   LockBucketId,
@@ -16,6 +21,8 @@ import type {
   Result,
   RunId,
   RunNodeInput,
+  SessionSpec,
+  StageExecutionMode,
   StartCause,
   StudioError,
   TurnId,
@@ -39,6 +46,7 @@ import {
   normalizeTaskTitle,
   ok,
 } from '@nan-studio/protocol';
+import { computeForkScopes, computeResetCandidates } from '../flow/dominance.js';
 import { evalExpr, resolveBindingValue } from '../flow/expr.js';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
 
@@ -56,8 +64,35 @@ export interface PreprocessedWorkCreate {
   readonly workspaces?: Readonly<Record<WorkspaceId, WorkWorkspaceBinding>>;
 }
 
+export interface PreprocessedWorkStageAppend {
+  readonly type: 'work.stage_append';
+  readonly workId: WorkId;
+  readonly nodeId?: NodeId;
+  readonly name: string;
+  readonly stageId?: string;
+  readonly mode?: StageExecutionMode;
+  readonly agentRef?: AgentRef;
+  readonly prompt?: string;
+  readonly executor?: ExecutorSpec;
+  readonly afterNodeId?: NodeId;
+  readonly beforeNodeId?: NodeId;
+  readonly session?: SessionSpec;
+  readonly workspace?: WorkspaceId;
+  readonly autoMount?: boolean;
+  readonly locks?: readonly string[];
+  readonly seenSeq?: number;
+  readonly frozenAgent?: FrozenAgent;
+  readonly workspaceBinding?: {
+    readonly workspaceId: WorkspaceId;
+    readonly binding: WorkWorkspaceBinding;
+  };
+}
+
 export type WorkCommandInput =
-  Exclude<WorkCommand, { readonly type: 'work.create' }> | PreprocessedWorkCreate | WorkCommand;
+  | Exclude<WorkCommand, { readonly type: 'work.create' | 'work.stage_append' }>
+  | PreprocessedWorkCreate
+  | PreprocessedWorkStageAppend
+  | WorkCommand;
 
 export type WorkSignal =
   | {
@@ -181,12 +216,59 @@ function makeEnvelope<E extends WorkEvent>(
 function getLatestValidRunId(state: WorkState, nodeId: NodeId): RunId | null {
   const ns = state.nodes[nodeId];
   if (!ns) return null;
-  if (ns.status === 'running' && ns.runId) return ns.runId;
+  if ((ns.status === 'running' || ns.status === 'coworking') && ns.runId) return ns.runId;
   for (let i = ns.history.length - 1; i >= 0; i--) {
     const h = ns.history[i];
     if (h?.runId) return h.runId;
   }
   return null;
+}
+
+function getLatestValidRunIdForAgent(
+  state: WorkState,
+  agentRef: AgentRef,
+  excludeNodeId?: NodeId,
+): RunId | null {
+  let bestRunId: RunId | null = null;
+  let bestAtMs = -1;
+  let bestOrder = -1;
+  let bestAttempt = -1;
+
+  for (let idx = 0; idx < state.plan.nodes.length; idx++) {
+    const n = state.plan.nodes[idx]!;
+    if (n.id === excludeNodeId) continue;
+    if (n.kind !== 'task' || n.executor?.kind !== 'agent' || n.executor.agentRef !== agentRef) {
+      continue;
+    }
+    const ns = state.nodes[n.id];
+    if (!ns) continue;
+
+    if ((ns.status === 'running' || ns.status === 'coworking') && ns.runId) {
+      if (
+        ns.startedAtMs > bestAtMs ||
+        (ns.startedAtMs === bestAtMs && (idx > bestOrder || (idx === bestOrder && ns.attempt > bestAttempt)))
+      ) {
+        bestRunId = ns.runId;
+        bestAtMs = ns.startedAtMs;
+        bestOrder = idx;
+        bestAttempt = ns.attempt;
+      }
+    }
+
+    for (const h of ns.history) {
+      if (!h.runId) continue;
+      if (
+        h.endedAtMs > bestAtMs ||
+        (h.endedAtMs === bestAtMs && (idx > bestOrder || (idx === bestOrder && h.attempt > bestAttempt)))
+      ) {
+        bestRunId = h.runId;
+        bestAtMs = h.endedAtMs;
+        bestOrder = idx;
+        bestAttempt = h.attempt;
+      }
+    }
+  }
+  return bestRunId;
 }
 
 export function resolveSessionTarget(
@@ -200,6 +282,11 @@ export function resolveSessionTarget(
   }
   const spec = node.session;
   if (cause === 'initial') {
+    if (spec?.firstRun === 'continue_agent') {
+      const prior = getLatestValidRunIdForAgent(state, node.executor.agentRef, node.id);
+      if (prior) return { runId: prior, mode: 'continue' };
+      return { runId: ctx.newId('run'), mode: 'new', reason: 'no_prior_run' };
+    }
     if (spec?.firstRun && typeof spec.firstRun === 'object') {
       const prior = getLatestValidRunId(state, spec.firstRun.continueFrom);
       if (prior) return { runId: prior, mode: 'continue' };
@@ -213,6 +300,10 @@ export function resolveSessionTarget(
   }
   const selfPrior = getLatestValidRunId(state, node.id);
   if (selfPrior) return { runId: selfPrior, mode: 'continue' };
+  if (spec?.firstRun === 'continue_agent') {
+    const agentPrior = getLatestValidRunIdForAgent(state, node.executor.agentRef, node.id);
+    if (agentPrior) return { runId: agentPrior, mode: 'continue' };
+  }
   if (spec?.firstRun && typeof spec.firstRun === 'object') {
     const upstreamPrior = getLatestValidRunId(state, spec.firstRun.continueFrom);
     if (upstreamPrior) return { runId: upstreamPrior, mode: 'continue' };
@@ -586,7 +677,11 @@ function advanceFlow(
   );
   const anyActive = Object.values(cur.nodes).some(
     (n) =>
-      n.status === 'running' || n.status === 'queued' || n.status === 'awaiting' || n.status === 'failed',
+      n.status === 'running' ||
+      n.status === 'queued' ||
+      n.status === 'awaiting' ||
+      n.status === 'coworking' ||
+      n.status === 'failed',
   );
   if (anyEndCompleted && !anyActive && cur.status !== 'completed' && cur.status !== 'cancelled') {
     const wEv = makeEnvelope(cur, seq++, { type: 'work.completed', payload: {} }, ctx);
@@ -594,7 +689,17 @@ function advanceFlow(
     eventsOut.push(wEv);
   }
 
-  // Release serial locks if no running or queued nodes remain
+  return releaseSerialLocksIfIdle(cur, seq, ctx, eventsOut);
+}
+
+function releaseSerialLocksIfIdle(
+  initialState: WorkState,
+  startSeq: number,
+  ctx: DecideContext,
+  eventsOut: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[],
+): WorkState {
+  let cur = initialState;
+  let seq = startSeq;
   const stillRunningOrQueued = Object.values(cur.nodes).some(
     (n) => n.status === 'running' || n.status === 'queued',
   );
@@ -612,7 +717,6 @@ function advanceFlow(
       }
     }
   }
-
   return cur;
 }
 
@@ -692,6 +796,225 @@ function collectDownstream(plan: FlowIR, startNodeId: NodeId): readonly NodeId[]
     }
   }
   return out;
+}
+
+function buildStageAppendPlan(
+  state: WorkState,
+  cmd: PreprocessedWorkStageAppend,
+  ctx: DecideContext,
+): Result<
+  {
+    readonly newNode: FlowNode;
+    readonly nextPlan: FlowIR;
+    readonly resetNodeIds: readonly NodeId[];
+  },
+  StudioError
+> {
+  if (cmd.seenSeq !== undefined && cmd.seenSeq !== state.lastSeq) {
+    return err(
+      makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}, current is ${state.lastSeq}`, {
+        seenSeq: state.lastSeq,
+      }),
+    );
+  }
+  const trimmedName = cmd.name.trim();
+  if (!trimmedName) {
+    return err(makeError('INVALID_COMMAND_PAYLOAD', 'Stage name cannot be empty'));
+  }
+
+  const executor: ExecutorSpec | undefined =
+    cmd.executor ??
+    (cmd.agentRef
+      ? {
+          kind: 'agent',
+          agentRef: cmd.agentRef,
+          prompt: { template: cmd.prompt?.trim() || '{{work.goal}}' },
+        }
+      : undefined);
+  if (!executor) {
+    return err(makeError('INVALID_COMMAND_PAYLOAD', 'work.stage_append requires executor or agentRef'));
+  }
+
+  const newNodeId = cmd.nodeId ?? ctx.newId('node');
+  if (state.plan.nodes.some((n) => n.id === newNodeId) || state.nodes[newNodeId]) {
+    return err(makeError('INVALID_COMMAND_PAYLOAD', `Node "${newNodeId}" already exists`));
+  }
+
+  const forwardEdges = state.plan.edges.filter((e) => !e.back);
+  let targetIds: NodeId[] = [];
+  let spliceEdgeIds: Set<EdgeId> = new Set();
+  let insertedNewEdges: FlowEdge[] = [];
+  let anchorInsertBeforeId: NodeId | undefined;
+  let anchorInsertAfterId: NodeId | undefined;
+  let prevTaskId: NodeId | undefined;
+
+  if (cmd.afterNodeId && cmd.beforeNodeId) {
+    if (cmd.afterNodeId === cmd.beforeNodeId) {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', 'afterNodeId and beforeNodeId cannot be identical'));
+    }
+    const afterDef = state.plan.nodes.find((n) => n.id === cmd.afterNodeId);
+    const beforeDef = state.plan.nodes.find((n) => n.id === cmd.beforeNodeId);
+    if (!afterDef) return err(makeError('NODE_NOT_FOUND', `Node "${cmd.afterNodeId}" not found`));
+    if (!beforeDef) return err(makeError('NODE_NOT_FOUND', `Node "${cmd.beforeNodeId}" not found`));
+    if (afterDef.kind === 'end' || beforeDef.kind === 'start') {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', 'Cannot append stage after end or before start'));
+    }
+    const matching = forwardEdges.filter((e) => e.from === cmd.afterNodeId && e.to === cmd.beforeNodeId);
+    if (matching.length === 0) {
+      return err(
+        makeError(
+          'INVALID_COMMAND_PAYLOAD',
+          `No forward edge from "${cmd.afterNodeId}" to "${cmd.beforeNodeId}"`,
+        ),
+      );
+    }
+    spliceEdgeIds = new Set(matching.map((e) => e.id));
+    targetIds = [cmd.beforeNodeId];
+    insertedNewEdges = [{ id: ctx.newId('edge'), from: newNodeId, to: cmd.beforeNodeId }];
+    anchorInsertBeforeId = cmd.beforeNodeId;
+    if (afterDef.kind === 'task') prevTaskId = afterDef.id;
+  } else if (cmd.afterNodeId) {
+    const afterDef = state.plan.nodes.find((n) => n.id === cmd.afterNodeId);
+    if (!afterDef) return err(makeError('NODE_NOT_FOUND', `Node "${cmd.afterNodeId}" not found`));
+    if (afterDef.kind === 'end') {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', 'Cannot append stage after end node'));
+    }
+    const outEdges = forwardEdges.filter((e) => e.from === cmd.afterNodeId);
+    if (outEdges.length === 0) {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', `Node "${cmd.afterNodeId}" has no outgoing edge`));
+    }
+    if (outEdges.length > 1) {
+      return err(
+        makeError(
+          'INVALID_COMMAND_PAYLOAD',
+          `Node "${cmd.afterNodeId}" has multiple outgoing edges; specify beforeNodeId`,
+        ),
+      );
+    }
+    const outEdge = outEdges[0]!;
+    spliceEdgeIds = new Set([outEdge.id]);
+    targetIds = [outEdge.to];
+    insertedNewEdges = [{ id: ctx.newId('edge'), from: newNodeId, to: outEdge.to }];
+    anchorInsertAfterId = afterDef.id;
+    if (afterDef.kind === 'task') prevTaskId = afterDef.id;
+  } else {
+    let beforeId = cmd.beforeNodeId;
+    if (!beforeId) {
+      const ends = state.plan.nodes.filter((n) => n.kind === 'end');
+      if (ends.length !== 1) {
+        return err(
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            'Cannot infer append target without unique end node; specify afterNodeId or beforeNodeId',
+          ),
+        );
+      }
+      beforeId = ends[0]!.id;
+    }
+    const beforeDef = state.plan.nodes.find((n) => n.id === beforeId);
+    if (!beforeDef) return err(makeError('NODE_NOT_FOUND', `Node "${beforeId}" not found`));
+    if (beforeDef.kind === 'start' || beforeDef.kind === 'join') {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', `Cannot append stage before "${beforeDef.kind}" node`));
+    }
+    const inEdges = forwardEdges.filter((e) => e.to === beforeId);
+    if (inEdges.length === 0) {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', `Node "${beforeId}" has no incoming forward edge`));
+    }
+    spliceEdgeIds = new Set(inEdges.map((e) => e.id));
+    targetIds = [beforeId];
+    insertedNewEdges = [{ id: ctx.newId('edge'), from: newNodeId, to: beforeId }];
+    anchorInsertBeforeId = beforeId;
+    if (inEdges.length === 1) {
+      const pred = state.plan.nodes.find((n) => n.id === inEdges[0]!.from);
+      if (pred?.kind === 'task') prevTaskId = pred.id;
+    }
+  }
+
+  const downstreamSet = new Set<NodeId>();
+  for (const tid of targetIds) {
+    downstreamSet.add(tid);
+    for (const d of collectDownstream(state.plan, tid)) {
+      downstreamSet.add(d);
+    }
+  }
+  for (const nid of downstreamSet) {
+    const ns = state.nodes[nid];
+    if (ns && (ns.status === 'running' || ns.status === 'queued')) {
+      return err(
+        makeError(
+          'INVALID_STATE_TRANSITION',
+          `Cannot append stage upstream of active node "${nid}" (${ns.status})`,
+        ),
+      );
+    }
+  }
+
+  const resetNodeIds: NodeId[] = [];
+  for (const n of state.plan.nodes) {
+    if (!downstreamSet.has(n.id)) continue;
+    const ns = state.nodes[n.id];
+    if (ns && ns.status !== 'pending') {
+      resetNodeIds.push(n.id);
+    }
+  }
+
+  const defaultWs =
+    cmd.workspace ?? state.workspaceId ?? (Object.keys(state.workspaces)[0] as WorkspaceId | undefined);
+  const session: SessionSpec | undefined =
+    cmd.session ??
+    (executor.kind === 'agent' ? { firstRun: 'continue_agent', onRestart: 'continue' } : undefined);
+  const newNode: FlowNode = {
+    id: newNodeId,
+    kind: 'task',
+    name: trimmedName,
+    ...(cmd.stageId !== undefined ? { stageId: cmd.stageId } : {}),
+    ...(cmd.mode !== undefined ? { mode: cmd.mode } : {}),
+    executor,
+    ...(prevTaskId !== undefined ? { inputs: { previous: `nodes.${prevTaskId}.output?` } } : {}),
+    onInterrupt: 'fail',
+    ...(session !== undefined ? { session } : {}),
+    ...(defaultWs !== undefined ? { workspace: defaultWs } : {}),
+    ...(cmd.autoMount !== undefined ? { autoMount: cmd.autoMount } : {}),
+    ...(cmd.locks && cmd.locks.length > 0 ? { locks: cmd.locks } : {}),
+  };
+
+  const updatedNodes: FlowNode[] = [];
+  let inserted = false;
+  for (const n of state.plan.nodes) {
+    if (!inserted && anchorInsertBeforeId && n.id === anchorInsertBeforeId) {
+      updatedNodes.push(newNode);
+      inserted = true;
+    }
+    updatedNodes.push(n);
+    if (!inserted && anchorInsertAfterId && n.id === anchorInsertAfterId) {
+      updatedNodes.push(newNode);
+      inserted = true;
+    }
+  }
+  if (!inserted) updatedNodes.push(newNode);
+
+  const rewiredEdges = state.plan.edges.map((e) => (spliceEdgeIds.has(e.id) ? { ...e, to: newNodeId } : e));
+  const rawEdges = [...rewiredEdges, ...insertedNewEdges];
+  const startNode = updatedNodes.find((n) => n.kind === 'start');
+  let finalEdges: readonly FlowEdge[] = rawEdges;
+  if (startNode) {
+    const { scopeKey } = computeForkScopes(startNode.id, updatedNodes, rawEdges);
+    finalEdges = rawEdges.map((edge) => {
+      if (!edge.back) return edge;
+      const resetCandidates = computeResetCandidates(edge.to, edge.from, updatedNodes, rawEdges, scopeKey);
+      return { ...edge, back: { ...edge.back, resetCandidates } };
+    });
+  }
+
+  return ok({
+    newNode,
+    nextPlan: {
+      ...state.plan,
+      nodes: updatedNodes,
+      edges: finalEdges,
+    },
+    resetNodeIds,
+  });
 }
 
 export const workDecider: Decider<
@@ -1100,10 +1423,110 @@ export const workDecider: Decider<
           return ok(events);
         }
 
-        case 'blackboard.patch': {
-          if (state.status !== 'awaiting_approval' && state.status !== 'failed') {
+        case 'node.cowork_signoff': {
+          const ns = state.nodes[cmd.nodeId];
+          if (!ns) return err(makeError('NODE_NOT_FOUND', `Node "${cmd.nodeId}" not found`));
+          if (ns.attempt !== cmd.attempt) {
             return err(
-              makeError('INVALID_STATE_TRANSITION', 'Can only patch blackboard when Work is paused'),
+              makeError('STALE_VIEW', `Stale attempt ${cmd.attempt}, current is ${ns.attempt}`, {
+                attempt: ns.attempt,
+                status: ns.status,
+              }),
+            );
+          }
+          if (ns.status !== 'coworking') {
+            return err(
+              makeError('INVALID_STATE_TRANSITION', `Node "${cmd.nodeId}" is not in coworking state`),
+            );
+          }
+          if (cmd.seenSeq !== undefined && cmd.seenSeq !== state.lastSeq) {
+            return err(
+              makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}, current is ${state.lastSeq}`, {
+                seenSeq: state.lastSeq,
+              }),
+            );
+          }
+          const finalOutput: NodeOutput | undefined =
+            cmd.summary !== undefined ? { ...(ns.output ?? {}), summary: cmd.summary } : ns.output;
+
+          const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
+          const signoffEv = makeEnvelope(
+            state,
+            state.lastSeq + 1,
+            {
+              type: 'node.cowork_signed_off',
+              payload: {
+                nodeId: cmd.nodeId,
+                attempt: cmd.attempt,
+                lockedSeq: state.lastSeq,
+                ...(cmd.comment !== undefined ? { comment: cmd.comment } : {}),
+              },
+            },
+            ctx,
+          );
+          events.push(signoffEv);
+          let cur = evolveWork(state, signoffEv);
+
+          const cEv = makeEnvelope(
+            cur,
+            signoffEv.seq + 1,
+            {
+              type: 'node.completed',
+              payload: {
+                nodeId: cmd.nodeId,
+                attempt: cmd.attempt,
+                by: 'human',
+                turnId: ns.turnId,
+                runId: ns.runId,
+                ...(finalOutput !== undefined ? { output: finalOutput } : {}),
+                ...(cmd.writes !== undefined ? { writes: cmd.writes } : {}),
+                ...(cmd.comment !== undefined ? { comment: cmd.comment } : {}),
+              },
+            },
+            ctx,
+          );
+          events.push(cEv);
+          cur = evolveWork(cur, cEv);
+          advanceFlow(cur, cEv.seq + 1, ctx, events);
+          return ok(events);
+        }
+
+        case 'work.stage_append': {
+          const pre = cmd as PreprocessedWorkStageAppend;
+          const built = buildStageAppendPlan(state, pre, ctx);
+          if (!built.ok) return built;
+          const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
+          const appEv = makeEnvelope(
+            state,
+            state.lastSeq + 1,
+            {
+              type: 'work.stage_appended',
+              payload: {
+                node: built.value.newNode,
+                plan: built.value.nextPlan,
+                ...(built.value.resetNodeIds.length > 0 ? { resetNodeIds: built.value.resetNodeIds } : {}),
+                ...(pre.frozenAgent ? { agent: pre.frozenAgent } : {}),
+                ...(pre.workspaceBinding ? { workspaceBinding: pre.workspaceBinding } : {}),
+              },
+            },
+            ctx,
+          );
+          events.push(appEv);
+          const next = evolveWork(state, appEv);
+          if (next.status !== 'draft') {
+            advanceFlow(next, appEv.seq + 1, ctx, events);
+          }
+          return ok(events);
+        }
+
+        case 'blackboard.patch': {
+          const hasCoworking = Object.values(state.nodes).some((n) => n.status === 'coworking');
+          if (state.status !== 'awaiting_approval' && state.status !== 'failed' && !hasCoworking) {
+            return err(
+              makeError(
+                'INVALID_STATE_TRANSITION',
+                'Can only patch blackboard when Work is paused or coworking',
+              ),
             );
           }
           if (cmd.seenSeq !== state.lastSeq) {
@@ -1167,7 +1590,31 @@ export const workDecider: Decider<
     switch (sig.type) {
       case 'node.outcome_reported': {
         const ns = state.nodes[sig.nodeId];
-        if (ns?.status !== 'running' || ns.turnId !== sig.turnId) {
+        if (!ns) return ok([]);
+        if (ns.status === 'coworking') {
+          if (ns.runId === null || sig.runId !== ns.runId || sig.outcome.kind !== 'completed') {
+            return ok([]);
+          }
+          return ok([
+            makeEnvelope(
+              state,
+              state.lastSeq + 1,
+              {
+                type: 'node.coworking',
+                payload: {
+                  nodeId: sig.nodeId,
+                  attempt: ns.attempt,
+                  turnId: sig.turnId,
+                  runId: sig.runId,
+                  ...(sig.outcome.output !== undefined ? { output: sig.outcome.output } : {}),
+                  ...(sig.outcome.writes !== undefined ? { writes: sig.outcome.writes } : {}),
+                },
+              },
+              ctx,
+            ),
+          ]);
+        }
+        if (ns.status !== 'running' || ns.turnId !== sig.turnId) {
           return ok([]);
         }
         const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
@@ -1175,26 +1622,49 @@ export const workDecider: Decider<
         let seq = state.lastSeq + 1;
 
         if (sig.outcome.kind === 'completed') {
-          const cEv = makeEnvelope(
-            cur,
-            seq++,
-            {
-              type: 'node.completed',
-              payload: {
-                nodeId: sig.nodeId,
-                attempt: ns.attempt,
-                by: 'runner',
-                turnId: sig.turnId,
-                runId: sig.runId,
-                ...(sig.outcome.output !== undefined ? { output: sig.outcome.output } : {}),
-                ...(sig.outcome.writes !== undefined ? { writes: sig.outcome.writes } : {}),
+          const nDef = cur.plan.nodes.find((n) => n.id === sig.nodeId);
+          if (nDef?.kind === 'task' && nDef.mode === 'cowork') {
+            const cwEv = makeEnvelope(
+              cur,
+              seq++,
+              {
+                type: 'node.coworking',
+                payload: {
+                  nodeId: sig.nodeId,
+                  attempt: ns.attempt,
+                  turnId: sig.turnId,
+                  runId: sig.runId,
+                  ...(sig.outcome.output !== undefined ? { output: sig.outcome.output } : {}),
+                  ...(sig.outcome.writes !== undefined ? { writes: sig.outcome.writes } : {}),
+                },
               },
-            },
-            ctx,
-          );
-          events.push(cEv);
-          cur = evolveWork(cur, cEv);
-          advanceFlow(cur, seq, ctx, events);
+              ctx,
+            );
+            events.push(cwEv);
+            cur = evolveWork(cur, cwEv);
+            releaseSerialLocksIfIdle(cur, seq, ctx, events);
+          } else {
+            const cEv = makeEnvelope(
+              cur,
+              seq++,
+              {
+                type: 'node.completed',
+                payload: {
+                  nodeId: sig.nodeId,
+                  attempt: ns.attempt,
+                  by: 'runner',
+                  turnId: sig.turnId,
+                  runId: sig.runId,
+                  ...(sig.outcome.output !== undefined ? { output: sig.outcome.output } : {}),
+                  ...(sig.outcome.writes !== undefined ? { writes: sig.outcome.writes } : {}),
+                },
+              },
+              ctx,
+            );
+            events.push(cEv);
+            cur = evolveWork(cur, cEv);
+            advanceFlow(cur, seq, ctx, events);
+          }
         } else {
           const error =
             sig.outcome.kind === 'aborted'

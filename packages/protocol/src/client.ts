@@ -35,6 +35,7 @@ import type { JsonValue } from './kernel/json.js';
 import type { Result } from './kernel/result.js';
 import { assertNever } from './kernel/result.js';
 import type { StreamFrame } from './kernel/stream.js';
+import type { PlanCanvasSidecarState } from './plan/canvas-sidecar.js';
 import type { PlanCommand } from './plan/commands.js';
 import type { PlanEvent } from './plan/events.js';
 import type { PlanState, PlanSummary } from './plan/state.js';
@@ -162,6 +163,8 @@ export function routeCommand(
     case 'node.reject':
     case 'node.retry':
     case 'node.rerun':
+    case 'node.cowork_signoff':
+    case 'work.stage_append':
     case 'blackboard.patch':
     case 'work.cancel':
     case 'work.update_meta':
@@ -252,6 +255,11 @@ export interface StudioClient {
   getPlan?(planId: PlanId): Promise<CommandResult<PlanState>>;
   listPlans?(): Promise<CommandResult<readonly PlanSummary[]>>;
   deletePlan?(planId: PlanId): Promise<CommandResult<void>>;
+  getPlanCanvasSidecar?(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarState>>;
+  savePlanCanvasSidecar?(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+  ): Promise<CommandResult<PlanCanvasSidecarState>>;
   getTranscript?(turnId: TurnId): Promise<CommandResult<Transcript>>;
   getInbox?(): Promise<CommandResult<readonly InboxItem[]>>;
   getUsageStats?(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>>;

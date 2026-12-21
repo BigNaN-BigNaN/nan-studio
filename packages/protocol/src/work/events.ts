@@ -1,4 +1,5 @@
-import type { FlowIR } from '../flow/ir.js';
+import type { FrozenAgent } from '../config/types.js';
+import type { FlowIR, FlowNode } from '../flow/ir.js';
 import type { PlanSource } from '../flow/source.js';
 import type {
   EdgeId,
@@ -22,6 +23,7 @@ import type {
   StartCause,
   WaitReason,
   WorkDefinitions,
+  WorkWorkspaceBinding,
 } from './state.js';
 
 export type WorkEvent =
@@ -70,6 +72,39 @@ export type WorkEvent =
         readonly nodeId: NodeId;
         readonly attempt: number;
         readonly context: GateContext;
+      };
+    }
+  | {
+      readonly type: 'node.coworking';
+      readonly payload: {
+        readonly nodeId: NodeId;
+        readonly attempt: number;
+        readonly turnId: TurnId;
+        readonly runId: RunId | null;
+        readonly output?: NodeOutput;
+        readonly writes?: readonly { readonly name: string; readonly value: JsonValue | FileVersionRef }[];
+      };
+    }
+  | {
+      readonly type: 'node.cowork_signed_off';
+      readonly payload: {
+        readonly nodeId: NodeId;
+        readonly attempt: number;
+        readonly lockedSeq: number;
+        readonly comment?: string;
+      };
+    }
+  | {
+      readonly type: 'work.stage_appended';
+      readonly payload: {
+        readonly node: FlowNode;
+        readonly plan: FlowIR;
+        readonly resetNodeIds?: readonly NodeId[];
+        readonly agent?: FrozenAgent;
+        readonly workspaceBinding?: {
+          readonly workspaceId: WorkspaceId;
+          readonly binding: WorkWorkspaceBinding;
+        };
       };
     }
   | {

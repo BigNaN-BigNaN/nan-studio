@@ -1,25 +1,13 @@
 import {
-  type CanvasArea,
   type CanvasInkStroke,
   type CanvasRect,
-  type CanvasStickyNote,
   hitTestInkOwner,
   type PlanCanvasSidecarState,
   type PlanNode,
-  type PlanNodeId,
 } from '@nan-studio/protocol';
 import { useViewport } from '@xyflow/react';
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  addAreaInSidecar,
-  addStickyInSidecar,
-  addStrokeInSidecar,
-  buildAssistantBriefFromSelection,
-  deleteSidecarItems,
-  moveAreaInSidecar,
-  resizeAreaInSidecar,
-  toggleAreaCollapseInSidecar,
-} from './canvasSidecarStore.js';
+import { addStrokeInSidecar } from './canvasSidecarStore.js';
 
 export type BlackboardTool = 'select' | 'hand' | 'pen';
 
@@ -37,7 +25,6 @@ export interface PlanBlackboardOverlayProps {
   readonly sidecar: PlanCanvasSidecarState;
   readonly tool: BlackboardTool;
   readonly penColor: string;
-  readonly multiSelectedPlanNodeIds: readonly PlanNodeId[];
   readonly selectedSidecarIds: readonly string[];
   readonly onChangeTool: (tool: BlackboardTool) => void;
   readonly onChangePenColor: (color: string) => void;
@@ -46,19 +33,8 @@ export interface PlanBlackboardOverlayProps {
     recordUndo?: boolean,
   ) => void;
   readonly onUndo: () => void;
-  readonly onToggleSelectSidecarId: (id: string, additive: boolean) => void;
-  readonly onClearSidecarSelection: () => void;
-  readonly onMoveOwnedPlanNodes: (areaId: string, dx: number, dy: number) => void;
-  readonly onSendSelectionToAssistant?: (briefMarkdown: string) => void;
-}
-
-interface ContextMenuState {
-  readonly x: number;
-  readonly y: number;
-  readonly flowX: number;
-  readonly flowY: number;
-  readonly targetKind: 'canvas' | 'sticky' | 'area';
-  readonly targetId?: string;
+  readonly onDeleteSelection: () => void;
+  readonly onSpacePanChange?: (active: boolean) => void;
 }
 
 function buildSmoothPath(points: readonly (readonly [number, number])[], offset: number): string {
@@ -76,6 +52,14 @@ function buildSmoothPath(points: readonly (readonly [number, number])[], offset:
   return d;
 }
 
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
+  );
+}
+
 export function PlanBlackboardOverlay({
   planNodes,
   nodePositions,
@@ -83,26 +67,19 @@ export function PlanBlackboardOverlay({
   sidecar,
   tool,
   penColor,
-  multiSelectedPlanNodeIds,
   selectedSidecarIds,
   onChangeTool,
   onChangePenColor,
   onUpdateSidecar,
   onUndo,
-  onToggleSelectSidecarId,
-  onClearSidecarSelection,
-  onMoveOwnedPlanNodes,
-  onSendSelectionToAssistant,
+  onDeleteSelection,
+  onSpacePanChange,
 }: PlanBlackboardOverlayProps) {
   const { x: vpX, y: vpY, zoom } = useViewport();
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [draftStroke, setDraftStroke] = useState<CanvasInkStroke | null>(null);
   const draftStrokeRef = useRef<CanvasInkStroke | null>(null);
-
-  const selectedSidecarSet = useMemo(() => new Set(selectedSidecarIds), [selectedSidecarIds]);
-  const totalSelectedCount = multiSelectedPlanNodeIds.length + selectedSidecarIds.length;
-  const isMultiSelectActive = totalSelectedCount >= 2;
+  const spacePanRef = useRef(false);
 
   const clientToFlow = useCallback(
     (clientX: number, clientY: number): { readonly x: number; readonly y: number } => {
@@ -117,53 +94,52 @@ export function PlanBlackboardOverlay({
     [vpX, vpY, zoom],
   );
 
-  // Close context menu on outside click or Escape
-  useEffect(() => {
-    if (!ctxMenu) return undefined;
-    const onDown = (ev: MouseEvent) => {
-      if ((ev.target as HTMLElement | null)?.closest('.bb-context-menu')) return;
-      setCtxMenu(null);
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setCtxMenu(null);
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [ctxMenu]);
-
-  // Global keyboard shortcuts: Q (select), W (hand), E (pen), Ctrl+Z (undo), Delete
+  // Global keyboard shortcuts: Q (select), W (hand), E (pen), Space (hold-to-pan), Ctrl+Z (undo), Delete
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      const isTyping =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !isTyping) {
+      if (ev.isComposing) return;
+      const typing = isTypingTarget(ev.target);
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !typing) {
         ev.preventDefault();
         onUndo();
         return;
       }
-      if (isTyping) return;
+      if (typing) return;
+      if (ev.code === 'Space' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        ev.preventDefault();
+        if (!spacePanRef.current) {
+          spacePanRef.current = true;
+          onSpacePanChange?.(true);
+        }
+        return;
+      }
       const key = ev.key.toLowerCase();
       if (key === 'q') onChangeTool('select');
       else if (key === 'w') onChangeTool('hand');
       else if (key === 'e') onChangeTool('pen');
       else if ((key === 'delete' || key === 'backspace') && selectedSidecarIds.length > 0) {
         ev.preventDefault();
-        onUpdateSidecar((prev) => deleteSidecarItems(prev, selectedSidecarIds), true);
-        onClearSidecarSelection();
+        onDeleteSelection();
       }
     };
+    const releaseSpacePan = () => {
+      if (spacePanRef.current) {
+        spacePanRef.current = false;
+        onSpacePanChange?.(false);
+      }
+    };
+    const onKeyUp = (ev: KeyboardEvent) => {
+      if (ev.code === 'Space') releaseSpacePan();
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onChangeTool, onUndo, onUpdateSidecar, onClearSidecarSelection, selectedSidecarIds]);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', releaseSpacePan);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', releaseSpacePan);
+    };
+  }, [onChangeTool, onUndo, onDeleteSelection, onSpacePanChange, selectedSidecarIds.length]);
 
   const workRectList = useMemo(() => {
     const list: {
@@ -193,7 +169,6 @@ export function PlanBlackboardOverlay({
     return list;
   }, [planNodes, nodePositions, nodeSizes, sidecar.workOverrides]);
 
-  // Freehand Pen Drawing Capture (only active in 'pen' mode)
   const handlePenMouseDown = useCallback(
     (ev: ReactMouseEvent<HTMLDivElement>) => {
       if (tool !== 'pen' || ev.button !== 0) return;
@@ -237,196 +212,6 @@ export function PlanBlackboardOverlay({
     [tool, clientToFlow, sidecar.areas, workRectList, penColor, onUpdateSidecar],
   );
 
-  // Drag Area (moves Area + owned stickies + owned strokes + owned plan nodes; enforces non-overlap)
-  const startAreaDrag = useCallback(
-    (ev: ReactMouseEvent, area: CanvasArea) => {
-      if (ev.button !== 0 || tool !== 'select') return;
-      if ((ev.target as HTMLElement | null)?.closest('button, [contenteditable="true"], .bb-resize-handle')) {
-        return;
-      }
-      ev.stopPropagation();
-      if (ev.ctrlKey || ev.metaKey) {
-        onToggleSelectSidecarId(area.id, true);
-        return;
-      }
-      const startX = ev.clientX;
-      const startY = ev.clientY;
-      let lastX = area.x;
-      let lastY = area.y;
-
-      const onMove = (m: MouseEvent) => {
-        const targetX = area.x + (m.clientX - startX) / zoom;
-        const targetY = area.y + (m.clientY - startY) / zoom;
-        let movedDelta = { dx: 0, dy: 0 };
-        onUpdateSidecar((prev) => {
-          const res = moveAreaInSidecar(prev, area.id, targetX, targetY);
-          movedDelta = { dx: res.dx, dy: res.dy };
-          return res.sidecar;
-        }, false);
-        const appliedDx = targetX - lastX;
-        const appliedDy = targetY - lastY;
-        lastX = targetX;
-        lastY = targetY;
-        if (movedDelta.dx !== 0 || movedDelta.dy !== 0) {
-          onMoveOwnedPlanNodes(area.id, movedDelta.dx, movedDelta.dy);
-        } else if (appliedDx !== 0 || appliedDy !== 0) {
-          // area blocked by collision; no-op
-        }
-      };
-      const onUp = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    },
-    [tool, zoom, onToggleSelectSidecarId, onUpdateSidecar, onMoveOwnedPlanNodes],
-  );
-
-  const startAreaResize = useCallback(
-    (ev: ReactMouseEvent, area: CanvasArea) => {
-      if (ev.button !== 0) return;
-      ev.stopPropagation();
-      const startX = ev.clientX;
-      const startY = ev.clientY;
-      const origW = area.width;
-      const origH = area.height;
-      const onMove = (m: MouseEvent) => {
-        const w = origW + (m.clientX - startX) / zoom;
-        const h = origH + (m.clientY - startY) / zoom;
-        onUpdateSidecar((prev) => resizeAreaInSidecar(prev, area.id, w, h), false);
-      };
-      const onUp = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    },
-    [zoom, onUpdateSidecar],
-  );
-
-  const startStickyDrag = useCallback(
-    (ev: ReactMouseEvent, sticky: CanvasStickyNote) => {
-      if (ev.button !== 0 || tool !== 'select') return;
-      if (!ev.ctrlKey && !ev.metaKey && (ev.target as HTMLElement | null)?.closest('.bb-sticky-body')) {
-        return;
-      }
-      ev.stopPropagation();
-      if (ev.ctrlKey || ev.metaKey) {
-        ev.preventDefault();
-        onToggleSelectSidecarId(sticky.id, true);
-        return;
-      }
-      const startX = ev.clientX;
-      const startY = ev.clientY;
-      const origX = sticky.x;
-      const origY = sticky.y;
-      const onMove = (m: MouseEvent) => {
-        const nx = Math.round(origX + (m.clientX - startX) / zoom);
-        const ny = Math.round(origY + (m.clientY - startY) / zoom);
-        onUpdateSidecar(
-          (prev) => ({
-            ...prev,
-            stickies: prev.stickies.map((s) => (s.id === sticky.id ? { ...s, x: nx, y: ny } : s)),
-          }),
-          false,
-        );
-      };
-      const onUp = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        onUpdateSidecar((prev) => {
-          const cur = prev.stickies.find((s) => s.id === sticky.id);
-          if (!cur) return prev;
-          const cx = cur.x + cur.width / 2;
-          const cy = cur.y + cur.height / 2;
-          const hit = prev.areas.find(
-            (a) => !a.collapsed && cx >= a.x && cx <= a.x + a.width && cy >= a.y && cy <= a.y + a.height,
-          );
-          return {
-            ...prev,
-            stickies: prev.stickies.map((s) =>
-              s.id === sticky.id ? { ...s, areaId: hit ? hit.id : null } : s,
-            ),
-          };
-        }, false);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
-    },
-    [tool, zoom, onToggleSelectSidecarId, onUpdateSidecar],
-  );
-
-  const handleSendSelectedToAi = useCallback(() => {
-    if (!onSendSelectionToAssistant) return;
-    const selectedStickies = sidecar.stickies.filter((s) => selectedSidecarSet.has(s.id));
-    const selectedAreas = sidecar.areas.filter((a) => selectedSidecarSet.has(a.id));
-    const selectedNodeIdSet = new Set<string>(multiSelectedPlanNodeIds);
-    const selectedNodes = planNodes.filter((n) => selectedNodeIdSet.has(n.id));
-    const brief = buildAssistantBriefFromSelection({
-      selectedStickies,
-      selectedAreas,
-      selectedNodes,
-    });
-    onSendSelectionToAssistant(brief);
-    onClearSidecarSelection();
-  }, [
-    onSendSelectionToAssistant,
-    sidecar.stickies,
-    sidecar.areas,
-    selectedSidecarSet,
-    multiSelectedPlanNodeIds,
-    planNodes,
-    onClearSidecarSelection,
-  ]);
-
-  const handlePackSelectionIntoArea = useCallback(() => {
-    const rects: CanvasRect[] = [];
-    const stickyIds = new Set<string>();
-    for (const s of sidecar.stickies) {
-      if (selectedSidecarSet.has(s.id)) {
-        rects.push({ x: s.x, y: s.y, width: s.width, height: s.height });
-        stickyIds.add(s.id);
-      }
-    }
-    for (const nid of multiSelectedPlanNodeIds) {
-      const p = nodePositions[nid];
-      if (!p) continue;
-      const sz = nodeSizes[nid] ?? { width: 320, height: 150 };
-      rects.push({ x: p.x, y: p.y, width: sz.width, height: sz.height });
-    }
-    if (rects.length === 0) return;
-    const minX = Math.min(...rects.map((r) => r.x)) - 28;
-    const minY = Math.min(...rects.map((r) => r.y)) - 36;
-    const maxX = Math.max(...rects.map((r) => r.x + r.width)) + 28;
-    const maxY = Math.max(...rects.map((r) => r.y + r.height)) + 28;
-    const areaId = `area-${Date.now()}`;
-    onUpdateSidecar((prev) => {
-      const next = addAreaInSidecar(prev, {
-        id: areaId,
-        title: '多选分组 Area',
-        x: minX,
-        y: minY,
-        width: maxX - minX,
-        height: maxY - minY,
-      });
-      return {
-        ...next,
-        stickies: next.stickies.map((s) => (stickyIds.has(s.id) ? { ...s, areaId } : s)),
-      };
-    }, true);
-    onClearSidecarSelection();
-  }, [
-    sidecar.stickies,
-    selectedSidecarSet,
-    multiSelectedPlanNodeIds,
-    nodePositions,
-    nodeSizes,
-    onUpdateSidecar,
-    onClearSidecarSelection,
-  ]);
-
   const allStrokes = useMemo(
     () => (draftStroke ? [...sidecar.strokes, draftStroke] : sidecar.strokes),
     [sidecar.strokes, draftStroke],
@@ -441,7 +226,6 @@ export function PlanBlackboardOverlay({
 
   return (
     <div ref={rootRef} className="bb-overlay-root">
-      {/* Pen drawing capture layer */}
       {tool === 'pen' && (
         <div
           className="bb-pen-capture"
@@ -452,160 +236,8 @@ export function PlanBlackboardOverlay({
         />
       )}
 
-      {/* Viewport-synced Areas, Stickies & Scoped Ink */}
+      {/* Viewport-synced Scoped Freehand Ink SVG */}
       <div className="bb-world-layer" style={{ transform: `translate(${vpX}px, ${vpY}px) scale(${zoom})` }}>
-        {/* Areas */}
-        {sidecar.areas.map((area) => {
-          const stickyCount = sidecar.stickies.filter((s) => s.areaId === area.id).length;
-          const strokeCount = sidecar.strokes.filter(
-            (st) => st.ownerType === 'area' && st.ownerId === area.id,
-          ).length;
-          const isSelected = selectedSidecarSet.has(area.id);
-          return (
-            <div
-              key={area.id}
-              role="application"
-              aria-label={area.title}
-              data-testid={`canvas-area-${area.id}`}
-              className={`bb-area bb-area-${area.color} ${area.collapsed ? 'is-collapsed' : ''} ${isSelected ? 'is-selected' : ''}`}
-              style={{
-                left: area.x,
-                top: area.y,
-                width: area.collapsed ? Math.min(340, Math.max(240, area.width)) : area.width,
-                ...(area.collapsed ? {} : { height: area.height }),
-              }}
-              onMouseDown={(ev) => startAreaDrag(ev, area)}
-              onContextMenu={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                const flowPt = clientToFlow(ev.clientX, ev.clientY);
-                setCtxMenu({
-                  x: ev.clientX,
-                  y: ev.clientY,
-                  flowX: flowPt.x,
-                  flowY: flowPt.y,
-                  targetKind: 'area',
-                  targetId: area.id,
-                });
-              }}
-            >
-              {isMultiSelectActive && isSelected && (
-                <div className="bb-select-check" aria-hidden="true">
-                  ✓
-                </div>
-              )}
-              <div className="bb-area-header">
-                <div className="bb-area-title-pill">
-                  <button
-                    type="button"
-                    className="bb-collapse-btn"
-                    title={area.collapsed ? '展开 Area' : '折叠 Area'}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      onUpdateSidecar((prev) => toggleAreaCollapseInSidecar(prev, area.id), false);
-                    }}
-                  >
-                    {area.collapsed ? '▸' : '▾'}
-                  </button>
-                  <input
-                    type="text"
-                    className="bb-area-title-text"
-                    aria-label="Area 标题"
-                    value={area.title}
-                    onMouseDown={(ev) => ev.stopPropagation()}
-                    onChange={(ev) => {
-                      const nextTitle = ev.target.value;
-                      onUpdateSidecar(
-                        (prev) => ({
-                          ...prev,
-                          areas: prev.areas.map((a) => (a.id === area.id ? { ...a, title: nextTitle } : a)),
-                        }),
-                        false,
-                      );
-                    }}
-                  />
-                </div>
-              </div>
-              {area.collapsed && (
-                <div className="bb-area-summary">
-                  {stickyCount > 0 && <span className="pill">{stickyCount} 便签</span>}
-                  {strokeCount > 0 && <span className="pill">{strokeCount} 涂鸦</span>}
-                  {stickyCount === 0 && strokeCount === 0 && <span className="pill">已折叠区域</span>}
-                </div>
-              )}
-              {!area.collapsed && (
-                <button
-                  type="button"
-                  className="bb-resize-handle"
-                  aria-label="调整 Area 大小"
-                  title="拖拽随时扩展 Area 大小"
-                  onMouseDown={(ev) => startAreaResize(ev, area)}
-                />
-              )}
-            </div>
-          );
-        })}
-
-        {/* Stickies */}
-        {sidecar.stickies.map((sticky) => {
-          if (sticky.areaId && collapsedAreaIds.has(sticky.areaId)) return null;
-          const isSelected = selectedSidecarSet.has(sticky.id);
-          return (
-            <div
-              key={sticky.id}
-              role="application"
-              aria-label={sticky.tag}
-              data-testid={`canvas-sticky-${sticky.id}`}
-              className={`bb-sticky bb-sticky-${sticky.color} ${isSelected ? 'is-selected' : ''}`}
-              style={{ left: sticky.x, top: sticky.y, width: sticky.width, minHeight: sticky.height }}
-              onMouseDown={(ev) => startStickyDrag(ev, sticky)}
-              onContextMenu={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                if (!selectedSidecarSet.has(sticky.id)) {
-                  onToggleSelectSidecarId(sticky.id, false);
-                }
-                const flowPt = clientToFlow(ev.clientX, ev.clientY);
-                setCtxMenu({
-                  x: ev.clientX,
-                  y: ev.clientY,
-                  flowX: flowPt.x,
-                  flowY: flowPt.y,
-                  targetKind: 'sticky',
-                  targetId: sticky.id,
-                });
-              }}
-            >
-              {isMultiSelectActive && isSelected && (
-                <div className="bb-select-check" aria-hidden="true">
-                  ✓
-                </div>
-              )}
-              <div className="bb-sticky-header">{sticky.tag}</div>
-              <textarea
-                className="bb-sticky-body"
-                aria-label="便签内容"
-                value={sticky.text}
-                rows={3}
-                onMouseDown={(ev) => {
-                  if (!ev.ctrlKey && !ev.metaKey) ev.stopPropagation();
-                }}
-                onChange={(ev) => {
-                  const nextText = ev.target.value;
-                  onUpdateSidecar(
-                    (prev) => ({
-                      ...prev,
-                      stickies: prev.stickies.map((s) => (s.id === sticky.id ? { ...s, text: nextText } : s)),
-                    }),
-                    false,
-                  );
-                }}
-              />
-            </div>
-          );
-        })}
-
-        {/* Scoped Freehand Ink SVG */}
         <svg className="bb-ink-svg" viewBox="0 0 6000 6000" aria-hidden="true">
           <defs>
             {sidecar.areas
@@ -659,43 +291,14 @@ export function PlanBlackboardOverlay({
         </svg>
       </div>
 
-      {/* Multi-select floating action bar for sidecar + plan nodes */}
-      {selectedSidecarIds.length > 0 && totalSelectedCount >= 2 && (
-        <div className="bb-multiselect-bar" data-testid="blackboard-multiselect-bar">
-          <span className="pill accent">已多选 {totalSelectedCount} 项</span>
-          <button type="button" className="bb-action-btn" onClick={handlePackSelectionIntoArea}>
-            打成 Area
-          </button>
-          {onSendSelectionToAssistant && (
-            <button
-              type="button"
-              className="bb-action-btn primary"
-              data-testid="blackboard-send-to-ai-btn"
-              onClick={handleSendSelectedToAi}
-            >
-              交给助理拆灰卡
-            </button>
-          )}
-          <button
-            type="button"
-            className="bb-action-btn danger"
-            onClick={() => {
-              onUpdateSidecar((prev) => deleteSidecarItems(prev, selectedSidecarIds), true);
-              onClearSidecarSelection();
-            }}
-          >
-            删除
-          </button>
-        </div>
-      )}
-
-      {/* Minimal 3-Tool Icon Dock (Q / W / E) */}
+      {/* Minimal 3-Tool Icon Dock: Q (选择) / W (抓手) / E (画笔) */}
       <div className="bb-dock" data-testid="blackboard-dock">
         <button
           type="button"
           className={`bb-dock-btn ${tool === 'select' ? 'active' : ''}`}
           data-testid="bb-tool-select"
-          title="选择 / Ctrl+点多选 (Q)"
+          title="选择 / 框选 / Ctrl+点多选 (Q)"
+          aria-label="选择工具 (Q)"
           onClick={() => onChangeTool('select')}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -708,6 +311,7 @@ export function PlanBlackboardOverlay({
           className={`bb-dock-btn ${tool === 'hand' ? 'active' : ''}`}
           data-testid="bb-tool-hand"
           title="抓手平移 (W / 按住 Space)"
+          aria-label="抓手工具 (W)"
           onClick={() => onChangeTool('hand')}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -720,6 +324,7 @@ export function PlanBlackboardOverlay({
           className={`bb-dock-btn ${tool === 'pen' ? 'active' : ''}`}
           data-testid="bb-tool-pen"
           title="自由画笔 · 自动归属 Area/Global (E · Ctrl+Z 撤回)"
+          aria-label="画笔工具 (E)"
           onClick={() => onChangeTool('pen')}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -743,84 +348,6 @@ export function PlanBlackboardOverlay({
           </div>
         )}
       </div>
-
-      {/* Custom Context Menu for Sidecar Items */}
-      {ctxMenu && (
-        <div
-          className="bb-context-menu"
-          role="menu"
-          style={{
-            left: Math.min(window.innerWidth - 210, ctxMenu.x),
-            top: Math.min(window.innerHeight - 200, ctxMenu.y),
-          }}
-        >
-          {onSendSelectionToAssistant && (
-            <button
-              type="button"
-              role="menuitem"
-              className="bb-ctx-item ai"
-              onClick={() => {
-                setCtxMenu(null);
-                handleSendSelectedToAi();
-              }}
-            >
-              <span>交给助理拆灰卡</span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            className="bb-ctx-item"
-            onClick={() => {
-              const { flowX, flowY } = ctxMenu;
-              setCtxMenu(null);
-              onUpdateSidecar(
-                (prev) => addStickyInSidecar(prev, { id: `sticky-${Date.now()}`, x: flowX, y: flowY }),
-                true,
-              );
-            }}
-          >
-            <span>在此处新建便签</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="bb-ctx-item"
-            onClick={() => {
-              const { flowX, flowY } = ctxMenu;
-              setCtxMenu(null);
-              onUpdateSidecar(
-                (prev) => addAreaInSidecar(prev, { id: `area-${Date.now()}`, x: flowX, y: flowY }),
-                true,
-              );
-            }}
-          >
-            <span>在此处新建 Area</span>
-          </button>
-          <div className="bb-ctx-sep" />
-          <button
-            type="button"
-            role="menuitem"
-            className="bb-ctx-item danger"
-            onClick={() => {
-              const ids =
-                selectedSidecarIds.length > 0
-                  ? selectedSidecarIds
-                  : ctxMenu.targetId
-                    ? [ctxMenu.targetId]
-                    : [];
-              setCtxMenu(null);
-              if (ids.length > 0) {
-                onUpdateSidecar((prev) => deleteSidecarItems(prev, ids), true);
-                onClearSidecarSelection();
-              }
-            }}
-          >
-            <span>删除</span>
-            <span className="mono muted">Del</span>
-          </button>
-        </div>
-      )}
     </div>
   );
 }

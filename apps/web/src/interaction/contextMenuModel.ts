@@ -43,6 +43,8 @@ export type ContextTargetInfo =
   | { readonly kind: 'flow-pane'; readonly editable: boolean }
   | { readonly kind: 'flow-node'; readonly nodeId: string; readonly editable: boolean }
   | { readonly kind: 'flow-edge'; readonly edgeId: string; readonly editable: boolean }
+  | { readonly kind: 'bb-area'; readonly areaId: string }
+  | { readonly kind: 'bb-sticky'; readonly stickyId: string }
   | { readonly kind: 'global' };
 
 export interface ContextMenuRequest {
@@ -51,6 +53,8 @@ export interface ContextMenuRequest {
   readonly codeBlockText: string;
   readonly isEditable: boolean;
   readonly editableElement: HTMLInputElement | HTMLTextAreaElement | HTMLElement | null;
+  readonly clientX?: number;
+  readonly clientY?: number;
 }
 
 export type ContextMenuProviderFn = (req: ContextMenuRequest) => readonly ContextMenuItem[] | null;
@@ -177,6 +181,14 @@ export function resolveContextTarget(el: ContextTargetElement | null): ContextTa
   if (cmType === 'plan-node') {
     const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
     if (nodeId) return { kind: 'plan-node', nodeId };
+  }
+  if (cmType === 'bb-area') {
+    const areaId = marker.getAttribute('data-area-id') ?? cmId;
+    if (areaId) return { kind: 'bb-area', areaId };
+  }
+  if (cmType === 'bb-sticky') {
+    const stickyId = marker.getAttribute('data-sticky-id') ?? cmId;
+    if (stickyId) return { kind: 'bb-sticky', stickyId };
   }
   if (cmType === 'plan-pane') return { kind: 'plan-pane' };
   if (cmType === 'flow-node') {

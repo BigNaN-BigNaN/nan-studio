@@ -6,6 +6,7 @@ import type {
   FederatedCommand,
   FederatedNodeId,
   HelloResponse,
+  PlanCanvasSidecarState,
   PlanId,
   RunId,
   StreamFrame,
@@ -16,9 +17,12 @@ import type {
 } from '@nan-studio/protocol';
 import {
   asAgentId,
+  asAgentRef,
   asEventId,
   asFederatedNodeId,
   asLeaseId,
+  asNodeId,
+  asPlanId,
   asStreamId,
   asTurnId,
   asWorkId,
@@ -252,6 +256,57 @@ describe('RemoteStudioClient', () => {
     if (!res.ok) {
       expect(res.error.code).toBe('STORE_UNAVAILABLE');
     }
+  });
+
+  it('dispatches node.cowork_signoff and work.stage_append payloads over POST /api/commands', async () => {
+    const { fetchFn, calls } = createFakeFetch(() =>
+      makeResponse(200, { ack: { streamId: 'work:w_cw', fromSeq: 5, toSeq: 6 } }),
+    );
+    const client = new RemoteStudioClient({
+      baseUrl: 'http://127.0.0.1:47220',
+      fetchFn,
+    });
+
+    const signoffRes = await client.dispatch({
+      type: 'node.cowork_signoff',
+      workId: asWorkId('w_cw'),
+      nodeId: asNodeId('spec'),
+      attempt: 1,
+      seenSeq: 4,
+      comment: '定稿',
+    });
+    expect(signoffRes.ok).toBe(true);
+
+    const appendRes = await client.dispatch({
+      type: 'work.stage_append',
+      workId: asWorkId('w_cw'),
+      name: '策划修订',
+      mode: 'cowork',
+      agentRef: asAgentRef('ns-product'),
+      beforeNodeId: asNodeId('gate'),
+    });
+    expect(appendRes.ok).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(calls[0]!.body as string)).toEqual({
+      command: {
+        type: 'node.cowork_signoff',
+        workId: 'w_cw',
+        nodeId: 'spec',
+        attempt: 1,
+        seenSeq: 4,
+        comment: '定稿',
+      },
+    });
+    expect(JSON.parse(calls[1]!.body as string)).toEqual({
+      command: {
+        type: 'work.stage_append',
+        workId: 'w_cw',
+        name: '策划修订',
+        mode: 'cowork',
+        agentRef: 'ns-product',
+        beforeNodeId: 'gate',
+      },
+    });
   });
 
   it('passes token via WS query fallback and subprotocol when token is provided', () => {
@@ -818,5 +873,86 @@ describe('RemoteStudioClient', () => {
     expect(logoutRes).toEqual({ ok: true, value: { ok: true } });
     expect(calls[2]?.method).toBe('POST');
     expect(calls[2]?.url).toBe('http://127.0.0.1:47220/api/auth/logout');
+  });
+
+  it('getPlanCanvasSidecar and savePlanCanvasSidecar call sidecar endpoints and propagate errors', async () => {
+    const sidecar: PlanCanvasSidecarState = {
+      schemaVersion: 1,
+      areas: [
+        {
+          id: 'area-1',
+          title: 'Design',
+          color: 'purple',
+          x: 10,
+          y: 20,
+          width: 300,
+          height: 200,
+          collapsed: false,
+        },
+      ],
+      stickies: [
+        {
+          id: 'sticky-1',
+          areaId: null,
+          x: 100,
+          y: 120,
+          width: 180,
+          height: 120,
+          color: 'mint',
+          tag: 'todo',
+          text: 'Check persistence',
+        },
+      ],
+      strokes: [
+        {
+          id: 'stroke-1',
+          ownerType: 'global',
+          ownerId: null,
+          color: '#111827',
+          points: [
+            [0, 0],
+            [12, 18],
+          ],
+        },
+      ],
+      workOverrides: {
+        'work-1': { width: 280, height: 160, collapsed: true, areaId: 'area-1' },
+      },
+    };
+
+    const { fetchFn, calls } = createFakeFetch((req) => {
+      if (req.method === 'GET' && req.url.endsWith('/api/plans/plan%2F1/canvas-sidecar')) {
+        return makeResponse(200, sidecar);
+      }
+      if (req.method === 'PUT' && req.url.endsWith('/api/plans/plan%2F1/canvas-sidecar')) {
+        return makeResponse(200, JSON.parse(String(req.body)));
+      }
+      if (req.url.endsWith('/api/plans/missing/canvas-sidecar')) {
+        return makeResponse(404, {
+          error: { code: 'PLAN_NOT_FOUND', message: 'Plan "missing" not found' },
+        });
+      }
+      return makeResponse(400, { error: { code: 'INVALID_COMMAND_PAYLOAD', message: 'bad' } });
+    });
+
+    const client = new RemoteStudioClient({
+      baseUrl: 'http://127.0.0.1:47220',
+      token: 'tok-sidecar',
+      fetchFn,
+    });
+
+    const getRes = await client.getPlanCanvasSidecar(asPlanId('plan/1'));
+    expect(getRes).toEqual({ ok: true, value: sidecar });
+
+    const saveRes = await client.savePlanCanvasSidecar(asPlanId('plan/1'), sidecar);
+    expect(saveRes).toEqual({ ok: true, value: sidecar });
+    expect(calls[1]?.headers['Content-Type']).toBe('application/json');
+    expect(calls[1]?.headers['Authorization']).toBe('Bearer tok-sidecar');
+
+    const missingRes = await client.getPlanCanvasSidecar(asPlanId('missing'));
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.error.code).toBe('PLAN_NOT_FOUND');
+    }
   });
 });

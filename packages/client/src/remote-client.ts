@@ -44,6 +44,7 @@ import type {
   LeaseSummary,
   LockSnapshot,
   OrphanWorktree,
+  PlanCanvasSidecarState,
   PlanId,
   PlanState,
   PlanSummary,
@@ -485,6 +486,19 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     const res = await this.requestRaw('DELETE', `/api/plans/${encodeURIComponent(planId)}`);
     if (!res.ok) return res;
     return ok(undefined);
+  }
+
+  getPlanCanvasSidecar(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarState>> {
+    return this.requestJson('GET', `/api/plans/${encodeURIComponent(planId)}/canvas-sidecar`);
+  }
+
+  savePlanCanvasSidecar(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+  ): Promise<CommandResult<PlanCanvasSidecarState>> {
+    return this.requestJson('PUT', `/api/plans/${encodeURIComponent(planId)}/canvas-sidecar`, {
+      json: state,
+    });
   }
 
   getTranscript(turnId: TurnId): Promise<CommandResult<Transcript>> {

@@ -1,4 +1,11 @@
-import type { AnyCommand, ConfigKind, FederatedCommand, WsClientFrame } from '@nan-studio/protocol';
+import type {
+  AnyCommand,
+  CanvasWorkBoxOverride,
+  ConfigKind,
+  FederatedCommand,
+  PlanCanvasSidecarState,
+  WsClientFrame,
+} from '@nan-studio/protocol';
 import { z } from 'zod';
 
 /**
@@ -66,6 +73,8 @@ export const dispatchCommandSchema = z
       'node.reject',
       'node.retry',
       'node.rerun',
+      'node.cowork_signoff',
+      'work.stage_append',
       'blackboard.patch',
       'work.cancel',
       'work.update_meta',
@@ -330,7 +339,72 @@ export const cliAssetImportBodySchema = z
   })
   .readonly();
 
+export const canvasAreaSchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string(),
+    color: z.enum(['blue', 'purple', 'amber']),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    width: z.number().finite().nonnegative(),
+    height: z.number().finite().nonnegative(),
+    collapsed: z.boolean(),
+  })
+  .readonly();
+
+export const canvasStickyNoteSchema = z
+  .object({
+    id: z.string().min(1),
+    areaId: z.string().min(1).nullable(),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    width: z.number().finite().nonnegative(),
+    height: z.number().finite().nonnegative(),
+    color: z.enum(['yellow', 'mint', 'coral']),
+    tag: z.string(),
+    text: z.string(),
+  })
+  .readonly();
+
+export const canvasInkStrokeSchema = z
+  .object({
+    id: z.string().min(1),
+    ownerType: z.enum(['global', 'area', 'work']),
+    ownerId: z.string().min(1).nullable(),
+    color: z.string().min(1),
+    points: z.array(z.tuple([z.number().finite(), z.number().finite()]).readonly()).readonly(),
+  })
+  .readonly();
+
+export const canvasWorkBoxOverrideSchema = z
+  .object({
+    width: z.number().finite().nonnegative().optional(),
+    height: z.number().finite().nonnegative().optional(),
+    collapsed: z.boolean().optional(),
+    areaId: z.string().min(1).nullable().optional(),
+  })
+  .readonly()
+  .transform(
+    (v): CanvasWorkBoxOverride => ({
+      ...(v.width !== undefined ? { width: v.width } : {}),
+      ...(v.height !== undefined ? { height: v.height } : {}),
+      ...(v.collapsed !== undefined ? { collapsed: v.collapsed } : {}),
+      ...(v.areaId !== undefined ? { areaId: v.areaId } : {}),
+    }),
+  );
+
+export const planCanvasSidecarStateSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    areas: z.array(canvasAreaSchema).readonly(),
+    stickies: z.array(canvasStickyNoteSchema).readonly(),
+    strokes: z.array(canvasInkStrokeSchema).readonly(),
+    workOverrides: z.record(z.string().min(1), canvasWorkBoxOverrideSchema).readonly(),
+  })
+  .readonly();
+
 // Compile-time assertions
 assertTypeEqual<Equal<z.infer<typeof configKindSchema>, ConfigKind>>();
 assertTypeEqual<Equal<z.infer<typeof blobRefSchema>, import('@nan-studio/protocol').BlobRef>>();
 assertTypeEqual<Equal<z.infer<typeof jsonValueSchema>, import('@nan-studio/protocol').JsonValue>>();
+assertTypeEqual<Equal<z.infer<typeof planCanvasSidecarStateSchema>, PlanCanvasSidecarState>>();

@@ -3283,4 +3283,342 @@ describe('StudioEngine (T1)', () => {
     }
     expect(landAttempt).toBe(2);
   });
+
+  it('supports cowork multi-turn run.send, blackboard.patch, node.cowork_signoff, and work.stage_append continuing (workId, agentId) Run (AC-3, AC-4)', async () => {
+    const turnRequests: TurnRequest[] = [];
+    const driver: EngineDriver = {
+      id: 'codex',
+      probe: async () => ({
+        id: 'codex',
+        available: true,
+        models: ['gpt-5'],
+        capabilities: {
+          resume: true,
+          permissionModes: ['read_only', 'auto'],
+          toolFilter: 'none',
+          systemPrompt: 'native',
+          images: 'via_file',
+          mcp: 'via_assets_sync',
+        },
+      }),
+      runTurn: async (req, _sig, _sink, hooks) => {
+        turnRequests.push(req);
+        const sessionId =
+          req.session.mode === 'resume' ? req.session.sessionId : `sess_${turnRequests.length}`;
+        hooks.onSession(sessionId);
+        return {
+          kind: 'completed',
+          finalText: `reply_${turnRequests.length}:${req.prompt.slice(0, 40)}`,
+          sessionId,
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: `reply_${turnRequests.length}` }] },
+        };
+      },
+    };
+
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(1000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    registry.register(driver);
+
+    const productAgent = {
+      schemaVersion: 1 as const,
+      id: asAgentId('ns-product'),
+      name: 'Product',
+      engine: 'codex' as const,
+      model: 'gpt-5',
+      permission: { mode: 'read_only' as const },
+      timeouts: { idleSec: 60, hardSec: null },
+      studioAccess: ['read'],
+      requiredLocks: [],
+      persona: 'Product persona for {{workspace.path}}',
+      personaRef: { sha256: 'p_prod', size: 10, mime: 'text/plain' },
+      layer: 'workspace' as const,
+    };
+    const devAgent = {
+      schemaVersion: 1 as const,
+      id: asAgentId('ns-core-dev'),
+      name: 'CoreDev',
+      engine: 'codex' as const,
+      model: 'gpt-5',
+      permission: { mode: 'auto' as const },
+      timeouts: { idleSec: 60, hardSec: null },
+      studioAccess: ['read'],
+      requiredLocks: [],
+      persona: 'Dev persona',
+      personaRef: { sha256: 'p_dev', size: 10, mime: 'text/plain' },
+      layer: 'workspace' as const,
+    };
+
+    const compileEnv: CompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        defaultWorkspaceId: asWorkspaceId('ws_main'),
+        agents: {
+          'ns-product': {
+            id: asAgentRef('ns-product'),
+            status: 'valid',
+            engine: 'codex',
+            model: 'gpt-5',
+            permission: { mode: 'read_only' },
+            capabilities: {
+              resume: true,
+              permissionModes: ['read_only', 'auto'],
+              toolFilter: 'none',
+              systemPrompt: 'native',
+              images: 'via_file',
+              mcp: 'via_assets_sync',
+            },
+          },
+          'ns-core-dev': {
+            id: asAgentRef('ns-core-dev'),
+            status: 'valid',
+            engine: 'codex',
+            model: 'gpt-5',
+            permission: { mode: 'auto' },
+            capabilities: {
+              resume: true,
+              permissionModes: ['read_only', 'auto'],
+              toolFilter: 'none',
+              systemPrompt: 'native',
+              images: 'via_file',
+              mcp: 'via_assets_sync',
+            },
+          },
+        },
+        workspaces: { ws_main: { id: asWorkspaceId('ws_main') } },
+      }),
+      getAgent: (id) => (id === 'ns-product' ? productAgent : id === 'ns-core-dev' ? devAgent : undefined),
+      getWorkspace: (id) =>
+        id === 'ws_main'
+          ? {
+              schemaVersion: 1,
+              id: asWorkspaceId('ws_main'),
+              title: 'Main',
+              rootPath: '/repo/main',
+              isolation: 'direct',
+              configMode: 'repo',
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => asWorkspaceId('ws_main'),
+    };
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      engines: registry,
+      compileEnv,
+      promptAssembler: {
+        async assemble(req) {
+          const prompt = `${req.input.node.name}: ${req.input.work.goal}`;
+          const inputRef = await blobStore.put(new TextEncoder().encode(prompt), 'text/plain');
+          return {
+            prompt,
+            ...(req.agent?.persona ? { systemPrompt: req.agent.persona } : {}),
+            inputRef,
+          };
+        },
+        expandPersona(persona, opts) {
+          return { ok: true, value: persona.replace('{{workspace.path}}', opts?.cwd ?? '.') };
+        },
+      },
+      credentials: new NoopTurnCredentialIssuer(),
+    });
+
+    const wid = asWorkId('w_cowork_e2e');
+    const createRes = await engine.client.dispatch({
+      type: 'work.create',
+      workId: wid,
+      title: 'Cowork & Stage Append',
+      goal: 'Ship dynamic stage & cowork',
+      workspaceId: asWorkspaceId('ws_main'),
+      source: {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('spec'),
+            name: '产品策划',
+            mode: 'cowork',
+            executor: { kind: 'agent', agentRef: asAgentRef('ns-product'), prompt: { template: 'spec' } },
+          },
+          {
+            kind: 'task',
+            id: asNodeId('impl'),
+            name: '核心实现',
+            mode: 'auto',
+            executor: { kind: 'agent', agentRef: asAgentRef('ns-core-dev'), prompt: { template: 'impl' } },
+          },
+          { kind: 'gate', id: asNodeId('gate'), name: '验收门禁' },
+        ],
+      },
+    });
+    expect(createRes.ok).toBe(true);
+
+    await engine.client.dispatch({ type: 'work.start', workId: wid });
+    await flushMicrotasks(20);
+
+    // 1. spec entered coworking after turn 1, impl has not started yet
+    const wAfterT1 = await engine.client.getWork(wid);
+    expect(wAfterT1.ok).toBe(true);
+    if (!wAfterT1.ok) return;
+    const specCowork = wAfterT1.value.nodes[asNodeId('spec')]!;
+    expect(specCowork.status).toBe('coworking');
+    expect(wAfterT1.value.nodes[asNodeId('impl')]?.status).toBe('pending');
+    if (specCowork.status !== 'coworking' || !specCowork.runId) return;
+    const productRunId = specCowork.runId;
+
+    // 2. Multi-turn cowork dialogue via run.send resolves work-origin agent persona & updates coworking output
+    const sendRes = await engine.client.dispatch({
+      type: 'run.send',
+      runId: productRunId,
+      text: '补充边界情况：断网重连也要幂等',
+    });
+    expect(sendRes.ok).toBe(true);
+    await flushMicrotasks(20);
+
+    expect(turnRequests).toHaveLength(2);
+    expect(turnRequests[1]!.session).toEqual({ mode: 'resume', sessionId: 'sess_1' });
+    expect(turnRequests[1]!.systemPrompt).toBe('Product persona for /repo/main');
+    expect(turnRequests[1]!.cwd).toBe('/repo/main');
+
+    const wAfterSend = await engine.client.getWork(wid);
+    expect(wAfterSend.ok).toBe(true);
+    if (!wAfterSend.ok) return;
+    const specAfterSend = wAfterSend.value.nodes[asNodeId('spec')]!;
+    expect(specAfterSend.status).toBe('coworking');
+    if (specAfterSend.status === 'coworking') {
+      expect(specAfterSend.output?.summary).toContain('reply_2:');
+    }
+
+    // 3. Patch blackboard during coworking, then signoff locks version and runs impl -> gate awaiting
+    const patchRes = await engine.client.dispatch({
+      type: 'blackboard.patch',
+      workId: wid,
+      name: 'vars.spec',
+      value: 'spec-final-v2',
+      seenSeq: wAfterSend.value.lastSeq,
+    });
+    expect(patchRes.ok).toBe(true);
+
+    const wBeforeSignoff = await engine.client.getWork(wid);
+    if (!wBeforeSignoff.ok) return;
+    const signoffRes = await engine.client.dispatch({
+      type: 'node.cowork_signoff',
+      workId: wid,
+      nodeId: asNodeId('spec'),
+      attempt: 1,
+      seenSeq: wBeforeSignoff.value.lastSeq,
+      comment: '规格已锁定',
+    });
+    expect(signoffRes.ok).toBe(true);
+    await flushMicrotasks(25);
+
+    const wAtGate = await engine.client.getWork(wid);
+    expect(wAtGate.ok).toBe(true);
+    if (!wAtGate.ok) return;
+    expect(wAtGate.value.blackboard.lockedSeq).toBe(wBeforeSignoff.value.lastSeq);
+    expect(wAtGate.value.nodes[asNodeId('spec')]?.status).toBe('completed');
+    expect(wAtGate.value.nodes[asNodeId('impl')]?.status).toBe('completed');
+    expect(wAtGate.value.nodes[asNodeId('gate')]?.status).toBe('awaiting');
+
+    // 4. Invalid work.stage_append checks in EngineHost (assistant forbidden, unknown agent rejected)
+    const badAssistant = await engine.client.dispatch({
+      type: 'work.stage_append',
+      workId: wid,
+      name: 'bad',
+      agentRef: asAgentRef(ASSISTANT_AGENT_ID),
+    });
+    expect(badAssistant.ok).toBe(false);
+    if (!badAssistant.ok) expect(badAssistant.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+
+    const badAgent = await engine.client.dispatch({
+      type: 'work.stage_append',
+      workId: wid,
+      name: 'missing',
+      agentRef: asAgentRef('nonexistent-agent'),
+    });
+    expect(badAgent.ok).toBe(false);
+    if (!badAgent.ok) expect(badAgent.error.code).toBe('AGENT_NOT_FOUND');
+
+    // 5. Append dynamic spec-revise before gate assigned to ns-product -> reuses productRunId & resumes sess_1!
+    const appendRes = await engine.client.dispatch({
+      type: 'work.stage_append',
+      workId: wid,
+      nodeId: asNodeId('spec_revise'),
+      name: '策划修订',
+      stageId: 'spec-revise',
+      mode: 'cowork',
+      agentRef: asAgentRef('ns-product'),
+      prompt: '根据验收退回意见修订规格',
+      beforeNodeId: asNodeId('gate'),
+    });
+    expect(appendRes.ok).toBe(true);
+    await flushMicrotasks(25);
+
+    const wDuringRevise = await engine.client.getWork(wid);
+    expect(wDuringRevise.ok).toBe(true);
+    if (!wDuringRevise.ok) return;
+    const reviseNode = wDuringRevise.value.nodes[asNodeId('spec_revise')]!;
+    expect(reviseNode.status).toBe('coworking');
+    if (reviseNode.status === 'coworking') {
+      expect(reviseNode.runId).toBe(productRunId);
+    }
+
+    const productRun = await engine.client.getRun(productRunId);
+    expect(productRun.ok).toBe(true);
+    if (productRun.ok) {
+      expect(productRun.value.turns).toHaveLength(3);
+      expect(productRun.value.turns[2]?.session).toBe('resumed');
+      expect(productRun.value.turns[2]?.origin).toEqual({
+        kind: 'work',
+        workId: wid,
+        nodeId: asNodeId('spec_revise'),
+        attempt: 1,
+      });
+    }
+
+    // Signoff spec_revise -> gate awaiting -> approve -> work completed & runs closed
+    const signoffRevise = await engine.client.dispatch({
+      type: 'node.cowork_signoff',
+      workId: wid,
+      nodeId: asNodeId('spec_revise'),
+      attempt: 1,
+    });
+    expect(signoffRevise.ok).toBe(true);
+    await flushMicrotasks(20);
+
+    const wAtGate2 = await engine.client.getWork(wid);
+    expect(wAtGate2.ok).toBe(true);
+    if (!wAtGate2.ok) return;
+    expect(wAtGate2.value.nodes[asNodeId('gate')]?.status).toBe('awaiting');
+
+    const approveRes = await engine.client.dispatch({
+      type: 'node.approve',
+      workId: wid,
+      nodeId: asNodeId('gate'),
+      attempt: 2,
+    });
+    expect(approveRes.ok).toBe(true);
+    await flushMicrotasks(20);
+
+    const wFinal = await engine.client.getWork(wid);
+    expect(wFinal.ok).toBe(true);
+    if (wFinal.ok) {
+      expect(wFinal.value.status).toBe('completed');
+    }
+    const productRunClosed = await engine.client.getRun(productRunId);
+    expect(productRunClosed.ok).toBe(true);
+    if (productRunClosed.ok) {
+      expect(productRunClosed.value.status).toBe('closed');
+    }
+  });
 });

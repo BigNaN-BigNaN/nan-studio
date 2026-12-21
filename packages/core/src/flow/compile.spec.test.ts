@@ -398,4 +398,83 @@ describe('FlowIR compiler (T0)', () => {
       expect(t2?.inputs?.['previous']).toBe('nodes.t1.output');
     }
   });
+
+  it('passes through node mode (cowork/auto) in linear & document flows and accepts continue_agent session', () => {
+    const imgEnv: CompileEnv = {
+      ...richEnv,
+      agents: {
+        ...richEnv.agents,
+        dev: {
+          ...richEnv.agents['dev']!,
+          capabilities: { ...richEnv.agents['dev']!.capabilities!, images: 'via_file' },
+        },
+      },
+    };
+    const linRes = compile(
+      {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('spec'),
+            name: 'Spec Cowork',
+            mode: 'cowork',
+            executor: { kind: 'agent', agentRef: asAgentRef('dev'), prompt: { template: 'spec' } },
+          },
+          {
+            kind: 'task',
+            id: asNodeId('impl'),
+            name: 'Impl Auto',
+            mode: 'auto',
+            executor: { kind: 'agent', agentRef: asAgentRef('dev'), prompt: { template: 'impl' } },
+            session: { firstRun: 'continue_agent', onRestart: 'continue' },
+          },
+        ],
+      },
+      'linear',
+      imgEnv,
+    );
+    expect(linRes.ok).toBe(true);
+    if (linRes.ok) {
+      expect(linRes.value.nodes.find((n) => n.id === 'spec')?.mode).toBe('cowork');
+      expect(linRes.value.nodes.find((n) => n.id === 'impl')?.mode).toBe('auto');
+      expect(linRes.value.nodes.find((n) => n.id === 'impl')?.session?.firstRun).toBe('continue_agent');
+    }
+
+    const doc: FlowDocument = {
+      schemaVersion: 1,
+      id: 'cowork-doc',
+      name: 'Cowork Doc',
+      profile: 'blueprint',
+      nodes: [
+        { id: 's', kind: 'start', name: 'S' },
+        {
+          id: 'spec',
+          kind: 'task',
+          name: 'Spec',
+          mode: 'cowork',
+          executor: { kind: 'agent', agentRef: asAgentRef('dev'), prompt: { template: 'spec' } },
+        },
+        {
+          id: 'revise',
+          kind: 'task',
+          name: 'Revise',
+          executor: { kind: 'agent', agentRef: asAgentRef('dev'), prompt: { template: 'revise' } },
+          session: { firstRun: 'continue_agent' },
+        },
+        { id: 'e', kind: 'end', name: 'E' },
+      ],
+      edges: [
+        { from: 's', to: 'spec' },
+        { from: 'spec', to: 'revise' },
+        { from: 'revise', to: 'e' },
+      ],
+    };
+    const docRes = compile({ kind: 'document', document: doc }, 'blueprint', richEnv);
+    expect(docRes.ok).toBe(true);
+    if (docRes.ok) {
+      expect(docRes.value.nodes.find((n) => n.id === 'spec')?.mode).toBe('cowork');
+      expect(docRes.value.nodes.find((n) => n.id === 'revise')?.session?.firstRun).toBe('continue_agent');
+    }
+  });
 });

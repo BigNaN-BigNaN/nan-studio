@@ -10,6 +10,7 @@ import type {
   PreprocessedRunCreate,
   PreprocessedRunSend,
   PreprocessedWorkCreate,
+  PreprocessedWorkStageAppend,
   RunCommandInput,
   RunEffect,
   RunSignal,
@@ -40,6 +41,7 @@ import type {
   EngineCapabilities,
   EngineId,
   EventEnvelope,
+  ExecutorSpec,
   FederatedNodeId,
   FlowDocument,
   FrozenAgent,
@@ -355,8 +357,22 @@ export class AggregateHost {
         const mb = this.getOrCreateWorkMailbox(parsed.id as WorkId);
         return mb.enqueueCommand(routed.command as never, async (cmd) => {
           const c = cmd as { readonly type: string };
-          if (c.type !== 'work.create') return ok(cmd);
-          return this.preprocessWorkCreate(cmd as Extract<AnyCommand, { type: 'work.create' }>);
+          if (c.type === 'work.create') {
+            return this.preprocessWorkCreate(cmd as Extract<AnyCommand, { type: 'work.create' }>);
+          }
+          if (c.type === 'work.stage_append') {
+            return this.preprocessWorkStageAppend(
+              mb.getState(),
+              cmd as Extract<AnyCommand, { type: 'work.stage_append' }>,
+            );
+          }
+          if (c.type === 'node.cowork_signoff') {
+            return this.preprocessCoworkSignoff(
+              mb.getState(),
+              cmd as Extract<AnyCommand, { type: 'node.cowork_signoff' }>,
+            );
+          }
+          return ok(cmd);
         });
       }
       case 'run': {
@@ -988,6 +1004,155 @@ export class AggregateHost {
     if (p) await p;
   }
 
+  private freezeAgentConfig(
+    ag: AgentConfig,
+    overrides?: {
+      readonly model?: string;
+      readonly permission?: PermissionPolicy;
+      readonly timeouts?: { readonly idleSec?: number; readonly hardSec?: number | null };
+    },
+  ): Result<FrozenAgent, StudioError> {
+    let resolvedNodeModel: string | undefined;
+    if (overrides?.model) {
+      const modRes = this.ports.compileEnv.resolveModel?.(ag.engine, overrides.model);
+      if (modRes) {
+        if (!modRes.ok) {
+          return err(modRes.error);
+        }
+        resolvedNodeModel = modRes.value;
+      } else {
+        resolvedNodeModel = overrides.model;
+      }
+    }
+    return ok({
+      id: ag.id,
+      layer: ag.layer,
+      engine: ag.engine,
+      model: resolvedNodeModel ?? ag.model ?? 'default',
+      permission: overrides?.permission ?? ag.permission,
+      timeouts: {
+        idleSec: overrides?.timeouts?.idleSec ?? ag.timeouts.idleSec,
+        hardSec:
+          overrides?.timeouts?.hardSec !== undefined ? overrides.timeouts.hardSec : ag.timeouts.hardSec,
+      },
+      personaRef: ag.personaRef,
+      studioAccess: ag.studioAccess,
+    });
+  }
+
+  private async preprocessWorkStageAppend(
+    state: WorkState,
+    cmd: Extract<AnyCommand, { type: 'work.stage_append' }>,
+  ): Promise<Result<PreprocessedWorkStageAppend, StudioError>> {
+    if (state.lastSeq === 0) {
+      return ok(cmd);
+    }
+    const executor: ExecutorSpec | undefined =
+      cmd.executor ??
+      (cmd.agentRef
+        ? {
+            kind: 'agent',
+            agentRef: cmd.agentRef,
+            prompt: { template: cmd.prompt?.trim() || '{{work.goal}}' },
+          }
+        : undefined);
+    if (!executor) {
+      return ok(cmd);
+    }
+
+    const wsId =
+      cmd.workspace ?? state.workspaceId ?? (Object.keys(state.workspaces)[0] as WorkspaceId | undefined);
+    const env = this.ports.compileEnv.getCompileEnv(wsId);
+
+    let frozenAgent: FrozenAgent | undefined;
+    if (executor.kind === 'agent') {
+      if ((executor.agentRef as string) === (ASSISTANT_AGENT_ID as string)) {
+        return err(
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            '统筹助理仅负责只读规划与拆解指派，不能作为工作流或分支节点的执行人',
+          ),
+        );
+      }
+      const envAgent = env.agents[executor.agentRef];
+      if (envAgent?.status === 'invalid') {
+        return err(
+          makeError(
+            (envAgent.errorCode as StudioErrorCode | undefined) ?? 'AGENT_UNAVAILABLE',
+            envAgent.errorMessage ?? `Agent "${executor.agentRef}" is unavailable`,
+          ),
+        );
+      }
+      const ag = this.ports.compileEnv.getAgent(executor.agentRef);
+      if (ag) {
+        const frozenRes = this.freezeAgentConfig(ag, executor.overrides);
+        if (!frozenRes.ok) return frozenRes;
+        frozenAgent = frozenRes.value;
+      } else if (envAgent?.status === 'valid') {
+        const engine = envAgent.engine ?? 'codex';
+        let model = executor.overrides?.model ?? envAgent.model ?? 'default';
+        if (executor.overrides?.model) {
+          const modRes = this.ports.compileEnv.resolveModel?.(engine, executor.overrides.model);
+          if (modRes) {
+            if (!modRes.ok) return modRes;
+            model = modRes.value;
+          }
+        }
+        frozenAgent = {
+          id: asAgentId(executor.agentRef),
+          layer: 'workspace',
+          engine,
+          model,
+          permission: executor.overrides?.permission ?? envAgent.permission ?? { mode: 'read_only' },
+          timeouts: {
+            idleSec: executor.overrides?.timeouts?.idleSec ?? 1800,
+            hardSec: executor.overrides?.timeouts?.hardSec ?? null,
+          },
+          personaRef: { sha256: '', size: 0, mime: 'text/plain' },
+          studioAccess: [],
+        };
+      } else if (state.definitions.agents[executor.agentRef]) {
+        frozenAgent = state.definitions.agents[executor.agentRef];
+      } else {
+        return err(makeError('AGENT_NOT_FOUND', `未找到智能体 "${executor.agentRef}"`));
+      }
+    }
+
+    let workspaceBinding: PreprocessedWorkStageAppend['workspaceBinding'];
+    if (cmd.workspace && !state.workspaces[cmd.workspace]) {
+      const wsCfg = this.ports.compileEnv.getWorkspace(cmd.workspace);
+      if (!wsCfg && !env.workspaces[cmd.workspace]) {
+        return err(makeError('WORKSPACE_NOT_FOUND', `Workspace "${cmd.workspace}" not found`));
+      }
+      workspaceBinding = {
+        workspaceId: cmd.workspace,
+        binding: { leaseId: null, cwd: wsCfg?.rootPath ?? '.' },
+      };
+    }
+
+    return ok({
+      ...cmd,
+      executor,
+      ...(frozenAgent ? { frozenAgent } : {}),
+      ...(workspaceBinding ? { workspaceBinding } : {}),
+    });
+  }
+
+  private preprocessCoworkSignoff(
+    state: WorkState,
+    cmd: Extract<AnyCommand, { type: 'node.cowork_signoff' }>,
+  ): Result<Extract<AnyCommand, { type: 'node.cowork_signoff' }>, StudioError> {
+    if (state.lastSeq === 0) return ok(cmd);
+    const ns = state.nodes[cmd.nodeId];
+    if (ns?.status === 'coworking' && ns.runId) {
+      const runState = this.runMailboxes.get(ns.runId)?.getState();
+      if (runState && runState.activeTurnId !== null) {
+        return err(makeError('RUN_BUSY', '当前协作对话回合尚未结束，请等待回复完成后再定稿'));
+      }
+    }
+    return ok(cmd);
+  }
+
   private async preprocessWorkCreate(
     cmd: Extract<AnyCommand, { type: 'work.create' }>,
   ): Promise<Result<PreprocessedWorkCreate, StudioError>> {
@@ -1050,34 +1215,9 @@ export class AggregateHost {
       if (n.executor?.kind === 'agent') {
         const ag = this.ports.compileEnv.getAgent(n.executor.agentRef);
         if (ag) {
-          let resolvedNodeModel: string | undefined;
-          if (n.executor.overrides?.model) {
-            const modRes = this.ports.compileEnv.resolveModel?.(ag.engine, n.executor.overrides.model);
-            if (modRes) {
-              if (!modRes.ok) {
-                return err(modRes.error);
-              }
-              resolvedNodeModel = modRes.value;
-            } else {
-              resolvedNodeModel = n.executor.overrides.model;
-            }
-          }
-          agents[ag.id] = {
-            id: ag.id,
-            layer: ag.layer,
-            engine: ag.engine,
-            model: resolvedNodeModel ?? ag.model ?? 'default',
-            permission: n.executor.overrides?.permission ?? ag.permission,
-            timeouts: {
-              idleSec: n.executor.overrides?.timeouts?.idleSec ?? ag.timeouts.idleSec,
-              hardSec:
-                n.executor.overrides?.timeouts?.hardSec !== undefined
-                  ? n.executor.overrides.timeouts.hardSec
-                  : ag.timeouts.hardSec,
-            },
-            personaRef: ag.personaRef,
-            studioAccess: ag.studioAccess,
-          };
+          const frozenRes = this.freezeAgentConfig(ag, n.executor.overrides);
+          if (!frozenRes.ok) return frozenRes;
+          agents[ag.id] = frozenRes.value;
         }
       }
     }
@@ -1306,18 +1446,48 @@ export class AggregateHost {
       });
     }
 
-    const agentId =
+    let agentId =
       state.origin.kind === 'chat' || state.origin.kind === 'lease' ? (state.origin.agentId ?? '') : '';
+    let workFrozenAgent: FrozenAgent | undefined;
+    let workWorkspaceId: WorkspaceId | undefined;
+    let workTurnOrigin: TurnOrigin | undefined;
+    if (state.origin.kind === 'work') {
+      const workState = this.getWork(state.origin.workId);
+      if (workState) {
+        workWorkspaceId = workState.workspaceId;
+        const coworkNodeState = Object.values(workState.nodes).find(
+          (n) => n.status === 'coworking' && n.runId === state.id,
+        );
+        const targetNodeId = coworkNodeState?.id ?? state.origin.nodeId;
+        const targetNodeDef = workState.plan.nodes.find((n) => n.id === targetNodeId);
+        if (targetNodeDef?.executor?.kind === 'agent') {
+          agentId = targetNodeDef.executor.agentRef;
+          workFrozenAgent = workState.definitions.agents[agentId];
+        }
+        if (coworkNodeState) {
+          workTurnOrigin = {
+            kind: 'work',
+            workId: state.origin.workId,
+            nodeId: coworkNodeState.id,
+            attempt: coworkNodeState.attempt,
+          };
+        }
+      }
+    }
+
     const ag = agentId ? this.ports.compileEnv.getAgent(agentId) : undefined;
-    const resolvedModel = state.config.model ?? ag?.model ?? 'default';
-    const fallbackPermission = state.config.permission ?? ag?.permission ?? { mode: 'read_only' };
+    const resolvedModel = state.config.model ?? workFrozenAgent?.model ?? ag?.model ?? 'default';
+    const fallbackPermission = state.config.permission ??
+      workFrozenAgent?.permission ??
+      ag?.permission ?? { mode: 'read_only' };
     const resolvedPermission = state.config.capabilities.permissionModes.includes(fallbackPermission.mode)
       ? fallbackPermission
       : { mode: 'read_only' as const };
     let resolvedPersona = ag?.persona;
     if (resolvedPersona && this.ports.promptAssembler.expandPersona) {
       const wsId =
-        state.config.workspaceId ?? (state.origin.kind === 'chat' ? state.origin.workspaceId : undefined);
+        state.config.workspaceId ??
+        (state.origin.kind === 'chat' ? state.origin.workspaceId : workWorkspaceId);
       const expanded = this.ports.promptAssembler.expandPersona(resolvedPersona, {
         cwd: state.config.cwd,
         input: cmd.text,
@@ -1328,6 +1498,7 @@ export class AggregateHost {
       }
       resolvedPersona = expanded.value;
     }
+    const effectiveTimeouts = workFrozenAgent?.timeouts ?? ag?.timeouts;
     const driveSpec: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
       ...(agentId ? { agentId: asAgentId(agentId) } : {}),
       cwd: state.config.cwd,
@@ -1338,14 +1509,14 @@ export class AggregateHost {
       ...(cmd.images ? { images: cmd.images } : {}),
       permission: resolvedPermission,
       timeouts: {
-        idleMs: (ag?.timeouts.idleSec ?? 1800) * 1000,
+        idleMs: (effectiveTimeouts?.idleSec ?? 1800) * 1000,
         hardMs:
-          ag?.timeouts.hardSec !== null && ag?.timeouts.hardSec !== undefined
-            ? ag.timeouts.hardSec * 1000
+          effectiveTimeouts?.hardSec !== null && effectiveTimeouts?.hardSec !== undefined
+            ? effectiveTimeouts.hardSec * 1000
             : null,
       },
       origin: state.origin,
-      studioAccess: ag?.studioAccess ?? [],
+      studioAccess: workFrozenAgent?.studioAccess ?? ag?.studioAccess ?? [],
     };
     this.pendingRunSendSpecs.set(state.id, driveSpec);
     return ok({
@@ -1353,6 +1524,7 @@ export class AggregateHost {
       inputRef,
       model: driveSpec.model,
       permission: driveSpec.permission,
+      ...(workTurnOrigin ? { turnOrigin: workTurnOrigin } : {}),
       drive: driveSpec,
     });
   }
@@ -1437,8 +1609,12 @@ export class AggregateHost {
         const targetEngine = frozen?.engine ?? ag?.engine;
         const driver = targetEngine ? this.ports.engines.get(targetEngine) : undefined;
         const status = driver ? await driver.probe() : undefined;
-        const wsId = workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace;
-        const cwd = (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ?? '.';
+        const nodeWsId = workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace;
+        const wsId = nodeWsId ?? workState?.workspaceId;
+        const cwd =
+          (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ??
+          (workState ? Object.values(workState.workspaces)[0]?.cwd : undefined) ??
+          '.';
         const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
         const assembled = await this.ports.promptAssembler.assemble({
           input: eff.input,
@@ -3775,7 +3951,12 @@ export class AggregateHost {
     const activeNodeNames = ws.plan.nodes
       .filter((n) => {
         const ns = ws.nodes[n.id];
-        return ns?.status === 'running' || ns?.status === 'awaiting' || ns?.status === 'queued';
+        return (
+          ns?.status === 'running' ||
+          ns?.status === 'awaiting' ||
+          ns?.status === 'queued' ||
+          ns?.status === 'coworking'
+        );
       })
       .map((n) => n.name);
     const workspaceId = ws.workspaceId ?? (Object.keys(ws.workspaces)[0] as WorkspaceId | undefined);

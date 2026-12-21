@@ -1,5 +1,5 @@
 import type { CompileEnv, EventEnvelope, IdKind, IdOf, WorkEvent, WorkState } from '@nan-studio/protocol';
-import { asNodeId, asWorkId, evolveWork, makeError } from '@nan-studio/protocol';
+import { asAgentRef, asNodeId, asWorkId, evolveWork, makeError } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { compile } from '../flow/compile.js';
 import type { DecideContext } from '../kernel/decider.js';
@@ -401,5 +401,394 @@ describe('workDecider (T0)', () => {
     expect(metaUpdated.pinnedAtMs).toBe(prevUpdated + 3000);
     expect(metaUpdated.tags).toEqual(['需求', '调研']);
     expect(metaUpdated.updatedAtMs).toBe(prevUpdated);
+  });
+
+  it('supports cowork mode pause, blackboard patching, signoff locking, and downstream progression (AC-3)', () => {
+    const ctx = makeCtx();
+    const agentEnv: CompileEnv = {
+      configGeneration: 1,
+      agents: {
+        'ns-product': { id: asAgentRef('ns-product'), status: 'valid', engine: 'codex', model: 'm1' },
+        'ns-core-dev': { id: asAgentRef('ns-core-dev'), status: 'valid', engine: 'codex', model: 'm1' },
+      },
+      workspaces: {},
+    };
+    const ir = compile(
+      {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('spec'),
+            name: '产品策划',
+            mode: 'cowork',
+            executor: { kind: 'agent', agentRef: asAgentRef('ns-product'), prompt: { template: 'plan' } },
+          },
+          {
+            kind: 'task',
+            id: asNodeId('impl'),
+            name: '核心实现',
+            mode: 'auto',
+            executor: { kind: 'agent', agentRef: asAgentRef('ns-core-dev'), prompt: { template: 'impl' } },
+          },
+        ],
+      },
+      'linear',
+      agentEnv,
+    );
+    if (!ir.ok) throw new Error('compile failed');
+    let s = applyAll(
+      workDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'work.create',
+          workId: asWorkId('w_cowork'),
+          title: 'Cowork Flow',
+          goal: 'Ship cowork',
+          source: { kind: 'linear', steps: [] },
+          plan: ir.value,
+          planSource: { kind: 'linear' },
+          definitions: { configGeneration: 1, agents: {} },
+        },
+      },
+      ctx,
+    ).state;
+
+    s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;
+    const specRun = s.nodes[asNodeId('spec')]!;
+    expect(specRun.status).toBe('running');
+    if (specRun.status !== 'running') return;
+
+    // Completing turn 1 on a cowork node transitions to 'coworking' instead of 'completed'
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('spec'),
+          turnId: specRun.turnId,
+          runId: specRun.runId,
+          outcome: { kind: 'completed', output: { summary: '初版方案' } },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.status).toBe('running');
+    expect(s.nodes[asNodeId('spec')]?.status).toBe('coworking');
+    expect(s.nodes[asNodeId('impl')]?.status).toBe('pending');
+
+    // Follow-up run.send turn on the same runId updates coworking output without finishing
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('spec'),
+          turnId: ctx.newId('turn'),
+          runId: specRun.runId,
+          outcome: { kind: 'completed', output: { summary: '修订后方案 v2' } },
+        },
+      },
+      ctx,
+    ).state;
+    const specCowork = s.nodes[asNodeId('spec')]!;
+    expect(specCowork.status).toBe('coworking');
+    if (specCowork.status === 'coworking') {
+      expect(specCowork.output?.summary).toBe('修订后方案 v2');
+    }
+
+    // Human patches blackboard during coworking
+    s = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'blackboard.patch',
+          workId: s.id,
+          name: 'vars.spec',
+          value: 'locked-draft-v2',
+          seenSeq: s.lastSeq,
+        },
+      },
+      ctx,
+    ).state;
+
+    // Stale seenSeq on node.cowork_signoff is rejected
+    const staleSignoff = workDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'node.cowork_signoff',
+          workId: s.id,
+          nodeId: asNodeId('spec'),
+          attempt: 1,
+          seenSeq: s.lastSeq - 1,
+        },
+      },
+      ctx,
+    );
+    expect(staleSignoff.ok).toBe(false);
+    if (!staleSignoff.ok) expect(staleSignoff.error.code).toBe('STALE_VIEW');
+
+    // Valid signoff locks blackboard seq and advances downstream impl node
+    const lockedAtSeq = s.lastSeq;
+    const signed = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'node.cowork_signoff',
+          workId: s.id,
+          nodeId: asNodeId('spec'),
+          attempt: 1,
+          seenSeq: lockedAtSeq,
+          comment: '定稿放行',
+        },
+      },
+      ctx,
+    );
+    s = signed.state;
+    expect(signed.events.map((e) => e.type)).toContain('node.cowork_signed_off');
+    expect(s.blackboard.lockedSeq).toBe(lockedAtSeq);
+    expect(s.nodes[asNodeId('spec')]?.status).toBe('completed');
+    expect(s.nodes[asNodeId('impl')]?.status).toBe('running');
+  });
+
+  it('appends dynamic stages via work.stage_append and reuses (workId, agentId) RunId (AC-4)', () => {
+    const ctx = makeCtx();
+    const agentEnv: CompileEnv = {
+      configGeneration: 1,
+      agents: {
+        'ns-product': { id: asAgentRef('ns-product'), status: 'valid', engine: 'codex', model: 'm1' },
+        'ns-core-dev': { id: asAgentRef('ns-core-dev'), status: 'valid', engine: 'codex', model: 'm1' },
+        'ns-reviewer': { id: asAgentRef('ns-reviewer'), status: 'valid', engine: 'codex', model: 'm1' },
+      },
+      workspaces: {},
+    };
+    const ir = compile(
+      {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('spec'),
+            name: '策划',
+            executor: { kind: 'agent', agentRef: asAgentRef('ns-product'), prompt: { template: 'spec' } },
+          },
+          {
+            kind: 'task',
+            id: asNodeId('impl'),
+            name: '实现',
+            executor: { kind: 'agent', agentRef: asAgentRef('ns-core-dev'), prompt: { template: 'impl' } },
+          },
+          { kind: 'gate', id: asNodeId('gate'), name: '验收门禁' },
+        ],
+      },
+      'linear',
+      agentEnv,
+    );
+    if (!ir.ok) throw new Error('compile failed');
+
+    let s = applyAll(
+      workDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'work.create',
+          workId: asWorkId('w_append'),
+          title: 'Dynamic Stage',
+          goal: 'Dynamic stage append',
+          source: { kind: 'linear', steps: [] },
+          plan: ir.value,
+          planSource: { kind: 'linear' },
+          definitions: { configGeneration: 1, agents: {} },
+        },
+      },
+      ctx,
+    ).state;
+
+    s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;
+    const specRunning = s.nodes[asNodeId('spec')]!;
+    if (specRunning.status !== 'running') throw new Error('spec should run');
+    const productRunId = specRunning.runId!;
+    expect(productRunId).toBeTruthy();
+
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('spec'),
+          turnId: specRunning.turnId,
+          runId: productRunId,
+          outcome: { kind: 'completed', output: { summary: 'spec v1' } },
+        },
+      },
+      ctx,
+    ).state;
+
+    const implRunning = s.nodes[asNodeId('impl')]!;
+    if (implRunning.status !== 'running') throw new Error('impl should run');
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('impl'),
+          turnId: implRunning.turnId,
+          runId: implRunning.runId,
+          outcome: { kind: 'completed', output: { summary: 'impl v1' } },
+        },
+      },
+      ctx,
+    ).state;
+
+    expect(s.status).toBe('awaiting_approval');
+    expect(s.nodes[asNodeId('gate')]?.status).toBe('awaiting');
+
+    // Append spec-revise before gate, assigned to ns-product -> resets gate, starts immediately, reuses productRunId!
+    const appendRes = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'work.stage_append',
+          workId: s.id,
+          nodeId: asNodeId('spec_revise'),
+          name: '策划修订',
+          stageId: 'spec-revise',
+          mode: 'cowork',
+          agentRef: asAgentRef('ns-product'),
+          prompt: '请按验收反馈修订规格',
+          beforeNodeId: asNodeId('gate'),
+        },
+      },
+      ctx,
+    );
+    s = appendRes.state;
+    expect(s.nodes[asNodeId('gate')]?.status).toBe('pending');
+    const reviseNode = s.nodes[asNodeId('spec_revise')]!;
+    expect(reviseNode.status).toBe('running');
+    if (reviseNode.status === 'running') {
+      expect(reviseNode.runId).toBe(productRunId);
+    }
+    const startedEv = appendRes.events.find(
+      (e): e is EventEnvelope<'node.started', Extract<WorkEvent, { type: 'node.started' }>['payload']> =>
+        e.type === 'node.started' &&
+        (e.payload as Extract<WorkEvent, { type: 'node.started' }>['payload']).nodeId ===
+          asNodeId('spec_revise'),
+    );
+    expect(startedEv?.type).toBe('node.started');
+    if (startedEv) {
+      expect(startedEv.payload.session?.mode).toBe('continue');
+    }
+
+    // Cannot append upstream of an actively running node
+    const blocked = workDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'work.stage_append',
+          workId: s.id,
+          name: '非法插入',
+          agentRef: asAgentRef('ns-reviewer'),
+          beforeNodeId: asNodeId('spec_revise'),
+        },
+      },
+      ctx,
+    );
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Finish revise -> coworking -> signoff -> gate awaiting -> approve -> completes work
+    if (reviseNode.status !== 'running') return;
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('spec_revise'),
+          turnId: reviseNode.turnId,
+          runId: reviseNode.runId,
+          outcome: { kind: 'completed', output: { summary: 'spec v2' } },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('spec_revise')]?.status).toBe('coworking');
+
+    // Append a fresh reviewer stage after gate (default before end)
+    s = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'work.stage_append',
+          workId: s.id,
+          nodeId: asNodeId('temp_review'),
+          name: '临时终审',
+          agentRef: asAgentRef('ns-reviewer'),
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('temp_review')]?.status).toBe('pending');
+
+    s = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'node.cowork_signoff',
+          workId: s.id,
+          nodeId: asNodeId('spec_revise'),
+          attempt: 1,
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('gate')]?.status).toBe('awaiting');
+
+    s = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'node.approve',
+          workId: s.id,
+          nodeId: asNodeId('gate'),
+          attempt: 2,
+        },
+      },
+      ctx,
+    ).state;
+    const revRunning = s.nodes[asNodeId('temp_review')]!;
+    expect(revRunning.status).toBe('running');
+    if (revRunning.status !== 'running') return;
+    expect(revRunning.runId).not.toBe(productRunId);
+
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('temp_review'),
+          turnId: revRunning.turnId,
+          runId: revRunning.runId,
+          outcome: { kind: 'completed', output: { summary: 'approved' } },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.status).toBe('completed');
   });
 });

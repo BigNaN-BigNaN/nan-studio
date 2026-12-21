@@ -1,6 +1,7 @@
 import type {
   AnyCommand,
   Attachment,
+  CanvasArea,
   CanvasIsolation,
   DecisionChainItem,
   FlowDocument,
@@ -252,6 +253,12 @@ export function RuntimeCanvasShell() {
     readonly addStickyAtClient?: (clientX?: number, clientY?: number) => void;
     readonly addAreaAtClient?: (clientX?: number, clientY?: number) => void;
     readonly undoBlackboard?: () => void;
+    readonly packSelectionIntoArea?: (extraNodeId?: string) => void;
+    readonly assignSelectionToArea?: (areaId: string, extraNodeId?: string) => void;
+    readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
+    readonly toggleAreaCollapse?: (areaId: string) => void;
+    readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
+    readonly getSidecarAreas?: () => readonly CanvasArea[];
   } | null>(null);
   const autoFocusedGatePlanIdsRef = useRef<Set<string>>(new Set());
   const bubbleCardRef = useRef<HTMLElement | null>(null);
@@ -1433,13 +1440,13 @@ export function RuntimeCanvasShell() {
           kind: 'item',
           id: 'plan-pane-add-sticky',
           label: '在此处新建便签',
-          onSelect: () => canvasActionsRef.current?.addStickyAtClient?.(),
+          onSelect: () => canvasActionsRef.current?.addStickyAtClient?.(req.clientX, req.clientY),
         },
         {
           kind: 'item',
           id: 'plan-pane-add-area',
           label: '在此处新建 Area',
-          onSelect: () => canvasActionsRef.current?.addAreaAtClient?.(),
+          onSelect: () => canvasActionsRef.current?.addAreaAtClient?.(req.clientX, req.clientY),
         },
         {
           kind: 'item',
@@ -1788,6 +1795,106 @@ export function RuntimeCanvasShell() {
           },
         });
       }
+      if (node.kind === 'work') {
+        const areas = canvasActionsRef.current?.getSidecarAreas?.() ?? [];
+        items.push({ kind: 'separator', id: 'plan-node-area-sep' });
+        items.push({
+          kind: 'item',
+          id: 'plan-node-pack-area',
+          label: '打成新 Area',
+          onSelect: () => canvasActionsRef.current?.packSelectionIntoArea?.(node.id),
+        });
+        if (areas.length > 0) {
+          items.push({
+            kind: 'submenu',
+            id: 'plan-node-assign-area',
+            label: '划入已有 Area',
+            children: areas.map((a) => ({
+              kind: 'item',
+              id: `plan-node-assign-area-${a.id}`,
+              label: a.title,
+              onSelect: () => canvasActionsRef.current?.assignSelectionToArea?.(a.id, node.id),
+            })),
+          });
+        }
+      }
+      return items;
+    }
+
+    if (req.target.kind === 'bb-area') {
+      const { areaId } = req.target;
+      const areas = canvasActionsRef.current?.getSidecarAreas?.() ?? [];
+      const area = areas.find((a) => a.id === areaId);
+      return [
+        {
+          kind: 'item',
+          id: 'bb-area-toggle-collapse',
+          label: area?.collapsed ? '展开 Area' : '折叠 Area',
+          onSelect: () => canvasActionsRef.current?.toggleAreaCollapse?.(areaId),
+        },
+        {
+          kind: 'item',
+          id: 'bb-area-add-sticky',
+          label: '在此处新建便签',
+          onSelect: () => canvasActionsRef.current?.addStickyAtClient?.(req.clientX, req.clientY),
+        },
+        {
+          kind: 'item',
+          id: 'bb-area-send-ai',
+          label: '交给助理拆灰卡',
+          onSelect: () => canvasActionsRef.current?.sendSidecarToAssistant?.([areaId]),
+        },
+        { kind: 'separator', id: 'bb-area-sep-del' },
+        {
+          kind: 'item',
+          id: 'bb-area-delete',
+          label: '删除 Area',
+          danger: true,
+          onSelect: () => canvasActionsRef.current?.deleteSidecarByIds?.([areaId]),
+        },
+      ];
+    }
+
+    if (req.target.kind === 'bb-sticky') {
+      const { stickyId } = req.target;
+      const areas = canvasActionsRef.current?.getSidecarAreas?.() ?? [];
+      const items: ContextMenuItem[] = [
+        {
+          kind: 'item',
+          id: 'bb-sticky-pack-area',
+          label: '打成新 Area',
+          onSelect: () => canvasActionsRef.current?.packSelectionIntoArea?.(stickyId),
+        },
+      ];
+      if (areas.length > 0) {
+        items.push({
+          kind: 'submenu',
+          id: 'bb-sticky-assign-area',
+          label: '划入已有 Area',
+          children: areas.map((a) => ({
+            kind: 'item',
+            id: `bb-sticky-assign-area-${a.id}`,
+            label: a.title,
+            onSelect: () => canvasActionsRef.current?.assignSelectionToArea?.(a.id, stickyId),
+          })),
+        });
+      }
+      items.push(
+        {
+          kind: 'item',
+          id: 'bb-sticky-send-ai',
+          label: '交给助理拆灰卡',
+          onSelect: () => canvasActionsRef.current?.sendSidecarToAssistant?.([stickyId]),
+        },
+        { kind: 'separator', id: 'bb-sticky-sep-del' },
+        {
+          kind: 'item',
+          id: 'bb-sticky-delete',
+          label: '删除便签',
+          danger: true,
+          onSelect: () => canvasActionsRef.current?.deleteSidecarByIds?.([stickyId]),
+        },
+      );
       return items;
     }
 
@@ -2096,6 +2203,7 @@ export function RuntimeCanvasShell() {
           <div className="canvas-stage-viewport">
             <PlanTopologyCanvas
               planId={activePlan.id}
+              sidecarClient={client}
               nodes={activePlan.nodes}
               edges={activePlan.edges}
               expandedWorkNodeIds={expandedWorkNodeIds}
@@ -2138,6 +2246,13 @@ export function RuntimeCanvasShell() {
               onCreateJoinFromSelection={() => void handleCreateJoinFromSelection()}
               onCreateJoinAndLandFromSelection={() => void handleCreateJoinAndLandFromSelection()}
               onClearMultiSelection={() => setMultiSelectedIds([])}
+              onConfirmDraftNode={async (nodeId) => {
+                await runPlanCommand({
+                  type: 'plan.branch_confirm',
+                  planId: activePlan.id,
+                  planNodeIds: [nodeId],
+                });
+              }}
               onSendSelectionToAssistant={(briefMarkdown) => {
                 setAssistantAnchorNodeId(null);
                 setAssistantOpen(true);

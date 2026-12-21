@@ -34,6 +34,7 @@ import {
   DefaultWorkspaceOps,
   ExclusiveFileLock,
   FsBlobStore,
+  FsPlanCanvasSidecarStore,
   JsonlStreamStore,
   NodeSqliteDriver,
   NodeTimer,
@@ -247,6 +248,7 @@ export async function startStudioServer(
     const processes = new ProcessRegistry(db);
     await processes.cleanupOrphans();
     const blobs = new FsBlobStore(runtimeDir);
+    const planCanvasSidecars = new FsPlanCanvasSidecarStore(runtimeDir);
     const streamStore = new JsonlStreamStore(runtimeDir, db);
     streamStore.repairUnclosedLogs();
 
@@ -454,6 +456,7 @@ export async function startStudioServer(
       configManager,
       eventStore,
       blobs,
+      planCanvasSidecars,
       streamStore,
       processes,
       workspaceOps,

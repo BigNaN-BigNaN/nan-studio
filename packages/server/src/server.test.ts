@@ -3,10 +3,15 @@ import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import type { FederatedNodeSummaryDto, FederatedSummaryEnvelope } from '@nan-studio/protocol';
+import type {
+  FederatedNodeSummaryDto,
+  FederatedSummaryEnvelope,
+  PlanCanvasSidecarState,
+} from '@nan-studio/protocol';
 import {
   ASSISTANT_AGENT_ID,
   asAgentId,
+  asAgentRef,
   asFederatedNodeId,
   asLeaseId,
   asNodeId,
@@ -16,6 +21,7 @@ import {
   asWorkId,
   asWorkspaceId,
   BUILTIN_THEMES,
+  createEmptyCanvasSidecar,
   makeError,
 } from '@nan-studio/protocol';
 import { NodeSqliteDriver } from '@nan-studio/runtime';
@@ -1658,5 +1664,248 @@ permission: read_only
       expect(statsRes.value.byEngineModel[0]?.activeDurationMs).toBe(6000);
     }
     client.dispose();
+  });
+
+  it('accepts node.cowork_signoff and work.stage_append in HTTP /api/commands dispatchCommandSchema', async () => {
+    const home = makeTempHome('nan-srv-cowork-');
+    const started = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+
+    const createRes = await client.dispatch({
+      type: 'work.create',
+      workId: asWorkId('w_srv_cw'),
+      title: 'Server Cowork Test',
+      goal: 'Verify schema',
+      source: {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('t1'),
+            name: 'T1',
+            mode: 'cowork',
+            executor: { kind: 'simulated' },
+          },
+        ],
+      },
+    });
+    expect(createRes.ok).toBe(true);
+
+    const appendRes = await client.dispatch({
+      type: 'work.stage_append',
+      workId: asWorkId('w_srv_cw'),
+      nodeId: asNodeId('t2'),
+      name: '追加审查',
+      mode: 'auto',
+      executor: { kind: 'simulated' },
+    });
+    expect(appendRes.ok).toBe(true);
+
+    const signoffRes = await client.dispatch({
+      type: 'node.cowork_signoff',
+      workId: asWorkId('w_srv_cw'),
+      nodeId: asNodeId('t1'),
+      attempt: 0,
+    });
+    // Schema passes; domain rejects because node is still pending (not coworking)
+    expect(signoffRes.ok).toBe(false);
+    if (!signoffRes.ok) {
+      expect(signoffRes.error.code).toBe('INVALID_STATE_TRANSITION');
+    }
+
+    const workRes = await client.getWork(asWorkId('w_srv_cw'));
+    expect(workRes.ok).toBe(true);
+    if (workRes.ok) {
+      expect(workRes.value.plan.nodes.some((n) => n.id === asNodeId('t2'))).toBe(true);
+    }
+
+    const rejectUnknownAgent = await client.dispatch({
+      type: 'work.stage_append',
+      workId: asWorkId('w_srv_cw'),
+      name: 'bad',
+      agentRef: asAgentRef('missing'),
+    });
+    expect(rejectUnknownAgent.ok).toBe(false);
+    if (!rejectUnknownAgent.ok) {
+      expect(rejectUnknownAgent.error.code).toBe('AGENT_NOT_FOUND');
+    }
+
+    client.dispose();
+  });
+
+  it('persists PlanCanvasSidecarState across server restarts without polluting event streams or FlowIR, and cleans up on plan delete', async () => {
+    const home = makeTempHome('nan-srv-canvas-sidecar-');
+    const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+
+    const client1 = new RemoteStudioClient({
+      baseUrl: started1.value.baseUrl,
+      token: started1.value.info.token,
+    });
+
+    const planId = asPlanId('plan-canvas-1');
+
+    // Unauthenticated request -> 401
+    const unauthRes = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`);
+    expect(unauthRes.status).toBe(401);
+
+    // Nonexistent plan -> 404 PLAN_NOT_FOUND
+    const missingGet = await client1.getPlanCanvasSidecar(planId);
+    expect(missingGet.ok).toBe(false);
+    if (!missingGet.ok) expect(missingGet.error.code).toBe('PLAN_NOT_FOUND');
+
+    const missingPut = await client1.savePlanCanvasSidecar(planId, createEmptyCanvasSidecar());
+    expect(missingPut.ok).toBe(false);
+    if (!missingPut.ok) expect(missingPut.error.code).toBe('PLAN_NOT_FOUND');
+
+    // Create plan
+    const created = await client1.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: 'Canvas Sidecar Plan',
+      goal: 'Verify sidecar persistence',
+    });
+    expect(created.ok).toBe(true);
+
+    // Initial GET returns empty default sidecar
+    const initialSidecar = await client1.getPlanCanvasSidecar(planId);
+    expect(initialSidecar).toEqual({ ok: true, value: createEmptyCanvasSidecar() });
+
+    // Invalid payload -> 400 INVALID_COMMAND_PAYLOAD
+    const invalidPut = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${started1.value.info.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        schemaVersion: 2,
+        areas: [
+          { id: '', title: 'bad', color: 'neon', x: 0, y: 0, width: -10, height: 10, collapsed: false },
+        ],
+        stickies: [],
+        strokes: [],
+        workOverrides: {},
+      }),
+    });
+    expect(invalidPut.status).toBe(400);
+    const invalidBody = (await invalidPut.json()) as { error: { code: string } };
+    expect(invalidBody.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+
+    // Agent credential cannot mutate canvas sidecar -> 403 FORBIDDEN
+    const agentEnv = started1.value.engine.host.ports.credentials.issue({
+      turnId: asTurnId('t_sidecar_agent'),
+      runId: asRunId('r_sidecar_agent'),
+      origin: { kind: 'chat' },
+      scopes: ['read'],
+    });
+    const agentPut = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${agentEnv['NAN_STUDIO_TOKEN']}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(createEmptyCanvasSidecar()),
+    });
+    expect(agentPut.status).toBe(403);
+    const agentBody = (await agentPut.json()) as { error: { code: string } };
+    expect(agentBody.error.code).toBe('FORBIDDEN');
+
+    // Valid PUT persists full PlanCanvasSidecarState
+    const savedState: PlanCanvasSidecarState = {
+      schemaVersion: 1,
+      areas: [
+        {
+          id: 'area-main',
+          title: 'Backend Area',
+          color: 'amber',
+          x: 120,
+          y: 80,
+          width: 480,
+          height: 360,
+          collapsed: false,
+        },
+      ],
+      stickies: [
+        {
+          id: 'sticky-main',
+          areaId: 'area-main',
+          x: 150,
+          y: 140,
+          width: 240,
+          height: 150,
+          color: 'coral',
+          tag: 'risk',
+          text: 'Must survive restart',
+        },
+      ],
+      strokes: [
+        {
+          id: 'stroke-main',
+          ownerType: 'work',
+          ownerId: 'node-1',
+          color: '#f59e0b',
+          points: [
+            [12.5, 24],
+            [48, 64.5],
+          ],
+        },
+      ],
+      workOverrides: {
+        'node-1': { width: 300, height: 190, collapsed: false, areaId: 'area-main' },
+      },
+    };
+
+    const planEventsBefore = await client1.getStreamEvents(`plan:${planId}` as never, 0);
+    const planBefore = await client1.getPlan(planId);
+
+    const putRes = await client1.savePlanCanvasSidecar(planId, savedState);
+    expect(putRes).toEqual({ ok: true, value: savedState });
+    expect(existsSync(join(home, 'runtime', 'plan-canvas-sidecars', `${planId}.json`))).toBe(true);
+
+    // Event stream and PlanState are untouched
+    const planEventsAfter = await client1.getStreamEvents(`plan:${planId}` as never, 0);
+    const planAfter = await client1.getPlan(planId);
+    expect(planEventsAfter).toEqual(planEventsBefore);
+    expect(planAfter).toEqual(planBefore);
+
+    // Stop server and restart on same homeDir
+    client1.dispose();
+    await started1.value.stop();
+    handles.pop();
+
+    const started2 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+
+    const client2 = new RemoteStudioClient({
+      baseUrl: started2.value.baseUrl,
+      token: started2.value.info.token,
+    });
+
+    const restored = await client2.getPlanCanvasSidecar(planId);
+    expect(restored).toEqual({ ok: true, value: savedState });
+
+    // Deleting plan cleans up sidecar file
+    const delRes = await client2.deletePlan(planId);
+    expect(delRes).toEqual({ ok: true, value: undefined });
+    expect(existsSync(join(home, 'runtime', 'plan-canvas-sidecars', `${planId}.json`))).toBe(false);
+
+    const afterDelete = await client2.getPlanCanvasSidecar(planId);
+    expect(afterDelete.ok).toBe(false);
+    if (!afterDelete.ok) expect(afterDelete.error.code).toBe('PLAN_NOT_FOUND');
+
+    client2.dispose();
   });
 });

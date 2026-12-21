@@ -80,6 +80,14 @@ export type NodeState =
       readonly context: GateContext;
       readonly cause?: StartCause;
     })
+  | (NodeBase & {
+      readonly status: 'coworking';
+      readonly turnId: TurnId;
+      readonly runId: RunId | null;
+      readonly startedAtMs: number;
+      readonly cause?: StartCause;
+      readonly output?: NodeOutput;
+    })
   | (NodeBase & { readonly status: 'completed'; readonly exit?: string; readonly output?: NodeOutput })
   | (NodeBase & {
       readonly status: 'failed';
@@ -106,6 +114,7 @@ export interface BlackboardWrite {
 
 export interface BlackboardState {
   readonly writes: readonly BlackboardWrite[];
+  readonly lockedSeq?: number;
 }
 
 export type ResolvedInput =
