@@ -2,7 +2,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { ServerInfo } from '@nan-studio/protocol';
-import { ASSISTANT_AGENT_ID, asLeaseId, asPlanId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
+import {
+  ASSISTANT_AGENT_ID,
+  asLeaseId,
+  asPlanId,
+  asRunId,
+  asWorkId,
+  asWorkspaceId,
+} from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -395,51 +402,28 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     expect(mainLogRes.stdout).toContain('child.txt (+1/-0)');
     expect(mainLogRes.stdout).not.toContain("Merge branch 'plan/tree-1'");
 
-    // 6. Plan WITHOUT a Plan branch -> child Work is unlocked and can switch targetBranch to develop
-    const unbranchedPlanId = asPlanId('plan-no-branch');
+    // 6. Standalone Work (not under a Plan) -> unlocked and can switch targetBranch to develop
+    const standaloneWorkId = asWorkId('work-no-plan-branch');
+    const freeChildLeaseId = asLeaseId('lease-work-free');
     expect(
       (
         await client.dispatch({
-          type: 'plan.create',
-          planId: unbranchedPlanId,
-          scope: { kind: 'workspace', workspaceId: wsId },
-          defaultWorkspaceId: wsId,
-          title: 'Unbranched Plan',
-          goal: 'No parent branch',
-          canvasIsolation: 'parallel',
-        })
-      ).ok,
-    ).toBe(true);
-    expect(
-      (
-        await client.dispatch({
-          type: 'plan.branch_add',
-          planId: unbranchedPlanId,
-          kind: 'work',
-          title: 'Direct To Develop',
-          goal: 'Direct merge to develop',
+          type: 'lease.mount',
+          leaseId: freeChildLeaseId,
+          owner: { kind: 'work', workId: standaloneWorkId },
           workspaceId: wsId,
-          draft: false,
+          strategy: 'worktree',
+          branchName: 'work/direct-to-develop',
+          targetBranch: 'main',
         })
       ).ok,
     ).toBe(true);
 
-    let freeChildLeaseId: ReturnType<typeof asLeaseId> | undefined;
     for (let i = 0; i < 60; i++) {
-      const leasesRes = await client.listLeases();
-      if (leasesRes.ok) {
-        const found = leasesRes.value.find(
-          (l) => l.owner.kind === 'work' && l.status === 'mounted' && l.id !== childLeaseId,
-        );
-        if (found) {
-          freeChildLeaseId = found.id;
-          break;
-        }
-      }
+      const l = await client.getLease(freeChildLeaseId);
+      if (l.ok && l.value.status === 'mounted') break;
       await new Promise((r) => setTimeout(r, 80));
     }
-    expect(freeChildLeaseId).toBeDefined();
-    if (!freeChildLeaseId) return;
 
     const freeChild = await client.getLease(freeChildLeaseId);
     expect(freeChild.ok).toBe(true);

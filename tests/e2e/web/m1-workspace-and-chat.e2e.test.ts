@@ -616,6 +616,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('launch-submit-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('work-stage-view').waitFor({ state: 'visible' });
+    await page.getByTestId('work-bb-tab-flow').click();
     await page.getByTestId('lite-flow-canvas').waitFor({ state: 'visible' });
 
     await page.getByTestId('sidebar-new-task-btn').click();

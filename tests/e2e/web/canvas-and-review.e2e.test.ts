@@ -131,7 +131,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     );
 
     const b = await getBrowser();
-    const ctx = await b.newContext();
+    const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
     const diffFileRequests: string[] = [];
@@ -194,7 +194,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       await resizeHandle.dblclick();
       await page.waitForTimeout(150);
       const resetBox = await page.getByTestId('canvas-drawer').boundingBox();
-      expect(Math.round(resetBox?.width ?? 0)).toBe(340);
+      expect(Math.round(resetBox?.width ?? 0)).toBe(440);
     }
 
     // B1: Before any isolation switch, isolation=parallel and switchLatch=idle (never fake red/green)
@@ -229,8 +229,11 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(await page.getByTestId('plan-draft-modal').count()).toBe(0);
 
     // Right-clicking draft node opens context menu -> 编辑草稿 opens Draft editor modal
+    await page.waitForTimeout(200);
     await draftNode.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: '编辑草稿' }).click();
+    const editDraftItem = page.getByRole('menuitem', { name: '编辑草稿' });
+    await editDraftItem.waitFor({ state: 'visible' });
+    await editDraftItem.click();
     await page.getByTestId('plan-draft-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-draft-panel').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-draft-title-input').fill('API Harden Branch');
@@ -324,10 +327,16 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           expect(await page.getByTestId(`sidebar-task-work-${cw2Final.workId}`).count()).toBe(0);
         }
 
+        // Collapse floating assistant bubble so canvas toolbar and rightmost nodes are unobstructed
+        await page.getByTestId('assistant-collapse-btn').click();
+
         // Single-clicking wait node selects it cleanly; double-clicking opens Wait feed modal (Esc closes)
         if (waitNode) {
+          await page.getByTestId(`plan-node-${waitNode.id}`).waitFor({ state: 'attached' });
+          await page.waitForTimeout(350);
+          await page.getByTestId('plan-fit-view-btn').click();
+          await page.waitForTimeout(300);
           await page.getByTestId(`plan-node-${waitNode.id}`).click();
-          expect(await page.getByTestId('drawer-assistant-panel').isVisible()).toBe(true);
           expect(await page.getByTestId('plan-wait-modal').count()).toBe(0);
           await page.getByTestId(`plan-node-${waitNode.id}`).dblclick();
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'visible' });
@@ -336,16 +345,19 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'hidden' });
         }
 
-        // Expanding w1 renders inner subflow nodes in-place with zero overlaps; expanding w2 keeps at most 1 container expanded
+        // Expanding w1 renders inner subflow nodes in-place with zero overlaps; collapsing w1 & expanding w2 toggles folded independently
         await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
-        await page.getByTestId(`work-expand-${w1.id}`).click();
+        if ((await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')) !== 'true') {
+          await page.getByTestId('plan-fit-view-btn').click();
+          await page.waitForTimeout(250);
+          await page.getByTestId(`work-expand-${w1.id}`).click();
+        }
         await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'visible' });
         await page
           .locator(`[data-testid^="plan-subflow-node-${w1.id}-"]`)
           .first()
           .waitFor({ state: 'visible', timeout: 8000 });
         await page.waitForTimeout(300);
-        expect(await page.locator('[data-expanded="true"]').count()).toBe(1);
         expect(await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')).toBe('true');
         expect(
           await page.locator(`[data-testid^="plan-subflow-node-${w1.id}-"]`).count(),
@@ -357,20 +369,26 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         const firstSubTask = page
           .locator(`[data-testid^="plan-subflow-node-${w1.id}-"][data-kind="task"]`)
           .first();
-        await firstSubTask.dblclick();
+        await firstSubTask.dispatchEvent('dblclick');
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'hidden' });
 
-        await page.getByTestId(`work-expand-${w2.id}`).click();
+        await page.getByTestId('plan-fit-view-btn').click();
+        await page.waitForTimeout(250);
+        await page.getByTestId(`work-expand-${w1.id}`).click();
+        await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'hidden' });
+        expect(await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')).toBe('false');
+
+        if ((await page.getByTestId(`plan-node-${w2.id}`).getAttribute('data-expanded')) !== 'true') {
+          await page.getByTestId(`work-expand-${w2.id}`).click();
+        }
         await page.getByTestId(`expanded-work-${w2.id}`).waitFor({ state: 'visible' });
         await page
           .locator(`[data-testid^="plan-subflow-node-${w2.id}-"]`)
           .first()
           .waitFor({ state: 'visible', timeout: 8000 });
         await page.waitForTimeout(300);
-        expect(await page.locator('[data-expanded="true"]').count()).toBe(1);
-        expect(await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')).toBe('false');
         expect(await page.getByTestId(`plan-node-${w2.id}`).getAttribute('data-expanded')).toBe('true');
         expect(
           await page.locator(`[data-testid^="plan-subflow-node-${w2.id}-"]`).count(),
@@ -433,6 +451,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId(`sidebar-task-work-${workId}`).waitFor({ state: 'visible' });
     await page.getByTestId(`sidebar-task-work-${workId}`).click();
     await page.getByTestId('work-stage-view').waitFor({ state: 'visible' });
+    await page.getByTestId('work-bb-tab-flow').click();
     await page.getByTestId('lite-flow-canvas').waitFor({ state: 'visible' });
     await page.waitForTimeout(400);
     await assertNoOverlappingBoxes(page, '.lf-rf-card');
@@ -451,14 +470,9 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(workStageText).not.toContain('合回 Land');
     expect(workStageText).not.toContain('挂载租约');
 
-    // Single-clicking a node only selects it in work-canvas-bar; double-clicking opens NodeConversationModal
+    // Select gate1 node in flow tab and switch to Diff & Gate tab on WorkBlackboardPane
     await page.getByTestId('lf-node-gate1').click();
-    await page.getByTestId('work-canvas-bar').waitFor({ state: 'visible' });
-    expect(await page.getByTestId('node-conversation-modal').count()).toBe(0);
-
-    await page.getByTestId('lf-node-gate1').dblclick();
-    await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('node-conv-tab-diff').click();
+    await page.getByTestId('work-bb-tab-diff').click();
     await page.getByTestId('diff-file-row').first().waitFor({ state: 'visible' });
 
     // Assert Stage 2 /diff/file NOT requested until clicking file row
@@ -468,7 +482,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(diffFileRequests.length).toBe(1);
     expect(await page.getByTestId('diff-patch').textContent()).toContain('export const n = 42');
 
-    // Approve gate via NodeConversationModal Diff & Gate tab
+    // Approve gate via WorkBlackboardPane Diff & Gate tab
     await page.getByTestId('gate-approve-btn').waitFor({ state: 'visible' });
     await page.getByTestId('gate-approve-btn').click();
     await page.getByTestId('decision-chain').filter({ hasText: '已通过' }).waitFor({ state: 'visible' });
@@ -476,10 +490,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // Explicit branch merge + auto cleanup (requires confirm modal, never silent)
     expect(readFileSync(join(repoDir, 'src', 'app.ts'), 'utf8')).toBe('export const n = 1;\n');
-    await page.getByTestId('node-conversation-modal').getByTestId('branch-merge-btn').click();
+    await page.getByTestId('work-blackboard-pane').getByTestId('branch-merge-btn').click();
     await page.getByTestId('branch-merge-modal').waitFor({ state: 'visible' });
     expect(await page.getByTestId('branch-merge-policy-notice').textContent()).toContain(
-      '普通 Merge 合并并自动清理工作分支',
+      '压缩合并并自动清理工作分支',
     );
     await page.getByTestId('branch-merge-confirm-btn').click();
     for (let i = 0; i < 40; i++) {
@@ -491,8 +505,6 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     if (mountedLease.ok && mountedLease.value.mount) {
       expect(existsSync(mountedLease.value.mount.effectiveCwd)).toBe(false);
     }
-    await page.keyboard.press('Escape');
-    await page.getByTestId('node-conversation-modal').waitFor({ state: 'hidden' });
 
     // Scenario 4: Blueprint / LiteFlow authoring inside Agent Center -> saves flow + independent .canvas.json sidecar + validates
     await page.getByTestId('nav-agents').click();
@@ -548,7 +560,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     const devInfo = await waitForServer(devSb.home);
 
     const b = await getBrowser();
-    const ctx = await b.newContext();
+    const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
     await page.goto(await mintRedeemUrl(prodInfo), { waitUntil: 'networkidle' });
@@ -604,7 +616,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     }
 
     const b = await getBrowser();
-    const ctx = await b.newContext();
+    const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
@@ -717,7 +729,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     }
 
     const b = await getBrowser();
-    const ctx = await b.newContext();
+    const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
 
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });

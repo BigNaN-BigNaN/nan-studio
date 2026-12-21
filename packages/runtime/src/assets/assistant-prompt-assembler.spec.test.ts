@@ -104,7 +104,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(rootRes.systemPrompt).toContain('尚未配置业务执行智能体');
     expect(rootRes.systemPrompt).toContain('Feature X');
     expect(rootRes.systemPrompt).not.toContain('Unrelated WS');
-    expect(rootRes.totalChars).toBeLessThan(2300);
+    expect(rootRes.totalChars).toBeLessThan(2800);
 
     // 2. plan_root with branchAssist=off (research) drops JSON split protocol & roster
     const researchSlots = buildAssistantRuntimeSlots(

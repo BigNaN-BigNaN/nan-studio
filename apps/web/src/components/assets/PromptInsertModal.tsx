@@ -5,7 +5,7 @@ import {
   serializeDynamicPromptRef,
   validatePromptFormatArgs,
 } from '@nan-studio/protocol';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LAYER_SHORT } from './assetFormatters.js';
 import { AgentPromptPreview } from './PromptCapsuleEditor.js';
 
@@ -38,11 +38,15 @@ export function PromptInsertModal({
   const [args, setArgs] = useState<string[]>([]);
   const [listText, setListText] = useState('[]');
 
+  const promptOptionsRef = useRef(promptOptions);
+  promptOptionsRef.current = promptOptions;
+
   useEffect(() => {
     if (!open) return;
+    const opts = promptOptionsRef.current;
     setQuery('');
-    const matched = initialRef ? resolvePromptAssetById(initialRef, promptOptions) : promptOptions[0];
-    setSelectedId(matched?.id ?? promptOptions[0]?.id ?? '');
+    const matched = initialRef ? resolvePromptAssetById(initialRef, opts) : opts[0];
+    setSelectedId(matched?.id ?? opts[0]?.id ?? '');
     const slots = matched ? extractPromptPlaceholders(matched.content) : [];
     const nextArgs = slots.map((_, idx) =>
       initialArgs && idx < initialArgs.length ? String(initialArgs[idx] ?? '') : '',
@@ -50,7 +54,7 @@ export function PromptInsertModal({
     setArgs(nextArgs);
     setListText(JSON.stringify(initialArgs ?? nextArgs, null, 2));
     setInputMode(initialArgs && initialArgs.length !== slots.length ? 'list' : 'form');
-  }, [open, initialRef, initialArgs, promptOptions]);
+  }, [open, initialRef, initialArgs]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

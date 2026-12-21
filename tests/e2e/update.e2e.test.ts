@@ -23,7 +23,7 @@ describe('T3 E2E: nan update prod-only guard, 24h version check cache, and detac
     const prodSb = createTestSandbox({ channel: 'prod' });
     sandboxes.push(prodSb);
 
-    const check1 = await prodSb.spawnCli(['update', 'check', '--latest-version', '0.2.0', '--json']).wait();
+    const check1 = await prodSb.spawnCli(['update', 'check', '--latest-version', '99.0.0', '--json']).wait();
     expect(check1.code).toBe(0);
     const j1 = JSON.parse(check1.stdout) as { ok: boolean; data: { available: boolean; fromCache: boolean } };
     expect(j1.data.available).toBe(true);
@@ -38,7 +38,7 @@ describe('T3 E2E: nan update prod-only guard, 24h version check cache, and detac
     const targetDir = join(prodSb.npmGlobalDir, 'nan-pkg');
     mkdirSync(fromBundle, { recursive: true });
     mkdirSync(targetDir, { recursive: true });
-    writeFileSync(join(fromBundle, 'marker.txt'), 'v0.2.0-updated', 'utf8');
+    writeFileSync(join(fromBundle, 'marker.txt'), 'v99.0.0-updated', 'utf8');
 
     const upd = await prodSb
       .spawnCli([
@@ -49,7 +49,7 @@ describe('T3 E2E: nan update prod-only guard, 24h version check cache, and detac
         '--target-dir',
         targetDir,
         '--to-version',
-        '0.2.0',
+        '99.0.0',
         '--json',
       ])
       .wait();
@@ -63,9 +63,9 @@ describe('T3 E2E: nan update prod-only guard, 24h version check cache, and detac
       await new Promise((r) => setTimeout(r, 150));
     }
     expect(existsSync(join(targetDir, 'marker.txt'))).toBe(true);
-    expect(readFileSync(join(targetDir, 'marker.txt'), 'utf8')).toBe('v0.2.0-updated');
+    expect(readFileSync(join(targetDir, 'marker.txt'), 'utf8')).toBe('v99.0.0-updated');
     const resJson = JSON.parse(readFileSync(resultPath, 'utf8')) as { ok: boolean; toVersion: string };
     expect(resJson.ok).toBe(true);
-    expect(resJson.toVersion).toBe('0.2.0');
+    expect(resJson.toVersion).toBe('99.0.0');
   });
 });

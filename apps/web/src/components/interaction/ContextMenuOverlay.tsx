@@ -73,7 +73,7 @@ export function ContextMenuOverlay() {
         { width: window.innerWidth, height: window.innerHeight },
       ),
     );
-    menuRef.current.focus();
+    menuRef.current.focus({ preventScroll: true });
   }, [contextMenu]);
 
   useLayoutEffect(() => {
@@ -103,7 +103,7 @@ export function ContextMenuOverlay() {
       closeContextMenu(false);
     };
 
-    const onScroll = (ev: Event) => {
+    const onWheel = (ev: Event) => {
       const target = ev.target as Node | null;
       if (menuRef.current?.contains(target) || submenuRef.current?.contains(target)) {
         return;
@@ -114,13 +114,13 @@ export function ContextMenuOverlay() {
     const onWindowBlurOrResize = () => closeContextMenu(false);
 
     document.addEventListener('mousedown', onMouseDown, { capture: true });
-    document.addEventListener('scroll', onScroll, { capture: true });
+    document.addEventListener('wheel', onWheel, { capture: true, passive: true });
     window.addEventListener('resize', onWindowBlurOrResize);
     window.addEventListener('blur', onWindowBlurOrResize);
 
     return () => {
       document.removeEventListener('mousedown', onMouseDown, { capture: true });
-      document.removeEventListener('scroll', onScroll, { capture: true });
+      document.removeEventListener('wheel', onWheel, { capture: true });
       window.removeEventListener('resize', onWindowBlurOrResize);
       window.removeEventListener('blur', onWindowBlurOrResize);
     };

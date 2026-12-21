@@ -2374,7 +2374,7 @@ export function RuntimeCanvasShell() {
                         aria-valuenow={assistantWidth}
                         tabIndex={0}
                         data-testid="assistant-resize-handle"
-                        className={`canvas-resize-handle canvas-bubble-resize-handle dir-w ${resizingAssistant ? 'is-dragging' : ''}`}
+                        className={`canvas-bubble-resize-handle dir-w ${resizingAssistant ? 'is-dragging' : ''}`}
                         title="拖拽边缘或四角调整尺寸，双击恢复默认宽高"
                         onMouseDown={startResize}
                         onDoubleClick={resetDefaultSize}

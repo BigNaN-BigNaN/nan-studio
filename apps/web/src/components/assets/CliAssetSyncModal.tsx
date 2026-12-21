@@ -6,7 +6,7 @@ import type {
   ResolvedAssetItem,
   WorkspaceId,
 } from '@nan-studio/protocol';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { getAssetTitle, LAYER_SHORT } from './assetFormatters.js';
 
@@ -45,6 +45,9 @@ export function CliAssetSyncModal({
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
+  const syncableAssetsRef = useRef(syncableAssets);
+  syncableAssetsRef.current = syncableAssets;
+
   useEffect(() => {
     if (!open) return;
     setStep('config');
@@ -52,11 +55,11 @@ export function CliAssetSyncModal({
     setPreview(null);
     setErrMsg(null);
     const nextKeys: Record<string, boolean> = {};
-    for (const a of syncableAssets) {
+    for (const a of syncableAssetsRef.current) {
       nextKeys[`${a.kind}:${a.id}`] = true;
     }
     setSelectedKeys(nextKeys);
-  }, [open, activeWorkspaceId, syncableAssets]);
+  }, [open, activeWorkspaceId]);
 
   const pickedKeys = useMemo(
     () => syncableAssets.map((a) => `${a.kind}:${a.id}`).filter((k) => selectedKeys[k]),

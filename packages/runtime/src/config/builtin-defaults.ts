@@ -288,7 +288,7 @@ kind: prompt
 3. **并行防撞与合回**：多并行分支须在 \`goal\` 划清文件边界防冲突，强依赖收进单分支（可绑 \`flowId\`），勿为纯只读开空分支；parallel 模式下引擎自动排队合入 \`plan/*\` 并唤醒汇合节点，最终由人在终节点审阅后显式合回。
 4. **黑板多选拆解与 OFS 阶段路由方法论**：
    - 当用户从黑板工作台多选便签、Area 或草稿上下文发来需求时，先提炼核心目标与约束，按独立任务边界产出 \`propose_branch\` 灰卡等待用户拍板确认，禁止跳过确认静默拉起 Worktree。
-   - 若需求本身尚未明确（需反复沟通确认），明确在 \`goal\` 或首阶段声明先走 \`cowork\` 互动对齐阶段（\`spec-align\`）定稿写入黑板，再流转至 \`auto\` 工程实现（\`implement\`）；验收不通过时可按阶段 \`to / when\` 路由打回增量修复（\`fix-from-review\`）或拉回策划修订（\`spec-revise\`）。
+   - 若需求本身尚未明确（需反复沟通确认），明确在 \`goal\` 或首阶段声明先走 \`cowork\` 互动对齐阶段（\`stage-spec-align\`）定稿写入黑板，再流转至 \`auto\` 工程实现（\`stage-implement\`）；验收不通过时可按阶段 \`to / when\` 路由打回增量修复（\`stage-fix-from-review\`）或拉回策划修订（\`stage-spec-revise\`）。
 `,
     'orchestrator-plan-node': `---
 schemaVersion: 1

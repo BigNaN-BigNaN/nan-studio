@@ -109,7 +109,7 @@ describe('M1 E2E: arbitrary workspace .ns init, assets reload, 4 external engine
     if (reloaded.ok) {
       expect(reloaded.value.activeWorkspaceId).toBe('notes-ws');
       expect(reloaded.value.workspaceNsReady?.['notes-ws']).toBe(true);
-      expect(reloaded.value.agents).toHaveLength(0);
+      expect(reloaded.value.agents.filter((a) => a.layer !== 'builtin')).toHaveLength(0);
       expect(reloaded.value.promptTrees?.some((t) => t.id === 'assistant')).toBe(true);
       const customRule = reloaded.value.assets.find((a) => a.kind === 'rules' && a.id === 'custom-m1');
       expect(customRule?.layer).toBe('workspace');

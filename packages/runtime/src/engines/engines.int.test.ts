@@ -29,7 +29,11 @@ function makeTmpDir(): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+    try {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold handles on aborted child process temp dirs
+    }
   }
 });
 

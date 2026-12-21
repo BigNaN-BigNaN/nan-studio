@@ -388,13 +388,17 @@ export class ExternalCliDriver implements EngineDriver {
       if (pid && this.opts.processes) {
         void proc.processStartTime({ pid }).then((st) => {
           if (settled) return;
-          this.opts.processes?.register({
-            turnId: req.turnId,
-            runId: req.runId,
-            pid,
-            procStartAt: st.ok && st.data ? st.data.startedAt : Date.now(),
-            command: `${launch.command} ${fullArgs.join(' ')}`,
-          });
+          try {
+            this.opts.processes?.register({
+              turnId: req.turnId,
+              runId: req.runId,
+              pid,
+              procStartAt: st.ok && st.data ? st.data.startedAt : Date.now(),
+              command: `${launch.command} ${fullArgs.join(' ')}`,
+            });
+          } catch {
+            // DB may already be closed during server shutdown
+          }
         });
       }
 
@@ -406,7 +410,11 @@ export class ExternalCliDriver implements EngineDriver {
         if (idleTimer) clearTimeout(idleTimer);
         if (hardTimer) clearTimeout(hardTimer);
         signal.removeEventListener('abort', onAbort);
-        this.opts.processes?.unregister(req.turnId);
+        try {
+          this.opts.processes?.unregister(req.turnId);
+        } catch {
+          // DB may already be closed during server shutdown
+        }
       };
 
       const finish = (outcome: TurnOutcome) => {
