@@ -57,6 +57,7 @@ import type {
   RunSummary,
   Transcript,
 } from './run/state.js';
+import type { UsageStatsQuery, UsageStatsResult } from './run/usage.js';
 import type { HelloResponse } from './system/build.js';
 import type { WorkCommand } from './work/commands.js';
 import type { WorkEvent } from './work/events.js';
@@ -222,6 +223,7 @@ export function routeCommand(
     case 'plan.close':
     case 'plan.update_meta':
     case 'assistant.chat':
+    case 'assistant.reset':
       return { streamId: makeStreamId('plan', cmd.planId), command: cmd };
 
     default:
@@ -252,6 +254,7 @@ export interface StudioClient {
   deletePlan?(planId: PlanId): Promise<CommandResult<void>>;
   getTranscript?(turnId: TurnId): Promise<CommandResult<Transcript>>;
   getInbox?(): Promise<CommandResult<readonly InboxItem[]>>;
+  getUsageStats?(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>>;
   getStreamEvents?(streamId: StreamId, afterSeq: number): Promise<CommandResult<readonly EventEnvelope[]>>;
 
   subscribe(
@@ -276,9 +279,18 @@ export interface StudioClient {
   onSystem?(listener: (kind: SystemPushKind, data?: JsonValue) => void): Unsubscribe;
 }
 
+export interface BrowserSessionResult {
+  readonly ok: true;
+  readonly expiresAtMs: number;
+}
+
 export interface ExtendedStudioClient extends StudioClient {
+  createBrowserSession?(token?: string): Promise<CommandResult<BrowserSessionResult>>;
+  logoutBrowserSession?(): Promise<CommandResult<{ readonly ok: true }>>;
   uploadBlob(data: Uint8Array, mime: string): Promise<CommandResult<BlobRef>>;
   getBlobUrl(sha256: string): string;
+  fetchBlob?(sha256: string): Promise<CommandResult<{ readonly bytes: Uint8Array; readonly mime: string }>>;
+  establishBrowserSession?(): Promise<CommandResult<void>>;
   getWorkDiffSummary(
     workId: WorkId,
     opts?: {

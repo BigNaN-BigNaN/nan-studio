@@ -230,4 +230,9 @@ export type PlanCommand =
       readonly text: string;
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+    }
+  | {
+      readonly type: 'assistant.reset';
+      readonly planId: PlanId;
+      readonly anchorNodeId?: PlanNodeId;
     };

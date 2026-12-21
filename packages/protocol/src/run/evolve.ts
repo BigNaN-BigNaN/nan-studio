@@ -1,6 +1,7 @@
 import { asAgentId, asRunId, asWorkspaceId } from '../kernel/brand.js';
 import type { EventEnvelope } from '../kernel/envelope.js';
 import { assertNever } from '../kernel/result.js';
+import { initialActiveTiming, pauseTimingSegment, startTimingSegment } from '../kernel/timing.js';
 import type { RunEvent } from './events.js';
 import type { RunState, TurnRecord } from './state.js';
 
@@ -29,6 +30,7 @@ export const initialRunState: RunState = {
   lastSeq: 0,
   createdAtMs: 0,
   updatedAtMs: 0,
+  timing: initialActiveTiming(),
 };
 
 export function evolveRun(
@@ -55,6 +57,7 @@ export function evolveRun(
         lastSeq: envelope.seq,
         createdAtMs: now,
         updatedAtMs: now,
+        timing: initialActiveTiming(),
       };
     }
 
@@ -80,6 +83,7 @@ export function evolveRun(
         inputRef: p.inputRef,
         ...(p.images !== undefined ? { images: p.images } : {}),
         startedAtMs: now,
+        timing: startTimingSegment(undefined, now),
       };
       return {
         ...state,
@@ -89,6 +93,7 @@ export function evolveRun(
         pendingPermission: null,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: startTimingSegment(state.timing, now),
       };
     }
 
@@ -115,6 +120,7 @@ export function evolveRun(
                 ...t,
                 status: 'completed',
                 endedAtMs: now,
+                timing: pauseTimingSegment(t.timing, now),
                 summary: p.summary,
                 ...(p.usage !== undefined ? { usage: p.usage } : {}),
                 logRef: p.logRef,
@@ -124,6 +130,7 @@ export function evolveRun(
         ),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: pauseTimingSegment(state.timing, now),
       };
     }
 
@@ -140,7 +147,9 @@ export function evolveRun(
                 ...t,
                 status: 'failed',
                 endedAtMs: now,
+                timing: pauseTimingSegment(t.timing, now),
                 error: p.error,
+                ...(p.usage !== undefined ? { usage: p.usage } : {}),
                 ...(p.logRef !== undefined ? { logRef: p.logRef } : {}),
                 ...(p.transcriptRef !== undefined ? { transcriptRef: p.transcriptRef } : {}),
               }
@@ -148,6 +157,7 @@ export function evolveRun(
         ),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: pauseTimingSegment(state.timing, now),
       };
     }
 
@@ -159,10 +169,19 @@ export function evolveRun(
         activeTurnId: state.activeTurnId === p.turnId ? null : state.activeTurnId,
         pendingPermission: null,
         turns: state.turns.map((t) =>
-          t.turnId === p.turnId ? { ...t, status: 'aborted', endedAtMs: now } : t,
+          t.turnId === p.turnId
+            ? {
+                ...t,
+                status: 'aborted',
+                endedAtMs: now,
+                timing: pauseTimingSegment(t.timing, now),
+                ...(p.usage !== undefined ? { usage: p.usage } : {}),
+              }
+            : t,
         ),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: pauseTimingSegment(state.timing, now),
       };
     }
 
@@ -174,10 +193,18 @@ export function evolveRun(
         activeTurnId: state.activeTurnId === p.turnId ? null : state.activeTurnId,
         pendingPermission: null,
         turns: state.turns.map((t) =>
-          t.turnId === p.turnId ? { ...t, status: 'interrupted', endedAtMs: now } : t,
+          t.turnId === p.turnId
+            ? {
+                ...t,
+                status: 'interrupted',
+                endedAtMs: now,
+                timing: pauseTimingSegment(t.timing, now),
+              }
+            : t,
         ),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: pauseTimingSegment(state.timing, now),
       };
     }
 
@@ -188,9 +215,12 @@ export function evolveRun(
         status: 'running',
         activeTurnId: p.turnId,
         pendingPermission: null,
-        turns: state.turns.map((t) => (t.turnId === p.turnId ? { ...t, status: 'running' } : t)),
+        turns: state.turns.map((t) =>
+          t.turnId === p.turnId ? { ...t, status: 'running', timing: startTimingSegment(t.timing, now) } : t,
+        ),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: startTimingSegment(state.timing, now),
       };
     }
 
@@ -206,18 +236,31 @@ export function evolveRun(
           category: p.category,
           summary: p.summary,
         },
+        turns: state.turns.map((t) =>
+          t.turnId === p.turnId ? { ...t, timing: pauseTimingSegment(t.timing, now) } : t,
+        ),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: pauseTimingSegment(state.timing, now),
       };
     }
 
     case 'permission.decided': {
+      const activeTurnId = state.activeTurnId;
       return {
         ...state,
-        status: state.activeTurnId ? 'running' : 'idle',
+        status: activeTurnId ? 'running' : 'idle',
         pendingPermission: null,
+        ...(activeTurnId
+          ? {
+              turns: state.turns.map((t) =>
+                t.turnId === activeTurnId ? { ...t, timing: startTimingSegment(t.timing, now) } : t,
+              ),
+            }
+          : {}),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: activeTurnId ? startTimingSegment(state.timing, now) : pauseTimingSegment(state.timing, now),
       };
     }
 
@@ -249,8 +292,12 @@ export function evolveRun(
         status: 'closed',
         activeTurnId: null,
         pendingPermission: null,
+        turns: state.turns.map((t) =>
+          t.status === 'running' ? { ...t, timing: pauseTimingSegment(t.timing, now) } : t,
+        ),
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: pauseTimingSegment(state.timing, now),
       };
     }
 

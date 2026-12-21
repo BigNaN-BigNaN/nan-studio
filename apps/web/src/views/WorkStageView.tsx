@@ -12,6 +12,7 @@ import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { DiffPanelSection } from '../components/canvas/DiffPanelSection.js';
 import { findNextStepName } from '../components/canvas/gateReviewModel.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
+import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { MarkdownView } from '../components/conversation/MarkdownView.js';
 import { LiteFlowCanvas } from '../components/flows/LiteFlowCanvas.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
@@ -267,6 +268,17 @@ export function WorkStageView() {
           >
             {WORK_STATUS_LABELS[activeWork.status] ?? activeWork.status}
           </span>
+          {(() => {
+            const workSummary = works.find((w) => w.id === activeWork.id);
+            return (
+              <UsageMetricPill
+                usage={workSummary?.usage}
+                activeDurationMs={workSummary?.activeDurationMs}
+                timing={activeWork.timing ?? workSummary?.timing}
+                testId="stage-work-usage"
+              />
+            );
+          })()}
         </div>
 
         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>

@@ -7,6 +7,7 @@ import type {
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
+  aggregateTurnsTokenUsage,
   asAgentId,
   asPlanId,
   asRunId,
@@ -16,6 +17,7 @@ import {
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
+import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { ConversationTranscript } from '../components/conversation/ConversationTranscript.js';
 import { IconCheck } from '../components/Icons.js';
 import { ModelSelect } from '../components/ModelSelect.js';
@@ -636,6 +638,21 @@ export function ChatView() {
                   >
                     {RUN_STATUS_LABELS[runDetail.status] ?? runDetail.status}
                   </span>
+                  {(() => {
+                    const runSummary = runs.find((r) => r.id === runDetail.id);
+                    const chatUsage =
+                      runDetail.turns.length > 0
+                        ? aggregateTurnsTokenUsage(runDetail.turns)
+                        : runSummary?.usage;
+                    return (
+                      <UsageMetricPill
+                        usage={chatUsage}
+                        activeDurationMs={runSummary?.activeDurationMs}
+                        timing={runDetail.timing ?? runSummary?.timing}
+                        testId="stage-chat-usage"
+                      />
+                    );
+                  })()}
                 </div>
                 <div className="mono muted" style={{ fontSize: 11 }}>
                   目录：{runDetail.config.cwd}
@@ -724,6 +741,8 @@ export function ChatView() {
               liveFrames={liveFrames}
               inputTexts={inputTexts}
               engine={runDetail.config.engine}
+              getBlobUrl={(sha) => client.getBlobUrl(sha)}
+              {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
               {...(config?.settings.engines[runDetail.config.engine]?.aliases
                 ? { aliases: config.settings.engines[runDetail.config.engine]!.aliases }
                 : {})}

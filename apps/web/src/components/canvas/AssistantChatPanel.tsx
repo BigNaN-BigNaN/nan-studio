@@ -10,6 +10,7 @@ import { makeAssistantNodeRunId, makeStreamId } from '@nan-studio/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { keyAttachments } from '../common/attachmentKeys.js';
+import { BlobImage } from '../common/BlobImage.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
@@ -47,6 +48,8 @@ export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: 
   const [text, setText] = useState('');
   const [images, setImages] = useState<readonly Attachment[]>([]);
   const [sending, setSending] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
   const fetchAssistantRun = useCallback(async () => {
@@ -61,8 +64,12 @@ export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: 
   useEffect(() => {
     setImages([]);
     setSendError(null);
+    setConfirmReset(false);
     setRunDetail(null);
     if (!hasAssistantRun) {
+      setTranscripts({});
+      setInputTexts({});
+      setLiveFrames({});
       return;
     }
     let cancelled = false;
@@ -157,6 +164,42 @@ export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: 
     }
   };
 
+  const handleResetChat = async () => {
+    setResetting(true);
+    setSendError(null);
+    try {
+      const res = await dispatchResult({
+        type: 'assistant.reset',
+        planId: activePlan.id,
+        ...(anchorNode ? { anchorNodeId: anchorNode.id } : {}),
+      });
+      if (!res.ok) {
+        setSendError(`${res.error.code}: ${res.error.message}`);
+        return;
+      }
+      setConfirmReset(false);
+      setRunDetail(null);
+      setTranscripts({});
+      setInputTexts({});
+      setLiveFrames({});
+      setImages([]);
+      setText('');
+      await fetchAssistantRun();
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const scopedTimeline = activePlan.timeline.filter((entry) => {
+    if (entry.kind !== 'note') return !isScopedSubNode;
+    if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
+    return !entry.anchorNodeId || entry.anchorNodeId === rootNodeId;
+  });
+  const hasHistory =
+    hasAssistantRun ||
+    (runDetail?.turns.length ?? 0) > 0 ||
+    scopedTimeline.some((entry) => entry.kind === 'note' || entry.kind === 'decision');
+
   return (
     <div className="col drawer-panel assistant-drawer-panel" data-testid="drawer-assistant-panel">
       {/* Pending Lite Flow drafts proposed by orchestrator (AC-F6) */}
@@ -175,6 +218,8 @@ export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: 
             engine={runDetail.config.engine}
             parseOrchestratorOutput
             compact
+            getBlobUrl={(sha) => client.getBlobUrl(sha)}
+            {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
             onQuickReply={(reply) => handleSend(reply)}
             emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或灰卡分支。"
           />
@@ -183,68 +228,63 @@ export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: 
             <div className="muted" style={{ fontSize: 12 }}>
               向助理（编排师）发送规划指令。当前设置会自动拼接为专项提示词并驱动分支/汇合提议。
             </div>
-            {activePlan.timeline
-              .filter((entry) => {
-                if (entry.kind !== 'note') return !isScopedSubNode;
-                if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
-                return !entry.anchorNodeId || entry.anchorNodeId === rootNodeId;
-              })
-              .slice(-6)
-              .map((entry) => {
-                const entryKey = `${entry.at}-${entry.kind}-${
-                  entry.kind === 'note'
-                    ? entry.text.slice(0, 24)
-                    : entry.kind === 'decision'
-                      ? entry.summary.slice(0, 24)
-                      : entry.kind === 'settings_changed'
-                        ? entry.changedKeys.join(',')
-                        : entry.kind === 'isolation_changed'
-                          ? entry.to
-                          : ''
-                }`;
-                return (
-                  <div key={entryKey} className="card-subtle" style={{ padding: '6px 8px', fontSize: 12 }}>
-                    {entry.kind === 'note' && (
-                      <div className="col" style={{ gap: 4 }}>
-                        <span>
-                          <span className="pill mono" style={{ marginRight: 6 }}>
-                            {entry.by}
-                          </span>
-                          {entry.text}
-                        </span>
-                        {entry.images && entry.images.length > 0 && (
-                          <div className="ns-conv-user-images">
-                            {keyAttachments(entry.images).map(({ att, key, order }) => (
-                              <img
-                                key={key}
-                                className="ns-conv-user-img-thumb"
-                                src={client.getBlobUrl(att.blob.sha256)}
-                                alt={att.name ?? `图片 ${order}`}
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {entry.kind === 'decision' && (
+            {scopedTimeline.slice(-6).map((entry) => {
+              const entryKey = `${entry.at}-${entry.kind}-${
+                entry.kind === 'note'
+                  ? entry.text.slice(0, 24)
+                  : entry.kind === 'decision'
+                    ? entry.summary.slice(0, 24)
+                    : entry.kind === 'settings_changed'
+                      ? entry.changedKeys.join(',')
+                      : entry.kind === 'isolation_changed'
+                        ? entry.to
+                        : ''
+              }`;
+              return (
+                <div key={entryKey} className="card-subtle" style={{ padding: '6px 8px', fontSize: 12 }}>
+                  {entry.kind === 'note' && (
+                    <div className="col" style={{ gap: 4 }}>
                       <span>
-                        <span className="pill accent" style={{ marginRight: 6 }}>
-                          规划提议
+                        <span className="pill mono" style={{ marginRight: 6 }}>
+                          {entry.by}
                         </span>
-                        {entry.summary}
+                        {entry.text}
                       </span>
-                    )}
-                    {entry.kind === 'settings_changed' && (
-                      <span className="muted">执行设置更新：{entry.changedKeys.join(', ') || '已保存'}</span>
-                    )}
-                    {entry.kind === 'isolation_changed' && (
-                      <span className="muted">
-                        隔离模式切换：{entry.from} → {entry.to} ({entry.latch})
+                      {entry.images && entry.images.length > 0 && (
+                        <div className="ns-conv-user-images">
+                          {keyAttachments(entry.images).map(({ att, key, order }) => (
+                            <BlobImage
+                              key={key}
+                              className="ns-conv-user-img-thumb"
+                              sha256={att.blob.sha256}
+                              src={client.getBlobUrl(att.blob.sha256)}
+                              alt={att.name ?? `图片 ${order}`}
+                              {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {entry.kind === 'decision' && (
+                    <span>
+                      <span className="pill accent" style={{ marginRight: 6 }}>
+                        规划提议
                       </span>
-                    )}
-                  </div>
-                );
-              })}
+                      {entry.summary}
+                    </span>
+                  )}
+                  {entry.kind === 'settings_changed' && (
+                    <span className="muted">执行设置更新：{entry.changedKeys.join(', ') || '已保存'}</span>
+                  )}
+                  {entry.kind === 'isolation_changed' && (
+                    <span className="muted">
+                      隔离模式切换：{entry.from} → {entry.to} ({entry.latch})
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -262,11 +302,48 @@ export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: 
         onChangeAttachments={setImages}
         onSubmit={() => handleSend()}
         rows={1}
-        submitting={sending}
+        submitting={sending || resetting}
         testId="assistant-chat-input"
         submitTestId="assistant-chat-send-btn"
         submitLabel={sending ? '规划中...' : '发送'}
         placeholder={anchorCopy.placeholder}
+        leftSlot={
+          hasHistory ? (
+            confirmReset ? (
+              <span className="row assistant-reset-confirm" style={{ gap: 4 }}>
+                <button
+                  type="button"
+                  className="ns-composer-img-btn danger"
+                  data-testid="assistant-reset-confirm-btn"
+                  disabled={resetting || sending}
+                  onClick={() => void handleResetChat()}
+                >
+                  {resetting ? '重置中...' : '确认重置'}
+                </button>
+                <button
+                  type="button"
+                  className="ns-composer-img-btn"
+                  data-testid="assistant-reset-cancel-btn"
+                  disabled={resetting}
+                  onClick={() => setConfirmReset(false)}
+                >
+                  取消
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="ns-composer-img-btn"
+                data-testid="assistant-reset-btn"
+                disabled={resetting || sending}
+                title="清除当前锚点聊天记录并重启新会话"
+                onClick={() => setConfirmReset(true)}
+              >
+                重新开聊
+              </button>
+            )
+          ) : null
+        }
       />
 
       {anchorCopy.bottomScopeHint && (

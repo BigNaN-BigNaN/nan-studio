@@ -14,6 +14,7 @@ import {
   saveSidebarPrefs,
   type UnifiedTaskItem,
 } from '../../studio/taskSidebarModel.js';
+import { formatUsageSummaryBadge, resolveEffectiveActiveDurationMs } from '../../studio/usageFormatters.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from './WorkMetaControls.js';
 
 export interface UnifiedTaskSidebarProps {
@@ -65,6 +66,7 @@ export function UnifiedTaskSidebar({
     inbox,
     leases,
     config,
+    tasksLoading,
     dispatchResult,
     deleteRun,
     deleteWork,
@@ -131,6 +133,15 @@ export function UnifiedTaskSidebar({
   const wsGroups = useMemo(
     () => buildWorkspaceGroupedSidebar(filteredItems, workspaces, { showCompleted: prefs.showCompleted }),
     [filteredItems, workspaces, prefs.showCompleted],
+  );
+
+  const hiddenHistoryCount = useMemo(
+    () =>
+      Math.max(
+        0,
+        statusGroups.historyTotalCount - statusGroups.pinned.filter((it) => it.bucket === 'history').length,
+      ),
+    [statusGroups],
   );
 
   const dispatchMeta = async (
@@ -281,6 +292,8 @@ export function UnifiedTaskSidebar({
     const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
     const wsLabel = ws ? getWorkspaceDisplayName(ws) : item.workspaceId ? String(item.workspaceId) : '全局';
     const timeLabel = formatRelativeTime(item.sortTimestamp);
+    const activeDurationMs = resolveEffectiveActiveDurationMs(item.summary, Date.now());
+    const usageBadge = formatUsageSummaryBadge(item.summary.usage, activeDurationMs);
 
     return (
       <div
@@ -340,6 +353,21 @@ export function UnifiedTaskSidebar({
             {item.attentionText && (
               <span className="ns-task-attn-text" title={item.attentionText}>
                 {item.attentionText}
+              </span>
+            )}
+            {usageBadge.visible && (
+              <span
+                className={`ns-task-usage-pill mono ${
+                  usageBadge.completeness === 'unreported'
+                    ? 'is-unreported'
+                    : usageBadge.completeness === 'partial'
+                      ? 'is-partial'
+                      : ''
+                }`}
+                title={usageBadge.tooltip}
+                data-testid={`task-usage-${item.kind}-${item.id}`}
+              >
+                {usageBadge.tokenText} · {usageBadge.durationText}
               </span>
             )}
             {timeLabel && <span className="ns-task-time">{timeLabel}</span>}
@@ -499,16 +527,40 @@ export function UnifiedTaskSidebar({
       )}
 
       <div className="ns-sidebar-scroll">
-        {prefs.groupBy === 'status' ? (
+        {tasksLoading && allItems.length === 0 ? (
+          <div className="ns-sidebar-empty" data-testid="sidebar-loading">
+            <div className="ns-loading-inline">
+              <span className="ns-loading-spinner" aria-hidden="true" />
+              <span className="muted">正在加载历史工作…</span>
+            </div>
+          </div>
+        ) : prefs.groupBy === 'status' ? (
           <>
             {renderSection('pinned', '📌 持续关注', statusGroups.pinned, 'tone-pinned')}
             {renderSection('waiting', '⚡ 待处理', statusGroups.waiting, 'tone-waiting')}
             {renderSection('active', '🔵 进行中', statusGroups.active, 'tone-active')}
             {renderSection('waitingRule', '⏳ 等待中', statusGroups.waitingRule)}
-            {prefs.showCompleted &&
-              statusGroups.historyGroups.map((hg) =>
-                renderSection(`history-${hg.key}`, `✅ 已完成 · ${hg.label}`, hg.items),
-              )}
+            {prefs.showCompleted
+              ? statusGroups.historyGroups.map((hg) =>
+                  renderSection(`history-${hg.key}`, `✅ 已完成 · ${hg.label}`, hg.items, 'tone-history'),
+                )
+              : hiddenHistoryCount > 0 && (
+                  <div
+                    className="ns-sidebar-section tone-history"
+                    data-testid="sidebar-section-history-collapsed"
+                  >
+                    <button
+                      type="button"
+                      className="ns-sidebar-section-head"
+                      data-testid="sidebar-show-history-btn"
+                      title="展开查看历史规划与已完成工作"
+                      onClick={() => updatePrefs({ showCompleted: true })}
+                    >
+                      <span>▶ ✅ 历史与已完成</span>
+                      <span className="mono ns-sidebar-count">{hiddenHistoryCount}</span>
+                    </button>
+                  </div>
+                )}
             {statusGroups.pinned.length === 0 &&
               statusGroups.waiting.length === 0 &&
               statusGroups.active.length === 0 &&
@@ -584,6 +636,23 @@ export function UnifiedTaskSidebar({
                 </div>
               );
             })}
+            {!prefs.showCompleted && hiddenHistoryCount > 0 && (
+              <div
+                className="ns-sidebar-section tone-history"
+                data-testid="sidebar-section-history-collapsed"
+              >
+                <button
+                  type="button"
+                  className="ns-sidebar-section-head"
+                  data-testid="sidebar-show-history-btn"
+                  title="展开查看历史规划与已完成工作"
+                  onClick={() => updatePrefs({ showCompleted: true })}
+                >
+                  <span>▶ ✅ 历史与已完成</span>
+                  <span className="mono ns-sidebar-count">{hiddenHistoryCount}</span>
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

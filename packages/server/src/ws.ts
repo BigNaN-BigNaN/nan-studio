@@ -244,12 +244,6 @@ export class WsGateway {
     socket: import('node:stream').Duplex,
     head: Buffer,
   ): void {
-    const hostErr = this.auth.checkHostAndOrigin(req);
-    if (hostErr) {
-      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-      socket.destroy();
-      return;
-    }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     let urlToken = url.searchParams.get('token') ?? undefined;
     if (!urlToken) {
@@ -263,6 +257,12 @@ export class WsGateway {
           }
         }
       }
+    }
+    const hostErr = this.auth.checkHostAndOrigin(req, urlToken);
+    if (hostErr) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
     }
     const sub = this.auth.authenticate(req, urlToken);
     if (!sub || sub.kind === 'agent') {

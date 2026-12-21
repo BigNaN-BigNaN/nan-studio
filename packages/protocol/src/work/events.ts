@@ -5,6 +5,7 @@ import type {
   LeaseId,
   LockBucketId,
   NodeId,
+  RequestId,
   RunId,
   TurnId,
   WorkId,
@@ -111,6 +112,20 @@ export type WorkEvent =
         readonly attempt: number;
         readonly turnId: TurnId;
         readonly runId: RunId;
+      };
+    }
+  | {
+      readonly type: 'node.permission_paused';
+      readonly payload: {
+        readonly nodeId: NodeId;
+        readonly requestId: RequestId;
+      };
+    }
+  | {
+      readonly type: 'node.permission_resumed';
+      readonly payload: {
+        readonly nodeId: NodeId;
+        readonly requestId: RequestId;
       };
     }
   | {

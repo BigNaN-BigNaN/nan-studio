@@ -11,6 +11,7 @@ import type {
   NodeId,
   NodeOutput,
   PlanSource,
+  RequestId,
   ResolvedInput,
   Result,
   RunId,
@@ -85,6 +86,13 @@ export type WorkSignal =
       readonly workspaceId: WorkspaceId;
       readonly leaseId: LeaseId | null;
       readonly cwd: string;
+    }
+  | {
+      readonly type: 'node.permission_state';
+      readonly nodeId: NodeId;
+      readonly turnId: TurnId;
+      readonly requestId: RequestId;
+      readonly waiting: boolean;
     }
   | {
       readonly type: 'host.recovered';
@@ -1396,6 +1404,40 @@ export const workDecider: Decider<
           }
         }
         return ok(events);
+      }
+
+      case 'node.permission_state': {
+        const ns = state.nodes[sig.nodeId];
+        if (ns?.status !== 'running' || ns.turnId !== sig.turnId) {
+          return ok([]);
+        }
+        if (sig.waiting && !ns.awaitingPermission) {
+          return ok([
+            makeEnvelope(
+              state,
+              state.lastSeq + 1,
+              {
+                type: 'node.permission_paused',
+                payload: { nodeId: sig.nodeId, requestId: sig.requestId },
+              },
+              ctx,
+            ),
+          ]);
+        }
+        if (!sig.waiting && ns.awaitingPermission) {
+          return ok([
+            makeEnvelope(
+              state,
+              state.lastSeq + 1,
+              {
+                type: 'node.permission_resumed',
+                payload: { nodeId: sig.nodeId, requestId: sig.requestId },
+              },
+              ctx,
+            ),
+          ]);
+        }
+        return ok([]);
       }
 
       case 'host.recovered': {

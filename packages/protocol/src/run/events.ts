@@ -68,6 +68,7 @@ export type RunEvent =
       readonly payload: {
         readonly turnId: TurnId;
         readonly error: StudioError;
+        readonly usage?: TokenUsage;
         readonly logRef?: LogRef;
         readonly transcriptRef?: BlobRef;
       };
@@ -77,6 +78,7 @@ export type RunEvent =
       readonly payload: {
         readonly turnId: TurnId;
         readonly reason: string;
+        readonly usage?: TokenUsage;
       };
     }
   | {

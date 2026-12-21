@@ -36,6 +36,11 @@ import {
   useRef,
   useState,
 } from 'react';
+import {
+  exchangeTokenForBrowserSession,
+  runProgressiveSnapshot,
+  syncThemeFromConfig,
+} from './snapshotSync.js';
 import { buildStatusGroupedSidebar, buildUnifiedTaskItems } from './taskSidebarModel.js';
 import {
   applyThemeToDocument,
@@ -44,7 +49,7 @@ import {
   subscribeSystemColorScheme,
 } from './themeRuntime.js';
 
-export type StudioViewId = 'home' | 'work' | 'agents' | 'settings' | 'federation';
+export type StudioViewId = 'home' | 'work' | 'agents' | 'stats' | 'settings' | 'federation';
 
 export type StudioNavTarget = StudioViewId | 'workspaces' | 'assistant' | 'chat' | 'overview' | 'canvas';
 
@@ -119,6 +124,9 @@ function parseInitialRoute(): {
     view = 'agents';
     agentsSubTab = 'assistant';
     hasExplicitView = true;
+  } else if (rawView === 'stats' || rawView === 'usage') {
+    view = 'stats';
+    hasExplicitView = true;
   } else if (rawView === 'federation') {
     view = 'federation';
     hasExplicitView = true;
@@ -163,6 +171,9 @@ export interface StudioContextValue {
   readonly client: RemoteStudioClient;
   readonly authRequired: boolean;
   readonly authError: string | null;
+  readonly authSubmitting: boolean;
+  readonly initialLoading: boolean;
+  readonly tasksLoading: boolean;
   readonly hello: HelloResponse | null;
   readonly works: readonly WorkSummary[];
   readonly runs: readonly RunSummary[];
@@ -217,13 +228,13 @@ export interface StudioContextValue {
   refreshEngineModels(engineId: EngineId): Promise<EngineModelsResult | null>;
   reloadConfig(): Promise<void>;
   refresh(): Promise<void>;
-  loginWithToken(token: string): Promise<void>;
+  loginWithToken(token: string): Promise<boolean>;
 }
 
 const StudioContext = createContext<StudioContextValue | null>(null);
 
 export function StudioProvider({ children }: { readonly children: ReactNode }) {
-  const [tokenOverride, setTokenOverride] = useState<string | undefined>(undefined);
+  const [sessionNonce, setSessionNonce] = useState(0);
   const clientRef = useRef<RemoteStudioClient | null>(null);
   if (!clientRef.current) {
     clientRef.current = new RemoteStudioClient({ baseUrl: window.location.origin });
@@ -235,6 +246,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
   const [authRequired, setAuthRequired] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [tasksLoading, setTasksLoading] = useState(true);
   const [hello, setHello] = useState<HelloResponse | null>(null);
   const [works, setWorks] = useState<readonly WorkSummary[]>([]);
   const [runs, setRuns] = useState<readonly RunSummary[]>([]);
@@ -388,85 +402,112 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   );
 
   useEffect(() => {
-    applyThemeToDocument(resolvedTheme.theme);
-    if (config) {
-      saveThemeCache(resolvedTheme.theme);
-    }
+    syncThemeFromConfig(config, resolvedTheme.theme, applyThemeToDocument, saveThemeCache);
   }, [config, resolvedTheme.theme]);
 
   const loadSnapshot = useCallback(
-    async (c: RemoteStudioClient) => {
-      const h = await c.hello();
-      if (!h.ok) {
-        if (h.error.code === 'UNAUTHENTICATED') {
-          setAuthRequired(true);
-          setAuthError(h.error.message);
-        }
-        return;
-      }
-      setAuthRequired(false);
-      setAuthError(null);
-      setHello(h.value);
-
+    async (c: RemoteStudioClient, isCancelled?: () => boolean): Promise<boolean> => {
       const wSeq = ++worksFetchSeqRef.current;
       const rSeq = ++runsFetchSeqRef.current;
       const cSeq = ++plansFetchSeqRef.current;
-      const [wRes, rRes, lRes, cRes, iRes, cfgRes, engRes] = await Promise.all([
-        c.listWorks(),
-        c.listRuns(),
-        c.listLeases(),
-        c.listPlans(),
-        c.getInbox(),
-        c.getConfigSnapshot(),
-        c.listEngines(false),
-      ]);
 
-      const nextWorks = wRes.ok ? wRes.value : [];
-      const nextRuns = rRes.ok ? rRes.value : [];
-      const nextLeases = lRes.ok ? lRes.value : [];
-      const nextPlans = cRes.ok ? cRes.value : [];
-      const nextInbox = iRes.ok ? iRes.value : [];
+      const result = await runProgressiveSnapshot(c, {
+        ...(isCancelled ? { isCancelled } : {}),
+        onHello: (hVal) => {
+          setAuthRequired(false);
+          setAuthError(null);
+          setHello(hVal);
+        },
+        onUnauthenticated: (message) => {
+          setAuthRequired(true);
+          setAuthError(message);
+          setInitialLoading(false);
+          setTasksLoading(false);
+        },
+        onWorks: (nextWorks) => {
+          if (wSeq !== worksFetchSeqRef.current) return;
+          setWorks(nextWorks);
+          setActiveWorkId((prev) => prev ?? nextWorks[0]?.id ?? null);
+        },
+        onRuns: (nextRuns) => {
+          if (rSeq !== runsFetchSeqRef.current) return;
+          setRuns(nextRuns);
+          setActiveRunId((prev) =>
+            prev && nextRuns.some((r) => r.id === prev)
+              ? prev
+              : (nextRuns.find((r) => r.origin.kind === 'chat')?.id ?? nextRuns[0]?.id ?? null),
+          );
+        },
+        onLeases: (nextLeases) => {
+          setLeases(nextLeases);
+          setActiveLeaseId((prev) =>
+            prev && nextLeases.some((l) => l.id === prev) ? prev : (nextLeases[0]?.id ?? null),
+          );
+        },
+        onPlans: (nextPlans) => {
+          if (cSeq !== plansFetchSeqRef.current) return;
+          setPlans(nextPlans);
+          const preferredPlan = nextPlans.find((cs) => cs.status === 'active') ?? nextPlans[0];
+          setActivePlanId((prev) =>
+            prev && nextPlans.some((cs) => cs.id === prev) ? prev : (preferredPlan?.id ?? null),
+          );
+        },
+        onInbox: (nextInbox) => {
+          setInbox(nextInbox);
+        },
+        onConfig: (nextConfig) => {
+          setConfig(nextConfig);
+          const nextWsId = nextConfig.activeWorkspaceId ?? nextConfig.workspaces[0]?.id ?? null;
+          setActiveWorkspaceId((prev) => {
+            if (prev && nextConfig.workspaces.some((w) => w.id === prev)) return prev;
+            return nextWsId;
+          });
+        },
+        onEnginesStart: () => {
+          setEnginesLoading(true);
+        },
+        onEngines: (nextEngines) => {
+          setEngines(nextEngines);
+        },
+        onEnginesEnd: () => {
+          setEnginesLoading(false);
+        },
+        onFederation: (status) => {
+          if (status) {
+            setFederation(status);
+          } else {
+            setFederation(null);
+            setViewState((prev) => (prev === 'federation' ? 'home' : prev));
+          }
+        },
+      });
 
-      if (wRes.ok && wSeq === worksFetchSeqRef.current) {
-        setWorks(nextWorks);
-        setActiveWorkId((prev) => prev ?? nextWorks[0]?.id ?? null);
+      if (isCancelled?.()) return false;
+      if (!result.ok) {
+        setInitialLoading(false);
+        setTasksLoading(false);
+        return false;
       }
-      if (rRes.ok && rSeq === runsFetchSeqRef.current) {
-        setRuns(nextRuns);
-        setActiveRunId((prev) =>
-          prev && nextRuns.some((r) => r.id === prev)
-            ? prev
-            : (nextRuns.find((r) => r.origin.kind === 'chat')?.id ?? nextRuns[0]?.id ?? null),
-        );
-      }
-      if (lRes.ok) {
-        setLeases(nextLeases);
-        setActiveLeaseId((prev) =>
-          prev && nextLeases.some((l) => l.id === prev) ? prev : (nextLeases[0]?.id ?? null),
-        );
-      }
-      if (cRes.ok && cSeq === plansFetchSeqRef.current) {
-        setPlans(nextPlans);
-        const preferredPlan = nextPlans.find((cs) => cs.status === 'active') ?? nextPlans[0];
-        setActivePlanId((prev) =>
-          prev && nextPlans.some((cs) => cs.id === prev) ? prev : (preferredPlan?.id ?? null),
-        );
-      }
-      if (iRes.ok) setInbox(nextInbox);
-      if (cfgRes.ok) {
-        setConfig(cfgRes.value);
-        const nextWsId = cfgRes.value.activeWorkspaceId ?? cfgRes.value.workspaces[0]?.id ?? null;
-        setActiveWorkspaceId((prev) => {
-          if (prev && cfgRes.value.workspaces.some((w) => w.id === prev)) return prev;
-          return nextWsId;
-        });
 
+      setInitialLoading(false);
+      setTasksLoading(false);
+
+      const {
+        works: nextWorks,
+        runs: nextRuns,
+        leases: nextLeases,
+        plans: nextPlans,
+        inbox: nextInbox,
+        config: nextConfig,
+      } = result;
+
+      if (nextConfig) {
         // Default landing route:
         // 1. No workspaces -> Settings -> 工作区 onboarding
         // 2. Otherwise -> Home (工作台), while pre-selecting top waiting/active task for 工作 view
         if (!explicitRouteRef.current) {
           explicitRouteRef.current = true;
-          if (cfgRes.value.workspaces.length === 0) {
+          if (nextConfig.workspaces.length === 0) {
             setSettingsSubTab('workspaces');
             setViewState('settings');
           } else {
@@ -511,17 +552,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           }
         }
       }
-      if (engRes.ok) {
-        setEngines(engRes.value);
-      }
 
-      if (h.value.federationEnabled) {
-        const fRes = await c.getFederationStatus();
-        if (fRes.ok) setFederation(fRes.value);
-      } else {
-        setFederation(null);
-        setViewState((prev) => (prev === 'federation' ? 'home' : prev));
-      }
+      return true;
     },
     [initialRoute],
   );
@@ -579,10 +611,10 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   }, [loadSnapshot, refreshActiveDetails]);
 
   useEffect(() => {
+    void sessionNonce;
     clientRef.current?.dispose();
     const c = new RemoteStudioClient({
       baseUrl: window.location.origin,
-      ...(tokenOverride ? { token: tokenOverride } : {}),
     });
     clientRef.current = c;
 
@@ -590,8 +622,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     const unsubs: Unsubscribe[] = [];
 
     void (async () => {
-      await loadSnapshot(c);
-      if (cancelled) return;
+      const ok = await loadSnapshot(c, () => cancelled);
+      if (cancelled || !ok) return;
       unsubs.push(
         c.subscribeList('works', () => {
           const wSeq = ++worksFetchSeqRef.current;
@@ -664,7 +696,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       for (const u of unsubs) u();
       c.dispose();
     };
-  }, [tokenOverride, loadSnapshot]);
+  }, [sessionNonce, loadSnapshot]);
 
   useEffect(() => {
     const c = clientRef.current;
@@ -847,9 +879,31 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     [],
   );
 
-  const loginWithToken = useCallback(async (token: string) => {
-    setTokenOverride(token.trim() || undefined);
-  }, []);
+  const loginWithToken = useCallback(
+    async (token: string): Promise<boolean> => {
+      const c = clientRef.current;
+      if (!c || authSubmitting) return false;
+      setAuthSubmitting(true);
+      setAuthError(null);
+      try {
+        const res = await exchangeTokenForBrowserSession(c, token);
+        if (!res.ok) {
+          setAuthRequired(true);
+          setAuthError(res.message);
+          return false;
+        }
+        setAuthError(null);
+        setAuthRequired(false);
+        setInitialLoading(true);
+        setTasksLoading(true);
+        setSessionNonce((n) => n + 1);
+        return true;
+      } finally {
+        setAuthSubmitting(false);
+      }
+    },
+    [authSubmitting],
+  );
 
   return (
     <StudioContext.Provider
@@ -857,6 +911,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         client: clientRef.current,
         authRequired,
         authError,
+        authSubmitting,
+        initialLoading,
+        tasksLoading,
         hello,
         works,
         runs,

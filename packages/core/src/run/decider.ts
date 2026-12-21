@@ -47,10 +47,11 @@ export type TurnOutcomePayload =
   | {
       readonly kind: 'failed';
       readonly error: StudioError;
+      readonly usage?: TokenUsage;
       readonly logRef?: LogRef;
       readonly transcriptRef?: BlobRef;
     }
-  | { readonly kind: 'aborted' };
+  | { readonly kind: 'aborted'; readonly usage?: TokenUsage };
 
 export interface TurnDriveSpec {
   readonly runId: RunId;
@@ -161,6 +162,14 @@ export type RunEffect =
       readonly turnId: TurnId;
       readonly requestId: RequestId;
       readonly decision: 'allow' | 'deny';
+    }
+  | {
+      readonly kind: 'report_permission_state';
+      readonly origin: TurnOrigin;
+      readonly turnId: TurnId;
+      readonly runId: RunId;
+      readonly requestId: RequestId;
+      readonly waiting: boolean;
     };
 
 function makeEnv<E extends RunEvent>(
@@ -548,6 +557,7 @@ export const runDecider: Decider<
                 payload: {
                   turnId: sig.turnId,
                   error: sig.outcome.error,
+                  ...(sig.outcome.usage !== undefined ? { usage: sig.outcome.usage } : {}),
                   ...(sig.outcome.logRef !== undefined ? { logRef: sig.outcome.logRef } : {}),
                   ...(sig.outcome.transcriptRef !== undefined
                     ? { transcriptRef: sig.outcome.transcriptRef }
@@ -562,7 +572,14 @@ export const runDecider: Decider<
             makeEnv(
               state.id,
               seq++,
-              { type: 'turn.aborted', payload: { turnId: sig.turnId, reason: 'aborted' } },
+              {
+                type: 'turn.aborted',
+                payload: {
+                  turnId: sig.turnId,
+                  reason: 'aborted',
+                  ...(sig.outcome.usage !== undefined ? { usage: sig.outcome.usage } : {}),
+                },
+              },
               ctx,
             ),
           );
@@ -699,6 +716,18 @@ export const runDecider: Decider<
           });
         }
       }
+    } else if (ev.type === 'permission.requested') {
+      const turn = stateAfter.turns.find((t) => t.turnId === ev.payload.turnId);
+      if (turn && turn.origin.kind === 'work') {
+        effects.push({
+          kind: 'report_permission_state',
+          origin: turn.origin,
+          turnId: ev.payload.turnId,
+          runId: stateAfter.id,
+          requestId: ev.payload.requestId,
+          waiting: true,
+        });
+      }
     } else if (ev.type === 'permission.decided') {
       const tId = stateAfter.activeTurnId;
       if (tId) {
@@ -708,6 +737,17 @@ export const runDecider: Decider<
           requestId: ev.payload.requestId,
           decision: ev.payload.decision,
         });
+        const turn = stateAfter.turns.find((t) => t.turnId === tId);
+        if (turn && turn.origin.kind === 'work') {
+          effects.push({
+            kind: 'report_permission_state',
+            origin: turn.origin,
+            turnId: tId,
+            runId: stateAfter.id,
+            requestId: ev.payload.requestId,
+            waiting: false,
+          });
+        }
       }
     } else if (ev.type === 'turn.failed' || ev.type === 'turn.completed') {
       const turn = stateAfter.turns.find((t) => t.turnId === ev.payload.turnId);
@@ -737,6 +777,7 @@ export const runDecider: Decider<
             outcome: {
               kind: 'failed',
               error: ev.payload.error,
+              ...(ev.payload.usage ? { usage: ev.payload.usage } : {}),
               ...(ev.payload.logRef ? { logRef: ev.payload.logRef } : {}),
               ...(ev.payload.transcriptRef ? { transcriptRef: ev.payload.transcriptRef } : {}),
             },

@@ -16,6 +16,8 @@ import {
   type WorkspaceId,
 } from '../kernel/brand.js';
 import type { JsonValue } from '../kernel/json.js';
+import type { ActiveTimingState } from '../kernel/timing.js';
+import type { AggregatedTokenUsage } from '../run/state.js';
 import type { WorkStatus } from '../work/state.js';
 import type { CanvasIsolation } from '../workspace/config.js';
 
@@ -134,6 +136,7 @@ export type PlanNode =
       readonly executionMode?: PlanNodeExecutionMode;
       readonly folded: boolean;
       readonly workStatus?: WorkStatus;
+      readonly workTimingActive?: boolean;
       readonly stepProgress?: string;
     })
   | (PlanNodeBase & {
@@ -360,6 +363,7 @@ export interface PlanState {
   readonly lastSeq: number;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
+  readonly timing?: ActiveTimingState;
 }
 
 export interface PlanSummary {
@@ -377,6 +381,9 @@ export interface PlanSummary {
   readonly tags?: readonly string[];
   readonly lastSeq: number;
   readonly updatedAtMs: number;
+  readonly activeDurationMs?: number;
+  readonly timing?: ActiveTimingState;
+  readonly usage?: AggregatedTokenUsage;
 }
 
 /**

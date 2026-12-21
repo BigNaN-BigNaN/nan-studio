@@ -109,6 +109,7 @@ export const dispatchCommandSchema = z
       'plan.close',
       'plan.update_meta',
       'assistant.chat',
+      'assistant.reset',
     ]),
   })
   .passthrough()

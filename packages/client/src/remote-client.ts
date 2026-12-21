@@ -4,6 +4,7 @@ import type {
   AssistantPromptPreview,
   AssistantPromptPreviewRequest,
   BlobRef,
+  BrowserSessionResult,
   CliAssetEngineStatus,
   CliAssetSyncApplyResult,
   CliAssetSyncPreviewResult,
@@ -61,6 +62,8 @@ import type {
   Transcript,
   TurnId,
   Unsubscribe,
+  UsageStatsQuery,
+  UsageStatsResult,
   WorkId,
   WorkState,
   WorkSummary,
@@ -340,6 +343,29 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return res;
   }
 
+  async createBrowserSession(token?: string): Promise<CommandResult<BrowserSessionResult>> {
+    if (token !== undefined) {
+      const trimmed = token.trim();
+      if (!trimmed) {
+        return err(makeError('UNAUTHENTICATED', 'Access token is required'));
+      }
+      return this.requestJson<BrowserSessionResult>('POST', '/api/auth/session', {
+        headers: { Authorization: `Bearer ${trimmed}` },
+      });
+    }
+    return this.requestJson<BrowserSessionResult>('POST', '/api/auth/session');
+  }
+
+  async establishBrowserSession(): Promise<CommandResult<void>> {
+    const res = await this.createBrowserSession();
+    if (!res.ok) return res;
+    return ok(undefined);
+  }
+
+  logoutBrowserSession(): Promise<CommandResult<{ readonly ok: true }>> {
+    return this.requestJson<{ readonly ok: true }>('POST', '/api/auth/logout');
+  }
+
   async dispatch(
     command: AnyCommand,
     opts?: { readonly idempotencyKey?: string },
@@ -471,6 +497,17 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
+  getUsageStats(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>> {
+    const q = buildQuery({
+      ...(query?.workspaceId !== undefined ? { workspaceId: query.workspaceId } : {}),
+      ...(query?.engine !== undefined ? { engine: query.engine } : {}),
+      ...(query?.originKind !== undefined ? { originKind: query.originKind } : {}),
+      ...(query?.sinceMs !== undefined ? { sinceMs: query.sinceMs } : {}),
+      ...(query?.untilMs !== undefined ? { untilMs: query.untilMs } : {}),
+    });
+    return this.requestJson('GET', `/api/usage/stats${q}`);
+  }
+
   getStreamEvents(streamId: StreamId, afterSeq: number): Promise<CommandResult<readonly EventEnvelope[]>> {
     const q = buildQuery({ afterSeq });
     return this.requestJson('GET', `/api/streams/${encodeURIComponent(streamId)}/events${q}`, {
@@ -493,6 +530,28 @@ export class RemoteStudioClient implements ExtendedStudioClient {
 
   getBlobUrl(sha256: string): string {
     return `${this.baseUrl}/api/blobs/${encodeURIComponent(sha256)}`;
+  }
+
+  async fetchBlob(
+    sha256: string,
+  ): Promise<CommandResult<{ readonly bytes: Uint8Array; readonly mime: string }>> {
+    const url = this.getBlobUrl(sha256);
+    try {
+      const res = await this.fetchFn(url, {
+        method: 'GET',
+        headers: this.buildHeaders(),
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        return err(parseErrorBody(res.status, res.statusText, text));
+      }
+      const buf = await res.arrayBuffer();
+      const mime = res.headers.get('content-type')?.split(';')[0]?.trim() || 'application/octet-stream';
+      return ok({ bytes: new Uint8Array(buf), mime });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return err(makeError('STORE_UNAVAILABLE', `Network error: ${msg}`));
+    }
   }
 
   // --- Two-Stage Diff & Decision Chain ---

@@ -1,4 +1,6 @@
 import type { PlanId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import type { ActiveTimingState } from '../kernel/timing.js';
+import type { AggregatedTokenUsage } from '../run/state.js';
 import type { WorkStatus } from './state.js';
 
 export interface WorkSummary {
@@ -14,6 +16,9 @@ export interface WorkSummary {
   readonly activeNodeNames: readonly string[];
   readonly lastSeq: number;
   readonly updatedAtMs: number;
+  readonly activeDurationMs?: number;
+  readonly timing?: ActiveTimingState;
+  readonly usage?: AggregatedTokenUsage;
 }
 
 export interface WorkSummaryChange {

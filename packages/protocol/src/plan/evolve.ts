@@ -2,8 +2,9 @@ import { DEFAULT_WORK_EXECUTION_SETTINGS, type WorkExecutionSettings } from '../
 import { asPlanId, asPlanNodeId } from '../kernel/brand.js';
 import type { EventEnvelope } from '../kernel/envelope.js';
 import { assertNever } from '../kernel/result.js';
+import { initialActiveTiming, syncTimingActivity } from '../kernel/timing.js';
 import type { PlanEvent } from './events.js';
-import type { PlanEdge, PlanNode, PlanState, TimelineEntry, WaitArm } from './state.js';
+import type { PlanEdge, PlanNode, PlanState, PlanStatus, TimelineEntry, WaitArm } from './state.js';
 
 export const initialPlanState: PlanState = {
   id: asPlanId(''),
@@ -24,7 +25,22 @@ export const initialPlanState: PlanState = {
   lastSeq: 0,
   createdAtMs: 0,
   updatedAtMs: 0,
+  timing: initialActiveTiming(),
 };
+
+function isPlanActivelyRunning(status: PlanStatus, nodes: readonly PlanNode[]): boolean {
+  if (status !== 'active') return false;
+  return nodes.some(
+    (n) => n.kind !== 'root' && n.status === 'running' && (n.kind !== 'work' || n.workTimingActive !== false),
+  );
+}
+
+function withPlanTiming(next: PlanState, now: number): PlanState {
+  return {
+    ...next,
+    timing: syncTimingActivity(next.timing, isPlanActivelyRunning(next.status, next.nodes), now),
+  };
+}
 
 function mapWorkStatusToPlanNodeStatus(ws: string | undefined): PlanNode['status'] {
   if (ws === 'draft') return 'draft';
@@ -84,29 +100,33 @@ export function evolvePlan(
         lastSeq: envelope.seq,
         createdAtMs: now,
         updatedAtMs: now,
+        timing: initialActiveTiming(),
       };
     }
 
     case 'plan.branch_added': {
       const p = ev.payload;
       const waits = p.node.kind === 'wait' ? [...state.waits, p.node.waitArm] : state.waits;
-      return {
-        ...state,
-        nodes: [...state.nodes, p.node],
-        edges: [...state.edges, p.edge],
-        waits,
-        timeline: [
-          ...state.timeline,
-          {
-            kind: 'note',
-            at: now,
-            text: `Branch added: ${p.node.title}${p.node.draft ? ' (draft)' : ''}`,
-            by: p.by,
-          },
-        ],
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: [...state.nodes, p.node],
+          edges: [...state.edges, p.edge],
+          waits,
+          timeline: [
+            ...state.timeline,
+            {
+              kind: 'note',
+              at: now,
+              text: `Branch added: ${p.node.title}${p.node.draft ? ' (draft)' : ''}`,
+              by: p.by,
+            },
+          ],
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.branch_patched': {
@@ -182,52 +202,58 @@ export function evolvePlan(
       const addedTimeline: TimelineEntry[] = p.workId
         ? [{ kind: 'work_linked', at: now, workId: p.workId, role: 'spawned' }]
         : [];
-      return {
-        ...state,
-        nodes: state.nodes.map((n) => {
-          if (n.id !== p.planNodeId) return n;
-          if (n.kind === 'work') {
-            return {
-              ...n,
-              draft: false,
-              status: p.workId ? 'running' : 'pending',
-              ...(p.workId !== undefined ? { workId: p.workId } : {}),
-            };
-          }
-          if (n.kind === 'run') {
-            return {
-              ...n,
-              draft: false,
-              status: p.runId ? 'running' : 'pending',
-              ...(p.runId !== undefined ? { runId: p.runId } : {}),
-            };
-          }
-          if (n.kind === 'land') {
-            return { ...n, draft: false, status: 'pending' };
-          }
-          return { ...n, draft: false, status: 'waiting' };
-        }),
-        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
-        workIds: nextWorkIds,
-        timeline: [...state.timeline, ...addedTimeline],
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.map((n) => {
+            if (n.id !== p.planNodeId) return n;
+            if (n.kind === 'work') {
+              return {
+                ...n,
+                draft: false,
+                status: p.workId ? 'running' : 'pending',
+                ...(p.workId !== undefined ? { workId: p.workId } : {}),
+              };
+            }
+            if (n.kind === 'run') {
+              return {
+                ...n,
+                draft: false,
+                status: p.runId ? 'running' : 'pending',
+                ...(p.runId !== undefined ? { runId: p.runId } : {}),
+              };
+            }
+            if (n.kind === 'land') {
+              return { ...n, draft: false, status: 'pending' };
+            }
+            return { ...n, draft: false, status: 'waiting' };
+          }),
+          edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
+          workIds: nextWorkIds,
+          timeline: [...state.timeline, ...addedTimeline],
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.branch_removed': {
       const p = ev.payload;
       if (p.archived) {
-        return {
-          ...state,
-          nodes: state.nodes.map((n) => {
-            if (n.id !== p.planNodeId) return n;
-            const { pendingProposal: _drop, ...rest } = n;
-            return { ...rest, status: 'archived' };
-          }),
-          lastSeq: envelope.seq,
-          updatedAtMs: now,
-        };
+        return withPlanTiming(
+          {
+            ...state,
+            nodes: state.nodes.map((n) => {
+              if (n.id !== p.planNodeId) return n;
+              const { pendingProposal: _drop, ...rest } = n;
+              return { ...rest, status: 'archived' };
+            }),
+            lastSeq: envelope.seq,
+            updatedAtMs: now,
+          },
+          now,
+        );
       }
       const removedSet = new Set<string>([p.planNodeId, ...(p.cascadeRemovedIds ?? [])]);
       const removedWaitIds = new Set<string>();
@@ -236,18 +262,21 @@ export function evolvePlan(
           removedWaitIds.add(n.waitArm.waitId);
         }
       }
-      return {
-        ...state,
-        nodes: state.nodes
-          .filter((n) => !removedSet.has(n.id))
-          .map((n) =>
-            n.kind === 'wait' ? { ...n, blocks: n.blocks.filter((bId) => !removedSet.has(bId)) } : n,
-          ),
-        edges: state.edges.filter((e) => !removedSet.has(e.from) && !removedSet.has(e.to)),
-        waits: state.waits.filter((w) => !removedWaitIds.has(w.waitId)),
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes
+            .filter((n) => !removedSet.has(n.id))
+            .map((n) =>
+              n.kind === 'wait' ? { ...n, blocks: n.blocks.filter((bId) => !removedSet.has(bId)) } : n,
+            ),
+          edges: state.edges.filter((e) => !removedSet.has(e.from) && !removedSet.has(e.to)),
+          waits: state.waits.filter((w) => !removedWaitIds.has(w.waitId)),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.branch_forked': {
@@ -280,23 +309,26 @@ export function evolvePlan(
         ...state.waits.filter((w) => !removedWaitIds.has(w.waitId)),
         ...(p.newNode.kind === 'wait' ? [p.newNode.waitArm] : []),
       ];
-      return {
-        ...state,
-        nodes: [...nextNodes, p.newNode],
-        edges: [...state.edges.filter((e) => !prunedSet.has(e.from) && !prunedSet.has(e.to)), p.newEdge],
-        waits: nextWaits,
-        timeline: [
-          ...state.timeline,
-          {
-            kind: 'note',
-            at: now,
-            text: `Alternative branch forked: ${p.newNode.title} (from ${p.originalNodeId})`,
-            by: p.by,
-          },
-        ],
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: [...nextNodes, p.newNode],
+          edges: [...state.edges.filter((e) => !prunedSet.has(e.from) && !prunedSet.has(e.to)), p.newEdge],
+          waits: nextWaits,
+          timeline: [
+            ...state.timeline,
+            {
+              kind: 'note',
+              at: now,
+              text: `Alternative branch forked: ${p.newNode.title} (from ${p.originalNodeId})`,
+              by: p.by,
+            },
+          ],
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.proposal_recorded': {
@@ -363,74 +395,86 @@ export function evolvePlan(
 
     case 'plan.join_removed': {
       const p = ev.payload;
-      return {
-        ...state,
-        nodes: state.nodes.filter((n) => n.id !== p.planNodeId),
-        edges: state.edges.filter((e) => e.from !== p.planNodeId && e.to !== p.planNodeId),
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.filter((n) => n.id !== p.planNodeId),
+          edges: state.edges.filter((e) => e.from !== p.planNodeId && e.to !== p.planNodeId),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.join_completed': {
       const p = ev.payload;
       const joinNode = state.nodes.find((n) => n.id === p.planNodeId);
-      return {
-        ...state,
-        nodes: state.nodes.map((n) => {
-          if (n.id !== p.planNodeId) return n;
-          return {
-            ...n,
-            draft: false,
-            status: 'completed',
-            deliverySummary: p.deliverySummary,
-            ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
-          };
-        }),
-        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
-        timeline: [
-          ...state.timeline,
-          {
-            kind: 'note',
-            at: now,
-            text: `汇合捆扎完成：${joinNode?.title ?? p.planNodeId}`,
-            by: 'assistant',
-            anchorNodeId: p.planNodeId,
-          },
-        ],
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.map((n) => {
+            if (n.id !== p.planNodeId) return n;
+            return {
+              ...n,
+              draft: false,
+              status: 'completed',
+              deliverySummary: p.deliverySummary,
+              ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
+            };
+          }),
+          edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
+          timeline: [
+            ...state.timeline,
+            {
+              kind: 'note',
+              at: now,
+              text: `汇合捆扎完成：${joinNode?.title ?? p.planNodeId}`,
+              by: 'assistant',
+              anchorNodeId: p.planNodeId,
+            },
+          ],
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.node_ready': {
       const p = ev.payload;
-      return {
-        ...state,
-        nodes: state.nodes.map((n) =>
-          n.id === p.planNodeId
-            ? { ...n, draft: false, status: n.kind === 'work' ? 'running' : n.status }
-            : n,
-        ),
-        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.map((n) =>
+            n.id === p.planNodeId
+              ? { ...n, draft: false, status: n.kind === 'work' ? 'running' : n.status }
+              : n,
+          ),
+          edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.land_ready': {
       const p = ev.payload;
-      return {
-        ...state,
-        nodes: state.nodes.map((n) =>
-          n.id === p.planNodeId && n.kind === 'land'
-            ? { ...n, draft: false, status: 'awaiting_approval' }
-            : n,
-        ),
-        edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.map((n) =>
+            n.id === p.planNodeId && n.kind === 'land'
+              ? { ...n, draft: false, status: 'awaiting_approval' }
+              : n,
+          ),
+          edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.land_preflight_requested': {
@@ -457,170 +501,183 @@ export function evolvePlan(
 
     case 'plan.land_approved': {
       const p = ev.payload;
-      return {
-        ...state,
-        nodes: state.nodes.map((n) =>
-          n.id === p.planNodeId && n.kind === 'land'
-            ? {
-                ...n,
-                draft: false,
-                status: 'running',
-                landingStyle: p.style,
-                releaseAfter: p.releaseAfter,
-                ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
-              }
-            : n,
-        ),
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.map((n) =>
+            n.id === p.planNodeId && n.kind === 'land'
+              ? {
+                  ...n,
+                  draft: false,
+                  status: 'running',
+                  landingStyle: p.style,
+                  releaseAfter: p.releaseAfter,
+                  ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+                }
+              : n,
+          ),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.land_completed': {
       const p = ev.payload;
-      return {
-        ...state,
-        nodes: state.nodes.map((n) =>
-          n.id === p.planNodeId && n.kind === 'land'
-            ? {
-                ...n,
-                draft: false,
-                status: 'completed',
-                targetBranch: p.targetBranch,
-                landedAtMs: now,
-                ...(p.landedCommit !== undefined ? { landedCommit: p.landedCommit } : {}),
-                deliverySummary: p.note ?? `已合入 ${p.targetBranch}`,
-              }
-            : n,
-        ),
-        timeline: [
-          ...state.timeline,
-          {
-            kind: 'decision',
-            at: now,
-            summary: `已合入目标分支 ${p.targetBranch}${p.sourceBranch ? `（来源 ${p.sourceBranch}）` : ''}`,
-            actions: ['land_to_target'],
-          },
-        ],
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.map((n) =>
+            n.id === p.planNodeId && n.kind === 'land'
+              ? {
+                  ...n,
+                  draft: false,
+                  status: 'completed',
+                  targetBranch: p.targetBranch,
+                  landedAtMs: now,
+                  ...(p.landedCommit !== undefined ? { landedCommit: p.landedCommit } : {}),
+                  deliverySummary: p.note ?? `已合入 ${p.targetBranch}`,
+                }
+              : n,
+          ),
+          timeline: [
+            ...state.timeline,
+            {
+              kind: 'decision',
+              at: now,
+              summary: `已合入目标分支 ${p.targetBranch}${p.sourceBranch ? `（来源 ${p.sourceBranch}）` : ''}`,
+              actions: ['land_to_target'],
+            },
+          ],
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.land_failed': {
       const p = ev.payload;
-      return {
-        ...state,
-        nodes: state.nodes.map((n) => {
-          if (n.id !== p.planNodeId || n.kind !== 'land') return n;
-          const nextPreflight =
-            p.preflight ??
-            (n.preflight
-              ? {
-                  ...n.preflight,
-                  checkedAtMs: now,
-                  ready: false,
-                  blockerCode: p.errorCode,
-                  blockerMessage: p.errorMessage,
-                  ...(p.conflictFiles !== undefined ? { conflictFiles: p.conflictFiles } : {}),
-                }
-              : {
-                  checkedAtMs: now,
-                  targetBranch: n.targetBranch ?? 'main',
-                  ready: false,
-                  ahead: 0,
-                  behind: 0,
-                  targetDirty: false,
-                  blockerCode: p.errorCode,
-                  blockerMessage: p.errorMessage,
-                  ...(p.conflictFiles !== undefined ? { conflictFiles: p.conflictFiles } : {}),
-                });
-          return {
-            ...n,
-            status: 'awaiting_approval',
-            preflight: nextPreflight,
-          };
-        }),
-        timeline: [
-          ...state.timeline,
-          {
-            kind: 'note',
-            at: now,
-            text: `合入目标分支受阻：${p.errorMessage}`,
-            by: 'assistant',
-            anchorNodeId: p.planNodeId,
-          },
-        ],
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: state.nodes.map((n) => {
+            if (n.id !== p.planNodeId || n.kind !== 'land') return n;
+            const nextPreflight =
+              p.preflight ??
+              (n.preflight
+                ? {
+                    ...n.preflight,
+                    checkedAtMs: now,
+                    ready: false,
+                    blockerCode: p.errorCode,
+                    blockerMessage: p.errorMessage,
+                    ...(p.conflictFiles !== undefined ? { conflictFiles: p.conflictFiles } : {}),
+                  }
+                : {
+                    checkedAtMs: now,
+                    targetBranch: n.targetBranch ?? 'main',
+                    ready: false,
+                    ahead: 0,
+                    behind: 0,
+                    targetDirty: false,
+                    blockerCode: p.errorCode,
+                    blockerMessage: p.errorMessage,
+                    ...(p.conflictFiles !== undefined ? { conflictFiles: p.conflictFiles } : {}),
+                  });
+            return {
+              ...n,
+              status: 'awaiting_approval',
+              preflight: nextPreflight,
+            };
+          }),
+          timeline: [
+            ...state.timeline,
+            {
+              kind: 'note',
+              at: now,
+              text: `合入目标分支受阻：${p.errorMessage}`,
+              by: 'assistant',
+              anchorNodeId: p.planNodeId,
+            },
+          ],
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.node_synced': {
       const p = ev.payload;
       const nextWorkIds =
         p.workId && !state.workIds.includes(p.workId) ? [...state.workIds, p.workId] : state.workIds;
-      return {
-        ...state,
-        workIds: nextWorkIds,
-        nodes: state.nodes.map((n) => {
-          if (n.id !== p.planNodeId) return n;
-          const status = p.workStatus ? mapWorkStatusToPlanNodeStatus(p.workStatus) : n.status;
-          const nextMergeConflictFiles =
-            p.mergeConflictFiles !== undefined
-              ? p.mergeConflictFiles
-              : p.mergeStatus && p.mergeStatus !== 'conflict' && p.mergeStatus !== 'resolving'
-                ? []
-                : n.mergeConflictFiles;
-          const nextMergeResolveRunId =
-            p.mergeResolveRunId === null
-              ? undefined
-              : p.mergeResolveRunId !== undefined
-                ? p.mergeResolveRunId
-                : p.mergeStatus === 'merged' || p.mergeStatus === 'idle'
-                  ? undefined
-                  : n.mergeResolveRunId;
-          const nextMergeErrorSummary =
-            p.mergeErrorSummary === null
-              ? undefined
-              : p.mergeErrorSummary !== undefined
-                ? p.mergeErrorSummary
-                : p.mergeStatus === 'merged' ||
-                    p.mergeStatus === 'resolving' ||
-                    p.mergeStatus === 'merging' ||
-                    p.mergeStatus === 'resolved' ||
-                    p.mergeStatus === 'idle'
-                  ? undefined
-                  : n.mergeErrorSummary;
-          const { mergeResolveRunId: _dropRunId, mergeErrorSummary: _dropErr, ...restNode } = n;
-          const base = {
-            ...restNode,
-            draft: false,
-            status,
-            ...(p.deliverySummary !== undefined ? { deliverySummary: p.deliverySummary } : {}),
-            ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
-            ...(p.mergeStatus !== undefined ? { mergeStatus: p.mergeStatus } : {}),
-            ...(p.mergedAtMs !== undefined ? { mergedAtMs: p.mergedAtMs } : {}),
-            ...(nextMergeConflictFiles !== undefined ? { mergeConflictFiles: nextMergeConflictFiles } : {}),
-            ...(nextMergeResolveRunId !== undefined ? { mergeResolveRunId: nextMergeResolveRunId } : {}),
-            ...(nextMergeErrorSummary !== undefined ? { mergeErrorSummary: nextMergeErrorSummary } : {}),
-          };
-          if (base.kind === 'work') {
-            return {
-              ...base,
-              ...(p.workId !== undefined ? { workId: p.workId } : {}),
-              ...(p.workStatus !== undefined ? { workStatus: p.workStatus } : {}),
-              ...(p.stepProgress !== undefined ? { stepProgress: p.stepProgress } : {}),
+      return withPlanTiming(
+        {
+          ...state,
+          workIds: nextWorkIds,
+          nodes: state.nodes.map((n) => {
+            if (n.id !== p.planNodeId) return n;
+            const status = p.workStatus ? mapWorkStatusToPlanNodeStatus(p.workStatus) : n.status;
+            const nextMergeConflictFiles =
+              p.mergeConflictFiles !== undefined
+                ? p.mergeConflictFiles
+                : p.mergeStatus && p.mergeStatus !== 'conflict' && p.mergeStatus !== 'resolving'
+                  ? []
+                  : n.mergeConflictFiles;
+            const nextMergeResolveRunId =
+              p.mergeResolveRunId === null
+                ? undefined
+                : p.mergeResolveRunId !== undefined
+                  ? p.mergeResolveRunId
+                  : p.mergeStatus === 'merged' || p.mergeStatus === 'idle'
+                    ? undefined
+                    : n.mergeResolveRunId;
+            const nextMergeErrorSummary =
+              p.mergeErrorSummary === null
+                ? undefined
+                : p.mergeErrorSummary !== undefined
+                  ? p.mergeErrorSummary
+                  : p.mergeStatus === 'merged' ||
+                      p.mergeStatus === 'resolving' ||
+                      p.mergeStatus === 'merging' ||
+                      p.mergeStatus === 'resolved' ||
+                      p.mergeStatus === 'idle'
+                    ? undefined
+                    : n.mergeErrorSummary;
+            const { mergeResolveRunId: _dropRunId, mergeErrorSummary: _dropErr, ...restNode } = n;
+            const base = {
+              ...restNode,
+              draft: false,
+              status,
+              ...(p.deliverySummary !== undefined ? { deliverySummary: p.deliverySummary } : {}),
+              ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
+              ...(p.mergeStatus !== undefined ? { mergeStatus: p.mergeStatus } : {}),
+              ...(p.mergedAtMs !== undefined ? { mergedAtMs: p.mergedAtMs } : {}),
+              ...(nextMergeConflictFiles !== undefined ? { mergeConflictFiles: nextMergeConflictFiles } : {}),
+              ...(nextMergeResolveRunId !== undefined ? { mergeResolveRunId: nextMergeResolveRunId } : {}),
+              ...(nextMergeErrorSummary !== undefined ? { mergeErrorSummary: nextMergeErrorSummary } : {}),
             };
-          }
-          if (base.kind === 'join' && p.workId !== undefined) {
-            return { ...base, integrateWorkId: p.workId };
-          }
-          return base;
-        }),
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+            if (base.kind === 'work') {
+              return {
+                ...base,
+                ...(p.workId !== undefined ? { workId: p.workId } : {}),
+                ...(p.workStatus !== undefined ? { workStatus: p.workStatus } : {}),
+                ...(p.workTimingActive !== undefined ? { workTimingActive: p.workTimingActive } : {}),
+                ...(p.stepProgress !== undefined ? { stepProgress: p.stepProgress } : {}),
+              };
+            }
+            if (base.kind === 'join' && p.workId !== undefined) {
+              return { ...base, integrateWorkId: p.workId };
+            }
+            return base;
+          }),
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.wait_fed': {
@@ -858,30 +915,39 @@ export function evolvePlan(
     }
 
     case 'plan.paused': {
-      return {
-        ...state,
-        status: 'paused',
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          status: 'paused',
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.resumed': {
-      return {
-        ...state,
-        status: 'active',
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          status: 'active',
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.closed': {
-      return {
-        ...state,
-        status: ev.payload.status,
-        lastSeq: envelope.seq,
-        updatedAtMs: now,
-      };
+      return withPlanTiming(
+        {
+          ...state,
+          status: ev.payload.status,
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
     }
 
     case 'plan.meta_updated': {
@@ -900,6 +966,28 @@ export function evolvePlan(
         ...(nextPinnedAt !== undefined ? { pinnedAtMs: nextPinnedAt } : {}),
         ...(p.tags !== undefined ? { tags: p.tags } : {}),
         lastSeq: envelope.seq,
+      };
+    }
+
+    case 'plan.assistant_reset': {
+      const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+      const targetAnchor = ev.payload.anchorNodeId;
+      const isScopedSubNode = Boolean(targetAnchor && targetAnchor !== rootNodeId);
+      const nextTimeline = state.timeline.filter((entry) => {
+        if (isScopedSubNode) {
+          return !(entry.kind === 'note' && entry.anchorNodeId === targetAnchor);
+        }
+        if (entry.kind === 'decision') return false;
+        if (entry.kind === 'note') {
+          return Boolean(entry.anchorNodeId && entry.anchorNodeId !== rootNodeId);
+        }
+        return true;
+      });
+      return {
+        ...state,
+        timeline: nextTimeline,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
       };
     }
 

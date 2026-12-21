@@ -15,6 +15,7 @@ import type {
 import type { StudioError } from '../kernel/error.js';
 import type { JsonValue } from '../kernel/json.js';
 import type { LogRef } from '../kernel/stream.js';
+import type { ActiveTimingState } from '../kernel/timing.js';
 
 export type WorkStatus = 'draft' | 'running' | 'awaiting_approval' | 'failed' | 'completed' | 'cancelled';
 
@@ -71,6 +72,7 @@ export type NodeState =
       readonly runId: RunId | null;
       readonly startedAtMs: number;
       readonly cause?: StartCause;
+      readonly awaitingPermission?: boolean;
     })
   | (NodeBase & {
       readonly status: 'awaiting';
@@ -166,4 +168,5 @@ export interface WorkState {
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
   readonly endedAtMs?: number;
+  readonly timing?: ActiveTimingState;
 }

@@ -1,6 +1,7 @@
 import type { Attachment } from '@nan-studio/protocol';
 import { useEffect, useState } from 'react';
 import { keyAttachments } from '../common/attachmentKeys.js';
+import { BlobImage, type FetchBlobFn } from '../common/BlobImage.js';
 
 export interface UserBubbleProps {
   readonly index: number;
@@ -8,6 +9,7 @@ export interface UserBubbleProps {
   readonly text?: string;
   readonly images?: readonly Attachment[];
   readonly getBlobUrl?: (sha256: string) => string;
+  readonly fetchBlob?: FetchBlobFn;
   readonly compact?: boolean;
 }
 
@@ -35,6 +37,7 @@ export function UserBubble({
   text,
   images,
   getBlobUrl = defaultGetBlobUrl,
+  fetchBlob,
   compact = false,
 }: UserBubbleProps) {
   const [preview, setPreview] = useState<Attachment | null>(null);
@@ -72,10 +75,12 @@ export function UserBubble({
                 title={att.name ?? `图片 ${order}（点击查看大图）`}
                 onClick={() => setPreview(att)}
               >
-                <img
+                <BlobImage
                   className="ns-conv-user-img-thumb"
+                  sha256={att.blob.sha256}
                   src={getBlobUrl(att.blob.sha256)}
                   alt={att.name ?? `图片 ${order}`}
+                  {...(fetchBlob ? { fetchBlob } : {})}
                 />
               </button>
             ))}
@@ -99,7 +104,12 @@ export function UserBubble({
             onClick={() => setPreview(null)}
           />
           <div className="ns-img-lightbox-body">
-            <img src={getBlobUrl(preview.blob.sha256)} alt={preview.name ?? '附带图片'} />
+            <BlobImage
+              sha256={preview.blob.sha256}
+              src={getBlobUrl(preview.blob.sha256)}
+              alt={preview.name ?? '附带图片'}
+              {...(fetchBlob ? { fetchBlob } : {})}
+            />
             <div className="ns-img-lightbox-bar">
               <span className="muted">{preview.name ?? '附带图片'}</span>
               <button type="button" onClick={() => setPreview(null)}>

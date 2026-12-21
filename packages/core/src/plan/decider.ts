@@ -47,6 +47,7 @@ export type PlanSignal =
       readonly planNodeId: PlanNodeId;
       readonly workId: WorkId;
       readonly workStatus: WorkStatus;
+      readonly workTimingActive?: boolean;
       readonly stepProgress?: string;
       readonly deliverySummary?: string;
       readonly artifactRefs?: readonly ArtifactTransferRef[];
@@ -148,6 +149,12 @@ export type PlanEffect =
       readonly prompt: string;
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+    }
+  | {
+      readonly kind: 'reset_assistant_session';
+      readonly planId: PlanId;
+      readonly anchorNodeId?: PlanNodeId;
+      readonly rootNodeId?: PlanNodeId;
     };
 
 function makeEnv<E extends PlanEvent>(
@@ -1775,6 +1782,25 @@ export const planDecider: Decider<
           ]);
         }
 
+        case 'assistant.reset': {
+          if (cmd.anchorNodeId && !state.nodes.some((n) => n.id === cmd.anchorNodeId)) {
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Anchor plan node "${cmd.anchorNodeId}" not found`));
+          }
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              {
+                type: 'plan.assistant_reset',
+                payload: {
+                  ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
+                },
+              },
+              ctx,
+            ),
+          ]);
+        }
+
         case 'plan.pause': {
           return ok([
             makeEnv(
@@ -1822,6 +1848,7 @@ export const planDecider: Decider<
                 planNodeId: sig.planNodeId,
                 workId: sig.workId,
                 workStatus: sig.workStatus,
+                ...(sig.workTimingActive !== undefined ? { workTimingActive: sig.workTimingActive } : {}),
                 ...(sig.stepProgress !== undefined ? { stepProgress: sig.stepProgress } : {}),
                 ...(sig.deliverySummary !== undefined ? { deliverySummary: sig.deliverySummary } : {}),
                 ...(sig.artifactRefs !== undefined ? { artifactRefs: sig.artifactRefs } : {}),
@@ -2437,7 +2464,28 @@ export const planDecider: Decider<
       }
 
       case 'host.recovered': {
-        return ok([]);
+        const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+        let seq = state.lastSeq + 1;
+        for (const n of state.nodes) {
+          if (n.kind === 'land' && n.status === 'running') {
+            events.push(
+              makeEnv(
+                state.id,
+                seq++,
+                {
+                  type: 'plan.land_failed',
+                  payload: {
+                    planNodeId: n.id,
+                    errorCode: 'NODE_INTERRUPTED',
+                    errorMessage: '合入目标分支被服务端重启中断，请重新确认并合入',
+                  },
+                },
+                ctx,
+              ),
+            );
+          }
+        }
+        return ok(events);
       }
     }
   },
@@ -2578,6 +2626,14 @@ export const planDecider: Decider<
         ...(ev.payload.entry.images && ev.payload.entry.images.length > 0
           ? { images: ev.payload.entry.images }
           : {}),
+      });
+    } else if (ev.type === 'plan.assistant_reset') {
+      const rootNodeId = stateAfter.nodes.find((n) => n.kind === 'root')?.id;
+      effects.push({
+        kind: 'reset_assistant_session',
+        planId: stateAfter.id,
+        ...(ev.payload.anchorNodeId !== undefined ? { anchorNodeId: ev.payload.anchorNodeId } : {}),
+        ...(rootNodeId !== undefined ? { rootNodeId } : {}),
       });
     } else if (ev.type === 'plan.handoff_claimed') {
       if (ev.payload.draftWorkId) {

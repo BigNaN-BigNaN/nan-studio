@@ -310,7 +310,60 @@ describe('conversation rendering helpers', () => {
     expect(html).toContain('data-testid="orchestrator-plan-view"');
     expect(html).toContain('<strong>请勿直接执行 Land</strong>');
     expect(html).toContain('干净迁移 UI 改动');
+    expect(html).toContain('data-testid="orch-branch-prompt-fold"');
+    expect(html).toContain('分支提示词');
+    expect(html).not.toContain(
+      '<details class="ns-orch-branch-fold" data-testid="orch-branch-prompt-fold" open',
+    );
     expect(html).toContain('查看原始规划 JSON');
+  });
+
+  it('keeps non-branch action details expanded while folding propose_branch details by default', () => {
+    const raw = [
+      '```json',
+      JSON.stringify({
+        summary: '分支与等待节点示例',
+        steps: [
+          {
+            kind: 'propose_branch',
+            tempId: 'b1',
+            title: '子分支 A',
+            goal: '这是应当默认折叠的分支提示词',
+          },
+          {
+            kind: 'arm_wait',
+            wait: { label: '人工确认', reason: '这是等待节点说明' },
+          },
+        ],
+      }),
+      '```',
+    ].join('\n');
+
+    const html = renderToStaticMarkup(
+      createElement(AssistantTurn, {
+        engine: 'agy',
+        parseOrchestratorOutput: true,
+        parts: [{ kind: 'text', text: raw }],
+        turn: {
+          turnId: asTurnId('turn_orch_2'),
+          index: 1,
+          session: 'new',
+          status: 'completed',
+          model: 'gemini-4-neon-medium',
+          origin: { kind: 'assistant', planId: asPlanId('plan-1') },
+          permission: { mode: 'ask' },
+          startedAtMs: 1,
+          endedAtMs: 2,
+          inputRef: { sha256: 'inline', size: 10, mime: 'text/plain' },
+        },
+      }),
+    );
+
+    expect(html).toContain(
+      '<details class="ns-orch-branch-fold" data-testid="orch-branch-prompt-fold"><summary class="ns-orch-branch-fold-summary">分支提示词</summary>',
+    );
+    expect(html).toContain('这是应当默认折叠的分支提示词');
+    expect(html).toContain('<div class="ns-orch-action-detail muted">这是等待节点说明</div>');
   });
 
   it('extracts partial streaming Orchestrator JSON fields without dumping raw escaped JSON', () => {

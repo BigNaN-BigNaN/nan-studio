@@ -215,6 +215,7 @@ export type PlanEvent =
         readonly planNodeId: PlanNodeId;
         readonly workId?: WorkId;
         readonly workStatus?: WorkStatus;
+        readonly workTimingActive?: boolean;
         readonly stepProgress?: string;
         readonly deliverySummary?: string;
         readonly artifactRefs?: readonly ArtifactTransferRef[];
@@ -323,6 +324,12 @@ export type PlanEvent =
         readonly pinned?: boolean;
         readonly pinnedAtMs?: number | null;
         readonly tags?: readonly string[];
+      };
+    }
+  | {
+      readonly type: 'plan.assistant_reset';
+      readonly payload: {
+        readonly anchorNodeId?: PlanNodeId;
       };
     };
 

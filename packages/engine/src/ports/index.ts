@@ -125,9 +125,10 @@ export type TurnOutcome =
   | {
       readonly kind: 'failed';
       readonly error: StudioError;
+      readonly usage?: TokenUsage;
       readonly transcript?: Transcript;
     }
-  | { readonly kind: 'aborted' };
+  | { readonly kind: 'aborted'; readonly usage?: TokenUsage };
 
 export interface EngineDriver {
   readonly id: EngineId;

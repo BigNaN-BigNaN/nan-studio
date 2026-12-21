@@ -517,4 +517,176 @@ describe('M1 external 4 engines & native driver integration', () => {
       ).toBe(true);
     }
   });
+
+  it('collects CLI usage across stream_event/assistant/modelUsage/codex/agy and degrades cleanly when unreported', async () => {
+    const noopSink = { write: () => {} };
+
+    // 1. CodeBuddy stream_event (message_start + message_delta) + assistant dedup by message.id
+    const cbStream = new UnifiedStreamParser('codebuddy', asTurnId('t_cb_stream'), noopSink);
+    cbStream.feedChunk(
+      [
+        JSON.stringify({
+          type: 'stream_event',
+          event: {
+            type: 'message_start',
+            message: {
+              id: 'msg_1',
+              usage: { input_tokens: 100, cache_read_input_tokens: 40, cache_creation_input_tokens: 10 },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'stream_event',
+          event: { type: 'message_delta', usage: { output_tokens: 25 } },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            id: 'msg_1',
+            usage: {
+              input_tokens: 100,
+              output_tokens: 25,
+              cache_read_input_tokens: 40,
+              cache_creation_input_tokens: 10,
+            },
+            content: [{ type: 'text', text: 'first step' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            id: 'msg_2',
+            usage: { input_tokens: 50, output_tokens: 15 },
+            content: [{ type: 'text', text: 'second step' }],
+          },
+        }),
+      ].join('\n'),
+    );
+    const cbStreamRes = cbStream.buildResult();
+    expect(cbStreamRes.usage).toEqual({
+      inputTokens: 150,
+      outputTokens: 40,
+      totalTokens: 190,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10,
+      source: 'reported',
+    });
+
+    // 2. CodeBuddy result.modelUsage authoritative override
+    const cbResult = new UnifiedStreamParser('codebuddy', asTurnId('t_cb_res'), noopSink);
+    cbResult.feedChunk(
+      [
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            id: 'm1',
+            usage: { input_tokens: 10, output_tokens: 5 },
+            content: [{ type: 'text', text: 'hi' }],
+          },
+        }),
+        JSON.stringify({
+          type: 'result',
+          result: 'hi',
+          modelUsage: {
+            'claude-sonnet-5': { inputTokens: 200, outputTokens: 80, cacheReadInputTokens: 30 },
+          },
+        }),
+      ].join('\n'),
+    );
+    expect(cbResult.buildResult().usage).toEqual({
+      inputTokens: 200,
+      outputTokens: 80,
+      totalTokens: 280,
+      cacheReadTokens: 30,
+      source: 'reported',
+    });
+
+    // 3. Codex cached_input_tokens
+    const codexParser = new UnifiedStreamParser('codex', asTurnId('t_codex_u'), noopSink);
+    codexParser.feedChunk(
+      [
+        JSON.stringify({ type: 'thread.started', thread_id: 'th_1' }),
+        JSON.stringify({
+          type: 'turn.completed',
+          usage: { input_tokens: 120, cached_input_tokens: 35, output_tokens: 45 },
+        }),
+      ].join('\n'),
+    );
+    expect(codexParser.buildResult().usage).toEqual({
+      inputTokens: 120,
+      outputTokens: 45,
+      totalTokens: 165,
+      cacheReadTokens: 35,
+      source: 'reported',
+    });
+
+    // 4. AGY step_update fallback when result omits usage
+    const agyParser = new UnifiedStreamParser('agy', asTurnId('t_agy_u'), noopSink);
+    agyParser.feedChunk(
+      [
+        JSON.stringify({
+          event: 'step_update',
+          step_update: {
+            step_index: 0,
+            step_type: 'agent_response',
+            text_delta: 'ok',
+            usage: { input_tokens: 60, output_tokens: 20 },
+          },
+        }),
+        JSON.stringify({
+          event: 'result',
+          result: { conversation_id: 'agy_1', status: 'SUCCESS', response: 'ok' },
+        }),
+      ].join('\n'),
+    );
+    expect(agyParser.buildResult().usage).toEqual({
+      inputTokens: 60,
+      outputTokens: 20,
+      totalTokens: 80,
+      source: 'reported',
+    });
+
+    // 5. Cursor / unreported CLI degrades to { source: 'unreported' }
+    const cursorParser = new UnifiedStreamParser('cursor', asTurnId('t_cur_u'), noopSink);
+    cursorParser.feedChunk(
+      [
+        JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cur_1' }),
+        JSON.stringify({ type: 'result', subtype: 'success', result: 'done' }),
+      ].join('\n'),
+    );
+    expect(cursorParser.buildResult().usage).toEqual({ source: 'unreported' });
+
+    // 6. NativeDriverAdapter unreported fallback when provider emits no usage
+    const home = makeTmpDir();
+    const cwd = makeTmpDir();
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const nativeNoUsage = new NativeDriverAdapter(
+      () => snap,
+      new FakeProvider([
+        [
+          { kind: 'text', text: 'no usage emitted' },
+          { kind: 'done', sessionId: 'n_1' },
+        ],
+      ]),
+    );
+    const nativeOut = await nativeNoUsage.runTurn(
+      {
+        runId: asRunId('r_native_nou'),
+        turnId: asTurnId('t_native_nou'),
+        cwd,
+        model: 'test-model',
+        prompt: 'hello',
+        session: { mode: 'new' },
+        permission: { mode: 'read_only' },
+        timeouts: { idleMs: 5000, hardMs: 10_000 },
+      },
+      new AbortController().signal,
+      noopSink,
+      { onSession: () => {} },
+    );
+    expect(nativeOut.kind).toBe('completed');
+    if (nativeOut.kind === 'completed') {
+      expect(nativeOut.usage).toEqual({ source: 'unreported' });
+    }
+  });
 });

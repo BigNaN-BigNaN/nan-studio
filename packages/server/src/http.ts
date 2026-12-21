@@ -18,9 +18,11 @@ import type {
   LeaseEvent,
   PlanState,
   Result,
+  RunOrigin,
   StreamId,
   StudioError,
   TurnId,
+  UsageStatsQuery,
   WorkExecutionSettings,
   WorkId,
   WorkspaceId,
@@ -299,7 +301,7 @@ export class StudioHttpServer {
       return;
     }
 
-    // Browser one-time ticket redemption -> sets channel-isolated HttpOnly cookie
+    // Browser one-time ticket redemption -> sets persistent channel-isolated HttpOnly cookie
     if (method === 'GET' && path === '/auth/redeem') {
       const ticket = url.searchParams.get('ticket') ?? '';
       const sid = this.deps.auth.redeemBrowserTicket(ticket);
@@ -309,9 +311,11 @@ export class StudioHttpServer {
         return;
       }
       const nextTarget = url.searchParams.get('next') ?? '/';
+      const safeLocation = nextTarget.startsWith('/') && !nextTarget.startsWith('//') ? nextTarget : '/';
+      const maxAge = this.deps.auth.getSessionMaxAgeSeconds();
       res.writeHead(302, {
-        'Set-Cookie': `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/`,
-        Location: nextTarget.startsWith('/') ? nextTarget : '/',
+        'Set-Cookie': `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`,
+        Location: safeLocation,
       });
       res.end();
       return;
@@ -332,6 +336,18 @@ export class StudioHttpServer {
     // All other /api/* endpoints require authentication
     const subject = this.deps.auth.authenticate(req);
     if (!subject) {
+      const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+      if (!hasBearer && this.deps.auth.hasCookieSessionToken(req)) {
+        const payload = JSON.stringify({ error: makeError('UNAUTHENTICATED', 'Authentication required') });
+        res.writeHead(401, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(payload),
+          'Cache-Control': 'no-store',
+          'Set-Cookie': `${this.deps.auth.getCookieName()}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+        });
+        res.end(payload);
+        return;
+      }
       sendError(res, 401, makeError('UNAUTHENTICATED', 'Authentication required'));
       return;
     }
@@ -449,12 +465,44 @@ export class StudioHttpServer {
       return;
     }
 
-    if (method === 'POST' && path === '/api/auth/logout') {
+    if (method === 'POST' && path === '/api/auth/session') {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(
+          res,
+          403,
+          makeError('FORBIDDEN', 'Only admin or browser session may establish a browser session'),
+        );
+        return;
+      }
+      const prevSid = this.deps.auth.extractCookieSessionId(req);
+      if (prevSid) {
+        this.deps.auth.revokeBrowserSession(prevSid);
+      }
+      const session = this.deps.auth.createBrowserSession();
+      const payload = JSON.stringify({ ok: true, expiresAtMs: session.expiresAtMs });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(payload),
+        'Cache-Control': 'no-store',
+        'Set-Cookie': `${this.deps.auth.getCookieName()}=${session.sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${session.maxAgeSeconds}`,
+      });
+      res.end(payload);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/auth/logout') {
+      const sid = this.deps.auth.extractCookieSessionId(req);
+      if (sid) {
+        this.deps.auth.revokeBrowserSession(sid);
+      }
+      const payload = JSON.stringify({ ok: true });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(payload),
+        'Cache-Control': 'no-store',
         'Set-Cookie': `${this.deps.auth.getCookieName()}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
       });
-      res.end(JSON.stringify({ ok: true }));
+      res.end(payload);
       return;
     }
 
@@ -761,6 +809,51 @@ export class StudioHttpServer {
       return;
     }
 
+    if (method === 'GET' && path === '/api/usage/stats') {
+      const VALID_ENGINES = new Set<EngineId>(['agy', 'cursor', 'codebuddy', 'codex', 'native']);
+      const VALID_ORIGINS = new Set<RunOrigin['kind']>(['chat', 'work', 'lease', 'assistant']);
+      const workspaceIdRaw = url.searchParams.get('workspaceId')?.trim();
+      const engineRaw = url.searchParams.get('engine')?.trim();
+      const originRaw = url.searchParams.get('originKind')?.trim();
+      const sinceRaw = url.searchParams.get('sinceMs')?.trim();
+      const untilRaw = url.searchParams.get('untilMs')?.trim();
+
+      if (engineRaw && !VALID_ENGINES.has(engineRaw as EngineId)) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid engine filter "${engineRaw}"`));
+        return;
+      }
+      if (originRaw && !VALID_ORIGINS.has(originRaw as RunOrigin['kind'])) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid originKind filter "${originRaw}"`));
+        return;
+      }
+      let sinceMs: number | undefined;
+      if (sinceRaw) {
+        sinceMs = Number(sinceRaw);
+        if (!Number.isFinite(sinceMs)) {
+          sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid sinceMs "${sinceRaw}"`));
+          return;
+        }
+      }
+      let untilMs: number | undefined;
+      if (untilRaw) {
+        untilMs = Number(untilRaw);
+        if (!Number.isFinite(untilMs)) {
+          sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid untilMs "${untilRaw}"`));
+          return;
+        }
+      }
+
+      const query: UsageStatsQuery = {
+        ...(workspaceIdRaw ? { workspaceId: asWorkspaceId(workspaceIdRaw) } : {}),
+        ...(engineRaw ? { engine: engineRaw as EngineId } : {}),
+        ...(originRaw ? { originKind: originRaw as RunOrigin['kind'] } : {}),
+        ...(sinceMs !== undefined ? { sinceMs } : {}),
+        ...(untilMs !== undefined ? { untilMs } : {}),
+      };
+      sendResult(res, await this.deps.engine.client.getUsageStats(query));
+      return;
+    }
+
     const streamEventsMatch = /^\/api\/streams\/([^/]+)\/events$/.exec(path);
     if (method === 'GET' && streamEventsMatch) {
       const sid = asStreamId(decodeURIComponent(streamEventsMatch[1]!));
@@ -809,7 +902,7 @@ export class StudioHttpServer {
       res.writeHead(200, {
         'Content-Type': mime,
         'Content-Length': bytes.byteLength,
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Cache-Control': 'private, max-age=31536000, immutable',
       });
       res.end(bytes);
       return;

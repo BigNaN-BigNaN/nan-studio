@@ -671,6 +671,13 @@ describe('RemoteStudioClient', () => {
     await client.sendCliJobInput('job_1', 'https://cb');
     await client.cancelCliJob('job_1');
     await client.resolveLeaseConflict(leaseId, { agentId: asAgentId('coder') });
+    await client.getUsageStats({
+      workspaceId: wsId,
+      engine: 'codex',
+      originKind: 'chat',
+      sinceMs: 100,
+      untilMs: 200,
+    });
 
     const endpoints = calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`);
     expect(endpoints).toEqual([
@@ -717,6 +724,7 @@ describe('RemoteStudioClient', () => {
       'POST /api/cli-jobs/job_1/input',
       'POST /api/cli-jobs/job_1/cancel',
       'POST /api/leases/l_1/resolve-conflict',
+      'GET /api/usage/stats?workspaceId=ws_1&engine=codex&originKind=chat&sinceMs=100&untilMs=200',
     ]);
 
     const putCall = calls.find((c) => c.method === 'PUT');
@@ -725,5 +733,90 @@ describe('RemoteStudioClient', () => {
     expect(delCall?.headers['If-Match']).toBe('etag_2');
     const fedCall = calls.find((c) => c.url.endsWith('/api/federation/commands'));
     expect(fedCall?.headers['Idempotency-Key']).toBe('fed-key-1');
+  });
+
+  it('supports establishBrowserSession and authenticated fetchBlob for remote proxy image previews', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const { fetchFn, calls } = createFakeFetch((req) => {
+      if (req.url.endsWith('/api/auth/session') && req.method === 'POST') {
+        return makeResponse(200, { ok: true });
+      }
+      if (req.url.endsWith('/api/blobs/abc123') && req.method === 'GET') {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      return makeResponse(404, { error: { code: 'BLOB_NOT_FOUND', message: 'Not found' } });
+    });
+
+    const client = new RemoteStudioClient({
+      baseUrl: 'https://proxy.example.com',
+      token: 'remote-tok',
+      fetchFn,
+    });
+
+    const sessRes = await client.establishBrowserSession();
+    expect(sessRes).toEqual({ ok: true, value: undefined });
+
+    const blobRes = await client.fetchBlob('abc123');
+    expect(blobRes.ok).toBe(true);
+    if (blobRes.ok) {
+      expect(blobRes.value.mime).toBe('image/png');
+      expect(Array.from(blobRes.value.bytes)).toEqual(Array.from(pngBytes));
+    }
+
+    const missingRes = await client.fetchBlob('missing');
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.error.code).toBe('BLOB_NOT_FOUND');
+    }
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST https://proxy.example.com/api/auth/session',
+      'GET https://proxy.example.com/api/blobs/abc123',
+      'GET https://proxy.example.com/api/blobs/missing',
+    ]);
+    expect(calls[0]?.headers['Authorization']).toBe('Bearer remote-tok');
+    expect(calls[1]?.headers['Authorization']).toBe('Bearer remote-tok');
+  });
+
+  it('createBrowserSession and logoutBrowserSession call auth endpoints and validate empty tokens', async () => {
+    const { fetchFn, calls } = createFakeFetch((req) => {
+      if (req.url.endsWith('/api/auth/session')) {
+        return makeResponse(200, { ok: true, expiresAtMs: 1_900_000_000_000 });
+      }
+      if (req.url.endsWith('/api/auth/logout')) {
+        return makeResponse(200, { ok: true });
+      }
+      return makeResponse(404, { error: { code: 'INTERNAL_ERROR', message: 'not found' } });
+    });
+
+    const client = new RemoteStudioClient({
+      baseUrl: 'http://127.0.0.1:47220',
+      fetchFn,
+    });
+
+    const emptyRes = await client.createBrowserSession('   ');
+    expect(emptyRes.ok).toBe(false);
+    if (!emptyRes.ok) {
+      expect(emptyRes.error.code).toBe('UNAUTHENTICATED');
+    }
+    expect(calls).toHaveLength(0);
+
+    const loginRes = await client.createBrowserSession('  tok-123  ');
+    expect(loginRes).toEqual({ ok: true, value: { ok: true, expiresAtMs: 1_900_000_000_000 } });
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.url).toBe('http://127.0.0.1:47220/api/auth/session');
+    expect(calls[0]?.headers['Authorization']).toBe('Bearer tok-123');
+
+    const refreshSessionRes = await client.createBrowserSession();
+    expect(refreshSessionRes.ok).toBe(true);
+    expect(calls[1]?.headers['Authorization']).toBeUndefined();
+
+    const logoutRes = await client.logoutBrowserSession();
+    expect(logoutRes).toEqual({ ok: true, value: { ok: true } });
+    expect(calls[2]?.method).toBe('POST');
+    expect(calls[2]?.url).toBe('http://127.0.0.1:47220/api/auth/logout');
   });
 });

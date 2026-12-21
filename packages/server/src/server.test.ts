@@ -18,6 +18,7 @@ import {
   BUILTIN_THEMES,
   makeError,
 } from '@nan-studio/protocol';
+import { NodeSqliteDriver } from '@nan-studio/runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isSummaryEventAllowed } from './federation/index.js';
 import { compareSemverVersions } from './http.js';
@@ -1104,6 +1105,558 @@ permission: read_only
     });
     expect(agentCmdRes.status).toBe(403);
 
+    client.dispose();
+  });
+
+  it('supports HTTPS reverse-proxy Host/Origin headers, POST /api/auth/session cookie exchange for blob previews, and assistant.reset over HTTP', async () => {
+    const home = makeTempHome('nan-srv-proxy-blob-');
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const baseUrl = started.value.baseUrl;
+    const token = started.value.info.token;
+
+    // 1. Exchange Bearer token for HttpOnly browser session cookie via POST /api/auth/session
+    //    Simulates reverse proxy forwarding Origin: https://proxy.example.com with X-Forwarded-* headers
+    const sessionRes = await fetch(`${baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: 'https://proxy.example.com',
+        'X-Forwarded-Host': 'proxy.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    expect(sessionRes.status).toBe(200);
+    const setCookie = sessionRes.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain(`nan_sid_test_${started.value.info.port}=`);
+    const cookieVal = setCookie.split(';')[0]!;
+
+    // 2. Upload PNG blob via reverse proxy (cookie auth + Origin: https://proxy.example.com + X-Forwarded-*)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const uploadRes = await fetch(`${baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookieVal,
+        'Content-Type': 'image/png',
+        Origin: 'https://proxy.example.com',
+        'X-Forwarded-Host': 'proxy.example.com',
+        'X-Forwarded-Proto': 'https',
+      },
+      body: pngBytes,
+    });
+    expect(uploadRes.status).toBe(201);
+    const blobRef = (await uploadRes.json()) as { sha256: string; size: number; mime: string };
+    expect(blobRef.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(blobRef.mime).toBe('image/png');
+
+    // 3. Browser <img> preview (Cookie only, NO Authorization header) succeeds with private Cache-Control
+    const imgRes = await fetch(`${baseUrl}/api/blobs/${blobRef.sha256}`, {
+      headers: { Cookie: cookieVal },
+    });
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get('content-type')).toBe('image/png');
+    expect(imgRes.headers.get('cache-control')).toContain('private');
+    const gotBytes = new Uint8Array(await imgRes.arrayBuffer());
+    expect(Array.from(gotBytes)).toEqual(Array.from(pngBytes));
+
+    // 4. Minimal reverse proxy without X-Forwarded-* headers still works with valid Bearer token
+    const minimalProxyUpload = await fetch(`${baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'image/png',
+        Origin: 'https://minimal-proxy.example.com',
+      },
+      body: pngBytes,
+    });
+    expect(minimalProxyUpload.status).toBe(201);
+
+    // 5. CSRF guard remains active for cookie-only requests with foreign Origin & no proxy headers
+    const csrfBlocked = await fetch(`${baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookieVal,
+        'Content-Type': 'image/png',
+        Origin: 'https://evil.example.com',
+      },
+      body: pngBytes,
+    });
+    expect(csrfBlocked.status).toBe(403);
+
+    // 6. Unauthenticated <img> request without cookie or Bearer still fails with 401
+    const unauthImg = await fetch(`${baseUrl}/api/blobs/${blobRef.sha256}`);
+    expect(unauthImg.status).toBe(401);
+
+    // 7. assistant.reset over HTTP clears plan timeline notes
+    const client = new RemoteStudioClient({ baseUrl, token });
+    const planId = asPlanId('plan_srv_reset');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: 'HTTP Reset Plan',
+          goal: 'Verify assistant.reset over HTTP',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'assistant.chat',
+          planId,
+          text: 'Initial prompt before reset',
+        })
+      ).ok,
+    ).toBe(true);
+    const resetAck = await client.dispatch({ type: 'assistant.reset', planId });
+    expect(resetAck.ok).toBe(true);
+    const planAfter = await client.getPlan(planId);
+    expect(planAfter.ok).toBe(true);
+    if (planAfter.ok) {
+      expect(planAfter.value.timeline.filter((e) => e.kind === 'note' || e.kind === 'decision')).toEqual([]);
+    }
+    client.dispose();
+  });
+
+  it('persists browser sessions from /auth/redeem and POST /api/auth/session across server restarts and revokes on logout', async () => {
+    const home = makeTempHome('nan-srv-auth-persist-');
+
+    // Find an ephemeral free port to simulate fixed-port channel restarts
+    const probeSrv = createHttpServer();
+    await new Promise<void>((r) => probeSrv.listen(0, '127.0.0.1', () => r()));
+    const addr = probeSrv.address();
+    const fixedPort = typeof addr === 'object' && addr ? addr.port : 0;
+    await new Promise<void>((r) => probeSrv.close(() => r()));
+    expect(fixedPort).toBeGreaterThan(0);
+
+    const started1 = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: fixedPort,
+    });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+
+    // 1. /auth/redeem issues persistent HttpOnly cookie with Max-Age
+    const ticketRes = await fetch(`${started1.value.baseUrl}/api/auth/ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${started1.value.info.token}` },
+    });
+    expect(ticketRes.status).toBe(200);
+    const { ticket } = (await ticketRes.json()) as { ticket: string };
+    const redeemRes = await fetch(
+      `${started1.value.baseUrl}/auth/redeem?ticket=${encodeURIComponent(ticket)}`,
+      { redirect: 'manual' },
+    );
+    expect(redeemRes.status).toBe(302);
+    const redeemSetCookie = redeemRes.headers.get('set-cookie') ?? '';
+    expect(redeemSetCookie).toContain('HttpOnly');
+    expect(redeemSetCookie).toContain('SameSite=Lax');
+    expect(redeemSetCookie).toContain('Max-Age=');
+    const redeemCookie = redeemSetCookie.split(';')[0]!;
+
+    // 2. POST /api/auth/session rejects invalid Bearer (401) and agent token (403)
+    const badLogin = await fetch(`${started1.value.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong-token' },
+    });
+    expect(badLogin.status).toBe(401);
+
+    const agentCreds = started1.value.engine.host.ports.credentials.issue({
+      turnId: asTurnId('t_auth_test'),
+      runId: asRunId('r_auth_test'),
+      origin: { kind: 'chat' },
+      scopes: ['read'],
+    });
+    const agentSessionRes = await fetch(`${started1.value.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${agentCreds['NAN_STUDIO_TOKEN']}` },
+    });
+    expect(agentSessionRes.status).toBe(403);
+
+    // 3. POST /api/auth/session with admin token sets persistent HttpOnly cookie
+    const sessionRes = await fetch(`${started1.value.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${started1.value.info.token}` },
+    });
+    expect(sessionRes.status).toBe(200);
+    const sessionBody = (await sessionRes.json()) as { ok: boolean; expiresAtMs: number };
+    expect(sessionBody.ok).toBe(true);
+    expect(sessionBody.expiresAtMs).toBeGreaterThan(Date.now());
+    const sessionSetCookie = sessionRes.headers.get('set-cookie') ?? '';
+    expect(sessionSetCookie).toContain('HttpOnly');
+    expect(sessionSetCookie).toContain('Max-Age=');
+    const loginCookie = sessionSetCookie.split(';')[0]!;
+
+    // Restart server on same homeDir & fixedPort (adminToken rotates!)
+    const adminToken1 = started1.value.info.token;
+    await started1.value.stop();
+    handles.pop();
+    // Allow OS/undici keep-alive pool to drain FIN before rebinding the same port
+    await new Promise((r) => setTimeout(r, 30));
+
+    const started2 = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: fixedPort,
+    });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+    expect(started2.value.info.token).not.toBe(adminToken1);
+
+    // Old adminToken is no longer valid, but both persisted browser cookies remain valid!
+    const oldTokenHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Authorization: `Bearer ${adminToken1}` },
+    });
+    expect(oldTokenHello.status).toBe(401);
+
+    const redeemCookieHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Cookie: redeemCookie },
+    });
+    expect(redeemCookieHello.status).toBe(200);
+
+    const loginCookieHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Cookie: loginCookie },
+    });
+    expect(loginCookieHello.status).toBe(200);
+
+    // 4. Logout revokes session on disk and clears cookie
+    const logoutRes = await fetch(`${started2.value.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: loginCookie },
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+
+    // Subsequent call with revoked cookie gets 401 and Max-Age=0 cleanup header
+    const afterLogoutHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Cookie: loginCookie },
+    });
+    expect(afterLogoutHello.status).toBe(401);
+    expect(afterLogoutHello.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+  });
+
+  it('recovers historical done/cancelled plans and legacy case:* streams via GET /api/plans across restart', async () => {
+    const home = makeTempHome('nan-srv-hist-plan-');
+    const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+
+    const client1 = new RemoteStudioClient({
+      baseUrl: started1.value.baseUrl,
+      token: started1.value.info.token,
+    });
+
+    const donePlanId = asPlanId('plan_hist_done');
+    const cancelledPlanId = asPlanId('plan_hist_cancelled');
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.create',
+          planId: donePlanId,
+          scope: { kind: 'global' },
+          title: '已完成规划',
+          goal: '验证历史已完成规划返回',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.update_meta',
+          planId: donePlanId,
+          pinned: true,
+          tags: ['历史'],
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.close',
+          planId: donePlanId,
+          status: 'done',
+          reason: 'completed',
+        })
+      ).ok,
+    ).toBe(true);
+
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.create',
+          planId: cancelledPlanId,
+          scope: { kind: 'global' },
+          title: '已取消规划',
+          goal: '验证历史已取消规划返回',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.close',
+          planId: cancelledPlanId,
+          status: 'cancelled',
+          reason: 'aborted',
+        })
+      ).ok,
+    ).toBe(true);
+    client1.dispose();
+
+    await started1.value.stop();
+    handles.pop();
+
+    // Inject a pre-rename legacy case:* closed stream directly into studio.db
+    const db = new NodeSqliteDriver().open(join(home, 'runtime', 'studio.db'));
+    const legacyCaseId = 'c_legacy_hist';
+    db.prepare(
+      'INSERT INTO streams (stream_id, kind, last_seq, terminal, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(`case:${legacyCaseId}`, 'case', 2, 1, 1000, 2000);
+    const insEv = db.prepare(
+      'INSERT INTO events (stream_id, seq, event_id, type, schema_v, occurred_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    insEv.run(
+      `case:${legacyCaseId}`,
+      1,
+      'ev_leg_1',
+      'case.created',
+      1,
+      1000,
+      JSON.stringify({
+        caseId: legacyCaseId,
+        scope: { kind: 'global' },
+        brief: { title: '旧版历史规划', goal: '旧版 Case 迁移恢复', revision: 1 },
+        rootNodeId: 'root',
+        canvasIsolation: 'parallel',
+        branchAssist: 'propose',
+        joinAssist: 'propose',
+      }),
+    );
+    insEv.run(
+      `case:${legacyCaseId}`,
+      2,
+      'ev_leg_2',
+      'case.closed',
+      1,
+      2000,
+      JSON.stringify({ status: 'done', reason: 'legacy_done' }),
+    );
+    db.close();
+
+    const started2 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+
+    const client2 = new RemoteStudioClient({
+      baseUrl: started2.value.baseUrl,
+      token: started2.value.info.token,
+    });
+    const plansRes = await client2.listPlans();
+    expect(plansRes.ok).toBe(true);
+    if (plansRes.ok) {
+      const doneSum = plansRes.value.find((p) => p.id === donePlanId);
+      const cancelledSum = plansRes.value.find((p) => p.id === cancelledPlanId);
+      const legacySum = plansRes.value.find((p) => p.id === asPlanId(legacyCaseId));
+      expect(doneSum).toMatchObject({
+        id: donePlanId,
+        title: '已完成规划',
+        status: 'done',
+        pinned: true,
+        tags: ['历史'],
+      });
+      expect(cancelledSum).toMatchObject({
+        id: cancelledPlanId,
+        title: '已取消规划',
+        status: 'cancelled',
+      });
+      expect(legacySum).toMatchObject({
+        id: legacyCaseId,
+        title: '旧版历史规划',
+        status: 'done',
+      });
+    }
+
+    const legacyDetail = await client2.getPlan(asPlanId(legacyCaseId));
+    expect(legacyDetail.ok).toBe(true);
+    if (legacyDetail.ok) {
+      expect(legacyDetail.value.status).toBe('done');
+      expect(legacyDetail.value.brief.title).toBe('旧版历史规划');
+    }
+
+    // Verify GET /api/usage/stats endpoint and invalid query rejection
+    const statsRes = await client2.getUsageStats();
+    expect(statsRes.ok).toBe(true);
+    if (statsRes.ok) {
+      expect(Array.isArray(statsRes.value.byEngine)).toBe(true);
+      expect(Array.isArray(statsRes.value.byEngineModel)).toBe(true);
+      expect(typeof statsRes.value.totals.activeDurationMs).toBe('number');
+    }
+    const badStatsRes = await fetch(`${started2.value.baseUrl}/api/usage/stats?engine=unknown`, {
+      headers: { Authorization: `Bearer ${started2.value.info.token}` },
+    });
+    expect(badStatsRes.status).toBe(400);
+
+    client2.dispose();
+  });
+
+  it('aggregates byEngine & byEngineModel via GET /api/usage/stats across server restart', async () => {
+    const home = makeTempHome('nan-srv-usage-home-');
+    const wsDir = makeTempHome('nan-srv-usage-ws-');
+    const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+    await started1.value.stop();
+    handles.pop();
+
+    // Seed run stream with permission pause/resume and reported + unreported turns into SQLite
+    const db = new NodeSqliteDriver().open(join(home, 'runtime', 'studio.db'));
+    const runId = 'r_usage_srv';
+    const streamId = `run:${runId}`;
+    db.prepare(
+      'INSERT INTO streams (stream_id, kind, last_seq, terminal, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(streamId, 'run', 5, 0, 1000, 16_000);
+    const ins = db.prepare(
+      'INSERT INTO events (stream_id, seq, event_id, type, schema_v, occurred_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    ins.run(
+      streamId,
+      1,
+      'ev_u_1',
+      'run.opened',
+      1,
+      1000,
+      JSON.stringify({
+        runId,
+        title: 'Usage Run',
+        origin: { kind: 'chat', agentId: 'dev', workspaceId: 'ws_u' },
+        config: {
+          engine: 'codebuddy',
+          cwd: wsDir,
+          workspaceId: 'ws_u',
+          model: 'claude-sonnet-5',
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        },
+      }),
+    );
+    ins.run(
+      streamId,
+      2,
+      'ev_u_2',
+      'turn.started',
+      1,
+      2000,
+      JSON.stringify({
+        turnId: 't_u_1',
+        index: 1,
+        origin: { kind: 'chat' },
+        session: 'new',
+        model: 'claude-sonnet-5',
+        permission: { mode: 'auto' },
+        inputRef: { sha256: 'in1', size: 4, mime: 'text/plain' },
+      }),
+    );
+    ins.run(
+      streamId,
+      3,
+      'ev_u_3',
+      'permission.requested',
+      1,
+      5000,
+      JSON.stringify({
+        turnId: 't_u_1',
+        requestId: 'req_u_1',
+        tool: 'bash',
+        category: 'shell',
+        summary: 'ls',
+      }),
+    );
+    ins.run(
+      streamId,
+      4,
+      'ev_u_4',
+      'permission.decided',
+      1,
+      15_000,
+      JSON.stringify({ requestId: 'req_u_1', decision: 'allow', by: 'human' }),
+    );
+    ins.run(
+      streamId,
+      5,
+      'ev_u_5',
+      'turn.completed',
+      1,
+      18_000,
+      JSON.stringify({
+        turnId: 't_u_1',
+        summary: 'ok',
+        usage: { inputTokens: 300, outputTokens: 120, totalTokens: 420, source: 'reported' },
+        logRef: { turnId: 't_u_1', path: 't.jsonl', frameCount: 1, byteSize: 1 },
+        transcriptRef: { sha256: 'tr1', size: 2, mime: 'application/json' },
+      }),
+    );
+    db.close();
+
+    const started2 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started2.value.baseUrl,
+      token: started2.value.info.token,
+    });
+
+    const runsRes = await client.listRuns();
+    expect(runsRes.ok).toBe(true);
+    if (runsRes.ok) {
+      const rSum = runsRes.value.find((r) => r.id === runId);
+      // [2000..5000] + [15000..18000] = 6000ms (10s permission wait excluded)
+      expect(rSum?.activeDurationMs).toBe(6000);
+      expect(rSum?.usage?.totalTokens).toBe(420);
+      expect(rSum?.model).toBe('claude-sonnet-5');
+    }
+
+    const statsRes = await client.getUsageStats({ engine: 'codebuddy' });
+    expect(statsRes.ok).toBe(true);
+    if (statsRes.ok) {
+      expect(statsRes.value.totals).toMatchObject({
+        inputTokens: 300,
+        outputTokens: 120,
+        totalTokens: 420,
+        activeDurationMs: 6000,
+        turnCount: 1,
+        reportedTurnCount: 1,
+        unreportedTurnCount: 0,
+        usageStatus: 'complete',
+      });
+      expect(statsRes.value.byEngine).toHaveLength(1);
+      expect(statsRes.value.byEngine[0]?.engine).toBe('codebuddy');
+      expect(statsRes.value.byEngineModel).toHaveLength(1);
+      expect(statsRes.value.byEngineModel[0]?.model).toBe('claude-sonnet-5');
+      expect(statsRes.value.byEngineModel[0]?.activeDurationMs).toBe(6000);
+    }
     client.dispose();
   });
 });
