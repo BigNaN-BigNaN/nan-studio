@@ -1108,6 +1108,126 @@ permission: read_only
     client.dispose();
   });
 
+  it('persists browser sessions from /auth/redeem and POST /api/auth/session across server restarts and revokes on logout', async () => {
+    const home = makeTempHome('nan-srv-auth-persist-');
+
+    // Find an ephemeral free port to simulate fixed-port channel restarts
+    const probeSrv = createHttpServer();
+    await new Promise<void>((r) => probeSrv.listen(0, '127.0.0.1', () => r()));
+    const addr = probeSrv.address();
+    const fixedPort = typeof addr === 'object' && addr ? addr.port : 0;
+    await new Promise<void>((r) => probeSrv.close(() => r()));
+    expect(fixedPort).toBeGreaterThan(0);
+
+    const started1 = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: fixedPort,
+    });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+
+    // 1. /auth/redeem issues persistent HttpOnly cookie with Max-Age
+    const ticketRes = await fetch(`${started1.value.baseUrl}/api/auth/ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${started1.value.info.token}` },
+    });
+    expect(ticketRes.status).toBe(200);
+    const { ticket } = (await ticketRes.json()) as { ticket: string };
+    const redeemRes = await fetch(
+      `${started1.value.baseUrl}/auth/redeem?ticket=${encodeURIComponent(ticket)}`,
+      { redirect: 'manual' },
+    );
+    expect(redeemRes.status).toBe(302);
+    const redeemSetCookie = redeemRes.headers.get('set-cookie') ?? '';
+    expect(redeemSetCookie).toContain('HttpOnly');
+    expect(redeemSetCookie).toContain('SameSite=Lax');
+    expect(redeemSetCookie).toContain('Max-Age=');
+    const redeemCookie = redeemSetCookie.split(';')[0]!;
+
+    // 2. POST /api/auth/session rejects invalid Bearer (401) and agent token (403)
+    const badLogin = await fetch(`${started1.value.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong-token' },
+    });
+    expect(badLogin.status).toBe(401);
+
+    const agentCreds = started1.value.engine.host.ports.credentials.issue({
+      turnId: asTurnId('t_auth_test'),
+      runId: asRunId('r_auth_test'),
+      origin: { kind: 'chat' },
+      scopes: ['read'],
+    });
+    const agentSessionRes = await fetch(`${started1.value.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${agentCreds['NAN_STUDIO_TOKEN']}` },
+    });
+    expect(agentSessionRes.status).toBe(403);
+
+    // 3. POST /api/auth/session with admin token sets persistent HttpOnly cookie
+    const sessionRes = await fetch(`${started1.value.baseUrl}/api/auth/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${started1.value.info.token}` },
+    });
+    expect(sessionRes.status).toBe(200);
+    const sessionBody = (await sessionRes.json()) as { ok: boolean; expiresAtMs: number };
+    expect(sessionBody.ok).toBe(true);
+    expect(sessionBody.expiresAtMs).toBeGreaterThan(Date.now());
+    const sessionSetCookie = sessionRes.headers.get('set-cookie') ?? '';
+    expect(sessionSetCookie).toContain('HttpOnly');
+    expect(sessionSetCookie).toContain('Max-Age=');
+    const loginCookie = sessionSetCookie.split(';')[0]!;
+
+    // Restart server on same homeDir & fixedPort (adminToken rotates!)
+    const adminToken1 = started1.value.info.token;
+    await started1.value.stop();
+    handles.pop();
+    // Allow OS/undici keep-alive pool to drain FIN before rebinding the same port
+    await new Promise((r) => setTimeout(r, 30));
+
+    const started2 = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: fixedPort,
+    });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+    expect(started2.value.info.token).not.toBe(adminToken1);
+
+    // Old adminToken is no longer valid, but both persisted browser cookies remain valid!
+    const oldTokenHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Authorization: `Bearer ${adminToken1}` },
+    });
+    expect(oldTokenHello.status).toBe(401);
+
+    const redeemCookieHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Cookie: redeemCookie },
+    });
+    expect(redeemCookieHello.status).toBe(200);
+
+    const loginCookieHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Cookie: loginCookie },
+    });
+    expect(loginCookieHello.status).toBe(200);
+
+    // 4. Logout revokes session on disk and clears cookie
+    const logoutRes = await fetch(`${started2.value.baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: loginCookie },
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+
+    // Subsequent call with revoked cookie gets 401 and Max-Age=0 cleanup header
+    const afterLogoutHello = await fetch(`${started2.value.baseUrl}/api/hello`, {
+      headers: { Cookie: loginCookie },
+    });
+    expect(afterLogoutHello.status).toBe(401);
+    expect(afterLogoutHello.headers.get('set-cookie') ?? '').toContain('Max-Age=0');
+  });
+
   it('recovers historical done/cancelled plans and legacy case:* streams via GET /api/plans across restart', async () => {
     const home = makeTempHome('nan-srv-hist-plan-');
     const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });

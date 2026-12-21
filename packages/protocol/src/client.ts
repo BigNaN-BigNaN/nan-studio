@@ -275,7 +275,14 @@ export interface StudioClient {
   onSystem?(listener: (kind: SystemPushKind, data?: JsonValue) => void): Unsubscribe;
 }
 
+export interface BrowserSessionResult {
+  readonly ok: true;
+  readonly expiresAtMs: number;
+}
+
 export interface ExtendedStudioClient extends StudioClient {
+  createBrowserSession?(token?: string): Promise<CommandResult<BrowserSessionResult>>;
+  logoutBrowserSession?(): Promise<CommandResult<{ readonly ok: true }>>;
   uploadBlob(data: Uint8Array, mime: string): Promise<CommandResult<BlobRef>>;
   getBlobUrl(sha256: string): string;
   getWorkDiffSummary(

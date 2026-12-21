@@ -726,4 +726,43 @@ describe('RemoteStudioClient', () => {
     const fedCall = calls.find((c) => c.url.endsWith('/api/federation/commands'));
     expect(fedCall?.headers['Idempotency-Key']).toBe('fed-key-1');
   });
+
+  it('createBrowserSession and logoutBrowserSession call auth endpoints and validate empty tokens', async () => {
+    const { fetchFn, calls } = createFakeFetch((req) => {
+      if (req.url.endsWith('/api/auth/session')) {
+        return makeResponse(200, { ok: true, expiresAtMs: 1_900_000_000_000 });
+      }
+      if (req.url.endsWith('/api/auth/logout')) {
+        return makeResponse(200, { ok: true });
+      }
+      return makeResponse(404, { error: { code: 'INTERNAL_ERROR', message: 'not found' } });
+    });
+
+    const client = new RemoteStudioClient({
+      baseUrl: 'http://127.0.0.1:47220',
+      fetchFn,
+    });
+
+    const emptyRes = await client.createBrowserSession('   ');
+    expect(emptyRes.ok).toBe(false);
+    if (!emptyRes.ok) {
+      expect(emptyRes.error.code).toBe('UNAUTHENTICATED');
+    }
+    expect(calls).toHaveLength(0);
+
+    const loginRes = await client.createBrowserSession('  tok-123  ');
+    expect(loginRes).toEqual({ ok: true, value: { ok: true, expiresAtMs: 1_900_000_000_000 } });
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.url).toBe('http://127.0.0.1:47220/api/auth/session');
+    expect(calls[0]?.headers['Authorization']).toBe('Bearer tok-123');
+
+    const refreshSessionRes = await client.createBrowserSession();
+    expect(refreshSessionRes.ok).toBe(true);
+    expect(calls[1]?.headers['Authorization']).toBeUndefined();
+
+    const logoutRes = await client.logoutBrowserSession();
+    expect(logoutRes).toEqual({ ok: true, value: { ok: true } });
+    expect(calls[2]?.method).toBe('POST');
+    expect(calls[2]?.url).toBe('http://127.0.0.1:47220/api/auth/logout');
+  });
 });

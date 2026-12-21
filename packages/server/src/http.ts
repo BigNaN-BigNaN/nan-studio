@@ -299,7 +299,7 @@ export class StudioHttpServer {
       return;
     }
 
-    // Browser one-time ticket redemption -> sets channel-isolated HttpOnly cookie
+    // Browser one-time ticket redemption -> sets persistent channel-isolated HttpOnly cookie
     if (method === 'GET' && path === '/auth/redeem') {
       const ticket = url.searchParams.get('ticket') ?? '';
       const sid = this.deps.auth.redeemBrowserTicket(ticket);
@@ -309,9 +309,11 @@ export class StudioHttpServer {
         return;
       }
       const nextTarget = url.searchParams.get('next') ?? '/';
+      const safeLocation = nextTarget.startsWith('/') && !nextTarget.startsWith('//') ? nextTarget : '/';
+      const maxAge = this.deps.auth.getSessionMaxAgeSeconds();
       res.writeHead(302, {
-        'Set-Cookie': `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/`,
-        Location: nextTarget.startsWith('/') ? nextTarget : '/',
+        'Set-Cookie': `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`,
+        Location: safeLocation,
       });
       res.end();
       return;
@@ -332,6 +334,18 @@ export class StudioHttpServer {
     // All other /api/* endpoints require authentication
     const subject = this.deps.auth.authenticate(req);
     if (!subject) {
+      const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+      if (!hasBearer && this.deps.auth.hasCookieSessionToken(req)) {
+        const payload = JSON.stringify({ error: makeError('UNAUTHENTICATED', 'Authentication required') });
+        res.writeHead(401, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(payload),
+          'Cache-Control': 'no-store',
+          'Set-Cookie': `${this.deps.auth.getCookieName()}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+        });
+        res.end(payload);
+        return;
+      }
       sendError(res, 401, makeError('UNAUTHENTICATED', 'Authentication required'));
       return;
     }
@@ -449,12 +463,44 @@ export class StudioHttpServer {
       return;
     }
 
-    if (method === 'POST' && path === '/api/auth/logout') {
+    if (method === 'POST' && path === '/api/auth/session') {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(
+          res,
+          403,
+          makeError('FORBIDDEN', 'Only admin or browser session may establish a browser session'),
+        );
+        return;
+      }
+      const prevSid = this.deps.auth.extractCookieSessionId(req);
+      if (prevSid) {
+        this.deps.auth.revokeBrowserSession(prevSid);
+      }
+      const session = this.deps.auth.createBrowserSession();
+      const payload = JSON.stringify({ ok: true, expiresAtMs: session.expiresAtMs });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(payload),
+        'Cache-Control': 'no-store',
+        'Set-Cookie': `${this.deps.auth.getCookieName()}=${session.sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${session.maxAgeSeconds}`,
+      });
+      res.end(payload);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/auth/logout') {
+      const sid = this.deps.auth.extractCookieSessionId(req);
+      if (sid) {
+        this.deps.auth.revokeBrowserSession(sid);
+      }
+      const payload = JSON.stringify({ ok: true });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(payload),
+        'Cache-Control': 'no-store',
         'Set-Cookie': `${this.deps.auth.getCookieName()}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
       });
-      res.end(JSON.stringify({ ok: true }));
+      res.end(payload);
       return;
     }
 

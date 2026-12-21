@@ -37,6 +37,8 @@ export function App() {
   const {
     authRequired,
     authError,
+    authSubmitting,
+    initialLoading,
     hello,
     config,
     plans,
@@ -109,6 +111,13 @@ export function App() {
     [plans, works, runs, inbox, leases, extraPlanWorkMap],
   );
 
+  const handleLoginSubmit = async () => {
+    const ok = await loginWithToken(tokenInput);
+    if (ok) {
+      setTokenInput('');
+    }
+  };
+
   if (authRequired) {
     return (
       <>
@@ -126,9 +135,10 @@ export function App() {
                 className="auth-token-input"
                 placeholder="输入访问令牌 (Bearer Token)..."
                 value={tokenInput}
+                disabled={authSubmitting}
                 onChange={(e) => setTokenInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void loginWithToken(tokenInput);
+                  if (e.key === 'Enter') void handleLoginSubmit();
                 }}
               />
             </div>
@@ -136,13 +146,31 @@ export function App() {
               type="button"
               className="btn-amber-solid auth-gate-submit"
               data-testid="auth-signin-btn"
-              onClick={() => void loginWithToken(tokenInput)}
+              disabled={authSubmitting}
+              onClick={() => void handleLoginSubmit()}
             >
-              登录工作台
+              {authSubmitting ? '登录中…' : '登录工作台'}
             </button>
             <div className="auth-gate-cli-hint">
               或运行 <span className="accent-text">cmd\web.bat</span> /{' '}
               <span className="accent-text">pnpm nan web</span> 获取一次性登录链接
+            </div>
+          </div>
+        </div>
+        <ContextMenuOverlay />
+      </>
+    );
+  }
+
+  if (hello === null && initialLoading) {
+    return (
+      <>
+        <div className="auth-gate-screen" data-testid="studio-boot-loading">
+          <div className="auth-gate-console">
+            <NaNBrandMark size="lg" />
+            <div className="ns-loading-inline">
+              <span className="ns-loading-spinner" aria-hidden="true" />
+              <span className="muted">正在连接工作台…</span>
             </div>
           </div>
         </div>
@@ -344,37 +372,45 @@ export function App() {
                 {activeTask?.kind === 'plan' && <RuntimeCanvasShell />}
                 {activeTask?.kind === 'work' && <WorkStageView />}
                 {activeTask?.kind === 'chat' && <ChatView />}
-                {!activeTask && (
-                  <div className="empty-state-box col" data-testid="work-empty-state">
-                    <span className="section-title">开始一个新任务</span>
-                    <span className="muted">
-                      {workspaces.length === 0
-                        ? '请先前往「设置 → 工作区」注册至少一个本地项目目录，然后新建对话、轻度流或规划图。'
-                        : '从左侧任务列表选择一个任务，或点击下方按钮快速启动对话、轻度流或规划图。'}
-                    </span>
-                    <div className="row" style={{ gap: 8, marginTop: 8 }}>
-                      {workspaces.length === 0 ? (
-                        <button
-                          type="button"
-                          className="btn-amber-solid"
-                          data-testid="empty-goto-workspaces-btn"
-                          onClick={() => setView('workspaces')}
-                        >
-                          前往配置工作区
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn-amber-solid"
-                          data-testid="empty-new-task-btn"
-                          onClick={() => openLaunchWith()}
-                        >
-                          + 新建任务
-                        </button>
-                      )}
+                {!activeTask &&
+                  (initialLoading ? (
+                    <div className="empty-state-box col" data-testid="work-loading-state">
+                      <div className="ns-loading-inline">
+                        <span className="ns-loading-spinner" aria-hidden="true" />
+                        <span className="muted">正在加载工作区与历史任务…</span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  ) : (
+                    <div className="empty-state-box col" data-testid="work-empty-state">
+                      <span className="section-title">开始一个新任务</span>
+                      <span className="muted">
+                        {workspaces.length === 0
+                          ? '请先前往「设置 → 工作区」注册至少一个本地项目目录，然后新建对话、轻度流或规划图。'
+                          : '从左侧任务列表选择一个任务，或点击下方按钮快速启动对话、轻度流或规划图。'}
+                      </span>
+                      <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                        {workspaces.length === 0 ? (
+                          <button
+                            type="button"
+                            className="btn-amber-solid"
+                            data-testid="empty-goto-workspaces-btn"
+                            onClick={() => setView('workspaces')}
+                          >
+                            前往配置工作区
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-amber-solid"
+                            data-testid="empty-new-task-btn"
+                            onClick={() => openLaunchWith()}
+                          >
+                            + 新建任务
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
               </div>
             </div>
           ) : (

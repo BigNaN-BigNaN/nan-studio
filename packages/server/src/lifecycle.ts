@@ -425,6 +425,7 @@ export async function startStudioServer(
         return tempAuthPortBox.port;
       },
       adminToken,
+      sessionFilePath: join(runtimeDir, 'browser-sessions.json'),
       ...(fedResolved.federatedBind ? { federatedBind: fedResolved.bindHost } : {}),
       turnCredentials,
     });

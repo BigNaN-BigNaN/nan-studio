@@ -61,6 +61,8 @@ function formatFullLocalTime(ts: number): string {
 export function OverviewView() {
   const {
     config,
+    initialLoading,
+    tasksLoading,
     engines,
     works,
     runs,
@@ -436,6 +438,11 @@ export function OverviewView() {
                   </div>
                 )}
               </>
+            ) : initialLoading && config === null ? (
+              <div className="ns-loading-inline" data-testid="home-workspace-loading">
+                <span className="ns-loading-spinner" aria-hidden="true" />
+                <span className="muted">正在加载工作区…</span>
+              </div>
             ) : (
               <button
                 type="button"
@@ -453,7 +460,14 @@ export function OverviewView() {
       {/* Middle Scrollable Lists: 待办 & 关注 */}
       <div className="home-scroll">
         <div className="home-lists-wrap">
-          {waitingItems.length === 0 && focusItems.length === 0 ? (
+          {tasksLoading && waitingItems.length === 0 && focusItems.length === 0 ? (
+            <div className="home-empty-card" data-testid="home-loading-state">
+              <div className="ns-loading-inline">
+                <span className="ns-loading-spinner" aria-hidden="true" />
+                <span className="muted">正在加载历史工作…</span>
+              </div>
+            </div>
+          ) : waitingItems.length === 0 && focusItems.length === 0 ? (
             <div className="home-empty-card" data-testid="home-empty-state">
               <span className="muted">
                 当前没有待办或关注的任务，可以在下方直接发车、发起单聊或新建规划。

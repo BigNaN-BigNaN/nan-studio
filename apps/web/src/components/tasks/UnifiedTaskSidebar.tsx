@@ -65,6 +65,7 @@ export function UnifiedTaskSidebar({
     inbox,
     leases,
     config,
+    tasksLoading,
     dispatchResult,
     deleteRun,
     deleteWork,
@@ -508,7 +509,14 @@ export function UnifiedTaskSidebar({
       )}
 
       <div className="ns-sidebar-scroll">
-        {prefs.groupBy === 'status' ? (
+        {tasksLoading && allItems.length === 0 ? (
+          <div className="ns-sidebar-empty" data-testid="sidebar-loading">
+            <div className="ns-loading-inline">
+              <span className="ns-loading-spinner" aria-hidden="true" />
+              <span className="muted">正在加载历史工作…</span>
+            </div>
+          </div>
+        ) : prefs.groupBy === 'status' ? (
           <>
             {renderSection('pinned', '📌 持续关注', statusGroups.pinned, 'tone-pinned')}
             {renderSection('waiting', '⚡ 待处理', statusGroups.waiting, 'tone-waiting')}

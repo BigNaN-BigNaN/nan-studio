@@ -4,6 +4,7 @@ import type {
   AssistantPromptPreview,
   AssistantPromptPreviewRequest,
   BlobRef,
+  BrowserSessionResult,
   CliAssetEngineStatus,
   CliAssetSyncApplyResult,
   CliAssetSyncPreviewResult,
@@ -338,6 +339,23 @@ export class RemoteStudioClient implements ExtendedStudioClient {
       this.lastBuildId = res.value.build.buildId;
     }
     return res;
+  }
+
+  async createBrowserSession(token?: string): Promise<CommandResult<BrowserSessionResult>> {
+    if (token !== undefined) {
+      const trimmed = token.trim();
+      if (!trimmed) {
+        return err(makeError('UNAUTHENTICATED', 'Access token is required'));
+      }
+      return this.requestJson<BrowserSessionResult>('POST', '/api/auth/session', {
+        headers: { Authorization: `Bearer ${trimmed}` },
+      });
+    }
+    return this.requestJson<BrowserSessionResult>('POST', '/api/auth/session');
+  }
+
+  logoutBrowserSession(): Promise<CommandResult<{ readonly ok: true }>> {
+    return this.requestJson<{ readonly ok: true }>('POST', '/api/auth/logout');
   }
 
   async dispatch(
