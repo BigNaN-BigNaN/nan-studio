@@ -1496,6 +1496,167 @@ permission: read_only
       expect(legacyDetail.value.status).toBe('done');
       expect(legacyDetail.value.brief.title).toBe('旧版历史规划');
     }
+
+    // Verify GET /api/usage/stats endpoint and invalid query rejection
+    const statsRes = await client2.getUsageStats();
+    expect(statsRes.ok).toBe(true);
+    if (statsRes.ok) {
+      expect(Array.isArray(statsRes.value.byEngine)).toBe(true);
+      expect(Array.isArray(statsRes.value.byEngineModel)).toBe(true);
+      expect(typeof statsRes.value.totals.activeDurationMs).toBe('number');
+    }
+    const badStatsRes = await fetch(`${started2.value.baseUrl}/api/usage/stats?engine=unknown`, {
+      headers: { Authorization: `Bearer ${started2.value.info.token}` },
+    });
+    expect(badStatsRes.status).toBe(400);
+
     client2.dispose();
+  });
+
+  it('aggregates byEngine & byEngineModel via GET /api/usage/stats across server restart', async () => {
+    const home = makeTempHome('nan-srv-usage-home-');
+    const wsDir = makeTempHome('nan-srv-usage-ws-');
+    const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+    await started1.value.stop();
+    handles.pop();
+
+    // Seed run stream with permission pause/resume and reported + unreported turns into SQLite
+    const db = new NodeSqliteDriver().open(join(home, 'runtime', 'studio.db'));
+    const runId = 'r_usage_srv';
+    const streamId = `run:${runId}`;
+    db.prepare(
+      'INSERT INTO streams (stream_id, kind, last_seq, terminal, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(streamId, 'run', 5, 0, 1000, 16_000);
+    const ins = db.prepare(
+      'INSERT INTO events (stream_id, seq, event_id, type, schema_v, occurred_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    ins.run(
+      streamId,
+      1,
+      'ev_u_1',
+      'run.opened',
+      1,
+      1000,
+      JSON.stringify({
+        runId,
+        title: 'Usage Run',
+        origin: { kind: 'chat', agentId: 'dev', workspaceId: 'ws_u' },
+        config: {
+          engine: 'codebuddy',
+          cwd: wsDir,
+          workspaceId: 'ws_u',
+          model: 'claude-sonnet-5',
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        },
+      }),
+    );
+    ins.run(
+      streamId,
+      2,
+      'ev_u_2',
+      'turn.started',
+      1,
+      2000,
+      JSON.stringify({
+        turnId: 't_u_1',
+        index: 1,
+        origin: { kind: 'chat' },
+        session: 'new',
+        model: 'claude-sonnet-5',
+        permission: { mode: 'auto' },
+        inputRef: { sha256: 'in1', size: 4, mime: 'text/plain' },
+      }),
+    );
+    ins.run(
+      streamId,
+      3,
+      'ev_u_3',
+      'permission.requested',
+      1,
+      5000,
+      JSON.stringify({
+        turnId: 't_u_1',
+        requestId: 'req_u_1',
+        tool: 'bash',
+        category: 'shell',
+        summary: 'ls',
+      }),
+    );
+    ins.run(
+      streamId,
+      4,
+      'ev_u_4',
+      'permission.decided',
+      1,
+      15_000,
+      JSON.stringify({ requestId: 'req_u_1', decision: 'allow', by: 'human' }),
+    );
+    ins.run(
+      streamId,
+      5,
+      'ev_u_5',
+      'turn.completed',
+      1,
+      18_000,
+      JSON.stringify({
+        turnId: 't_u_1',
+        summary: 'ok',
+        usage: { inputTokens: 300, outputTokens: 120, totalTokens: 420, source: 'reported' },
+        logRef: { turnId: 't_u_1', path: 't.jsonl', frameCount: 1, byteSize: 1 },
+        transcriptRef: { sha256: 'tr1', size: 2, mime: 'application/json' },
+      }),
+    );
+    db.close();
+
+    const started2 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started2.value.baseUrl,
+      token: started2.value.info.token,
+    });
+
+    const runsRes = await client.listRuns();
+    expect(runsRes.ok).toBe(true);
+    if (runsRes.ok) {
+      const rSum = runsRes.value.find((r) => r.id === runId);
+      // [2000..5000] + [15000..18000] = 6000ms (10s permission wait excluded)
+      expect(rSum?.activeDurationMs).toBe(6000);
+      expect(rSum?.usage?.totalTokens).toBe(420);
+      expect(rSum?.model).toBe('claude-sonnet-5');
+    }
+
+    const statsRes = await client.getUsageStats({ engine: 'codebuddy' });
+    expect(statsRes.ok).toBe(true);
+    if (statsRes.ok) {
+      expect(statsRes.value.totals).toMatchObject({
+        inputTokens: 300,
+        outputTokens: 120,
+        totalTokens: 420,
+        activeDurationMs: 6000,
+        turnCount: 1,
+        reportedTurnCount: 1,
+        unreportedTurnCount: 0,
+        usageStatus: 'complete',
+      });
+      expect(statsRes.value.byEngine).toHaveLength(1);
+      expect(statsRes.value.byEngine[0]?.engine).toBe('codebuddy');
+      expect(statsRes.value.byEngineModel).toHaveLength(1);
+      expect(statsRes.value.byEngineModel[0]?.model).toBe('claude-sonnet-5');
+      expect(statsRes.value.byEngineModel[0]?.activeDurationMs).toBe(6000);
+    }
+    client.dispose();
   });
 });

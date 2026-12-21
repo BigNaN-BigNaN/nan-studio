@@ -18,9 +18,11 @@ import type {
   LeaseEvent,
   PlanState,
   Result,
+  RunOrigin,
   StreamId,
   StudioError,
   TurnId,
+  UsageStatsQuery,
   WorkExecutionSettings,
   WorkId,
   WorkspaceId,
@@ -803,6 +805,51 @@ export class StudioHttpServer {
 
     if (method === 'GET' && path === '/api/locks') {
       sendJson(res, 200, this.deps.engine.host.getLocks());
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/usage/stats') {
+      const VALID_ENGINES = new Set<EngineId>(['agy', 'cursor', 'codebuddy', 'codex', 'native']);
+      const VALID_ORIGINS = new Set<RunOrigin['kind']>(['chat', 'work', 'lease', 'assistant']);
+      const workspaceIdRaw = url.searchParams.get('workspaceId')?.trim();
+      const engineRaw = url.searchParams.get('engine')?.trim();
+      const originRaw = url.searchParams.get('originKind')?.trim();
+      const sinceRaw = url.searchParams.get('sinceMs')?.trim();
+      const untilRaw = url.searchParams.get('untilMs')?.trim();
+
+      if (engineRaw && !VALID_ENGINES.has(engineRaw as EngineId)) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid engine filter "${engineRaw}"`));
+        return;
+      }
+      if (originRaw && !VALID_ORIGINS.has(originRaw as RunOrigin['kind'])) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid originKind filter "${originRaw}"`));
+        return;
+      }
+      let sinceMs: number | undefined;
+      if (sinceRaw) {
+        sinceMs = Number(sinceRaw);
+        if (!Number.isFinite(sinceMs)) {
+          sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid sinceMs "${sinceRaw}"`));
+          return;
+        }
+      }
+      let untilMs: number | undefined;
+      if (untilRaw) {
+        untilMs = Number(untilRaw);
+        if (!Number.isFinite(untilMs)) {
+          sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', `Invalid untilMs "${untilRaw}"`));
+          return;
+        }
+      }
+
+      const query: UsageStatsQuery = {
+        ...(workspaceIdRaw ? { workspaceId: asWorkspaceId(workspaceIdRaw) } : {}),
+        ...(engineRaw ? { engine: engineRaw as EngineId } : {}),
+        ...(originRaw ? { originKind: originRaw as RunOrigin['kind'] } : {}),
+        ...(sinceMs !== undefined ? { sinceMs } : {}),
+        ...(untilMs !== undefined ? { untilMs } : {}),
+      };
+      sendResult(res, await this.deps.engine.client.getUsageStats(query));
       return;
     }
 

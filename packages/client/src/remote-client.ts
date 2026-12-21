@@ -62,6 +62,8 @@ import type {
   Transcript,
   TurnId,
   Unsubscribe,
+  UsageStatsQuery,
+  UsageStatsResult,
   WorkId,
   WorkState,
   WorkSummary,
@@ -493,6 +495,17 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return this.requestJson('GET', '/api/inbox', {
       map: (raw) => unwrapItems<InboxItem>(raw, 'items', 'inbox'),
     });
+  }
+
+  getUsageStats(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>> {
+    const q = buildQuery({
+      ...(query?.workspaceId !== undefined ? { workspaceId: query.workspaceId } : {}),
+      ...(query?.engine !== undefined ? { engine: query.engine } : {}),
+      ...(query?.originKind !== undefined ? { originKind: query.originKind } : {}),
+      ...(query?.sinceMs !== undefined ? { sinceMs: query.sinceMs } : {}),
+      ...(query?.untilMs !== undefined ? { untilMs: query.untilMs } : {}),
+    });
+    return this.requestJson('GET', `/api/usage/stats${q}`);
   }
 
   getStreamEvents(streamId: StreamId, afterSeq: number): Promise<CommandResult<readonly EventEnvelope[]>> {

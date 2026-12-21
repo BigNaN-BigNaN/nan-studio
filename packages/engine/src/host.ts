@@ -74,6 +74,8 @@ import type {
   TurnId,
   TurnOrigin,
   Unsubscribe,
+  UsageStatsQuery,
+  UsageStatsResult,
   WorkDefinitions,
   WorkId,
   WorkState,
@@ -84,17 +86,21 @@ import type {
 } from '@nan-studio/protocol';
 import {
   ASSISTANT_AGENT_ID,
+  aggregateTurnsTokenUsage,
+  aggregateUsageStats,
   asAgentId,
   asNodeId,
   asRequestId,
   asRunId,
   computeWorkStepProgress,
   err,
+  initialActiveTiming,
   makeAssistantNodeRunId,
   makeError,
   makeStreamId,
   ok,
   parseStreamId,
+  resolveActiveTimingMs,
   routeCommand,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
@@ -225,6 +231,24 @@ export class AggregateHost {
             this.notifyStream(streamId, envs);
             const rs = stateAfter as RunState;
             this.notifyList('runs', 'upsert', [this.toRunSummary(rs)]);
+            if (rs.origin.kind === 'work') {
+              const ws = this.getWork(rs.origin.workId);
+              if (ws) {
+                this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
+              }
+              const link = this.planWorkLinks.get(rs.origin.workId);
+              if (link) {
+                const ps = this.getPlan(link.planId);
+                if (ps) {
+                  this.notifyList('plans', 'upsert', [this.toPlanSummary(ps)]);
+                }
+              }
+            } else if (rs.origin.kind === 'assistant') {
+              const ps = this.getPlan(rs.origin.planId);
+              if (ps) {
+                this.notifyList('plans', 'upsert', [this.toPlanSummary(ps)]);
+              }
+            }
             this.notifyInbox();
             for (const env of envs) {
               if (env.type === 'run.handoff_requested') {
@@ -1700,6 +1724,7 @@ export class AggregateHost {
               outcome: {
                 kind: 'failed',
                 error: outcome.error,
+                ...(outcome.usage ? { usage: outcome.usage } : {}),
                 logRef,
                 transcriptRef,
               },
@@ -1708,7 +1733,10 @@ export class AggregateHost {
             await runMb.enqueueSignal({
               type: 'turn.outcome',
               turnId: eff.turnId,
-              outcome: { kind: 'aborted' },
+              outcome: {
+                kind: 'aborted',
+                ...(outcome.usage ? { usage: outcome.usage } : {}),
+              },
             });
           }
         } catch (cause) {
@@ -1803,6 +1831,19 @@ export class AggregateHost {
           this.pendingPermissions.delete(eff.requestId);
           resolver(eff.decision);
         }
+        return;
+      }
+
+      case 'report_permission_state': {
+        if (eff.origin.kind !== 'work') return;
+        const workMb = this.getOrCreateWorkMailbox(eff.origin.workId);
+        await workMb.enqueueSignal({
+          type: 'node.permission_state',
+          nodeId: eff.origin.nodeId,
+          turnId: eff.turnId,
+          requestId: eff.requestId,
+          waiting: eff.waiting,
+        });
         return;
       }
     }
@@ -2909,6 +2950,7 @@ export class AggregateHost {
       planNodeId: link.planNodeId,
       workId: ws.id,
       workStatus: ws.status,
+      workTimingActive: ws.timing ? ws.timing.activeSegmentStartedAtMs !== null : true,
       stepProgress: progress.text,
       ...(deliverySummary !== undefined ? { deliverySummary } : {}),
       ...(willAutoMerge ? { mergeStatus: 'queued' } : {}),
@@ -3449,6 +3491,76 @@ export class AggregateHost {
     for (const fn of this.inboxListeners) fn(items);
   }
 
+  private collectRunsForWork(workId: WorkId): readonly RunState[] {
+    const out: RunState[] = [];
+    for (const mb of this.runMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq > 0 && st.origin.kind === 'work' && st.origin.workId === workId) {
+        out.push(st);
+      }
+    }
+    return out;
+  }
+
+  private collectRunsForPlan(cs: PlanState): readonly RunState[] {
+    const workIds = new Set<WorkId>(cs.workIds);
+    const directRunIds = new Set<RunId>();
+    for (const n of cs.nodes) {
+      if (n.kind === 'work' && n.workId) workIds.add(n.workId);
+      if (n.kind === 'join' && n.integrateWorkId) workIds.add(n.integrateWorkId);
+      if (n.kind === 'run' && n.runId) directRunIds.add(n.runId);
+    }
+    for (const [wid, link] of this.planWorkLinks.entries()) {
+      if (link.planId === cs.id) workIds.add(wid);
+    }
+    const out: RunState[] = [];
+    for (const mb of this.runMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq === 0) continue;
+      if (
+        directRunIds.has(st.id) ||
+        (st.origin.kind === 'assistant' && st.origin.planId === cs.id) ||
+        (st.origin.kind === 'work' && workIds.has(st.origin.workId))
+      ) {
+        out.push(st);
+      }
+    }
+    return out;
+  }
+
+  private resolveRunWorkspaceId(rs: RunState): WorkspaceId | undefined {
+    if (rs.config.workspaceId) return rs.config.workspaceId;
+    if (rs.origin.kind === 'chat') return rs.origin.workspaceId;
+    if (rs.origin.kind === 'work') {
+      const ws = this.getWork(rs.origin.workId);
+      if (ws) {
+        return ws.workspaceId ?? (Object.keys(ws.workspaces)[0] as WorkspaceId | undefined);
+      }
+      return undefined;
+    }
+    if (rs.origin.kind === 'assistant') {
+      const ps = this.getPlan(rs.origin.planId);
+      if (ps) {
+        return ps.scope.kind === 'workspace' ? ps.scope.workspaceId : ps.defaultWorkspaceId;
+      }
+      return undefined;
+    }
+    return this.getLease(rs.origin.leaseId)?.workspaceId;
+  }
+
+  getUsageStats(query?: UsageStatsQuery): UsageStatsResult {
+    const runs: RunState[] = [];
+    for (const mb of this.runMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq > 0) runs.push(st);
+    }
+    return aggregateUsageStats(runs, {
+      nowMs: this.ports.clock.nowMs(),
+      ...(query ? { query } : {}),
+      resolveWorkspaceId: (rs) => this.resolveRunWorkspaceId(rs),
+    });
+  }
+
   private toWorkSummary(ws: WorkState): WorkSummary {
     const activeNodeNames = ws.plan.nodes
       .filter((n) => {
@@ -3458,6 +3570,9 @@ export class AggregateHost {
       .map((n) => n.name);
     const workspaceId = ws.workspaceId ?? (Object.keys(ws.workspaces)[0] as WorkspaceId | undefined);
     const planId = this.planWorkLinks.get(ws.id)?.planId;
+    const timing = ws.timing ?? initialActiveTiming();
+    const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
+    const usage = aggregateTurnsTokenUsage(this.collectRunsForWork(ws.id).flatMap((r) => r.turns));
     return {
       id: ws.id,
       title: ws.title,
@@ -3471,6 +3586,9 @@ export class AggregateHost {
       activeNodeNames,
       lastSeq: ws.lastSeq,
       updatedAtMs: ws.updatedAtMs,
+      activeDurationMs,
+      timing,
+      usage,
     };
   }
 
@@ -3483,6 +3601,9 @@ export class AggregateHost {
         }
       }
     }
+    const timing = rs.timing ?? initialActiveTiming();
+    const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
+    const usage = aggregateTurnsTokenUsage(rs.turns);
     return {
       id: rs.id,
       title: rs.title,
@@ -3492,10 +3613,14 @@ export class AggregateHost {
       origin: rs.origin,
       status: rs.status,
       engine: rs.config.engine,
+      ...(rs.config.model !== undefined ? { model: rs.config.model } : {}),
       turnCount: rs.turns.length,
       lastSeq: rs.lastSeq,
       ...(lastReplyAtMs !== undefined ? { lastReplyAtMs } : {}),
       updatedAtMs: rs.updatedAtMs,
+      activeDurationMs,
+      timing,
+      usage,
     };
   }
 
@@ -3573,6 +3698,9 @@ export class AggregateHost {
         n.status === 'awaiting_approval' ||
         n.pendingProposal !== undefined,
     ).length;
+    const timing = cs.timing ?? initialActiveTiming();
+    const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
+    const usage = aggregateTurnsTokenUsage(this.collectRunsForPlan(cs).flatMap((r) => r.turns));
     return {
       id: cs.id,
       title: cs.brief.title,
@@ -3588,6 +3716,9 @@ export class AggregateHost {
       ...(cs.tags !== undefined ? { tags: cs.tags } : {}),
       lastSeq: cs.lastSeq,
       updatedAtMs: cs.updatedAtMs,
+      activeDurationMs,
+      timing,
+      usage,
     };
   }
 }
@@ -3649,6 +3780,10 @@ export class InProcessStudioClient implements StudioClient {
 
   async getInbox(): Promise<CommandResult<readonly InboxItem[]>> {
     return ok(this.host.getInbox());
+  }
+
+  async getUsageStats(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>> {
+    return ok(this.host.getUsageStats(query));
   }
 
   async getStreamEvents(

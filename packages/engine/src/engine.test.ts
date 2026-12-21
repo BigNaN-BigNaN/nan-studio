@@ -6,11 +6,13 @@ import {
   asLeaseId,
   asNodeId,
   asPlanId,
+  asRequestId,
   asRunId,
   asTurnId,
   asWorkId,
   asWorkspaceId,
   evolveWork,
+  type InboxItem,
   initialWorkState,
   makeAssistantNodeRunId,
   makeError,
@@ -19,7 +21,14 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { createStudioEngine } from './factory.js';
-import type { EngineDriver, StreamSink, TurnHooks, TurnOutcome, TurnRequest } from './ports/index.js';
+import type {
+  CompileEnvReader,
+  EngineDriver,
+  StreamSink,
+  TurnHooks,
+  TurnOutcome,
+  TurnRequest,
+} from './ports/index.js';
 import {
   FakeClock,
   FakeTimer,
@@ -2677,5 +2686,312 @@ describe('StudioEngine (T1)', () => {
     }
     expect(capturedContinuations[2]).toBe(false);
     expect(capturedSessions[2]).toEqual({ mode: 'new' });
+  });
+
+  it('tracks Run/Work/Plan activeDurationMs excluding permission/pause waits and preserves stats across recoverAll()', async () => {
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(10_000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    const wsId = asWorkspaceId('ws_stats');
+
+    let releaseWorkTurn: (() => void) | undefined;
+    registry.register({
+      id: 'codex',
+      async probe() {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['gpt-5.4'],
+          defaultModel: 'gpt-5.4',
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto', 'ask'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req, _signal, _sink, hooks) {
+        if (req.prompt.includes('work-node')) {
+          clock.advance(2000);
+          const permPromise = hooks.requestPermission?.({
+            requestId: asRequestId('perm_w1'),
+            tool: 'bash',
+            category: 'shell',
+            summary: 'run check',
+          });
+          await new Promise<void>((resolve) => {
+            releaseWorkTurn = resolve;
+          });
+          await permPromise;
+          clock.advance(3000);
+          return {
+            kind: 'completed',
+            finalText: 'work done',
+            sessionId: 'sess_codex_1',
+            usage: { inputTokens: 120, outputTokens: 80, totalTokens: 200, source: 'reported' },
+            transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'work done' }] },
+          };
+        }
+        clock.advance(1500);
+        return {
+          kind: 'completed',
+          finalText: 'chat done',
+          sessionId: 'sess_chat_1',
+          usage: { inputTokens: 50, outputTokens: 25, totalTokens: 75, source: 'reported' },
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'chat done' }] },
+        };
+      },
+    });
+    registry.register({
+      id: 'cursor',
+      async probe() {
+        return {
+          id: 'cursor',
+          available: true,
+          models: ['composer-2.5'],
+          defaultModel: 'composer-2.5',
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req) {
+        clock.advance(4000);
+        return {
+          kind: 'completed',
+          finalText: 'cursor done',
+          sessionId: 'sess_cursor_1',
+          usage: { source: 'unreported' },
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'cursor done' }] },
+        };
+      },
+    });
+
+    const agentsMap = {
+      codex_dev: {
+        schemaVersion: 1 as const,
+        id: asAgentId('codex_dev'),
+        name: 'Codex Dev',
+        engine: 'codex' as const,
+        model: 'gpt-5.4',
+        persona: 'dev',
+        personaRef: { sha256: 'p_codex', size: 3, mime: 'text/plain' },
+        layer: 'workspace' as const,
+        permission: { mode: 'ask' as const },
+        timeouts: { idleSec: 60, hardSec: null },
+        requiredLocks: [],
+        studioAccess: [],
+      },
+      cursor_dev: {
+        schemaVersion: 1 as const,
+        id: asAgentId('cursor_dev'),
+        name: 'Cursor Dev',
+        engine: 'cursor' as const,
+        model: 'composer-2.5',
+        persona: 'dev',
+        personaRef: { sha256: 'p_cursor', size: 3, mime: 'text/plain' },
+        layer: 'workspace' as const,
+        permission: { mode: 'auto' as const },
+        timeouts: { idleSec: 60, hardSec: null },
+        requiredLocks: [],
+        studioAccess: [],
+      },
+    };
+    const workspacesMap = {
+      [wsId]: {
+        id: wsId,
+        title: 'StatsWS',
+        rootPath: '/repo',
+        configMode: 'repo' as const,
+        isolation: 'serial' as const,
+      },
+    };
+    const compileEnv: CompileEnvReader = {
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        agents: {
+          codex_dev: { id: asAgentRef('codex_dev'), status: 'valid', engine: 'codex', model: 'gpt-5.4' },
+          cursor_dev: {
+            id: asAgentRef('cursor_dev'),
+            status: 'valid',
+            engine: 'cursor',
+            model: 'composer-2.5',
+          },
+        },
+        workspaces: {
+          [wsId]: { id: wsId, title: 'StatsWS', rootPath: '/repo', isolation: 'serial' },
+        },
+        defaultWorkspaceId: wsId,
+      }),
+      getAgent: (id) =>
+        id === 'codex_dev' ? agentsMap.codex_dev : id === 'cursor_dev' ? agentsMap.cursor_dev : undefined,
+      getWorkspace: (id) => (id === wsId ? workspacesMap[wsId] : undefined),
+      getDefaultWorkspaceId: () => wsId,
+    };
+
+    const makeEngine = () =>
+      createStudioEngine({
+        eventStore,
+        streamStore,
+        blobStore,
+        clock,
+        ids,
+        timer,
+        nodeRunner: new SimulatedNodeRunner(timer, {}),
+        engines: registry,
+        compileEnv,
+        promptAssembler: new SimplePromptAssembler(blobStore),
+        credentials: new NoopTurnCredentialIssuer(),
+      });
+
+    const engine1 = makeEngine();
+
+    // 1. Cursor chat run (4000ms, unreported usage)
+    const cursorRunId = asRunId('run_cursor_chat');
+    await engine1.client.dispatch({
+      type: 'run.create',
+      runId: cursorRunId,
+      agentId: asAgentId('cursor_dev'),
+      workspaceId: wsId,
+      title: 'Cursor Chat',
+    });
+    await engine1.client.dispatch({ type: 'run.send', runId: cursorRunId, text: 'hello cursor' });
+    await flushMicrotasks(12);
+
+    // 2. Plan with Codex work node hitting permission wait
+    const planId = asPlanId('plan_stats');
+    await engine1.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'Stats Plan',
+      goal: 'Measure active duration',
+      canvasIsolation: 'direct',
+    });
+    await engine1.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: 'Codex Work',
+      goal: 'work-node execute',
+      agentId: asAgentId('codex_dev'),
+      workspaceId: wsId,
+      includeGate: false,
+      draft: true,
+    });
+    await engine1.client.dispatch({ type: 'plan.branch_confirm', planId });
+
+    // Wait until the codex work turn hits permission.requested and pauses Work timing
+    let permItem: Extract<InboxItem, { readonly kind: 'permission' }> | undefined;
+    let workId = asWorkId('missing');
+    for (let i = 0; i < 40; i++) {
+      await flushMicrotasks(6);
+      const inboxMid = await engine1.client.getInbox();
+      if (inboxMid.ok) {
+        const found = inboxMid.value.find((item) => item.kind === 'permission');
+        if (found?.kind === 'permission') {
+          permItem = found;
+        }
+      }
+      const planMid = await engine1.client.getPlan(planId);
+      if (planMid.ok && planMid.value.workIds[0]) {
+        workId = planMid.value.workIds[0];
+        const wRes = await engine1.client.getWork(workId);
+        if (
+          permItem &&
+          wRes.ok &&
+          Object.values(wRes.value.nodes).some((n) => n.status === 'running' && n.awaitingPermission)
+        ) {
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    expect(permItem?.kind).toBe('permission');
+    const worksMid = await engine1.client.listWorks();
+    const workSummaryMid = worksMid.ok ? worksMid.value.find((w) => w.id === workId) : undefined;
+    expect(workSummaryMid?.activeDurationMs).toBe(2000);
+
+    clock.advance(25_000);
+
+    if (permItem?.kind === 'permission') {
+      await engine1.client.dispatch({
+        type: 'permission.decide',
+        runId: permItem.runId,
+        requestId: permItem.requestId,
+        decision: 'allow',
+      });
+    }
+    releaseWorkTurn?.();
+    for (let i = 0; i < 40; i++) {
+      await flushMicrotasks(6);
+      const wRes = await engine1.client.getWork(workId);
+      if (wRes.ok && wRes.value.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    // Close plan
+    await engine1.client.dispatch({ type: 'plan.close', planId, status: 'done' });
+
+    const worksAfter = await engine1.client.listWorks();
+    const workSum = worksAfter.ok ? worksAfter.value.find((w) => w.id === workId) : undefined;
+    // Active = 2000ms before permission + 3000ms after permission = 5000ms (25_000ms excluded!)
+    expect(workSum?.activeDurationMs).toBe(5000);
+    expect(workSum?.usage).toMatchObject({
+      inputTokens: 120,
+      outputTokens: 80,
+      totalTokens: 200,
+      reportedTurnCount: 1,
+      unreportedTurnCount: 0,
+      status: 'complete',
+    });
+
+    const plansAfter = await engine1.client.listPlans();
+    const planSum = plansAfter.ok ? plansAfter.value.find((p) => p.id === planId) : undefined;
+    expect(planSum?.activeDurationMs).toBe(5000);
+    expect(planSum?.usage?.totalTokens).toBe(200);
+
+    // 3. Simulate server restart: new host instance recovers from eventStore
+    clock.advance(60_000);
+    const engine2 = makeEngine();
+    await engine2.host.recoverAll();
+
+    const recoveredPlans = await engine2.client.listPlans();
+    const recoveredPlanSum = recoveredPlans.ok
+      ? recoveredPlans.value.find((p) => p.id === planId)
+      : undefined;
+    expect(recoveredPlanSum?.activeDurationMs).toBe(5000);
+    expect(recoveredPlanSum?.usage?.totalTokens).toBe(200);
+
+    const usageStatsRes = await engine2.client.getUsageStats({ workspaceId: wsId });
+    expect(usageStatsRes.ok).toBe(true);
+    if (usageStatsRes.ok) {
+      expect(usageStatsRes.value.totals).toMatchObject({
+        totalTokens: 200,
+        activeDurationMs: 9000, // 5000 (codex) + 4000 (cursor)
+        reportedTurnCount: 1,
+        unreportedTurnCount: 1,
+        usageStatus: 'partial',
+      });
+      const codexRow = usageStatsRes.value.byEngine.find((e) => e.engine === 'codex');
+      const cursorRow = usageStatsRes.value.byEngine.find((e) => e.engine === 'cursor');
+      expect(codexRow?.activeDurationMs).toBe(5000);
+      expect(codexRow?.models[0]?.model).toBe('gpt-5.4');
+      expect(cursorRow?.activeDurationMs).toBe(4000);
+      expect(cursorRow?.usageStatus).toBe('unreported');
+    }
   });
 });

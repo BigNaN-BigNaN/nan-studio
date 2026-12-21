@@ -8,7 +8,13 @@ import {
   OpenAICompatibleProvider,
   type ProviderClient,
 } from '@nan-studio/native-loop';
-import type { EngineStatus, ProviderProfile, SettingsConfig, StudioErrorCode } from '@nan-studio/protocol';
+import type {
+  EngineStatus,
+  ProviderProfile,
+  SettingsConfig,
+  StudioErrorCode,
+  TokenUsage,
+} from '@nan-studio/protocol';
 import { makeError } from '@nan-studio/protocol';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { resolveAssetsForAgent } from '../config/loader.js';
@@ -222,11 +228,12 @@ export class NativeDriverAdapter implements EngineDriver {
     });
 
     if (res.kind === 'completed') {
+      const usage: TokenUsage = res.usage ? { ...res.usage, source: 'reported' } : { source: 'unreported' };
       return {
         kind: 'completed',
         finalText: res.finalText,
         ...(res.sessionId !== undefined ? { sessionId: res.sessionId } : {}),
-        ...(res.usage !== undefined ? { usage: res.usage } : {}),
+        usage,
         transcript: res.transcript as never,
       };
     }

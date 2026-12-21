@@ -215,6 +215,7 @@ export type PlanEvent =
         readonly planNodeId: PlanNodeId;
         readonly workId?: WorkId;
         readonly workStatus?: WorkStatus;
+        readonly workTimingActive?: boolean;
         readonly stepProgress?: string;
         readonly deliverySummary?: string;
         readonly artifactRefs?: readonly ArtifactTransferRef[];

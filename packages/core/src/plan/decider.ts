@@ -46,6 +46,7 @@ export type PlanSignal =
       readonly planNodeId: PlanNodeId;
       readonly workId: WorkId;
       readonly workStatus: WorkStatus;
+      readonly workTimingActive?: boolean;
       readonly stepProgress?: string;
       readonly deliverySummary?: string;
       readonly artifactRefs?: readonly ArtifactTransferRef[];
@@ -1838,6 +1839,7 @@ export const planDecider: Decider<
                 planNodeId: sig.planNodeId,
                 workId: sig.workId,
                 workStatus: sig.workStatus,
+                ...(sig.workTimingActive !== undefined ? { workTimingActive: sig.workTimingActive } : {}),
                 ...(sig.stepProgress !== undefined ? { stepProgress: sig.stepProgress } : {}),
                 ...(sig.deliverySummary !== undefined ? { deliverySummary: sig.deliverySummary } : {}),
                 ...(sig.artifactRefs !== undefined ? { artifactRefs: sig.artifactRefs } : {}),
@@ -2451,7 +2453,28 @@ export const planDecider: Decider<
       }
 
       case 'host.recovered': {
-        return ok([]);
+        const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+        let seq = state.lastSeq + 1;
+        for (const n of state.nodes) {
+          if (n.kind === 'land' && n.status === 'running') {
+            events.push(
+              makeEnv(
+                state.id,
+                seq++,
+                {
+                  type: 'plan.land_failed',
+                  payload: {
+                    planNodeId: n.id,
+                    errorCode: 'NODE_INTERRUPTED',
+                    errorMessage: '合入目标分支被服务端重启中断，请重新确认并合入',
+                  },
+                },
+                ctx,
+              ),
+            );
+          }
+        }
+        return ok(events);
       }
     }
   },

@@ -57,6 +57,7 @@ import type {
   RunSummary,
   Transcript,
 } from './run/state.js';
+import type { UsageStatsQuery, UsageStatsResult } from './run/usage.js';
 import type { HelloResponse } from './system/build.js';
 import type { WorkCommand } from './work/commands.js';
 import type { WorkEvent } from './work/events.js';
@@ -252,6 +253,7 @@ export interface StudioClient {
   deletePlan?(planId: PlanId): Promise<CommandResult<void>>;
   getTranscript?(turnId: TurnId): Promise<CommandResult<Transcript>>;
   getInbox?(): Promise<CommandResult<readonly InboxItem[]>>;
+  getUsageStats?(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>>;
   getStreamEvents?(streamId: StreamId, afterSeq: number): Promise<CommandResult<readonly EventEnvelope[]>>;
 
   subscribe(

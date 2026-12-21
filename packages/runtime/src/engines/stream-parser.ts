@@ -69,38 +69,198 @@ function categorizeTool(name: string): ToolCategory {
   return 'other';
 }
 
-function mergeUsage(
-  prev: TokenUsage | undefined,
-  raw: Record<string, unknown> | undefined,
-): TokenUsage | undefined {
-  if (!raw) return prev;
-  const inputTokens =
-    typeof raw['input_tokens'] === 'number'
-      ? raw['input_tokens']
-      : typeof raw['inputTokens'] === 'number'
-        ? raw['inputTokens']
-        : prev?.inputTokens;
-  const outputTokens =
-    typeof raw['output_tokens'] === 'number'
-      ? raw['output_tokens']
-      : typeof raw['outputTokens'] === 'number'
-        ? raw['outputTokens']
-        : prev?.outputTokens;
-  const totalTokens =
-    typeof raw['total_tokens'] === 'number'
-      ? raw['total_tokens']
-      : typeof raw['totalTokens'] === 'number'
-        ? raw['totalTokens']
-        : inputTokens !== undefined || outputTokens !== undefined
-          ? (inputTokens ?? 0) + (outputTokens ?? 0)
-          : prev?.totalTokens;
-  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) {
-    return prev;
+function pickFiniteNonNeg(obj: Record<string, unknown>, ...keys: readonly string[]): number | undefined {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      return v;
+    }
   }
+  return undefined;
+}
+
+function extractUsageFromObject(raw: Record<string, unknown> | undefined): TokenUsage | undefined {
+  if (!raw) return undefined;
+  const inputTokens = pickFiniteNonNeg(raw, 'input_tokens', 'inputTokens', 'prompt_tokens', 'promptTokens');
+  const outputTokens = pickFiniteNonNeg(
+    raw,
+    'output_tokens',
+    'outputTokens',
+    'completion_tokens',
+    'completionTokens',
+  );
+  const explicitTotal = pickFiniteNonNeg(raw, 'total_tokens', 'totalTokens');
+  const inputDetails = asObj(raw['input_tokens_details']) ?? asObj(raw['prompt_tokens_details']);
+  const cacheReadTokens =
+    pickFiniteNonNeg(
+      raw,
+      'cache_read_input_tokens',
+      'cacheReadInputTokens',
+      'cached_input_tokens',
+      'cachedInputTokens',
+      'cached_tokens',
+      'cachedTokens',
+    ) ?? (inputDetails ? pickFiniteNonNeg(inputDetails, 'cached_tokens', 'cachedTokens') : undefined);
+  const cacheWriteTokens = pickFiniteNonNeg(raw, 'cache_creation_input_tokens', 'cacheCreationInputTokens');
+
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    explicitTotal === undefined &&
+    cacheReadTokens === undefined &&
+    cacheWriteTokens === undefined
+  ) {
+    return undefined;
+  }
+
+  const totalTokens =
+    explicitTotal ??
+    (inputTokens !== undefined || outputTokens !== undefined
+      ? (inputTokens ?? 0) + (outputTokens ?? 0)
+      : undefined);
+
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    source: 'reported',
+  };
+}
+
+function extractModelUsageTotal(raw: Record<string, unknown> | undefined): TokenUsage | undefined {
+  if (!raw) return undefined;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let hasInput = false;
+  let hasOutput = false;
+  let hasTotal = false;
+  let hasCacheRead = false;
+  let hasCacheWrite = false;
+
+  for (const val of Object.values(raw)) {
+    const entry = extractUsageFromObject(asObj(val));
+    if (!entry) continue;
+    if (entry.inputTokens !== undefined) {
+      inputTokens += entry.inputTokens;
+      hasInput = true;
+    }
+    if (entry.outputTokens !== undefined) {
+      outputTokens += entry.outputTokens;
+      hasOutput = true;
+    }
+    if (entry.totalTokens !== undefined) {
+      totalTokens += entry.totalTokens;
+      hasTotal = true;
+    }
+    if (entry.cacheReadTokens !== undefined) {
+      cacheReadTokens += entry.cacheReadTokens;
+      hasCacheRead = true;
+    }
+    if (entry.cacheWriteTokens !== undefined) {
+      cacheWriteTokens += entry.cacheWriteTokens;
+      hasCacheWrite = true;
+    }
+  }
+
+  if (!hasInput && !hasOutput && !hasTotal && !hasCacheRead && !hasCacheWrite) {
+    return undefined;
+  }
+
+  const resolvedTotal = hasTotal
+    ? totalTokens
+    : hasInput || hasOutput
+      ? inputTokens + outputTokens
+      : undefined;
+
+  return {
+    ...(hasInput ? { inputTokens } : {}),
+    ...(hasOutput ? { outputTokens } : {}),
+    ...(resolvedTotal !== undefined ? { totalTokens: resolvedTotal } : {}),
+    ...(hasCacheRead ? { cacheReadTokens } : {}),
+    ...(hasCacheWrite ? { cacheWriteTokens } : {}),
+    source: 'reported',
+  };
+}
+
+function mergeUsage(prev: TokenUsage | undefined, next: TokenUsage | undefined): TokenUsage | undefined {
+  if (!next) return prev;
+  if (!prev) return next;
+  const inputTokens = next.inputTokens ?? prev.inputTokens;
+  const outputTokens = next.outputTokens ?? prev.outputTokens;
+  const cacheReadTokens = next.cacheReadTokens ?? prev.cacheReadTokens;
+  const cacheWriteTokens = next.cacheWriteTokens ?? prev.cacheWriteTokens;
+  const totalTokens =
+    next.totalTokens ??
+    (inputTokens !== undefined || outputTokens !== undefined
+      ? (inputTokens ?? 0) + (outputTokens ?? 0)
+      : prev.totalTokens);
+
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    source: 'reported',
+  };
+}
+
+function sumUsages(usages: readonly TokenUsage[]): TokenUsage | undefined {
+  if (usages.length === 0) return undefined;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let hasInput = false;
+  let hasOutput = false;
+  let hasTotal = false;
+  let hasCacheRead = false;
+  let hasCacheWrite = false;
+
+  for (const u of usages) {
+    if (u.inputTokens !== undefined) {
+      inputTokens += u.inputTokens;
+      hasInput = true;
+    }
+    if (u.outputTokens !== undefined) {
+      outputTokens += u.outputTokens;
+      hasOutput = true;
+    }
+    if (u.totalTokens !== undefined) {
+      totalTokens += u.totalTokens;
+      hasTotal = true;
+    }
+    if (u.cacheReadTokens !== undefined) {
+      cacheReadTokens += u.cacheReadTokens;
+      hasCacheRead = true;
+    }
+    if (u.cacheWriteTokens !== undefined) {
+      cacheWriteTokens += u.cacheWriteTokens;
+      hasCacheWrite = true;
+    }
+  }
+
+  if (!hasInput && !hasOutput && !hasTotal && !hasCacheRead && !hasCacheWrite) {
+    return undefined;
+  }
+
+  return {
+    ...(hasInput ? { inputTokens } : {}),
+    ...(hasOutput ? { outputTokens } : {}),
+    ...(hasTotal
+      ? { totalTokens }
+      : hasInput || hasOutput
+        ? { totalTokens: inputTokens + outputTokens }
+        : {}),
+    ...(hasCacheRead ? { cacheReadTokens } : {}),
+    ...(hasCacheWrite ? { cacheWriteTokens } : {}),
+    source: 'reported',
   };
 }
 
@@ -110,7 +270,11 @@ export class UnifiedStreamParser {
   private streamTextChunks: string[] = [];
   private lastSessionId: string | undefined;
   private lastResultText: string | undefined;
-  private lastUsage: TokenUsage | undefined;
+  private authoritativeUsage: TokenUsage | undefined;
+  private stepUsage: TokenUsage | undefined;
+  private readonly messageUsages = new Map<string, TokenUsage>();
+  private currentStreamMessageId: string | undefined;
+  private anonStreamUsage: TokenUsage | undefined;
   private activeTool: { readonly name: string; readonly startedAtMs: number } | null = null;
   private buffer = '';
   private errorFlag = false;
@@ -183,8 +347,12 @@ export class UnifiedStreamParser {
         if (!su) return;
         this.recordSession(su['conversation_id']);
         const idx = typeof su['step_index'] === 'number' ? su['step_index'] : 0;
-        const usageObj = asObj(su['usage']);
-        if (usageObj) this.lastUsage = mergeUsage(this.lastUsage, usageObj);
+        const stepUsageExtracted = extractUsageFromObject(
+          asObj(su['usage']) ?? asObj(su['token_usage']) ?? asObj(obj['usage']),
+        );
+        if (stepUsageExtracted) {
+          this.stepUsage = mergeUsage(this.stepUsage, stepUsageExtracted);
+        }
 
         if (su['step_type'] === 'agent_response') {
           const thinkingDelta = su['thinking_delta'];
@@ -237,8 +405,12 @@ export class UnifiedStreamParser {
         if (typeof res['response'] === 'string') {
           this.lastResultText = res['response'];
         }
-        const usageObj = asObj(res['usage']);
-        if (usageObj) this.lastUsage = mergeUsage(this.lastUsage, usageObj);
+        const resUsage =
+          extractUsageFromObject(asObj(res['usage']) ?? asObj(res['token_usage']) ?? asObj(obj['usage'])) ??
+          extractModelUsageTotal(asObj(res['modelUsage']) ?? asObj(obj['modelUsage']));
+        if (resUsage) {
+          this.authoritativeUsage = mergeUsage(this.authoritativeUsage, resUsage);
+        }
         const status = res['status'];
         if (typeof status === 'string' && status !== 'SUCCESS') {
           this.errorFlag = true;
@@ -258,7 +430,7 @@ export class UnifiedStreamParser {
       return;
     }
 
-    // ── Codex dialect (`thread.started`, `item.*`, `turn.completed`, `turn.failed`) ──
+    // ── Codex dialect (`thread.started`, `item.*`, `turn.completed`, `turn.failed`, `response.completed`, `event_msg`) ──
     if (
       this.engine === 'codex' ||
       type === 'thread.started' ||
@@ -266,12 +438,16 @@ export class UnifiedStreamParser {
       type === 'item.updated' ||
       type === 'item.completed' ||
       type === 'turn.completed' ||
-      type === 'turn.failed'
+      type === 'turn.failed' ||
+      type === 'response.completed' ||
+      type === 'event_msg'
     ) {
       if (type === 'turn.failed') {
         this.errorFlag = true;
         const errObj = asObj(obj['error']);
         this.errorMessage = String(errObj?.['message'] ?? obj['error'] ?? 'Codex turn failed');
+        const failUsage = extractUsageFromObject(asObj(obj['usage']));
+        if (failUsage) this.authoritativeUsage = mergeUsage(this.authoritativeUsage, failUsage);
         return;
       }
       if (type === 'item.started') {
@@ -322,8 +498,26 @@ export class UnifiedStreamParser {
         return;
       }
       if (type === 'turn.completed') {
-        const usageObj = asObj(obj['usage']);
-        if (usageObj) this.lastUsage = mergeUsage(this.lastUsage, usageObj);
+        const turnUsage = extractUsageFromObject(asObj(obj['usage']));
+        if (turnUsage) this.authoritativeUsage = mergeUsage(this.authoritativeUsage, turnUsage);
+        return;
+      }
+      if (type === 'response.completed') {
+        const respUsage = extractUsageFromObject(
+          asObj(asObj(obj['response'])?.['usage']) ?? asObj(obj['usage']),
+        );
+        if (respUsage) this.authoritativeUsage = mergeUsage(this.authoritativeUsage, respUsage);
+        return;
+      }
+      if (type === 'event_msg') {
+        const payload = asObj(obj['payload']);
+        if (payload?.['type'] === 'token_count') {
+          const info = asObj(payload['info']);
+          const totalUsage = extractUsageFromObject(
+            asObj(info?.['total_token_usage']) ?? asObj(info?.['last_token_usage']),
+          );
+          if (totalUsage) this.stepUsage = mergeUsage(this.stepUsage, totalUsage);
+        }
         return;
       }
     }
@@ -344,7 +538,20 @@ export class UnifiedStreamParser {
     if (type === 'stream_event') {
       const ev = asObj(obj['event']);
       if (!ev) return;
-      if (ev['type'] === 'content_block_delta') {
+      if (ev['type'] === 'message_start') {
+        const msg = asObj(ev['message']);
+        const msgId = typeof msg?.['id'] === 'string' && msg['id'] ? msg['id'] : undefined;
+        if (msgId) this.currentStreamMessageId = msgId;
+        const msgUsage = extractUsageFromObject(asObj(msg?.['usage']));
+        if (msgUsage) this.recordMessageUsage(msgId, msgUsage);
+      } else if (ev['type'] === 'message_delta') {
+        const deltaUsage = extractUsageFromObject(
+          asObj(ev['usage']) ?? asObj(asObj(ev['message'])?.['usage']),
+        );
+        if (deltaUsage) this.recordMessageUsage(this.currentStreamMessageId, deltaUsage);
+      } else if (ev['type'] === 'message_stop') {
+        this.currentStreamMessageId = undefined;
+      } else if (ev['type'] === 'content_block_delta') {
         const delta = asObj(ev['delta']);
         if (!delta) return;
         if (delta['type'] === 'thinking_delta' && typeof delta['thinking'] === 'string') {
@@ -386,6 +593,11 @@ export class UnifiedStreamParser {
     // ── AGY / CodeBuddy / Cursor `assistant` & `user` dialect ──
     if (type === 'assistant') {
       const msg = asObj(obj['message']) ?? obj;
+      const msgId = typeof msg['id'] === 'string' && msg['id'] ? msg['id'] : undefined;
+      const msgUsage = extractUsageFromObject(asObj(msg['usage']) ?? asObj(obj['usage']));
+      if (msgUsage) {
+        this.recordMessageUsage(msgId, msgUsage);
+      }
       const content = Array.isArray(msg['content']) ? msg['content'] : [];
       const isPartial = typeof obj['timestamp_ms'] === 'number';
       for (const block of content) {
@@ -457,12 +669,26 @@ export class UnifiedStreamParser {
       return;
     }
 
+    if (type === 'usage' || type === 'token_usage') {
+      const standaloneUsage = extractUsageFromObject(asObj(obj['usage']) ?? obj);
+      if (standaloneUsage) {
+        this.stepUsage = mergeUsage(this.stepUsage, standaloneUsage);
+      }
+      return;
+    }
+
     if (type === 'result') {
       if (typeof obj['result'] === 'string') {
         this.lastResultText = obj['result'];
       }
-      const usageObj = asObj(obj['usage']);
-      if (usageObj) this.lastUsage = mergeUsage(this.lastUsage, usageObj);
+      const statsObj = asObj(obj['stats']);
+      const resultUsage =
+        extractUsageFromObject(
+          asObj(obj['usage']) ?? asObj(obj['token_usage']) ?? asObj(statsObj?.['usage']),
+        ) ?? extractModelUsageTotal(asObj(obj['modelUsage']));
+      if (resultUsage) {
+        this.authoritativeUsage = mergeUsage(this.authoritativeUsage, resultUsage);
+      }
       if (obj['is_error']) {
         this.errorFlag = true;
         const errs = Array.isArray(obj['errors']) ? obj['errors'].map(String).filter(Boolean) : [];
@@ -535,6 +761,32 @@ export class UnifiedStreamParser {
     );
   }
 
+  private recordMessageUsage(messageId: string | undefined, usage: TokenUsage): void {
+    if (messageId) {
+      this.messageUsages.set(messageId, mergeUsage(this.messageUsages.get(messageId), usage) ?? usage);
+      return;
+    }
+    this.anonStreamUsage = mergeUsage(this.anonStreamUsage, usage);
+  }
+
+  private resolveFinalUsage(): TokenUsage {
+    if (this.authoritativeUsage) {
+      return this.authoritativeUsage;
+    }
+    const streamedList: TokenUsage[] = [...this.messageUsages.values()];
+    if (this.anonStreamUsage) {
+      streamedList.push(this.anonStreamUsage);
+    }
+    const summedStreamed = sumUsages(streamedList);
+    if (summedStreamed) {
+      return summedStreamed;
+    }
+    if (this.stepUsage) {
+      return this.stepUsage;
+    }
+    return { source: 'unreported' };
+  }
+
   buildResult() {
     this.flush();
     const joinedText =
@@ -547,12 +799,13 @@ export class UnifiedStreamParser {
     if (finalText.trim().length > 0 && !parts.some((p) => p.kind === 'text' && p.text.trim().length > 0)) {
       parts.push({ kind: 'text', text: finalText });
     }
+    const usage = this.resolveFinalUsage();
     return {
       finalText,
       isError: this.errorFlag,
       ...(this.errorMessage !== undefined ? { errorText: this.errorMessage } : {}),
       ...(this.lastSessionId !== undefined ? { sessionId: this.lastSessionId } : {}),
-      ...(this.lastUsage !== undefined ? { usage: this.lastUsage } : {}),
+      usage,
       transcript: {
         turnId: this.turnId,
         parts,

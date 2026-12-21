@@ -454,6 +454,7 @@ export class ExternalCliDriver implements EngineDriver {
                     : {}),
                 },
               ),
+              usage: parsed.usage,
               transcript: parsed.transcript,
             });
           }, req.timeouts.idleMs);
@@ -470,6 +471,7 @@ export class ExternalCliDriver implements EngineDriver {
             error: makeError('ENGINE_HARD_TIMEOUT', `${this.adapter.label} 执行总时长超时`, {
               hardMs: req.timeouts.hardMs,
             }),
+            usage: parsed.usage,
             transcript: parsed.transcript,
           });
         }, req.timeouts.hardMs);
@@ -477,7 +479,11 @@ export class ExternalCliDriver implements EngineDriver {
 
       const onAbort = () => {
         void killChild().then(() => {
-          finish({ kind: 'aborted' });
+          const parsed = parser.buildResult();
+          finish({
+            kind: 'aborted',
+            ...(parsed.usage.source === 'reported' ? { usage: parsed.usage } : {}),
+          });
         });
       };
       signal.addEventListener('abort', onAbort, { once: true });
@@ -501,6 +507,7 @@ export class ExternalCliDriver implements EngineDriver {
         finish({
           kind: 'failed',
           error: makeError('ENGINE_SPAWN_FAILED', `启动 ${this.adapter.label} 失败：${cause.message}`),
+          usage: parsed.usage,
           transcript: parsed.transcript,
         });
       });
@@ -508,7 +515,11 @@ export class ExternalCliDriver implements EngineDriver {
       child.on('close', (code) => {
         if (settled) return;
         if (signal.aborted) {
-          finish({ kind: 'aborted' });
+          const parsed = parser.buildResult();
+          finish({
+            kind: 'aborted',
+            ...(parsed.usage.source === 'reported' ? { usage: parsed.usage } : {}),
+          });
           return;
         }
         parser.flush();
@@ -542,6 +553,7 @@ export class ExternalCliDriver implements EngineDriver {
               req.permission.mode,
               toolErrorText,
             ),
+            usage: parsed.usage,
             transcript: parsed.transcript,
           });
           return;
@@ -570,6 +582,7 @@ export class ExternalCliDriver implements EngineDriver {
                 ? { reasonHint: READ_ONLY_HEADLESS_COMMAND_DISABLED_HINT }
                 : {}),
             }),
+            usage: parsed.usage,
             transcript: parsed.transcript,
           });
           return;

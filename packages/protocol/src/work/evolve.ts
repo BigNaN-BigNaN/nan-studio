@@ -2,6 +2,7 @@ import type { EdgeId, NodeId } from '../kernel/brand.js';
 import { asWorkId } from '../kernel/brand.js';
 import type { EventEnvelope } from '../kernel/envelope.js';
 import { assertNever } from '../kernel/result.js';
+import { initialActiveTiming, syncTimingActivity } from '../kernel/timing.js';
 import type { WorkEvent } from './events.js';
 import type {
   AttemptRecord,
@@ -30,7 +31,13 @@ export const initialWorkState: WorkState = {
   lastSeq: 0,
   createdAtMs: 0,
   updatedAtMs: 0,
+  timing: initialActiveTiming(),
 };
+
+function isWorkActivelyRunning(status: WorkStatus, nodes: Readonly<Record<NodeId, NodeState>>): boolean {
+  if (status !== 'running') return false;
+  return Object.values(nodes).some((n) => n.status === 'running' && !n.awaitingPermission);
+}
 
 export function deriveWorkStatus(
   explicit: WorkStatus,
@@ -90,15 +97,18 @@ export function evolveWork(
         lastSeq: envelope.seq,
         createdAtMs: now,
         updatedAtMs: now,
+        timing: initialActiveTiming(),
       };
     }
 
     case 'work.started': {
+      const nextStatus = deriveWorkStatus('running', state.nodes);
       return {
         ...state,
-        status: deriveWorkStatus('running', state.nodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, state.nodes), now),
       };
     }
 
@@ -118,12 +128,14 @@ export function evolveWork(
           waitingFor: p.waitingFor,
         },
       };
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
       };
     }
 
@@ -153,12 +165,14 @@ export function evolveWork(
           }
         }
       }
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
       };
     }
 
@@ -180,12 +194,14 @@ export function evolveWork(
           cause: getCauseForNode(cur),
         },
       };
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
       };
     }
 
@@ -232,13 +248,15 @@ export function evolveWork(
         writes = [...writes, ...added];
       }
 
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
         blackboard: { writes },
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
       };
     }
 
@@ -271,12 +289,14 @@ export function evolveWork(
           error: p.error,
         },
       };
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
       };
     }
 
@@ -306,12 +326,14 @@ export function evolveWork(
           status: 'pending',
         },
       };
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
       };
     }
 
@@ -332,12 +354,53 @@ export function evolveWork(
           startedAtMs: cur.status === 'running' ? cur.startedAtMs : now,
         },
       };
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
+      };
+    }
+
+    case 'node.permission_paused': {
+      const p = ev.payload;
+      const cur = state.nodes[p.nodeId];
+      if (cur?.status !== 'running') {
+        return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
+      }
+      const nextNodes: Record<NodeId, NodeState> = {
+        ...state.nodes,
+        [p.nodeId]: { ...cur, awaitingPermission: true },
+      };
+      return {
+        ...state,
+        nodes: nextNodes,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(state.status, nextNodes), now),
+      };
+    }
+
+    case 'node.permission_resumed': {
+      const p = ev.payload;
+      const cur = state.nodes[p.nodeId];
+      if (cur?.status !== 'running') {
+        return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
+      }
+      const { awaitingPermission: _drop, ...rest } = cur;
+      const nextNodes: Record<NodeId, NodeState> = {
+        ...state.nodes,
+        [p.nodeId]: rest,
+      };
+      return {
+        ...state,
+        nodes: nextNodes,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(state.status, nextNodes), now),
       };
     }
 
@@ -390,14 +453,16 @@ export function evolveWork(
         w.by !== 'human' && voidTargetSet.has(w.by.nodeId) ? { ...w, voided: true } : w,
       );
 
+      const nextStatus = deriveWorkStatus('running', nextNodes);
       return {
         ...state,
         nodes: nextNodes,
         loopCounters: nextLoopCounters,
         blackboard: { writes: nextWrites },
-        status: deriveWorkStatus('running', nextNodes),
+        status: nextStatus,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
       };
     }
 
@@ -498,6 +563,7 @@ export function evolveWork(
         lastSeq: envelope.seq,
         updatedAtMs: now,
         endedAtMs: now,
+        timing: syncTimingActivity(state.timing, false, now),
       };
     }
 
@@ -535,6 +601,7 @@ export function evolveWork(
         lastSeq: envelope.seq,
         updatedAtMs: now,
         endedAtMs: now,
+        timing: syncTimingActivity(state.timing, false, now),
       };
     }
 

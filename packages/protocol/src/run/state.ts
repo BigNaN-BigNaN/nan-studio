@@ -12,6 +12,7 @@ import type {
 } from '../kernel/brand.js';
 import type { StudioError } from '../kernel/error.js';
 import type { LogRef } from '../kernel/stream.js';
+import type { ActiveTimingState } from '../kernel/timing.js';
 
 export type EngineId = 'agy' | 'cursor' | 'codebuddy' | 'codex' | 'native';
 
@@ -159,10 +160,29 @@ export interface Transcript {
   readonly parts: readonly Part[];
 }
 
+export type TokenUsageSource = 'reported' | 'unreported';
+
 export interface TokenUsage {
   readonly inputTokens?: number;
   readonly outputTokens?: number;
   readonly totalTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly source?: TokenUsageSource;
+}
+
+export type UsageCompleteness = 'complete' | 'partial' | 'unreported';
+
+export interface AggregatedTokenUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly totalTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly turnCount: number;
+  readonly reportedTurnCount: number;
+  readonly unreportedTurnCount: number;
+  readonly status: UsageCompleteness;
 }
 
 export type TurnOrigin =
@@ -183,6 +203,7 @@ export interface TurnRecord {
   readonly images?: readonly Attachment[];
   readonly startedAtMs: number;
   readonly endedAtMs?: number;
+  readonly timing?: ActiveTimingState;
   readonly summary?: string;
   readonly usage?: TokenUsage;
   readonly logRef?: LogRef;
@@ -217,6 +238,7 @@ export interface RunState {
   readonly lastSeq: number;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
+  readonly timing?: ActiveTimingState;
 }
 
 export interface RunSummary {
@@ -228,10 +250,14 @@ export interface RunSummary {
   readonly origin: RunOrigin;
   readonly status: RunStatus;
   readonly engine: EngineId;
+  readonly model?: string;
   readonly turnCount: number;
   readonly lastSeq: number;
   readonly lastReplyAtMs?: number;
   readonly updatedAtMs: number;
+  readonly activeDurationMs?: number;
+  readonly timing?: ActiveTimingState;
+  readonly usage?: AggregatedTokenUsage;
 }
 
 export type InboxItem =

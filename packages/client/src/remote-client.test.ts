@@ -671,6 +671,13 @@ describe('RemoteStudioClient', () => {
     await client.sendCliJobInput('job_1', 'https://cb');
     await client.cancelCliJob('job_1');
     await client.resolveLeaseConflict(leaseId, { agentId: asAgentId('coder') });
+    await client.getUsageStats({
+      workspaceId: wsId,
+      engine: 'codex',
+      originKind: 'chat',
+      sinceMs: 100,
+      untilMs: 200,
+    });
 
     const endpoints = calls.map((c) => `${c.method} ${new URL(c.url).pathname}${new URL(c.url).search}`);
     expect(endpoints).toEqual([
@@ -717,6 +724,7 @@ describe('RemoteStudioClient', () => {
       'POST /api/cli-jobs/job_1/input',
       'POST /api/cli-jobs/job_1/cancel',
       'POST /api/leases/l_1/resolve-conflict',
+      'GET /api/usage/stats?workspaceId=ws_1&engine=codex&originKind=chat&sinceMs=100&untilMs=200',
     ]);
 
     const putCall = calls.find((c) => c.method === 'PUT');
