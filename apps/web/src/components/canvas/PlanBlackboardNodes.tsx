@@ -5,8 +5,14 @@ import {
   getStickyDisplayTitle,
   normalizeStickyTitle,
 } from '@nan-studio/protocol';
-import { Handle, type Node, type NodeProps, Position } from '@xyflow/react';
+import { Handle, type Node, type NodeProps, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  isStickyBodyOverLimit,
+  STICKY_LINE_HEIGHT_PX,
+  STICKY_MAX_COLLAPSED_LINES,
+  shouldClampStickyBody,
+} from './canvasViewModel.js';
 
 export interface AreaRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbArea';
@@ -55,11 +61,22 @@ export function PlanAreaRfNode({ data, selected }: NodeProps<Node<AreaRfNodeData
     onResizeArea,
   } = data;
 
+  const updateNodeInternals = useUpdateNodeInternals();
+  const prevCollapsedRef = useRef(area.collapsed);
   const collapsedWidth = Math.min(340, Math.max(240, area.width));
+
+  useEffect(() => {
+    if (prevCollapsedRef.current === area.collapsed) return;
+    prevCollapsedRef.current = area.collapsed;
+    const raf = window.requestAnimationFrame(() => {
+      updateNodeInternals(area.id);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [area.id, area.collapsed, updateNodeInternals]);
 
   return (
     <div
-      className={`bb-area bb-area-${area.color} ${area.collapsed ? 'is-collapsed bb-area-drag-handle' : ''} ${selected ? 'is-selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
+      className={`bb-area bb-area-drag-handle bb-area-${area.color} ${area.collapsed ? 'is-collapsed' : ''} ${selected ? 'is-selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
       style={{
         width: area.collapsed ? collapsedWidth : area.width,
         ...(area.collapsed ? { minHeight: COLLAPSED_AREA_HEIGHT } : { height: area.height }),
@@ -95,7 +112,7 @@ export function PlanAreaRfNode({ data, selected }: NodeProps<Node<AreaRfNodeData
           </button>
           <input
             type="text"
-            className="bb-area-title-text nodrag nopan"
+            className="bb-area-title-text nodrag nopan nowheel"
             aria-label="Area 标题"
             value={area.title}
             onMouseDown={(ev) => ev.stopPropagation()}
@@ -139,9 +156,6 @@ export function PlanAreaRfNode({ data, selected }: NodeProps<Node<AreaRfNodeData
   );
 }
 
-const STICKY_LINE_HEIGHT_PX = 19;
-const STICKY_MAX_COLLAPSED_LINES = 6;
-
 export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNodeData>>) {
   const {
     sticky,
@@ -175,8 +189,7 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
     el.style.height = 'auto';
     const fullH = el.scrollHeight;
     const maxCollapsedH = STICKY_LINE_HEIGHT_PX * STICKY_MAX_COLLAPSED_LINES;
-    const lineCount = sticky.text.split('\n').length;
-    const exceeds = lineCount > STICKY_MAX_COLLAPSED_LINES || fullH > maxCollapsedH + 6;
+    const exceeds = isStickyBodyOverLimit(sticky.text, fullH);
     setIsLongContent(exceeds);
     if (!isEditingBody && exceeds && !expandedLong) {
       el.style.height = `${maxCollapsedH}px`;
@@ -194,7 +207,7 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
     setEditingTitle(false);
   };
 
-  const showClamp = !isEditingBody && isLongContent && !expandedLong;
+  const showClamp = shouldClampStickyBody({ isEditingBody, isLongContent, expandedLong });
 
   return (
     <div
@@ -216,7 +229,7 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
           <input
             ref={titleInputRef}
             type="text"
-            className="bb-sticky-title-input nodrag nopan"
+            className="bb-sticky-title-input nodrag nopan nowheel"
             aria-label="便签标题"
             placeholder="输入标题，清空恢复无标题"
             value={titleDraft}
@@ -265,7 +278,7 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
 
       <textarea
         ref={bodyRef}
-        className={`bb-sticky-body nodrag nopan ${showClamp ? 'is-clamped' : ''}`}
+        className={`bb-sticky-body nodrag nopan nowheel ${showClamp ? 'is-clamped' : ''}`}
         aria-label="便签内容"
         placeholder="输入想法或需求批注…"
         value={sticky.text}
