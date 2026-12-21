@@ -1,19 +1,25 @@
 import {
-  type CanvasArea,
   type CanvasStickyNote,
   getStickyDisplayTitle,
   normalizeStickyTitle,
   type PlanNodeId,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import type { PlanRenderEdge } from '../../views/planLayout.js';
 import {
-  buildCollapsedAreaOwnerMap,
   computePlanEdgeFlowState,
+  computeStickyTextareaHeightPx,
+  estimatePlanNodeDefaultSize,
+  findNonOverlapPositionForNewItem,
+  isCanvasNodeDraggable,
   isStickyBodyOverLimit,
+  isValidMeasuredNodeBox,
   reconcileCanvasSelection,
-  remapEdgesForCollapsedAreas,
+  reconcilePlanNodePositions,
+  resolvePlanNodeRectSize,
   shouldClampStickyBody,
+  shouldEnterStickyBodyEdit,
+  shouldRenderPlanOutHandle,
+  shouldShowStickyExpandToggle,
 } from './canvasViewModel.js';
 
 describe('reconcileCanvasSelection (AC-1)', () => {
@@ -22,10 +28,9 @@ describe('reconcileCanvasSelection (AC-1)', () => {
       [
         { id: 'w-1', kindTag: 'planNode', nodeKind: 'work' },
         { id: 'sticky-1', kindTag: 'bbSticky' },
-        { id: 'area-1', kindTag: 'bbArea' },
       ],
       ['w-1' as PlanNodeId],
-      ['area-1', 'sticky-1'],
+      ['sticky-1'],
     );
     expect(res.changed).toBe(false);
     expect(res.sidecarChanged).toBe(false);
@@ -34,14 +39,13 @@ describe('reconcileCanvasSelection (AC-1)', () => {
     expect(res.removedPlanIds).toEqual([]);
   });
 
-  it('isolates bbArea/bbSticky from planNode and excludes root node', () => {
+  it('isolates bbSticky from planNode and excludes root node', () => {
     const res = reconcileCanvasSelection(
       [
         { id: 'root', kindTag: 'planNode', nodeKind: 'root' },
         { id: 'w-1', kindTag: 'planNode', nodeKind: 'work' },
         { id: 'w-2', kindTag: 'planNode', nodeKind: 'work' },
         { id: 'sticky-1', kindTag: 'bbSticky' },
-        { id: 'area-1', kindTag: 'bbArea' },
       ],
       ['w-1' as PlanNodeId],
       [],
@@ -49,7 +53,7 @@ describe('reconcileCanvasSelection (AC-1)', () => {
     expect(res.changed).toBe(true);
     expect(res.sidecarChanged).toBe(true);
     expect(res.planChanged).toBe(true);
-    expect(res.nextSidecarIds).toEqual(['sticky-1', 'area-1']);
+    expect(res.nextSidecarIds).toEqual(['sticky-1']);
     expect(res.addedPlanIds).toEqual(['w-2']);
     expect(res.removedPlanIds).toEqual([]);
   });
@@ -108,47 +112,10 @@ describe('computePlanEdgeFlowState (AC-2)', () => {
   });
 });
 
-describe('Area collapsed edge remapping (AC-4.1)', () => {
-  const areas: readonly CanvasArea[] = [
-    {
-      id: 'area-1',
-      title: 'Auth',
-      color: 'blue',
-      x: 100,
-      y: 100,
-      width: 340,
-      height: 240,
-      collapsed: true,
-    },
-  ];
-
-  const nid = (id: string) => id as PlanNodeId;
-  const nodes = [{ id: nid('root') }, { id: nid('w-1') }, { id: nid('w-2') }, { id: nid('join-1') }];
-  const renderEdges: readonly PlanRenderEdge[] = [
-    { id: 'e1', from: nid('root'), to: nid('w-1'), kind: 'branch', dashed: false },
-    { id: 'e2', from: nid('w-1'), to: nid('w-2'), kind: 'branch', dashed: false },
-    { id: 'e3', from: nid('w-2'), to: nid('join-1'), kind: 'join', dashed: false },
-  ];
-
-  it('remaps external edges onto collapsed area handles and drops internal self-loops', () => {
-    const owners = buildCollapsedAreaOwnerMap(nodes, areas, {
-      'w-1': { areaId: 'area-1' },
-      'w-2': { areaId: 'area-1' },
-    });
-    const remapped = remapEdgesForCollapsedAreas(renderEdges, owners);
-    expect(remapped.map((r) => `${r.mappedSource}->${r.mappedTarget}`)).toEqual([
-      'root->area-1',
-      'area-1->join-1',
-    ]);
-    expect(remapped.every((r) => r.isRerouted)).toBe(true);
-  });
-});
-
 describe('Sticky note untitled & 6-line collapse (AC-4.3)', () => {
   it('treats blank or legacy default title as untitled', () => {
     const blankSticky: CanvasStickyNote = {
       id: 's-1',
-      areaId: null,
       x: 0,
       y: 0,
       width: 210,
@@ -175,5 +142,189 @@ describe('Sticky note untitled & 6-line collapse (AC-4.3)', () => {
     expect(shouldClampStickyBody({ isEditingBody: false, isLongContent: true, expandedLong: true })).toBe(
       false,
     );
+    expect(shouldShowStickyExpandToggle({ isEditingBody: false, isLongContent: true })).toBe(true);
+    expect(shouldShowStickyExpandToggle({ isEditingBody: true, isLongContent: true })).toBe(false);
+    expect(shouldShowStickyExpandToggle({ isEditingBody: false, isLongContent: false })).toBe(false);
+    expect(computeStickyTextareaHeightPx(24)).toBe(44);
+    expect(computeStickyTextareaHeightPx(160)).toBe(160);
+  });
+
+  it('enters body edit mode only on non-modifier clicks without drag [PLAN-B03]', () => {
+    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, dragDistancePx: 0 })).toBe(true);
+    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, dragDistancePx: 4 })).toBe(true);
+    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, dragDistancePx: 5 })).toBe(false);
+    expect(shouldEnterStickyBodyEdit({ ctrlKey: true, metaKey: false, dragDistancePx: 0 })).toBe(false);
+    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: true, dragDistancePx: 0 })).toBe(false);
+    expect(
+      shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, shiftKey: true, dragDistancePx: 0 }),
+    ).toBe(false);
+  });
+});
+
+describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]', () => {
+  it('allows dragging nodes in select and hand modes without any extra toggle, disabling only in pen mode [PLAN-B10]', () => {
+    expect(isCanvasNodeDraggable('select')).toBe(true);
+    expect(isCanvasNodeDraggable('hand')).toBe(true);
+    expect(isCanvasNodeDraggable('pen')).toBe(false);
+  });
+
+  it('places a newly added sticky or node at a non-overlapping free spot without moving existing items [PLAN-B10]', () => {
+    const existing = [
+      { x: 100, y: 100, width: 328, height: 148 },
+      { x: 460, y: 100, width: 210, height: 88 },
+    ];
+
+    // Non-overlapping desired position stays exact
+    expect(
+      findNonOverlapPositionForNewItem({
+        id: 'sticky-free',
+        desired: { x: 800, y: 100, width: 210, height: 88 },
+        existingObstacles: existing,
+      }),
+    ).toEqual({ x: 800, y: 100 });
+
+    // Overlapping desired position shifts away from existing obstacles
+    const placed = findNonOverlapPositionForNewItem({
+      id: 'sticky-overlap',
+      desired: { x: 150, y: 120, width: 210, height: 88 },
+      existingObstacles: existing,
+    });
+    const placedRect = { x: placed.x, y: placed.y, width: 210, height: 88 };
+    for (const obs of existing) {
+      const overlaps =
+        placedRect.x < obs.x + obs.width &&
+        placedRect.x + placedRect.width > obs.x &&
+        placedRect.y < obs.y + obs.height &&
+        placedRect.y + placedRect.height > obs.y;
+      expect(overlaps).toBe(false);
+    }
+  });
+
+  it('preserves persisted manualPositions and existing prevPositions across layout updates, only placing new nodes [PLAN-B09][PLAN-B10]', () => {
+    const result = reconcilePlanNodePositions({
+      nodeIds: ['root', 'work-1', 'draft-2', 'join-3', 'new-work-4'],
+      elkPositions: {
+        root: { x: 10, y: 10 },
+        'work-1': { x: 300, y: 10 },
+        'draft-2': { x: 300, y: 200 },
+        'join-3': { x: 700, y: 100 },
+        'new-work-4': { x: 500, y: 300 }, // overlaps manual work-1 below
+      },
+      prevPositions: {
+        root: { x: 20, y: 40 },
+        'draft-2': { x: 280, y: 240 },
+      },
+      manualPositions: {
+        'work-1': { x: 500, y: 300 },
+        'join-3': { x: 900, y: 150 },
+      },
+      nodeSizes: {
+        root: { width: 220, height: 114 },
+        'work-1': { width: 328, height: 148 },
+        'draft-2': { width: 328, height: 148 },
+        'join-3': { width: 328, height: 148 },
+        'new-work-4': { width: 328, height: 148 },
+      },
+      stickyRects: [{ x: 500, y: 480, width: 210, height: 88 }],
+    });
+
+    // Persisted manual & existing positions are never overwritten by ELK
+    expect(result['root']).toEqual({ x: 20, y: 40 });
+    expect(result['work-1']).toEqual({ x: 500, y: 300 });
+    expect(result['draft-2']).toEqual({ x: 280, y: 240 });
+    expect(result['join-3']).toEqual({ x: 900, y: 150 });
+
+    // New node avoids overlapping work-1 (500, 300, 328x148)
+    const newPos = result['new-work-4']!;
+    const overlapsWork1 =
+      newPos.x < 500 + 328 && newPos.x + 328 > 500 && newPos.y < 300 + 148 && newPos.y + 148 > 300;
+    expect(overlapsWork1).toBe(false);
+  });
+
+  it('uses fresh ELK positions for all nodes when forceReset is true [PLAN-B10]', () => {
+    const result = reconcilePlanNodePositions({
+      nodeIds: ['root', 'work-1'],
+      elkPositions: {
+        root: { x: 36, y: 36 },
+        'work-1': { x: 360, y: 36 },
+      },
+      prevPositions: {
+        root: { x: 100, y: 100 },
+      },
+      manualPositions: {
+        'work-1': { x: 800, y: 500 },
+      },
+      nodeSizes: {},
+      stickyRects: [],
+      forceReset: true,
+    });
+    expect(result).toEqual({
+      root: { x: 36, y: 36 },
+      'work-1': { x: 360, y: 36 },
+    });
+  });
+});
+
+describe('Plan node sizing, measurement validation, and handle visibility [PLAN-B11]', () => {
+  it('returns unified default widths and heights aligned with CSS card specs', () => {
+    expect(estimatePlanNodeDefaultSize({ kind: 'root' })).toEqual({ width: 220, height: 112 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'join' })).toEqual({ width: 280, height: 114 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'land' })).toEqual({ width: 280, height: 114 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'run' })).toEqual({ width: 328, height: 114 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'wait' })).toEqual({ width: 328, height: 114 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'work' })).toEqual({ width: 328, height: 114 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'work', workId: 'w-1' })).toEqual({ width: 328, height: 148 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'work', flowId: 'f-1' })).toEqual({ width: 328, height: 148 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'work', workId: 'w-1' }, { isCollapsed: true })).toEqual({
+      width: 328,
+      height: 46,
+    });
+    expect(
+      estimatePlanNodeDefaultSize(
+        { kind: 'work', workId: 'w-1' },
+        { isExpanded: true, subflowSize: { width: 520, height: 340 } },
+      ),
+    ).toEqual({ width: 520, height: 340 });
+  });
+
+  it('resolves rect sizes consistently with override > measured > default priority', () => {
+    expect(resolvePlanNodeRectSize({ kind: 'land' }, { measuredWidth: 280, measuredHeight: 164 })).toEqual({
+      width: 280,
+      height: 164,
+    });
+    expect(
+      resolvePlanNodeRectSize(
+        { kind: 'work', workId: 'w-1' },
+        { overrideWidth: 400, overrideHeight: 260, measuredWidth: 328, measuredHeight: 180 },
+      ),
+    ).toEqual({ width: 400, height: 260 });
+    expect(
+      resolvePlanNodeRectSize(
+        { kind: 'work', workId: 'w-1' },
+        {
+          isCollapsed: true,
+          overrideWidth: 400,
+          overrideHeight: 260,
+          measuredWidth: 328,
+          measuredHeight: 46,
+        },
+      ),
+    ).toEqual({ width: 328, height: 46 });
+  });
+
+  it('accepts tall measured cards (> defaultHeight + 80) while rejecting degenerate measurements', () => {
+    expect(isValidMeasuredNodeBox(328, 320)).toBe(true);
+    expect(isValidMeasuredNodeBox(280, 240)).toBe(true);
+    expect(isValidMeasuredNodeBox(0, 120)).toBe(false);
+    expect(isValidMeasuredNodeBox(328, 10)).toBe(false);
+    expect(isValidMeasuredNodeBox(Number.NaN, 150)).toBe(false);
+  });
+
+  it('hides right output handle on terminal land nodes unless they have outgoing edges', () => {
+    expect(shouldRenderPlanOutHandle('land', false)).toBe(false);
+    expect(shouldRenderPlanOutHandle('land', true)).toBe(true);
+    expect(shouldRenderPlanOutHandle('root', false)).toBe(true);
+    expect(shouldRenderPlanOutHandle('work', false)).toBe(true);
+    expect(shouldRenderPlanOutHandle('join', false)).toBe(true);
   });
 });

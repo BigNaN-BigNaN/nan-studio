@@ -42,7 +42,7 @@
 | 01 | `WS-*` | 工作区与资产管理 | [01-workspace-and-assets.md](./specs/01-workspace-and-assets.md) | 生效 | 工作区初始化（`.ns`）、单仓/多仓/非 Git 识别、配置层级、三层资产（内置/全局/工作区）覆盖与外部 CLI 同步 |
 | 02 | `CHAT-*` | 智能体中心与单聊 | [02-agents-and-chat.md](./specs/02-agents-and-chat.md) | 生效 | 智能体名册、四引擎接入与模型切换、单聊全生命周期（流式、图片附件、工具审批、中断/重试/重启恢复） |
 | 03 | `WORK-*` | 蓝图与工作流编排 | [03-flow-and-work.md](./specs/03-flow-and-work.md) | 生效 | 蓝图/轻度流编排、工作生命周期、多阶段 `cowork/auto` 往返与裁决路由、审批门禁排版、节点重跑与交付物 |
-| 04 | `PLAN-*` | 规划与黑板画布交互 | [04-plan-and-canvas.md](./specs/04-plan-and-canvas.md) | 生效 | 规划生命周期、规划助理会话归属、AI 提议审批、黑板工作台交互（`Q/W/E`、涂鸦撤回、便签与可折叠 `Area`、多选交助理、双击进工位、零遮挡） |
+| 04 | `PLAN-*` | 规划与黑板画布交互 | [04-plan-and-canvas.md](./specs/04-plan-and-canvas.md) | 生效 | 规划生命周期、规划助理会话归属、AI 提议审批、黑板工作台交互（`Q/W/E`、涂鸦撤回、便签、多选交助理、双击进工位、零遮挡） |
 | 05 | `GIT-*` | 规划 × 工作 × Git 隔离与合入 | [05-git-isolation-and-landing.md](./specs/05-git-isolation-and-landing.md) | 生效 | 4 种工作区隔离策略、3×2 规划隔离矩阵、脏工作区处理、同步、串行合入队列、冲突态 vs 阻塞态分界、AI 一键解冲突、语义化提交、中止与孤儿清理 |
 | 06 | `WEB-*` | Web 驾驶舱与访问鉴权 | [06-web-shell-and-auth.md](./specs/06-web-shell-and-auth.md) | 生效 | 简体中文驾驶舱与全局导航、本机免登、远端/隧道令牌鉴权（24 小时多设备复用）、断线重连与多端实时同步 |
 | 07 | `REL-*` | 通道隔离、发布与自更新 | [07-channels-and-release.md](./specs/07-channels-and-release.md) | 生效 | `prod`/`dev`/`test` 三通道严格隔离、服务启停与健康检查、单包构建、生产自更新检测与发布流水线边界 |

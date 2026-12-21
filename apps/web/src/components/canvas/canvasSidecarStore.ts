@@ -1,25 +1,14 @@
 import {
-  type CanvasArea,
-  type CanvasAreaColor,
   type CanvasInkStroke,
-  type CanvasRect,
   type CanvasStickyColor,
   type CanvasStickyNote,
+  type CanvasWorkBoxOverride,
   type CommandResult,
-  computeAreaBoundsForRects,
   createEmptyCanvasSidecar,
-  DEFAULT_AREA_GAP,
-  expandAreaToContainRects,
   getStickyDisplayTitle,
-  hitTestAreaMembership,
-  MIN_AREA_HEIGHT,
-  MIN_AREA_WIDTH,
   type PlanCanvasSidecarState,
   type PlanId,
   type PlanNode,
-  resolveAllAreasNonOverlap,
-  resolveAreaNonOverlap,
-  translateSidecarItemsForAreaShifts,
 } from '@nan-studio/protocol';
 
 const SIDECAR_PREFIX = 'nan-studio:canvas-sidecar:v1:';
@@ -32,26 +21,112 @@ export interface PlanCanvasSidecarClient {
   ): Promise<CommandResult<PlanCanvasSidecarState>>;
 }
 
-function normalizeSidecarState(
-  parsed: Partial<PlanCanvasSidecarState> | null | undefined,
-): PlanCanvasSidecarState {
-  if (parsed?.schemaVersion !== 1) return createEmptyCanvasSidecar();
+interface RawSidecarRecord {
+  schemaVersion?: unknown;
+  stickies?: unknown;
+  strokes?: unknown;
+  workOverrides?: unknown;
+}
+
+interface RawStickyRecord {
+  id?: unknown;
+  x?: unknown;
+  y?: unknown;
+  width?: unknown;
+  height?: unknown;
+  color?: unknown;
+  tag?: unknown;
+  text?: unknown;
+}
+
+interface RawStrokeRecord {
+  id?: unknown;
+  ownerType?: unknown;
+  ownerId?: unknown;
+  color?: unknown;
+  points?: unknown;
+}
+
+interface RawWorkOverrideRecord {
+  width?: unknown;
+  height?: unknown;
+  collapsed?: unknown;
+}
+
+function normalizeSidecarState(parsed: unknown): PlanCanvasSidecarState {
+  if (!parsed || typeof parsed !== 'object') return createEmptyCanvasSidecar();
+  const record = parsed as RawSidecarRecord;
+  if (record.schemaVersion !== 1) return createEmptyCanvasSidecar();
+
+  const stickies: CanvasStickyNote[] = Array.isArray(record.stickies)
+    ? record.stickies
+        .filter((item): item is RawStickyRecord => Boolean(item && typeof item === 'object'))
+        .map((s) => ({
+          id: typeof s.id === 'string' ? s.id : '',
+          x: typeof s.x === 'number' ? s.x : 0,
+          y: typeof s.y === 'number' ? s.y : 0,
+          width: typeof s.width === 'number' ? s.width : 210,
+          height: typeof s.height === 'number' ? s.height : 88,
+          color: (s.color === 'yellow' || s.color === 'mint' || s.color === 'coral'
+            ? s.color
+            : 'yellow') as CanvasStickyColor,
+          tag: typeof s.tag === 'string' ? s.tag : '',
+          text: typeof s.text === 'string' ? s.text : '',
+        }))
+        .filter((s) => s.id.length > 0)
+    : [];
+
+  const strokes: CanvasInkStroke[] = Array.isArray(record.strokes)
+    ? record.strokes
+        .filter((item): item is RawStrokeRecord => Boolean(item && typeof item === 'object'))
+        .map((st): CanvasInkStroke | null => {
+          if (typeof st.id !== 'string' || st.id.length === 0) return null;
+          if (typeof st.color !== 'string' || !Array.isArray(st.points)) return null;
+          const points = st.points.filter(
+            (pt): pt is readonly [number, number] =>
+              Array.isArray(pt) && pt.length >= 2 && typeof pt[0] === 'number' && typeof pt[1] === 'number',
+          );
+          if (points.length === 0) return null;
+          if (st.ownerType === 'work' && typeof st.ownerId === 'string' && st.ownerId.length > 0) {
+            return { id: st.id, ownerType: 'work', ownerId: st.ownerId, color: st.color, points };
+          }
+          // Legacy ownerType: 'area' is silently downgraded to global
+          return { id: st.id, ownerType: 'global', ownerId: null, color: st.color, points };
+        })
+        .filter((st): st is CanvasInkStroke => st !== null)
+    : [];
+
+  const workOverrides: Record<string, CanvasWorkBoxOverride> = {};
+  if (
+    record.workOverrides &&
+    typeof record.workOverrides === 'object' &&
+    !Array.isArray(record.workOverrides)
+  ) {
+    for (const [key, val] of Object.entries(record.workOverrides as Record<string, unknown>)) {
+      if (!val || typeof val !== 'object') continue;
+      const ov = val as RawWorkOverrideRecord;
+      const cleaned: CanvasWorkBoxOverride = {
+        ...(typeof ov.width === 'number' ? { width: ov.width } : {}),
+        ...(typeof ov.height === 'number' ? { height: ov.height } : {}),
+        ...(typeof ov.collapsed === 'boolean' ? { collapsed: ov.collapsed } : {}),
+      };
+      if (Object.keys(cleaned).length > 0) {
+        workOverrides[key] = cleaned;
+      }
+    }
+  }
+
   return {
     schemaVersion: 1,
-    areas: Array.isArray(parsed.areas) ? parsed.areas : [],
-    stickies: Array.isArray(parsed.stickies) ? parsed.stickies : [],
-    strokes: Array.isArray(parsed.strokes) ? parsed.strokes : [],
-    workOverrides:
-      parsed.workOverrides && typeof parsed.workOverrides === 'object' ? parsed.workOverrides : {},
+    stickies,
+    strokes,
+    workOverrides,
   };
 }
 
 function isSidecarEmpty(state: PlanCanvasSidecarState): boolean {
   return (
-    state.areas.length === 0 &&
-    state.stickies.length === 0 &&
-    state.strokes.length === 0 &&
-    Object.keys(state.workOverrides).length === 0
+    state.stickies.length === 0 && state.strokes.length === 0 && Object.keys(state.workOverrides).length === 0
   );
 }
 
@@ -112,110 +187,7 @@ export async function savePlanCanvasSidecarToServer(
   }
 }
 
-const AREA_COLORS: readonly CanvasAreaColor[] = ['purple', 'blue', 'amber'];
 const STICKY_COLORS: readonly CanvasStickyColor[] = ['yellow', 'mint', 'coral'];
-
-export function addAreaInSidecar(
-  state: PlanCanvasSidecarState,
-  input: {
-    readonly id: string;
-    readonly title?: string;
-    readonly x: number;
-    readonly y: number;
-    readonly width?: number;
-    readonly height?: number;
-    readonly color?: CanvasAreaColor;
-  },
-): PlanCanvasSidecarState {
-  const newArea: CanvasArea = {
-    id: input.id,
-    title: input.title ?? `工作区 Area #${state.areas.length + 1}`,
-    color: input.color ?? AREA_COLORS[state.areas.length % AREA_COLORS.length]!,
-    x: Math.round(input.x),
-    y: Math.round(input.y),
-    width: Math.max(MIN_AREA_WIDTH, Math.round(input.width ?? 340)),
-    height: Math.max(MIN_AREA_HEIGHT, Math.round(input.height ?? 240)),
-    collapsed: false,
-  };
-  const nextAreas = resolveAreaNonOverlap([...state.areas, newArea], newArea.id, DEFAULT_AREA_GAP);
-  return { ...state, areas: nextAreas };
-}
-
-export function moveAreaInSidecar(
-  state: PlanCanvasSidecarState,
-  areaId: string,
-  targetX: number,
-  targetY: number,
-): { readonly sidecar: PlanCanvasSidecarState; readonly dx: number; readonly dy: number } {
-  const prev = state.areas.find((a) => a.id === areaId);
-  if (!prev) return { sidecar: state, dx: 0, dy: 0 };
-
-  const movedAreas = state.areas.map((a) =>
-    a.id === areaId ? { ...a, x: Math.round(targetX), y: Math.round(targetY) } : a,
-  );
-  const resolvedAreas = resolveAreaNonOverlap(movedAreas, areaId, DEFAULT_AREA_GAP);
-  const finalArea = resolvedAreas.find((a) => a.id === areaId)!;
-  const dx = finalArea.x - prev.x;
-  const dy = finalArea.y - prev.y;
-
-  if (dx === 0 && dy === 0) {
-    return { sidecar: state, dx: 0, dy: 0 };
-  }
-
-  const shifted = translateSidecarItemsForAreaShifts(
-    { ...state, areas: resolvedAreas },
-    { [areaId]: { x: dx, y: dy } },
-  );
-
-  return {
-    sidecar: shifted,
-    dx,
-    dy,
-  };
-}
-
-export function resizeAreaInSidecar(
-  state: PlanCanvasSidecarState,
-  areaId: string,
-  width: number,
-  height: number,
-): PlanCanvasSidecarState {
-  const updated = state.areas.map((a) =>
-    a.id === areaId
-      ? {
-          ...a,
-          width: Math.max(MIN_AREA_WIDTH, Math.round(width)),
-          height: Math.max(MIN_AREA_HEIGHT, Math.round(height)),
-        }
-      : a,
-  );
-  const resolved = resolveAllAreasNonOverlap(updated, {
-    anchorId: areaId,
-    mode: 'push-others',
-    gap: DEFAULT_AREA_GAP,
-  });
-  return {
-    ...state,
-    areas: resolved,
-  };
-}
-
-export function toggleAreaCollapseInSidecar(
-  state: PlanCanvasSidecarState,
-  areaId: string,
-): PlanCanvasSidecarState {
-  const updated = state.areas.map((a) => (a.id === areaId ? { ...a, collapsed: !a.collapsed } : a));
-  const target = updated.find((a) => a.id === areaId);
-  if (!target || target.collapsed) {
-    return { ...state, areas: updated };
-  }
-  const resolved = resolveAllAreasNonOverlap(updated, {
-    anchorId: areaId,
-    mode: 'push-others',
-    gap: DEFAULT_AREA_GAP,
-  });
-  return { ...state, areas: resolved };
-}
 
 export function addStickyInSidecar(
   state: PlanCanvasSidecarState,
@@ -230,13 +202,10 @@ export function addStickyInSidecar(
 ): PlanCanvasSidecarState {
   const width = 210;
   const height = 88;
-  const rect: CanvasRect = { x: Math.round(input.x), y: Math.round(input.y), width, height };
-  const hitArea = hitTestAreaMembership(rect, state.areas);
   const sticky: CanvasStickyNote = {
     id: input.id,
-    areaId: hitArea ? hitArea.id : null,
-    x: rect.x,
-    y: rect.y,
+    x: Math.round(input.x),
+    y: Math.round(input.y),
     width,
     height,
     color: input.color ?? STICKY_COLORS[state.stickies.length % STICKY_COLORS.length]!,
@@ -253,151 +222,21 @@ export function addStrokeInSidecar(
   return { ...state, strokes: [...state.strokes, stroke] };
 }
 
-export function packSelectionIntoAreaInSidecar(
-  state: PlanCanvasSidecarState,
-  input: {
-    readonly areaId: string;
-    readonly title?: string;
-    readonly selectedWorkIds: readonly string[];
-    readonly selectedStickyIds: readonly string[];
-    readonly workRectsById: Readonly<Record<string, CanvasRect>>;
-  },
-): PlanCanvasSidecarState {
-  const stickySet = new Set(input.selectedStickyIds);
-  const workSet = new Set(input.selectedWorkIds);
-  const rects: CanvasRect[] = [];
-  for (const s of state.stickies) {
-    if (stickySet.has(s.id)) {
-      rects.push({ x: s.x, y: s.y, width: s.width, height: s.height });
-    }
-  }
-  for (const wid of workSet) {
-    const r = input.workRectsById[wid];
-    if (r) rects.push(r);
-  }
-  const bounds = computeAreaBoundsForRects(rects);
-  if (!bounds) return state;
-
-  const newArea: CanvasArea = {
-    id: input.areaId,
-    title: input.title ?? `工作区 Area #${state.areas.length + 1}`,
-    color: AREA_COLORS[state.areas.length % AREA_COLORS.length]!,
-    x: bounds.x,
-    y: bounds.y,
-    width: bounds.width,
-    height: bounds.height,
-    collapsed: false,
-  };
-  const nextAreas = resolveAllAreasNonOverlap([...state.areas, newArea], {
-    anchorId: newArea.id,
-    mode: 'push-others',
-    gap: DEFAULT_AREA_GAP,
-  });
-  const nextWorkOverrides: Record<string, PlanCanvasSidecarState['workOverrides'][string]> = {
-    ...state.workOverrides,
-  };
-  for (const wid of workSet) {
-    nextWorkOverrides[wid] = {
-      ...nextWorkOverrides[wid],
-      areaId: newArea.id,
-    };
-  }
-  const stickies = state.stickies.map((s) => (stickySet.has(s.id) ? { ...s, areaId: newArea.id } : s));
-  return {
-    ...state,
-    areas: nextAreas,
-    stickies,
-    workOverrides: nextWorkOverrides,
-  };
-}
-
-export function assignSelectionToAreaInSidecar(
-  state: PlanCanvasSidecarState,
-  input: {
-    readonly areaId: string;
-    readonly selectedWorkIds: readonly string[];
-    readonly selectedStickyIds: readonly string[];
-    readonly workRectsById: Readonly<Record<string, CanvasRect>>;
-  },
-): PlanCanvasSidecarState {
-  const targetArea = state.areas.find((a) => a.id === input.areaId);
-  if (!targetArea) return state;
-
-  const stickySet = new Set(input.selectedStickyIds);
-  const workSet = new Set(input.selectedWorkIds);
-
-  const stickies = state.stickies.map((s) => (stickySet.has(s.id) ? { ...s, areaId: input.areaId } : s));
-  const nextWorkOverrides: Record<string, PlanCanvasSidecarState['workOverrides'][string]> = {
-    ...state.workOverrides,
-  };
-  for (const wid of workSet) {
-    nextWorkOverrides[wid] = {
-      ...nextWorkOverrides[wid],
-      areaId: input.areaId,
-    };
-  }
-
-  const ownedRects: CanvasRect[] = [];
-  for (const s of stickies) {
-    if (s.areaId === input.areaId) {
-      ownedRects.push({ x: s.x, y: s.y, width: s.width, height: s.height });
-    }
-  }
-  for (const [wid, ov] of Object.entries(nextWorkOverrides)) {
-    if (ov.areaId === input.areaId) {
-      const r = input.workRectsById[wid];
-      if (r) ownedRects.push(r);
-    }
-  }
-
-  const expandedArea = expandAreaToContainRects(targetArea, ownedRects);
-  const updatedAreas = state.areas.map((a) => (a.id === input.areaId ? expandedArea : a));
-  const resolvedAreas = resolveAllAreasNonOverlap(updatedAreas, {
-    anchorId: input.areaId,
-    mode: 'push-others',
-    gap: DEFAULT_AREA_GAP,
-  });
-
-  return {
-    ...state,
-    areas: resolvedAreas,
-    stickies,
-    workOverrides: nextWorkOverrides,
-  };
-}
-
 export function deleteSidecarItems(
   state: PlanCanvasSidecarState,
   ids: readonly string[],
 ): PlanCanvasSidecarState {
   const idSet = new Set(ids);
-  const removedAreaIds = new Set(state.areas.filter((a) => idSet.has(a.id)).map((a) => a.id));
-  const areas = state.areas.filter((a) => !idSet.has(a.id));
-  const stickies = state.stickies
-    .filter((s) => !idSet.has(s.id))
-    .map((s) => (s.areaId && removedAreaIds.has(s.areaId) ? { ...s, areaId: null } : s));
-  const strokes = state.strokes.filter(
-    (st) => !idSet.has(st.id) && !(st.ownerType === 'area' && st.ownerId && removedAreaIds.has(st.ownerId)),
-  );
-  const nextWorkOverrides: Record<string, PlanCanvasSidecarState['workOverrides'][string]> = {};
-  for (const [k, v] of Object.entries(state.workOverrides)) {
-    nextWorkOverrides[k] = v.areaId && removedAreaIds.has(v.areaId) ? { ...v, areaId: null } : v;
-  }
-  return { ...state, areas, stickies, strokes, workOverrides: nextWorkOverrides };
+  const stickies = state.stickies.filter((s) => !idSet.has(s.id));
+  const strokes = state.strokes.filter((st) => !idSet.has(st.id));
+  return { ...state, stickies, strokes };
 }
 
 export function buildAssistantBriefFromSelection(input: {
   readonly selectedStickies: readonly CanvasStickyNote[];
   readonly selectedNodes: readonly PlanNode[];
-  readonly selectedAreas: readonly CanvasArea[];
 }): string {
-  const lines: string[] = ['请基于以下我在规划黑板上多选的内容，帮我拆解为待拍板的草稿分支（灰卡）：'];
-  if (input.selectedAreas.length > 0) {
-    lines.push('\n### 选中的 Area 区域');
-    for (const a of input.selectedAreas) {
-      lines.push(`- ${a.title}`);
-    }
-  }
+  const lines: string[] = ['请基于以下我在规划黑板上多选的内容，帮我拆解为待拍板的草稿预览分支：'];
   if (input.selectedStickies.length > 0) {
     lines.push('\n### 黑板便签与想法');
     for (const s of input.selectedStickies) {
@@ -412,6 +251,6 @@ export function buildAssistantBriefFromSelection(input: {
       lines.push(`- ${n.title}（${n.status}）${n.goal ? `：${n.goal}` : ''}`);
     }
   }
-  lines.push('\n请优先以草稿灰卡（propose_branch）呈现，等待我拍板确认后再拉起执行。');
+  lines.push('\n请优先以草稿预览（propose_branch）呈现，等待我拍板确认后再拉起执行。');
   return lines.join('\n');
 }

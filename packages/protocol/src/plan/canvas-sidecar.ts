@@ -1,6 +1,9 @@
-export type CanvasAreaColor = 'blue' | 'purple' | 'amber';
 export type CanvasStickyColor = 'yellow' | 'mint' | 'coral';
-export type CanvasInkOwnerType = 'global' | 'area' | 'work';
+export type CanvasInkOwnerType = 'global' | 'work';
+
+export type InkOwnerMatch =
+  | { readonly ownerType: 'global'; readonly ownerId: null }
+  | { readonly ownerType: 'work'; readonly ownerId: string };
 
 export interface CanvasRect {
   readonly x: number;
@@ -14,20 +17,8 @@ export interface CanvasPoint {
   readonly y: number;
 }
 
-export interface CanvasArea {
-  readonly id: string;
-  readonly title: string;
-  readonly color: CanvasAreaColor;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly collapsed: boolean;
-}
-
 export interface CanvasStickyNote {
   readonly id: string;
-  readonly areaId: string | null;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -41,66 +32,33 @@ export interface CanvasStickyNote {
   readonly text: string;
 }
 
-export interface CanvasInkStroke {
+export type CanvasInkStroke = InkOwnerMatch & {
   readonly id: string;
-  readonly ownerType: CanvasInkOwnerType;
-  readonly ownerId: string | null;
   readonly color: string;
   readonly points: readonly (readonly [number, number])[];
-}
+};
 
 export interface CanvasWorkBoxOverride {
   readonly width?: number;
   readonly height?: number;
   readonly collapsed?: boolean;
-  readonly areaId?: string | null;
 }
 
 export interface PlanCanvasSidecarState {
   readonly schemaVersion: 1;
-  readonly areas: readonly CanvasArea[];
   readonly stickies: readonly CanvasStickyNote[];
   readonly strokes: readonly CanvasInkStroke[];
   readonly workOverrides: Readonly<Record<string, CanvasWorkBoxOverride>>;
 }
 
-export const DEFAULT_AREA_GAP = 24;
 export const DEFAULT_NODE_GAP = 20;
-export const MIN_AREA_WIDTH = 220;
-export const MIN_AREA_HEIGHT = 150;
-export const COLLAPSED_AREA_HEIGHT = 76;
-export const DEFAULT_AREA_PADDING = {
-  top: 48,
-  right: 24,
-  bottom: 24,
-  left: 24,
-} as const;
 export const DEFAULT_EDGE_OBSTACLE_PADDING = 16;
 
 export type CanvasEdgeSide = 'left' | 'right' | 'top' | 'bottom';
 
-export interface CanvasNodeBox {
-  readonly id: string;
-  readonly kind: 'work' | 'sticky';
-  readonly areaId: string | null;
-  readonly rect: CanvasRect;
-}
-
-export interface CanvasLayoutState {
-  readonly areas: readonly CanvasArea[];
-  readonly nodes: readonly CanvasNodeBox[];
-}
-
-export interface CanvasLayoutDelta {
-  readonly areas: readonly CanvasArea[];
-  readonly nodes: readonly CanvasNodeBox[];
-  readonly areaShifts: Readonly<Record<string, CanvasPoint>>;
-}
-
 export function createEmptyCanvasSidecar(): PlanCanvasSidecarState {
   return {
     schemaVersion: 1,
-    areas: [],
     stickies: [],
     strokes: [],
     workOverrides: {},
@@ -121,15 +79,6 @@ export function normalizeStickyTitle(raw: string): string {
 export function getStickyDisplayTitle(sticky: Pick<CanvasStickyNote, 'tag'>): string | null {
   const trimmed = sticky.tag.trim();
   return trimmed.length > 0 ? trimmed : null;
-}
-
-export function getEffectiveAreaRect(area: CanvasArea): CanvasRect {
-  return {
-    x: area.x,
-    y: area.y,
-    width: area.collapsed ? Math.min(340, Math.max(240, area.width)) : area.width,
-    height: area.collapsed ? COLLAPSED_AREA_HEIGHT : area.height,
-  };
 }
 
 export function pointInRect(point: CanvasPoint, rect: CanvasRect): boolean {
@@ -164,7 +113,7 @@ function hasAnyOverlap(rect: CanvasRect, obstacles: readonly CanvasRect[], gap: 
 export function resolveRectAgainstObstacles(
   moving: CanvasRect,
   obstacles: readonly CanvasRect[],
-  gap = DEFAULT_AREA_GAP,
+  gap = DEFAULT_NODE_GAP,
   maxIterations = 64,
 ): CanvasRect {
   if (obstacles.length === 0 || !hasAnyOverlap(moving, obstacles, gap)) {
@@ -270,172 +219,6 @@ export function resolveRectAgainstObstacles(
 }
 
 /**
- * Hit-test the topmost expanded Area containing a canvas point.
- * Collapsed Areas never accept new members.
- */
-export function hitTestAreaAtPoint(point: CanvasPoint, areas: readonly CanvasArea[]): CanvasArea | null {
-  for (let i = areas.length - 1; i >= 0; i -= 1) {
-    const area = areas[i]!;
-    if (area.collapsed) continue;
-    if (pointInRect(point, getEffectiveAreaRect(area))) {
-      return area;
-    }
-  }
-  return null;
-}
-
-/**
- * Determine whether a node rect belongs to an expanded Area by center-point containment.
- * Collapsed Areas are excluded so dragging over a collapsed bar does not capture nodes.
- */
-export function hitTestAreaMembership(rect: CanvasRect, areas: readonly CanvasArea[]): CanvasArea | null {
-  const center: CanvasPoint = {
-    x: rect.x + rect.width / 2,
-    y: rect.y + rect.height / 2,
-  };
-  return hitTestAreaAtPoint(center, areas);
-}
-
-/**
- * Compute an Area bounding rect wrapping a set of member rects with header/side padding.
- */
-export function computeAreaBoundsForRects(
-  rects: readonly CanvasRect[],
-  opts?: {
-    readonly paddingTop?: number;
-    readonly paddingRight?: number;
-    readonly paddingBottom?: number;
-    readonly paddingLeft?: number;
-    readonly minWidth?: number;
-    readonly minHeight?: number;
-  },
-): CanvasRect | null {
-  if (rects.length === 0) return null;
-  const padTop = opts?.paddingTop ?? DEFAULT_AREA_PADDING.top;
-  const padRight = opts?.paddingRight ?? DEFAULT_AREA_PADDING.right;
-  const padBottom = opts?.paddingBottom ?? DEFAULT_AREA_PADDING.bottom;
-  const padLeft = opts?.paddingLeft ?? DEFAULT_AREA_PADDING.left;
-  const minW = opts?.minWidth ?? MIN_AREA_WIDTH;
-  const minH = opts?.minHeight ?? MIN_AREA_HEIGHT;
-
-  let minX = rects[0]!.x;
-  let minY = rects[0]!.y;
-  let maxX = rects[0]!.x + rects[0]!.width;
-  let maxY = rects[0]!.y + rects[0]!.height;
-  for (let i = 1; i < rects.length; i += 1) {
-    const r = rects[i]!;
-    if (r.x < minX) minX = r.x;
-    if (r.y < minY) minY = r.y;
-    if (r.x + r.width > maxX) maxX = r.x + r.width;
-    if (r.y + r.height > maxY) maxY = r.y + r.height;
-  }
-
-  const x = Math.floor(minX - padLeft);
-  const y = Math.floor(minY - padTop);
-  const width = Math.max(minW, Math.ceil(maxX + padRight - x));
-  const height = Math.max(minH, Math.ceil(maxY + padBottom - y));
-  return { x, y, width, height };
-}
-
-/**
- * Expand an expanded Area's bounds just enough to enclose all owned node rects.
- */
-export function expandAreaToContainRects(
-  area: CanvasArea,
-  ownedRects: readonly CanvasRect[],
-  opts?: {
-    readonly paddingTop?: number;
-    readonly paddingRight?: number;
-    readonly paddingBottom?: number;
-    readonly paddingLeft?: number;
-  },
-): CanvasArea {
-  if (area.collapsed || ownedRects.length === 0) return area;
-  const needed = computeAreaBoundsForRects(ownedRects, {
-    ...(opts?.paddingTop !== undefined ? { paddingTop: opts.paddingTop } : {}),
-    ...(opts?.paddingRight !== undefined ? { paddingRight: opts.paddingRight } : {}),
-    ...(opts?.paddingBottom !== undefined ? { paddingBottom: opts.paddingBottom } : {}),
-    ...(opts?.paddingLeft !== undefined ? { paddingLeft: opts.paddingLeft } : {}),
-  });
-  if (!needed) return area;
-
-  const nextX = Math.min(area.x, needed.x);
-  const nextY = Math.min(area.y, needed.y);
-  const nextRight = Math.max(area.x + area.width, needed.x + needed.width);
-  const nextBottom = Math.max(area.y + area.height, needed.y + needed.height);
-  const nextWidth = Math.max(MIN_AREA_WIDTH, nextRight - nextX);
-  const nextHeight = Math.max(MIN_AREA_HEIGHT, nextBottom - nextY);
-  if (nextX === area.x && nextY === area.y && nextWidth === area.width && nextHeight === area.height) {
-    return area;
-  }
-  return { ...area, x: nextX, y: nextY, width: nextWidth, height: nextHeight };
-}
-
-/**
- * Resolve non-overlapping positions for all Areas when a specific Area (`anchorId`)
- * is created, dragged, resized, or expanded (moves `anchorId` out of others).
- */
-export function resolveAreaNonOverlap(
-  areas: readonly CanvasArea[],
-  anchorId: string,
-  gap = DEFAULT_AREA_GAP,
-): readonly CanvasArea[] {
-  const anchor = areas.find((a) => a.id === anchorId);
-  if (!anchor) return areas;
-
-  const others = areas.filter((a) => a.id !== anchorId).map(getEffectiveAreaRect);
-  const resolvedRect = resolveRectAgainstObstacles(getEffectiveAreaRect(anchor), others, gap);
-  if (resolvedRect.x === anchor.x && resolvedRect.y === anchor.y) {
-    return areas;
-  }
-  return areas.map((a) => (a.id === anchorId ? { ...a, x: resolvedRect.x, y: resolvedRect.y } : a));
-}
-
-/**
- * Resolve pairwise non-overlap across all Areas.
- * - `mode: 'push-anchor'` moves `anchorId` out of existing Areas (default for create/drag).
- * - `mode: 'push-others'` keeps `anchorId` fixed in place and pushes colliding Areas away (for expand/resize).
- * - When `anchorId` is omitted, resolves all Areas in order.
- */
-export function resolveAllAreasNonOverlap(
-  areas: readonly CanvasArea[],
-  opts?: {
-    readonly anchorId?: string;
-    readonly mode?: 'push-anchor' | 'push-others';
-    readonly gap?: number;
-  },
-): readonly CanvasArea[] {
-  if (areas.length < 2) return areas;
-  const gap = opts?.gap ?? DEFAULT_AREA_GAP;
-  const anchorId = opts?.anchorId;
-  const mode = opts?.mode ?? 'push-anchor';
-
-  if (anchorId && mode === 'push-anchor') {
-    return resolveAreaNonOverlap(areas, anchorId, gap);
-  }
-
-  const orderedIds =
-    anchorId && areas.some((a) => a.id === anchorId)
-      ? [anchorId, ...areas.filter((a) => a.id !== anchorId).map((a) => a.id)]
-      : areas.map((a) => a.id);
-
-  const byId = new Map<string, CanvasArea>(areas.map((a) => [a.id, a]));
-  const placedRects: CanvasRect[] = [];
-
-  for (const id of orderedIds) {
-    const area = byId.get(id)!;
-    const eff = getEffectiveAreaRect(area);
-    const resolved = resolveRectAgainstObstacles(eff, placedRects, gap);
-    if (resolved.x !== area.x || resolved.y !== area.y) {
-      byId.set(id, { ...area, x: resolved.x, y: resolved.y });
-    }
-    placedRects.push(resolved);
-  }
-
-  return areas.map((a) => byId.get(a.id)!);
-}
-
-/**
  * Push sibling nodes away from `anchorId` (and optionally away from `staticObstacles`)
  * in a single obstacle-aware pass so no two top-level nodes overlap or collide with static obstacles.
  */
@@ -460,180 +243,6 @@ export function resolveNodesNonOverlap(
     placedObstacles.push(resolved);
   }
   return out;
-}
-
-/**
- * Push nodes that do not belong to an Area (`node.areaId !== area.id`) out of overlapping Areas.
- * Hidden nodes inside a collapsed Area are left untouched.
- */
-export function resolveExternalNodesAgainstAreas(
-  nodes: readonly CanvasNodeBox[],
-  areas: readonly CanvasArea[],
-  gap = DEFAULT_NODE_GAP,
-): readonly CanvasNodeBox[] {
-  if (nodes.length === 0 || areas.length === 0) return nodes;
-  const collapsedAreaIds = new Set(areas.filter((a) => a.collapsed).map((a) => a.id));
-  const areaRects = areas.map((a) => ({ id: a.id, rect: getEffectiveAreaRect(a) }));
-
-  return nodes.map((node) => {
-    if (node.areaId !== null && collapsedAreaIds.has(node.areaId)) {
-      return node;
-    }
-    const obstacles = areaRects.filter((ar) => ar.id !== node.areaId).map((ar) => ar.rect);
-    const resolved = resolveRectAgainstObstacles(node.rect, obstacles, gap);
-    if (resolved.x === node.rect.x && resolved.y === node.rect.y) {
-      return node;
-    }
-    return { ...node, rect: resolved };
-  });
-}
-
-/**
- * Unified three-group non-overlap solver (AC-7):
- * (a) Area vs Area non-overlap (translating owned nodes when an Area shifts),
- * (b) External node vs non-owning Area avoidance (create/drag/resize/expand),
- * (c) Visible node vs visible node non-overlap (ignoring nodes hidden inside collapsed Areas).
- */
-export function resolveCanvasNonOverlap(
-  input: CanvasLayoutState,
-  opts?: {
-    readonly anchorAreaId?: string;
-    readonly areaOverlapMode?: 'push-anchor' | 'push-others';
-    readonly anchorNodeId?: string;
-    readonly areaGap?: number;
-    readonly nodeGap?: number;
-  },
-): CanvasLayoutDelta {
-  const areaGap = opts?.areaGap ?? DEFAULT_AREA_GAP;
-  const nodeGap = opts?.nodeGap ?? DEFAULT_NODE_GAP;
-
-  // Step (a): Resolve Area vs Area non-overlap
-  const resolvedAreas = resolveAllAreasNonOverlap(input.areas, {
-    ...(opts?.anchorAreaId !== undefined ? { anchorId: opts.anchorAreaId } : {}),
-    ...(opts?.areaOverlapMode !== undefined ? { mode: opts.areaOverlapMode } : {}),
-    gap: areaGap,
-  });
-
-  const origAreaById = new Map(input.areas.map((a) => [a.id, a]));
-  const areaShifts: Record<string, CanvasPoint> = {};
-  for (const nextArea of resolvedAreas) {
-    const prevArea = origAreaById.get(nextArea.id);
-    if (!prevArea) continue;
-    const dx = nextArea.x - prevArea.x;
-    const dy = nextArea.y - prevArea.y;
-    if (dx !== 0 || dy !== 0) {
-      areaShifts[nextArea.id] = { x: dx, y: dy };
-    }
-  }
-
-  // Translate nodes owned by any Area that shifted during Step (a)
-  const translatedNodes: CanvasNodeBox[] = input.nodes.map((node) => {
-    const shift = node.areaId ? areaShifts[node.areaId] : undefined;
-    if (!shift) return node;
-    return {
-      ...node,
-      rect: {
-        ...node.rect,
-        x: node.rect.x + shift.x,
-        y: node.rect.y + shift.y,
-      },
-    };
-  });
-
-  // Step (b) + (c): Resolve visible nodes against non-owning Areas and each other
-  const collapsedAreaIds = new Set(resolvedAreas.filter((a) => a.collapsed).map((a) => a.id));
-  const areaRectById = new Map(resolvedAreas.map((a) => [a.id, getEffectiveAreaRect(a)]));
-
-  const visibleIndices: number[] = [];
-  for (let i = 0; i < translatedNodes.length; i += 1) {
-    const n = translatedNodes[i]!;
-    if (n.areaId !== null && collapsedAreaIds.has(n.areaId)) continue;
-    visibleIndices.push(i);
-  }
-
-  // Order visible nodes: anchorNode first, or anchorArea's internal nodes first so external nodes yield to the Area
-  visibleIndices.sort((idxA, idxB) => {
-    const a = translatedNodes[idxA]!;
-    const b = translatedNodes[idxB]!;
-    if (opts?.anchorNodeId) {
-      if (a.id === opts.anchorNodeId && b.id !== opts.anchorNodeId) return -1;
-      if (b.id === opts.anchorNodeId && a.id !== opts.anchorNodeId) return 1;
-    }
-    if (opts?.anchorAreaId) {
-      const aOwned = a.areaId === opts.anchorAreaId;
-      const bOwned = b.areaId === opts.anchorAreaId;
-      if (aOwned && !bOwned) return -1;
-      if (bOwned && !aOwned) return 1;
-    }
-    return idxA - idxB;
-  });
-
-  const resolvedNodes = [...translatedNodes];
-  const placedVisibleRects: CanvasRect[] = [];
-
-  for (const idx of visibleIndices) {
-    const node = resolvedNodes[idx]!;
-    const obstacles: CanvasRect[] = [...placedVisibleRects];
-    for (const [areaId, rect] of areaRectById) {
-      if (areaId !== node.areaId) {
-        obstacles.push(rect);
-      }
-    }
-    const nextRect = resolveRectAgainstObstacles(node.rect, obstacles, nodeGap);
-    if (nextRect.x !== node.rect.x || nextRect.y !== node.rect.y) {
-      resolvedNodes[idx] = { ...node, rect: nextRect };
-    }
-    placedVisibleRects.push(nextRect);
-  }
-
-  return {
-    areas: resolvedAreas,
-    nodes: resolvedNodes,
-    areaShifts,
-  };
-}
-
-/**
- * Translate owned stickies and ink strokes (both Area-owned and owned-Work-owned)
- * according to net Area shifts.
- */
-export function translateSidecarItemsForAreaShifts(
-  sidecar: PlanCanvasSidecarState,
-  areaShifts: Readonly<Record<string, CanvasPoint>>,
-): PlanCanvasSidecarState {
-  const activeShiftIds = Object.keys(areaShifts).filter((id) => {
-    const s = areaShifts[id];
-    return s !== undefined && (s.x !== 0 || s.y !== 0);
-  });
-  if (activeShiftIds.length === 0) return sidecar;
-
-  const workToArea = new Map<string, string>();
-  for (const [workId, ov] of Object.entries(sidecar.workOverrides)) {
-    if (ov.areaId) workToArea.set(workId, ov.areaId);
-  }
-
-  const stickies = sidecar.stickies.map((s) => {
-    const shift = s.areaId ? areaShifts[s.areaId] : undefined;
-    if (!shift || (shift.x === 0 && shift.y === 0)) return s;
-    return { ...s, x: s.x + shift.x, y: s.y + shift.y };
-  });
-
-  const strokes = sidecar.strokes.map((st) => {
-    let shift: CanvasPoint | undefined;
-    if (st.ownerType === 'area' && st.ownerId) {
-      shift = areaShifts[st.ownerId];
-    } else if (st.ownerType === 'work' && st.ownerId) {
-      const areaId = workToArea.get(st.ownerId);
-      if (areaId) shift = areaShifts[areaId];
-    }
-    if (!shift || (shift.x === 0 && shift.y === 0)) return st;
-    return {
-      ...st,
-      points: st.points.map(([px, py]) => [px + shift.x, py + shift.y] as const),
-    };
-  });
-
-  return { ...sidecar, stickies, strokes };
 }
 
 /**
@@ -881,42 +490,24 @@ export function computeObstacleAvoidanceOrthogonalPath(opts: {
   return simplifyOrthogonalPoints([opts.start, ...gridPoints, opts.end]);
 }
 
-export interface InkOwnerMatch {
-  readonly ownerType: CanvasInkOwnerType;
-  readonly ownerId: string | null;
-}
-
 /**
  * Determine which container owns a freehand stroke start point:
- * expanded Work block > expanded Area > Global canvas.
+ * expanded Work block > Global canvas.
  */
 export function hitTestInkOwner(
   point: CanvasPoint,
-  areas: readonly CanvasArea[],
   workRects: readonly {
     readonly id: string;
     readonly rect: CanvasRect;
     readonly collapsed: boolean;
-    readonly areaId: string | null;
   }[],
 ): InkOwnerMatch {
-  const collapsedAreaIds = new Set(areas.filter((a) => a.collapsed).map((a) => a.id));
-
   for (let i = workRects.length - 1; i >= 0; i -= 1) {
     const w = workRects[i]!;
     if (w.collapsed) continue;
-    if (w.areaId && collapsedAreaIds.has(w.areaId)) continue;
     const r = w.rect;
     if (point.x >= r.x && point.x <= r.x + r.width && point.y >= r.y && point.y <= r.y + r.height) {
       return { ownerType: 'work', ownerId: w.id };
-    }
-  }
-
-  for (let i = areas.length - 1; i >= 0; i -= 1) {
-    const a = areas[i]!;
-    if (a.collapsed) continue;
-    if (point.x >= a.x && point.x <= a.x + a.width && point.y >= a.y && point.y <= a.y + a.height) {
-      return { ownerType: 'area', ownerId: a.id };
     }
   }
 

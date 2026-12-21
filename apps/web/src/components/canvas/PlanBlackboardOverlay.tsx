@@ -146,7 +146,6 @@ export function PlanBlackboardOverlay({
       readonly id: string;
       readonly rect: CanvasRect;
       readonly collapsed: boolean;
-      readonly areaId: string | null;
     }[] = [];
     for (const n of planNodes) {
       if (n.kind !== 'work') continue;
@@ -163,7 +162,6 @@ export function PlanBlackboardOverlay({
           height: ov?.height ?? sz.height,
         },
         collapsed: Boolean(ov?.collapsed),
-        areaId: ov?.areaId ?? null,
       });
     }
     return list;
@@ -174,11 +172,10 @@ export function PlanBlackboardOverlay({
       if (tool !== 'pen' || ev.button !== 0) return;
       ev.stopPropagation();
       const pt = clientToFlow(ev.clientX, ev.clientY);
-      const owner = hitTestInkOwner(pt, sidecar.areas, workRectList);
+      const owner = hitTestInkOwner(pt, workRectList);
       const initial: CanvasInkStroke = {
         id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        ownerType: owner.ownerType,
-        ownerId: owner.ownerId,
+        ...owner,
         color: penColor,
         points: [[pt.x, pt.y]],
       };
@@ -209,17 +206,12 @@ export function PlanBlackboardOverlay({
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
     },
-    [tool, clientToFlow, sidecar.areas, workRectList, penColor, onUpdateSidecar],
+    [tool, clientToFlow, workRectList, penColor, onUpdateSidecar],
   );
 
   const allStrokes = useMemo(
     () => (draftStroke ? [...sidecar.strokes, draftStroke] : sidecar.strokes),
     [sidecar.strokes, draftStroke],
-  );
-
-  const collapsedAreaIds = useMemo(
-    () => new Set(sidecar.areas.filter((a) => a.collapsed).map((a) => a.id)),
-    [sidecar.areas],
   );
 
   const svgOffset = 3000;
@@ -240,13 +232,6 @@ export function PlanBlackboardOverlay({
       <div className="bb-world-layer" style={{ transform: `translate(${vpX}px, ${vpY}px) scale(${zoom})` }}>
         <svg className="bb-ink-svg" viewBox="0 0 6000 6000" aria-hidden="true">
           <defs>
-            {sidecar.areas
-              .filter((a) => !a.collapsed)
-              .map((a) => (
-                <clipPath key={`clip-a-${a.id}`} id={`bb-clip-area-${a.id}`}>
-                  <rect x={a.x + svgOffset} y={a.y + svgOffset} width={a.width} height={a.height} rx={16} />
-                </clipPath>
-              ))}
             {workRectList
               .filter((w) => !w.collapsed)
               .map((w) => (
@@ -264,13 +249,9 @@ export function PlanBlackboardOverlay({
           {allStrokes.map((stroke) => {
             if (stroke.points.length < 2) return null;
             let clipUrl: string | undefined;
-            if (stroke.ownerType === 'area' && stroke.ownerId) {
-              if (collapsedAreaIds.has(stroke.ownerId)) return null;
-              clipUrl = `url(#bb-clip-area-${stroke.ownerId})`;
-            } else if (stroke.ownerType === 'work' && stroke.ownerId) {
+            if (stroke.ownerType === 'work' && stroke.ownerId) {
               const workInfo = workRectList.find((w) => w.id === stroke.ownerId);
               if (!workInfo || workInfo.collapsed) return null;
-              if (workInfo.areaId && collapsedAreaIds.has(workInfo.areaId)) return null;
               clipUrl = `url(#bb-clip-work-${stroke.ownerId})`;
             }
             const isHighlighter = stroke.color === '#e3b341';
@@ -323,7 +304,7 @@ export function PlanBlackboardOverlay({
           type="button"
           className={`bb-dock-btn ${tool === 'pen' ? 'active' : ''}`}
           data-testid="bb-tool-pen"
-          title="自由画笔 · 自动归属 Area/Global (E · Ctrl+Z 撤回)"
+          title="自由画笔 · 自动归属工作卡/全局 (E · Ctrl+Z 撤回)"
           aria-label="画笔工具 (E)"
           onClick={() => onChangeTool('pen')}
         >

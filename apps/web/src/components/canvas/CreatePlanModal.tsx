@@ -289,7 +289,7 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                   setSettings((prev) => ({ ...prev, branchAssist: e.target.value as AssistMode }))
                 }
               >
-                <option value="propose">propose（灰卡建议）</option>
+                <option value="propose">propose（草稿预览建议）</option>
                 <option value="auto">auto（自动拉起）</option>
                 <option value="off">off（关闭）</option>
               </select>
@@ -302,7 +302,7 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                   setSettings((prev) => ({ ...prev, joinAssist: e.target.value as AssistMode }))
                 }
               >
-                <option value="propose">propose（灰卡建议）</option>
+                <option value="propose">propose（草稿预览建议）</option>
                 <option value="auto">auto（自动挂载）</option>
                 <option value="off">off（关闭）</option>
               </select>

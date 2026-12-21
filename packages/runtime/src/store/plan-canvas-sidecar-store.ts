@@ -1,6 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import type { PlanCanvasSidecarState, PlanId, Result, StudioError } from '@nan-studio/protocol';
+import type {
+  CanvasInkStroke,
+  CanvasStickyNote,
+  CanvasWorkBoxOverride,
+  PlanCanvasSidecarState,
+  PlanId,
+  Result,
+  StudioError,
+} from '@nan-studio/protocol';
 import { err, makeError, ok } from '@nan-studio/protocol';
 
 function encodeSidecarFileName(planId: string): string {
@@ -12,11 +20,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isValidSidecarSnapshot(value: unknown): value is PlanCanvasSidecarState {
+function isValidSidecarSnapshot(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) return false;
   return (
     value['schemaVersion'] === 1 &&
-    Array.isArray(value['areas']) &&
     Array.isArray(value['stickies']) &&
     Array.isArray(value['strokes']) &&
     isPlainRecord(value['workOverrides'])
@@ -24,7 +31,48 @@ function isValidSidecarSnapshot(value: unknown): value is PlanCanvasSidecarState
 }
 
 /**
- * File-backed atomic store for Plan Canvas sidecar state (`Area`, `StickyNote`,
+ * Normalize a persisted sidecar snapshot, silently stripping legacy `areas` / `areaId`
+ * fields and downgrading legacy `area`-owned strokes to `global` for backward compatibility.
+ */
+function normalizeSidecarSnapshot(raw: Record<string, unknown>): PlanCanvasSidecarState {
+  const rawStickies = raw['stickies'] as readonly unknown[];
+  const stickies: CanvasStickyNote[] = rawStickies.filter(isPlainRecord).map((s) => {
+    const { areaId: _legacyAreaId, ...rest } = s;
+    return rest as unknown as CanvasStickyNote;
+  });
+
+  const rawStrokes = raw['strokes'] as readonly unknown[];
+  const strokes: CanvasInkStroke[] = rawStrokes.filter(isPlainRecord).map((st) => {
+    if (st['ownerType'] === 'area') {
+      return {
+        id: String(st['id'] ?? ''),
+        ownerType: 'global',
+        ownerId: null,
+        color: String(st['color'] ?? ''),
+        points: (Array.isArray(st['points']) ? st['points'] : []) as readonly (readonly [number, number])[],
+      };
+    }
+    return st as unknown as CanvasInkStroke;
+  });
+
+  const rawOverrides = raw['workOverrides'] as Record<string, unknown>;
+  const workOverrides: Record<string, CanvasWorkBoxOverride> = {};
+  for (const [workId, ov] of Object.entries(rawOverrides)) {
+    if (!isPlainRecord(ov)) continue;
+    const { areaId: _legacyAreaId, ...rest } = ov;
+    workOverrides[workId] = rest as unknown as CanvasWorkBoxOverride;
+  }
+
+  return {
+    schemaVersion: 1,
+    stickies,
+    strokes,
+    workOverrides,
+  };
+}
+
+/**
+ * File-backed atomic store for Plan Canvas sidecar state (`StickyNote`,
  * `ScopedInkStroke`, `WorkOverrides`) under `<runtimeDir>/plan-canvas-sidecars/`.
  * Kept outside SQLite event streams and FlowIR to avoid polluting execution history.
  */
@@ -52,7 +100,7 @@ export class FsPlanCanvasSidecarStore {
       if (!isValidSidecarSnapshot(parsed)) {
         return err(makeError('STORE_UNAVAILABLE', `Corrupted plan canvas sidecar snapshot for "${planId}"`));
       }
-      return ok(parsed);
+      return ok(normalizeSidecarSnapshot(parsed));
     } catch (cause) {
       return err(
         makeError(

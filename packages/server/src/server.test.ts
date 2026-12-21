@@ -1796,9 +1796,6 @@ permission: read_only
       },
       body: JSON.stringify({
         schemaVersion: 2,
-        areas: [
-          { id: '', title: 'bad', color: 'neon', x: 0, y: 0, width: -10, height: 10, collapsed: false },
-        ],
         stickies: [],
         strokes: [],
         workOverrides: {},
@@ -1807,6 +1804,83 @@ permission: read_only
     expect(invalidPut.status).toBe(400);
     const invalidBody = (await invalidPut.json()) as { error: { code: string } };
     expect(invalidBody.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+
+    // Legacy payload containing areas / areaId / area-owned strokes is silently normalized
+    const legacyPut = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${started1.value.info.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        areas: [
+          {
+            id: 'area-legacy',
+            title: 'Legacy',
+            color: 'blue',
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+            collapsed: false,
+          },
+        ],
+        stickies: [
+          {
+            id: 'sticky-legacy',
+            areaId: 'area-legacy',
+            x: 40,
+            y: 50,
+            width: 200,
+            height: 120,
+            color: 'yellow',
+            tag: 'legacy',
+            text: 'Preserved',
+          },
+        ],
+        strokes: [
+          {
+            id: 'stroke-legacy',
+            ownerType: 'area',
+            ownerId: 'area-legacy',
+            color: '#2563eb',
+            points: [[10, 20]],
+          },
+        ],
+        workOverrides: {
+          'node-1': { width: 300, height: 190, collapsed: false, areaId: 'area-legacy' },
+        },
+      }),
+    });
+    expect(legacyPut.status).toBe(200);
+    expect(await legacyPut.json()).toEqual({
+      schemaVersion: 1,
+      stickies: [
+        {
+          id: 'sticky-legacy',
+          x: 40,
+          y: 50,
+          width: 200,
+          height: 120,
+          color: 'yellow',
+          tag: 'legacy',
+          text: 'Preserved',
+        },
+      ],
+      strokes: [
+        {
+          id: 'stroke-legacy',
+          ownerType: 'global',
+          ownerId: null,
+          color: '#2563eb',
+          points: [[10, 20]],
+        },
+      ],
+      workOverrides: {
+        'node-1': { width: 300, height: 190, collapsed: false },
+      },
+    });
 
     // Agent credential cannot mutate canvas sidecar -> 403 FORBIDDEN
     const agentEnv = started1.value.engine.host.ports.credentials.issue({
@@ -1830,22 +1904,9 @@ permission: read_only
     // Valid PUT persists full PlanCanvasSidecarState
     const savedState: PlanCanvasSidecarState = {
       schemaVersion: 1,
-      areas: [
-        {
-          id: 'area-main',
-          title: 'Backend Area',
-          color: 'amber',
-          x: 120,
-          y: 80,
-          width: 480,
-          height: 360,
-          collapsed: false,
-        },
-      ],
       stickies: [
         {
           id: 'sticky-main',
-          areaId: 'area-main',
           x: 150,
           y: 140,
           width: 240,
@@ -1868,7 +1929,7 @@ permission: read_only
         },
       ],
       workOverrides: {
-        'node-1': { width: 300, height: 190, collapsed: false, areaId: 'area-main' },
+        'node-1': { width: 300, height: 190, collapsed: false },
       },
     };
 

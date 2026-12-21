@@ -1,4 +1,4 @@
-import type { FlowEdge, FlowNode, NodeId, WorkState } from '@nan-studio/protocol';
+import type { FlowDocument, FlowEdge, FlowNode, NodeId, WorkState } from '@nan-studio/protocol';
 
 export type CompactStageStatus = 'done' | 'running' | 'gate' | 'rejected' | 'conflict' | 'pending';
 
@@ -37,18 +37,30 @@ function mapNodeStatus(work: WorkState, nodeId: NodeId, nodeKind: FlowNode['kind
   }
 }
 
-/**
- * Project a Work's FlowIR + live node states into a compact stage flow model:
- * - Groups parallel fan-out branches into stacked `parallel` blocks (`并行 ×N`).
- * - Separates completed older history into `historyItems` so cards focus on the active tail.
- */
-export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): CompactStageFlowModel {
-  const nodes = work.plan.nodes.filter((n) => n.kind !== 'start' && n.kind !== 'end');
+interface StageGraphNodeLike {
+  readonly id: string;
+  readonly kind: FlowNode['kind'];
+  readonly name?: string;
+}
+
+interface StageGraphEdgeLike {
+  readonly from: string;
+  readonly to: string;
+  readonly back?: unknown;
+}
+
+function buildCompactStageFlowFromGraph<TNode extends StageGraphNodeLike>(
+  nodesInput: readonly TNode[],
+  edgesInput: readonly StageGraphEdgeLike[],
+  resolveStatus: (node: TNode) => CompactStageStatus,
+  maxTailItems = 3,
+): CompactStageFlowModel {
+  const nodes = nodesInput.filter((n) => n.kind !== 'start' && n.kind !== 'end');
   if (nodes.length === 0) {
     return { historyItems: [], activeItems: [] };
   }
 
-  const nodeById = new Map<string, FlowNode>(nodes.map((n) => [n.id, n]));
+  const nodeById = new Map<string, TNode>(nodes.map((n) => [n.id, n]));
   const outgoing = new Map<string, string[]>();
   const incomingCount = new Map<string, number>();
 
@@ -56,7 +68,7 @@ export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): Compac
     outgoing.set(n.id, []);
     incomingCount.set(n.id, 0);
   }
-  for (const edge of work.plan.edges as readonly FlowEdge[]) {
+  for (const edge of edgesInput) {
     if (edge.back) continue;
     if (!nodeById.has(edge.from) || !nodeById.has(edge.to)) continue;
     outgoing.get(edge.from)!.push(edge.to);
@@ -102,7 +114,7 @@ export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): Compac
     }
   }
 
-  const buckets = new Map<number, FlowNode[]>();
+  const buckets = new Map<number, TNode[]>();
   for (const n of nodes) {
     if (n.kind === 'fork' || n.kind === 'join') continue;
     const d = depth.get(n.id) ?? 0;
@@ -123,7 +135,7 @@ export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): Compac
         step: {
           id: n.id,
           label: n.name ?? n.id,
-          status: mapNodeStatus(work, n.id, n.kind),
+          status: resolveStatus(n),
         },
       });
     } else if (bucket.length > 1) {
@@ -133,7 +145,7 @@ export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): Compac
         branches: bucket.map((n) => ({
           id: n.id,
           label: n.name ?? n.id,
-          status: mapNodeStatus(work, n.id, n.kind),
+          status: resolveStatus(n),
         })),
       });
     }
@@ -158,4 +170,29 @@ export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): Compac
     historyItems: items.slice(0, splitIdx),
     activeItems: items.slice(splitIdx),
   };
+}
+
+/**
+ * Project a Work's FlowIR + live node states into a compact stage flow model:
+ * - Groups parallel fan-out branches into stacked `parallel` blocks (`并行 ×N`).
+ * - Separates completed older history into `historyItems` so cards focus on the active tail.
+ */
+export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): CompactStageFlowModel {
+  return buildCompactStageFlowFromGraph(
+    work.plan.nodes,
+    work.plan.edges as readonly FlowEdge[],
+    (node) => mapNodeStatus(work, node.id, node.kind),
+    maxTailItems,
+  );
+}
+
+/**
+ * Project a FlowDocument blueprint (e.g. a draft preview work node with flowId but no workId)
+ * into the same CompactStageFlowModel structure with all stages marked `pending`.
+ */
+export function buildCompactStageFlowFromFlowDoc(
+  doc: Pick<FlowDocument, 'nodes' | 'edges'>,
+  maxTailItems = 3,
+): CompactStageFlowModel {
+  return buildCompactStageFlowFromGraph(doc.nodes, doc.edges, () => 'pending', maxTailItems);
 }

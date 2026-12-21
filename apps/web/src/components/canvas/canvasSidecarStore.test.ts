@@ -1,90 +1,124 @@
-import { createEmptyCanvasSidecar, ok, type PlanId, rectsOverlap } from '@nan-studio/protocol';
+import { createEmptyCanvasSidecar, ok, type PlanCanvasSidecarState, type PlanId } from '@nan-studio/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  addAreaInSidecar,
   addStickyInSidecar,
   addStrokeInSidecar,
-  assignSelectionToAreaInSidecar,
   buildAssistantBriefFromSelection,
+  deleteSidecarItems,
   loadPlanCanvasSidecarFromServer,
-  moveAreaInSidecar,
   type PlanCanvasSidecarClient,
-  packSelectionIntoAreaInSidecar,
   savePlanCanvasSidecarToServer,
-  toggleAreaCollapseInSidecar,
 } from './canvasSidecarStore.js';
 
 describe('canvasSidecarStore', () => {
-  it('enforces non-overlapping Areas on creation and drag while moving owned stickies and strokes', () => {
+  it('adds and deletes stickies and ink strokes without area dependencies', () => {
     let s = createEmptyCanvasSidecar();
-    s = addAreaInSidecar(s, { id: 'a1', title: '脑暴区', x: 0, y: 0, width: 300, height: 240 });
-    s = addAreaInSidecar(s, { id: 'a2', title: '开发区', x: 50, y: 50, width: 300, height: 240 });
-
-    const a1 = s.areas.find((a) => a.id === 'a1')!;
-    const a2 = s.areas.find((a) => a.id === 'a2')!;
-    expect(rectsOverlap(a1, a2, 20)).toBe(false);
-
     s = addStickyInSidecar(s, { id: 's1', x: 40, y: 40, text: '先和策划对齐' });
-    expect(s.stickies[0]?.areaId).toBe('a1');
+    expect(s.stickies).toHaveLength(1);
     expect(s.stickies[0]?.tag).toBe('');
 
     s = addStrokeInSidecar(s, {
       id: 'st1',
-      ownerType: 'area',
-      ownerId: 'a1',
+      ownerType: 'global',
+      ownerId: null,
       color: '#f85149',
       points: [
         [20, 20],
         [60, 60],
       ],
     });
+    expect(s.strokes).toHaveLength(1);
 
-    const moved = moveAreaInSidecar(s, 'a1', -100, -50);
-    expect(moved.dx).toBe(-100);
-    expect(moved.dy).toBe(-50);
-    expect(moved.sidecar.stickies[0]?.x).toBe(-60);
-    expect(moved.sidecar.strokes[0]?.points[0]).toEqual([-80, -30]);
-
-    const collapsed = toggleAreaCollapseInSidecar(moved.sidecar, 'a1');
-    expect(collapsed.areas.find((a) => a.id === 'a1')?.collapsed).toBe(true);
+    const afterDelete = deleteSidecarItems(s, ['s1', 'st1']);
+    expect(afterDelete.stickies).toHaveLength(0);
+    expect(afterDelete.strokes).toHaveLength(0);
   });
 
-  it('packs selected works and stickies into a new Area and assigns items into an existing Area', () => {
-    let s = createEmptyCanvasSidecar();
-    s = addStickyInSidecar(s, { id: 's1', x: 100, y: 100, text: '便签 1' });
-    s = packSelectionIntoAreaInSidecar(s, {
-      areaId: 'a-pack',
-      title: '打包区',
-      selectedWorkIds: ['w1'],
-      selectedStickyIds: ['s1'],
-      workRectsById: { w1: { x: 350, y: 120, width: 260, height: 140 } },
-    });
+  it('silently ignores legacy areas/areaId and downgrades area strokes to global on load', async () => {
+    const legacyPayload = {
+      schemaVersion: 1,
+      areas: [
+        { id: 'a1', title: '旧区域', color: 'blue', x: 0, y: 0, width: 300, height: 200, collapsed: false },
+      ],
+      stickies: [
+        {
+          id: 's1',
+          areaId: 'a1',
+          x: 10,
+          y: 10,
+          width: 210,
+          height: 88,
+          color: 'yellow',
+          tag: '',
+          text: '保留便签',
+        },
+      ],
+      strokes: [
+        {
+          id: 'st-area',
+          ownerType: 'area',
+          ownerId: 'a1',
+          color: '#f85149',
+          points: [
+            [10, 10],
+            [20, 20],
+          ],
+        },
+        {
+          id: 'st-work',
+          ownerType: 'work',
+          ownerId: 'w1',
+          color: '#58a6ff',
+          points: [
+            [5, 5],
+            [15, 15],
+          ],
+        },
+      ],
+      workOverrides: { w1: { areaId: 'a1', width: 320, collapsed: true } },
+    } as unknown as PlanCanvasSidecarState;
 
-    const packedArea = s.areas.find((a) => a.id === 'a-pack');
-    expect(packedArea).toBeDefined();
-    expect(s.stickies.find((st) => st.id === 's1')?.areaId).toBe('a-pack');
-    expect(s.workOverrides['w1']?.areaId).toBe('a-pack');
+    const mockClient: PlanCanvasSidecarClient = {
+      getPlanCanvasSidecar: vi.fn(async () => ok(legacyPayload)),
+      savePlanCanvasSidecar: vi.fn(async (_id: PlanId, st) => ok(st)),
+    };
 
-    s = addStickyInSidecar(s, { id: 's2', x: 750, y: 380, text: '便签 2' });
-    s = assignSelectionToAreaInSidecar(s, {
-      areaId: 'a-pack',
-      selectedWorkIds: [],
-      selectedStickyIds: ['s2'],
-      workRectsById: { w1: { x: 350, y: 120, width: 260, height: 140 } },
-    });
-
-    const expanded = s.areas.find((a) => a.id === 'a-pack')!;
-    expect(s.stickies.find((st) => st.id === 's2')?.areaId).toBe('a-pack');
-    expect(expanded.x + expanded.width).toBeGreaterThanOrEqual(750 + 210);
-    expect(expanded.y + expanded.height).toBeGreaterThanOrEqual(380 + 88);
+    const loaded = await loadPlanCanvasSidecarFromServer(mockClient, 'plan_legacy');
+    expect('areas' in loaded).toBe(false);
+    expect(loaded.stickies).toHaveLength(1);
+    expect(loaded.stickies[0]).not.toHaveProperty('areaId');
+    expect(loaded.stickies[0]?.text).toBe('保留便签');
+    expect(loaded.strokes).toEqual([
+      {
+        id: 'st-area',
+        ownerType: 'global',
+        ownerId: null,
+        color: '#f85149',
+        points: [
+          [10, 10],
+          [20, 20],
+        ],
+      },
+      {
+        id: 'st-work',
+        ownerType: 'work',
+        ownerId: 'w1',
+        color: '#58a6ff',
+        points: [
+          [5, 5],
+          [15, 15],
+        ],
+      },
+    ]);
+    expect(loaded.workOverrides['w1']).toEqual({ width: 320, collapsed: true });
   });
 
   it('loads and saves sidecar via server client with safe fallback', async () => {
-    const remoteState = addAreaInSidecar(createEmptyCanvasSidecar(), {
-      id: 'remote-a1',
-      title: '服务端区域',
+    const remoteState = addStickyInSidecar(createEmptyCanvasSidecar(), {
+      id: 'remote-s1',
       x: 20,
       y: 20,
+      text: '服务端便签',
     });
     const mockClient: PlanCanvasSidecarClient = {
       getPlanCanvasSidecar: vi.fn(async () => ok(remoteState)),
@@ -92,31 +126,18 @@ describe('canvasSidecarStore', () => {
     };
 
     const loaded = await loadPlanCanvasSidecarFromServer(mockClient, 'plan_1');
-    expect(loaded.areas).toHaveLength(1);
-    expect(loaded.areas[0]?.id).toBe('remote-a1');
+    expect(loaded.stickies).toHaveLength(1);
+    expect(loaded.stickies[0]?.id).toBe('remote-s1');
 
     await savePlanCanvasSidecarToServer(mockClient, 'plan_1', loaded);
     expect(mockClient.savePlanCanvasSidecar).toHaveBeenCalledTimes(1);
   });
 
-  it('builds a structured assistant brief from selected stickies and areas', () => {
+  it('builds a structured assistant brief from selected stickies and nodes', () => {
     const brief = buildAssistantBriefFromSelection({
-      selectedAreas: [
-        {
-          id: 'a1',
-          title: 'v0.2 规划',
-          color: 'blue',
-          x: 0,
-          y: 0,
-          width: 300,
-          height: 200,
-          collapsed: false,
-        },
-      ],
       selectedStickies: [
         {
           id: 's1',
-          areaId: 'a1',
           x: 10,
           y: 10,
           width: 200,
@@ -128,7 +149,6 @@ describe('canvasSidecarStore', () => {
       ],
       selectedNodes: [],
     });
-    expect(brief).toContain('v0.2 规划');
     expect(brief).toContain('先做 Token 统计');
     expect(brief).toContain('propose_branch');
   });

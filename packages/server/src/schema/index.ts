@@ -1,5 +1,6 @@
 import type {
   AnyCommand,
+  CanvasInkStroke,
   CanvasWorkBoxOverride,
   ConfigKind,
   FederatedCommand,
@@ -339,23 +340,9 @@ export const cliAssetImportBodySchema = z
   })
   .readonly();
 
-export const canvasAreaSchema = z
-  .object({
-    id: z.string().min(1),
-    title: z.string(),
-    color: z.enum(['blue', 'purple', 'amber']),
-    x: z.number().finite(),
-    y: z.number().finite(),
-    width: z.number().finite().nonnegative(),
-    height: z.number().finite().nonnegative(),
-    collapsed: z.boolean(),
-  })
-  .readonly();
-
 export const canvasStickyNoteSchema = z
   .object({
     id: z.string().min(1),
-    areaId: z.string().min(1).nullable(),
     x: z.number().finite(),
     y: z.number().finite(),
     width: z.number().finite().nonnegative(),
@@ -367,21 +354,47 @@ export const canvasStickyNoteSchema = z
   .readonly();
 
 export const canvasInkStrokeSchema = z
-  .object({
-    id: z.string().min(1),
-    ownerType: z.enum(['global', 'area', 'work']),
-    ownerId: z.string().min(1).nullable(),
-    color: z.string().min(1),
-    points: z.array(z.tuple([z.number().finite(), z.number().finite()]).readonly()).readonly(),
-  })
-  .readonly();
+  .discriminatedUnion('ownerType', [
+    z.object({
+      id: z.string().min(1),
+      ownerType: z.literal('global'),
+      ownerId: z.null(),
+      color: z.string().min(1),
+      points: z.array(z.tuple([z.number().finite(), z.number().finite()]).readonly()).readonly(),
+    }),
+    z.object({
+      id: z.string().min(1),
+      ownerType: z.literal('work'),
+      ownerId: z.string().min(1),
+      color: z.string().min(1),
+      points: z.array(z.tuple([z.number().finite(), z.number().finite()]).readonly()).readonly(),
+    }),
+    z.object({
+      id: z.string().min(1),
+      ownerType: z.literal('area'),
+      ownerId: z.string().min(1).nullable(),
+      color: z.string().min(1),
+      points: z.array(z.tuple([z.number().finite(), z.number().finite()]).readonly()).readonly(),
+    }),
+  ])
+  .transform((v): CanvasInkStroke => {
+    if (v.ownerType === 'area') {
+      return {
+        id: v.id,
+        ownerType: 'global',
+        ownerId: null,
+        color: v.color,
+        points: v.points,
+      };
+    }
+    return v;
+  });
 
 export const canvasWorkBoxOverrideSchema = z
   .object({
     width: z.number().finite().nonnegative().optional(),
     height: z.number().finite().nonnegative().optional(),
     collapsed: z.boolean().optional(),
-    areaId: z.string().min(1).nullable().optional(),
   })
   .readonly()
   .transform(
@@ -389,14 +402,12 @@ export const canvasWorkBoxOverrideSchema = z
       ...(v.width !== undefined ? { width: v.width } : {}),
       ...(v.height !== undefined ? { height: v.height } : {}),
       ...(v.collapsed !== undefined ? { collapsed: v.collapsed } : {}),
-      ...(v.areaId !== undefined ? { areaId: v.areaId } : {}),
     }),
   );
 
 export const planCanvasSidecarStateSchema = z
   .object({
     schemaVersion: z.literal(1),
-    areas: z.array(canvasAreaSchema).readonly(),
     stickies: z.array(canvasStickyNoteSchema).readonly(),
     strokes: z.array(canvasInkStrokeSchema).readonly(),
     workOverrides: z.record(z.string().min(1), canvasWorkBoxOverrideSchema).readonly(),

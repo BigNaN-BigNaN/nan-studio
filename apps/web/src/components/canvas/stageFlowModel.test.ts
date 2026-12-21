@@ -1,6 +1,13 @@
-import { asNodeId, asWorkId, asWorkspaceId, type WorkState } from '@nan-studio/protocol';
+import {
+  asAgentRef,
+  asNodeId,
+  asWorkId,
+  asWorkspaceId,
+  type FlowDocument,
+  type WorkState,
+} from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { buildCompactStageFlow } from './stageFlowModel.js';
+import { buildCompactStageFlow, buildCompactStageFlowFromFlowDoc } from './stageFlowModel.js';
 
 function makeWork(): WorkState {
   const nStart = asNodeId('start');
@@ -58,5 +65,88 @@ describe('buildCompactStageFlow', () => {
       expect(parallel.branches[0]?.status).toBe('done');
       expect(parallel.branches[1]?.status).toBe('running');
     }
+  });
+});
+
+describe('buildCompactStageFlowFromFlowDoc', () => {
+  it('builds pending stage flow with parallel branches from FlowDocument blueprint', () => {
+    const nStart = asNodeId('start');
+    const nPlan = asNodeId('plan');
+    const nFork = asNodeId('fork');
+    const nCore = asNodeId('impl_core');
+    const nWeb = asNodeId('impl_web');
+    const nJoin = asNodeId('join');
+    const nGate = asNodeId('gate');
+    const nEnd = asNodeId('end');
+    const doc: Pick<FlowDocument, 'nodes' | 'edges'> = {
+      nodes: [
+        { id: nStart, kind: 'start', name: '开始' },
+        {
+          id: nPlan,
+          kind: 'task',
+          name: '需求拆解',
+          executor: { kind: 'agent', agentRef: asAgentRef('planner'), prompt: { template: 'plan' } },
+        },
+        { id: nFork, kind: 'fork', name: '分叉' },
+        {
+          id: nCore,
+          kind: 'task',
+          name: '核心实现',
+          executor: { kind: 'agent', agentRef: asAgentRef('dev'), prompt: { template: 'core' } },
+        },
+        {
+          id: nWeb,
+          kind: 'task',
+          name: 'Web 适配',
+          executor: { kind: 'agent', agentRef: asAgentRef('web'), prompt: { template: 'web' } },
+        },
+        { id: nJoin, kind: 'join', name: '汇合' },
+        { id: nGate, kind: 'gate', name: '人工验收' },
+        { id: nEnd, kind: 'end', name: '结束' },
+      ],
+      edges: [
+        { from: nStart, to: nPlan },
+        { from: nPlan, to: nFork },
+        { from: nFork, to: nCore },
+        { from: nFork, to: nWeb },
+        { from: nCore, to: nJoin },
+        { from: nWeb, to: nJoin },
+        { from: nJoin, to: nGate },
+        { from: nGate, to: nEnd },
+      ],
+    };
+
+    const model = buildCompactStageFlowFromFlowDoc(doc);
+    expect(model.historyItems).toHaveLength(0);
+    expect(model.activeItems).toHaveLength(3);
+    expect(model.activeItems[0]).toEqual({
+      kind: 'step',
+      step: { id: nPlan, label: '需求拆解', status: 'pending' },
+    });
+    const parallel = model.activeItems[1];
+    expect(parallel?.kind).toBe('parallel');
+    if (parallel?.kind === 'parallel') {
+      expect(parallel.branches).toEqual([
+        { id: nCore, label: '核心实现', status: 'pending' },
+        { id: nWeb, label: 'Web 适配', status: 'pending' },
+      ]);
+    }
+    expect(model.activeItems[2]).toEqual({
+      kind: 'step',
+      step: { id: nGate, label: '人工验收', status: 'pending' },
+    });
+  });
+
+  it('returns empty stage flow when FlowDocument has only start and end nodes', () => {
+    const nStart = asNodeId('start');
+    const nEnd = asNodeId('end');
+    const model = buildCompactStageFlowFromFlowDoc({
+      nodes: [
+        { id: nStart, kind: 'start', name: '开始' },
+        { id: nEnd, kind: 'end', name: '结束' },
+      ],
+      edges: [{ from: nStart, to: nEnd }],
+    });
+    expect(model).toEqual({ historyItems: [], activeItems: [] });
   });
 });

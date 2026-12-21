@@ -43,7 +43,6 @@ export type ContextTargetInfo =
   | { readonly kind: 'flow-pane'; readonly editable: boolean }
   | { readonly kind: 'flow-node'; readonly nodeId: string; readonly editable: boolean }
   | { readonly kind: 'flow-edge'; readonly edgeId: string; readonly editable: boolean }
-  | { readonly kind: 'bb-area'; readonly areaId: string }
   | { readonly kind: 'bb-sticky'; readonly stickyId: string }
   | { readonly kind: 'global' };
 
@@ -181,10 +180,6 @@ export function resolveContextTarget(el: ContextTargetElement | null): ContextTa
   if (cmType === 'plan-node') {
     const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
     if (nodeId) return { kind: 'plan-node', nodeId };
-  }
-  if (cmType === 'bb-area') {
-    const areaId = marker.getAttribute('data-area-id') ?? cmId;
-    if (areaId) return { kind: 'bb-area', areaId };
   }
   if (cmType === 'bb-sticky') {
     const stickyId = marker.getAttribute('data-sticky-id') ?? cmId;

@@ -1,7 +1,6 @@
 import type {
   AnyCommand,
   Attachment,
-  CanvasArea,
   CanvasIsolation,
   DecisionChainItem,
   FlowDocument,
@@ -251,14 +250,9 @@ export function RuntimeCanvasShell() {
     readonly layout: () => void;
     readonly fitView: () => void;
     readonly addStickyAtClient?: (clientX?: number, clientY?: number) => void;
-    readonly addAreaAtClient?: (clientX?: number, clientY?: number) => void;
     readonly undoBlackboard?: () => void;
-    readonly packSelectionIntoArea?: (extraNodeId?: string) => void;
-    readonly assignSelectionToArea?: (areaId: string, extraNodeId?: string) => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
-    readonly toggleAreaCollapse?: (areaId: string) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
-    readonly getSidecarAreas?: () => readonly CanvasArea[];
   } | null>(null);
   const autoFocusedGatePlanIdsRef = useRef<Set<string>>(new Set());
   const bubbleCardRef = useRef<HTMLElement | null>(null);
@@ -650,10 +644,6 @@ export function RuntimeCanvasShell() {
       activePlan.scope.kind === 'workspace' ? activePlan.scope.workspaceId : activePlan.defaultWorkspaceId;
     return wsId ? (config.workspaces.find((w) => w.id === wsId) ?? null) : null;
   }, [activePlan, config]);
-
-  const effectiveManualDrag = Boolean(
-    activePlan?.settings.manualDrag ?? boundWorkspace?.canvas?.manualDrag ?? false,
-  );
 
   useEffect(() => {
     if (!activePlan || !pendingAutoSelectRef.current) return;
@@ -1444,12 +1434,6 @@ export function RuntimeCanvasShell() {
         },
         {
           kind: 'item',
-          id: 'plan-pane-add-area',
-          label: '在此处新建 Area',
-          onSelect: () => canvasActionsRef.current?.addAreaAtClient?.(req.clientX, req.clientY),
-        },
-        {
-          kind: 'item',
           id: 'plan-pane-undo-bb',
           label: '撤回黑板操作 (Ctrl+Z)',
           onSelect: () => canvasActionsRef.current?.undoBlackboard?.(),
@@ -1547,18 +1531,6 @@ export function RuntimeCanvasShell() {
           id: 'plan-pane-fit',
           label: '适应画布',
           onSelect: () => canvasActionsRef.current?.fitView(),
-        },
-        {
-          kind: 'item',
-          id: 'plan-pane-toggle-manual',
-          label: effectiveManualDrag ? '切换为 ELK 自动布局' : '切换为手拉模式',
-          onSelect: () => {
-            void runPlanCommand({
-              type: 'plan.set_settings',
-              planId: activePlan.id,
-              settings: { manualDrag: !effectiveManualDrag },
-            });
-          },
         },
       );
       if (archivedNodesCount > 0) {
@@ -1795,95 +1767,16 @@ export function RuntimeCanvasShell() {
           },
         });
       }
-      if (node.kind === 'work') {
-        const areas = canvasActionsRef.current?.getSidecarAreas?.() ?? [];
-        items.push({ kind: 'separator', id: 'plan-node-area-sep' });
-        items.push({
-          kind: 'item',
-          id: 'plan-node-pack-area',
-          label: '打成新 Area',
-          onSelect: () => canvasActionsRef.current?.packSelectionIntoArea?.(node.id),
-        });
-        if (areas.length > 0) {
-          items.push({
-            kind: 'submenu',
-            id: 'plan-node-assign-area',
-            label: '划入已有 Area',
-            children: areas.map((a) => ({
-              kind: 'item',
-              id: `plan-node-assign-area-${a.id}`,
-              label: a.title,
-              onSelect: () => canvasActionsRef.current?.assignSelectionToArea?.(a.id, node.id),
-            })),
-          });
-        }
-      }
       return items;
-    }
-
-    if (req.target.kind === 'bb-area') {
-      const { areaId } = req.target;
-      const areas = canvasActionsRef.current?.getSidecarAreas?.() ?? [];
-      const area = areas.find((a) => a.id === areaId);
-      return [
-        {
-          kind: 'item',
-          id: 'bb-area-toggle-collapse',
-          label: area?.collapsed ? '展开 Area' : '折叠 Area',
-          onSelect: () => canvasActionsRef.current?.toggleAreaCollapse?.(areaId),
-        },
-        {
-          kind: 'item',
-          id: 'bb-area-add-sticky',
-          label: '在此处新建便签',
-          onSelect: () => canvasActionsRef.current?.addStickyAtClient?.(req.clientX, req.clientY),
-        },
-        {
-          kind: 'item',
-          id: 'bb-area-send-ai',
-          label: '交给助理拆灰卡',
-          onSelect: () => canvasActionsRef.current?.sendSidecarToAssistant?.([areaId]),
-        },
-        { kind: 'separator', id: 'bb-area-sep-del' },
-        {
-          kind: 'item',
-          id: 'bb-area-delete',
-          label: '删除 Area',
-          danger: true,
-          onSelect: () => canvasActionsRef.current?.deleteSidecarByIds?.([areaId]),
-        },
-      ];
     }
 
     if (req.target.kind === 'bb-sticky') {
       const { stickyId } = req.target;
-      const areas = canvasActionsRef.current?.getSidecarAreas?.() ?? [];
-      const items: ContextMenuItem[] = [
-        {
-          kind: 'item',
-          id: 'bb-sticky-pack-area',
-          label: '打成新 Area',
-          onSelect: () => canvasActionsRef.current?.packSelectionIntoArea?.(stickyId),
-        },
-      ];
-      if (areas.length > 0) {
-        items.push({
-          kind: 'submenu',
-          id: 'bb-sticky-assign-area',
-          label: '划入已有 Area',
-          children: areas.map((a) => ({
-            kind: 'item',
-            id: `bb-sticky-assign-area-${a.id}`,
-            label: a.title,
-            onSelect: () => canvasActionsRef.current?.assignSelectionToArea?.(a.id, stickyId),
-          })),
-        });
-      }
-      items.push(
+      return [
         {
           kind: 'item',
           id: 'bb-sticky-send-ai',
-          label: '交给助理拆灰卡',
+          label: '交给助理拆草稿预览',
           onSelect: () => canvasActionsRef.current?.sendSidecarToAssistant?.([stickyId]),
         },
         { kind: 'separator', id: 'bb-sticky-sep-del' },
@@ -1894,8 +1787,7 @@ export function RuntimeCanvasShell() {
           danger: true,
           onSelect: () => canvasActionsRef.current?.deleteSidecarByIds?.([stickyId]),
         },
-      );
-      return items;
+      ];
     }
 
     if (req.target.kind === 'plan-subnode') {
@@ -2214,7 +2106,6 @@ export function RuntimeCanvasShell() {
               selectedSubNode={selectedSubNode}
               focusTarget={focusTarget}
               multiSelectedIds={multiSelectedIds}
-              manualDrag={effectiveManualDrag}
               showArchived={showArchived}
               manualPositions={manualPositions}
               mountedWorkIds={mountedWorkIds}
@@ -2914,7 +2805,7 @@ export function RuntimeCanvasShell() {
 
                     {selectedPlanNode.draft && (
                       <>
-                        <strong>编辑规划草稿: {selectedPlanNode.title}</strong>
+                        <strong>编辑草稿预览: {selectedPlanNode.title}</strong>
                         <label className="col" style={{ gap: 3 }}>
                           <span className="muted">节点标题</span>
                           <input
@@ -3661,7 +3552,7 @@ export function RuntimeCanvasShell() {
                           )
                         }
                       >
-                        仅创建 B2 灰卡
+                        仅创建 B2 草稿预览
                       </button>
                       <button
                         type="button"

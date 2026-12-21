@@ -418,22 +418,9 @@ describe('runtime persistence & recovery (T2)', () => {
 
     const sample: PlanCanvasSidecarState = {
       schemaVersion: 1,
-      areas: [
-        {
-          id: 'area-1',
-          title: 'Core Area',
-          color: 'blue',
-          x: 40,
-          y: 60,
-          width: 420,
-          height: 300,
-          collapsed: false,
-        },
-      ],
       stickies: [
         {
           id: 'sticky-1',
-          areaId: 'area-1',
           x: 80,
           y: 120,
           width: 220,
@@ -446,8 +433,8 @@ describe('runtime persistence & recovery (T2)', () => {
       strokes: [
         {
           id: 'stroke-1',
-          ownerType: 'area',
-          ownerId: 'area-1',
+          ownerType: 'global',
+          ownerId: null,
           color: '#2563eb',
           points: [
             [10, 20],
@@ -456,7 +443,7 @@ describe('runtime persistence & recovery (T2)', () => {
         },
       ],
       workOverrides: {
-        'node-1': { width: 320, height: 180, collapsed: false, areaId: 'area-1' },
+        'node-1': { width: 320, height: 180, collapsed: false },
       },
     };
 
@@ -467,7 +454,7 @@ describe('runtime persistence & recovery (T2)', () => {
     const updated: PlanCanvasSidecarState = {
       ...sample,
       workOverrides: {
-        'node-1': { collapsed: true, areaId: null },
+        'node-1': { collapsed: true },
       },
     };
     expect(store.write(planId, updated)).toEqual({ ok: true, value: updated });
@@ -475,6 +462,103 @@ describe('runtime persistence & recovery (T2)', () => {
 
     const sidecarsDir = join(dir, 'plan-canvas-sidecars');
     expect(readdirSync(sidecarsDir).filter((f) => f.includes('.tmp-'))).toEqual([]);
+
+    // Legacy sidecar JSON containing areas / areaId / area-owned strokes is silently normalized
+    const legacyPlanId = asPlanId('plan-sidecar-legacy');
+    writeFileSync(
+      join(sidecarsDir, `${legacyPlanId}.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        areas: [
+          {
+            id: 'area-1',
+            title: 'Legacy Area',
+            color: 'blue',
+            x: 40,
+            y: 60,
+            width: 420,
+            height: 300,
+            collapsed: false,
+          },
+        ],
+        stickies: [
+          {
+            id: 'sticky-legacy',
+            areaId: 'area-1',
+            x: 80,
+            y: 120,
+            width: 220,
+            height: 140,
+            color: 'yellow',
+            tag: 'note',
+            text: 'Preserved sticky',
+          },
+        ],
+        strokes: [
+          {
+            id: 'stroke-legacy-area',
+            ownerType: 'area',
+            ownerId: 'area-1',
+            color: '#2563eb',
+            points: [
+              [10, 20],
+              [35, 45],
+            ],
+          },
+          {
+            id: 'stroke-legacy-work',
+            ownerType: 'work',
+            ownerId: 'node-1',
+            color: '#16a34a',
+            points: [[50, 60]],
+          },
+        ],
+        workOverrides: {
+          'node-1': { width: 320, height: 180, collapsed: false, areaId: 'area-1' },
+        },
+      }),
+      'utf8',
+    );
+    expect(store.read(legacyPlanId)).toEqual({
+      ok: true,
+      value: {
+        schemaVersion: 1,
+        stickies: [
+          {
+            id: 'sticky-legacy',
+            x: 80,
+            y: 120,
+            width: 220,
+            height: 140,
+            color: 'yellow',
+            tag: 'note',
+            text: 'Preserved sticky',
+          },
+        ],
+        strokes: [
+          {
+            id: 'stroke-legacy-area',
+            ownerType: 'global',
+            ownerId: null,
+            color: '#2563eb',
+            points: [
+              [10, 20],
+              [35, 45],
+            ],
+          },
+          {
+            id: 'stroke-legacy-work',
+            ownerType: 'work',
+            ownerId: 'node-1',
+            color: '#16a34a',
+            points: [[50, 60]],
+          },
+        ],
+        workOverrides: {
+          'node-1': { width: 320, height: 180, collapsed: false },
+        },
+      },
+    });
 
     // Traversal-like planId stays safely inside sidecarsDir
     const traversalId = asPlanId('../escape/attempt');

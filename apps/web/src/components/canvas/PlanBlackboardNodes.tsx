@@ -1,35 +1,13 @@
-import {
-  type CanvasArea,
-  type CanvasStickyNote,
-  COLLAPSED_AREA_HEIGHT,
-  getStickyDisplayTitle,
-  normalizeStickyTitle,
-} from '@nan-studio/protocol';
-import { Handle, type Node, type NodeProps, Position, useUpdateNodeInternals } from '@xyflow/react';
+import { type CanvasStickyNote, getStickyDisplayTitle, normalizeStickyTitle } from '@nan-studio/protocol';
+import type { Node, NodeProps } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  computeStickyTextareaHeightPx,
   isStickyBodyOverLimit,
-  STICKY_LINE_HEIGHT_PX,
-  STICKY_MAX_COLLAPSED_LINES,
   shouldClampStickyBody,
+  shouldEnterStickyBodyEdit,
+  shouldShowStickyExpandToggle,
 } from './canvasViewModel.js';
-
-export interface AreaRfNodeData extends Record<string, unknown> {
-  readonly kindTag: 'bbArea';
-  readonly area: CanvasArea;
-  readonly workCount: number;
-  readonly completedCount: number;
-  readonly conflictCount: number;
-  readonly pendingGateCount: number;
-  readonly stickyCount: number;
-  readonly strokeCount: number;
-  readonly isChecked: boolean;
-  readonly isMultiSelectActive: boolean;
-  readonly isDimmed?: boolean;
-  readonly onToggleCollapse: (areaId: string) => void;
-  readonly onRenameArea: (areaId: string, title: string) => void;
-  readonly onResizeArea: (areaId: string, width: number, height: number) => void;
-}
 
 export interface StickyRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbSticky';
@@ -39,121 +17,6 @@ export interface StickyRfNodeData extends Record<string, unknown> {
   readonly isDimmed?: boolean;
   readonly onUpdateStickyTitle: (stickyId: string, tag: string) => void;
   readonly onUpdateStickyText: (stickyId: string, text: string) => void;
-}
-
-function formatAreaCollapsedSummary(data: AreaRfNodeData): string {
-  const statusParts: string[] = [];
-  if (data.completedCount > 0) statusParts.push(`${data.completedCount} 完成`);
-  if (data.conflictCount > 0) statusParts.push(`${data.conflictCount} 冲突`);
-  if (data.pendingGateCount > 0) statusParts.push(`${data.pendingGateCount} 待验收`);
-  const statusSegment = statusParts.length > 0 ? statusParts.join('/') : '待启动';
-  return `${data.workCount} 个 Work · ${statusSegment} · ${data.stickyCount} 便签`;
-}
-
-export function PlanAreaRfNode({ data, selected }: NodeProps<Node<AreaRfNodeData>>) {
-  const {
-    area,
-    isChecked,
-    isMultiSelectActive,
-    isDimmed = false,
-    onToggleCollapse,
-    onRenameArea,
-    onResizeArea,
-  } = data;
-
-  const updateNodeInternals = useUpdateNodeInternals();
-  const prevCollapsedRef = useRef(area.collapsed);
-  const collapsedWidth = Math.min(340, Math.max(240, area.width));
-
-  useEffect(() => {
-    if (prevCollapsedRef.current === area.collapsed) return;
-    prevCollapsedRef.current = area.collapsed;
-    const raf = window.requestAnimationFrame(() => {
-      updateNodeInternals(area.id);
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [area.id, area.collapsed, updateNodeInternals]);
-
-  return (
-    <div
-      className={`bb-area bb-area-drag-handle bb-area-${area.color} ${area.collapsed ? 'is-collapsed' : ''} ${selected ? 'is-selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
-      style={{
-        width: area.collapsed ? collapsedWidth : area.width,
-        ...(area.collapsed ? { minHeight: COLLAPSED_AREA_HEIGHT } : { height: area.height }),
-      }}
-      data-cm-type="bb-area"
-      data-cm-id={area.id}
-      data-area-id={area.id}
-      data-testid={`canvas-area-${area.id}`}
-    >
-      <Handle type="target" position={Position.Left} id="in" className="bb-area-handle" />
-      <Handle type="source" position={Position.Right} id="out" className="bb-area-handle" />
-
-      {isMultiSelectActive && isChecked && (
-        <div className="bb-select-check" aria-hidden="true">
-          ✓
-        </div>
-      )}
-
-      <div className="bb-area-header bb-area-drag-handle">
-        <div className="bb-area-title-pill">
-          <button
-            type="button"
-            className="bb-collapse-btn nodrag nopan"
-            data-testid={`area-collapse-${area.id}`}
-            title={area.collapsed ? '展开 Area' : '折叠 Area'}
-            aria-label={area.collapsed ? '展开 Area' : '折叠 Area'}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              onToggleCollapse(area.id);
-            }}
-          >
-            {area.collapsed ? '▸' : '▾'}
-          </button>
-          <input
-            type="text"
-            className="bb-area-title-text nodrag nopan nowheel"
-            aria-label="Area 标题"
-            value={area.title}
-            onMouseDown={(ev) => ev.stopPropagation()}
-            onChange={(ev) => onRenameArea(area.id, ev.target.value)}
-          />
-        </div>
-      </div>
-
-      {area.collapsed && (
-        <div className="bb-area-summary" data-testid={`area-summary-${area.id}`}>
-          <span className="bb-area-summary-text">{formatAreaCollapsedSummary(data)}</span>
-        </div>
-      )}
-
-      {!area.collapsed && (
-        <button
-          type="button"
-          className="bb-resize-handle nodrag nopan"
-          aria-label="调整 Area 大小"
-          title="拖拽扩展 Area 大小"
-          onMouseDown={(ev) => {
-            if (ev.button !== 0) return;
-            ev.stopPropagation();
-            const startX = ev.clientX;
-            const startY = ev.clientY;
-            const origW = area.width;
-            const origH = area.height;
-            const onMove = (m: MouseEvent) => {
-              onResizeArea(area.id, origW + (m.clientX - startX), origH + (m.clientY - startY));
-            };
-            const onUp = () => {
-              window.removeEventListener('mousemove', onMove);
-              window.removeEventListener('mouseup', onUp);
-            };
-            window.addEventListener('mousemove', onMove);
-            window.addEventListener('mouseup', onUp);
-          }}
-        />
-      )}
-    </div>
-  );
 }
 
 export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNodeData>>) {
@@ -174,7 +37,9 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
   const [isLongContent, setIsLongContent] = useState(false);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const bodyRef = useRef<HTMLTextAreaElement | null>(null);
+  const readonlyBodyRef = useRef<HTMLButtonElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (editingTitle) {
@@ -183,24 +48,42 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
     }
   }, [editingTitle]);
 
-  const syncTextareaHeight = useCallback(() => {
-    const el = bodyRef.current;
+  useEffect(() => {
+    if (!isEditingBody) return;
+    const el = textareaRef.current;
     if (!el) return;
-    el.style.height = 'auto';
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [isEditingBody]);
+
+  const syncBodyMetrics = useCallback(() => {
+    if (isEditingBody) {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = 'auto';
+      const fullH = el.scrollHeight;
+      el.style.height = `${computeStickyTextareaHeightPx(fullH)}px`;
+      setIsLongContent(isStickyBodyOverLimit(sticky.text, fullH));
+      return;
+    }
+
+    const el = readonlyBodyRef.current;
+    if (!el) return;
+    const wasClamped = el.classList.contains('is-clamped');
+    if (wasClamped) el.classList.remove('is-clamped');
     const fullH = el.scrollHeight;
-    const maxCollapsedH = STICKY_LINE_HEIGHT_PX * STICKY_MAX_COLLAPSED_LINES;
+    if (wasClamped) el.classList.add('is-clamped');
     const exceeds = isStickyBodyOverLimit(sticky.text, fullH);
     setIsLongContent(exceeds);
-    if (!isEditingBody && exceeds && !expandedLong) {
-      el.style.height = `${maxCollapsedH}px`;
-    } else {
-      el.style.height = `${Math.max(44, fullH)}px`;
+    if (!exceeds) {
+      setExpandedLong(false);
     }
-  }, [sticky.text, isEditingBody, expandedLong]);
+  }, [sticky.text, isEditingBody]);
 
   useLayoutEffect(() => {
-    syncTextareaHeight();
-  }, [syncTextareaHeight]);
+    syncBodyMetrics();
+  }, [syncBodyMetrics]);
 
   const commitTitle = () => {
     onUpdateStickyTitle(sticky.id, normalizeStickyTitle(titleDraft));
@@ -276,26 +159,67 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
         )}
       </div>
 
-      <textarea
-        ref={bodyRef}
-        className={`bb-sticky-body nodrag nopan nowheel ${showClamp ? 'is-clamped' : ''}`}
-        aria-label="便签内容"
-        placeholder="输入想法或需求批注…"
-        value={sticky.text}
-        rows={2}
-        onMouseDown={(ev) => {
-          if (!ev.ctrlKey && !ev.metaKey) ev.stopPropagation();
-        }}
-        onFocus={() => setIsEditingBody(true)}
-        onBlur={() => setIsEditingBody(false)}
-        onChange={(ev) => onUpdateStickyText(sticky.id, ev.target.value)}
-      />
+      {isEditingBody ? (
+        <textarea
+          ref={textareaRef}
+          className="bb-sticky-body is-editing nodrag nopan nowheel"
+          aria-label="便签内容"
+          placeholder="输入想法或需求批注…"
+          value={sticky.text}
+          rows={2}
+          onMouseDown={(ev) => ev.stopPropagation()}
+          onClick={(ev) => ev.stopPropagation()}
+          onBlur={() => setIsEditingBody(false)}
+          onKeyDown={(ev) => {
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
+              ev.stopPropagation();
+              setIsEditingBody(false);
+            }
+          }}
+          onChange={(ev) => onUpdateStickyText(sticky.id, ev.target.value)}
+        />
+      ) : (
+        <button
+          ref={readonlyBodyRef}
+          type="button"
+          aria-label="编辑便签内容"
+          className={`bb-sticky-body ${showClamp ? 'is-clamped' : ''}`}
+          data-testid={`sticky-body-${sticky.id}`}
+          onMouseDown={(ev) => {
+            dragStartRef.current = { x: ev.clientX, y: ev.clientY };
+          }}
+          onClick={(ev) => {
+            const start = dragStartRef.current;
+            dragStartRef.current = null;
+            const dragDistancePx = start ? Math.hypot(ev.clientX - start.x, ev.clientY - start.y) : 0;
+            if (
+              shouldEnterStickyBodyEdit({
+                ctrlKey: ev.ctrlKey,
+                metaKey: ev.metaKey,
+                shiftKey: ev.shiftKey,
+                dragDistancePx,
+              })
+            ) {
+              ev.stopPropagation();
+              setIsEditingBody(true);
+            }
+          }}
+        >
+          {sticky.text.length > 0 ? (
+            sticky.text
+          ) : (
+            <span className="bb-sticky-body-placeholder">输入想法或需求批注…</span>
+          )}
+        </button>
+      )}
 
-      {!isEditingBody && isLongContent && (
+      {shouldShowStickyExpandToggle({ isEditingBody, isLongContent }) && (
         <button
           type="button"
           className="bb-sticky-expand-btn nodrag nopan"
           data-testid={`sticky-expand-${sticky.id}`}
+          onMouseDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => {
             ev.stopPropagation();
             setExpandedLong((v) => !v);

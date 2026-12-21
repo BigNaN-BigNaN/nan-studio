@@ -23,7 +23,7 @@ to:
   - stage: core-implement
     when: 方案边界清晰且无跨包契约风险，直接进入实现
   - stage: split_work
-    when: 讨论中发现范围过大，建议退回 Plan 黑板拆出独立子 Work 灰卡
+    when: 讨论中发现范围过大，建议退回 Plan 黑板拆出独立子 Work 草稿预览
 ---
 ## 1. 阶段目标与职责边界（Scope & Non-Goals）
 - 将原始需求、黑板便签或验收退回意见收敛为下游可直接落地的最小闭环规格。

@@ -54,7 +54,7 @@ const KNOWN_FACET_PRESETS: readonly {
   { key: 'topologyEditAssist', label: '节点删改协助 (topologyEditAssist)', examples: 'propose, auto, off' },
   { key: 'leaseMounted', label: '存在活跃工作分支 (leaseMounted)', examples: 'true, false' },
   { key: 'hasRequiredLocks', label: '已声明资源锁 (hasRequiredLocks)', examples: 'true, false' },
-  { key: 'hasDraftNodes', label: '存在灰卡草稿 (hasDraftNodes)', examples: 'true, false' },
+  { key: 'hasDraftNodes', label: '存在草稿预览 (hasDraftNodes)', examples: 'true, false' },
   { key: 'hasWaitNodes', label: '存在等待节点 (hasWaitNodes)', examples: 'true, false' },
   { key: 'hasBrief', label: '存在工作摘要 (hasBrief)', examples: 'true, false' },
   { key: 'workType', label: '工作类型 ID (workType)', examples: 'code-feature, bugfix, doc-design' },

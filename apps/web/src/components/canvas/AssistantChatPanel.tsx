@@ -238,7 +238,7 @@ export function AssistantChatPanel({
             getBlobUrl={(sha) => client.getBlobUrl(sha)}
             {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
             onQuickReply={(reply) => handleSend(reply)}
-            emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或灰卡分支。"
+            emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或草稿预览分支。"
           />
         ) : (
           <div className="col" style={{ gap: 6, padding: 8 }}>

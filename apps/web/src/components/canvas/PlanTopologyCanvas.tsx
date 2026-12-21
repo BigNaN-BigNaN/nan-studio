@@ -1,7 +1,5 @@
 import type {
   AgentCatalogEntry,
-  CanvasArea,
-  CanvasNodeBox,
   CanvasRect,
   FlowCatalogEntry,
   FlowEdge,
@@ -20,12 +18,7 @@ import type {
   WorkId,
   WorkState,
 } from '@nan-studio/protocol';
-import {
-  createEmptyCanvasSidecar,
-  hitTestAreaMembership,
-  resolveCanvasNonOverlap,
-  translateSidecarItemsForAreaShifts,
-} from '@nan-studio/protocol';
+import { createEmptyCanvasSidecar } from '@nan-studio/protocol';
 import {
   Background,
   BaseEdge,
@@ -52,25 +45,25 @@ import { collectPendingGates, type PendingGateEntry } from '../../views/pendingG
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import {
-  addAreaInSidecar,
   addStickyInSidecar,
-  assignSelectionToAreaInSidecar,
   buildAssistantBriefFromSelection,
   deleteSidecarItems,
   loadCanvasSidecar,
   loadPlanCanvasSidecarFromServer,
   type PlanCanvasSidecarClient,
-  packSelectionIntoAreaInSidecar,
-  resizeAreaInSidecar,
   saveCanvasSidecar,
   savePlanCanvasSidecarToServer,
-  toggleAreaCollapseInSidecar,
 } from './canvasSidecarStore.js';
 import {
-  buildCollapsedAreaOwnerMap,
   computePlanEdgeFlowState,
+  estimatePlanNodeDefaultSize,
+  findNonOverlapPositionForNewItem,
+  isCanvasNodeDraggable,
+  isValidMeasuredNodeBox,
   reconcileCanvasSelection,
-  remapEdgesForCollapsedAreas,
+  reconcilePlanNodePositions,
+  resolvePlanNodeRectSize,
+  shouldRenderPlanOutHandle,
 } from './canvasViewModel.js';
 import {
   createElkInstance,
@@ -86,14 +79,13 @@ import {
   SUBFLOW_ELK_OPTIONS,
   translateEdgeRoute,
 } from './elkOrthogonalLayout.js';
-import {
-  type AreaRfNodeData,
-  PlanAreaRfNode,
-  PlanStickyRfNode,
-  type StickyRfNodeData,
-} from './PlanBlackboardNodes.js';
+import { PlanStickyRfNode, type StickyRfNodeData } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
-import { buildCompactStageFlow, type CompactStageFlowModel } from './stageFlowModel.js';
+import {
+  buildCompactStageFlow,
+  buildCompactStageFlowFromFlowDoc,
+  type CompactStageFlowModel,
+} from './stageFlowModel.js';
 
 export interface SelectedSubflowNode {
   readonly planNodeId: PlanNodeId;
@@ -114,7 +106,6 @@ export interface PlanTopologyCanvasProps {
   readonly selectedSubNode?: SelectedSubflowNode | null;
   readonly focusTarget?: { readonly rfNodeId: string; readonly seq: number } | null;
   readonly multiSelectedIds: readonly PlanNodeId[];
-  readonly manualDrag: boolean;
   readonly showArchived: boolean;
   readonly manualPositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
   readonly mountedWorkIds?: ReadonlySet<string>;
@@ -154,14 +145,9 @@ export interface PlanTopologyCanvasProps {
     readonly layout: () => void;
     readonly fitView: () => void;
     readonly addStickyAtClient?: (clientX?: number, clientY?: number) => void;
-    readonly addAreaAtClient?: (clientX?: number, clientY?: number) => void;
     readonly undoBlackboard?: () => void;
-    readonly packSelectionIntoArea?: () => void;
-    readonly assignSelectionToArea?: (areaId: string, extraNodeId?: string) => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
-    readonly toggleAreaCollapse?: (areaId: string) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
-    readonly getSidecarAreas?: () => readonly CanvasArea[];
   } | null>;
   readonly onConnectWire: (fromId: PlanNodeId, toId: PlanNodeId) => void | Promise<void>;
   readonly onManualPositionsChange: (
@@ -182,6 +168,7 @@ interface ResolvedSubflowGraph {
 
 interface SubflowLayoutSnapshot {
   readonly planNodeId: string;
+  readonly headerHeight: number;
   readonly containerWidth: number;
   readonly containerHeight: number;
   readonly positions: Readonly<Record<string, LayoutPoint>>;
@@ -387,12 +374,15 @@ function computeSyncSubflowLayout(
   planNodeId: string,
   subGraph: ResolvedSubflowGraph,
   includeMergeNode = false,
+  headerHeight = SUBFLOW_HEADER_H,
 ): SubflowLayoutSnapshot {
+  const effectiveHeaderH = Math.max(SUBFLOW_HEADER_H, headerHeight);
   if (subGraph.nodes.length === 0) {
     return {
       planNodeId,
+      headerHeight: effectiveHeaderH,
       containerWidth: 380,
-      containerHeight: 210,
+      containerHeight: Math.max(210, Math.ceil(effectiveHeaderH + SUBFLOW_PAD_TOP + 90 + SUBFLOW_PAD_BOTTOM)),
       positions: {},
       routes: {},
     };
@@ -403,8 +393,9 @@ function computeSyncSubflowLayout(
   const bh = syncRes.bounds?.height ?? 120;
   return {
     planNodeId,
+    headerHeight: effectiveHeaderH,
     containerWidth: Math.max(380, Math.ceil(bw + SUBFLOW_PAD_X * 2)),
-    containerHeight: Math.max(210, Math.ceil(SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM)),
+    containerHeight: Math.max(210, Math.ceil(effectiveHeaderH + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM)),
     positions: syncRes.positions,
     routes: syncRes.routes,
   };
@@ -416,6 +407,8 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly isExpanded: boolean;
   readonly containerWidth?: number;
   readonly containerHeight?: number;
+  readonly hasOutgoingEdges?: boolean;
+  readonly onSubflowHeaderHeightChange?: (nodeId: string, height: number) => void;
   readonly subflowNodeCount: number;
   readonly isBlueprintPreview: boolean;
   readonly isChecked: boolean;
@@ -485,8 +478,7 @@ interface SubflowMergeRfNodeData extends Record<string, unknown> {
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
 
-type AnyPlanCanvasNodeData =
-  PlanRfNodeData | SubflowRfNodeData | SubflowMergeRfNodeData | AreaRfNodeData | StickyRfNodeData;
+type AnyPlanCanvasNodeData = PlanRfNodeData | SubflowRfNodeData | SubflowMergeRfNodeData | StickyRfNodeData;
 
 interface PlanRfEdgeData extends Record<string, unknown> {
   readonly route?: EdgeRoute | undefined;
@@ -504,6 +496,8 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     isExpanded,
     containerWidth,
     containerHeight,
+    hasOutgoingEdges = false,
+    onSubflowHeaderHeightChange,
     subflowNodeCount,
     isBlueprintPreview,
     isChecked,
@@ -534,20 +528,59 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   } = data;
 
   const updateNodeInternals = useUpdateNodeInternals();
-  const prevCollapsedRef = useRef(isCardCollapsed);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const subflowHeaderRef = useRef<HTMLDivElement | null>(null);
+  const lastMeasuredSizeRef = useRef<{ width: number; height: number } | null>(null);
   const [conflictMenuOpen, setConflictMenuOpen] = useState(false);
   const [mergeActionBusy, setMergeActionBusy] = useState(false);
   const [confirmDraftBusy, setConfirmDraftBusy] = useState(false);
   const [showStageHistory, setShowStageHistory] = useState(false);
 
   useEffect(() => {
-    if (prevCollapsedRef.current === isCardCollapsed) return;
-    prevCollapsedRef.current = isCardCollapsed;
     const raf = window.requestAnimationFrame(() => {
       updateNodeInternals(node.id);
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [node.id, isCardCollapsed, updateNodeInternals]);
+  }, [node.id, updateNodeInternals]);
+
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let rafId: number | null = null;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const nextW = Math.round(entry?.contentRect.width ?? el.offsetWidth);
+      const nextH = Math.round(entry?.contentRect.height ?? el.offsetHeight);
+      const prev = lastMeasuredSizeRef.current;
+      if (prev && prev.width === nextW && prev.height === nextH) return;
+      lastMeasuredSizeRef.current = { width: nextW, height: nextH };
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updateNodeInternals(node.id);
+      });
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [node.id, updateNodeInternals]);
+
+  useEffect(() => {
+    if (!isExpanded || node.kind !== 'work' || !onSubflowHeaderHeightChange) return;
+    const el = subflowHeaderRef.current;
+    if (!el) return;
+    const notify = () => {
+      const h = Math.ceil(el.offsetHeight);
+      if (h > 0) onSubflowHeaderHeightChange(node.id, h);
+    };
+    notify();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => notify());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isExpanded, node.kind, node.id, onSubflowHeaderHeightChange]);
 
   const effectiveMergeStatus = resolveEffectiveMergeStatus(node, branchSummary);
   const effectiveConflictFiles =
@@ -565,7 +598,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
 
   const isDraftPending = Boolean(node.draft) && (node.status === 'pending' || node.status === 'draft');
   const statusText = isDraftPending
-    ? '规划草稿'
+    ? '草稿预览'
     : node.kind === 'root' && node.status === 'running' && rootSettlingHint
       ? '子工作已完成'
       : (NODE_STATUS_LABELS[node.status] ?? node.status);
@@ -595,6 +628,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
 
   return (
     <div
+      ref={cardRef}
       className={`canvas-node-card plan-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${isCardCollapsed && !isExpanded ? 'is-card-collapsed' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${hasFoldedPendingGate ? 'has-pending-gate' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
       style={
         isExpanded && containerWidth && containerHeight
@@ -627,7 +661,10 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         <Handle type="target" position={Position.Left} id="in" className="plan-rf-handle" />
       )}
 
-      <div className={isExpanded ? 'plan-subflow-header' : 'plan-rf-node-inner-head'}>
+      <div
+        ref={isExpanded ? subflowHeaderRef : undefined}
+        className={isExpanded ? 'plan-subflow-header' : 'plan-rf-node-inner-head'}
+      >
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
           <div
             className="row plan-node-head-main"
@@ -1140,7 +1177,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         />
       )}
 
-      <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
+      {shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
+        <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
+      )}
     </div>
   );
 }
@@ -1398,6 +1437,7 @@ function PlanOrthogonalEdge({
     targetX,
     targetY,
     targetPosition: targetPosition ?? Position.Left,
+    curvature: 0.25,
   });
 
   return (
@@ -1690,7 +1730,6 @@ const PLAN_NODE_TYPES = {
   planNode: PlanTopologyRfNode,
   subflowNode: PlanSubflowRfNode,
   subflowMergeNode: PlanSubflowMergeRfNode,
-  bbArea: PlanAreaRfNode,
   bbSticky: PlanStickyRfNode,
 };
 const PLAN_EDGE_TYPES = { orthogonal: PlanOrthogonalEdge };
@@ -1700,16 +1739,10 @@ function estimatePlanBoxSize(
   isExpanded: boolean,
   subLayout?: SubflowLayoutSnapshot | null,
 ): { width: number; height: number } {
-  if (node.kind === 'work' && isExpanded && subLayout) {
-    return { width: subLayout.containerWidth, height: subLayout.containerHeight };
-  }
-  if (node.kind === 'work' && isExpanded) {
-    return { width: 380, height: 220 };
-  }
-  if (node.kind === 'root') {
-    return { width: 220, height: 112 };
-  }
-  return { width: 328, height: node.kind === 'work' && (node.workId || node.flowId) ? 148 : 114 };
+  return estimatePlanNodeDefaultSize(node, {
+    isExpanded,
+    subflowSize: subLayout ? { width: subLayout.containerWidth, height: subLayout.containerHeight } : null,
+  });
 }
 
 function collectPlanMeasured(
@@ -1723,18 +1756,37 @@ function collectPlanMeasured(
     if (expandedWorkNodeIdSet.has(n.id)) continue;
     const internal = instance.getInternalNode(n.id);
     const m = internal?.measured;
-    if (!internal || !m?.width || !m?.height) continue;
-    if (
-      (n.defaultWidth && Math.abs(m.width - n.defaultWidth) > 80) ||
-      (n.defaultHeight && Math.abs(m.height - n.defaultHeight) > 80)
-    ) {
-      continue;
-    }
+    if (!internal || !isValidMeasuredNodeBox(m?.width, m?.height) || !m?.width || !m?.height) continue;
     const hb = internal.internals?.handleBounds;
     const toBox = (
       list?: readonly { id?: string | null; x: number; y: number; width: number; height: number }[] | null,
     ) => (list ?? []).map((h) => ({ id: h.id ?? '', x: h.x, y: h.y, width: h.width, height: h.height }));
     map.set(n.id, {
+      width: m.width,
+      height: m.height,
+      source: toBox(hb?.source),
+      target: toBox(hb?.target),
+    });
+  }
+  return map;
+}
+
+function collectSubflowMeasured(
+  instance: ReactFlowInstance<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>> | null,
+  planNodeId: string,
+  subInputs: readonly GenericGraphNodeInput[],
+): Map<string, NodeGeometry> {
+  const map = new Map<string, NodeGeometry>();
+  if (!instance) return map;
+  for (const sn of subInputs) {
+    const internal = instance.getInternalNode(subNodeRfId(planNodeId, sn.id));
+    const m = internal?.measured;
+    if (!internal || !m?.width || !m?.height || m.width < 60 || m.height < 28) continue;
+    const hb = internal.internals?.handleBounds;
+    const toBox = (
+      list?: readonly { id?: string | null; x: number; y: number; width: number; height: number }[] | null,
+    ) => (list ?? []).map((h) => ({ id: h.id ?? '', x: h.x, y: h.y, width: h.width, height: h.height }));
+    map.set(sn.id, {
       width: m.width,
       height: m.height,
       source: toBox(hb?.source),
@@ -1757,7 +1809,6 @@ export function PlanTopologyCanvas({
   selectedSubNode = null,
   focusTarget = null,
   multiSelectedIds,
-  manualDrag,
   showArchived,
   manualPositions,
   mountedWorkIds,
@@ -1797,7 +1848,7 @@ export function PlanTopologyCanvas({
   const [rfEdges, setRfEdges] = useState<Array<Edge<PlanRfEdgeData>>>([]);
   const [layouting, setLayouting] = useState(false);
 
-  // Blackboard sidecar state (Areas, Stickies, Scoped Ink, Work card size/collapse overrides)
+  // Blackboard sidecar state (Stickies, Scoped Ink, Work card size/collapse overrides)
   const [sidecar, setSidecar] = useState<PlanCanvasSidecarState>(() =>
     planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar(),
   );
@@ -1810,7 +1861,6 @@ export function PlanTopologyCanvas({
   const [penColor, setPenColor] = useState<string>('#f85149');
   const [selectedSidecarIds, setSelectedSidecarIds] = useState<readonly string[]>([]);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [assignMenuOpen, setAssignMenuOpen] = useState(false);
 
   const effectiveBbTool: BlackboardTool = spacePanning && bbTool !== 'pen' ? 'hand' : bbTool;
 
@@ -1830,6 +1880,9 @@ export function PlanTopologyCanvas({
   );
 
   useEffect(() => {
+    positionsRef.current = {};
+    routesRef.current = {};
+    lastTopoKeyRef.current = '';
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1837,7 +1890,6 @@ export function PlanTopologyCanvas({
     setSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
     sidecarUndoRef.current = [];
     setSelectedSidecarIds([]);
-    setAssignMenuOpen(false);
     if (!planId || !sidecarClient) return undefined;
     let cancelled = false;
     void loadPlanCanvasSidecarFromServer(sidecarClient, planId).then((loaded) => {
@@ -1879,15 +1931,10 @@ export function PlanTopologyCanvas({
   const totalMultiSelectedCount = multiSelectedIds.length + selectedSidecarIds.length;
   const isMultiSelectActive = totalMultiSelectedCount >= 2;
 
-  useEffect(() => {
-    if (totalMultiSelectedCount < 2 && assignMenuOpen) {
-      setAssignMenuOpen(false);
-    }
-  }, [totalMultiSelectedCount, assignMenuOpen]);
-
   const positionsRef = useRef<Record<string, { x: number; y: number }>>({});
   const routesRef = useRef<Record<string, EdgeRoute | undefined>>({});
   const subLayoutsRef = useRef<Map<string, SubflowLayoutSnapshot>>(new Map());
+  const subflowHeaderHeightsRef = useRef<Map<string, number>>(new Map());
   const layoutSeqRef = useRef(0);
   const lastTopoKeyRef = useRef('');
   const pendingFocusRef = useRef<{ readonly rfNodeId: string; readonly seq: number } | null>(null);
@@ -2024,6 +2071,7 @@ export function PlanTopologyCanvas({
       buildPlanRenderEdges(visibleNodes, edges).filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to)),
     [visibleNodes, edges, visibleIds],
   );
+  const outgoingNodeIdSet = useMemo(() => new Set(renderEdges.map((e) => e.from)), [renderEdges]);
 
   const expandedIdSet = useMemo(() => {
     void expandedWorkNodeIds;
@@ -2056,7 +2104,8 @@ export function PlanTopologyCanvas({
   const syncSubLayoutsById = useMemo(() => {
     const map = new Map<string, SubflowLayoutSnapshot>();
     for (const [id, sub] of expandedSubGraphsById) {
-      map.set(id, computeSyncSubflowLayout(id, sub, Boolean(expandedMergeTailById.get(id))));
+      const headerH = subflowHeaderHeightsRef.current.get(id) ?? SUBFLOW_HEADER_H;
+      map.set(id, computeSyncSubflowLayout(id, sub, Boolean(expandedMergeTailById.get(id)), headerH));
     }
     return map;
   }, [expandedSubGraphsById, expandedMergeTailById]);
@@ -2092,7 +2141,7 @@ export function PlanTopologyCanvas({
           id: n.id,
           defaultWidth: sz.width,
           defaultHeight: sz.height,
-          sourceHandleIds: ['out'],
+          sourceHandleIds: shouldRenderPlanOutHandle(n.kind, outgoingNodeIdSet.has(n.id)) ? ['out'] : [],
           targetHandleIds: n.kind === 'root' ? [] : ['in'],
         };
       });
@@ -2112,7 +2161,7 @@ export function PlanTopologyCanvas({
       }));
       return { gNodes, gEdges };
     },
-    [visibleNodes, renderEdges, expandedIdSet],
+    [visibleNodes, renderEdges, expandedIdSet, outgoingNodeIdSet],
   );
 
   const topologyKey = useMemo(() => {
@@ -2150,133 +2199,26 @@ export function PlanTopologyCanvas({
   const rfNodesRef = useRef(rfNodes);
   rfNodesRef.current = rfNodes;
 
-  const getWorkRectsById = useCallback(
-    (sc: PlanCanvasSidecarState): Record<string, CanvasRect> => {
-      const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
-      const out: Record<string, CanvasRect> = {};
-      for (const n of visibleNodes) {
-        const pos = (manualDrag ? manualPositions[n.id] : undefined) ?? positionsRef.current[n.id];
-        if (!pos) continue;
-        const m = measuredById.get(n.id);
-        const ov = sc.workOverrides[n.id];
-        out[n.id] = {
-          x: pos.x,
-          y: pos.y,
-          width: ov?.width ?? m?.measured?.width ?? (n.kind === 'root' ? 220 : 328),
-          height: ov?.collapsed ? 46 : (ov?.height ?? m?.measured?.height ?? 148),
-        };
-      }
-      return out;
-    },
-    [visibleNodes, manualDrag, manualPositions],
-  );
-
-  const applyNonOverlapAndSync = useCallback(
-    (
-      nextSidecar: PlanCanvasSidecarState,
-      basePositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
-      opts?: {
-        readonly anchorAreaId?: string;
-        readonly areaOverlapMode?: 'push-anchor' | 'push-others';
-        readonly anchorNodeId?: string;
-      },
-    ): {
-      readonly sidecar: PlanCanvasSidecarState;
-      readonly positions: Record<string, { x: number; y: number }>;
-      readonly positionsChanged: boolean;
-    } => {
-      const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
-      const boxes: CanvasNodeBox[] = [];
-      for (const n of visibleNodes) {
-        const pos = basePositions[n.id];
-        if (!pos) continue;
-        const m = measuredById.get(n.id);
-        const ov = nextSidecar.workOverrides[n.id];
-        boxes.push({
-          id: n.id,
-          kind: 'work',
-          areaId: ov?.areaId ?? null,
-          rect: {
-            x: pos.x,
-            y: pos.y,
-            width: ov?.width ?? m?.measured?.width ?? (n.kind === 'root' ? 220 : 328),
-            height: ov?.collapsed ? 46 : (ov?.height ?? m?.measured?.height ?? 148),
-          },
-        });
-      }
-      for (const s of nextSidecar.stickies) {
-        const m = measuredById.get(s.id);
-        boxes.push({
-          id: s.id,
-          kind: 'sticky',
-          areaId: s.areaId,
-          rect: {
-            x: s.x,
-            y: s.y,
-            width: m?.measured?.width ?? s.width,
-            height: m?.measured?.height ?? s.height,
-          },
-        });
-      }
-
-      const delta = resolveCanvasNonOverlap({ areas: nextSidecar.areas, nodes: boxes }, opts);
-      let resolvedSidecar = translateSidecarItemsForAreaShifts(
-        { ...nextSidecar, areas: delta.areas },
-        delta.areaShifts,
-      );
-
-      const boxById = new Map(delta.nodes.map((b) => [b.id, b]));
-      resolvedSidecar = {
-        ...resolvedSidecar,
-        stickies: resolvedSidecar.stickies.map((s) => {
-          const b = boxById.get(s.id);
-          return b ? { ...s, x: b.rect.x, y: b.rect.y } : s;
-        }),
-      };
-
-      const nextPositions: Record<string, { x: number; y: number }> = { ...basePositions };
-      let positionsChanged = false;
-      for (const n of visibleNodes) {
-        const b = boxById.get(n.id);
-        const prev = basePositions[n.id];
-        if (b && prev && (b.rect.x !== prev.x || b.rect.y !== prev.y)) {
-          nextPositions[n.id] = { x: b.rect.x, y: b.rect.y };
-          positionsChanged = true;
-        }
-      }
-
-      return { sidecar: resolvedSidecar, positions: nextPositions, positionsChanged };
-    },
-    [visibleNodes],
-  );
+  const manualPositionsRef = useRef(manualPositions);
+  manualPositionsRef.current = manualPositions;
 
   const handleToggleCardCollapsed = useCallback(
     (nodeId: string) => {
-      const prevSc = sidecarRef.current;
-      const nextCollapsed = !prevSc.workOverrides[nodeId]?.collapsed;
-      const toggled: PlanCanvasSidecarState = {
-        ...prevSc,
-        workOverrides: {
-          ...prevSc.workOverrides,
-          [nodeId]: {
-            ...prevSc.workOverrides[nodeId],
-            collapsed: nextCollapsed,
+      updateSidecar(
+        (prevSc) => ({
+          ...prevSc,
+          workOverrides: {
+            ...prevSc.workOverrides,
+            [nodeId]: {
+              ...prevSc.workOverrides[nodeId],
+              collapsed: !prevSc.workOverrides[nodeId]?.collapsed,
+            },
           },
-        },
-      };
-      if (!nextCollapsed) {
-        const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-        const res = applyNonOverlapAndSync(toggled, curPos, { anchorNodeId: nodeId });
-        updateSidecar(() => res.sidecar, false);
-        if (res.positionsChanged) {
-          positionsRef.current = res.positions;
-          if (manualDrag) onManualPositionsChange(res.positions);
-        }
-      } else {
-        updateSidecar(() => toggled, false);
-      }
+        }),
+        false,
+      );
     },
-    [applyNonOverlapAndSync, manualDrag, manualPositions, onManualPositionsChange, updateSidecar],
+    [updateSidecar],
   );
 
   const handleResizeCard = useCallback(
@@ -2297,60 +2239,6 @@ export function PlanTopologyCanvas({
       );
     },
     [updateSidecar],
-  );
-
-  const handleToggleAreaCollapse = useCallback(
-    (areaId: string) => {
-      const prevSc = sidecarRef.current;
-      const toggled = toggleAreaCollapseInSidecar(prevSc, areaId);
-      const target = toggled.areas.find((a) => a.id === areaId);
-      if (target && !target.collapsed) {
-        const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-        const res = applyNonOverlapAndSync(toggled, curPos, {
-          anchorAreaId: areaId,
-          areaOverlapMode: 'push-others',
-        });
-        updateSidecar(() => res.sidecar, true);
-        if (res.positionsChanged) {
-          positionsRef.current = res.positions;
-          if (manualDrag) onManualPositionsChange(res.positions);
-        }
-      } else {
-        updateSidecar(() => toggled, true);
-      }
-    },
-    [applyNonOverlapAndSync, manualDrag, manualPositions, onManualPositionsChange, updateSidecar],
-  );
-
-  const handleRenameArea = useCallback(
-    (areaId: string, title: string) => {
-      updateSidecar(
-        (prev) => ({
-          ...prev,
-          areas: prev.areas.map((a) => (a.id === areaId ? { ...a, title } : a)),
-        }),
-        false,
-      );
-    },
-    [updateSidecar],
-  );
-
-  const handleResizeArea = useCallback(
-    (areaId: string, width: number, height: number) => {
-      const prevSc = sidecarRef.current;
-      const resized = resizeAreaInSidecar(prevSc, areaId, width, height);
-      const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-      const res = applyNonOverlapAndSync(resized, curPos, {
-        anchorAreaId: areaId,
-        areaOverlapMode: 'push-others',
-      });
-      updateSidecar(() => res.sidecar, false);
-      if (res.positionsChanged) {
-        positionsRef.current = res.positions;
-        if (manualDrag) onManualPositionsChange(res.positions);
-      }
-    },
-    [applyNonOverlapAndSync, manualDrag, manualPositions, onManualPositionsChange, updateSidecar],
   );
 
   const handleUpdateStickyTitle = useCallback(
@@ -2379,11 +2267,20 @@ export function PlanTopologyCanvas({
     [updateSidecar],
   );
 
+  const handleSubflowHeaderHeightChange = useCallback((nodeId: string, height: number) => {
+    const nextH = Math.max(SUBFLOW_HEADER_H, Math.ceil(height));
+    const prevH = subflowHeaderHeightsRef.current.get(nodeId) ?? SUBFLOW_HEADER_H;
+    if (Math.abs(nextH - prevH) <= 2) return;
+    subflowHeaderHeightsRef.current.set(nodeId, nextH);
+    void runElkLayoutRef.current(false, false);
+  }, []);
+
   const buildRfElements = useCallback(
     (
       posMap: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
       routeMap: Readonly<Record<string, EdgeRoute | undefined>>,
       subSnapMap: ReadonlyMap<string, SubflowLayoutSnapshot>,
+      opts?: { readonly ignoreManual?: boolean },
     ) => {
       const outerInputs = buildOuterInputs(subSnapMap);
       const syncFallback = layoutGenericGraphSync(outerInputs.gNodes, outerInputs.gEdges).positions;
@@ -2398,39 +2295,16 @@ export function PlanTopologyCanvas({
       const terminalNodeId = terminalJoin?.id ?? (leafNodes.length === 1 ? leafNodes[0]?.id : undefined);
       const isPlanTerminalDone = Boolean(terminalNodeId && (planStatus === 'done' || allChildWorksCompleted));
 
-      const collapsedAreaIds = new Set(sidecar.areas.filter((a) => a.collapsed).map((a) => a.id));
-      const collapsedOwnerByNodeId = buildCollapsedAreaOwnerMap(
-        visibleNodes,
-        sidecar.areas,
-        sidecar.workOverrides,
-      );
-
       // Compute Focus Dimming neighborhood
       const focusConnectedIds = new Set<string>();
       if (hoveredNodeId) {
         focusConnectedIds.add(hoveredNodeId);
         for (const re of renderEdges) {
-          const src = collapsedOwnerByNodeId.get(re.from) ?? re.from;
-          const tgt = collapsedOwnerByNodeId.get(re.to) ?? re.to;
-          if (src === hoveredNodeId) focusConnectedIds.add(tgt);
-          if (tgt === hoveredNodeId) focusConnectedIds.add(src);
+          if (re.from === hoveredNodeId) focusConnectedIds.add(re.to);
+          if (re.to === hoveredNodeId) focusConnectedIds.add(re.from);
         }
-        const hoveredArea = sidecar.areas.find((a) => a.id === hoveredNodeId);
-        if (hoveredArea) {
-          for (const [wid, ov] of Object.entries(sidecar.workOverrides)) {
-            if (ov.areaId === hoveredArea.id) focusConnectedIds.add(wid);
-          }
-          for (const s of sidecar.stickies) {
-            if (s.areaId === hoveredArea.id) focusConnectedIds.add(s.id);
-          }
-        }
-        const hoveredWorkArea = sidecar.workOverrides[hoveredNodeId]?.areaId;
-        if (hoveredWorkArea) focusConnectedIds.add(hoveredWorkArea);
-        const hoveredStickyArea = sidecar.stickies.find((s) => s.id === hoveredNodeId)?.areaId;
-        if (hoveredStickyArea) focusConnectedIds.add(hoveredStickyArea);
       }
 
-      const areaNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const stickyNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const planNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const subNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
@@ -2438,59 +2312,13 @@ export function PlanTopologyCanvas({
       const visibleRectsById = new Map<string, CanvasRect>();
       const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
 
-      for (const area of sidecar.areas) {
-        const ownedWorkNodes = visibleNodes.filter(
-          (n) => n.kind === 'work' && sidecar.workOverrides[n.id]?.areaId === area.id,
-        );
-        const completedCount = ownedWorkNodes.filter((n) => n.status === 'completed').length;
-        const conflictCount = ownedWorkNodes.filter((n) => {
-          const lease = n.kind === 'work' && n.workId ? branchByWorkId?.[n.workId] : undefined;
-          const ms = resolveEffectiveMergeStatus(n, lease);
-          return ms === 'conflict' || ms === 'resolving';
-        }).length;
-        const pendingGateCount = ownedWorkNodes.filter(
-          (n) => (pendingGatesByPlanNodeId.get(n.id)?.length ?? 0) > 0,
-        ).length;
-        const stickyCount = sidecar.stickies.filter((s) => s.areaId === area.id).length;
-        const strokeCount = sidecar.strokes.filter(
-          (st) => st.ownerType === 'area' && st.ownerId === area.id,
-        ).length;
-
-        areaNodesOut.push({
-          id: area.id,
-          type: 'bbArea',
-          position: { x: area.x, y: area.y },
-          selected: selectedSidecarIds.includes(area.id),
-          draggable: effectiveBbTool !== 'pen',
-          dragHandle: '.bb-area-drag-handle',
-          zIndex: area.collapsed ? 3 : 0,
-          data: {
-            kindTag: 'bbArea',
-            area,
-            workCount: ownedWorkNodes.length,
-            completedCount,
-            conflictCount,
-            pendingGateCount,
-            stickyCount,
-            strokeCount,
-            isChecked: selectedSidecarIds.includes(area.id),
-            isMultiSelectActive,
-            isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(area.id)),
-            onToggleCollapse: handleToggleAreaCollapse,
-            onRenameArea: handleRenameArea,
-            onResizeArea: handleResizeArea,
-          },
-        });
-      }
-
       for (const sticky of sidecar.stickies) {
-        if (sticky.areaId && collapsedAreaIds.has(sticky.areaId)) continue;
         stickyNodesOut.push({
           id: sticky.id,
           type: 'bbSticky',
           position: { x: sticky.x, y: sticky.y },
           selected: selectedSidecarIds.includes(sticky.id),
-          draggable: effectiveBbTool !== 'pen',
+          draggable: isCanvasNodeDraggable(effectiveBbTool),
           zIndex: 5,
           data: {
             kindTag: 'bbSticky',
@@ -2511,27 +2339,29 @@ export function PlanTopologyCanvas({
       }
 
       for (const node of visibleNodes) {
-        if (collapsedOwnerByNodeId.has(node.id)) continue;
         const isExpanded = node.kind === 'work' && expandedIdSet.has(node.id);
         const subSnap = isExpanded ? (subSnapMap.get(node.id) ?? null) : null;
         const subGraph = isExpanded ? (expandedSubGraphsById.get(node.id) ?? null) : null;
-        const customPos = manualDrag ? manualPositions[node.id] : undefined;
+        const customPos = opts?.ignoreManual ? undefined : manualPositions[node.id];
         const pos = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
         containerPosById.set(node.id, pos);
         const workOv = sidecar.workOverrides[node.id];
+        const measuredNode = measuredById.get(node.id);
+        const resolvedSize = resolvePlanNodeRectSize(node, {
+          isExpanded,
+          isCollapsed: Boolean(workOv?.collapsed),
+          subflowSize:
+            isExpanded && subSnap ? { width: subSnap.containerWidth, height: subSnap.containerHeight } : null,
+          overrideWidth: workOv?.width,
+          overrideHeight: workOv?.height,
+          measuredWidth: measuredNode?.measured?.width,
+          measuredHeight: measuredNode?.measured?.height,
+        });
         visibleRectsById.set(node.id, {
           x: pos.x,
           y: pos.y,
-          width:
-            (isExpanded && subSnap ? subSnap.containerWidth : undefined) ??
-            workOv?.width ??
-            measuredById.get(node.id)?.measured?.width ??
-            280,
-          height:
-            (isExpanded && subSnap ? subSnap.containerHeight : undefined) ??
-            workOv?.height ??
-            measuredById.get(node.id)?.measured?.height ??
-            140,
+          width: resolvedSize.width,
+          height: resolvedSize.height,
         });
         const branchSummary = node.kind === 'work' && node.workId ? branchByWorkId?.[node.workId] : undefined;
         const hasConflictUpstream =
@@ -2546,14 +2376,23 @@ export function PlanTopologyCanvas({
 
         const workStateForNode =
           node.kind === 'work' && node.workId ? workStatesById[node.workId] : undefined;
-        const compactStageFlow = workStateForNode ? buildCompactStageFlow(workStateForNode) : null;
+        let compactStageFlow: CompactStageFlowModel | null = null;
+        if (workStateForNode) {
+          compactStageFlow = buildCompactStageFlow(workStateForNode);
+        } else if (node.kind === 'work' && node.flowId) {
+          const flowEntry = flows.find((f) => f.id === node.flowId && f.status === 'valid');
+          const doc = flowEntry ? parseFlowDocumentSafe(flowEntry.rawJson) : null;
+          if (doc) {
+            compactStageFlow = buildCompactStageFlowFromFlowDoc(doc);
+          }
+        }
 
         planNodesOut.push({
           id: node.id,
           type: 'planNode',
           position: { x: pos.x, y: pos.y },
           selected: selectedNodeId === node.id && !selectedSubNode,
-          draggable: manualDrag && effectiveBbTool !== 'pen',
+          draggable: isCanvasNodeDraggable(effectiveBbTool),
           zIndex: isExpanded ? 1 : 4,
           data: {
             kindTag: 'planNode',
@@ -2562,6 +2401,8 @@ export function PlanTopologyCanvas({
             ...(isExpanded && subSnap
               ? { containerWidth: subSnap.containerWidth, containerHeight: subSnap.containerHeight }
               : {}),
+            hasOutgoingEdges: outgoingNodeIdSet.has(node.id),
+            onSubflowHeaderHeightChange: handleSubflowHeaderHeightChange,
             subflowNodeCount: isExpanded && subGraph ? subGraph.nodes.length : 0,
             isBlueprintPreview: isExpanded && Boolean(subGraph?.isBlueprintPreview),
             isChecked: multiSelectedIds.includes(node.id),
@@ -2604,8 +2445,10 @@ export function PlanTopologyCanvas({
       }
 
       const nextEdges: Array<Edge<PlanRfEdgeData>> = [];
-      const remappedEdges = remapEdgesForCollapsedAreas(renderEdges, collapsedOwnerByNodeId);
-      for (const { edge: re, mappedSource, mappedTarget, isRerouted } of remappedEdges) {
+      for (const re of renderEdges) {
+        const mappedSource = re.from;
+        const mappedTarget = re.to;
+        const isRerouted = false;
         const isWaitEdge = re.kind === 'wait' || re.kind === 'wait_blocks';
         const isSelected =
           selectedNodeId !== null && (mappedSource === selectedNodeId || mappedTarget === selectedNodeId);
@@ -2684,8 +2527,9 @@ export function PlanTopologyCanvas({
             ? branchByWorkId?.[expandedNode.workId]
             : undefined;
         const containerPos = containerPosById.get(expandedNode.id) ?? { x: 36, y: 36 };
+        const subflowHeaderH = subSnap.headerHeight;
         const offsetX = containerPos.x + SUBFLOW_PAD_X;
-        const offsetY = containerPos.y + SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP;
+        const offsetY = containerPos.y + subflowHeaderH + SUBFLOW_PAD_TOP;
 
         for (const innerNode of subGraph.nodes) {
           const innerPos = subSnap.positions[innerNode.id] ?? { x: 0, y: 0 };
@@ -2729,7 +2573,7 @@ export function PlanTopologyCanvas({
             selected: isSubSelected,
             position: {
               x: SUBFLOW_PAD_X + innerPos.x,
-              y: SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + innerPos.y,
+              y: subflowHeaderH + SUBFLOW_PAD_TOP + innerPos.y,
             },
             data: {
               kindTag: 'subflowNode',
@@ -2767,7 +2611,7 @@ export function PlanTopologyCanvas({
             selected: false,
             position: {
               x: SUBFLOW_PAD_X + mergePos.x,
-              y: SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + mergePos.y,
+              y: subflowHeaderH + SUBFLOW_PAD_TOP + mergePos.y,
             },
             data: {
               kindTag: 'subflowMergeNode',
@@ -2847,7 +2691,7 @@ export function PlanTopologyCanvas({
         }
       }
 
-      return { nextNodes: [...areaNodesOut, ...planNodesOut, ...stickyNodesOut, ...subNodesOut], nextEdges };
+      return { nextNodes: [...planNodesOut, ...stickyNodesOut, ...subNodesOut], nextEdges };
     },
     [
       buildOuterInputs,
@@ -2858,7 +2702,6 @@ export function PlanTopologyCanvas({
       expandedWorkNodes,
       expandedSubGraphsById,
       expandedMergeTailById,
-      manualDrag,
       manualPositions,
       selectedNodeId,
       selectedSubNode,
@@ -2867,13 +2710,11 @@ export function PlanTopologyCanvas({
       isMultiSelectActive,
       hoveredNodeId,
       workStatesById,
+      flows,
       sidecar,
       effectiveBbTool,
       handleToggleCardCollapsed,
       handleResizeCard,
-      handleToggleAreaCollapse,
-      handleRenameArea,
-      handleResizeArea,
       handleUpdateStickyTitle,
       handleUpdateStickyText,
       mountedWorkIds,
@@ -2904,6 +2745,8 @@ export function PlanTopologyCanvas({
       canOpenWorkBranchDiff,
       stableOpenWorkBranchDiff,
       renderEdges,
+      outgoingNodeIdSet,
+      handleSubflowHeaderHeightChange,
       agentById,
       stableApproveSubGate,
       stableRejectSubGate,
@@ -2911,7 +2754,7 @@ export function PlanTopologyCanvas({
   );
 
   const runElkLayout = useCallback(
-    async (fitAfter = true) => {
+    async (fitAfter = true, forceReset = false) => {
       const seq = ++layoutSeqRef.current;
       setLayouting(true);
       try {
@@ -2920,11 +2763,17 @@ export function PlanTopologyCanvas({
         const computedSnaps = await Promise.all(
           entries.map(async ([nodeId, subGraph]): Promise<readonly [string, SubflowLayoutSnapshot]> => {
             const includeMerge = Boolean(expandedMergeTailById.get(nodeId));
+            const headerH = Math.max(
+              SUBFLOW_HEADER_H,
+              subflowHeaderHeightsRef.current.get(nodeId) ?? SUBFLOW_HEADER_H,
+            );
             if (subGraph.nodes.length > 0) {
               const { gNodes, gEdges } = buildSubflowInputs(subGraph, includeMerge);
+              const subMeasured = collectSubflowMeasured(rfRef.current, nodeId, gNodes);
               const subLaid = await layoutGenericGraphWithElk(gNodes, gEdges, getPlanElk(), {
                 origin: 0,
                 layoutOptions: SUBFLOW_ELK_OPTIONS,
+                measured: subMeasured,
                 measureLabel: estimateLabelSize,
               });
               const bw = subLaid.bounds?.width ?? 320;
@@ -2933,17 +2782,18 @@ export function PlanTopologyCanvas({
                 nodeId,
                 {
                   planNodeId: nodeId,
+                  headerHeight: headerH,
                   containerWidth: Math.max(380, Math.ceil(bw + SUBFLOW_PAD_X * 2)),
                   containerHeight: Math.max(
                     210,
-                    Math.ceil(SUBFLOW_HEADER_H + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM),
+                    Math.ceil(headerH + SUBFLOW_PAD_TOP + bh + SUBFLOW_PAD_BOTTOM),
                   ),
                   positions: subLaid.positions,
                   routes: subLaid.routes,
                 },
               ];
             }
-            return [nodeId, computeSyncSubflowLayout(nodeId, subGraph)];
+            return [nodeId, computeSyncSubflowLayout(nodeId, subGraph, includeMerge, headerH)];
           }),
         );
         if (seq !== layoutSeqRef.current) return;
@@ -2959,9 +2809,53 @@ export function PlanTopologyCanvas({
           measureLabel: estimateLabelSize,
         });
         if (seq !== layoutSeqRef.current) return;
-        positionsRef.current = laid.positions;
-        routesRef.current = laid.routes;
-        const { nextNodes, nextEdges } = buildRfElements(laid.positions, laid.routes, nextSubSnaps);
+
+        const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
+        const nodeSizes: Record<string, { readonly width: number; readonly height: number }> = {};
+        for (const gn of outerInputs.gNodes) {
+          const m = measured.get(gn.id);
+          nodeSizes[gn.id] = {
+            width: m?.width ?? gn.defaultWidth ?? 328,
+            height: m?.height ?? gn.defaultHeight ?? 148,
+          };
+        }
+        const stickyRects: CanvasRect[] = sidecarRef.current.stickies.map((s) => {
+          const m = measuredById.get(s.id);
+          return {
+            x: s.x,
+            y: s.y,
+            width: m?.measured?.width ?? s.width,
+            height: m?.measured?.height ?? s.height,
+          };
+        });
+        const finalPositions = reconcilePlanNodePositions({
+          nodeIds: outerInputs.gNodes.map((n) => n.id),
+          elkPositions: laid.positions,
+          prevPositions: positionsRef.current,
+          manualPositions: manualPositionsRef.current,
+          nodeSizes,
+          stickyRects,
+          forceReset,
+        });
+
+        const nextRoutes: Record<string, EdgeRoute | undefined> = {};
+        for (const ge of outerInputs.gEdges) {
+          const srcMoved =
+            finalPositions[ge.source]?.x !== laid.positions[ge.source]?.x ||
+            finalPositions[ge.source]?.y !== laid.positions[ge.source]?.y;
+          const tgtMoved =
+            finalPositions[ge.target]?.x !== laid.positions[ge.target]?.x ||
+            finalPositions[ge.target]?.y !== laid.positions[ge.target]?.y;
+          if (!srcMoved && !tgtMoved && laid.routes[ge.id]) {
+            nextRoutes[ge.id] = laid.routes[ge.id];
+          }
+        }
+
+        positionsRef.current = finalPositions;
+        routesRef.current = nextRoutes;
+        const { nextNodes, nextEdges } = buildRfElements(finalPositions, nextRoutes, nextSubSnaps, {
+          ignoreManual: forceReset,
+        });
         setRfNodes((prev) => mergePlanNodesPreservingMeasured(prev, nextNodes));
         setRfEdges(nextEdges);
         if (fitAfter && !pendingFocusRef.current) {
@@ -2992,102 +2886,6 @@ export function PlanTopologyCanvas({
   const runElkLayoutRef = useRef(runElkLayout);
   runElkLayoutRef.current = runElkLayout;
 
-  const handlePackSelectionIntoArea = useCallback(
-    (extraNodeId?: string) => {
-      const sc = sidecarRef.current;
-      const workIds = new Set<string>(multiSelectedIds);
-      const stickyIds = new Set<string>();
-      for (const sid of selectedSidecarIds) {
-        if (sc.stickies.some((s) => s.id === sid)) stickyIds.add(sid);
-      }
-      if (extraNodeId) {
-        if (sc.stickies.some((s) => s.id === extraNodeId)) stickyIds.add(extraNodeId);
-        else workIds.add(extraNodeId);
-      }
-      if (workIds.size === 0 && stickyIds.size === 0) return;
-
-      const areaId = `area-${Date.now()}`;
-      const workRectsById = getWorkRectsById(sc);
-      const packed = packSelectionIntoAreaInSidecar(sc, {
-        areaId,
-        selectedWorkIds: [...workIds],
-        selectedStickyIds: [...stickyIds],
-        workRectsById,
-      });
-      const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-      const res = applyNonOverlapAndSync(packed, curPos, {
-        anchorAreaId: areaId,
-        areaOverlapMode: 'push-others',
-      });
-      updateSidecar(() => res.sidecar, true);
-      if (res.positionsChanged) {
-        positionsRef.current = res.positions;
-        if (manualDrag) onManualPositionsChange(res.positions);
-      }
-      onClearMultiSelection?.();
-      setSelectedSidecarIds([]);
-    },
-    [
-      multiSelectedIds,
-      selectedSidecarIds,
-      getWorkRectsById,
-      manualDrag,
-      manualPositions,
-      applyNonOverlapAndSync,
-      updateSidecar,
-      onManualPositionsChange,
-      onClearMultiSelection,
-    ],
-  );
-
-  const handleAssignSelectionToArea = useCallback(
-    (areaId: string, extraNodeId?: string) => {
-      const sc = sidecarRef.current;
-      const workIds = new Set<string>(multiSelectedIds);
-      const stickyIds = new Set<string>();
-      for (const sid of selectedSidecarIds) {
-        if (sc.stickies.some((s) => s.id === sid)) stickyIds.add(sid);
-      }
-      if (extraNodeId) {
-        if (sc.stickies.some((s) => s.id === extraNodeId)) stickyIds.add(extraNodeId);
-        else workIds.add(extraNodeId);
-      }
-      if (workIds.size === 0 && stickyIds.size === 0) return;
-
-      const workRectsById = getWorkRectsById(sc);
-      const assigned = assignSelectionToAreaInSidecar(sc, {
-        areaId,
-        selectedWorkIds: [...workIds],
-        selectedStickyIds: [...stickyIds],
-        workRectsById,
-      });
-      const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-      const res = applyNonOverlapAndSync(assigned, curPos, {
-        anchorAreaId: areaId,
-        areaOverlapMode: 'push-others',
-      });
-      updateSidecar(() => res.sidecar, true);
-      if (res.positionsChanged) {
-        positionsRef.current = res.positions;
-        if (manualDrag) onManualPositionsChange(res.positions);
-      }
-      setAssignMenuOpen(false);
-      onClearMultiSelection?.();
-      setSelectedSidecarIds([]);
-    },
-    [
-      multiSelectedIds,
-      selectedSidecarIds,
-      getWorkRectsById,
-      manualDrag,
-      manualPositions,
-      applyNonOverlapAndSync,
-      updateSidecar,
-      onManualPositionsChange,
-      onClearMultiSelection,
-    ],
-  );
-
   const handleDeleteSelectedSidecar = useCallback(
     (idsOverride?: readonly string[]) => {
       const targets = idsOverride ?? selectedSidecarIds;
@@ -3102,8 +2900,9 @@ export function PlanTopologyCanvas({
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
       layout: () => {
-        if (manualDrag) onResetManualLayout();
-        void runElkLayoutRef.current(true);
+        positionsRef.current = {};
+        onResetManualLayout();
+        void runElkLayoutRef.current(true, true);
       },
       fitView: () => {
         rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 });
@@ -3113,65 +2912,91 @@ export function PlanTopologyCanvas({
         const cy = clientY ?? window.innerHeight * 0.42;
         const pt = rfRef.current?.screenToFlowPosition({ x: cx, y: cy }) ?? { x: 120, y: 120 };
         const stickyId = `sticky-${Date.now()}`;
-        const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-        const added = addStickyInSidecar(sidecarRef.current, { id: stickyId, x: pt.x, y: pt.y });
-        const res = applyNonOverlapAndSync(added, curPos, { anchorNodeId: stickyId });
-        updateSidecar(() => res.sidecar, true);
-      },
-      addAreaAtClient: (clientX?: number, clientY?: number) => {
-        const cx = clientX ?? window.innerWidth * 0.42;
-        const cy = clientY ?? window.innerHeight * 0.42;
-        const pt = rfRef.current?.screenToFlowPosition({ x: cx, y: cy }) ?? { x: 100, y: 100 };
-        const areaId = `area-${Date.now()}`;
-        const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-        const added = addAreaInSidecar(sidecarRef.current, { id: areaId, x: pt.x, y: pt.y });
-        const res = applyNonOverlapAndSync(added, curPos, {
-          anchorAreaId: areaId,
-          areaOverlapMode: 'push-anchor',
-        });
-        updateSidecar(() => res.sidecar, true);
-        if (res.positionsChanged) {
-          positionsRef.current = res.positions;
-          if (manualDrag) onManualPositionsChange(res.positions);
+        const prevSidecar = sidecarRef.current;
+        const added = addStickyInSidecar(prevSidecar, { id: stickyId, x: pt.x, y: pt.y });
+        const createdSticky = added.stickies.find((s) => s.id === stickyId);
+        if (!createdSticky) {
+          updateSidecar(() => added, true);
+          return;
         }
+        const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
+        const curPos = { ...positionsRef.current, ...manualPositions };
+        const existingObstacles: CanvasRect[] = [];
+        for (const n of visibleNodes) {
+          const pos = curPos[n.id];
+          if (!pos) continue;
+          const m = measuredById.get(n.id);
+          const ov = prevSidecar.workOverrides[n.id];
+          const isExp = n.kind === 'work' && expandedIdSet.has(n.id);
+          const subSnap = isExp ? (subLayoutsRef.current.get(n.id) ?? null) : null;
+          const sz = resolvePlanNodeRectSize(n, {
+            isExpanded: isExp,
+            isCollapsed: Boolean(ov?.collapsed),
+            subflowSize: subSnap ? { width: subSnap.containerWidth, height: subSnap.containerHeight } : null,
+            overrideWidth: ov?.width,
+            overrideHeight: ov?.height,
+            measuredWidth: m?.measured?.width,
+            measuredHeight: m?.measured?.height,
+          });
+          existingObstacles.push({
+            x: pos.x,
+            y: pos.y,
+            width: sz.width,
+            height: sz.height,
+          });
+        }
+        for (const s of prevSidecar.stickies) {
+          const m = measuredById.get(s.id);
+          existingObstacles.push({
+            x: s.x,
+            y: s.y,
+            width: m?.measured?.width ?? s.width,
+            height: m?.measured?.height ?? s.height,
+          });
+        }
+        const placed = findNonOverlapPositionForNewItem({
+          id: stickyId,
+          desired: {
+            x: createdSticky.x,
+            y: createdSticky.y,
+            width: createdSticky.width,
+            height: createdSticky.height,
+          },
+          existingObstacles,
+        });
+        const nextSidecar: PlanCanvasSidecarState = {
+          ...added,
+          stickies: added.stickies.map((s) => (s.id === stickyId ? { ...s, x: placed.x, y: placed.y } : s)),
+        };
+        updateSidecar(() => nextSidecar, true);
       },
       undoBlackboard: handleUndoBlackboard,
-      packSelectionIntoArea: () => handlePackSelectionIntoArea(),
-      assignSelectionToArea: (areaId: string, extraNodeId?: string) =>
-        handleAssignSelectionToArea(areaId, extraNodeId),
       deleteSidecarByIds: (ids: readonly string[]) => handleDeleteSelectedSidecar(ids),
-      toggleAreaCollapse: (areaId: string) => handleToggleAreaCollapse(areaId),
       sendSidecarToAssistant: (ids: readonly string[]) => {
         if (!onSendSelectionToAssistant) return;
         const sc = sidecarRef.current;
         const idSet = new Set(ids);
         const brief = buildAssistantBriefFromSelection({
-          selectedAreas: sc.areas.filter((a) => idSet.has(a.id)),
           selectedStickies: sc.stickies.filter((s) => idSet.has(s.id)),
           selectedNodes: nodes.filter((n) => idSet.has(n.id)),
         });
         onSendSelectionToAssistant(brief);
       },
-      getSidecarAreas: () => sidecarRef.current.areas,
     };
     return () => {
       canvasActionsRef.current = null;
     };
   }, [
     canvasActionsRef,
-    manualDrag,
     manualPositions,
     onResetManualLayout,
-    onManualPositionsChange,
     updateSidecar,
-    applyNonOverlapAndSync,
     handleUndoBlackboard,
-    handlePackSelectionIntoArea,
-    handleAssignSelectionToArea,
     handleDeleteSelectedSidecar,
-    handleToggleAreaCollapse,
     onSendSelectionToAssistant,
     nodes,
+    visibleNodes,
+    expandedIdSet,
   ]);
 
   useEffect(() => {
@@ -3218,164 +3043,75 @@ export function PlanTopologyCanvas({
 
   const handleNodesChange: OnNodesChange<Node<AnyPlanCanvasNodeData>> = useCallback(
     (changes) => {
-      const sc = sidecarRef.current;
-      const areaDeltas = new Map<string, { readonly dx: number; readonly dy: number }>();
-
       for (const ch of changes) {
         if (ch.type === 'position' && ch.position && !ch.id.includes('::sub::')) {
-          const area = sc.areas.find((a) => a.id === ch.id);
-          if (area && ch.dragging) {
-            const curNode = rfNodesRef.current.find((n) => n.id === ch.id);
-            const prevX = curNode?.position.x ?? area.x;
-            const prevY = curNode?.position.y ?? area.y;
-            const dx = ch.position.x - prevX;
-            const dy = ch.position.y - prevY;
-            if (dx !== 0 || dy !== 0) {
-              areaDeltas.set(ch.id, { dx, dy });
-            }
-          } else {
-            positionsRef.current = { ...positionsRef.current, [ch.id]: ch.position };
-            const cleaned: Record<string, EdgeRoute | undefined> = { ...routesRef.current };
-            for (const key of Object.keys(cleaned)) {
-              if (key.includes(ch.id)) delete cleaned[key];
-            }
-            routesRef.current = cleaned;
+          positionsRef.current = { ...positionsRef.current, [ch.id]: ch.position };
+          const cleaned: Record<string, EdgeRoute | undefined> = { ...routesRef.current };
+          for (const key of Object.keys(cleaned)) {
+            if (key.includes(ch.id)) delete cleaned[key];
           }
+          routesRef.current = cleaned;
         }
       }
 
       onRfNodesChange(changes);
-
-      if (areaDeltas.size > 0) {
-        setRfNodes((prev) =>
-          prev.map((n) => {
-            if (n.data.kindTag === 'bbSticky' && n.data.sticky.areaId) {
-              const d = areaDeltas.get(n.data.sticky.areaId);
-              if (d) {
-                return { ...n, position: { x: n.position.x + d.dx, y: n.position.y + d.dy } };
-              }
-            } else if (n.data.kindTag === 'planNode') {
-              const areaId = sc.workOverrides[n.id]?.areaId;
-              if (areaId) {
-                const d = areaDeltas.get(areaId);
-                if (d) {
-                  const nextPos = { x: n.position.x + d.dx, y: n.position.y + d.dy };
-                  positionsRef.current = { ...positionsRef.current, [n.id]: nextPos };
-                  return { ...n, position: nextPos };
-                }
-              }
-            }
-            return n;
-          }),
-        );
-      }
     },
-    [onRfNodesChange, setRfNodes],
+    [onRfNodesChange],
   );
 
   const handleNodeDragStop = useCallback(
-    (_ev: unknown, draggedNode?: Node<AnyPlanCanvasNodeData>) => {
-      if (!draggedNode || draggedNode.id.includes('::sub::')) return;
-      const sc = sidecarRef.current;
+    (
+      _ev: unknown,
+      draggedNode?: Node<AnyPlanCanvasNodeData>,
+      draggedNodes?: Array<Node<AnyPlanCanvasNodeData>>,
+    ) => {
+      const targets =
+        draggedNodes && draggedNodes.length > 0 ? draggedNodes : draggedNode ? [draggedNode] : [];
+      const topLevelTargets = targets.filter((n) => !n.id.includes('::sub::'));
+      if (topLevelTargets.length === 0) return;
 
-      if (draggedNode.data.kindTag === 'bbArea') {
-        const areaId = draggedNode.id;
-        const prevArea = sc.areas.find((a) => a.id === areaId);
-        if (!prevArea) return;
-        const rawDx = Math.round(draggedNode.position.x) - prevArea.x;
-        const rawDy = Math.round(draggedNode.position.y) - prevArea.y;
-        const movedSidecar = translateSidecarItemsForAreaShifts(
-          {
+      const stickyUpdates = new Map<string, { x: number; y: number }>();
+      const planPosUpdates: Record<string, { x: number; y: number }> = {};
+      let hasPlanUpdates = false;
+
+      for (const target of topLevelTargets) {
+        const pos = {
+          x: Math.round(target.position.x),
+          y: Math.round(target.position.y),
+        };
+        if (target.data.kindTag === 'bbSticky') {
+          stickyUpdates.set(target.id, pos);
+        } else {
+          planPosUpdates[target.id] = pos;
+          hasPlanUpdates = true;
+        }
+      }
+
+      if (stickyUpdates.size > 0) {
+        updateSidecar(
+          (sc) => ({
             ...sc,
-            areas: sc.areas.map((a) =>
-              a.id === areaId ? { ...a, x: prevArea.x + rawDx, y: prevArea.y + rawDy } : a,
-            ),
-          },
-          { [areaId]: { x: rawDx, y: rawDy } },
+            stickies: sc.stickies.map((s) => {
+              const next = stickyUpdates.get(s.id);
+              return next ? { ...s, x: next.x, y: next.y } : s;
+            }),
+          }),
+          true,
         );
-        const curPos: Record<string, { x: number; y: number }> = {
+      }
+
+      if (hasPlanUpdates) {
+        positionsRef.current = {
           ...positionsRef.current,
-          ...(manualDrag ? manualPositions : {}),
+          ...planPosUpdates,
         };
-        for (const [wid, ov] of Object.entries(sc.workOverrides)) {
-          if (ov.areaId === areaId && curPos[wid]) {
-            curPos[wid] = { x: curPos[wid].x + rawDx, y: curPos[wid].y + rawDy };
-          }
-        }
-        const res = applyNonOverlapAndSync(movedSidecar, curPos, {
-          anchorAreaId: areaId,
-          areaOverlapMode: 'push-anchor',
+        onManualPositionsChange({
+          ...manualPositions,
+          ...planPosUpdates,
         });
-        updateSidecar(() => res.sidecar, true);
-        positionsRef.current = res.positions;
-        if (manualDrag) onManualPositionsChange(res.positions);
-        return;
       }
-
-      if (draggedNode.data.kindTag === 'bbSticky') {
-        const stickyId = draggedNode.id;
-        const sticky = sc.stickies.find((s) => s.id === stickyId);
-        if (!sticky) return;
-        const rect: CanvasRect = {
-          x: Math.round(draggedNode.position.x),
-          y: Math.round(draggedNode.position.y),
-          width: draggedNode.measured?.width ?? sticky.width,
-          height: draggedNode.measured?.height ?? sticky.height,
-        };
-        const hitArea = hitTestAreaMembership(rect, sc.areas);
-        const nextSidecar: PlanCanvasSidecarState = {
-          ...sc,
-          stickies: sc.stickies.map((s) =>
-            s.id === stickyId ? { ...s, x: rect.x, y: rect.y, areaId: hitArea ? hitArea.id : null } : s,
-          ),
-        };
-        const curPos = { ...positionsRef.current, ...(manualDrag ? manualPositions : {}) };
-        const res = applyNonOverlapAndSync(nextSidecar, curPos, { anchorNodeId: stickyId });
-        updateSidecar(() => res.sidecar, true);
-        if (res.positionsChanged) {
-          positionsRef.current = res.positions;
-          if (manualDrag) onManualPositionsChange(res.positions);
-        }
-        return;
-      }
-
-      if (!manualDrag) return;
-      const nodeId = draggedNode.id;
-      const rect: CanvasRect = {
-        x: Math.round(draggedNode.position.x),
-        y: Math.round(draggedNode.position.y),
-        width: draggedNode.measured?.width ?? 280,
-        height: draggedNode.measured?.height ?? 140,
-      };
-      const hitArea =
-        draggedNode.data.kindTag === 'planNode' && draggedNode.data.node.kind === 'work'
-          ? hitTestAreaMembership(rect, sc.areas)
-          : null;
-      const nextSidecar: PlanCanvasSidecarState =
-        draggedNode.data.kindTag === 'planNode' && draggedNode.data.node.kind === 'work'
-          ? {
-              ...sc,
-              workOverrides: {
-                ...sc.workOverrides,
-                [nodeId]: {
-                  ...sc.workOverrides[nodeId],
-                  areaId: hitArea ? hitArea.id : null,
-                },
-              },
-            }
-          : sc;
-
-      const curPos = {
-        ...positionsRef.current,
-        ...manualPositions,
-        [nodeId]: { x: rect.x, y: rect.y },
-      };
-      const res = applyNonOverlapAndSync(nextSidecar, curPos, { anchorNodeId: nodeId });
-      updateSidecar(() => res.sidecar, false);
-      positionsRef.current = res.positions;
-      onManualPositionsChange(res.positions);
     },
-    [manualDrag, manualPositions, applyNonOverlapAndSync, updateSidecar, onManualPositionsChange],
+    [manualPositions, updateSidecar, onManualPositionsChange],
   );
 
   const handleConnect = useCallback(
@@ -3430,8 +3166,9 @@ export function PlanTopologyCanvas({
           data-testid="plan-auto-layout-btn"
           disabled={layouting}
           onClick={() => {
-            if (manualDrag) onResetManualLayout();
-            void runElkLayout(true);
+            positionsRef.current = {};
+            onResetManualLayout();
+            void runElkLayout(true, true);
           }}
         >
           {layouting ? '整理中…' : '整理布局'}
@@ -3449,39 +3186,6 @@ export function PlanTopologyCanvas({
         {totalMultiSelectedCount >= 2 && (
           <div className="plan-multiselect-floating-bar" data-testid="canvas-multiselect-bar">
             <span className="mono">已选 {totalMultiSelectedCount} 项</span>
-            <button
-              type="button"
-              data-testid="multiselect-pack-area-btn"
-              onClick={() => handlePackSelectionIntoArea()}
-            >
-              打成 Area
-            </button>
-            {sidecar.areas.length > 0 && (
-              <div className="plan-multiselect-dropdown-wrap">
-                <button
-                  type="button"
-                  data-testid="multiselect-assign-area-btn"
-                  onClick={() => setAssignMenuOpen((v) => !v)}
-                >
-                  划入 Area ▾
-                </button>
-                {assignMenuOpen && (
-                  <div className="plan-multiselect-dropdown" role="menu">
-                    {sidecar.areas.map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        role="menuitem"
-                        className="plan-multiselect-dropdown-item"
-                        onClick={() => handleAssignSelectionToArea(a.id)}
-                      >
-                        {a.title}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
             {multiSelectedIds.length >= 2 && onCreateJoinFromSelection && (
               <button
                 type="button"
@@ -3513,14 +3217,13 @@ export function PlanTopologyCanvas({
                   const brief = buildAssistantBriefFromSelection({
                     selectedNodes,
                     selectedStickies: sidecar.stickies.filter((s) => selectedSidecarIds.includes(s.id)),
-                    selectedAreas: sidecar.areas.filter((a) => selectedSidecarIds.includes(a.id)),
                   });
                   onSendSelectionToAssistant(brief);
                   onClearMultiSelection?.();
                   setSelectedSidecarIds([]);
                 }}
               >
-                交给助理拆灰卡
+                交给助理拆草稿预览
               </button>
             )}
             {selectedSidecarIds.length > 0 && (
@@ -3573,7 +3276,7 @@ export function PlanTopologyCanvas({
               const mergeData = node.data;
               onSelectSubNode?.(null);
               onSelectNode(mergeData.planNodeId);
-            } else if (node.data.kindTag === 'bbArea' || node.data.kindTag === 'bbSticky') {
+            } else if (node.data.kindTag === 'bbSticky') {
               handleToggleSelectSidecarId(node.id, Boolean(ev.shiftKey || ev.ctrlKey || ev.metaKey));
               onSelectSubNode?.(null);
             } else {
@@ -3589,7 +3292,7 @@ export function PlanTopologyCanvas({
             if ((ev.target as HTMLElement | null)?.closest('button, input, select, textarea, label')) {
               return;
             }
-            if (node.data.kindTag === 'bbArea' || node.data.kindTag === 'bbSticky') {
+            if (node.data.kindTag === 'bbSticky') {
               return;
             }
             if (node.data.kindTag === 'subflowNode') {
@@ -3621,7 +3324,6 @@ export function PlanTopologyCanvas({
             onSelectSubNode?.(null);
             onSelectNode(null);
             setSelectedSidecarIds([]);
-            setAssignMenuOpen(false);
           }}
           nodesDraggable={effectiveBbTool !== 'pen'}
           panOnDrag={effectiveBbTool === 'hand' ? true : [1, 2]}
@@ -3643,7 +3345,29 @@ export function PlanTopologyCanvas({
             nodeSizes={Object.fromEntries(
               rfNodes
                 .filter((n) => !n.id.includes('::sub::'))
-                .map((n) => [n.id, { width: n.measured?.width ?? 320, height: n.measured?.height ?? 140 }]),
+                .map((n) => {
+                  const planNode = visibleNodes.find((pn) => pn.id === n.id);
+                  if (!planNode) {
+                    return [n.id, { width: n.measured?.width ?? 320, height: n.measured?.height ?? 140 }];
+                  }
+                  const ov = sidecar.workOverrides[n.id];
+                  const isExp = planNode.kind === 'work' && expandedIdSet.has(n.id);
+                  const subSnap = isExp ? (activeSubLayoutsById.get(n.id) ?? null) : null;
+                  return [
+                    n.id,
+                    resolvePlanNodeRectSize(planNode, {
+                      isExpanded: isExp,
+                      isCollapsed: Boolean(ov?.collapsed),
+                      subflowSize: subSnap
+                        ? { width: subSnap.containerWidth, height: subSnap.containerHeight }
+                        : null,
+                      overrideWidth: ov?.width,
+                      overrideHeight: ov?.height,
+                      measuredWidth: n.measured?.width,
+                      measuredHeight: n.measured?.height,
+                    }),
+                  ];
+                }),
             )}
             sidecar={sidecar}
             tool={effectiveBbTool}

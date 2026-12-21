@@ -878,22 +878,9 @@ describe('RemoteStudioClient', () => {
   it('getPlanCanvasSidecar and savePlanCanvasSidecar call sidecar endpoints and propagate errors', async () => {
     const sidecar: PlanCanvasSidecarState = {
       schemaVersion: 1,
-      areas: [
-        {
-          id: 'area-1',
-          title: 'Design',
-          color: 'purple',
-          x: 10,
-          y: 20,
-          width: 300,
-          height: 200,
-          collapsed: false,
-        },
-      ],
       stickies: [
         {
           id: 'sticky-1',
-          areaId: null,
           x: 100,
           y: 120,
           width: 180,
@@ -916,7 +903,7 @@ describe('RemoteStudioClient', () => {
         },
       ],
       workOverrides: {
-        'work-1': { width: 280, height: 160, collapsed: true, areaId: 'area-1' },
+        'work-1': { width: 280, height: 160, collapsed: true },
       },
     };
 
