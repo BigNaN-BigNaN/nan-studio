@@ -286,6 +286,9 @@ kind: prompt
    - 拍板（需用户选型时）：单题 \`{"kind":"request_human","prompt":"待拍板事项","options":[{"label":"方案A","description":"说明","recommended":true},{"label":"方案B"}]}\`；多题 \`{"kind":"request_human","prompt":"请确认决策：","questions":[{"id":"q1","title":"决策项","detail":"可选背景","options":[{"label":"方案A","recommended":true},{"label":"方案B"}]}]}\`（每组必标 \`"recommended": true\`，纯开放提问才省略选项）。
    - 说明（可选）：\`{"kind":"reply","markdown":"简短说明"}\`
 3. **并行防撞与合回**：多并行分支须在 \`goal\` 划清文件边界防冲突，强依赖收进单分支（可绑 \`flowId\`），勿为纯只读开空分支；parallel 模式下引擎自动排队合入 \`plan/*\` 并唤醒汇合节点，最终由人在终节点审阅后显式合回。
+4. **黑板多选拆解与 OFS 阶段路由方法论**：
+   - 当用户从黑板工作台多选便签、Area 或草稿上下文发来需求时，先提炼核心目标与约束，按独立任务边界产出 \`propose_branch\` 灰卡等待用户拍板确认，禁止跳过确认静默拉起 Worktree。
+   - 若需求本身尚未明确（需反复沟通确认），明确在 \`goal\` 或首阶段声明先走 \`cowork\` 互动对齐阶段（\`spec-align\`）定稿写入黑板，再流转至 \`auto\` 工程实现（\`implement\`）；验收不通过时可按阶段 \`to / when\` 路由打回增量修复（\`fix-from-review\`）或拉回策划修订（\`spec-revise\`）。
 `,
     'orchestrator-plan-node': `---
 schemaVersion: 1
@@ -481,6 +484,167 @@ kind: prompt
 当前工作类型为「只读调研与方案评审（research）」：
 - 保持纯只读分析与方案推演，不主动创建修改代码的任务分支，也不发起写入型副作用。
 - 结论中直接列出核实过的文件路径、符号名称、风险对比与可执行的下一步建议。
+`,
+    'stage-spec-align': `---
+schemaVersion: 1
+stage: spec-align
+name: 阶段契约：初版需求对齐
+kind: prompt
+mode: cowork
+agent: planner
+inputs:
+  - blackboard.raw_notes
+  - blackboard.attachments
+outputs:
+  - blackboard.spec_v1
+gates:
+  - name: spec-signoff
+    trigger: human_click_confirm
+    prompt: 确认初版需求与验收口径定稿，移交开发执行
+to:
+  - stage: implement
+    when: 人类点击定稿确认，方案边界与验收标准已清晰
+  - stage: split_work
+    when: 沟通中发现范围过大，建议退回 Plan 黑板拆出独立子 Work 灰卡
+---
+## 本阶段 SOP（互动拉扯型）
+1. 先复述从黑板带入的原始便签与约束，列出尚未拍板的模糊点与关键分叉。
+2. 严禁擅自修改业务代码；每轮对齐后把最新共识同步沉淀为版本化方案文档写入共享黑板。
+3. 等待人类明确确认定稿后，按 \`to\` 契约流转至工程实现阶段。
+`,
+    'stage-spec-revise': `---
+schemaVersion: 1
+stage: spec-revise
+name: 阶段契约：验收退回方案修订
+kind: prompt
+mode: cowork
+agent: planner
+inputs:
+  - blackboard.spec_latest
+  - blackboard.last_diff_summary
+  - blackboard.human_rejection_notes
+outputs:
+  - blackboard.spec_next_version
+gates:
+  - name: spec-revise-signoff
+    trigger: human_click_confirm
+    prompt: 确认修订版方案定稿，交由开发增量修改
+to:
+  - stage: fix-from-review
+    when: 人类确认修订方案定稿，开发基于现有 Worktree 增量修改
+  - stage: split_work
+    when: 修订后发现需额外拆出独立并行任务
+---
+## 本阶段 SOP（验收回炉型）
+1. 必须先读取上一轮 Diff 摘要与人工退回批注，复述问题根因。
+2. 严禁推倒重来，只做最小口径修订并在黑板标明相对上一版本的变更点。
+3. 待人类确认定稿后，流转至 \`fix-from-review\` 续接开发会话做增量改写。
+`,
+    'stage-implement': `---
+schemaVersion: 1
+stage: implement
+name: 阶段契约：工程实现与自检
+kind: prompt
+mode: auto
+agent: developer
+inputs:
+  - blackboard.spec_latest
+  - workspace.worktree
+outputs:
+  - blackboard.diff_summary
+  - blackboard.gate_check_report
+gates:
+  - name: delivery-review
+    trigger: approval_gate
+    prompt: 代码实现与工程门禁已通过，请审阅 Diff 并拍板
+to:
+  - stage: review
+    when: 实现完成且确定性门禁通过，进入代码与边界审查
+  - stage: conflict-resolve
+    when: 合回规划分支时发生 Git 冲突
+---
+## 本阶段 SOP（黑盒自主型）
+1. 严格以黑板最新定稿方案为真源，在独立 Worktree 沙箱内实现代码与单元测试。
+2. 交付前必须执行确定性工程门禁并把两段式 Diff 摘要写入共享黑板。
+3. 严禁静默合回目标分支，完成后停在人工验收 Gate。
+`,
+    'stage-fix-from-review': `---
+schemaVersion: 1
+stage: fix-from-review
+name: 阶段契约：打回增量修复
+kind: prompt
+mode: auto
+agent: developer
+inputs:
+  - blackboard.spec_latest
+  - blackboard.human_rejection_notes
+  - workspace.worktree
+outputs:
+  - blackboard.diff_summary
+  - blackboard.gate_check_report
+gates:
+  - name: fix-delivery-review
+    trigger: approval_gate
+    prompt: 增量修复与回归门禁已完成，请复验拍板
+to:
+  - stage: review
+    when: 修复完成且回归测试全绿，重新进入验收
+  - stage: spec-revise
+    when: 修复过程中发现方案本身存在矛盾，需拉回策划重新确认
+---
+## 本阶段 SOP（增量修复型）
+1. 续接原开发会话与现有 Worktree，精准定位退回批注或方案修订点进行增量改动。
+2. 补齐对应回归测试并重新通过确定性门禁，汇报改动范围后停在验收 Gate。
+`,
+    'stage-review': `---
+schemaVersion: 1
+stage: review
+name: 阶段契约：代码与边界审查
+kind: prompt
+mode: auto
+agent: reviewer
+inputs:
+  - blackboard.spec_latest
+  - blackboard.diff_summary
+outputs:
+  - blackboard.review_findings
+gates:
+  - name: human-acceptance
+    trigger: approval_gate
+    prompt: 审查结论已就绪，请决定通过合入、打回开发或拉回策划
+to:
+  - stage: fix-from-review
+    when: 存在可修复的代码缺陷、越界依赖或缺失测试
+  - stage: spec-revise
+    when: 问题源于需求口径不合理，需重新对齐方案
+---
+## 本阶段 SOP（对抗性审查）
+1. 对照黑板定稿方案与依赖边界，逐项核查逻辑漏洞、边界破坏与未测路径。
+2. 仅输出可验证的事实性审查结论，不直接改写业务源码。
+`,
+    'stage-conflict-resolve': `---
+schemaVersion: 1
+stage: conflict-resolve
+name: 阶段契约：合入冲突处理
+kind: prompt
+mode: auto
+agent: developer
+inputs:
+  - blackboard.conflict_files
+  - workspace.worktree
+outputs:
+  - blackboard.conflict_resolution_summary
+gates:
+  - name: conflict-verify
+    trigger: approval_gate
+    prompt: 冲突已清理并重跑门禁，请确认继续合回
+to:
+  - stage: review
+    when: 冲突解决且门禁通过，重新确认交付
+---
+## 本阶段 SOP（冲突清理型）
+1. 在独立 Worktree 内追平目标分支并解决所有冲突标记，保留双方有效逻辑。
+2. 解决后重跑确定性门禁；若语义冲突无法自动裁决，停下并向人工报告分歧文件。
 `,
   },
   rules: {

@@ -178,6 +178,10 @@ export function RuntimeCanvasShell() {
     typeof window !== 'undefined' ? window.innerWidth > 900 : true,
   );
   const [assistantFocusSeq, setAssistantFocusSeq] = useState(0);
+  const [assistantPrefill, setAssistantPrefill] = useState<{
+    readonly text: string;
+    readonly seq: number;
+  } | null>(null);
   const [assistantWidth, setAssistantWidth] = useState<number>(loadAssistantWidth);
   const [assistantHeight, setAssistantHeight] = useState<number>(loadAssistantHeight);
   const [resizingAssistant, setResizingAssistant] = useState(false);
@@ -242,7 +246,13 @@ export function RuntimeCanvasShell() {
   const [selectedPendingGateKey, setSelectedPendingGateKey] = useState<string | null>(null);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
-  const canvasActionsRef = useRef<{ readonly layout: () => void; readonly fitView: () => void } | null>(null);
+  const canvasActionsRef = useRef<{
+    readonly layout: () => void;
+    readonly fitView: () => void;
+    readonly addStickyAtClient?: (clientX?: number, clientY?: number) => void;
+    readonly addAreaAtClient?: (clientX?: number, clientY?: number) => void;
+    readonly undoBlackboard?: () => void;
+  } | null>(null);
   const autoFocusedGatePlanIdsRef = useRef<Set<string>>(new Set());
   const bubbleCardRef = useRef<HTMLElement | null>(null);
   const resizeDragRef = useRef<{
@@ -1421,6 +1431,25 @@ export function RuntimeCanvasShell() {
       const items: ContextMenuItem[] = [
         {
           kind: 'item',
+          id: 'plan-pane-add-sticky',
+          label: '在此处新建便签',
+          onSelect: () => canvasActionsRef.current?.addStickyAtClient?.(),
+        },
+        {
+          kind: 'item',
+          id: 'plan-pane-add-area',
+          label: '在此处新建 Area',
+          onSelect: () => canvasActionsRef.current?.addAreaAtClient?.(),
+        },
+        {
+          kind: 'item',
+          id: 'plan-pane-undo-bb',
+          label: '撤回黑板操作 (Ctrl+Z)',
+          onSelect: () => canvasActionsRef.current?.undoBlackboard?.(),
+        },
+        { kind: 'separator', id: 'plan-pane-sep-bb' },
+        {
+          kind: 'item',
           id: 'plan-pane-add-work',
           label: '新建草稿分支',
           onSelect: () => {
@@ -2066,6 +2095,7 @@ export function RuntimeCanvasShell() {
 
           <div className="canvas-stage-viewport">
             <PlanTopologyCanvas
+              planId={activePlan.id}
               nodes={activePlan.nodes}
               edges={activePlan.edges}
               expandedWorkNodeIds={expandedWorkNodeIds}
@@ -2108,6 +2138,12 @@ export function RuntimeCanvasShell() {
               onCreateJoinFromSelection={() => void handleCreateJoinFromSelection()}
               onCreateJoinAndLandFromSelection={() => void handleCreateJoinAndLandFromSelection()}
               onClearMultiSelection={() => setMultiSelectedIds([])}
+              onSendSelectionToAssistant={(briefMarkdown) => {
+                setAssistantAnchorNodeId(null);
+                setAssistantOpen(true);
+                setAssistantPrefill((prev) => ({ text: briefMarkdown, seq: (prev?.seq ?? 0) + 1 }));
+                setAssistantFocusSeq((s) => s + 1);
+              }}
               canvasActionsRef={canvasActionsRef}
               onConnectWire={handleConnectWire}
               onManualPositionsChange={(next) => {
@@ -2363,6 +2399,7 @@ export function RuntimeCanvasShell() {
                     anchorNode={assistantAnchorNode}
                     onClearAnchor={() => setAssistantAnchorNodeId(null)}
                     autoFocusSignal={assistantFocusSeq}
+                    prefillDraft={assistantPrefill}
                   />
                 </div>
               </aside>

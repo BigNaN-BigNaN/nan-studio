@@ -1,5 +1,6 @@
 import type {
   AgentCatalogEntry,
+  CanvasRect,
   FlowCatalogEntry,
   FlowEdge,
   FlowNode,
@@ -7,6 +8,7 @@ import type {
   FlowSourceNode,
   LeaseSummary,
   NodeId,
+  PlanCanvasSidecarState,
   PlanEdge,
   PlanNode,
   PlanNodeId,
@@ -16,6 +18,7 @@ import type {
   WorkId,
   WorkState,
 } from '@nan-studio/protocol';
+import { createEmptyCanvasSidecar, resolveNodesNonOverlap } from '@nan-studio/protocol';
 import {
   Background,
   BaseEdge,
@@ -40,6 +43,13 @@ import { collectPendingGates, type PendingGateEntry } from '../../views/pendingG
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import {
+  addAreaInSidecar,
+  addStickyInSidecar,
+  buildAssistantBriefFromSelection,
+  loadCanvasSidecar,
+  saveCanvasSidecar,
+} from './canvasSidecarStore.js';
+import {
   createElkInstance,
   type EdgeRoute,
   type ElkLike,
@@ -55,6 +65,8 @@ import {
   SUBFLOW_ELK_OPTIONS,
   translateEdgeRoute,
 } from './elkOrthogonalLayout.js';
+import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
+import { buildCompactStageFlow, type CompactStageFlowModel } from './stageFlowModel.js';
 
 export interface SelectedSubflowNode {
   readonly planNodeId: PlanNodeId;
@@ -63,6 +75,7 @@ export interface SelectedSubflowNode {
 }
 
 export interface PlanTopologyCanvasProps {
+  readonly planId?: string | null;
   readonly nodes: readonly PlanNode[];
   readonly edges: readonly PlanEdge[];
   readonly expandedWorkNodeIds: readonly string[];
@@ -107,9 +120,13 @@ export interface PlanTopologyCanvasProps {
   readonly onCreateJoinFromSelection?: () => void;
   readonly onCreateJoinAndLandFromSelection?: () => void;
   readonly onClearMultiSelection?: () => void;
+  readonly onSendSelectionToAssistant?: (briefMarkdown: string) => void;
   readonly canvasActionsRef?: MutableRefObject<{
     readonly layout: () => void;
     readonly fitView: () => void;
+    readonly addStickyAtClient?: (clientX?: number, clientY?: number) => void;
+    readonly addAreaAtClient?: (clientX?: number, clientY?: number) => void;
+    readonly undoBlackboard?: () => void;
   } | null>;
   readonly onConnectWire: (fromId: PlanNodeId, toId: PlanNodeId) => void | Promise<void>;
   readonly onManualPositionsChange: (
@@ -367,6 +384,13 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly subflowNodeCount: number;
   readonly isBlueprintPreview: boolean;
   readonly isChecked: boolean;
+  readonly isMultiSelectActive?: boolean;
+  readonly compactStageFlow?: CompactStageFlowModel | null;
+  readonly customWidth?: number;
+  readonly customHeight?: number;
+  readonly isCardCollapsed?: boolean;
+  readonly onToggleCardCollapsed?: (nodeId: string) => void;
+  readonly onResizeCard?: (nodeId: string, width: number, height: number) => void;
   readonly hasMountedLease: boolean;
   readonly branchSummary?: LeaseSummary;
   readonly rootSettlingHint: boolean;
@@ -442,6 +466,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     subflowNodeCount,
     isBlueprintPreview,
     isChecked,
+    isMultiSelectActive = false,
+    compactStageFlow,
+    customWidth,
+    customHeight,
+    isCardCollapsed = false,
+    onToggleCardCollapsed,
+    onResizeCard,
     hasMountedLease,
     branchSummary,
     rootSettlingHint,
@@ -463,6 +494,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
 
   const [conflictMenuOpen, setConflictMenuOpen] = useState(false);
   const [mergeActionBusy, setMergeActionBusy] = useState(false);
+  const [showStageHistory, setShowStageHistory] = useState(false);
 
   const effectiveMergeStatus = resolveEffectiveMergeStatus(node, branchSummary);
   const effectiveConflictFiles =
@@ -508,11 +540,16 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
 
   return (
     <div
-      className={`canvas-node-card plan-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isTerminalFlagged ? 'is-terminal-flagged' : ''} ${isBranchFlagged ? 'is-branch-flagged' : ''} ${hasFoldedPendingGate ? 'has-pending-gate' : ''}`}
+      className={`canvas-node-card plan-rf-node ${isExpanded ? 'is-subflow-container' : ''} ${isCardCollapsed && !isExpanded ? 'is-card-collapsed' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isTerminalFlagged ? 'is-terminal-flagged' : ''} ${isBranchFlagged ? 'is-branch-flagged' : ''} ${hasFoldedPendingGate ? 'has-pending-gate' : ''}`}
       style={
         isExpanded && containerWidth && containerHeight
           ? { width: containerWidth, height: containerHeight }
-          : undefined
+          : !isExpanded && !isCardCollapsed && (customWidth || customHeight)
+            ? {
+                ...(customWidth ? { width: customWidth } : {}),
+                ...(customHeight ? { minHeight: customHeight } : {}),
+              }
+            : undefined
       }
       data-cm-type="plan-node"
       data-cm-node-id={node.id}
@@ -526,6 +563,11 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       data-expanded={node.kind === 'work' ? (isExpanded ? 'true' : 'false') : undefined}
       data-pending-gate={pendingGates.length > 0 ? 'true' : undefined}
     >
+      {isMultiSelectActive && isChecked && (
+        <div className="bb-select-check" data-testid={`plan-node-check-${node.id}`} aria-hidden="true">
+          ✓
+        </div>
+      )}
       {isTerminalFlagged && (
         <div className="plan-pin-flag-terminal" data-testid="terminal-ceremonial-flag" title="最终节点已完成">
           <span className="plan-pin-impact-ring" aria-hidden="true" />
@@ -811,6 +853,21 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             )}
           </div>
           <div className="row" style={{ gap: 4 }}>
+            {node.kind === 'work' && !isExpanded && onToggleCardCollapsed && (
+              <button
+                type="button"
+                className="bb-collapse-btn nodrag nopan"
+                data-testid={`work-card-collapse-${node.id}`}
+                title={isCardCollapsed ? '展开工作块详情' : '折叠为简要状态'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleCardCollapsed(node.id);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                {isCardCollapsed ? '▸' : '▾'}
+              </button>
+            )}
             <span className={`pill ${node.kind === 'root' && rootSettlingHint ? 'green' : ''}`}>
               {statusText}
             </span>
@@ -820,6 +877,84 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         <div className="plan-rf-node-title" title={node.title}>
           {node.title}
         </div>
+
+        {!isExpanded &&
+          !isCardCollapsed &&
+          node.kind === 'work' &&
+          compactStageFlow &&
+          (compactStageFlow.historyItems.length > 0 || compactStageFlow.activeItems.length > 0) && (
+            <div className="plan-compact-stage-flow nodrag nopan" data-testid={`work-stage-flow-${node.id}`}>
+              {compactStageFlow.historyItems.length > 0 &&
+                (!showStageHistory ? (
+                  <button
+                    type="button"
+                    className="plan-stage-chip history-fold"
+                    title="点击展开历史阶段"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowStageHistory(true);
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    +{compactStageFlow.historyItems.length} 历史 ▸
+                  </button>
+                ) : (
+                  <>
+                    {compactStageFlow.historyItems.map((it) =>
+                      it.kind === 'step' ? (
+                        <span key={it.step.id} className={`plan-stage-chip st-${it.step.status}`}>
+                          {it.step.label}
+                        </span>
+                      ) : (
+                        <div key={it.id} className="plan-stage-parallel">
+                          <span className="plan-stage-parallel-tag">并行 ×{it.branches.length}</span>
+                          {it.branches.map((b) => (
+                            <span key={b.id} className={`plan-stage-chip st-${b.status}`}>
+                              <span className={`plan-stage-dot st-${b.status}`} />
+                              {b.label}
+                            </span>
+                          ))}
+                        </div>
+                      ),
+                    )}
+                    <button
+                      type="button"
+                      className="plan-stage-chip history-fold"
+                      title="收起历史阶段"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowStageHistory(false);
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      ◂ 收起
+                    </button>
+                  </>
+                ))}
+              {compactStageFlow.activeItems.map((it, idx) => (
+                <div key={it.kind === 'step' ? it.step.id : it.id} className="plan-stage-item-wrap">
+                  {(idx > 0 || compactStageFlow.historyItems.length > 0) && (
+                    <span className="plan-stage-arrow" aria-hidden="true">
+                      →
+                    </span>
+                  )}
+                  {it.kind === 'step' ? (
+                    <span className={`plan-stage-chip st-${it.step.status}`}>{it.step.label}</span>
+                  ) : (
+                    <div className="plan-stage-parallel">
+                      <span className="plan-stage-parallel-tag">并行 ×{it.branches.length}</span>
+                      {it.branches.map((b) => (
+                        <span key={b.id} className={`plan-stage-chip st-${b.status}`}>
+                          <span className={`plan-stage-dot st-${b.status}`} />
+                          {b.label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
         {!isExpanded && effectiveMergeStatus === 'conflict' && effectiveMergeError && (
           <div className="plan-node-error-hint" title={effectiveMergeError}>
@@ -1086,6 +1221,33 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </svg>
           <span>聊</span>
         </button>
+      )}
+
+      {node.kind === 'work' && !isExpanded && !isCardCollapsed && onResizeCard && (
+        <button
+          type="button"
+          className="bb-resize-handle nodrag nopan"
+          aria-label="扩展工作块尺寸"
+          title="拖拽随时扩展工作块大小"
+          onMouseDown={(ev) => {
+            if (ev.button !== 0) return;
+            ev.stopPropagation();
+            const cardEl = ev.currentTarget.parentElement;
+            const startX = ev.clientX;
+            const startY = ev.clientY;
+            const origW = customWidth ?? cardEl?.offsetWidth ?? 320;
+            const origH = customHeight ?? cardEl?.offsetHeight ?? 150;
+            const onMove = (m: MouseEvent) => {
+              onResizeCard(node.id, origW + (m.clientX - startX), origH + (m.clientY - startY));
+            };
+            const onUp = () => {
+              window.removeEventListener('mousemove', onMove);
+              window.removeEventListener('mouseup', onUp);
+            };
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+          }}
+        />
       )}
 
       <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
@@ -1675,6 +1837,7 @@ function collectPlanMeasured(
 }
 
 export function PlanTopologyCanvas({
+  planId = null,
   nodes,
   edges,
   expandedWorkNodeIds,
@@ -1713,6 +1876,7 @@ export function PlanTopologyCanvas({
   onCreateJoinFromSelection,
   onCreateJoinAndLandFromSelection,
   onClearMultiSelection,
+  onSendSelectionToAssistant,
   canvasActionsRef,
   onConnectWire,
   onManualPositionsChange,
@@ -1722,6 +1886,108 @@ export function PlanTopologyCanvas({
   const [rfNodes, setRfNodes, onRfNodesChange] = useNodesState<Node<AnyPlanCanvasNodeData>>([]);
   const [rfEdges, setRfEdges] = useState<Array<Edge<PlanRfEdgeData>>>([]);
   const [layouting, setLayouting] = useState(false);
+
+  // Blackboard sidecar state (Areas, Stickies, Scoped Ink, Work card size/collapse overrides)
+  const [sidecar, setSidecar] = useState<PlanCanvasSidecarState>(() =>
+    planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar(),
+  );
+  const sidecarUndoRef = useRef<PlanCanvasSidecarState[]>([]);
+  const [bbTool, setBbTool] = useState<BlackboardTool>('select');
+  const [penColor, setPenColor] = useState<string>('#f85149');
+  const [selectedSidecarIds, setSelectedSidecarIds] = useState<readonly string[]>([]);
+
+  useEffect(() => {
+    setSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
+    sidecarUndoRef.current = [];
+    setSelectedSidecarIds([]);
+  }, [planId]);
+
+  const updateSidecar = useCallback(
+    (updater: (prev: PlanCanvasSidecarState) => PlanCanvasSidecarState, recordUndo = false) => {
+      setSidecar((prev) => {
+        if (recordUndo) {
+          sidecarUndoRef.current = [...sidecarUndoRef.current.slice(-40), prev];
+        }
+        const next = updater(prev);
+        if (planId) saveCanvasSidecar(planId, next);
+        return next;
+      });
+    },
+    [planId],
+  );
+
+  const handleUndoBlackboard = useCallback(() => {
+    const prev = sidecarUndoRef.current.pop();
+    if (!prev) return;
+    setSidecar(prev);
+    if (planId) saveCanvasSidecar(planId, prev);
+  }, [planId]);
+
+  const handleToggleSelectSidecarId = useCallback((id: string, additive: boolean) => {
+    setSelectedSidecarIds((prev) => {
+      if (!additive) return [id];
+      return prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
+    });
+  }, []);
+
+  const handleToggleCardCollapsed = useCallback(
+    (nodeId: string) => {
+      updateSidecar(
+        (prev) => ({
+          ...prev,
+          workOverrides: {
+            ...prev.workOverrides,
+            [nodeId]: {
+              ...prev.workOverrides[nodeId],
+              collapsed: !prev.workOverrides[nodeId]?.collapsed,
+            },
+          },
+        }),
+        false,
+      );
+    },
+    [updateSidecar],
+  );
+
+  const handleResizeCard = useCallback(
+    (nodeId: string, width: number, height: number) => {
+      updateSidecar(
+        (prev) => ({
+          ...prev,
+          workOverrides: {
+            ...prev.workOverrides,
+            [nodeId]: {
+              ...prev.workOverrides[nodeId],
+              width: Math.max(260, Math.round(width)),
+              height: Math.max(120, Math.round(height)),
+            },
+          },
+        }),
+        false,
+      );
+    },
+    [updateSidecar],
+  );
+
+  const handleMoveOwnedPlanNodes = useCallback(
+    (areaId: string, dx: number, dy: number) => {
+      const ownedIds = Object.entries(sidecar.workOverrides)
+        .filter(([, ov]) => ov.areaId === areaId)
+        .map(([id]) => id);
+      if (ownedIds.length === 0) return;
+      const nextPos: Record<string, { x: number; y: number }> = { ...positionsRef.current };
+      for (const id of ownedIds) {
+        const cur = nextPos[id];
+        if (cur) nextPos[id] = { x: cur.x + dx, y: cur.y + dy };
+      }
+      positionsRef.current = nextPos;
+      if (manualDrag) onManualPositionsChange(nextPos);
+    },
+    [sidecar.workOverrides, manualDrag, onManualPositionsChange],
+  );
+
+  const totalMultiSelectedCount = multiSelectedIds.length + selectedSidecarIds.length;
+  const isMultiSelectActive = totalMultiSelectedCount >= 2;
 
   const positionsRef = useRef<Record<string, { x: number; y: number }>>({});
   const routesRef = useRef<Record<string, EdgeRoute | undefined>>({});
@@ -2016,12 +2282,17 @@ export function PlanTopologyCanvas({
             return depMerge === 'conflict' || depMerge === 'resolving';
           });
 
+        const workStateForNode =
+          node.kind === 'work' && node.workId ? workStatesById[node.workId] : undefined;
+        const compactStageFlow = workStateForNode ? buildCompactStageFlow(workStateForNode) : null;
+        const workOv = sidecar.workOverrides[node.id];
+
         planNodesOut.push({
           id: node.id,
           type: 'planNode',
           position: { x: pos.x, y: pos.y },
           selected: selectedNodeId === node.id && !selectedSubNode,
-          draggable: manualDrag,
+          draggable: manualDrag && bbTool !== 'pen',
           zIndex: isExpanded ? 1 : 4,
           data: {
             kindTag: 'planNode',
@@ -2033,6 +2304,13 @@ export function PlanTopologyCanvas({
             subflowNodeCount: isExpanded && subGraph ? subGraph.nodes.length : 0,
             isBlueprintPreview: isExpanded && Boolean(subGraph?.isBlueprintPreview),
             isChecked: multiSelectedIds.includes(node.id),
+            isMultiSelectActive,
+            compactStageFlow,
+            ...(workOv?.width ? { customWidth: workOv.width } : {}),
+            ...(workOv?.height ? { customHeight: workOv.height } : {}),
+            isCardCollapsed: Boolean(workOv?.collapsed),
+            onToggleCardCollapsed: handleToggleCardCollapsed,
+            onResizeCard: handleResizeCard,
             hasMountedLease: Boolean(
               branchSummary || (node.kind === 'work' && node.workId && mountedWorkIds?.has(node.workId)),
             ),
@@ -2293,6 +2571,12 @@ export function PlanTopologyCanvas({
       selectedNodeId,
       selectedSubNode,
       multiSelectedIds,
+      isMultiSelectActive,
+      workStatesById,
+      sidecar.workOverrides,
+      bbTool,
+      handleToggleCardCollapsed,
+      handleResizeCard,
       mountedWorkIds,
       branchByWorkId,
       allChildWorksCompleted,
@@ -2417,11 +2701,30 @@ export function PlanTopologyCanvas({
       fitView: () => {
         rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 });
       },
+      addStickyAtClient: (clientX?: number, clientY?: number) => {
+        const cx = clientX ?? window.innerWidth * 0.42;
+        const cy = clientY ?? window.innerHeight * 0.42;
+        const pt = rfRef.current?.screenToFlowPosition({ x: cx, y: cy }) ?? { x: 120, y: 120 };
+        updateSidecar(
+          (prev) => addStickyInSidecar(prev, { id: `sticky-${Date.now()}`, x: pt.x - 90, y: pt.y - 36 }),
+          true,
+        );
+      },
+      addAreaAtClient: (clientX?: number, clientY?: number) => {
+        const cx = clientX ?? window.innerWidth * 0.42;
+        const cy = clientY ?? window.innerHeight * 0.42;
+        const pt = rfRef.current?.screenToFlowPosition({ x: cx, y: cy }) ?? { x: 100, y: 100 };
+        updateSidecar(
+          (prev) => addAreaInSidecar(prev, { id: `area-${Date.now()}`, x: pt.x - 40, y: pt.y - 30 }),
+          true,
+        );
+      },
+      undoBlackboard: handleUndoBlackboard,
     };
     return () => {
       canvasActionsRef.current = null;
     };
-  }, [canvasActionsRef, manualDrag, onResetManualLayout]);
+  }, [canvasActionsRef, manualDrag, onResetManualLayout, updateSidecar, handleUndoBlackboard]);
 
   useEffect(() => {
     const { nextNodes, nextEdges } = buildRfElements(
@@ -2482,10 +2785,30 @@ export function PlanTopologyCanvas({
     [onRfNodesChange],
   );
 
-  const handleNodeDragStop = useCallback(() => {
-    if (!manualDrag) return;
-    onManualPositionsChange({ ...positionsRef.current });
-  }, [manualDrag, onManualPositionsChange]);
+  const handleNodeDragStop = useCallback(
+    (_ev: unknown, draggedNode?: Node<AnyPlanCanvasNodeData>) => {
+      if (!manualDrag) return;
+      const rects: Record<string, CanvasRect> = {};
+      for (const n of rfNodes) {
+        if (n.id.includes('::sub::')) continue;
+        const pos = positionsRef.current[n.id] ?? n.position;
+        rects[n.id] = {
+          x: pos.x,
+          y: pos.y,
+          width: n.measured?.width ?? 320,
+          height: n.measured?.height ?? 140,
+        };
+      }
+      const resolved = resolveNodesNonOverlap(rects, draggedNode?.id);
+      const nextPositions: Record<string, { x: number; y: number }> = { ...positionsRef.current };
+      for (const [id, r] of Object.entries(resolved)) {
+        nextPositions[id] = { x: r.x, y: r.y };
+      }
+      positionsRef.current = nextPositions;
+      onManualPositionsChange(nextPositions);
+    },
+    [manualDrag, rfNodes, onManualPositionsChange],
+  );
 
   const handleConnect = useCallback(
     (conn: Connection) => {
@@ -2541,6 +2864,27 @@ export function PlanTopologyCanvas({
                 onClick={onCreateJoinAndLandFromSelection}
               >
                 汇合并合入主线
+              </button>
+            )}
+            {onSendSelectionToAssistant && (
+              <button
+                type="button"
+                className="btn-amber-solid"
+                data-testid="send-selection-to-assistant-btn"
+                onClick={() => {
+                  const selSet = new Set<string>(multiSelectedIds);
+                  const selectedNodes = nodes.filter((n) => selSet.has(n.id));
+                  const brief = buildAssistantBriefFromSelection({
+                    selectedNodes,
+                    selectedStickies: sidecar.stickies.filter((s) => selectedSidecarIds.includes(s.id)),
+                    selectedAreas: sidecar.areas.filter((a) => selectedSidecarIds.includes(a.id)),
+                  });
+                  onSendSelectionToAssistant(brief);
+                  onClearMultiSelection?.();
+                  setSelectedSidecarIds([]);
+                }}
+              >
+                交给助理拆灰卡
               </button>
             )}
             {onClearMultiSelection && (
@@ -2616,9 +2960,11 @@ export function PlanTopologyCanvas({
             onSelectSubNode?.(null);
             onSelectNode(null);
           }}
-          nodesDraggable={manualDrag}
-          nodesConnectable
-          elementsSelectable
+          nodesDraggable={manualDrag && bbTool !== 'pen'}
+          panOnDrag={bbTool === 'hand' ? true : [1, 2]}
+          selectionOnDrag={bbTool === 'select'}
+          nodesConnectable={bbTool !== 'pen'}
+          elementsSelectable={bbTool !== 'pen'}
           zoomOnDoubleClick={false}
           fitView
           fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
@@ -2626,8 +2972,30 @@ export function PlanTopologyCanvas({
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}
         >
-          <Background gap={18} size={1} color="var(--grid-dot)" />
+          <Background gap={22} size={1.2} color="var(--grid-dot)" />
           <Controls showInteractive={false} position="bottom-left" />
+          <PlanBlackboardOverlay
+            planNodes={nodes}
+            nodePositions={positionsRef.current}
+            nodeSizes={Object.fromEntries(
+              rfNodes
+                .filter((n) => !n.id.includes('::sub::'))
+                .map((n) => [n.id, { width: n.measured?.width ?? 320, height: n.measured?.height ?? 140 }]),
+            )}
+            sidecar={sidecar}
+            tool={bbTool}
+            penColor={penColor}
+            multiSelectedPlanNodeIds={multiSelectedIds}
+            selectedSidecarIds={selectedSidecarIds}
+            onChangeTool={setBbTool}
+            onChangePenColor={setPenColor}
+            onUpdateSidecar={updateSidecar}
+            onUndo={handleUndoBlackboard}
+            onToggleSelectSidecarId={handleToggleSelectSidecarId}
+            onClearSidecarSelection={() => setSelectedSidecarIds([])}
+            onMoveOwnedPlanNodes={handleMoveOwnedPlanNodes}
+            {...(onSendSelectionToAssistant ? { onSendSelectionToAssistant } : {})}
+          />
         </ReactFlow>
       </div>
     </div>

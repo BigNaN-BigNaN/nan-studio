@@ -5,6 +5,7 @@ import {
   getWorkspaceDisplayName,
   makeStreamId,
   type NodeId,
+  parseStageContractMarkdown,
   type WorkId,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -23,7 +24,7 @@ import {
   collectUnifiedTags,
 } from '../studio/taskSidebarModel.js';
 
-type WorkSubTab = 'flow' | 'report' | 'diff';
+type WorkSubTab = 'flow' | 'report' | 'diff' | 'contracts';
 const EMPTY_AGENTS: readonly AgentCatalogEntry[] = [];
 
 const WORK_STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -132,6 +133,28 @@ export function WorkStageView() {
     return works.find((w) => w.id === activeWork.id)?.planId ?? null;
   }, [fromPlanId, activeWork, works]);
 
+  const stageContracts = useMemo(() => {
+    const assets = config?.assets ?? [];
+    const parsed: {
+      readonly id: string;
+      readonly contract: NonNullable<ReturnType<typeof parseStageContractMarkdown>>['contract'];
+      readonly body: string;
+    }[] = [];
+    for (const entry of assets) {
+      if (entry.kind !== 'prompts' || !entry.id.startsWith('stage-')) continue;
+      const raw = entry.rawContent ?? entry.content;
+      if (!raw) continue;
+      const res = parseStageContractMarkdown(raw);
+      if (res) parsed.push({ id: entry.id, contract: res.contract, body: res.body });
+    }
+    return parsed;
+  }, [config?.assets]);
+
+  const firstUpstreamTaskNode = useMemo(() => {
+    if (!activeWork) return null;
+    const tasks = activeWork.plan.nodes.filter((n) => n.kind === 'task');
+    return tasks.find((n) => /策划|规划|方案|spec|plan/i.test(n.name ?? n.id)) ?? tasks[0] ?? null;
+  }, [activeWork]);
   const parentPlanBranch = useMemo(() => {
     if (!parentPlanId) return null;
     const cl = leases.find(
@@ -286,8 +309,9 @@ export function WorkStageView() {
             {(
               [
                 ['flow', '流程画布'],
-                ['report', '交付报告'],
+                ['report', '共享黑板'],
                 ['diff', '分支 Diff'],
+                ['contracts', '阶段契约'],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -366,8 +390,18 @@ export function WorkStageView() {
                     data-testid="work-gate-banner-reject-btn"
                     onClick={() => openNodeModal(awaitingGatePlanNode.id, 'conversation', true)}
                   >
-                    打回重做
+                    打回开发 / 选人重议
                   </button>
+                  {firstUpstreamTaskNode && (
+                    <button
+                      type="button"
+                      data-testid="work-gate-banner-pull-planner-btn"
+                      title={`直接查看或回跳到前置节点「${firstUpstreamTaskNode.name ?? firstUpstreamTaskNode.id}」继续沟通修订`}
+                      onClick={() => openNodeModal(firstUpstreamTaskNode.id, 'conversation', false)}
+                    >
+                      拉回「{firstUpstreamTaskNode.name ?? firstUpstreamTaskNode.id}」
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-amber-solid"
@@ -548,6 +582,50 @@ export function WorkStageView() {
               onDecisionMade={() => void loadDecisionChain()}
               onLeaseMounted={(lid) => selectLease(lid)}
             />
+          </div>
+        )}
+
+        {subTab === 'contracts' && (
+          <div className="work-stage-scroll-pane col" style={{ gap: 12 }} data-testid="work-contracts-pane">
+            <div className="card col" style={{ gap: 6 }}>
+              <span className="section-title">OFS 阶段契约与决策动作协议</span>
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                以下内置/工作区阶段契约定义各阶段的协作模式（cowork 互动拉扯 / auto
+                黑盒执行）、输入输出黑板键及流转判定规则（to / when）。
+              </div>
+            </div>
+            {stageContracts.length === 0 ? (
+              <div className="card muted">当前配置快照未加载到 stage-* 契约资产。</div>
+            ) : (
+              stageContracts.map(({ id, contract, body }) => (
+                <div key={id} className="card col" style={{ gap: 8 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                    <strong>{contract.name}</strong>
+                    <div className="row" style={{ gap: 6 }}>
+                      <span className={`pill mono ${contract.mode === 'cowork' ? 'accent' : 'green'}`}>
+                        mode: {contract.mode}
+                      </span>
+                      <span className="pill mono">{contract.stage}</span>
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+                    <span className="muted">输入：{contract.inputs.join(', ') || '无'}</span>
+                    <span className="muted">输出：{contract.outputs.join(', ') || '无'}</span>
+                  </div>
+                  {contract.to.length > 0 && (
+                    <div className="col" style={{ gap: 4, fontSize: 12 }}>
+                      {contract.to.map((rule) => (
+                        <div key={`${id}-${rule.stage}`} className="row" style={{ gap: 6 }}>
+                          <span className="pill mono">→ {rule.stage}</span>
+                          <span className="muted">{rule.when}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <MarkdownView text={body} />
+                </div>
+              ))
+            )}
           </div>
         )}
       </div>

@@ -22,9 +22,15 @@ export interface AssistantChatPanelProps {
   readonly anchorNode?: PlanNode | null;
   readonly onClearAnchor?: () => void;
   readonly autoFocusSignal?: number;
+  readonly prefillDraft?: { readonly text: string; readonly seq: number } | null;
 }
 
-export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: AssistantChatPanelProps) {
+export function AssistantChatPanel({
+  activePlan,
+  anchorNode,
+  autoFocusSignal,
+  prefillDraft,
+}: AssistantChatPanelProps) {
   const { client, runs, dispatchResult } = useStudio();
   const rootNodeId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
   const assistantRunId = makeAssistantNodeRunId(activePlan.id, anchorNode?.id ?? null, rootNodeId);
@@ -46,6 +52,17 @@ export function AssistantChatPanel({ activePlan, anchorNode, autoFocusSignal }: 
   const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
   const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
   const [text, setText] = useState('');
+  const lastPrefillSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!prefillDraft || prefillDraft.seq <= lastPrefillSeqRef.current) return;
+    lastPrefillSeqRef.current = prefillDraft.seq;
+    setText(prefillDraft.text);
+    const raf = window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [prefillDraft]);
   const [images, setImages] = useState<readonly Attachment[]>([]);
   const [sending, setSending] = useState(false);
   const [resetting, setResetting] = useState(false);
