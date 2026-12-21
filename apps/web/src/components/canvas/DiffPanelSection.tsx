@@ -42,7 +42,7 @@ export function DiffPanelSection({
   onLeaseMounted,
 }: DiffPanelSectionProps) {
   const { dispatch } = useStudio();
-  const [rejectReason, setRejectReason] = useState('需要调整');
+  const [rejectReason, setRejectReason] = useState('');
 
   const awaitingGateNode = work
     ? (Object.values(work.nodes).find((n) => n.status === 'awaiting') ?? null)
@@ -90,51 +90,59 @@ export function DiffPanelSection({
       </div>
 
       {work && awaitingGateNode && (
-        <div className="card-subtle col" data-testid="gate-review-panel">
+        <div className="gate-decision-footer" data-testid="gate-review-panel">
           <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong>待审批门禁: {awaitingGateNode.id}</strong>
-            <span className="pill gate">拍板</span>
+            <strong style={{ fontSize: 13 }}>待审批门禁 · {awaitingGateNode.id}</strong>
+            <span className="pill gate">待拍板</span>
           </div>
-          <div className="row">
-            <button
-              type="button"
-              style={{ flex: 1 }}
-              data-testid="gate-approve-btn"
-              onClick={() =>
-                void dispatch({
-                  type: 'node.approve',
-                  workId: work.id as WorkId,
-                  nodeId: awaitingGateNode.id,
-                  attempt: awaitingGateNode.attempt,
-                  comment: '在分支对比视图中批准',
-                }).then(() => onDecisionMade?.())
-              }
-            >
-              <IconCheck />
-              <span>批准通过</span>
-            </button>
-            <button
-              type="button"
-              className="danger"
-              data-testid="gate-reject-btn"
-              onClick={() =>
-                void dispatch({
-                  type: 'node.reject',
-                  workId: work.id as WorkId,
-                  nodeId: awaitingGateNode.id,
-                  attempt: awaitingGateNode.attempt,
-                  reason: rejectReason,
-                }).then(() => onDecisionMade?.())
-              }
-            >
-              打回
-            </button>
+          <div className="gate-decision-inputs">
+            <input
+              className="gate-feedback-input"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="填写审批备注或打回修改意见（可选）..."
+            />
           </div>
-          <input
-            value={rejectReason}
-            onChange={(e) => setRejectReason(e.target.value)}
-            placeholder="打回反馈说明..."
-          />
+          <div className="gate-decision-actions">
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              第 {awaitingGateNode.attempt} 轮
+            </span>
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="danger"
+                data-testid="gate-reject-btn"
+                onClick={() =>
+                  void dispatch({
+                    type: 'node.reject',
+                    workId: work.id as WorkId,
+                    nodeId: awaitingGateNode.id,
+                    attempt: awaitingGateNode.attempt,
+                    reason: rejectReason.trim() || '需要调整',
+                  }).then(() => onDecisionMade?.())
+                }
+              >
+                打回重做
+              </button>
+              <button
+                type="button"
+                className="btn-amber-solid gate-approve-primary"
+                data-testid="gate-approve-btn"
+                onClick={() =>
+                  void dispatch({
+                    type: 'node.approve',
+                    workId: work.id as WorkId,
+                    nodeId: awaitingGateNode.id,
+                    attempt: awaitingGateNode.attempt,
+                    comment: rejectReason.trim() || '在分支对比视图中批准',
+                  }).then(() => onDecisionMade?.())
+                }
+              >
+                <IconCheck />
+                <span>批准通过</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

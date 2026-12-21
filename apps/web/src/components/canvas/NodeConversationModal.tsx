@@ -17,8 +17,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
+import { MarkdownView } from '../conversation/MarkdownView.js';
 import { IconCheck } from '../Icons.js';
 import { DiffPanelSection } from './DiffPanelSection.js';
+import { buildGateReviewModel, extractNodeRunId } from './gateReviewModel.js';
 
 export interface NodeConversationModalProps {
   readonly open: boolean;
@@ -75,8 +77,9 @@ export function NodeConversationModal({
   const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
   const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
   const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
-  const [rejectReason, setRejectReason] = useState('请按要求调整后再提交');
+  const [gateFeedback, setGateFeedback] = useState('');
   const [rejectTarget, setRejectTarget] = useState<string>('');
+  const [gateViewMode, setGateViewMode] = useState<'summary' | 'transcript'>('summary');
   const [composerText, setComposerText] = useState('');
   const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
   const [opError, setOpError] = useState<string | null>(null);
@@ -122,36 +125,31 @@ export function NodeConversationModal({
 
   const nodeState = work && planNode ? work.nodes[planNode.id] : undefined;
 
+  const gateReview = useMemo(
+    () => (work && planNode?.kind === 'gate' ? buildGateReviewModel(work, planNode) : null),
+    [work, planNode],
+  );
+  const isGateView = Boolean(work && planNode?.kind === 'gate' && gateReview);
+
   const linkedRunId = useMemo(() => {
     if (directRunId) return directRunId;
-    if (!nodeState) return null;
-    if (nodeState.status === 'running' || nodeState.status === 'failed') {
-      if (nodeState.runId) return nodeState.runId;
-    }
-    for (let i = nodeState.history.length - 1; i >= 0; i--) {
-      const rid = nodeState.history[i]?.runId;
-      if (rid) return rid;
-    }
-    return null;
-  }, [directRunId, nodeState]);
+    if (gateReview) return gateReview.primarySourceNode?.runId ?? null;
+    return extractNodeRunId(nodeState);
+  }, [directRunId, gateReview, nodeState]);
 
   const nodeError = nodeState?.status === 'failed' ? nodeState.error : undefined;
   const nodeOutputSummary = nodeState?.status === 'completed' ? nodeState.output?.summary : undefined;
 
-  const rejectTargets = useMemo(() => {
-    if (!work || planNode?.kind !== 'gate') return [];
-    const targetIds = work.plan.edges
-      .filter((e) => e.from === planNode.id && e.back?.kind === 'reject')
-      .map((e) => e.to);
-    return targetIds
-      .map((tid) => work.plan.nodes.find((n) => n.id === tid))
-      .filter((n): n is NonNullable<typeof n> => Boolean(n));
-  }, [work, planNode]);
+  const rejectTargets = gateReview?.rejectTargets ?? [];
+  const defaultRejectTargetId = gateReview?.defaultRejectTargetId ?? '';
+  const hasPrimarySummary = Boolean(gateReview?.primarySummary);
 
   useEffect(() => {
-    setRejectTarget(rejectTargets[0]?.id ?? '');
+    setRejectTarget(defaultRejectTargetId);
+    setGateFeedback('');
+    setGateViewMode(hasPrimarySummary ? 'summary' : 'transcript');
     setOpError(null);
-  }, [rejectTargets]);
+  }, [defaultRejectTargetId, hasPrimarySummary]);
 
   const fetchRun = useCallback(async () => {
     if (!linkedRunId) {
@@ -308,7 +306,9 @@ export function NodeConversationModal({
         <header className="node-conv-modal-head">
           <div className="col" style={{ gap: 4, minWidth: 0, flex: 1 }}>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <span className="pill accent">节点对话</span>
+              <span className={`pill ${isGateView ? 'gate' : 'accent'}`}>
+                {isGateView ? '门禁审批' : '节点对话'}
+              </span>
               <strong className="node-conv-modal-title">{title}</strong>
               {planNode && (
                 <span className="pill mono" data-testid="node-conv-step-badge">
@@ -394,274 +394,488 @@ export function NodeConversationModal({
 
         {/* Body */}
         {activeTab === 'conversation' ? (
-          <div className="node-conv-modal-body">
-            {opError && <div className="notice-banner error">{opError}</div>}
+          isGateView && work && planNode && gateReview ? (
+            <div className="node-conv-modal-body gate-review-body" data-testid="gate-review-view">
+              {opError && <div className="notice-banner error">{opError}</div>}
 
-            {/* Lifecycle controls for Work / Step */}
-            {work && planNode && (
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                {work.status === 'draft' && (
-                  <button
-                    type="button"
-                    className="btn-amber-solid"
-                    data-testid="work-start-btn"
-                    disabled={busy}
-                    onClick={() =>
-                      void runCmd(() => dispatchResult({ type: 'work.start', workId: work.id as WorkId }))
-                    }
-                  >
-                    启动流程
-                  </button>
+              {/* Scrollable review deliverable surface */}
+              <div className="gate-review-scroll">
+                <div className="gate-review-doc-card">
+                  <div className="gate-review-doc-head">
+                    <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 13 }}>
+                        {gateReview.primarySourceNode
+                          ? `待审产出 · ${gateReview.primarySourceNode.nodeName}`
+                          : `审批内容 · ${planNode.name}`}
+                      </strong>
+                      {gateReview.primarySourceNode && gateReview.primarySourceNode.attempt > 0 && (
+                        <span className="pill mono">第 {gateReview.primarySourceNode.attempt} 轮产出</span>
+                      )}
+                    </div>
+                    <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                      {gateReview.primarySummary && linkedRunId && (
+                        <div className="ns-seg-bar" role="tablist" aria-label="审批内容视图">
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={gateViewMode === 'summary'}
+                            data-testid="gate-view-mode-summary"
+                            className={`ns-seg-btn ${gateViewMode === 'summary' ? 'active' : ''}`}
+                            onClick={() => setGateViewMode('summary')}
+                          >
+                            产出摘要
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={gateViewMode === 'transcript'}
+                            data-testid="gate-view-mode-transcript"
+                            className={`ns-seg-btn ${gateViewMode === 'transcript' ? 'active' : ''}`}
+                            onClick={() => setGateViewMode('transcript')}
+                          >
+                            执行过程
+                          </button>
+                        </div>
+                      )}
+                      {(lease ||
+                        gateReview.gateContext?.form === 'diff' ||
+                        gateReview.gateContext?.form === 'both') && (
+                        <button
+                          type="button"
+                          className="gate-switch-diff-btn"
+                          onClick={() => setActiveTab('diff')}
+                        >
+                          查看代码变更
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="gate-review-doc-content" data-testid="gate-review-content">
+                    {gateViewMode === 'summary' && gateReview.primarySummary ? (
+                      <MarkdownView text={gateReview.primarySummary} />
+                    ) : linkedRunId && runDetail ? (
+                      <ConversationTranscript
+                        turns={runDetail.turns}
+                        transcripts={transcripts}
+                        liveFrames={liveFrames}
+                        inputTexts={inputTexts}
+                        engine={runDetail.config.engine}
+                        {...(engineAliases ? { aliases: engineAliases } : {})}
+                        emptyHint="上游步骤暂无对话消息记录。"
+                      />
+                    ) : linkedRunId ? (
+                      <div className="muted" style={{ padding: '20px 0', textAlign: 'center' }}>
+                        正在加载上游步骤执行内容...
+                      </div>
+                    ) : (
+                      <div className="gate-review-empty">
+                        <strong>上游步骤暂未提供文本产出摘要</strong>
+                        {work.goal && (
+                          <p className="muted" style={{ marginTop: 6 }}>
+                            任务目标：{work.goal}
+                          </p>
+                        )}
+                        {lease && (
+                          <button
+                            type="button"
+                            style={{ marginTop: 10 }}
+                            onClick={() => setActiveTab('diff')}
+                          >
+                            前往「变更与门禁」查看代码变更
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Additional upstream deliverables when fan-in has multiple upstream tasks */}
+                {gateReview.upstreamDeliverables
+                  .filter(
+                    (d) => d.nodeId !== gateReview.primarySourceNode?.nodeId && Boolean(d.summary?.trim()),
+                  )
+                  .map((d) => (
+                    <div key={d.nodeId} className="gate-review-doc-card">
+                      <div className="gate-review-doc-head">
+                        <strong style={{ fontSize: 12.5 }}>上游产出 · {d.nodeName}</strong>
+                        <span className="pill mono">{NODE_STATUS_LABELS[d.status] ?? d.status}</span>
+                      </div>
+                      <div className="gate-review-doc-content">
+                        <MarkdownView text={d.summary!} />
+                      </div>
+                    </div>
+                  ))}
+
+                {/* Blackboard / Artifacts metadata */}
+                {(gateReview.blackboardWrites.length > 0 ||
+                  (gateReview.primarySourceNode?.artifacts.length ?? 0) > 0) && (
+                  <div className="gate-meta-card">
+                    <div className="gate-meta-head">交付产物与黑板记录</div>
+                    <div className="gate-meta-list">
+                      {gateReview.primarySourceNode?.artifacts.map((art) => (
+                        <div key={art.sha256} className="gate-meta-item mono">
+                          <span>blob:{art.sha256.slice(0, 12)}</span>
+                          <span className="muted">
+                            {art.mime} · {Math.max(1, Math.round(art.size / 1024))} KB
+                          </span>
+                        </div>
+                      ))}
+                      {gateReview.blackboardWrites.map((w) => {
+                        const displayVal =
+                          typeof w.value === 'string'
+                            ? w.value
+                            : w.value && typeof w.value === 'object' && 'path' in w.value
+                              ? String((w.value as { path: string }).path)
+                              : JSON.stringify(w.value);
+                        return (
+                          <div key={`${w.seq}-${w.name}`} className="gate-meta-item mono">
+                            <span className="gate-meta-key">{w.name}</span>
+                            <span className="muted gate-meta-val">{displayVal}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
-                {(nodeState?.status === 'failed' || nodeState?.status === 'cancelled') && (
-                  <button
-                    type="button"
-                    className="btn-amber-outline"
-                    data-testid="work-node-retry-btn"
-                    disabled={busy}
-                    onClick={() =>
-                      void runCmd(() =>
-                        dispatchResult({
-                          type: 'node.retry',
-                          workId: work.id as WorkId,
-                          nodeId: planNode.id as NodeId,
-                          attempt: nodeState.attempt,
-                        }),
-                      )
-                    }
-                  >
-                    重试此步
-                  </button>
+
+                {/* Prior gate decision history */}
+                {gateReview.priorDecisions.length > 0 && (
+                  <div className="gate-meta-card">
+                    <div className="gate-meta-head">历次审批记录 ({gateReview.priorDecisions.length})</div>
+                    <div className="gate-meta-list">
+                      {gateReview.priorDecisions.map((rec) => {
+                        const isRejected = rec.result === 'rejected' || Boolean(rec.rejection);
+                        const detail = rec.rejection?.reason ?? rec.comment;
+                        return (
+                          <div key={`${rec.attempt}-${rec.endedAtMs}`} className="gate-meta-item">
+                            <span className="mono">
+                              第 {rec.attempt} 轮{detail ? ` · ${detail}` : ''}
+                            </span>
+                            <span className={`pill ${isRejected ? 'red' : 'green'}`}>
+                              {isRejected ? '已打回' : '已通过'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
-                {planNode.kind === 'task' &&
-                  (nodeState?.status === 'completed' || nodeState?.status === 'failed') && (
+              </div>
+
+              {/* Sticky Gate Decision Footer */}
+              {nodeState?.status === 'awaiting' ? (
+                <div className="gate-decision-footer" data-testid="work-node-gate-panel">
+                  <div className="gate-decision-inputs">
+                    <input
+                      className="gate-feedback-input"
+                      data-testid="gate-feedback-input"
+                      value={gateFeedback}
+                      onChange={(e) => setGateFeedback(e.target.value)}
+                      placeholder="填写审批备注或打回修改意见（可选）..."
+                    />
+                    {rejectTargets.length > 0 && (
+                      <label className="gate-target-picker">
+                        <span className="muted">打回至</span>
+                        <select
+                          data-testid="work-node-reject-target-select"
+                          value={rejectTarget}
+                          onChange={(e) => setRejectTarget(e.target.value)}
+                        >
+                          {rejectTargets.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.id})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                  <div className="gate-decision-actions">
+                    <div className="row" style={{ gap: 10 }}>
+                      {(work.status === 'running' || work.status === 'awaiting_approval') && (
+                        <button
+                          type="button"
+                          className="gate-cancel-link"
+                          disabled={busy}
+                          onClick={() =>
+                            void runCmd(() =>
+                              dispatchResult({
+                                type: 'work.cancel',
+                                workId: work.id as WorkId,
+                                reason: '用户从门禁审批浮层取消',
+                              }),
+                            )
+                          }
+                        >
+                          中止流程
+                        </button>
+                      )}
+                      <span className="muted" style={{ fontSize: 11.5 }}>
+                        人工门禁 · 第 {nodeState.attempt} 轮
+                      </span>
+                    </div>
+                    <div className="row" style={{ gap: 8 }}>
+                      <button
+                        type="button"
+                        className="danger"
+                        data-testid="node-conv-gate-reject-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void runCmd(() =>
+                            dispatchResult({
+                              type: 'node.reject',
+                              workId: work.id as WorkId,
+                              nodeId: planNode.id as NodeId,
+                              attempt: nodeState.attempt,
+                              reason: gateFeedback.trim() || '请按要求调整后再提交',
+                              ...(rejectTarget ? { targetNodeId: rejectTarget as NodeId } : {}),
+                            }),
+                          )
+                        }
+                      >
+                        打回重做
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-amber-solid gate-approve-primary"
+                        data-testid="node-conv-gate-approve-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void runCmd(() =>
+                            dispatchResult({
+                              type: 'node.approve',
+                              workId: work.id as WorkId,
+                              nodeId: planNode.id as NodeId,
+                              attempt: nodeState.attempt,
+                              comment: gateFeedback.trim() || '在门禁审批浮层中批准',
+                            }),
+                          )
+                        }
+                      >
+                        <IconCheck />
+                        <span>批准通过</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="gate-decision-footer gate-decision-settled">
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    门禁状态：{NODE_STATUS_LABELS[nodeState?.status ?? 'pending'] ?? nodeState?.status}
+                  </span>
+                  {work.status === 'draft' && (
                     <button
                       type="button"
-                      data-testid="work-node-rerun-btn"
+                      className="btn-amber-solid"
+                      data-testid="work-start-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void runCmd(() => dispatchResult({ type: 'work.start', workId: work.id as WorkId }))
+                      }
+                    >
+                      启动流程
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="node-conv-modal-body">
+              {opError && <div className="notice-banner error">{opError}</div>}
+
+              {/* Lifecycle controls for Work / Step */}
+              {work && planNode && (
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  {work.status === 'draft' && (
+                    <button
+                      type="button"
+                      className="btn-amber-solid"
+                      data-testid="work-start-btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void runCmd(() => dispatchResult({ type: 'work.start', workId: work.id as WorkId }))
+                      }
+                    >
+                      启动流程
+                    </button>
+                  )}
+                  {(nodeState?.status === 'failed' || nodeState?.status === 'cancelled') && (
+                    <button
+                      type="button"
+                      className="btn-amber-outline"
+                      data-testid="work-node-retry-btn"
                       disabled={busy}
                       onClick={() =>
                         void runCmd(() =>
                           dispatchResult({
-                            type: 'node.rerun',
+                            type: 'node.retry',
                             workId: work.id as WorkId,
                             nodeId: planNode.id as NodeId,
                             attempt: nodeState.attempt,
-                            mode: 'cascade',
                           }),
                         )
                       }
                     >
-                      从此步级联重跑
+                      重试此步
                     </button>
                   )}
-                {(work.status === 'running' || work.status === 'awaiting_approval') && (
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={busy}
-                    onClick={() =>
-                      void runCmd(() =>
-                        dispatchResult({
-                          type: 'work.cancel',
-                          workId: work.id as WorkId,
-                          reason: '用户从节点对话浮层取消',
-                        }),
-                      )
-                    }
-                  >
-                    中止流程
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Gate approval card */}
-            {work && planNode?.kind === 'gate' && nodeState?.status === 'awaiting' && (
-              <div className="card-subtle col" style={{ gap: 8 }} data-testid="work-node-gate-panel">
-                <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <strong>人工门禁拍板 · {planNode.name}</strong>
-                  <span className="pill gate">待拍板</span>
-                </div>
-                {rejectTargets.length > 0 && (
-                  <label className="col" style={{ gap: 2 }}>
-                    <span className="muted" style={{ fontSize: 11.5 }}>
-                      打回目标步骤
-                    </span>
-                    <select
-                      data-testid="work-node-reject-target-select"
-                      value={rejectTarget}
-                      onChange={(e) => setRejectTarget(e.target.value)}
-                    >
-                      {rejectTargets.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.id})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <input
-                  value={rejectReason}
-                  onChange={(e) => setRejectReason(e.target.value)}
-                  placeholder="打回修改意见..."
-                />
-                <div className="row" style={{ gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn-amber-solid"
-                    data-testid="node-conv-gate-approve-btn"
-                    style={{ flex: 1 }}
-                    disabled={busy}
-                    onClick={() =>
-                      void runCmd(() =>
-                        dispatchResult({
-                          type: 'node.approve',
-                          workId: work.id as WorkId,
-                          nodeId: planNode.id as NodeId,
-                          attempt: nodeState.attempt,
-                          comment: '在节点对话浮层中批准',
-                        }),
-                      )
-                    }
-                  >
-                    <IconCheck />
-                    <span>批准通过</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    data-testid="node-conv-gate-reject-btn"
-                    disabled={busy}
-                    onClick={() =>
-                      void runCmd(() =>
-                        dispatchResult({
-                          type: 'node.reject',
-                          workId: work.id as WorkId,
-                          nodeId: planNode.id as NodeId,
-                          attempt: nodeState.attempt,
-                          reason: rejectReason,
-                          ...(rejectTarget ? { targetNodeId: rejectTarget as NodeId } : {}),
-                        }),
-                      )
-                    }
-                  >
-                    打回重做
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Pending Permission card */}
-            {runDetail?.pendingPermission && (
-              <div className="notice-banner ask" data-testid="node-conv-permission-card">
-                <div className="col" style={{ gap: 6, width: '100%' }}>
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <strong>
-                      需要权限确认（Ask）：<span className="mono">{runDetail.pendingPermission.tool}</span>
-                    </strong>
-                    <span className="pill ask">{runDetail.pendingPermission.category}</span>
-                  </div>
-                  <div>{runDetail.pendingPermission.summary}</div>
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="btn-amber-solid"
-                      disabled={busy}
-                      onClick={() => void handlePermissionDecision('allow', 'turn')}
-                    >
-                      <IconCheck /> 允许本次
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handlePermissionDecision('allow', 'run')}
-                    >
-                      本会话均允许
-                    </button>
+                  {planNode.kind === 'task' &&
+                    (nodeState?.status === 'completed' || nodeState?.status === 'failed') && (
+                      <button
+                        type="button"
+                        data-testid="work-node-rerun-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          void runCmd(() =>
+                            dispatchResult({
+                              type: 'node.rerun',
+                              workId: work.id as WorkId,
+                              nodeId: planNode.id as NodeId,
+                              attempt: nodeState.attempt,
+                              mode: 'cascade',
+                            }),
+                          )
+                        }
+                      >
+                        从此步级联重跑
+                      </button>
+                    )}
+                  {(work.status === 'running' || work.status === 'awaiting_approval') && (
                     <button
                       type="button"
                       className="danger"
                       disabled={busy}
-                      onClick={() => void handlePermissionDecision('deny')}
+                      onClick={() =>
+                        void runCmd(() =>
+                          dispatchResult({
+                            type: 'work.cancel',
+                            workId: work.id as WorkId,
+                            reason: '用户从节点对话浮层取消',
+                          }),
+                        )
+                      }
                     >
-                      拒绝执行
+                      中止流程
                     </button>
+                  )}
+                </div>
+              )}
+
+              {/* Pending Permission card */}
+              {runDetail?.pendingPermission && (
+                <div className="notice-banner ask" data-testid="node-conv-permission-card">
+                  <div className="col" style={{ gap: 6, width: '100%' }}>
+                    <div className="row" style={{ justifyContent: 'space-between' }}>
+                      <strong>
+                        需要权限确认（Ask）：<span className="mono">{runDetail.pendingPermission.tool}</span>
+                      </strong>
+                      <span className="pill ask">{runDetail.pendingPermission.category}</span>
+                    </div>
+                    <div>{runDetail.pendingPermission.summary}</div>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn-amber-solid"
+                        disabled={busy}
+                        onClick={() => void handlePermissionDecision('allow', 'turn')}
+                      >
+                        <IconCheck /> 允许本次
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handlePermissionDecision('allow', 'run')}
+                      >
+                        本会话均允许
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busy}
+                        onClick={() => void handlePermissionDecision('deny')}
+                      >
+                        拒绝执行
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {nodeError && (
-              <div className="notice-banner error">
-                [{nodeError.code}] {nodeError.message}
-              </div>
-            )}
-
-            {/* Conversation Transcript or output fallback */}
-            <div className="node-conv-transcript-scroll">
-              {linkedRunId && runDetail ? (
-                <ConversationTranscript
-                  turns={runDetail.turns}
-                  transcripts={transcripts}
-                  liveFrames={liveFrames}
-                  inputTexts={inputTexts}
-                  engine={runDetail.config.engine}
-                  {...(engineAliases ? { aliases: engineAliases } : {})}
-                  emptyHint="该节点会话已就绪，等待执行或可在下方继续发送消息。"
-                />
-              ) : nodeOutputSummary ? (
-                <div className="col" style={{ gap: 6 }}>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    节点输出摘要
-                  </span>
-                  <pre className="asset-pre">{nodeOutputSummary}</pre>
+              {nodeError && (
+                <div className="notice-banner error">
+                  [{nodeError.code}] {nodeError.message}
                 </div>
-              ) : (
-                <div className="empty-state-box" style={{ margin: '24px auto' }}>
-                  <strong>暂无对话记录</strong>
-                  <p className="muted">
-                    {work?.status === 'draft'
-                      ? '该轻度流尚处于草稿状态，点击上方「启动流程」后即可实时查看步骤执行流与对话。'
-                      : '当前节点为非智能体会话步骤（如门禁 / 模拟执行器 / 尚未产生 Run 会话）。'}
-                  </p>
+              )}
+
+              {/* Conversation Transcript or output fallback */}
+              <div className="node-conv-transcript-scroll">
+                {linkedRunId && runDetail ? (
+                  <ConversationTranscript
+                    turns={runDetail.turns}
+                    transcripts={transcripts}
+                    liveFrames={liveFrames}
+                    inputTexts={inputTexts}
+                    engine={runDetail.config.engine}
+                    {...(engineAliases ? { aliases: engineAliases } : {})}
+                    emptyHint="该节点会话已就绪，等待执行或可在下方继续发送消息。"
+                  />
+                ) : nodeOutputSummary ? (
+                  <div className="gate-review-doc-card">
+                    <div className="gate-review-doc-head">
+                      <strong style={{ fontSize: 12.5 }}>节点输出摘要</strong>
+                    </div>
+                    <div className="gate-review-doc-content">
+                      <MarkdownView text={nodeOutputSummary} />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="empty-state-box" style={{ margin: '24px auto' }}>
+                    <strong>暂无对话记录</strong>
+                    <p className="muted">
+                      {work?.status === 'draft'
+                        ? '该轻度流尚处于草稿状态，点击上方「启动流程」后即可实时查看步骤执行流与对话。'
+                        : '当前节点尚未产生 Run 会话记录。'}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Continue conversation footer */}
+              {linkedRunId && runDetail && (
+                <div className="node-conv-composer-foot">
+                  <PromptComposer
+                    variant="compact"
+                    textareaRef={composerRef}
+                    value={composerText}
+                    onChange={setComposerText}
+                    attachments={composerImages}
+                    onChangeAttachments={setComposerImages}
+                    onSubmit={handleSendMessage}
+                    rows={2}
+                    disabled={!canContinueChat}
+                    submitting={sending}
+                    allowImages={runDetail.config.capabilities.images !== 'none'}
+                    testId="node-conv-composer-input"
+                    submitTestId="node-conv-composer-send-btn"
+                    submitLabel={sending ? '发送中...' : '继续发送'}
+                    placeholder={
+                      runDetail.status === 'closed'
+                        ? '当前节点会话已关闭，无法继续发送消息'
+                        : runBusy
+                          ? '节点正在执行或等待授权中...'
+                          : '继续向该节点会话发送消息（Ctrl+Enter 发送）...'
+                    }
+                    leftSlot={
+                      <span className="muted mono" style={{ fontSize: 11 }}>
+                        Run: {linkedRunId} · {runDetail.config.engine}
+                      </span>
+                    }
+                  />
                 </div>
               )}
             </div>
-
-            {/* Continue conversation footer */}
-            {linkedRunId && runDetail && (
-              <div className="node-conv-composer-foot">
-                <PromptComposer
-                  variant="compact"
-                  textareaRef={composerRef}
-                  value={composerText}
-                  onChange={setComposerText}
-                  attachments={composerImages}
-                  onChangeAttachments={setComposerImages}
-                  onSubmit={handleSendMessage}
-                  rows={2}
-                  disabled={!canContinueChat}
-                  submitting={sending}
-                  allowImages={runDetail.config.capabilities.images !== 'none'}
-                  testId="node-conv-composer-input"
-                  submitTestId="node-conv-composer-send-btn"
-                  submitLabel={sending ? '发送中...' : '继续发送'}
-                  placeholder={
-                    runDetail.status === 'closed'
-                      ? '当前节点会话已关闭，无法继续发送消息'
-                      : runBusy
-                        ? '节点正在执行或等待授权中...'
-                        : '继续向该节点会话发送消息（Ctrl+Enter 发送）...'
-                  }
-                  leftSlot={
-                    <span className="muted mono" style={{ fontSize: 11 }}>
-                      Run: {linkedRunId} · {runDetail.config.engine}
-                    </span>
-                  }
-                />
-              </div>
-            )}
-          </div>
+          )
         ) : (
           <div className="node-conv-modal-scroll">
             <DiffPanelSection
