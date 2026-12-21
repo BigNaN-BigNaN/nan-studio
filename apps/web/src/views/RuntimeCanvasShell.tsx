@@ -31,6 +31,7 @@ import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAnd
 import { keyAttachments } from '../components/common/attachmentKeys.js';
 import { BlobImage } from '../components/common/BlobImage.js';
 import { PromptComposer } from '../components/common/PromptComposer.js';
+import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
 import { IconChevronRight } from '../components/Icons.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
@@ -1739,6 +1740,17 @@ export function RuntimeCanvasShell() {
               {getWorkspaceDisplayName(boundWorkspace)}
             </span>
           )}
+          {(() => {
+            const planSummary = plans.find((p) => p.id === activePlan.id);
+            return (
+              <UsageMetricPill
+                usage={planSummary?.usage}
+                activeDurationMs={planSummary?.activeDurationMs}
+                timing={activePlan.timing ?? planSummary?.timing}
+                testId="stage-plan-usage"
+              />
+            );
+          })()}
         </div>
         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
           {(planLease || planMountedLeases.length > 0) && (

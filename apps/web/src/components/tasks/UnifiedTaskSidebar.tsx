@@ -14,6 +14,7 @@ import {
   saveSidebarPrefs,
   type UnifiedTaskItem,
 } from '../../studio/taskSidebarModel.js';
+import { formatUsageSummaryBadge, resolveEffectiveActiveDurationMs } from '../../studio/usageFormatters.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from './WorkMetaControls.js';
 
 export interface UnifiedTaskSidebarProps {
@@ -291,6 +292,8 @@ export function UnifiedTaskSidebar({
     const ws = item.workspaceId ? wsMap.get(item.workspaceId) : undefined;
     const wsLabel = ws ? getWorkspaceDisplayName(ws) : item.workspaceId ? String(item.workspaceId) : '全局';
     const timeLabel = formatRelativeTime(item.sortTimestamp);
+    const activeDurationMs = resolveEffectiveActiveDurationMs(item.summary, Date.now());
+    const usageBadge = formatUsageSummaryBadge(item.summary.usage, activeDurationMs);
 
     return (
       <div
@@ -350,6 +353,21 @@ export function UnifiedTaskSidebar({
             {item.attentionText && (
               <span className="ns-task-attn-text" title={item.attentionText}>
                 {item.attentionText}
+              </span>
+            )}
+            {usageBadge.visible && (
+              <span
+                className={`ns-task-usage-pill mono ${
+                  usageBadge.completeness === 'unreported'
+                    ? 'is-unreported'
+                    : usageBadge.completeness === 'partial'
+                      ? 'is-partial'
+                      : ''
+                }`}
+                title={usageBadge.tooltip}
+                data-testid={`task-usage-${item.kind}-${item.id}`}
+              >
+                {usageBadge.tokenText} · {usageBadge.durationText}
               </span>
             )}
             {timeLabel && <span className="ns-task-time">{timeLabel}</span>}

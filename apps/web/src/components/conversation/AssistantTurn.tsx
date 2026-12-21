@@ -1,4 +1,4 @@
-import type { EngineId, Part, TurnRecord } from '@nan-studio/protocol';
+import { type EngineId, isTokenUsageReported, type Part, type TurnRecord } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
 import { IconAlertTriangle } from '../Icons.js';
 import { DecisionCard } from './DecisionCard.js';
@@ -324,8 +324,11 @@ export function AssistantTurn({
             <span className="pill">{TURN_STATUS_LABELS[turn.status] ?? turn.status}</span>
             {turn.usage && (
               <span className="mono muted" style={{ fontSize: 11 }}>
-                Token：{turn.usage.inputTokens ?? 0} / {turn.usage.outputTokens ?? 0}
-                {turn.usage.totalTokens !== undefined ? ` (${turn.usage.totalTokens})` : ''}
+                {isTokenUsageReported(turn.usage)
+                  ? `Token：${turn.usage.inputTokens ?? 0} / ${turn.usage.outputTokens ?? 0}${
+                      turn.usage.totalTokens !== undefined ? ` (${turn.usage.totalTokens})` : ''
+                    }`
+                  : 'Token：未上报'}
               </span>
             )}
           </div>
@@ -439,8 +442,14 @@ export function AssistantTurn({
 
       {!compact && turn.usage && (
         <div className="mono muted ns-conv-usage">
-          Token：输入 {turn.usage.inputTokens ?? 0} / 输出 {turn.usage.outputTokens ?? 0}
-          {turn.usage.totalTokens !== undefined ? ` / 合计 ${turn.usage.totalTokens}` : ''}
+          {isTokenUsageReported(turn.usage) ? (
+            <>
+              Token：输入 {turn.usage.inputTokens ?? 0} / 输出 {turn.usage.outputTokens ?? 0}
+              {turn.usage.totalTokens !== undefined ? ` / 合计 ${turn.usage.totalTokens}` : ''}
+            </>
+          ) : (
+            'Token：未上报'
+          )}
         </div>
       )}
     </div>

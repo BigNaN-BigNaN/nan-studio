@@ -31,6 +31,7 @@ import { FederationView } from './views/FederationView.js';
 import { OverviewView } from './views/OverviewView.js';
 import { RuntimeCanvasShell } from './views/RuntimeCanvasShell.js';
 import { SettingsView } from './views/SettingsView.js';
+import { UsageStatsView } from './views/UsageStatsView.js';
 import { WorkStageView } from './views/WorkStageView.js';
 
 export function App() {
@@ -202,6 +203,12 @@ export function App() {
       icon: '◈',
       label: '智能体',
       tooltip: '智能体、轻度流定义、资产库与助理配置',
+    },
+    {
+      id: 'stats',
+      icon: '◔',
+      label: '统计',
+      tooltip: '按 CLI 引擎与模型维度统计 Token 消耗与有效执行耗时',
     },
     {
       id: 'settings',
@@ -416,6 +423,7 @@ export function App() {
           ) : (
             <div key={view} className="view-enter">
               {view === 'agents' && <AgentCenterView />}
+              {view === 'stats' && <UsageStatsView />}
               {view === 'settings' && <SettingsView />}
               {view === 'federation' && federationEnabled && <FederationView />}
             </div>

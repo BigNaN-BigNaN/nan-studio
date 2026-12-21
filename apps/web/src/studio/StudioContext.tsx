@@ -49,7 +49,7 @@ import {
   subscribeSystemColorScheme,
 } from './themeRuntime.js';
 
-export type StudioViewId = 'home' | 'work' | 'agents' | 'settings' | 'federation';
+export type StudioViewId = 'home' | 'work' | 'agents' | 'stats' | 'settings' | 'federation';
 
 export type StudioNavTarget = StudioViewId | 'workspaces' | 'assistant' | 'chat' | 'overview' | 'canvas';
 
@@ -123,6 +123,9 @@ function parseInitialRoute(): {
   } else if (rawView === 'assistant') {
     view = 'agents';
     agentsSubTab = 'assistant';
+    hasExplicitView = true;
+  } else if (rawView === 'stats' || rawView === 'usage') {
+    view = 'stats';
     hasExplicitView = true;
   } else if (rawView === 'federation') {
     view = 'federation';
