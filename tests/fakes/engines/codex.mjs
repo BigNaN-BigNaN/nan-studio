@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 
 const scenario = process.env['NAN_FAKE_SCRIPT'] ?? 'happy';
 const args = process.argv.slice(2);
@@ -15,6 +16,40 @@ function readAllStdin() {
 
 function emit(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+async function serveModels() {
+  let initialized = false;
+  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+    const { id, method, params } = JSON.parse(line);
+    if (method === 'initialize') {
+      emit({ id, result: {} });
+    } else if (method === 'initialized') {
+      initialized = true;
+    } else if (method === 'model/list') {
+      if (!initialized || scenario === 'models_error' || scenario === 'auth_error') {
+        emit({ id, error: { code: -32600, message: 'Model catalog unavailable' } });
+      } else if (params.cursor === 'next') {
+        const model = scenario === 'models_changed' ? 'codex-new' : 'codex-default';
+        emit({
+          id,
+          result: { data: [{ model, displayName: '默认模型', isDefault: true }], nextCursor: null },
+        });
+      } else {
+        emit({ method: 'account/updated', params: {} });
+        emit({
+          id,
+          result: {
+            data: [
+              { id: 'catalog-entry', model: 'codex-fast', displayName: '快速模型' },
+              { model: 'codex-hidden', hidden: true },
+            ],
+            nextCursor: 'next',
+          },
+        });
+      }
+    }
+  }
 }
 
 async function run() {
@@ -36,6 +71,10 @@ async function run() {
   }
   if (args[0] === 'logout') {
     process.stdout.write('Logged out\n');
+    return;
+  }
+  if (args[0] === 'app-server') {
+    await serveModels();
     return;
   }
   const stdinData = readAllStdin();

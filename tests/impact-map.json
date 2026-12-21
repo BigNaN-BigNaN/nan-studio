@@ -34,7 +34,8 @@
         "packages/core/src/flow/**",
         "packages/core/src/work/**"
       ],
-      "tests": ["tests/e2e/workflow.e2e.test.ts"]
+      "tests": ["tests/e2e/workflow.e2e.test.ts"],
+      "specs": ["docs/specs/03-flow-and-work.md"]
     },
     "agent-run": {
       "sources": [
@@ -42,7 +43,12 @@
         "packages/core/src/run/**",
         "packages/runtime/src/engines/**"
       ],
-      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"]
+      "tests": [
+        "tests/e2e/gateway.e2e.test.ts",
+        "tests/e2e/m1-workspace-assets-chat.e2e.test.ts",
+        "tests/e2e/cli.e2e.test.ts"
+      ],
+      "specs": ["docs/specs/02-agents-and-chat.md"]
     },
     "workspace": {
       "sources": [
@@ -51,15 +57,18 @@
         "packages/core/src/locks/**",
         "packages/runtime/src/workspace/**"
       ],
-      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"]
+      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"],
+      "specs": ["docs/specs/01-workspace-and-assets.md", "docs/specs/05-git-isolation-and-landing.md"]
     },
     "sys-ops": {
       "sources": ["packages/sys-ops/src/**"],
-      "tests": ["tests/e2e/gateway.e2e.test.ts"]
+      "tests": ["tests/e2e/gateway.e2e.test.ts"],
+      "specs": ["docs/specs/03-flow-and-work.md"]
     },
     "gateway": {
       "sources": ["packages/server/src/**", "packages/client/src/**", "packages/runtime/src/channels/**"],
-      "tests": ["tests/e2e/server-lifecycle.e2e.test.ts", "tests/e2e/gateway.e2e.test.ts"]
+      "tests": ["tests/e2e/server-lifecycle.e2e.test.ts", "tests/e2e/gateway.e2e.test.ts"],
+      "specs": ["docs/specs/06-web-shell-and-auth.md", "docs/specs/07-channels-and-release.md"]
     },
     "cli": {
       "sources": ["apps/cli/src/**"],
@@ -67,26 +76,36 @@
         "tests/e2e/cli.e2e.test.ts",
         "tests/e2e/workflow.e2e.test.ts",
         "tests/e2e/dogfood.e2e.test.ts"
-      ]
+      ],
+      "specs": ["docs/specs/01-workspace-and-assets.md", "docs/specs/07-channels-and-release.md"]
     },
     "config": {
       "sources": ["packages/protocol/src/config/**", "packages/runtime/src/config/**"],
-      "tests": ["tests/e2e/cli.e2e.test.ts"]
+      "tests": ["tests/e2e/cli.e2e.test.ts"],
+      "specs": ["docs/specs/01-workspace-and-assets.md"]
     },
     "release": {
       "sources": ["apps/cli/src/commands/update/**"],
-      "tests": ["tests/e2e/update.e2e.test.ts"]
+      "tests": ["tests/e2e/update.e2e.test.ts"],
+      "specs": ["docs/specs/07-channels-and-release.md"]
     },
     "review": {
       "sources": ["packages/protocol/src/review/**", "packages/runtime/src/review/**", "apps/web/src/**"],
       "tests": [
         "tests/e2e/web/canvas-and-review.e2e.test.ts",
         "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"
+      ],
+      "specs": [
+        "docs/specs/03-flow-and-work.md",
+        "docs/specs/04-plan-and-canvas.md",
+        "docs/specs/05-git-isolation-and-landing.md",
+        "docs/specs/06-web-shell-and-auth.md"
       ]
     },
     "assets": {
       "sources": ["packages/native-loop/src/**", "packages/runtime/src/assets/**"],
-      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"]
+      "tests": ["tests/e2e/gateway.e2e.test.ts", "tests/e2e/m1-workspace-assets-chat.e2e.test.ts"],
+      "specs": ["docs/specs/01-workspace-and-assets.md"]
     },
     "agent-center": {
       "sources": [
@@ -95,7 +114,12 @@
         "apps/web/src/views/ChatView.tsx",
         "apps/web/src/views/SettingsView.tsx"
       ],
-      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts", "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"]
+      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts", "tests/e2e/web/m1-workspace-and-chat.e2e.test.ts"],
+      "specs": [
+        "docs/specs/01-workspace-and-assets.md",
+        "docs/specs/02-agents-and-chat.md",
+        "docs/specs/06-web-shell-and-auth.md"
+      ]
     },
     "assistant": {
       "sources": [
@@ -104,7 +128,8 @@
         "packages/core/src/plan/**",
         "packages/runtime/src/assistant/**"
       ],
-      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts"]
+      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts"],
+      "specs": ["docs/specs/04-plan-and-canvas.md"]
     },
     "federation": {
       "sources": [
@@ -112,7 +137,8 @@
         "packages/server/src/federation/**",
         "apps/cli/src/commands/hub.ts"
       ],
-      "tests": ["tests/e2e/federation.e2e.test.ts", "tests/e2e/web/federation.e2e.test.ts"]
+      "tests": ["tests/e2e/federation.e2e.test.ts", "tests/e2e/web/federation.e2e.test.ts"],
+      "specs": ["docs/specs/08-federation-and-remote.md"]
     }
   }
 }

@@ -29,17 +29,18 @@ to:
     when: 交互实现中发现方案本身存在体验冲突，需拉回产品修订
 ---
 ## 1. 阶段目标与职责边界（Scope & Non-Goals）
-- 负责 `apps/web` 纯协议展示层实现、简体中文交互与对应 Web 测试。
+- 负责 `apps/web` 纯协议展示层实现、简体中文交互、对应 Web 测试，以及前端交互变更对应的 `docs/specs/NN-*.md` 同步维护。
 - **Non-Goals**：只依赖 `packages/protocol`、`packages/client` 与 React 生态，严禁引入 `core`/`engine`/`runtime`/`server` 或 `node:*`；不在组件内藏匿领域状态机；若任务不涉及 `apps/web` 改动，直接回复「无前端改动，跳过」，不碰文件。
 
 ## 2. 输入与前置核验（Inputs & Pre-flight）
-- 核对产品交互规格、架构清单及上游审查/视觉问题清单（`R-1..n` / `V-1..n`）。
+- 核对产品交互规格、受影响模块的 `docs/specs/NN-*.md`、架构清单及上游审查/视觉问题清单（`R-1..n` / `V-1..n`）。
 - 若上游均已 `APPROVE` 且无待修项，直接回复「无需修改」，不动代码。
 
 ## 3. 执行 SOP
 1. **展示层实现 / 缺陷修复**：严格按规格实现或逐条修复 P0/P1 问题（P2 视成本处理，不修写明理由）。
-2. **门禁与测试**：执行 `pnpm check` 及受影响 Web 测试确保全绿。
-3. **真实截图自检**：在 `dev` 通道执行 `pnpm ux:shot --name <功能名>`，并用 `read_file` 逐张核查截图无横向溢出、无对比度缺陷、0 console/pageerror。
+2. **同步更新 `docs/specs/`**：凡新增或改变了 Web 可观察交互、状态文案或按钮门禁，同步更新对应 `docs/specs/NN-*.md` 的 Case 表与文末账本（纯需求零代码、如实维护三态标记）。
+3. **门禁与测试**：执行 `pnpm check`（含 `pnpm check:specs`）及受影响 Web 测试（测试标题按需关联 `[CASE-ID]`）确保全绿。
+4. **真实截图自检**：在 `dev` 通道执行 `pnpm ux:shot --name <功能名>`，并用 `read_file` 逐张核查截图无横向溢出、无对比度缺陷、0 console/pageerror。
 
 ## 4. 交付产物与决策路由（Outputs & Transitions）
 按以下 5 项输出标准交付报告：

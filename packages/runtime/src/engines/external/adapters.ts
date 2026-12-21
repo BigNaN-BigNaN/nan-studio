@@ -886,7 +886,6 @@ export const codexAdapter: ExternalCliAdapter = {
     return null;
   },
   probeArgs: () => ['--version'],
-  modelListArgs: () => null,
   async probeAuth(launch, execProbe) {
     if (process.env['OPENAI_API_KEY']?.trim()) {
       return {

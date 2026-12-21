@@ -40,6 +40,7 @@ import {
   stripAnsi,
 } from './adapters.js';
 import { materializeTurnImages } from './attachments.js';
+import { listCodexModels } from './codex-models.js';
 
 const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_STDERR_TAIL = 4096;
@@ -192,6 +193,7 @@ function foldExternalSystemPrompt(
 export class ExternalCliDriver implements EngineDriver {
   readonly id;
   private cachedProbe: { readonly status: EngineStatus; readonly atMs: number } | null = null;
+  private probeRevision = 0;
 
   constructor(
     private readonly adapter: ExternalCliAdapter,
@@ -206,6 +208,7 @@ export class ExternalCliDriver implements EngineDriver {
   }
 
   invalidateProbeCache(): void {
+    this.probeRevision += 1;
     this.cachedProbe = null;
   }
 
@@ -228,9 +231,15 @@ export class ExternalCliDriver implements EngineDriver {
     if (force) {
       clearNpmDiscoveryCache();
     }
-    if (!force && this.cachedProbe && Date.now() - this.cachedProbe.atMs < PROBE_CACHE_TTL_MS) {
+    if (
+      !force &&
+      this.cachedProbe &&
+      Date.now() - this.cachedProbe.atMs < PROBE_CACHE_TTL_MS &&
+      (this.id !== 'codex' || this.cachedProbe.status.auth?.status === 'authenticated')
+    ) {
       return this.cachedProbe.status;
     }
+    const revision = ++this.probeRevision;
     const launch = this.adapter.resolveLaunch();
     if (!launch) {
       const status: EngineStatus = {
@@ -268,11 +277,6 @@ export class ExternalCliDriver implements EngineDriver {
         }
       }
     }
-    if (modelOptions.length === 0) {
-      modelOptions = this.adapter.fallbackModelOptions;
-    }
-    const models = modelOptions.map((m) => m.id);
-
     const npmPkg = NPM_CLI_PACKAGES[this.adapter.id];
     const latestVersion = npmPkg ? getCachedNpmLatestVersion(npmPkg, force) : '';
     const hasUpdate = Boolean(version && latestVersion && isVersionOlder(version, latestVersion));
@@ -288,6 +292,13 @@ export class ExternalCliDriver implements EngineDriver {
       };
     }
 
+    const catalog =
+      this.id === 'codex' && auth?.status === 'authenticated' ? await listCodexModels(launch) : null;
+    if (catalog?.options.length) modelOptions = catalog.options;
+    if (modelOptions.length === 0) modelOptions = this.adapter.fallbackModelOptions;
+    const models = modelOptions.map((m) => m.id);
+    const defaultModel = catalog?.defaultModel ?? models[0];
+
     const status: EngineStatus = {
       id: this.id,
       available: verRes.code === 0,
@@ -297,14 +308,14 @@ export class ExternalCliDriver implements EngineDriver {
       path: launch.displayPath,
       models,
       modelOptions,
-      ...(models[0] ? { defaultModel: models[0] } : {}),
+      ...(defaultModel ? { defaultModel } : {}),
       capabilities: this.adapter.capabilities,
       ...(auth ? { auth } : {}),
       ...(verRes.code !== 0
         ? { reason: `${this.adapter.label} 探测失败（退出码 ${String(verRes.code)}）` }
         : {}),
     };
-    this.cachedProbe = { status, atMs: Date.now() };
+    if (revision === this.probeRevision) this.cachedProbe = { status, atMs: Date.now() };
     return status;
   }
 

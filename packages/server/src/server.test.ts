@@ -25,7 +25,7 @@ import {
   makeError,
 } from '@nan-studio/protocol';
 import { NodeSqliteDriver } from '@nan-studio/runtime';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isSummaryEventAllowed } from './federation/index.js';
 import { compareSemverVersions } from './http.js';
 import { type StudioServerHandle, startStudioServer } from './index.js';
@@ -39,11 +39,17 @@ function makeTempHome(prefix: string): string {
   return dir;
 }
 
+beforeEach(() => {
+  vi.stubEnv('CODEX_HOME', makeTempHome('nan-srv-codex-'));
+  vi.stubEnv('OPENAI_API_KEY', '');
+});
+
 afterEach(async () => {
   while (handles.length > 0) {
     const h = handles.pop()!;
     await h.stop();
   }
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const d = tempDirs.pop()!;
     try {

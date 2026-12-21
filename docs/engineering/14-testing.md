@@ -1,0 +1,43 @@
+# 14 · 测试分层与选测指南
+
+[工程索引](README.md) · [合并与验收要求](23-reliability-and-iteration.md) · [影响映射](../../tests/impact-map.json)
+
+## 1. 按失败位置选择测试
+
+| 层次 | 主要验证对象 | 仓库中的例子 |
+| --- | --- | --- |
+| T0 纯逻辑 | 编译诊断、状态转换与不变量 | `packages/core/src/work/decider.prop.test.ts` |
+| T1 组件协作 | 内存端口、调度与客户端行为 | `packages/engine/src/engine.test.ts` |
+| T2 集成 | 临时文件、SQLite、Git、外部进程替身 | `packages/runtime/src/store/store.int.test.ts` |
+| T3 黑盒 | 打包后的命令行、服务生命周期与跨机路由 | `tests/e2e/server-lifecycle.e2e.test.ts` |
+| T4 浏览器 | 实际交互和可观察结果 | `tests/e2e/web/canvas-and-review.e2e.test.ts` |
+
+层次用于描述验证范围，Vitest 项目按包划分。测试文件能定位问题的最小范围与完整验收范围可以不同。
+
+## 2. 本地执行
+
+在仓库根运行。初次安装按根 `package.json` 选择 Node 和 pnpm，执行 `pnpm install --frozen-lockfile`。
+
+```sh
+pnpm test:affected --dry-run
+pnpm exec vitest run packages/core/src/work/decider.spec.test.ts
+pnpm test:affected
+pnpm check
+```
+
+`scripts/test-affected.ts` 根据变更和影响映射选择项目及端到端文件，命中全量触发项可能扩大范围。预览只展示计划。`pnpm check` 执行类型检查、Biome、边界与文档校验、快速测试。单独复现打包后的浏览器场景前需构建并准备 Chromium。
+
+```sh
+pnpm build:release
+pnpm exec playwright install chromium
+pnpm exec vitest run tests/e2e/web/canvas-and-review.e2e.test.ts
+```
+
+全量运行使用 `pnpm test:all`。记录首个失败断言、预期、实际、构建及复现步骤。单测通过但浏览器超时时先核对打包版本、数据前提、定位器及可见性，保留首次失败记录。
+
+## 3. 样本与契约
+
+- 自动化使用 `tests/fakes/engines/` 与 `tests/fixtures/engines/`。端到端环境经 `@nan-studio/test-sandbox` 创建，使用隔离目录与临时端口，不接真实模型。
+- 新增或移动源码时核对 `tests/impact-map.json` 的源码、测试和规格关联。测试标题可带 `[CASE-ID]`。`pnpm check:specs` 校验引用及账本一致性，验收还需具体断言和执行结果。
+- 协议或存储结构变化按[兼容样本约定](../../tests/fixtures/compat/README.md)补旧版本样本。Web 可见改动遵守合并规范中的 T4 要求。
+- 提交证据写明运行范围、环境、通过与失败数量、未验证项和替身限制。对照[持续集成配置](../../.github/workflows/ci.yml)区分本机结果与多平台结果。

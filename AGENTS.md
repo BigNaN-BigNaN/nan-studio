@@ -3,13 +3,14 @@
 NaN-Studio repository instructions for humans and AI agents.
 Keep this file short (≤120 lines). Details live in `docs/` — do not duplicate design prose here.
 
-## Current milestone (M1)
-- Ship: Chinese Web UI, workspace init → `<root>/.ns/`, agents/assets under `.ns`, single-chat with all four engines.
-- Defer: Plan tree, work canvas, Hub federation UI/shell.
-- Do not expand scope into deferred surfaces in the same change set.
+## Product & Self-Hosting Scope
+- NaN-Studio self-hosts its own development via workspace `.ns/` (`agents/`, `assets/`, `flows/`).
+- Active surfaces: Simplified Chinese Web UI, workspace `.ns/` config & three-layer assets, four-engine chat, blueprint/work orchestration, Plan canvas workbench, and Git branch/worktree isolation & landing.
+- Default server is strictly single-machine (**no** federation UI/shell enabled by default).
 
 ## Common Commands
-- `pnpm check` — Hard gate (typecheck → biome → boundaries/impact-map → test:fast). Must pass before handoff / merge.
+- `pnpm check` — Hard gate (`typecheck` → `biome` → `boundaries/impact-map/specs` → `test:fast`). Must pass before handoff / merge.
+- `pnpm check:specs` — Validate `docs/specs/*.md` code-free purity, Mermaid state diagrams, unique `Case ID`s, three-state alignment ledger, and test `[CASE-ID]` anchors.
 - `pnpm format` — Format and fix safe lint issues (`biome check --write .`).
 - `pnpm test:affected` — Default self-check after a change (includes uncommitted work).
 - `pnpm build:release` — Single-package release bundle into `dist/`.
@@ -31,15 +32,21 @@ Enforced by `tsc -b` + Biome + AST check. Summary only:
 
 ## Channels, paths & product invariants
 - Channels: `prod` (`~/.ns`, 47120), `dev` (`~/.ns-dev`, 47220), `test` (explicit `--home`, port 0).
-- Workspace layer: `<root>/.ns/` (config, agents, assets). Product agents live here — **not** in this root `AGENTS.md`.
+- Workspace layer: `<root>/.ns/` (config, agents, assets, flows). Product agents live here — **not** in this root `AGENTS.md`.
 - `nan update` is **prod-only**. Dogfood / local work uses `pnpm nan` + `~/.ns-dev`.
-- Default server is single-machine; **no** federation shell by default. Never silently execute `lease.land`.
-- Web user-facing copy: **Simplified Chinese** for M1. Do not leave English chrome in primary flows.
+- Never silently execute `lease.land` into target main branch.
+- Web user-facing copy: **Simplified Chinese**. Do not leave English chrome in primary flows; use "规划" (`Plan`), never legacy "Case/案件".
 - Automation / CI: do not call real model providers; use stubs or recorded fixtures.
-- Honest acceptance: do not claim Plan / Canvas / Hub / multi-agent topology done unless covered by tests and DoD ([23](docs/design/23-reliability-and-iteration.md)).
+- Honest acceptance: do not claim features or cases done unless covered by tests and DoD ([23](docs/engineering/23-reliability-and-iteration.md)).
+
+## Spec-Code Sync Contract (`docs/specs/`)
+- Every user-visible behavior is governed by `docs/specs/NN-<module>.md` (pure requirements, Mermaid state diagrams, exhaustive Case tables, **zero code/identifiers**; legacy drafts stay in gitignored `docs_old/`).
+- Every Case row carries an honest alignment status (`✅ 已对齐` | `⚠️ 现状偏差` | `📋 规划待建`), enforced by `pnpm check:specs` against the bottom ledger and test `[CASE-ID]` tags.
+- Any change altering user-visible behavior MUST update the matching `docs/specs/NN-<module>.md` in the same branch (`ns-core-dev`/`ns-web-dev` write, `ns-code-reviewer` rejects unsynced diffs).
 
 ## Authoritative specs (read, don't fork)
-- Index: `docs/README.md`
-- Engineering gate: `docs/design/15-engineering-standards.md`
-- Merge DoD & honest acceptance: `docs/design/23-reliability-and-iteration.md`
-- Dev dogfood loop: `docs/runbooks/dogfood-self-host.md`
+- Index & spec rules: `docs/README.md`
+- Product requirements (pure specs, no code): `docs/specs/`
+- Engineering gate: `docs/engineering/15-engineering-standards.md`
+- Merge DoD & honest acceptance: `docs/engineering/23-reliability-and-iteration.md`
+- Dev dogfood loop: `docs/engineering/runbooks/dogfood-self-host.md`

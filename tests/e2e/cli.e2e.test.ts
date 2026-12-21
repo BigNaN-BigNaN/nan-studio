@@ -65,6 +65,17 @@ describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, en
     expect(agyModelsPayload.data.models).toContain('claude-sonnet-4-5');
     expect(agyModelsPayload.data.modelOptions.some((m) => m.label === 'Claude Sonnet 4.5')).toBe(true);
 
+    const codexModelsRes = await sb.spawnCli(['engine', 'models', 'codex', '--refresh', '--json']).wait();
+    expect(codexModelsRes.code).toBe(0);
+    expect(JSON.parse(codexModelsRes.stdout)).toMatchObject({
+      ok: true,
+      data: {
+        engine: 'codex',
+        models: ['codex-fast', 'codex-default'],
+        defaultModel: 'codex-default',
+      },
+    });
+
     const cursorAuthRes = await sb.spawnCli(['engine', 'auth', 'cursor', '--refresh', '--json']).wait();
     expect(cursorAuthRes.code).toBe(0);
     const cursorAuth = JSON.parse(cursorAuthRes.stdout) as {

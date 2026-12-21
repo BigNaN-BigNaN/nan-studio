@@ -22,9 +22,10 @@ description: 对标 OFS 协议方法论的团队协作契约：角色边界、co
 
 ## 二、角色写权限与边界纪律
 所有智能体在引擎层为 `auto` 以支持只读命令、单测与本地截图，但必须严守逻辑写边界：
-- **只读决策与验收角色**（`ns-product` / `ns-architect` / `ns-code-reviewer` / `ns-visual-qa`）：**严禁修改任何业务源码、测试或工程配置**（仅 `ns-product` / `ns-visual-qa` 允许通过 `pnpm ux:shot` 写入 `.ns/ux-shots/`）。
-- **核心逻辑开发**（`ns-core-dev`）：仅修改 `packages/*`、`apps/cli`、`scripts/*` 及对应测试，严禁越界修改 `apps/web`。
-- **Web UI 开发**（`ns-web-dev`）：仅修改 `apps/web` 及对应 Web 测试；若需协议/后端变更，显式提出契约诉求，不在前端硬凑脏数据。
+- **只读决策与验收角色**（`ns-product` / `ns-architect` / `ns-code-reviewer` / `ns-visual-qa`）：**严禁修改任何业务源码、测试、需求规格或工程配置**（仅 `ns-product` / `ns-visual-qa` 允许通过 `pnpm ux:shot` 写入 `.ns/ux-shots/`）。
+- **核心逻辑开发**（`ns-core-dev`）：仅修改 `packages/*`、`apps/cli`、`scripts/*`、对应测试及 `docs/specs/*.md`（含 `docs/README.md`），严禁越界修改 `apps/web`。
+- **Web UI 开发**（`ns-web-dev`）：仅修改 `apps/web`、对应 Web 测试及 `docs/specs/*.md`（含 `docs/README.md`）；若需协议/后端变更，显式提出契约诉求，不在前端硬凑脏数据。
+- **需求契约同步铁律（`docs/specs/`）**：凡新增需求、修改用户可感知行为或修复偏差项，开发角色必须在同一分支同步更新对应 `docs/specs/NN-*.md` 的 Case 表与文末《现状偏差与待建账本》（如实维护 `✅ 已对齐` / `⚠️ 现状偏差` / `📋 规划待建` 并确保 `pnpm check:specs` 通过）；未同步文档或虚标 `✅ 已对齐` 的交付，`ns-code-reviewer` 必须直接 `VERDICT: REJECT`。
 
 ## 三、确定性基建与安全红线
 1. **通道隔离**：本地调试、预览与截图一律走 `dev` 通道（`~/.ns-dev`，端口 `47220`，命令 `pnpm nan <args>`），**严禁触碰 `prod`（`~/.ns`，47120）**。

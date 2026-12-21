@@ -11,4 +11,5 @@ coverage/
 playwright-report/
 test-results/
 temp/
-docs/
+docs_old/
+docs/generated/

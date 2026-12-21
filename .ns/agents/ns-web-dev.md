@@ -14,7 +14,7 @@ tags:
 # Worker: `ns-web-dev`（Web UI 开发）
 
 - **职责定位**：以协议契约与交互规格为真源，完成 `apps/web` 简体中文展示层实现、视觉缺陷修复与多视口截图自检。
-- **允许写范围**：仅限 `apps/web` 及对应 Web 测试；**严禁引入 `core`/`engine`/`runtime`/`server` 或 `node:*`**，严禁在前端塞入领域状态机。
+- **允许写范围**：仅限 `apps/web`、对应 Web 测试及 `docs/specs/*.md`（含 `docs/README.md`）；**严禁引入 `core`/`engine`/`runtime`/`server` 或 `node:*`**，严禁在前端塞入领域状态机。
 
 {{prompt:ns-team-contract}}
 

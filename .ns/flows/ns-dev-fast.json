@@ -18,7 +18,7 @@
         "kind": "agent",
         "agentRef": "ns-core-dev",
         "prompt": {
-          "template": "请先用 3–5 行收敛本次需求的最小闭环与 AC-1..n，再完成核心包/CLI 实现与单测（纯前端需求请直接回复「无核心改动，跳过」）。完成后运行 `pnpm test:affected` 自检（全量 `pnpm check` 由末尾门禁统一执行）并输出精简交付报告。\n\n## 原始需求\n{{work.goal}}"
+          "template": "请先对照受影响模块的 `docs/specs/NN-*.md`，用 3–5 行收敛本次需求的最小闭环、关联 `Case ID` 与 AC-1..n，再完成核心包/CLI 实现与单测并同步更新 `docs/specs/NN-*.md`（纯前端需求请直接回复「无核心改动，跳过」）。完成后运行 `pnpm test:affected` 与 `pnpm check:specs` 自检（全量 `pnpm check` 由末尾门禁统一执行）并输出精简交付报告。\n\n## 原始需求\n{{work.goal}}"
         }
       }
     },
@@ -31,7 +31,7 @@
         "kind": "agent",
         "agentRef": "ns-web-dev",
         "prompt": {
-          "template": "请按需求与核心交付完成 `apps/web` 展示层实现并用 `pnpm ux:shot` 截图自检（纯后端/CLI 需求请直接回复「无前端改动，跳过」；全量 `pnpm check` 由末尾门禁统一执行）。\n\n## 原始需求\n{{work.goal}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
+          "template": "请按需求与核心交付完成 `apps/web` 展示层实现、同步更新涉及前端交互变化的 `docs/specs/NN-*.md` 并用 `pnpm ux:shot` 截图自检（纯后端/CLI 需求请直接回复「无前端改动，跳过」；全量 `pnpm check` 由末尾门禁统一执行）。\n\n## 原始需求\n{{work.goal}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
         }
       }
     },
@@ -44,7 +44,7 @@
         "kind": "agent",
         "agentRef": "ns-code-reviewer",
         "prompt": {
-          "template": "请对照 `git diff` 与原始需求执行只读代码审查（严禁修改任何业务代码），输出问题清单 R-1..n 与末行 VERDICT。\n\n## 原始需求\n{{work.goal}}\n\n## 核心开发交付\n{{inputs.impl_core.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+          "template": "请对照 `git diff`、原始需求与 `docs/specs/NN-*.md` 同步情况执行只读代码审查（行为变更未同步更新 `docs/specs/` 或虚标 `✅ 已对齐` 一律驳回；严禁修改任何业务代码），输出问题清单 R-1..n 与末行 VERDICT。\n\n## 原始需求\n{{work.goal}}\n\n## 核心开发交付\n{{inputs.impl_core.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
         }
       }
     },

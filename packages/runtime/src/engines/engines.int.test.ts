@@ -6,7 +6,7 @@ import { InMemoryBlobStore } from '@nan-studio/engine/testing';
 import { FakeProvider } from '@nan-studio/native-loop';
 import type { EngineId } from '@nan-studio/protocol';
 import { asRunId, asTurnId } from '@nan-studio/protocol';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfigSnapshot } from '../config/loader.js';
 import {
   agyAdapter,
@@ -126,6 +126,45 @@ describe('engine stream parser fixtures & external dialects (T2)', () => {
 });
 
 describe('M1 external 4 engines & native driver integration', () => {
+  it('[CHAT-E04] discovers the Codex model catalog after CLI login and supports refresh', async () => {
+    const home = makeTmpDir();
+    const cli = resolve(import.meta.dirname, '../../../../tests/fakes/engines/codex.mjs');
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const driver = new ExternalCliDriver(
+      {
+        ...codexAdapter,
+        resolveLaunch: () => ({ command: process.execPath, baseArgs: [cli], displayPath: cli }),
+      },
+      { runtimeDir: home, blobs: new InMemoryBlobStore(), getSnapshot: () => snap },
+    );
+    try {
+      vi.stubEnv('OPENAI_API_KEY', '');
+      vi.stubEnv('NAN_FAKE_SCRIPT', 'auth_error');
+      expect((await driver.probe()).auth?.status).toBe('unauthenticated');
+      expect((await driver.getModels()).models).toEqual(codexAdapter.fallbackModels);
+
+      vi.stubEnv('NAN_FAKE_SCRIPT', 'happy');
+      expect(await driver.getModels()).toEqual({
+        engine: 'codex',
+        models: ['codex-fast', 'codex-default'],
+        modelOptions: [
+          { id: 'codex-fast', label: '快速模型' },
+          { id: 'codex-default', label: '默认模型' },
+        ],
+        defaultModel: 'codex-default',
+      });
+
+      vi.stubEnv('NAN_FAKE_SCRIPT', 'models_changed');
+      expect((await driver.getModels(true)).defaultModel).toBe('codex-new');
+
+      vi.stubEnv('NAN_FAKE_SCRIPT', 'models_error');
+      expect((await driver.getModels(true)).models).toEqual(codexAdapter.fallbackModels);
+      expect((await driver.probe()).auth?.status).toBe('authenticated');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('runs probe, 2-turn resume, auth_error (zh), crash, and abort across agy/cursor/codebuddy/codex fakes', async () => {
     const root = resolve(import.meta.dirname, '../../../..');
     const fakesDir = join(root, 'tests', 'fakes', 'engines');

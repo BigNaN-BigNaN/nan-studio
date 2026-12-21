@@ -18,7 +18,7 @@
         "kind": "agent",
         "agentRef": "ns-product",
         "prompt": {
-          "template": "请按角色规范将以下需求收敛为最小闭环产品规格与可客观验收的 AC-1..n（遇分歧直接按推荐默认值拍板，无人工确认环节）。\n\n## 原始需求\n{{work.goal}}"
+          "template": "请先对照受影响模块的 `docs/specs/NN-*.md` 现有 Case 表，按角色规范将以下需求收敛为最小闭环产品规格、受影响/新增 `Case ID` 清单与可客观验收的 AC-1..n（遇分歧直接按推荐默认值拍板，无人工确认环节）。\n\n## 原始需求\n{{work.goal}}"
         }
       }
     },
@@ -44,7 +44,7 @@
         "kind": "agent",
         "agentRef": "ns-core-dev",
         "prompt": {
-          "template": "请按产品规格与架构契约完成核心包/CLI 实现与单测（若无核心改动请直接回复「无核心改动，跳过」），完成后运行 `pnpm test:affected` 自检（全量 `pnpm check` 由末尾门禁统一执行）并输出精简交付报告。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约与改动清单\n{{inputs.arch.summary}}"
+          "template": "请按产品规格与架构契约完成核心包/CLI 实现与单测（若无核心改动请直接回复「无核心改动，跳过」），涉及核心行为变化时同步更新对应 `docs/specs/NN-*.md` 的 Case 与账本，完成后运行 `pnpm test:affected` 与 `pnpm check:specs` 自检（全量 `pnpm check` 由末尾门禁统一执行）并输出精简交付报告。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约与改动清单\n{{inputs.arch.summary}}"
         }
       }
     },
@@ -57,7 +57,7 @@
         "kind": "agent",
         "agentRef": "ns-web-dev",
         "prompt": {
-          "template": "请按产品规格、架构契约与核心实现完成 `apps/web` 展示层实现与截图自检（若无前端改动请直接回复「无前端改动，跳过」；全量 `pnpm check` 由末尾门禁统一执行）。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
+          "template": "请按产品规格、架构契约与核心实现完成 `apps/web` 展示层实现、同步更新涉及前端交互变化的 `docs/specs/NN-*.md` 并执行截图自检（若无前端改动请直接回复「无前端改动，跳过」；全量 `pnpm check` 由末尾门禁统一执行）。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
         }
       }
     },
@@ -75,7 +75,7 @@
         "kind": "agent",
         "agentRef": "ns-code-reviewer",
         "prompt": {
-          "template": "请对照 `git diff`、产品 AC 与架构契约执行只读代码审查，严禁修改任何业务代码，输出问题清单 R-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心开发交付\n{{inputs.impl_core.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+          "template": "请对照 `git diff`、产品 AC、架构契约与 `docs/specs/NN-*.md` 同步情况执行只读代码审查（未同步更新 `docs/specs/` 或虚标 `✅ 已对齐` 一律驳回），严禁修改任何业务代码，输出问题清单 R-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心开发交付\n{{inputs.impl_core.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
         }
       }
     },
