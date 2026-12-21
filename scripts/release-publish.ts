@@ -87,7 +87,7 @@ function main(): void {
     );
   }
 
-  const leakedFiles = runGit(['ls-files', 'docs', 'temp']).stdout;
+  const leakedFiles = runGit(['ls-files', 'docs_old', 'docs/generated', 'temp']).stdout;
   if (leakedFiles) {
     throw new Error(`检测到私有/临时目录被 git 跟踪，已阻断发版:\n${leakedFiles}`);
   }
