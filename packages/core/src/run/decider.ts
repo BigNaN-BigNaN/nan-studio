@@ -688,6 +688,16 @@ export const runDecider: Decider<
         effects.push({ kind: 'forward_turn', toRunId: redirectTo, turnId: ev.payload.turnId });
       } else {
         effects.push({ kind: 'abort_drive', turnId: ev.payload.turnId, reason: ev.payload.reason });
+        const turn = stateAfter.turns.find((t) => t.turnId === ev.payload.turnId);
+        if (turn && turn.origin.kind === 'lease') {
+          effects.push({
+            kind: 'report_outcome',
+            origin: turn.origin,
+            turnId: ev.payload.turnId,
+            runId: stateAfter.id,
+            outcome: { kind: 'aborted' },
+          });
+        }
       }
     } else if (ev.type === 'permission.decided') {
       const tId = stateAfter.activeTurnId;
@@ -701,7 +711,7 @@ export const runDecider: Decider<
       }
     } else if (ev.type === 'turn.failed' || ev.type === 'turn.completed') {
       const turn = stateAfter.turns.find((t) => t.turnId === ev.payload.turnId);
-      if (turn && turn.origin.kind === 'work') {
+      if (turn && (turn.origin.kind === 'work' || turn.origin.kind === 'lease')) {
         if (ev.type === 'turn.completed') {
           effects.push({
             kind: 'report_outcome',

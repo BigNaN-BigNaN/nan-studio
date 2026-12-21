@@ -196,6 +196,7 @@ export const resolveLeaseConflictBodySchema = z
     engine: z.enum(['agy', 'cursor', 'codebuddy', 'codex', 'native']).optional(),
     model: z.string().min(1).optional(),
     prompt: z.string().optional(),
+    autoContinue: z.boolean().optional(),
     seenSeq: z.number().int().nonnegative().optional(),
   })
   .readonly();

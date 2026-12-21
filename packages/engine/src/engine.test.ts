@@ -1749,6 +1749,15 @@ describe('StudioEngine (T1)', () => {
     expect(blockedRes.value.landing?.blockedError?.code).toBe('INTERNAL_ERROR');
     expect(blockedRes.value.landing?.blockedError?.message).toContain('land exploded');
 
+    const summariesRes = await engine.client.listLeases?.();
+    expect(summariesRes?.ok).toBe(true);
+    if (summariesRes?.ok) {
+      const summary = summariesRes.value.find((item) => item.id === leaseId);
+      expect(summary?.status).toBe('blocked');
+      expect(summary?.blockedError?.code).toBe('INTERNAL_ERROR');
+      expect(summary?.blockedError?.message).toContain('land exploded');
+    }
+
     // Also verify release throwing still transitions lease to released instead of getting stuck
     await engine.client.dispatch({
       type: 'lease.release',
@@ -2504,5 +2513,285 @@ describe('StudioEngine (T1)', () => {
     expect(turnRequests[2]!.agent?.id).toBe(asAgentId('fixer'));
     expect(turnRequests[2]!.permission).toEqual({ mode: 'auto' });
     expect(landCount).toBe(1);
+  });
+
+  it('syncs plan node mergeStatus across conflict -> resolving -> auto-continue -> merged and clears conflict state', async () => {
+    const wsId = asWorkspaceId('ws_plan_conflict');
+    let landAttempt = 0;
+    let verifyOk = false;
+
+    const eventStore = new InMemoryEventStore();
+    const streamStore = new InMemoryStreamStore();
+    const blobStore = new InMemoryBlobStore();
+    const clock = new FakeClock(1000);
+    const timer = new FakeTimer(true);
+    const ids = new SequentialIds();
+    const registry = new InMemoryEngineRegistry();
+    const codexDriver: EngineDriver = {
+      id: 'codex',
+      probe: async () => ({
+        id: 'codex',
+        available: true,
+        models: ['gpt-5'],
+        capabilities: {
+          resume: true,
+          permissionModes: ['read_only', 'ask', 'auto'],
+          toolFilter: 'none',
+          systemPrompt: 'fold_into_prompt',
+          images: 'via_file',
+          mcp: 'via_assets_sync',
+        },
+      }),
+      runTurn: async (
+        req: TurnRequest,
+        _signal: AbortSignal,
+        _sink: StreamSink,
+        _hooks: TurnHooks,
+      ): Promise<TurnOutcome> => ({
+        kind: 'completed',
+        finalText: 'resolved conflict and committed',
+        sessionId: 'sess-conf-1',
+        transcript: { turnId: req.turnId, parts: [] },
+      }),
+    };
+    registry.register(codexDriver);
+
+    const coderAgent = {
+      schemaVersion: 1 as const,
+      id: asAgentId('coder'),
+      name: '开发智能体',
+      engine: 'codex' as const,
+      model: 'gpt-5',
+      permission: { mode: 'auto' as const },
+      timeouts: { idleSec: 60, hardSec: null },
+      studioAccess: [],
+      requiredLocks: [],
+      persona: 'Work in {{workspace.path}}',
+      personaRef: { sha256: 'p1', size: 10, mime: 'text/markdown' },
+      layer: 'workspace' as const,
+    };
+
+    const compileEnv = {
+      getCompileEnv: () => ({
+        agents: {
+          coder: {
+            id: asAgentRef('coder'),
+            status: 'valid',
+            engine: 'codex',
+            capabilities: {
+              resume: true,
+              permissionModes: ['read_only', 'ask', 'auto'],
+              toolFilter: 'none',
+              systemPrompt: 'fold_into_prompt',
+              images: 'via_file',
+              mcp: 'via_assets_sync',
+            },
+          },
+        },
+        workspaces: { [wsId]: { id: wsId, name: 'PlanConflictRepo', rootPath: '/repo-plan' } },
+      }),
+      getAgent: (id: string) => (id === 'coder' ? coderAgent : undefined),
+      getWorkspace: (id: string) =>
+        id === wsId
+          ? {
+              schemaVersion: 1 as const,
+              id: wsId,
+              title: 'PlanConflictRepo',
+              rootPath: '/repo-plan',
+              isolation: 'worktree' as const,
+              landing: {
+                mode: 'merge_local' as const,
+                style: 'squash' as const,
+                verifyCommand: 'pnpm check',
+              },
+            }
+          : undefined,
+      getDefaultWorkspaceId: () => wsId,
+    } as unknown as InMemoryCompileEnvReader;
+
+    const engine = createStudioEngine({
+      eventStore,
+      streamStore,
+      blobStore,
+      clock,
+      ids,
+      timer,
+      nodeRunner: new SimulatedNodeRunner(timer),
+      engines: registry,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      credentials: new NoopTurnCredentialIssuer(),
+      workspaceOps: {
+        probeTopology: async () => ({
+          ok: true as const,
+          value: {
+            workspaceId: wsId,
+            probedAtMs: 1000,
+            kind: 'single_git' as const,
+            repos: [{ relPath: '.', kind: 'git' as const, branch: 'main' }],
+          },
+        }),
+        mount: async (opts) => {
+          const branch =
+            opts.branchName ?? (opts.owner.kind === 'plan' ? 'plan/v019' : `work/${opts.leaseId}`);
+          return {
+            ok: true as const,
+            value: {
+              effectiveCwd: `/repo-plan/.worktrees/${opts.leaseId}`,
+              repos: [
+                {
+                  relPath: '.',
+                  worktreePath: `/repo-plan/.worktrees/${opts.leaseId}`,
+                  branch,
+                  baseCommit: 'abc123',
+                  baseBranch: opts.targetBranch ?? 'main',
+                  targetBranch: opts.targetBranch ?? 'main',
+                  ...(opts.parentBranch ? { parentBranch: opts.parentBranch } : {}),
+                },
+              ],
+            },
+          };
+        },
+        sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/repo-plan', repos: [] } }),
+        land: async () => {
+          landAttempt += 1;
+          if (landAttempt === 1) {
+            return {
+              ok: false as const,
+              kind: 'conflict' as const,
+              conflictFiles: ['apps/web/src/App.tsx'],
+              error: makeError('LANDING_CONFLICT', 'Merge conflict in apps/web/src/App.tsx'),
+            };
+          }
+          return { ok: true as const };
+        },
+        abortLanding: async () => {},
+        release: async () => {},
+        verify: async () => ({ intact: true }),
+      },
+      leaseConflictResolver: {
+        inspectConflicts: async ({ fallbackFiles }) => fallbackFiles ?? ['apps/web/src/App.tsx'],
+        verifyConflictResolved: async () => {
+          if (!verifyOk) {
+            return {
+              ok: false as const,
+              conflictFiles: ['apps/web/src/App.tsx'],
+              error: '仍有 1 个文件残留冲突标记',
+            };
+          }
+          return { ok: true as const };
+        },
+        buildConflictPrompt: (input) => ({
+          ok: true as const,
+          value: { prompt: `resolve ${input.conflictFiles.join(', ')}` },
+        }),
+      },
+    });
+
+    const cid = asPlanId('plan_conf_sync');
+    await engine.client.dispatch({
+      type: 'plan.create',
+      planId: cid,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'v0.1.9',
+      goal: '测试冲突自动续合回写状态',
+      canvasIsolation: 'parallel',
+      settings: { autoMergeToParentBranch: true },
+    });
+
+    await engine.client.dispatch({
+      type: 'lease.mount',
+      owner: { kind: 'plan', planId: cid },
+      workspaceId: wsId,
+      strategy: 'worktree',
+      branchName: 'plan/v019',
+      targetBranch: 'main',
+    });
+    await flushMicrotasks(12);
+
+    await engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId: cid,
+      kind: 'work',
+      title: '修复登录态持久化',
+      goal: '修复登录态',
+      agentId: asAgentId('coder'),
+      includeGate: false,
+      draft: false,
+    });
+
+    // Wait for child work to finish and auto-merge to hit conflict
+    for (let i = 0; i < 40; i++) {
+      await flushMicrotasks(10);
+      const p = await engine.client.getPlan(cid);
+      const wn = p.ok ? p.value.nodes.find((n) => n.kind === 'work') : undefined;
+      if (wn?.mergeStatus === 'conflict') break;
+    }
+
+    const planAtConflict = await engine.client.getPlan(cid);
+    expect(planAtConflict.ok).toBe(true);
+    if (!planAtConflict.ok) return;
+    const workNode = planAtConflict.value.nodes.find((n) => n.kind === 'work');
+    expect(workNode?.mergeStatus).toBe('conflict');
+    expect(workNode?.mergeConflictFiles).toEqual(['apps/web/src/App.tsx']);
+
+    const leasesAtConflict = await engine.client.listLeases();
+    expect(leasesAtConflict.ok).toBe(true);
+    if (!leasesAtConflict.ok) return;
+    const workLease = leasesAtConflict.value.find(
+      (l) => l.owner.kind === 'work' && l.owner.workId === workNode?.workId,
+    );
+    expect(workLease?.status).toBe('conflict');
+    if (!workLease) return;
+
+    // 1. First AI resolve fails verification -> stays conflict with clear error summary
+    const firstResolve = await engine.client.dispatch({
+      type: 'lease.resolve_conflict',
+      leaseId: workLease.id,
+      seenSeq: workLease.lastSeq,
+      autoContinue: true,
+    });
+    expect(firstResolve.ok).toBe(true);
+    await flushMicrotasks(40);
+
+    const planAfterFail = await engine.client.getPlan(cid);
+    expect(planAfterFail.ok).toBe(true);
+    if (planAfterFail.ok) {
+      const wn = planAfterFail.value.nodes.find((n) => n.kind === 'work');
+      expect(wn?.mergeStatus).toBe('conflict');
+      expect(wn?.mergeErrorSummary).toContain('残留冲突标记');
+    }
+
+    // 2. Second AI resolve passes verification -> auto-continues landing -> plan node becomes merged!
+    verifyOk = true;
+    const leaseBeforeRetry = await engine.client.getLease(workLease.id);
+    expect(leaseBeforeRetry.ok).toBe(true);
+    if (!leaseBeforeRetry.ok) return;
+
+    const secondResolve = await engine.client.dispatch({
+      type: 'lease.resolve_conflict',
+      leaseId: workLease.id,
+      seenSeq: leaseBeforeRetry.value.lastSeq,
+      autoContinue: true,
+    });
+    expect(secondResolve.ok).toBe(true);
+
+    for (let i = 0; i < 40; i++) {
+      await flushMicrotasks(10);
+      const p = await engine.client.getPlan(cid);
+      const wn = p.ok ? p.value.nodes.find((n) => n.kind === 'work') : undefined;
+      if (wn?.mergeStatus === 'merged') break;
+    }
+
+    const planFinal = await engine.client.getPlan(cid);
+    expect(planFinal.ok).toBe(true);
+    if (planFinal.ok) {
+      const wn = planFinal.value.nodes.find((n) => n.kind === 'work');
+      expect(wn?.mergeStatus).toBe('merged');
+      expect(wn?.mergeConflictFiles).toEqual([]);
+      expect(wn?.mergeErrorSummary).toBeUndefined();
+      expect(wn?.mergeResolveRunId).toBeUndefined();
+    }
+    expect(landAttempt).toBe(2);
   });
 });

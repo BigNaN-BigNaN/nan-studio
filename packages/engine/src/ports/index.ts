@@ -391,6 +391,7 @@ export interface LeaseConflictPromptInput {
   readonly targetBranch?: string;
   readonly conflictFiles: readonly string[];
   readonly verifyCommand?: string;
+  readonly autoContinue?: boolean;
   readonly agent: AgentConfig;
   readonly userNote?: string;
 }
@@ -405,6 +406,13 @@ export interface LeaseConflictResolver {
     readonly effectiveCwd: string;
     readonly fallbackFiles?: readonly string[];
   }): Promise<readonly string[]>;
+  verifyConflictResolved?(opts: {
+    readonly effectiveCwd: string;
+    readonly verifyCommand?: string;
+  }): Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly conflictFiles?: readonly string[]; readonly error: string }
+  >;
   buildConflictPrompt(opts: LeaseConflictPromptInput): Result<LeaseConflictPromptOutput, StudioError>;
 }
 

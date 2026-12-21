@@ -19,6 +19,7 @@ import type {
   PlanSource,
   PlanState,
   Result,
+  RunId,
   StudioError,
   WorkExecutionSettings,
   WorkId,
@@ -58,6 +59,8 @@ export type PlanSignal =
       readonly mergeStatus: PlanNodeMergeStatus;
       readonly mergedAtMs?: number;
       readonly mergeConflictFiles?: readonly string[];
+      readonly mergeResolveRunId?: RunId | null;
+      readonly mergeErrorSummary?: string | null;
       readonly targetBranch?: string;
     }
   | {
@@ -626,7 +629,13 @@ function buildForkAlternativeEvents(
 function isUpstreamNodeReady(node: PlanNode): boolean {
   if (node.kind === 'root') return true;
   if (node.status !== 'completed') return false;
-  if (node.mergeStatus === 'queued' || node.mergeStatus === 'merging' || node.mergeStatus === 'conflict') {
+  if (
+    node.mergeStatus === 'queued' ||
+    node.mergeStatus === 'merging' ||
+    node.mergeStatus === 'conflict' ||
+    node.mergeStatus === 'resolving' ||
+    node.mergeStatus === 'resolved'
+  ) {
     return false;
   }
   return true;
@@ -1852,12 +1861,14 @@ export const planDecider: Decider<
                 ...(sig.mergeConflictFiles !== undefined
                   ? { mergeConflictFiles: sig.mergeConflictFiles }
                   : {}),
+                ...(sig.mergeResolveRunId !== undefined ? { mergeResolveRunId: sig.mergeResolveRunId } : {}),
+                ...(sig.mergeErrorSummary !== undefined ? { mergeErrorSummary: sig.mergeErrorSummary } : {}),
               },
             },
             ctx,
           ),
         ];
-        if (sig.mergeStatus === 'merged') {
+        if (sig.mergeStatus === 'merged' && node.mergeStatus !== 'merged') {
           events.push(
             makeEnv(
               state.id,
@@ -1868,7 +1879,7 @@ export const planDecider: Decider<
                   entry: {
                     kind: 'decision',
                     at: sig.mergedAtMs ?? ctx.nowMs,
-                    summary: `子分支「${node.title}」已自动合入规划分支${sig.targetBranch ? ` ${sig.targetBranch}` : ''}`,
+                    summary: `子分支「${node.title}」已合入规划分支${sig.targetBranch ? ` ${sig.targetBranch}` : ''}`,
                     actions: ['auto_merge_to_parent'],
                   },
                 },

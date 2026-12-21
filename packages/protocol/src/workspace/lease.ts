@@ -70,6 +70,9 @@ export interface LeaseState {
   readonly mount?: LeaseMount;
   readonly landing?: LandingState;
   readonly conflictResolveRunId?: RunId;
+  readonly conflictResolveStatus?: 'running' | 'resolved' | 'failed';
+  readonly conflictResolveAutoContinue?: boolean;
+  readonly conflictResolveError?: string;
   readonly error?: StudioError;
   readonly lastSeq: number;
   readonly createdAtMs: number;
@@ -91,7 +94,11 @@ export interface LeaseSummary {
   readonly effectiveCwd?: string;
   readonly dirty?: boolean;
   readonly conflictFiles?: readonly string[];
+  readonly blockedError?: StudioError;
   readonly conflictResolveRunId?: RunId;
+  readonly conflictResolveStatus?: 'running' | 'resolved' | 'failed';
+  readonly conflictResolveAutoContinue?: boolean;
+  readonly conflictResolveError?: string;
   readonly lastSeq: number;
   readonly updatedAtMs: number;
 }

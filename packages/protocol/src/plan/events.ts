@@ -221,6 +221,8 @@ export type PlanEvent =
         readonly mergeStatus?: PlanNodeMergeStatus;
         readonly mergedAtMs?: number;
         readonly mergeConflictFiles?: readonly string[];
+        readonly mergeResolveRunId?: RunId | null;
+        readonly mergeErrorSummary?: string | null;
       };
     }
   | {

@@ -5,7 +5,7 @@ import type {
 } from '@nan-studio/engine';
 import type { EngineStatus, Result, StudioError } from '@nan-studio/protocol';
 import { ok } from '@nan-studio/protocol';
-import { git } from '@nan-studio/sys-ops';
+import { git, proc } from '@nan-studio/sys-ops';
 import { expandAgentPersona } from '../assets/prompt-assembler.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 
@@ -37,8 +37,10 @@ export function formatLeaseConflictPrompt(opts: LeaseConflictPromptInput): strin
     verifyStep,
     '',
     '## 安全红线（必须严格遵守）',
-    '- **严禁静默合入或自动继续合并**：严禁调用 `lease.land`、`lease.continue_landing` 或任何合并接口，严禁切换、直接修改或推送目标分支。',
-    '- 冲突解决、提交与校验完成后，仅需在回复中汇报已解决的冲突文件、提交信息与校验结果，等待用户人工点击「继续合并」完成最终合入。',
+    '- **严禁直接操作或切换目标分支**：严禁在当前 Worktree 外操作仓库，严禁调用 `lease.land`、`lease.continue_landing` 或任何合并接口，严禁切换、直接修改或推送目标分支。',
+    opts.autoContinue
+      ? '- 冲突解决、提交与校验完成后，仅需在回复中简要汇报已解决的冲突文件、提交信息与校验结果；系统会自动复检冲突标记并继续完成向规划分支的合入。'
+      : '- 冲突解决、提交与校验完成后，仅需在回复中汇报已解决的冲突文件、提交信息与校验结果，等待用户人工点击「继续合并」完成最终合入。',
   ];
 
   if (opts.userNote?.trim()) {
@@ -64,6 +66,81 @@ export class DefaultLeaseConflictResolver implements LeaseConflictResolver {
       if (live.length > 0) return live;
     }
     return opts.fallbackFiles ?? [];
+  }
+
+  async verifyConflictResolved(opts: {
+    readonly effectiveCwd: string;
+    readonly verifyCommand?: string;
+  }): Promise<
+    | { readonly ok: true }
+    | { readonly ok: false; readonly conflictFiles?: readonly string[]; readonly error: string }
+  > {
+    const firstCheck = await git.conflicts({ repo: opts.effectiveCwd });
+    if (firstCheck.ok && firstCheck.data) {
+      if (firstCheck.data.unresolved.length > 0) {
+        return {
+          ok: false,
+          conflictFiles: firstCheck.data.unresolved,
+          error: `仍有 ${firstCheck.data.unresolved.length} 个文件残留冲突标记`,
+        };
+      }
+      if (firstCheck.data.unmerged.length > 0) {
+        await git.snapshotCommit({
+          repo: opts.effectiveCwd,
+          message: 'chore: resolve merge conflicts',
+        });
+        const recheck = await git.conflicts({ repo: opts.effectiveCwd });
+        if (recheck.ok && recheck.data) {
+          const remaining =
+            recheck.data.unresolved.length > 0 ? recheck.data.unresolved : recheck.data.unmerged;
+          if (remaining.length > 0) {
+            return {
+              ok: false,
+              conflictFiles: remaining,
+              error: `仍有 ${remaining.length} 个未暂存或未解决的冲突文件`,
+            };
+          }
+        }
+      }
+    }
+
+    const stRes = await git.status({ repo: opts.effectiveCwd });
+    if (stRes.ok && stRes.data && (stRes.data.mergeInProgress || stRes.data.dirty)) {
+      const snap = await git.snapshotCommit({
+        repo: opts.effectiveCwd,
+        message: 'chore: resolve merge conflicts',
+        allowEmpty: stRes.data.mergeInProgress,
+      });
+      if (!snap.ok) {
+        return {
+          ok: false,
+          error: `提交解冲突改动失败：${snap.message ?? 'git commit failed'}`,
+        };
+      }
+      const stAfter = await git.status({ repo: opts.effectiveCwd });
+      if (stAfter.ok && stAfter.data?.mergeInProgress) {
+        return {
+          ok: false,
+          error: 'Worktree 仍处于未完成的合并状态，请检查并完成提交',
+        };
+      }
+    }
+
+    if (opts.verifyCommand?.trim()) {
+      const vRes = await proc.shellExec({
+        command: opts.verifyCommand.trim(),
+        cwd: opts.effectiveCwd,
+      });
+      if (!vRes.ok || vRes.data?.exitCode !== 0) {
+        const tail = (vRes.data?.stderr || vRes.data?.stdout || vRes.message || '').trim().slice(-300);
+        return {
+          ok: false,
+          error: tail ? `项目校验未通过：${tail}` : '项目校验命令执行失败',
+        };
+      }
+    }
+
+    return { ok: true };
   }
 
   buildConflictPrompt(opts: LeaseConflictPromptInput): Result<LeaseConflictPromptOutput, StudioError> {

@@ -133,7 +133,22 @@ describe('DefaultLeaseConflictResolver (integration)', () => {
       expect(promptRes.value.prompt).toContain('lease.land');
     }
 
-    await ops.abortLanding({ leaseId, workspaceId: asWorkspaceId('ws_conf') });
+    // verifyConflictResolved fails while markers remain
+    const stillConflicted = await resolver.verifyConflictResolved({
+      effectiveCwd: mountRes.value.effectiveCwd,
+    });
+    expect(stillConflicted.ok).toBe(false);
+    if (!stillConflicted.ok) {
+      expect(stillConflicted.conflictFiles).toContain('shared.txt');
+    }
+
+    // Once conflict markers are cleanly removed (even before manual git commit), verifyConflictResolved auto-commits and passes
+    writeFileSync(join(mountRes.value.effectiveCwd, 'shared.txt'), 'line 1\nmerged both changes\n');
+    const resolvedCheck = await resolver.verifyConflictResolved({
+      effectiveCwd: mountRes.value.effectiveCwd,
+    });
+    expect(resolvedCheck.ok).toBe(true);
+
     await ops.release({ leaseId, workspaceId: asWorkspaceId('ws_conf'), dirty: 'discard' });
   });
 });

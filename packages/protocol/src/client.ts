@@ -89,6 +89,7 @@ export interface ResolveLeaseConflictInput {
   readonly engine?: EngineId;
   readonly model?: string;
   readonly prompt?: string;
+  readonly autoContinue?: boolean;
   readonly seenSeq?: number;
 }
 
