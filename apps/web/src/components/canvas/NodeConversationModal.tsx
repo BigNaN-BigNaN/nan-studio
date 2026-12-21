@@ -34,6 +34,7 @@ export interface NodeConversationModalProps {
   readonly parentBranch?: string | null;
   readonly decisionChain?: readonly DecisionChainItem[];
   readonly initialTab?: 'conversation' | 'diff';
+  readonly initialShowRejectPanel?: boolean;
   readonly planNodeActions?: {
     readonly onAnchorToAssistant?: () => void;
     readonly onForkAlternative?: () => void;
@@ -65,6 +66,7 @@ export function NodeConversationModal({
   parentBranch = null,
   decisionChain = [],
   initialTab = 'conversation',
+  initialShowRejectPanel = false,
   planNodeActions,
   onDecisionMade,
   onLeaseMounted,
@@ -78,6 +80,9 @@ export function NodeConversationModal({
   const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
   const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
   const [gateFeedback, setGateFeedback] = useState('');
+  const [selectedQuickOptionId, setSelectedQuickOptionId] = useState('');
+  const [showRejectPanel, setShowRejectPanel] = useState(initialShowRejectPanel);
+  const [drawerExpanded, setDrawerExpanded] = useState(false);
   const [rejectTarget, setRejectTarget] = useState<string>('');
   const [gateViewMode, setGateViewMode] = useState<'summary' | 'transcript'>('summary');
   const [composerText, setComposerText] = useState('');
@@ -91,8 +96,9 @@ export function NodeConversationModal({
     if (!open) return;
     setActiveTab(initialTab);
     setSelectedStepId(initialWorkNodeId);
+    setShowRejectPanel(initialShowRejectPanel);
     setOpError(null);
-  }, [open, initialTab, initialWorkNodeId]);
+  }, [open, initialTab, initialWorkNodeId, initialShowRejectPanel]);
 
   useEffect(() => {
     if (!open) return;
@@ -147,6 +153,7 @@ export function NodeConversationModal({
   useEffect(() => {
     setRejectTarget(defaultRejectTargetId);
     setGateFeedback('');
+    setSelectedQuickOptionId('');
     setGateViewMode(hasPrimarySummary ? 'summary' : 'transcript');
     setOpError(null);
   }, [defaultRejectTargetId, hasPrimarySummary]);
@@ -293,14 +300,54 @@ export function NodeConversationModal({
   const runBusy = runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission';
   const engineAliases = runDetail ? config?.settings.engines[runDetail.config.engine]?.aliases : undefined;
 
+  const handleApproveGate = async () => {
+    if (!work || !planNode || nodeState?.status !== 'awaiting' || busy) return;
+    await runCmd(() =>
+      dispatchResult({
+        type: 'node.approve',
+        workId: work.id as WorkId,
+        nodeId: planNode.id as NodeId,
+        attempt: nodeState.attempt,
+        comment: gateFeedback.trim() || '在门禁审批抽屉中批准',
+      }),
+    );
+  };
+
+  const handleRejectGate = async () => {
+    if (!work || !planNode || nodeState?.status !== 'awaiting' || busy) return;
+    await runCmd(() =>
+      dispatchResult({
+        type: 'node.reject',
+        workId: work.id as WorkId,
+        nodeId: planNode.id as NodeId,
+        attempt: nodeState.attempt,
+        reason: gateFeedback.trim() || '请按要求调整后再提交',
+        ...(rejectTarget ? { targetNodeId: rejectTarget as NodeId } : {}),
+      }),
+    );
+  };
+
+  const handleSelectQuickOption = (optionId: string, optionValue: string) => {
+    if (selectedQuickOptionId === optionId) {
+      setSelectedQuickOptionId('');
+      setGateFeedback('');
+      return;
+    }
+    setSelectedQuickOptionId(optionId);
+    setGateFeedback(optionValue);
+  };
+
   return (
-    <div className="modal-backdrop" data-testid="node-conversation-modal">
-      <button type="button" className="modal-scrim-btn" aria-label="关闭节点对话浮层" onClick={onClose} />
+    <div className="modal-backdrop is-drawer" data-testid="node-conversation-modal">
+      <button type="button" className="modal-scrim-btn" aria-label="关闭节点对话抽屉" onClick={onClose} />
       <div
-        className="card col node-conv-modal"
+        className="card col node-conv-modal is-drawer"
+        data-gate-focus={isGateView ? 'true' : undefined}
+        data-expanded={drawerExpanded ? 'true' : undefined}
+        data-diff-tab={activeTab === 'diff' ? 'true' : undefined}
         role="dialog"
         aria-modal="true"
-        aria-label={`节点对话 · ${title}`}
+        aria-label={`${isGateView ? '门禁审批' : '节点对话'} · ${title}`}
       >
         {/* Modal Header */}
         <header className="node-conv-modal-head">
@@ -361,6 +408,15 @@ export function NodeConversationModal({
                 换路 B2 / 归档
               </button>
             )}
+            <button
+              type="button"
+              className="drawer-expand-btn"
+              data-testid="node-conv-expand-btn"
+              onClick={() => setDrawerExpanded((v) => !v)}
+              title={drawerExpanded ? '收窄抽屉' : '加宽抽屉'}
+            >
+              {drawerExpanded ? '⤡ 收窄' : '⤢ 展开'}
+            </button>
             <button type="button" data-testid="node-conv-close-btn" onClick={onClose} title="按 Esc 返回画布">
               关闭 (Esc)
             </button>
@@ -398,96 +454,91 @@ export function NodeConversationModal({
             <div className="node-conv-modal-body gate-review-body" data-testid="gate-review-view">
               {opError && <div className="notice-banner error">{opError}</div>}
 
-              {/* Scrollable review deliverable surface */}
-              <div className="gate-review-scroll">
-                <div className="gate-review-doc-card">
-                  <div className="gate-review-doc-head">
-                    <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 13 }}>
-                        {gateReview.primarySourceNode
-                          ? `待审产出 · ${gateReview.primarySourceNode.nodeName}`
-                          : `审批内容 · ${planNode.name}`}
-                      </strong>
-                      {gateReview.primarySourceNode && gateReview.primarySourceNode.attempt > 0 && (
-                        <span className="pill mono">第 {gateReview.primarySourceNode.attempt} 轮产出</span>
-                      )}
+              {/* Slim content toolbar */}
+              <div className="gate-review-toolbar">
+                <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 12.5 }}>
+                    {gateReview.primarySourceNode
+                      ? `待审产出 · ${gateReview.primarySourceNode.nodeName}`
+                      : `审批内容 · ${planNode.name}`}
+                  </strong>
+                  {gateReview.primarySourceNode && gateReview.primarySourceNode.attempt > 0 && (
+                    <span className="pill mono">第 {gateReview.primarySourceNode.attempt} 轮</span>
+                  )}
+                </div>
+                <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                  {gateReview.primarySummary && linkedRunId && (
+                    <div className="ns-seg-bar" role="tablist" aria-label="审批内容视图">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={gateViewMode === 'summary'}
+                        data-testid="gate-view-mode-summary"
+                        className={`ns-seg-btn ${gateViewMode === 'summary' ? 'active' : ''}`}
+                        onClick={() => setGateViewMode('summary')}
+                      >
+                        产出正文
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={gateViewMode === 'transcript'}
+                        data-testid="gate-view-mode-transcript"
+                        className={`ns-seg-btn ${gateViewMode === 'transcript' ? 'active' : ''}`}
+                        onClick={() => setGateViewMode('transcript')}
+                      >
+                        ⤢ 执行细节
+                      </button>
                     </div>
-                    <div className="row" style={{ gap: 6, flexShrink: 0 }}>
-                      {gateReview.primarySummary && linkedRunId && (
-                        <div className="ns-seg-bar" role="tablist" aria-label="审批内容视图">
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={gateViewMode === 'summary'}
-                            data-testid="gate-view-mode-summary"
-                            className={`ns-seg-btn ${gateViewMode === 'summary' ? 'active' : ''}`}
-                            onClick={() => setGateViewMode('summary')}
-                          >
-                            产出摘要
-                          </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={gateViewMode === 'transcript'}
-                            data-testid="gate-view-mode-transcript"
-                            className={`ns-seg-btn ${gateViewMode === 'transcript' ? 'active' : ''}`}
-                            onClick={() => setGateViewMode('transcript')}
-                          >
-                            执行过程
-                          </button>
-                        </div>
+                  )}
+                  {(lease ||
+                    gateReview.gateContext?.form === 'diff' ||
+                    gateReview.gateContext?.form === 'both') && (
+                    <button
+                      type="button"
+                      className="gate-switch-diff-btn"
+                      onClick={() => setActiveTab('diff')}
+                    >
+                      查看代码变更
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Scrollable un-boxed deliverable surface */}
+              <div className="gate-review-scroll">
+                <div className="gate-review-markdown" data-testid="gate-review-content">
+                  {gateViewMode === 'summary' && gateReview.primarySummary ? (
+                    <MarkdownView text={gateReview.primarySummary} />
+                  ) : linkedRunId && runDetail ? (
+                    <ConversationTranscript
+                      turns={runDetail.turns}
+                      transcripts={transcripts}
+                      liveFrames={liveFrames}
+                      inputTexts={inputTexts}
+                      engine={runDetail.config.engine}
+                      {...(engineAliases ? { aliases: engineAliases } : {})}
+                      emptyHint="上游步骤暂无对话消息记录。"
+                    />
+                  ) : linkedRunId ? (
+                    <div className="muted" style={{ padding: '20px 0', textAlign: 'center' }}>
+                      正在加载上游步骤执行内容...
+                    </div>
+                  ) : (
+                    <div className="gate-review-empty">
+                      <strong>上游步骤暂未提供文本产出摘要</strong>
+                      {work.goal && (
+                        <p className="muted" style={{ marginTop: 6 }}>
+                          任务目标：{work.goal}
+                        </p>
                       )}
-                      {(lease ||
-                        gateReview.gateContext?.form === 'diff' ||
-                        gateReview.gateContext?.form === 'both') && (
-                        <button
-                          type="button"
-                          className="gate-switch-diff-btn"
-                          onClick={() => setActiveTab('diff')}
-                        >
-                          查看代码变更
+                      {lease && (
+                        <button type="button" style={{ marginTop: 10 }} onClick={() => setActiveTab('diff')}>
+                          前往「变更与门禁」查看代码变更
                         </button>
                       )}
                     </div>
-                  </div>
-
-                  <div className="gate-review-doc-content" data-testid="gate-review-content">
-                    {gateViewMode === 'summary' && gateReview.primarySummary ? (
-                      <MarkdownView text={gateReview.primarySummary} />
-                    ) : linkedRunId && runDetail ? (
-                      <ConversationTranscript
-                        turns={runDetail.turns}
-                        transcripts={transcripts}
-                        liveFrames={liveFrames}
-                        inputTexts={inputTexts}
-                        engine={runDetail.config.engine}
-                        {...(engineAliases ? { aliases: engineAliases } : {})}
-                        emptyHint="上游步骤暂无对话消息记录。"
-                      />
-                    ) : linkedRunId ? (
-                      <div className="muted" style={{ padding: '20px 0', textAlign: 'center' }}>
-                        正在加载上游步骤执行内容...
-                      </div>
-                    ) : (
-                      <div className="gate-review-empty">
-                        <strong>上游步骤暂未提供文本产出摘要</strong>
-                        {work.goal && (
-                          <p className="muted" style={{ marginTop: 6 }}>
-                            任务目标：{work.goal}
-                          </p>
-                        )}
-                        {lease && (
-                          <button
-                            type="button"
-                            style={{ marginTop: 10 }}
-                            onClick={() => setActiveTab('diff')}
-                          >
-                            前往「变更与门禁」查看代码变更
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  )}
                 </div>
 
                 {/* Additional upstream deliverables when fan-in has multiple upstream tasks */}
@@ -563,36 +614,69 @@ export function NodeConversationModal({
                 )}
               </div>
 
-              {/* Sticky Gate Decision Footer */}
+              {/* Sticky Gate Decision Footer (nan-dsh-plugin pattern) */}
               {nodeState?.status === 'awaiting' ? (
                 <div className="gate-decision-footer" data-testid="work-node-gate-panel">
-                  <div className="gate-decision-inputs">
-                    <input
-                      className="gate-feedback-input"
-                      data-testid="gate-feedback-input"
-                      value={gateFeedback}
-                      onChange={(e) => setGateFeedback(e.target.value)}
-                      placeholder="填写审批备注或打回修改意见（可选）..."
-                    />
-                    {rejectTargets.length > 0 && (
-                      <label className="gate-target-picker">
-                        <span className="muted">打回至</span>
-                        <select
-                          data-testid="work-node-reject-target-select"
-                          value={rejectTarget}
-                          onChange={(e) => setRejectTarget(e.target.value)}
-                        >
-                          {rejectTargets.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name} ({t.id})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                  </div>
+                  {gateReview.quickOptions.length > 0 && (
+                    <div className="gate-quick-options" data-testid="gate-quick-options">
+                      {gateReview.quickOptions.map((opt) => {
+                        const selected = selectedQuickOptionId === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className="gate-option-chip"
+                            data-selected={selected ? 'true' : undefined}
+                            data-recommended={opt.recommended ? 'true' : undefined}
+                            aria-pressed={selected}
+                            title={opt.value}
+                            onClick={() => handleSelectQuickOption(opt.id, opt.value)}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <input
+                    className="gate-feedback-input"
+                    data-testid="gate-feedback-input"
+                    value={gateFeedback}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setGateFeedback(nextVal);
+                      if (selectedQuickOptionId) {
+                        const matched = gateReview.quickOptions.find((o) => o.id === selectedQuickOptionId);
+                        if (!matched || matched.value !== nextVal) {
+                          setSelectedQuickOptionId('');
+                        }
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !busy) {
+                        e.preventDefault();
+                        void handleApproveGate();
+                      }
+                    }}
+                    placeholder={
+                      gateReview.nextStepName
+                        ? `可选：补充指令（如「按推荐」），回车确认后传给「${gateReview.nextStepName}」…`
+                        : '可选：补充确认指令（如「按推荐」），按 Enter 直接批准…'
+                    }
+                  />
+
                   <div className="gate-decision-actions">
-                    <div className="row" style={{ gap: 10 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <button
+                        type="button"
+                        className={`gate-reject-toggle-btn ${showRejectPanel ? 'active' : ''}`}
+                        data-testid="gate-reject-toggle-btn"
+                        aria-expanded={showRejectPanel}
+                        onClick={() => setShowRejectPanel((v) => !v)}
+                      >
+                        {showRejectPanel ? '收起打回 ▴' : '打回重做 ▾'}
+                      </button>
                       {(work.status === 'running' || work.status === 'awaiting_approval') && (
                         <button
                           type="button"
@@ -603,7 +687,7 @@ export function NodeConversationModal({
                               dispatchResult({
                                 type: 'work.cancel',
                                 workId: work.id as WorkId,
-                                reason: '用户从门禁审批浮层取消',
+                                reason: '用户从门禁审批抽屉取消',
                               }),
                             )
                           }
@@ -611,53 +695,50 @@ export function NodeConversationModal({
                           中止流程
                         </button>
                       )}
-                      <span className="muted" style={{ fontSize: 11.5 }}>
-                        人工门禁 · 第 {nodeState.attempt} 轮
-                      </span>
                     </div>
-                    <div className="row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn-amber-solid gate-approve-primary"
+                      data-testid="node-conv-gate-approve-btn"
+                      disabled={busy}
+                      onClick={() => void handleApproveGate()}
+                    >
+                      <IconCheck />
+                      <span>{busy ? '提交中…' : '批准通过'}</span>
+                    </button>
+                  </div>
+
+                  {showRejectPanel && (
+                    <div className="gate-reject-inline" data-testid="gate-reject-inline">
+                      {rejectTargets.length > 0 && (
+                        <label className="gate-reject-target-row">
+                          <span className="muted" style={{ fontSize: 12, flexShrink: 0 }}>
+                            打回目标
+                          </span>
+                          <select
+                            data-testid="work-node-reject-target-select"
+                            value={rejectTarget}
+                            onChange={(e) => setRejectTarget(e.target.value)}
+                          >
+                            {rejectTargets.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} ({t.id})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                       <button
                         type="button"
                         className="danger"
                         data-testid="node-conv-gate-reject-btn"
                         disabled={busy}
-                        onClick={() =>
-                          void runCmd(() =>
-                            dispatchResult({
-                              type: 'node.reject',
-                              workId: work.id as WorkId,
-                              nodeId: planNode.id as NodeId,
-                              attempt: nodeState.attempt,
-                              reason: gateFeedback.trim() || '请按要求调整后再提交',
-                              ...(rejectTarget ? { targetNodeId: rejectTarget as NodeId } : {}),
-                            }),
-                          )
-                        }
+                        onClick={() => void handleRejectGate()}
                       >
-                        打回重做
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-amber-solid gate-approve-primary"
-                        data-testid="node-conv-gate-approve-btn"
-                        disabled={busy}
-                        onClick={() =>
-                          void runCmd(() =>
-                            dispatchResult({
-                              type: 'node.approve',
-                              workId: work.id as WorkId,
-                              nodeId: planNode.id as NodeId,
-                              attempt: nodeState.attempt,
-                              comment: gateFeedback.trim() || '在门禁审批浮层中批准',
-                            }),
-                          )
-                        }
-                      >
-                        <IconCheck />
-                        <span>批准通过</span>
+                        {busy ? '提交中…' : '确认打回重跑'}
                       </button>
                     </div>
-                  </div>
+                  )}
                 </div>
               ) : (
                 <div className="gate-decision-footer gate-decision-settled">

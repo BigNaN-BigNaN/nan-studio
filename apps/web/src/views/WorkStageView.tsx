@@ -10,6 +10,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { DiffPanelSection } from '../components/canvas/DiffPanelSection.js';
+import { findNextStepName } from '../components/canvas/gateReviewModel.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { MarkdownView } from '../components/conversation/MarkdownView.js';
 import { LiteFlowCanvas } from '../components/flows/LiteFlowCanvas.js';
@@ -68,6 +69,7 @@ export function WorkStageView() {
     readonly open: boolean;
     readonly nodeId: string | null;
     readonly initialTab: 'conversation' | 'diff';
+    readonly initialShowRejectPanel?: boolean;
   }>({ open: false, nodeId: null, initialTab: 'conversation' });
   const [decisionChain, setDecisionChain] = useState<readonly DecisionChainItem[]>([]);
   const [busy, setBusy] = useState(false);
@@ -180,11 +182,15 @@ export function WorkStageView() {
     }
   };
 
-  const openNodeModal = (nodeId: string, initialTab: 'conversation' | 'diff' = 'conversation') => {
+  const openNodeModal = (
+    nodeId: string,
+    initialTab: 'conversation' | 'diff' = 'conversation',
+    initialShowRejectPanel = false,
+  ) => {
     const targetNode = activeWork.plan.nodes.find((n) => n.id === nodeId);
     if (!targetNode || (targetNode.kind !== 'task' && targetNode.kind !== 'gate')) return;
     setSelectedNodeId(nodeId);
-    setConvModal({ open: true, nodeId, initialTab });
+    setConvModal({ open: true, nodeId, initialTab, initialShowRejectPanel });
   };
 
   const selectedPlanNode = selectedNodeId
@@ -195,6 +201,10 @@ export function WorkStageView() {
   const awaitingGatePlanNode = activeWork.plan.nodes.find(
     (n) => n.kind === 'gate' && activeWork.nodes[n.id]?.status === 'awaiting',
   );
+  const awaitingGateNodeState = awaitingGatePlanNode ? activeWork.nodes[awaitingGatePlanNode.id] : undefined;
+  const awaitingGateNextStep = awaitingGatePlanNode
+    ? findNextStepName(activeWork, awaitingGatePlanNode.id)
+    : null;
   const stepProgress = computeWorkStepProgress(activeWork);
 
   const reportBlocks = activeWork.plan.nodes
@@ -315,6 +325,61 @@ export function WorkStageView() {
       <div className="work-stage-body">
         {subTab === 'flow' && (
           <div className="work-stage-flow-full">
+            {awaitingGatePlanNode && awaitingGateNodeState?.status === 'awaiting' && (
+              <section className="work-gate-banner" data-testid="work-top-gate-banner">
+                <div className="work-gate-banner-main">
+                  <span className="work-gate-banner-dot" aria-hidden="true" />
+                  <strong className="work-gate-banner-title">待确认 · {awaitingGatePlanNode.name}</strong>
+                  <span className="work-gate-banner-hint">
+                    {awaitingGateNextStep
+                      ? `确认后继续「${awaitingGateNextStep}」`
+                      : '审阅产出后决定批准通过或打回重做'}
+                  </span>
+                </div>
+                <div className="work-gate-banner-actions">
+                  <button
+                    type="button"
+                    data-testid="work-gate-banner-inspect-btn"
+                    onClick={() => openNodeModal(awaitingGatePlanNode.id, 'conversation', false)}
+                  >
+                    查看产出
+                  </button>
+                  {workLease && (
+                    <button type="button" onClick={() => setSubTab('diff')}>
+                      查看代码变更
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="work-gate-banner-reject-btn"
+                    onClick={() => openNodeModal(awaitingGatePlanNode.id, 'conversation', true)}
+                  >
+                    打回重做
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    data-testid="work-gate-banner-approve-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setBusy(true);
+                      void dispatchResult({
+                        type: 'node.approve',
+                        workId: activeWork.id as WorkId,
+                        nodeId: awaitingGatePlanNode.id as NodeId,
+                        attempt: awaitingGateNodeState.attempt,
+                        comment: '在流程顶栏门禁条中批准',
+                      })
+                        .then(() => loadDecisionChain())
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    {busy ? '提交中…' : '批准通过'}
+                  </button>
+                </div>
+              </section>
+            )}
+
             <div className="work-stage-canvas-col" data-testid="work-dag-canvas">
               <LiteFlowCanvas
                 nodes={activeWork.plan.nodes}
@@ -366,7 +431,7 @@ export function WorkStageView() {
                           type="button"
                           className="danger"
                           disabled={busy}
-                          onClick={() => openNodeModal(selectedPlanNode.id, 'conversation')}
+                          onClick={() => openNodeModal(selectedPlanNode.id, 'conversation', true)}
                         >
                           打回重做…
                         </button>
@@ -486,6 +551,7 @@ export function WorkStageView() {
         parentBranch={parentPlanBranch}
         decisionChain={decisionChain}
         initialTab={convModal.initialTab}
+        {...(convModal.initialShowRejectPanel ? { initialShowRejectPanel: true } : {})}
         onDecisionMade={() => void loadDecisionChain()}
         onLeaseMounted={(lid) => selectLease(lid)}
         onClose={() => setConvModal({ open: false, nodeId: null, initialTab: 'conversation' })}

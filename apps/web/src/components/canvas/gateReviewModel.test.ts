@@ -8,7 +8,7 @@ import {
   type WorkState,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { buildGateReviewModel } from './gateReviewModel.js';
+import { buildGateReviewModel, extractGateQuickOptions } from './gateReviewModel.js';
 
 function makeWork(overrides?: Partial<WorkState>): WorkState {
   const n1: FlowNode = {
@@ -159,5 +159,32 @@ describe('buildGateReviewModel', () => {
     expect(model.primarySummary).toBe('# 规划文档\n\n- 指标 A\n- 指标 B');
     expect(model.priorDecisions).toHaveLength(1);
     expect(model.priorDecisions[0]?.comment).toBe('LGTM');
+  });
+});
+
+describe('extractGateQuickOptions', () => {
+  it('extracts labeled options from confirmation section and prioritizes recommended option', () => {
+    const md = [
+      '# 产品规划',
+      '正文说明。',
+      '## 待确认方案',
+      '- **方案 A**：按节点维度汇总 Token',
+      '- **方案 B（推荐）**：同时统计节点与全流程有效耗时',
+    ].join('\n');
+
+    const opts = extractGateQuickOptions(md);
+    expect(opts).toHaveLength(2);
+    expect(opts[0]?.recommended).toBe(true);
+    expect(opts[0]?.label).toContain('方案 B');
+    expect(opts[0]?.label).toContain('推荐');
+    expect(opts[1]?.label).toContain('方案 A');
+  });
+
+  it('offers fallback recommended chip when output mentions recommendation without labeled options', () => {
+    const md = '## 结论\n建议采用单表聚合方案继续推进。';
+    const opts = extractGateQuickOptions(md);
+    expect(opts).toHaveLength(1);
+    expect(opts[0]?.label).toBe('按推荐继续');
+    expect(opts[0]?.recommended).toBe(true);
   });
 });
