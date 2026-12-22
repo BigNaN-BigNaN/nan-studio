@@ -197,9 +197,19 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('qc-prompt-submit-btn').click();
     const plannerCard = page.locator('[data-kind="planner"]').first();
     await plannerCard.waitFor({ state: 'visible' });
+    // [PLAN-B08] A single click selects. Double-click opens the shared inspector.
     await plannerCard.click();
+    expect(await page.getByTestId('planner-node-drawer').count()).toBe(0);
+    await plannerCard.dblclick();
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
+    const inspector = page.getByTestId('planner-node-drawer');
+    expect((await inspector.boundingBox())?.width).toBe(620);
+    await inspector.getByRole('button', { name: '调整面板宽度' }).press('ArrowLeft');
+    expect((await inspector.boundingBox())?.width).toBe(640);
+    await inspector.getByRole('button', { name: '最大化' }).click();
+    expect((await inspector.boundingBox())?.width).toBeGreaterThan(640);
+    await inspector.getByRole('button', { name: '还原' }).click();
     // [PLAN-B03] Extract a completed turn as a fixed material, then rename it via IME.
     const material = page.locator('[data-material-id]').first();
     const extract = page.locator('[data-testid^="extract-turn-material-"]').first();
@@ -365,10 +375,20 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await editDraftItem.click();
     await page.getByTestId('plan-draft-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-draft-panel').waitFor({ state: 'visible' });
+    // [PLAN-B07] Keep the draft in the same canvas and hide destructive actions.
+    expect(await page.locator('.canvas-stage-viewport .canvas-panel').count()).toBe(1);
+    expect(await page.getByTestId('drawer-draft-remove-btn').isVisible()).toBe(false);
+    expect(await page.getByTestId('drawer-draft-parent-select').isVisible()).toBe(false);
+    expect((await page.getByTestId('plan-draft-modal').boundingBox())?.width).toBe(640);
+    await page.getByRole('button', { name: '与助理讨论' }).click();
+    await page.getByRole('button', { name: '查看草稿' }).click();
     await page.getByTestId('drawer-draft-title-input').fill('API Harden Branch');
     await page.getByTestId('drawer-draft-confirm-btn').click();
     await page.waitForTimeout(300);
     expect(await page.locator('[data-draft="true"]').count()).toBe(0);
+
+    await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
 
     // M1 + M2(wait) + M5: Build 2 work branches + blocking wait + join on the active Plan
     const plansList = await client.listPlans();
@@ -476,6 +496,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           await page.getByTestId(`plan-node-${waitNode.id}`).dblclick();
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'visible' });
           await page.getByTestId('drawer-wait-panel').waitFor({ state: 'visible' });
+          // [PLAN-B08] Switch in one click without closing the inspector.
+          await page.locator('[data-kind="root"]').first().click({ timeout: 4000 });
+          await page.getByTestId('plan-overview-modal').waitFor({ state: 'visible', timeout: 3000 });
+          expect(await page.locator('.canvas-panel').count()).toBe(1);
           await page.keyboard.press('Escape');
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'hidden' });
         }
@@ -499,6 +523,20 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         expect(layout.bottom).toBeLessThanOrEqual(layout.next);
         await toggle.click();
         await stageList.waitFor({ state: 'hidden' });
+        // [PLAN-B11] Expansion is independent of the conversation.
+        await page.getByTestId(`toggle-flow-${w1.id}`).click();
+        await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'visible' });
+        expect(await page.getByTestId('node-conversation-modal').count()).toBe(0);
+        const step = page.locator('.plan-subflow-node.kind-task').first();
+        await step.waitFor({ state: 'visible' });
+        await page.waitForTimeout(350);
+        await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
+        await step.dblclick({ timeout: 5000 });
+        await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+
+        await page.getByTestId(`toggle-flow-${w1.id}`).click();
+        await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'hidden' });
         await workCard.dblclick();
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
@@ -913,7 +951,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('qc-prompt-submit-btn').click();
     const bugfixPlanner = page.locator('[data-kind="planner"]').first();
     await bugfixPlanner.waitFor({ state: 'visible' });
-    await bugfixPlanner.click();
+    await bugfixPlanner.dblclick();
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
     await page.waitForTimeout(300);

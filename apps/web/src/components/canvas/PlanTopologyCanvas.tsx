@@ -1,5 +1,4 @@
 import type {
-  ActiveTimingState,
   AgentCatalogEntry,
   CanvasAnnotationRegion,
   CanvasMaterialNode,
@@ -100,6 +99,8 @@ import {
   layoutGenericGraphSync,
   layoutGenericGraphWithElk,
   type NodeGeometry,
+  roundedOrthogonalPath,
+  routeMatches,
   SUBFLOW_ELK_OPTIONS,
   translateEdgeRoute,
 } from './elkOrthogonalLayout.js';
@@ -144,14 +145,6 @@ export interface PlanTopologyCanvasProps {
   readonly onDoubleClickPlanNode?: (nodeId: PlanNodeId) => void;
   readonly onMaterialOpen?: (m: CanvasMaterialNode) => void;
   readonly onDoubleClickSubNode?: (sel: SelectedSubflowNode) => void;
-  readonly onApproveSubGate?: (workId: WorkId, nodeId: string, attempt: number) => void | Promise<void>;
-  readonly onRejectSubGate?: (
-    workId: WorkId,
-    nodeId: string,
-    attempt: number,
-    reason: string,
-    targetNodeId?: string,
-  ) => void | Promise<void>;
   readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) => void;
   readonly onToggleMultiSelect: (nodeId: PlanNodeId, checked: boolean) => void;
   readonly onToggleExpandWork: (nodeId: string) => void;
@@ -230,7 +223,7 @@ interface SubflowLayoutSnapshot {
   readonly routes: Readonly<Record<string, EdgeRoute | undefined>>;
 }
 
-const SUBFLOW_HEADER_H = 88;
+const SUBFLOW_HEADER_H = 60;
 const SUBFLOW_PAD_X = 24;
 const SUBFLOW_PAD_TOP = 18;
 const SUBFLOW_PAD_BOTTOM = 22;
@@ -316,10 +309,7 @@ function getSubflowNodeSize(kind: SubflowNodeLike['kind']): {
   readonly width: number;
   readonly height: number;
 } {
-  if (kind === 'start' || kind === 'end') return { width: 124, height: 60 };
-  if (kind === 'fork' || kind === 'join') return { width: 144, height: 68 };
-  if (kind === 'gate') return { width: 196, height: 108 };
-  return { width: 260, height: 154 };
+  return { width: kind === 'start' || kind === 'end' ? 100 : kind === 'gate' ? 156 : 140, height: 44 };
 }
 
 function resolveSubflowGraph(
@@ -517,16 +507,6 @@ interface SubflowRfNodeData extends Record<string, unknown> {
   readonly attempt?: number;
   readonly hasMergeTail?: boolean;
   readonly agentLabel: string;
-  readonly secondLineMeta?: NodeSecondLineMeta;
-  readonly rejectTargets: readonly SubflowNodeLike[];
-  readonly onApproveSubGate?: (workId: WorkId, nodeId: string, attempt: number) => void | Promise<void>;
-  readonly onRejectSubGate?: (
-    workId: WorkId,
-    nodeId: string,
-    attempt: number,
-    reason: string,
-    targetNodeId?: string,
-  ) => void | Promise<void>;
   readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) => void;
 }
 
@@ -835,7 +815,6 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             ? 'green'
             : 'muted';
 
-  void onToggleExpandWork;
   const hasFoldedPendingGate = node.kind === 'work' && !isExpanded && pendingGates.length > 0;
   const firstPendingGate = pendingGates[0];
   const hasMergeAttention =
@@ -1119,7 +1098,22 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </div>
           <div className="row plan-node-head-right" style={{ gap: 4 }}>
             {' '}
-            {stages && node.kind === 'work' && (
+            {node.kind === 'work' && (isExpanded || node.flowId || node.inlineFlow || node.workId) && (
+              <button
+                type="button"
+                className="canvas-stage-toggle nodrag nopan"
+                data-testid={`toggle-flow-${node.id}`}
+                aria-expanded={isExpanded}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleExpandWork(node.id);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                {isExpanded ? '收起流程' : '展开流程'}
+              </button>
+            )}
+            {!isExpanded && stages && node.kind === 'work' && (
               <button
                 type="button"
                 className="canvas-stage-toggle nodrag nopan"
@@ -1160,7 +1154,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </div>
         </div>
 
-        {stages && stagesOpen && (
+        {!isExpanded && stages && stagesOpen && (
           <StagePreview
             flow={stages}
             nodeId={node.id}
@@ -1456,21 +1450,8 @@ function PlanSubflowRfNode({ data, selected }: NodeProps<Node<SubflowRfNodeData>
     status,
     hasMergeTail = false,
     agentLabel,
-    rejectTargets,
-    onApproveSubGate,
-    onRejectSubGate,
     onOpenSubGateModal,
   } = data;
-
-  const [rejectOpen, setRejectOpen] = useState(false);
-  const [rejectReason, setRejectReason] = useState('请按要求调整后再提交');
-  const [rejectTarget, setRejectTarget] = useState(rejectTargets[0]?.id ?? '');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    setRejectTarget(rejectTargets[0]?.id ?? '');
-  }, [rejectTargets]);
-
   const isGate = innerNode.kind === 'gate';
   const isAwaitingGate = Boolean(isGate && status === 'awaiting' && workState);
   const nodeState = workState?.nodes[innerNode.id as NodeId];
@@ -1493,159 +1474,35 @@ function PlanSubflowRfNode({ data, selected }: NodeProps<Node<SubflowRfNodeData>
         <Handle type="target" position={Position.Left} id="in" className="lf-rf-handle" />
       )}
 
-      <div className="lf-node-head">
-        <span className={`lf-kind-dot kind-${innerNode.kind}`} />
-        <strong className="lf-node-title" title={innerNode.name}>
-          {innerNode.name}
-        </strong>
-        {status ? (
-          <span className={`lf-status-pill st-${status}`}>{STEP_STATUS_LABELS[status] ?? status}</span>
+      <div
+        className="lf-node-head"
+        title={[
+          innerNode.name,
+          agentLabel,
+          nodeState?.status === 'completed' ? nodeState.output?.summary : undefined,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        <span
+          className={`plan-status-dot st-${status === 'running' ? 'blue' : status === 'completed' ? 'green' : status === 'failed' ? 'red' : status === 'awaiting' ? 'amber' : 'muted'}`}
+        />
+        <strong className="lf-node-title">{innerNode.name}</strong>
+        {isAwaitingGate && workState && onOpenSubGateModal ? (
+          <button
+            type="button"
+            className="nodrag nopan"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSubGateModal(planNodeId, workState.id, innerNode.id);
+            }}
+          >
+            审批
+          </button>
         ) : (
-          <span className="lf-kind-badge">
-            {innerNode.kind === 'start'
-              ? '入口'
-              : innerNode.kind === 'end'
-                ? '终点'
-                : innerNode.kind === 'gate'
-                  ? 'Gate'
-                  : innerNode.kind === 'fork'
-                    ? '扇出'
-                    : innerNode.kind === 'join'
-                      ? '汇合'
-                      : '任务'}
-          </span>
+          status && <small>{STEP_STATUS_LABELS[status] ?? status}</small>
         )}
       </div>
-
-      {innerNode.kind === 'task' ? (
-        innerNode.executor?.kind === 'sys_op' ? (
-          <CanvasPreview text={`${innerNode.executor.op} ${JSON.stringify(innerNode.executor.args)}`} />
-        ) : (
-          <>
-            {data.secondLineMeta && <CanvasNodeSecondLine meta={data.secondLineMeta} />}
-            {nodeState?.status === 'completed' && nodeState.output?.summary && (
-              <CanvasPreview text={nodeState.output.summary} />
-            )}
-          </>
-        )
-      ) : (
-        <div className="lf-node-sub">{agentLabel}</div>
-      )}
-
-      {isAwaitingGate && workState && nodeState && (
-        <div className="subflow-gate-actions nodrag nopan">
-          <button
-            type="button"
-            className="btn-amber-solid plan-node-inline-btn"
-            data-testid={`subflow-gate-approve-${workState.id}-${innerNode.id}`}
-            disabled={busy}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!onApproveSubGate) return;
-              setBusy(true);
-              void Promise.resolve(onApproveSubGate(workState.id, innerNode.id, nodeState.attempt)).finally(
-                () => setBusy(false),
-              );
-            }}
-            onDoubleClick={(e) => e.stopPropagation()}
-          >
-            批准
-          </button>
-          <button
-            type="button"
-            className="danger plan-node-inline-btn"
-            data-testid={`subflow-gate-reject-${workState.id}-${innerNode.id}`}
-            disabled={busy}
-            onClick={(e) => {
-              e.stopPropagation();
-              setRejectOpen((v) => !v);
-            }}
-            onDoubleClick={(e) => e.stopPropagation()}
-          >
-            打回
-          </button>
-          {onOpenSubGateModal && (
-            <button
-              type="button"
-              className="plan-node-inline-btn"
-              data-testid={`subflow-gate-detail-${workState.id}-${innerNode.id}`}
-              disabled={busy}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenSubGateModal(planNodeId, workState.id, innerNode.id);
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-            >
-              审批详情
-            </button>
-          )}
-        </div>
-      )}
-
-      {rejectOpen && isAwaitingGate && workState && nodeState && (
-        <div className="subflow-reject-popover nodrag nopan">
-          {rejectTargets.length > 0 && (
-            <select
-              value={rejectTarget}
-              onClick={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => e.stopPropagation()}
-              onChange={(e) => setRejectTarget(e.target.value)}
-            >
-              {rejectTargets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  打回至: {t.name}
-                </option>
-              ))}
-            </select>
-          )}
-          <input
-            value={rejectReason}
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onChange={(e) => setRejectReason(e.target.value)}
-            placeholder="打回修改说明..."
-          />
-          <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setRejectOpen(false);
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="danger"
-              data-testid={`subflow-gate-reject-confirm-${workState.id}-${innerNode.id}`}
-              disabled={busy}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!onRejectSubGate) return;
-                setBusy(true);
-                void Promise.resolve(
-                  onRejectSubGate(
-                    workState.id,
-                    innerNode.id,
-                    nodeState.attempt,
-                    rejectReason,
-                    rejectTarget || undefined,
-                  ),
-                ).finally(() => {
-                  setBusy(false);
-                  setRejectOpen(false);
-                });
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-            >
-              确认打回
-            </button>
-          </div>
-        </div>
-      )}
-
       {(innerNode.kind !== 'end' || hasMergeTail) && !isGate && (
         <Handle type="source" position={Position.Right} id="out" className="lf-rf-handle" />
       )}
@@ -1713,21 +1570,31 @@ function PlanOrthogonalEdge({
     curvature: 0.25,
   });
 
+  const route =
+    !edgeKind && routeMatches(data?.route, sourceX, sourceY, targetX, targetY) ? data?.route : undefined;
+  const label = route?.label;
   return (
     <>
       <g data-edge-kind={edgeKind ?? 'subflow'} className={edgeGroupClass || undefined}>
         <BaseEdge
           id={id}
-          path={path}
+          path={route ? roundedOrthogonalPath(route.points) : path}
+          interactionWidth={edgeKind ? 20 : 0}
           {...(markerEnd !== undefined ? { markerEnd } : {})}
           {...(style !== undefined ? { style } : {})}
         />
       </g>
-      {labelText ? (
+      {labelText &&
+      !data?.obstacles?.some(
+        (box) =>
+          labelX >= box.x && labelX <= box.x + box.width && labelY >= box.y && labelY <= box.y + box.height,
+      ) ? (
         <EdgeLabelRenderer>
           <div
             className={`lf-edge-label lf-rf-edge-label ${isBack ? 'reject' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
-            style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+            style={{
+              transform: `translate(-50%, -50%) translate(${label ? label.x + label.width / 2 : labelX}px, ${label ? label.y + label.height / 2 : labelY}px)`,
+            }}
           >
             {labelText}
           </div>
@@ -2097,8 +1964,6 @@ export function PlanTopologyCanvas({
   onDoubleClickPlanNode,
   onMaterialOpen,
   onDoubleClickSubNode,
-  onApproveSubGate,
-  onRejectSubGate,
   onOpenSubGateModal,
   onToggleMultiSelect,
   onToggleExpandWork,
@@ -2263,8 +2128,6 @@ export function PlanTopologyCanvas({
     onToggleExpandWork,
     onOpenLandGate,
     onOpenNodeChat,
-    onApproveSubGate,
-    onRejectSubGate,
     onOpenSubGateModal,
     onQuickResolveWorkConflict,
     onOpenCustomResolveConflict,
@@ -2279,8 +2142,6 @@ export function PlanTopologyCanvas({
     onToggleExpandWork,
     onOpenLandGate,
     onOpenNodeChat,
-    onApproveSubGate,
-    onRejectSubGate,
     onOpenSubGateModal,
     onQuickResolveWorkConflict,
     onOpenCustomResolveConflict,
@@ -2309,16 +2170,6 @@ export function PlanTopologyCanvas({
     [],
   );
   const canOpenNodeChat = Boolean(onOpenNodeChat);
-  const stableApproveSubGate = useCallback(
-    (workId: WorkId, nodeId: string, attempt: number) =>
-      callbacksRef.current.onApproveSubGate?.(workId, nodeId, attempt),
-    [],
-  );
-  const stableRejectSubGate = useCallback(
-    (workId: WorkId, nodeId: string, attempt: number, reason: string, targetNodeId?: string) =>
-      callbacksRef.current.onRejectSubGate?.(workId, nodeId, attempt, reason, targetNodeId),
-    [],
-  );
   const stableOpenSubGateModal = useCallback(
     (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) =>
       callbacksRef.current.onOpenSubGateModal?.(planNodeId, workId, nodeId),
@@ -2390,8 +2241,7 @@ export function PlanTopologyCanvas({
   const outgoingNodeIdSet = useMemo(() => new Set(renderEdges.map((e) => e.from)), [renderEdges]);
 
   const expandedIdSet = useMemo(() => {
-    void expandedWorkNodeIds;
-    return new Set<string>();
+    return new Set(expandedWorkNodeIds);
   }, [expandedWorkNodeIds]);
 
   const expandedWorkNodes = useMemo(
@@ -2634,13 +2484,16 @@ export function PlanTopologyCanvas({
         });
       }
 
-      for (const node of visibleNodes) {
+      // Only move expanded containers. Their compact positions remain intact on collapse.
+      const orderedNodes = expandedIdSet.size
+        ? [...visibleNodes].sort((a, b) => Number(expandedIdSet.has(a.id)) - Number(expandedIdSet.has(b.id)))
+        : visibleNodes;
+      for (const node of orderedNodes) {
         const isExpanded = node.kind === 'work' && expandedIdSet.has(node.id);
         const subSnap = isExpanded ? (subSnapMap.get(node.id) ?? null) : null;
         const subGraph = isExpanded ? (expandedSubGraphsById.get(node.id) ?? null) : null;
         const customPos = opts?.ignoreManual ? undefined : manualPositions[node.id];
-        const pos = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
-        containerPosById.set(node.id, pos);
+        const desired = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
         const workOv = sidecar.workOverrides[node.id];
         const measuredNode = measuredById.get(node.id);
         const resolvedSize = resolvePlanNodeRectSize(node, {
@@ -2653,6 +2506,15 @@ export function PlanTopologyCanvas({
           measuredWidth: measuredNode?.measured?.width,
           measuredHeight: measuredNode?.measured?.height,
         });
+        const pos = isExpanded
+          ? findNonOverlapPositionForNewItem({
+              id: node.id,
+              desired: { ...desired, ...resolvedSize },
+              existingObstacles: [...visibleRectsById.values()],
+              gap: 24,
+            })
+          : desired;
+        containerPosById.set(node.id, pos);
         visibleRectsById.set(node.id, {
           x: pos.x,
           y: pos.y,
@@ -2845,7 +2707,7 @@ export function PlanTopologyCanvas({
         const route = isRerouted || isSourceRef ? undefined : routeMap[re.id];
         const obstacles: CanvasRect[] = [];
         for (const [rid, rect] of visibleRectsById) {
-          if (rid !== mappedSource && rid !== mappedTarget) obstacles.push(rect);
+          if (expandedIdSet.has(rid) || (rid !== mappedSource && rid !== mappedTarget)) obstacles.push(rect);
         }
         nextEdges.push({
           id: isRerouted ? `${re.id}::${mappedSource}->${mappedTarget}` : re.id,
@@ -2918,58 +2780,8 @@ export function PlanTopologyCanvas({
                   : '模拟执行器';
           }
 
-          const rejectTargets =
-            innerNode.kind === 'gate'
-              ? subGraph.edges
-                  .filter((e) => e.from === innerNode.id && e.back?.kind === 'reject')
-                  .map((e) => subGraph.nodes.find((n) => n.id === e.to))
-                  .filter((n): n is SubflowNodeLike => Boolean(n))
-              : [];
-
           const isSubSelected =
             selectedSubNode?.planNodeId === expandedNode.id && selectedSubNode.nodeId === innerNode.id;
-
-          const subRuns =
-            innerNode.kind === 'task' && innerNode.executor?.kind !== 'sys_op'
-              ? (runIndex.byWork.get(subGraph.workState?.id ?? '') ?? []).filter(
-                  (r) => r.origin.kind === 'work' && r.origin.nodeId === innerNode.id,
-                )
-              : [];
-          let subFallbackTiming: ActiveTimingState | undefined;
-          if (subRuns.length === 0 && rt) {
-            const historyMs = rt.history.reduce(
-              (acc, h) => acc + Math.max(0, h.endedAtMs - h.startedAtMs),
-              0,
-            );
-            if (rt.status === 'running' && !rt.awaitingPermission) {
-              subFallbackTiming = {
-                accumulatedActiveMs: historyMs,
-                activeSegmentStartedAtMs: rt.startedAtMs,
-              };
-            } else if (historyMs > 0) {
-              subFallbackTiming = {
-                accumulatedActiveMs: historyMs,
-                activeSegmentStartedAtMs: null,
-              };
-            }
-          }
-          const subSecondLineMeta =
-            innerNode.kind === 'task' && innerNode.executor?.kind !== 'sys_op'
-              ? buildNodeSecondLineMeta({
-                  agentNames: [agentLabel],
-                  models: [
-                    agentRef
-                      ? (ws?.definitions.agents[agentRef]?.model ??
-                        agentEntry?.config?.model ??
-                        agentEntry?.config?.rawModel ??
-                        agentEntry?.config?.modelAlias)
-                      : undefined,
-                  ],
-                  runs: subRuns,
-                  ...(subFallbackTiming !== undefined ? { timing: subFallbackTiming } : {}),
-                  isTerminal: status === 'completed' || status === 'failed' || status === 'cancelled',
-                })
-              : undefined;
 
           subNodesOut.push({
             id: subNodeRfId(expandedNode.id, innerNode.id),
@@ -2992,10 +2804,6 @@ export function PlanTopologyCanvas({
               ...(rt && rt.attempt > 0 ? { attempt: rt.attempt } : {}),
               ...(includeMergeNode && innerNode.kind === 'end' ? { hasMergeTail: true } : {}),
               agentLabel,
-              ...(subSecondLineMeta !== undefined ? { secondLineMeta: subSecondLineMeta } : {}),
-              rejectTargets,
-              onApproveSubGate: stableApproveSubGate,
-              onRejectSubGate: stableRejectSubGate,
               ...(canOpenSubGateModal ? { onOpenSubGateModal: stableOpenSubGateModal } : {}),
             },
           });
@@ -3076,7 +2884,10 @@ export function PlanTopologyCanvas({
             target: subNodeRfId(expandedNode.id, ge.target),
             targetHandle: ge.targetHandle ?? 'in',
             type: 'orthogonal',
-            zIndex: 5,
+            // Nested edges inherit the step layer. Keep return paths below the steps.
+            zIndex: -1,
+            selectable: false,
+            focusable: false,
             animated: isMergeEdge
               ? mergeStatus === 'resolving' || mergeStatus === 'merging'
               : Boolean(srcRt?.status === 'running' && !ge.loopback),
@@ -3171,8 +2982,6 @@ export function PlanTopologyCanvas({
       outgoingNodeIdSet,
       handleSubflowHeaderHeightChange,
       agentById,
-      stableApproveSubGate,
-      stableRejectSubGate,
     ],
   );
 
@@ -3223,6 +3032,7 @@ export function PlanTopologyCanvas({
         for (const [nodeId, snap] of computedSnaps) {
           nextSubSnaps.set(nodeId, snap);
         }
+        const newlyExpanded = entries.find(([id]) => !subLayoutsRef.current.has(id))?.[0];
         subLayoutsRef.current = nextSubSnaps;
 
         const outerInputs = buildOuterInputs(nextSubSnaps);
@@ -3282,10 +3092,14 @@ export function PlanTopologyCanvas({
         });
         setRfNodes((prev) => mergePlanNodesPreservingMeasured(prev, nextNodes));
         setRfEdges(nextEdges);
-        if (fitAfter && !pendingFocusRef.current) {
+        if ((fitAfter || newlyExpanded) && !pendingFocusRef.current) {
           const doFit = () => {
             try {
-              rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 150 });
+              rfRef.current?.fitView(
+                newlyExpanded && !fitAfter
+                  ? { nodes: [{ id: newlyExpanded }], padding: 0.25, maxZoom: 1.05, duration: 180 }
+                  : { padding: 0.14, maxZoom: 1.05, duration: 150 },
+              );
             } catch {
               // ignore
             }
@@ -3940,13 +3754,11 @@ export function PlanTopologyCanvas({
             }
             if (node.data.kindTag === 'subflowNode') {
               const sub = node.data;
-              if (sub.innerNode.kind === 'task' || sub.innerNode.kind === 'gate') {
-                onDoubleClickSubNode?.({
-                  planNodeId: sub.planNodeId,
-                  ...(sub.workState ? { workId: sub.workState.id } : {}),
-                  nodeId: sub.innerNode.id,
-                });
-              }
+              onDoubleClickSubNode?.({
+                planNodeId: sub.planNodeId,
+                ...(sub.workState ? { workId: sub.workState.id } : {}),
+                nodeId: sub.innerNode.id,
+              });
             } else if (node.data.kindTag === 'subflowMergeNode') {
               const mergeData = node.data;
               if (mergeData.resolveRunId && onOpenWorkResolveProgress) {

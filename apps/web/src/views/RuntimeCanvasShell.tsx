@@ -31,6 +31,7 @@ import { BranchConflictResolveModal } from '../components/branch/BranchConflictR
 import { BranchDiffModal, type BranchDiffModalItem } from '../components/branch/BranchDiffView.js';
 import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { AssistantChatPanel } from '../components/canvas/AssistantChatPanel.js';
+import { CanvasPanel } from '../components/canvas/CanvasPanel.js';
 import {
   CanvasQuickCreatePopover,
   type QuickCreateMode,
@@ -58,6 +59,7 @@ import { keyAttachments } from '../components/common/attachmentKeys.js';
 import { BlobImage } from '../components/common/BlobImage.js';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
+import { parseFlowDocumentSafe } from '../components/flows/flowGraphLayout.js';
 import { LiteFlowEditorModal } from '../components/flows/LiteFlowEditorModal.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
@@ -79,7 +81,17 @@ import {
 import { collectPendingGates, type PendingGateEntry } from './pendingGates.js';
 
 type PlanModalKind =
-  'settings' | 'draft' | 'wait' | 'join' | 'land' | 'branch_fork' | 'lock_node' | 'fork' | 'leases' | null;
+  | 'overview'
+  | 'settings'
+  | 'draft'
+  | 'wait'
+  | 'join'
+  | 'land'
+  | 'branch_fork'
+  | 'lock_node'
+  | 'fork'
+  | 'leases'
+  | null;
 
 interface QuickCreateState {
   readonly open: boolean;
@@ -271,7 +283,6 @@ export function RuntimeCanvasShell() {
       readonly height: number;
     }) => { readonly x: number; readonly y: number };
   } | null>(null);
-  const autoFocusedGatePlanIdsRef = useRef<Set<string>>(new Set());
 
   const pendingAutoSelectRef = useRef<{
     readonly prevIds: Set<string>;
@@ -393,7 +404,7 @@ export function RuntimeCanvasShell() {
     (gate: PendingGateEntry) => {
       if (!activePlan) return;
       setSelectedPendingGateKey(`${gate.planNodeId}::${gate.nodeId}`);
-      setSelectedPlanNodeId(null);
+      setSelectedPlanNodeId(gate.planNodeId);
       setSelectedSubNode({
         planNodeId: gate.planNodeId,
         workId: gate.workId,
@@ -416,19 +427,6 @@ export function RuntimeCanvasShell() {
     },
     [activePlan, dispatch, selectWork],
   );
-
-  useEffect(() => {
-    if (!activePlan) return;
-    if (pendingRootChatPlanId === activePlan.id) {
-      autoFocusedGatePlanIdsRef.current.add(activePlan.id);
-      return;
-    }
-    if (autoFocusedGatePlanIdsRef.current.has(activePlan.id)) return;
-    const firstGate = pendingGates[0];
-    if (!firstGate) return;
-    autoFocusedGatePlanIdsRef.current.add(activePlan.id);
-    handleLocatePendingGate(firstGate);
-  }, [activePlan, pendingRootChatPlanId, pendingGates, handleLocatePendingGate]);
 
   // Esc closes planner drawer when no modal is open
   useEffect(() => {
@@ -635,14 +633,23 @@ export function RuntimeCanvasShell() {
 
   const plannerDrawerNode = useMemo(() => {
     if (!activePlan || !plannerDrawerNodeId) return null;
-    return activePlan.nodes.find((n) => n.id === plannerDrawerNodeId && n.kind === 'planner') ?? null;
+    return activePlan.nodes.find((n) => n.id === plannerDrawerNodeId) ?? null;
   }, [activePlan, plannerDrawerNodeId]);
 
-  const handleOpenNodeChat = useCallback((nodeId: PlanNodeId) => {
-    setSelectedPlanNodeId(nodeId);
-    setSelectedSubNode(null);
-    setPlannerDrawerNodeId(nodeId);
+  const closePanels = useCallback(() => {
+    setPlannerDrawerNodeId(null);
+    setPlanModal(null);
+    setConvModalState({ open: false, planNodeId: null });
   }, []);
+  const handleOpenNodeChat = useCallback(
+    (nodeId: PlanNodeId) => {
+      closePanels();
+      setSelectedPlanNodeId(nodeId);
+      setSelectedSubNode(null);
+      setPlannerDrawerNodeId(nodeId);
+    },
+    [closePanels],
+  );
 
   useEffect(() => {
     if (selectedPlanNode?.kind === 'join') {
@@ -679,6 +686,62 @@ export function RuntimeCanvasShell() {
     [activePlan],
   );
 
+  const [savingDraft, setSavingDraft] = useState(false);
+  async function submitDraft(confirm: boolean) {
+    if (!activePlan || !selectedPlanNode?.draft || savingDraft) return false;
+    setSavingDraft(true);
+    try {
+      const nextTitle = draftEdits[selectedPlanNode.id];
+      const nextGoal = draftGoalEdits[selectedPlanNode.id];
+      const nextAgent = draftAgentEdits[selectedPlanNode.id];
+      const nextFlow =
+        draftFlowEdits[selectedPlanNode.id] === '@local' ? undefined : draftFlowEdits[selectedPlanNode.id];
+      const nextExecMode = draftExecModeEdits[selectedPlanNode.id];
+      const nextGate = draftGateEdits[selectedPlanNode.id];
+      const curParent = getParentNodeIdOf(selectedPlanNode.id);
+      const nextParent = draftParentEdits[selectedPlanNode.id];
+      const nextLandTarget = draftLandTargetEdits[selectedPlanNode.id];
+      const nextLandStyle = draftLandStyleEdits[selectedPlanNode.id];
+      const nextLandRelease = draftLandReleaseEdits[selectedPlanNode.id];
+      if (
+        nextTitle !== undefined ||
+        nextGoal !== undefined ||
+        nextAgent !== undefined ||
+        nextFlow !== undefined ||
+        nextExecMode !== undefined ||
+        nextGate !== undefined ||
+        nextLandTarget !== undefined ||
+        nextLandStyle !== undefined ||
+        nextLandRelease !== undefined ||
+        (nextParent && nextParent !== curParent)
+      ) {
+        const saved = await runPlanCommand({
+          type: 'plan.branch_patch',
+          planId: activePlan.id,
+          planNodeId: selectedPlanNode.id,
+          title: nextTitle ?? selectedPlanNode.title,
+          ...(nextGoal !== undefined ? { goal: nextGoal } : {}),
+          ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
+          ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
+          ...(nextExecMode !== undefined ? { executionMode: nextExecMode } : {}),
+          ...(nextGate !== undefined ? { includeGate: nextGate } : {}),
+          ...(nextParent && nextParent !== curParent ? { parentNodeId: asPlanNodeId(nextParent) } : {}),
+          ...(nextLandTarget !== undefined ? { targetBranch: nextLandTarget } : {}),
+          ...(nextLandStyle !== undefined ? { landingStyle: nextLandStyle } : {}),
+          ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
+        });
+        if (!saved) return false;
+      }
+      if (!confirm) return true;
+      return await runPlanCommand({
+        type: 'plan.branch_confirm',
+        planId: activePlan.id,
+        planNodeIds: [selectedPlanNode.id],
+      });
+    } finally {
+      setSavingDraft(false);
+    }
+  }
   const defaultMountWorkspace = useMemo(
     () => boundWorkspace ?? config?.workspaces[0] ?? null,
     [boundWorkspace, config],
@@ -905,6 +968,7 @@ export function RuntimeCanvasShell() {
       workNodeId?: string | null,
       initialTab: 'conversation' | 'diff' = 'conversation',
     ) => {
+      closePanels();
       setSelectedPlanNodeId(planNodeId);
       if (workId) {
         selectWork(workId);
@@ -921,46 +985,7 @@ export function RuntimeCanvasShell() {
         initialTab,
       });
     },
-    [leases, selectLease, selectWork],
-  );
-
-  const handleSelectCanvasNode = useCallback(
-    (nodeId: string | null) => {
-      setSelectedPlanNodeId(nodeId);
-      if (!nodeId || !activePlan) {
-        setPlannerDrawerNodeId(null);
-        return;
-      }
-      const node = activePlan.nodes.find((n) => n.id === nodeId);
-      if (!node) return;
-      if (node.kind === 'planner') {
-        setPlannerDrawerNodeId(node.id);
-      } else {
-        setPlannerDrawerNodeId(null);
-      }
-      if (node.kind === 'work' && node.workId) {
-        selectWork(asWorkId(node.workId));
-        const linkedLease = leases.find(
-          (l) => l.owner.kind === 'work' && l.owner.workId === node.workId && l.status === 'mounted',
-        );
-        if (linkedLease) selectLease(linkedLease.id);
-      }
-    },
-    [activePlan, leases, selectLease, selectWork],
-  );
-
-  const handleSelectSubNode = useCallback(
-    (sel: SelectedSubflowNode | null) => {
-      setSelectedSubNode(sel);
-      if (sel?.workId) {
-        selectWork(sel.workId);
-        const linkedLease = leases.find(
-          (l) => l.owner.kind === 'work' && l.owner.workId === sel.workId && l.status === 'mounted',
-        );
-        if (linkedLease) selectLease(linkedLease.id);
-      }
-    },
-    [leases, selectLease, selectWork],
+    [closePanels, leases, selectLease, selectWork],
   );
 
   const handleDoubleClickPlanNode = useCallback(
@@ -970,6 +995,14 @@ export function RuntimeCanvasShell() {
       if (!node) return;
       setSelectedPlanNodeId(node.id);
       setSelectedSubNode(null);
+      closePanels();
+      if (
+        node.kind === 'root' ||
+        (node.kind === 'run' && !node.runId && !node.draft && !node.pendingProposal)
+      ) {
+        setPlanModal('overview');
+        return;
+      }
       if (node.draft || node.pendingProposal) {
         setPlanModal('draft');
         return;
@@ -1018,15 +1051,60 @@ export function RuntimeCanvasShell() {
         });
       }
     },
-    [activePlan, openWorkNodeModal, runPlanCommand],
+    [activePlan, closePanels, openWorkNodeModal, runPlanCommand],
   );
 
   const handleDoubleClickSubNode = useCallback(
     (sel: SelectedSubflowNode) => {
+      if (!sel.workId) {
+        handleDoubleClickPlanNode(sel.planNodeId);
+        return;
+      }
       setSelectedSubNode(sel);
       openWorkNodeModal(sel.planNodeId, sel.workId, sel.nodeId, 'conversation');
     },
-    [openWorkNodeModal],
+    [openWorkNodeModal, handleDoubleClickPlanNode],
+  );
+
+  const panelOpen = Boolean(plannerDrawerNodeId || convModalState.open || planModal);
+  const handleSelectCanvasNode = useCallback(
+    (id: string | null) => {
+      setSelectedPlanNodeId(id);
+      if (!id) {
+        closePanels();
+        return;
+      }
+      if (panelOpen) {
+        if (id !== selectedPlanNodeId || selectedSubNode) handleDoubleClickPlanNode(asPlanNodeId(id));
+        return;
+      }
+      const node = activePlan?.nodes.find((n) => n.id === id);
+      if (node?.kind === 'work' && node.workId) {
+        selectWork(node.workId);
+        const lease = leases.find(
+          (l) => l.owner.kind === 'work' && l.owner.workId === node.workId && l.status === 'mounted',
+        );
+        if (lease) selectLease(lease.id);
+      }
+    },
+    [
+      panelOpen,
+      closePanels,
+      selectedPlanNodeId,
+      selectedSubNode,
+      handleDoubleClickPlanNode,
+      activePlan,
+      leases,
+      selectLease,
+      selectWork,
+    ],
+  );
+  const handleSelectSubNode = useCallback(
+    (sel: SelectedSubflowNode | null) => {
+      setSelectedSubNode(sel);
+      if (sel && panelOpen) handleDoubleClickSubNode(sel);
+    },
+    [panelOpen, handleDoubleClickSubNode],
   );
 
   const handleOpenSubGateModal = useCallback(
@@ -1044,21 +1122,6 @@ export function RuntimeCanvasShell() {
         nodeId: nodeId as NodeId,
         attempt,
         comment: '在规划图子流中批准',
-      });
-      await loadDecisionChain();
-    },
-    [dispatchResult, loadDecisionChain],
-  );
-
-  const handleRejectSubGate = useCallback(
-    async (workId: WorkId, nodeId: string, attempt: number, reason: string, targetNodeId?: string) => {
-      await dispatchResult({
-        type: 'node.reject',
-        workId,
-        nodeId: nodeId as NodeId,
-        attempt,
-        reason,
-        ...(targetNodeId ? { targetNodeId: targetNodeId as NodeId } : {}),
       });
       await loadDecisionChain();
     },
@@ -1536,6 +1599,38 @@ export function RuntimeCanvasShell() {
     return activePlan.nodes.find((n) => n.id === convModalState.planNodeId) ?? null;
   }, [activePlan, convModalState.planNodeId]);
 
+  const draftFlowId =
+    selectedPlanNode?.kind === 'work'
+      ? (draftFlowEdits[selectedPlanNode.id] ??
+        (selectedPlanNode.inlineFlow ? '@local' : (selectedPlanNode.flowId ?? '')))
+      : '';
+  const proposal = selectedPlanNode?.pendingProposal;
+  const draftTemplate = validFlows.find((f) => f.id === draftFlowId);
+  const previewFlow = useMemo(
+    () => (draftTemplate ? parseFlowDocumentSafe(draftTemplate.rawJson) : null),
+    [draftTemplate],
+  );
+  useEffect(() => {
+    if (
+      planModal === 'draft' &&
+      selectedPlanNode &&
+      !selectedPlanNode.draft &&
+      !selectedPlanNode.pendingProposal
+    )
+      handleDoubleClickPlanNode(selectedPlanNode.id);
+    if (
+      convModalState.open &&
+      !convModalState.workId &&
+      !convModalState.directRunId &&
+      selectedPlanNode?.kind === 'work' &&
+      selectedPlanNode.workId &&
+      convModalState.planNodeId === selectedPlanNode.id
+    )
+      handleDoubleClickPlanNode(selectedPlanNode.id);
+    if (planModal === 'overview' && selectedPlanNode?.kind === 'run' && selectedPlanNode.runId)
+      handleDoubleClickPlanNode(selectedPlanNode.id);
+  }, [planModal, convModalState, selectedPlanNode, handleDoubleClickPlanNode]);
+
   const convModalWork = useMemo(() => {
     if (!convModalState.workId) return null;
     return (
@@ -1550,7 +1645,7 @@ export function RuntimeCanvasShell() {
 
   // Keyboard shortcuts when no modal is open: Delete/Backspace deletes selected draft node; Escape clears selection
   useEffect(() => {
-    if (materialAction || planModal || convModalState.open || createModalOpen || runFlowModal.open) return;
+    if (materialAction || panelOpen || createModalOpen || runFlowModal.open) return;
     const onKey = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
       if (
@@ -1573,6 +1668,7 @@ export function RuntimeCanvasShell() {
         if (!selectedPlanNode.draft || selectedPlanNode.kind === 'root') return;
         ev.preventDefault();
         const targetNode = selectedPlanNode;
+        if (!window.confirm(`删除「${targetNode.title}」及其下游草稿？此操作无法撤销。`)) return;
         setSelectedPlanNodeId(null);
         void runPlanCommand(
           targetNode.kind === 'join'
@@ -1595,9 +1691,8 @@ export function RuntimeCanvasShell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [
     activePlan,
-    planModal,
+    panelOpen,
     materialAction,
-    convModalState.open,
     createModalOpen,
     runPlanCommand,
     runFlowModal.open,
@@ -1775,7 +1870,7 @@ export function RuntimeCanvasShell() {
           kind: 'item',
           id: 'plan-node-open-planner',
           label: '打开规划会话',
-          onSelect: () => setPlannerDrawerNodeId(node.id),
+          onSelect: () => handleOpenNodeChat(node.id),
         });
       }
       if (node.kind === 'branch_fork') {
@@ -1830,6 +1925,7 @@ export function RuntimeCanvasShell() {
             label: '删除草稿',
             danger: true,
             onSelect: () => {
+              if (!window.confirm(`删除「${node.title}」及其下游草稿？此操作无法撤销。`)) return;
               void runPlanCommand(
                 node.kind === 'join'
                   ? {
@@ -2373,8 +2469,6 @@ export function RuntimeCanvasShell() {
               onDoubleClickPlanNode={handleDoubleClickPlanNode}
               onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
               onDoubleClickSubNode={handleDoubleClickSubNode}
-              onApproveSubGate={handleApproveSubGate}
-              onRejectSubGate={handleRejectSubGate}
               onOpenSubGateModal={handleOpenSubGateModal}
               onToggleMultiSelect={(nodeId, checked) =>
                 setMultiSelectedIds((prev) =>
@@ -2484,20 +2578,1327 @@ export function RuntimeCanvasShell() {
               />
             )}
 
-            {plannerDrawerNode && (
-              <aside
-                className="planner-node-drawer"
-                data-testid="planner-node-drawer"
-                onWheel={(e) => e.stopPropagation()}
+            {/* Only one node inspector is visible at a time. */}
+            <NodeConversationModal
+              open={convModalState.open && !planModal && !plannerDrawerNode}
+              title={convModalPlanNode?.title ?? convModalWork?.title ?? '节点对话'}
+              inCanvas
+              key={
+                convModalState.directRunId ?? convModalState.workId ?? convModalState.planNodeId ?? 'empty'
+              }
+              goal={convModalPlanNode?.goal ?? ''}
+              work={convModalWork}
+              initialWorkNodeId={convModalState.workNodeId ?? null}
+              directRunId={convModalState.directRunId ?? null}
+              lease={convModalLease}
+              defaultMountWorkspace={defaultMountWorkspace}
+              parentBranch={planLease?.branchName ?? null}
+              decisionChain={decisionChain}
+              initialTab={convModalState.initialTab ?? 'conversation'}
+              onExtractMaterial={handleExtractMaterial}
+              {...(convModalPlanNode && convModalPlanNode.kind !== 'root' && convModalPlanNode.kind !== 'join'
+                ? {
+                    planNodeActions: {
+                      onAnchorToAssistant: () => handleOpenNodeChat(convModalPlanNode.id),
+                      onForkAlternative: () => {
+                        setSelectedPlanNodeId(convModalPlanNode.id);
+                        setConvModalState({ open: false, planNodeId: null });
+                        setPlanModal('fork');
+                      },
+                    },
+                  }
+                : {})}
+              {...(convModalPlanNode?.kind === 'run'
+                ? {
+                    onTabContinueNext: () => {
+                      const nid = convModalPlanNode.id;
+                      setConvModalState({ open: false, planNodeId: null });
+                      window.requestAnimationFrame(() => {
+                        const anchor = canvasActionsRef.current?.screenPosForNodeRight?.(nid) ?? {
+                          x: window.innerWidth * 0.45,
+                          y: window.innerHeight * 0.38,
+                        };
+                        openQuickCreateTab(nid, anchor);
+                      });
+                    },
+                  }
+                : {})}
+              onDecisionMade={() => void loadDecisionChain()}
+              onLeaseMounted={(lid) => selectLease(lid)}
+              onClose={() => setConvModalState({ open: false, planNodeId: null })}
+            />
+
+            {/* Secondary Plan node / settings modals */}
+            {planModal !== null && planModal !== 'leases' && (
+              <CanvasPanel
+                key={selectedPlanNode?.id}
+                testId={`plan-${planModal}-modal`}
+                label={
+                  {
+                    settings: '执行设置与提示词',
+                    draft: '任务草稿',
+                    wait: '等待交付',
+                    join: '汇合',
+                    branch_fork: '拉出分支',
+                    lock_node: '资源锁',
+                    land: selectedPlanNode?.kind === 'land' ? '合入主线' : '合回分支',
+                    fork: '换路或归档',
+                    overview: '任务概览',
+                  }[planModal]
+                }
+                actions={
+                  planModal === 'draft' && selectedPlanNode ? (
+                    <>
+                      <button type="button" onClick={() => handleOpenNodeChat(selectedPlanNode.id)}>
+                        与助理讨论
+                      </button>
+                      {selectedPlanNode.draft && (
+                        <details className="draft-more">
+                          <summary aria-label="更多操作">•••</summary>
+                          <button
+                            type="button"
+                            className="danger"
+                            data-testid="drawer-draft-remove-btn"
+                            onClick={async () => {
+                              if (
+                                window.confirm(
+                                  `删除「${selectedPlanNode.title}」及其下游草稿？此操作无法撤销。`,
+                                )
+                              ) {
+                                const ok = await runPlanCommand({
+                                  type:
+                                    selectedPlanNode.kind === 'join'
+                                      ? 'plan.join_remove'
+                                      : 'plan.branch_remove',
+                                  planId: activePlan.id,
+                                  planNodeId: selectedPlanNode.id,
+                                  by: 'human',
+                                });
+                                if (ok) setPlanModal(null);
+                              }
+                            }}
+                          >
+                            删除草稿及下游
+                          </button>
+                        </details>
+                      )}
+                    </>
+                  ) : null
+                }
+                onClose={() => setPlanModal(null)}
               >
-                <div className="planner-node-drawer-head">
-                  <div className="row" style={{ gap: 6, minWidth: 0 }}>
-                    <span className="pill accent">规划任务</span>
-                    <strong className="mono" style={{ fontSize: 12 }}>
-                      {plannerDrawerNode.title}
-                    </strong>
-                  </div>
-                  <div className="row" style={{ gap: 6 }}>
+                <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
+                  {planModal === 'overview' && selectedPlanNode && (
+                    <>
+                      <h3>{selectedPlanNode.title}</h3>
+                      <p>{selectedPlanNode.goal}</p>
+                      {selectedPlanNode.kind === 'root' ? (
+                        <>
+                          <p>
+                            共 {activePlan.nodes.length - 1} 个节点 · 已完成{' '}
+                            {
+                              activePlan.nodes.filter((n) => n.status === 'completed' && n.kind !== 'root')
+                                .length
+                            }{' '}
+                            个
+                          </p>
+                          <button type="button" onClick={() => handleOpenNodeChat(selectedPlanNode.id)}>
+                            与规划助理对话
+                          </button>
+                        </>
+                      ) : (
+                        <p>尚未创建会话</p>
+                      )}
+                    </>
+                  )}
+                  {planModal === 'settings' && <WorkSettingsAndPromptPanel activePlan={activePlan} />}
+
+                  {planModal === 'wait' && selectedPlanNode?.kind === 'wait' && (
+                    <div className="card-subtle col drawer-panel" data-testid="drawer-wait-panel">
+                      <strong>等待交付 · {selectedPlanNode.waitArm.label}</strong>
+                      <div className="muted">{selectedPlanNode.waitArm.reason}</div>
+                      <div className="muted mono">状态: {selectedPlanNode.waitArm.status}</div>
+                      {selectedPlanNode.waitArm.status === 'fed' &&
+                        selectedPlanNode.waitArm.attachments &&
+                        selectedPlanNode.waitArm.attachments.length > 0 && (
+                          <div className="ns-conv-user-images" data-testid="drawer-wait-fed-images">
+                            {keyAttachments(selectedPlanNode.waitArm.attachments).map(
+                              ({ att, key, order }) => (
+                                <BlobImage
+                                  key={key}
+                                  className="ns-conv-user-img-thumb"
+                                  sha256={att.blob.sha256}
+                                  src={client.getBlobUrl(att.blob.sha256)}
+                                  alt={att.name ?? `附件图片 ${order}`}
+                                  {...(client.fetchBlob
+                                    ? { fetchBlob: (sha) => client.fetchBlob!(sha) }
+                                    : {})}
+                                />
+                              ),
+                            )}
+                          </div>
+                        )}
+                      {selectedPlanNode.waitArm.status !== 'fed' && (
+                        <PromptComposer
+                          variant="compact"
+                          rows={3}
+                          testId="drawer-wait-note-input"
+                          submitTestId="drawer-wait-feed-btn"
+                          submitLabel="确认投喂"
+                          allowEmptySubmit
+                          placeholder="填写外部交付说明或确认备注（支持粘贴/拖拽截图）..."
+                          value={waitNotes[selectedPlanNode.id] ?? ''}
+                          onChange={(nextVal) =>
+                            setWaitNotes((p) => ({ ...p, [selectedPlanNode.id]: nextVal }))
+                          }
+                          attachments={waitAttachments[selectedPlanNode.id] ?? []}
+                          onChangeAttachments={(nextAtts) =>
+                            setWaitAttachments((p) => ({ ...p, [selectedPlanNode.id]: nextAtts }))
+                          }
+                          onSubmit={async () => {
+                            const nodeId = selectedPlanNode.id;
+                            const atts = waitAttachments[nodeId] ?? [];
+                            const note = waitNotes[nodeId]?.trim() || '已确认投喂';
+                            const ok = await runPlanCommand({
+                              type: 'plan.wait_feed',
+                              planId: activePlan.id,
+                              planNodeId: nodeId,
+                              note,
+                              ...(atts.length > 0 ? { attachments: atts } : {}),
+                            });
+                            if (ok) {
+                              setWaitNotes((p) => ({ ...p, [nodeId]: '' }));
+                              setWaitAttachments((p) => ({ ...p, [nodeId]: [] }));
+                              setPlanModal(null);
+                            }
+                          }}
+                        />
+                      )}
+                      <div
+                        className="col"
+                        style={{ gap: 4, paddingTop: 6, borderTop: '1px solid var(--border)' }}
+                      >
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          阻塞的下游节点
+                        </span>
+                        {activePlan.nodes
+                          .filter(
+                            (n) =>
+                              n.id !== selectedPlanNode.id && n.kind !== 'root' && n.status !== 'archived',
+                          )
+                          .map((n) => {
+                            const checked = selectedPlanNode.blocks.includes(n.id);
+                            return (
+                              <label key={n.id} className="row" style={{ gap: 6, fontSize: 12 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const nextBlocks = e.target.checked
+                                      ? [...selectedPlanNode.blocks, n.id]
+                                      : selectedPlanNode.blocks.filter((id) => id !== n.id);
+                                    void runPlanCommand({
+                                      type: 'plan.branch_patch',
+                                      planId: activePlan.id,
+                                      planNodeId: selectedPlanNode.id,
+                                      blocks: nextBlocks,
+                                    });
+                                  }}
+                                />
+                                <span>{n.title}</span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                      <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() =>
+                            void runPlanCommand({
+                              type: 'plan.branch_remove',
+                              planId: activePlan.id,
+                              planNodeId: selectedPlanNode.id,
+                              by: 'human',
+                            }).then((ok) => {
+                              if (ok) setPlanModal(null);
+                            })
+                          }
+                        >
+                          {selectedPlanNode.draft ? '删除虚线等待' : '移除/归档等待'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {planModal === 'draft' &&
+                    selectedPlanNode &&
+                    (selectedPlanNode.draft || selectedPlanNode.pendingProposal) && (
+                      <div className="card-subtle col drawer-panel" data-testid="drawer-draft-panel">
+                        {selectedPlanNode.pendingProposal && (
+                          <div className="node-proposal-banner">
+                            <strong>
+                              助理建议 ·{' '}
+                              {
+                                { remove: '删除任务', patch: '修改任务', fork_alternative: '新建备选任务' }[
+                                  selectedPlanNode.pendingProposal.kind
+                                ]
+                              }
+                            </strong>
+                            {proposal && proposal.kind !== 'remove' && (
+                              <>
+                                {proposal.title && <div>标题 · {proposal.title}</div>}
+                                {proposal.goal && <div>目标 · {proposal.goal}</div>}
+                                {proposal.kind === 'patch' && proposal.agentId && (
+                                  <div>
+                                    执行智能体 ·{' '}
+                                    {validAgents.find((agent) => agent.id === proposal.agentId)?.config
+                                      ?.name ?? proposal.agentId}
+                                  </div>
+                                )}
+                                {proposal.kind === 'patch' && proposal.includeGate !== undefined && (
+                                  <div>交付前人工确认 · {proposal.includeGate ? '开启' : '关闭'}</div>
+                                )}
+                                {proposal.kind === 'fork_alternative' && proposal.cancelOriginal && (
+                                  <div>同时取消原任务</div>
+                                )}
+                              </>
+                            )}
+                            {selectedPlanNode.pendingProposal.reason && (
+                              <span className="muted">{selectedPlanNode.pendingProposal.reason}</span>
+                            )}
+                            <div className="row" style={{ gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn-amber-solid"
+                                onClick={() =>
+                                  void runPlanCommand({
+                                    type: 'plan.proposal_resolve',
+                                    planId: activePlan.id,
+                                    planNodeId: selectedPlanNode.id,
+                                    action: 'accept',
+                                  }).then((ok) => {
+                                    if (ok) setPlanModal(null);
+                                  })
+                                }
+                              >
+                                采纳提议
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void runPlanCommand({
+                                    type: 'plan.proposal_resolve',
+                                    planId: activePlan.id,
+                                    planNodeId: selectedPlanNode.id,
+                                    action: 'dismiss',
+                                  }).then((ok) => {
+                                    if (ok) setPlanModal(null);
+                                  })
+                                }
+                              >
+                                忽略
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {selectedPlanNode.draft && (
+                          <>
+                            <label className="col" style={{ gap: 3 }}>
+                              <input
+                                aria-label="任务标题"
+                                placeholder="填写任务标题"
+                                data-testid="drawer-draft-title-input"
+                                value={draftEdits[selectedPlanNode.id] ?? selectedPlanNode.title}
+                                onChange={(e) =>
+                                  setDraftEdits((p) => ({ ...p, [selectedPlanNode.id]: e.target.value }))
+                                }
+                              />
+                            </label>
+                            <label className="col" style={{ gap: 3 }}>
+                              <span className="muted">任务目标</span>
+                              <textarea
+                                rows={5}
+                                data-testid="drawer-draft-goal-input"
+                                placeholder="描述任务目标和交付要求"
+                                value={draftGoalEdits[selectedPlanNode.id] ?? selectedPlanNode.goal ?? ''}
+                                onChange={(e) =>
+                                  setDraftGoalEdits((p) => ({ ...p, [selectedPlanNode.id]: e.target.value }))
+                                }
+                              />
+                            </label>
+                            {selectedPlanNode.kind === 'join' && (
+                              <div className="muted" style={{ fontSize: 12 }}>
+                                纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合摘要并放行下游节点（不会额外启动
+                                CLI 执行）。
+                              </div>
+                            )}
+                            {selectedPlanNode.kind === 'land' && (
+                              <>
+                                <label className="col" style={{ gap: 3 }}>
+                                  <span className="muted">目标主线分支</span>
+                                  <input
+                                    data-testid="drawer-draft-land-target-input"
+                                    value={
+                                      draftLandTargetEdits[selectedPlanNode.id] ??
+                                      selectedPlanNode.targetBranch ??
+                                      planLease?.targetBranch ??
+                                      'main'
+                                    }
+                                    onChange={(e) =>
+                                      setDraftLandTargetEdits((p) => ({
+                                        ...p,
+                                        [selectedPlanNode.id]: e.target.value,
+                                      }))
+                                    }
+                                  />
+                                </label>
+                                <label className="col" style={{ gap: 3 }}>
+                                  <span className="muted">合入方式</span>
+                                  <select
+                                    data-testid="drawer-draft-land-style-select"
+                                    value={
+                                      draftLandStyleEdits[selectedPlanNode.id] ??
+                                      selectedPlanNode.landingStyle ??
+                                      'merge'
+                                    }
+                                    onChange={(e) =>
+                                      setDraftLandStyleEdits((p) => ({
+                                        ...p,
+                                        [selectedPlanNode.id]: e.target.value as
+                                          | 'merge'
+                                          | 'squash'
+                                          | 'ff_only',
+                                      }))
+                                    }
+                                  >
+                                    <option value="merge">保留提交合并 (--no-ff)</option>
+                                    <option value="squash">压平单提交合并 (squash)</option>
+                                    <option value="ff_only">仅快进合并 (ff-only)</option>
+                                  </select>
+                                </label>
+                                <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={
+                                      draftLandReleaseEdits[selectedPlanNode.id] ??
+                                      selectedPlanNode.releaseAfter ??
+                                      true
+                                    }
+                                    onChange={(e) =>
+                                      setDraftLandReleaseEdits((p) => ({
+                                        ...p,
+                                        [selectedPlanNode.id]: e.target.checked,
+                                      }))
+                                    }
+                                  />
+                                  <span>合入后自动清理规划分支 worktree</span>
+                                </label>
+                              </>
+                            )}
+                            {selectedPlanNode.kind !== 'wait' &&
+                              selectedPlanNode.kind !== 'join' &&
+                              selectedPlanNode.kind !== 'land' && (
+                                <>
+                                  {selectedPlanNode.kind === 'work' && (
+                                    <>
+                                      <div className="ns-seg-bar">
+                                        {['单步执行', '轻度流程'].map((text, i) => (
+                                          <button
+                                            key={text}
+                                            className={`ns-seg-btn ${Boolean(i) === Boolean(draftFlowId) ? 'active' : ''}`}
+                                            type="button"
+                                            aria-pressed={Boolean(i) === Boolean(draftFlowId)}
+                                            disabled={
+                                              i === 1 && !selectedPlanNode.inlineFlow && !validFlows.length
+                                            }
+                                            onClick={() => {
+                                              if (Boolean(i) === Boolean(draftFlowId)) return;
+                                              const id = i
+                                                ? selectedPlanNode.inlineFlow
+                                                  ? '@local'
+                                                  : (validFlows[0]?.id ?? '')
+                                                : '';
+                                              setDraftFlowEdits((prev) => ({
+                                                ...prev,
+                                                [selectedPlanNode.id]: id,
+                                              }));
+                                              setDraftExecModeEdits((prev) => ({
+                                                ...prev,
+                                                [selectedPlanNode.id]:
+                                                  validFlows.find((f) => f.id === id)?.executionMode ??
+                                                  'inherit',
+                                              }));
+                                            }}
+                                          >
+                                            {text}
+                                          </button>
+                                        ))}
+                                      </div>
+                                      {draftFlowId && (
+                                        <>
+                                          <label className="col">
+                                            <span className="muted">流程模板</span>
+                                            <select
+                                              data-testid="drawer-draft-flow-select"
+                                              value={draftFlowId}
+                                              onChange={(e) => {
+                                                const nextFlowId = e.target.value;
+                                                setDraftFlowEdits((p) => ({
+                                                  ...p,
+                                                  [selectedPlanNode.id]: nextFlowId,
+                                                }));
+                                                const flowEntry = validFlows.find((f) => f.id === nextFlowId);
+                                                setDraftExecModeEdits((p) => ({
+                                                  ...p,
+                                                  [selectedPlanNode.id]:
+                                                    flowEntry?.executionMode ?? 'inherit',
+                                                }));
+                                              }}
+                                            >
+                                              {selectedPlanNode.inlineFlow && (
+                                                <option value="@local">当前临时流程</option>
+                                              )}
+
+                                              {validFlows.map((f) => (
+                                                <option key={f.id} value={f.id}>
+                                                  {f.name ?? f.id}
+                                                  {f.executionMode === 'target_direct'
+                                                    ? ' · 目标分支直跑'
+                                                    : ''}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </label>
+                                          {selectedPlanNode.kind === 'work' &&
+                                            selectedPlanNode.inlineFlow &&
+                                            draftFlowId === '@local' && (
+                                              <div className="col" style={{ gap: 6 }}>
+                                                <strong>
+                                                  临时轻度流 · {selectedPlanNode.inlineFlow.name} ·{' '}
+                                                  {
+                                                    selectedPlanNode.inlineFlow.nodes.filter(
+                                                      (n) => n.kind === 'task',
+                                                    ).length
+                                                  }{' '}
+                                                  个步骤
+                                                </strong>
+                                                <details>
+                                                  <summary>查看流程</summary>
+                                                  {selectedPlanNode.inlineFlow.nodes.map((n) => (
+                                                    <div key={n.id}>
+                                                      {n.name}{' '}
+                                                      {n.executor?.kind === 'agent'
+                                                        ? n.executor.agentRef
+                                                        : ''}{' '}
+                                                      →{' '}
+                                                      {selectedPlanNode.inlineFlow?.edges
+                                                        .filter((e) => e.from === n.id)
+                                                        .map(
+                                                          (e) =>
+                                                            selectedPlanNode.inlineFlow?.nodes.find(
+                                                              (t) => t.id === e.to,
+                                                            )?.name,
+                                                        )
+                                                        .join('、') || '结束'}
+                                                    </div>
+                                                  ))}
+                                                </details>
+                                                <div className="row">
+                                                  {selectedPlanNode.draft && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        setFlowEditor({
+                                                          doc: selectedPlanNode.inlineFlow!,
+                                                          nodeId: selectedPlanNode.id,
+                                                        })
+                                                      }
+                                                    >
+                                                      编辑流程
+                                                    </button>
+                                                  )}
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setFlowEditor({
+                                                        doc: {
+                                                          ...selectedPlanNode.inlineFlow!,
+                                                          id: unusedCopyId(
+                                                            selectedPlanNode.inlineFlow!.id,
+                                                            canvasConfig?.flows ?? [],
+                                                          ),
+                                                        },
+                                                      })
+                                                    }
+                                                  >
+                                                    另存为资产
+                                                  </button>
+                                                </div>
+                                              </div>
+                                            )}
+                                          {previewFlow && (
+                                            <details className="draft-preview">
+                                              <summary>流程预览 · {previewFlow.name}</summary>
+                                              {previewFlow.nodes.map((step) => (
+                                                <div key={step.id}>
+                                                  {step.name} →{' '}
+                                                  {previewFlow.edges
+                                                    .filter((edge) => edge.from === step.id)
+                                                    .map(
+                                                      (edge) =>
+                                                        previewFlow.nodes.find((next) => next.id === edge.to)
+                                                          ?.name,
+                                                    )
+                                                    .join('、') || '结束'}
+                                                </div>
+                                              ))}
+                                            </details>
+                                          )}
+                                        </>
+                                      )}
+                                    </>
+                                  )}
+                                  <label className="col" style={{ gap: 3 }}>
+                                    <span className="muted">执行智能体</span>
+                                    <select
+                                      data-testid="drawer-draft-agent-select"
+                                      value={
+                                        draftAgentEdits[selectedPlanNode.id] ??
+                                        selectedPlanNode.agentId ??
+                                        validAgents[0]?.id ??
+                                        ''
+                                      }
+                                      onChange={(e) =>
+                                        setDraftAgentEdits((p) => ({
+                                          ...p,
+                                          [selectedPlanNode.id]: e.target.value,
+                                        }))
+                                      }
+                                    >
+                                      {validAgents.map((a) => (
+                                        <option key={a.id} value={a.id}>
+                                          {a.config?.name ?? a.id}
+                                        </option>
+                                      ))}
+                                      {validAgents.length === 0 && (
+                                        <option value="">（未定义智能体，将由默认/模拟执行）</option>
+                                      )}
+                                    </select>
+                                  </label>
+                                  <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                                    <input
+                                      type="checkbox"
+                                      data-testid="drawer-draft-gate-checkbox"
+                                      checked={
+                                        draftGateEdits[selectedPlanNode.id] ??
+                                        selectedPlanNode.includeGate ??
+                                        activePlan.settings.gatePolicy === 'required'
+                                      }
+                                      onChange={(e) =>
+                                        setDraftGateEdits((p) => ({
+                                          ...p,
+                                          [selectedPlanNode.id]: e.target.checked,
+                                        }))
+                                      }
+                                    />
+                                    <span>交付前需要人工确认</span>
+                                  </label>
+                                </>
+                              )}
+                            {selectedPlanNode.kind !== 'join' && (
+                              <details className="draft-advanced">
+                                <summary>高级设置</summary>
+                                {selectedPlanNode.kind === 'work' && (
+                                  <label className="col" style={{ gap: 3 }}>
+                                    <span className="muted">执行模式</span>
+                                    <select
+                                      data-testid="drawer-draft-exec-mode-select"
+                                      value={
+                                        draftExecModeEdits[selectedPlanNode.id] ??
+                                        selectedPlanNode.executionMode ??
+                                        'inherit'
+                                      }
+                                      onChange={(e) =>
+                                        setDraftExecModeEdits((p) => ({
+                                          ...p,
+                                          [selectedPlanNode.id]: e.target.value as PlanNodeExecutionMode,
+                                        }))
+                                      }
+                                    >
+                                      <option value="inherit">跟随规划图隔离</option>
+                                      <option value="target_direct">合入后直接在目标分支执行</option>
+                                    </select>
+                                  </label>
+                                )}
+                                <label className="col" style={{ gap: 3 }}>
+                                  <span className="muted">上游节点</span>
+                                  <select
+                                    data-testid="drawer-draft-parent-select"
+                                    value={
+                                      draftParentEdits[selectedPlanNode.id] ??
+                                      getParentNodeIdOf(selectedPlanNode.id)
+                                    }
+                                    onChange={(e) =>
+                                      setDraftParentEdits((p) => ({
+                                        ...p,
+                                        [selectedPlanNode.id]: e.target.value,
+                                      }))
+                                    }
+                                  >
+                                    {activePlan.nodes
+                                      .filter((n) => n.id !== selectedPlanNode.id && n.status !== 'archived')
+                                      .map((n) => (
+                                        <option key={n.id} value={n.id}>
+                                          {n.title}
+                                        </option>
+                                      ))}
+                                  </select>
+                                </label>
+                              </details>
+                            )}
+                            <div className="row draft-actions">
+                              <button
+                                type="button"
+                                disabled={savingDraft}
+                                onClick={() => void submitDraft(false)}
+                              >
+                                保存草稿
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingDraft}
+                                className="btn-amber-solid"
+                                data-testid="drawer-draft-confirm-btn"
+                                onClick={() => void submitDraft(true)}
+                              >
+                                确认任务
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                  {planModal === 'join' && selectedPlanNode?.kind === 'join' && (
+                    <div className="card-subtle col drawer-panel" data-testid="drawer-join-panel">
+                      <strong>汇合 · {selectedPlanNode.title}</strong>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合交付摘要并放行下游节点（不会启动额外
+                        CLI）。
+                      </span>
+                      {selectedPlanNode.deliverySummary && (
+                        <pre className="mono" style={{ fontSize: 11.5, whiteSpace: 'pre-wrap', margin: 0 }}>
+                          {selectedPlanNode.deliverySummary}
+                        </pre>
+                      )}
+                      <label className="col" style={{ gap: 3 }}>
+                        <span className="muted">汇合名称</span>
+                        <input value={joinTitleEdit} onChange={(e) => setJoinTitleEdit(e.target.value)} />
+                      </label>
+                      <div className="col" style={{ gap: 4 }}>
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          上游依赖节点（dependsOn · 已选 {joinDepsEdit.length}）
+                        </span>
+                        {activePlan.nodes
+                          .filter(
+                            (n) =>
+                              n.id !== selectedPlanNode.id && n.kind !== 'root' && n.status !== 'archived',
+                          )
+                          .map((n) => {
+                            const checked = joinDepsEdit.includes(n.id);
+                            return (
+                              <label key={n.id} className="row" style={{ gap: 6, fontSize: 12 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setJoinDepsEdit((prev) =>
+                                      e.target.checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
+                                    )
+                                  }
+                                />
+                                <span>
+                                  {n.title} <span className="muted mono">({n.status})</span>
+                                </span>
+                              </label>
+                            );
+                          })}
+                      </div>
+                      <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runPlanCommand({
+                              type: 'plan.join_patch',
+                              planId: activePlan.id,
+                              planNodeId: selectedPlanNode.id,
+                              title: joinTitleEdit,
+                              dependsOn: joinDepsEdit,
+                            })
+                          }
+                        >
+                          保存依赖
+                        </button>
+                        {selectedPlanNode.draft && (
+                          <button
+                            type="button"
+                            className="btn-amber-solid"
+                            onClick={() =>
+                              void runPlanCommand({
+                                type: 'plan.branch_confirm',
+                                planId: activePlan.id,
+                                planNodeIds: [selectedPlanNode.id],
+                              }).then((ok) => {
+                                if (ok) setPlanModal(null);
+                              })
+                            }
+                          >
+                            确认汇合点
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="danger"
+                          data-testid="drawer-join-remove-btn"
+                          onClick={() =>
+                            void runPlanCommand({
+                              type: 'plan.join_remove',
+                              planId: activePlan.id,
+                              planNodeId: selectedPlanNode.id,
+                              by: 'human',
+                            }).then((ok) => {
+                              if (ok) setPlanModal(null);
+                            })
+                          }
+                        >
+                          拆除汇合点
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {planModal === 'branch_fork' && selectedPlanNode?.kind === 'branch_fork' && (
+                    <div className="card-subtle col drawer-panel" data-testid="drawer-branch-fork-panel">
+                      <strong>拉出分支：{selectedPlanNode.title}</strong>
+                      <div className="col mono" style={{ gap: 4, fontSize: 12 }}>
+                        <span>目标分支名：{selectedPlanNode.branchName ?? '（自动生成）'}</span>
+                        <span>基准分支：{selectedPlanNode.baseBranch ?? 'main'}</span>
+                        <span>状态：{selectedPlanNode.status}</span>
+                        {selectedPlanNode.effectiveCwd && (
+                          <span className="muted">工作目录：{selectedPlanNode.effectiveCwd}</span>
+                        )}
+                        {selectedPlanNode.errorMessage && (
+                          <span className="pill red">{selectedPlanNode.errorMessage}</span>
+                        )}
+                      </div>
+                      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        {selectedPlanNode.leaseId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectLease(selectedPlanNode.leaseId!);
+                              setPlanModal('leases');
+                            }}
+                          >
+                            查看分支 Diff
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() =>
+                            void runPlanCommand({
+                              type: 'plan.branch_remove',
+                              planId: activePlan.id,
+                              planNodeId: selectedPlanNode.id,
+                              by: 'human',
+                            }).then((ok) => {
+                              if (ok) setPlanModal(null);
+                            })
+                          }
+                        >
+                          {selectedPlanNode.draft ? '删除草稿' : '移除/归档'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {planModal === 'lock_node' &&
+                    (selectedPlanNode?.kind === 'lock_acquire' ||
+                      selectedPlanNode?.kind === 'lock_release') && (
+                      <div className="card-subtle col drawer-panel" data-testid="drawer-lock-node-panel">
+                        <strong>
+                          {selectedPlanNode.kind === 'lock_acquire' ? '申请资源锁' : '释放资源锁'}：
+                          {selectedPlanNode.title}
+                        </strong>
+                        <div className="col" style={{ gap: 4, fontSize: 12 }}>
+                          <span className="muted">
+                            目标锁：
+                            {selectedPlanNode.lockIds && selectedPlanNode.lockIds.length > 0
+                              ? selectedPlanNode.lockIds.join('、')
+                              : '释放上游全部已持锁'}
+                          </span>
+                          {selectedPlanNode.kind === 'lock_acquire' &&
+                            selectedPlanNode.status === 'waiting' && (
+                              <span className="pill wait">
+                                排队中
+                                {selectedPlanNode.queuePosition !== undefined
+                                  ? ` · 第 ${selectedPlanNode.queuePosition} 位`
+                                  : ''}
+                                {selectedPlanNode.holderSummary
+                                  ? `（持有：${selectedPlanNode.holderSummary}）`
+                                  : ''}
+                              </span>
+                            )}
+                          {selectedPlanNode.kind === 'lock_acquire' &&
+                            (selectedPlanNode.acquiredBuckets?.length ?? 0) > 0 &&
+                            !selectedPlanNode.released && (
+                              <span className="mono muted">
+                                已持桶：{selectedPlanNode.acquiredBuckets!.join(', ')}
+                              </span>
+                            )}
+                          {selectedPlanNode.errorMessage && (
+                            <span className="pill red">{selectedPlanNode.errorMessage}</span>
+                          )}
+                        </div>
+                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          {selectedPlanNode.kind === 'lock_acquire' && !selectedPlanNode.released && (
+                            <button
+                              type="button"
+                              className="btn-amber-outline"
+                              data-testid="drawer-lock-manual-release-btn"
+                              onClick={() =>
+                                void runPlanCommand({
+                                  type: 'plan.lock_release_manual',
+                                  planId: activePlan.id,
+                                  planNodeId: selectedPlanNode.id,
+                                })
+                              }
+                            >
+                              手动释放锁
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={() =>
+                              void runPlanCommand({
+                                type: 'plan.branch_remove',
+                                planId: activePlan.id,
+                                planNodeId: selectedPlanNode.id,
+                                by: 'human',
+                              }).then((ok) => {
+                                if (ok) setPlanModal(null);
+                              })
+                            }
+                          >
+                            {selectedPlanNode.draft ? '删除草稿' : '移除节点'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                  {planModal === 'land' &&
+                    (selectedPlanNode?.kind === 'land' || selectedPlanNode?.kind === 'branch_merge') && (
+                      <div className="card-subtle col drawer-panel" data-testid="drawer-land-panel">
+                        <strong>
+                          {selectedPlanNode.kind === 'branch_merge' ? '合回分支' : '合入目标分支'}
+                        </strong>
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          {selectedPlanNode.kind === 'branch_merge'
+                            ? '合回上游功能分支。修改目标后请重新体检，完成后将放行下游节点。'
+                            : `将规划分支（${planLease?.branchName ?? '当前分支'}）合入目标分支，完成后放行下游节点。`}
+                        </span>
+                        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                          <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
+                            <span className="muted">目标分支</span>
+                            <input
+                              data-testid="drawer-land-target-input"
+                              disabled={
+                                selectedPlanNode.status === 'completed' ||
+                                selectedPlanNode.status === 'running'
+                              }
+                              value={
+                                draftLandTargetEdits[selectedPlanNode.id] ??
+                                selectedPlanNode.targetBranch ??
+                                planLease?.targetBranch ??
+                                'main'
+                              }
+                              onChange={(e) =>
+                                setDraftLandTargetEdits((p) => ({
+                                  ...p,
+                                  [selectedPlanNode.id]: e.target.value,
+                                }))
+                              }
+                            />
+                          </label>
+                          <label className="col" style={{ gap: 3, flex: 1, minWidth: 160 }}>
+                            <span className="muted">合入方式</span>
+                            <select
+                              data-testid="drawer-land-style-select"
+                              disabled={
+                                selectedPlanNode.status === 'completed' ||
+                                selectedPlanNode.status === 'running'
+                              }
+                              value={
+                                draftLandStyleEdits[selectedPlanNode.id] ??
+                                selectedPlanNode.landingStyle ??
+                                'merge'
+                              }
+                              onChange={(e) =>
+                                setDraftLandStyleEdits((p) => ({
+                                  ...p,
+                                  [selectedPlanNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
+                                }))
+                              }
+                            >
+                              <option value="merge">保留提交合并 (--no-ff)</option>
+                              <option value="squash">压平单提交合并 (squash)</option>
+                              <option value="ff_only">仅快进合并 (ff-only)</option>
+                            </select>
+                          </label>
+                        </div>
+                        <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12.5 }}>
+                          <input
+                            type="checkbox"
+                            disabled={
+                              selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
+                            }
+                            checked={
+                              draftLandReleaseEdits[selectedPlanNode.id] ??
+                              selectedPlanNode.releaseAfter ??
+                              true
+                            }
+                            onChange={(e) =>
+                              setDraftLandReleaseEdits((p) => ({
+                                ...p,
+                                [selectedPlanNode.id]: e.target.checked,
+                              }))
+                            }
+                          />
+                          <span>合入后自动清理规划分支 worktree</span>
+                        </label>
+
+                        {(() => {
+                          const targetBr = (
+                            draftLandTargetEdits[selectedPlanNode.id] ??
+                            selectedPlanNode.targetBranch ??
+                            planLease?.targetBranch ??
+                            'main'
+                          ).trim();
+                          const pf =
+                            selectedPlanNode.preflight?.targetBranch === targetBr
+                              ? selectedPlanNode.preflight
+                              : undefined;
+                          const styleVal =
+                            draftLandStyleEdits[selectedPlanNode.id] ??
+                            selectedPlanNode.landingStyle ??
+                            'merge';
+                          const releaseVal =
+                            draftLandReleaseEdits[selectedPlanNode.id] ??
+                            selectedPlanNode.releaseAfter ??
+                            true;
+                          return (
+                            <>
+                              <div
+                                className={`land-preflight-card ${pf ? (pf.ready ? 'is-ready' : 'is-blocked') : ''}`}
+                                data-testid="drawer-land-preflight-card"
+                              >
+                                {selectedPlanNode.status === 'completed' ? (
+                                  <div className="col" style={{ gap: 4 }}>
+                                    <strong>已完成合入：{selectedPlanNode.targetBranch ?? targetBr}</strong>
+                                    <span className="muted" style={{ fontSize: 12 }}>
+                                      {selectedPlanNode.deliverySummary ?? '已合入目标分支，下游节点已放行。'}
+                                    </span>
+                                  </div>
+                                ) : !pf ? (
+                                  <span className="muted">
+                                    点击「重新体检」检查目标分支工作区是否干净、是否存在冲突。
+                                  </span>
+                                ) : pf.ready ? (
+                                  <div className="col" style={{ gap: 4 }}>
+                                    <strong>
+                                      {pf.alreadyLanded
+                                        ? `目标分支 ${pf.targetBranch} 已包含全部改动`
+                                        : `体检通过，可合入 ${pf.targetBranch}`}
+                                    </strong>
+                                    <span className="mono muted" style={{ fontSize: 12 }}>
+                                      {pf.sourceBranch
+                                        ? `${pf.sourceBranch} → ${pf.targetBranch}`
+                                        : pf.targetBranch}{' '}
+                                      {selectedPlanNode.kind === 'branch_merge' &&
+                                      (selectedPlanNode.sourceLeaseIds?.length ?? 0) > 1
+                                        ? null
+                                        : ` · +${pf.ahead} 领先 / -${pf.behind} 落后`}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="col" style={{ gap: 5 }}>
+                                    <strong>
+                                      合入前置体检受阻：{pf.blockerMessage ?? '目标分支暂不可合入'}
+                                    </strong>
+                                    {pf.hint && <span style={{ fontSize: 12 }}>{pf.hint}</span>}
+                                    {pf.targetDirtyFiles && pf.targetDirtyFiles.length > 0 && (
+                                      <ul className="land-dirty-files-list mono">
+                                        {pf.targetDirtyFiles.map((f) => (
+                                          <li key={f}>{f}</li>
+                                        ))}
+                                      </ul>
+                                    )}
+                                    {pf.conflictFiles && pf.conflictFiles.length > 0 && (
+                                      <ul className="land-dirty-files-list mono">
+                                        {pf.conflictFiles.map((f) => (
+                                          <li key={f}>冲突: {f}</li>
+                                        ))}
+                                      </ul>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                                {selectedPlanNode.status !== 'completed' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      data-testid="drawer-land-preflight-btn"
+                                      disabled={
+                                        !targetBr ||
+                                        (selectedPlanNode.status !== 'awaiting_approval' &&
+                                          selectedPlanNode.status !== 'failed')
+                                      }
+                                      onClick={() =>
+                                        void runPlanCommand({
+                                          type: 'plan.land_preflight',
+                                          targetBranch: targetBr,
+                                          planId: activePlan.id,
+                                          planNodeId: selectedPlanNode.id,
+                                        })
+                                      }
+                                    >
+                                      重新体检
+                                    </button>
+                                    {(
+                                      selectedPlanNode.kind === 'branch_merge'
+                                        ? selectedPlanNode.sourceLeaseIds?.length
+                                        : planLease
+                                    ) ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const id =
+                                            selectedPlanNode.kind === 'branch_merge'
+                                              ? selectedPlanNode.sourceLeaseIds?.[0]
+                                              : planLease?.id;
+                                          if (id) selectLease(id);
+                                          setPlanModal('leases');
+                                        }}
+                                      >
+                                        查看分支差异
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      className="btn-amber-solid"
+                                      data-testid="drawer-land-approve-btn"
+                                      disabled={
+                                        selectedPlanNode.status === 'running' ||
+                                        selectedPlanNode.status === 'pending' ||
+                                        !pf?.ready
+                                      }
+                                      onClick={() =>
+                                        void runPlanCommand({
+                                          type: 'plan.land_approve',
+                                          planId: activePlan.id,
+                                          planNodeId: selectedPlanNode.id,
+                                          targetBranch: targetBr,
+                                          style: styleVal,
+                                          releaseAfter: releaseVal,
+                                        })
+                                      }
+                                    >
+                                      {selectedPlanNode.status === 'running'
+                                        ? '正在合入…'
+                                        : `确认合入 ${targetBr}`}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid="drawer-land-manual-btn"
+                                      disabled={
+                                        selectedPlanNode.status === 'running' ||
+                                        targetBr !==
+                                          (selectedPlanNode.targetBranch ??
+                                            selectedPlanNode.preflight?.targetBranch ??
+                                            'main')
+                                      }
+                                      onClick={() =>
+                                        void runPlanCommand({
+                                          type: 'plan.land_confirm_manual',
+                                          planId: activePlan.id,
+                                          planNodeId: selectedPlanNode.id,
+                                        }).then((ok) => {
+                                          if (ok) setPlanModal(null);
+                                        })
+                                      }
+                                    >
+                                      已手动合入，标记完成
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  className="danger"
+                                  data-testid="drawer-land-remove-btn"
+                                  onClick={() =>
+                                    void runPlanCommand({
+                                      type: 'plan.branch_remove',
+                                      planId: activePlan.id,
+                                      planNodeId: selectedPlanNode.id,
+                                      by: 'human',
+                                    }).then((ok) => {
+                                      if (ok) setPlanModal(null);
+                                    })
+                                  }
+                                >
+                                  {selectedPlanNode.draft ? '删除虚线' : '移除/归档'}
+                                </button>
+                              </div>
+                            </>
+                          );
+                        })()}
+                      </div>
+                    )}
+
+                  {planModal === 'fork' &&
+                    selectedPlanNode &&
+                    selectedPlanNode.kind !== 'root' &&
+                    selectedPlanNode.kind !== 'join' && (
+                      <div className="card-subtle col drawer-panel" data-testid="drawer-fork-panel">
+                        <strong>从上游分叉新决策分支 (B2)</strong>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          当前已定框节点「{selectedPlanNode.title}」将保留历史留痕，不硬删桥接下游；新分支 B2
+                          将从上游节点{' '}
+                          <span className="mono">
+                            {activePlan.nodes.find((n) => n.id === getParentNodeIdOf(selectedPlanNode.id))
+                              ?.title ?? 'Root'}
+                          </span>{' '}
+                          拉出。
+                        </div>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="muted">新分支 B2 标题</span>
+                          <input
+                            data-testid="drawer-fork-title-input"
+                            value={forkTitle}
+                            onChange={(e) => setForkTitle(e.target.value)}
+                          />
+                        </label>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="muted">新分支 B2 目标说明</span>
+                          <textarea
+                            rows={2}
+                            data-testid="drawer-fork-goal-input"
+                            value={forkGoal}
+                            onChange={(e) => setForkGoal(e.target.value)}
+                          />
+                        </label>
+                        <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            data-testid="drawer-fork-cancel-checkbox"
+                            checked={forkCancelOriginal}
+                            onChange={(e) => setForkCancelOriginal(e.target.checked)}
+                          />
+                          <span>同时中止/标记原节点为「已替代」（并清理其未跑虚线）</span>
+                        </label>
+                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn-amber-solid"
+                            data-testid="drawer-fork-chat-btn"
+                            onClick={() =>
+                              void runPlanCommand(
+                                {
+                                  type: 'plan.branch_fork_alternative',
+                                  planId: activePlan.id,
+                                  targetNodeId: selectedPlanNode.id,
+                                  title: forkTitle,
+                                  ...(forkGoal.trim() ? { goal: forkGoal.trim() } : {}),
+                                  cancelOriginal: forkCancelOriginal,
+                                  draft: true,
+                                  by: 'human',
+                                },
+                                { openPlannerDrawer: true },
+                              ).then((ok) => {
+                                if (ok) setPlanModal(null);
+                              })
+                            }
+                          >
+                            创建 B2 并和助理规划
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="drawer-fork-only-btn"
+                            onClick={() =>
+                              void runPlanCommand(
+                                {
+                                  type: 'plan.branch_fork_alternative',
+                                  planId: activePlan.id,
+                                  targetNodeId: selectedPlanNode.id,
+                                  title: forkTitle,
+                                  ...(forkGoal.trim() ? { goal: forkGoal.trim() } : {}),
+                                  cancelOriginal: forkCancelOriginal,
+                                  draft: true,
+                                  by: 'human',
+                                },
+                                { nextModal: 'draft' },
+                              )
+                            }
+                          >
+                            仅创建 B2 草稿预览
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            data-testid="drawer-archive-branch-btn"
+                            onClick={() =>
+                              void runPlanCommand({
+                                type: 'plan.branch_remove',
+                                planId: activePlan.id,
+                                planNodeId: selectedPlanNode.id,
+                                archiveOnly: true,
+                                by: 'human',
+                              }).then((ok) => {
+                                if (ok) setPlanModal(null);
+                              })
+                            }
+                          >
+                            仅中止并归档原节点
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                </div>
+              </CanvasPanel>
+            )}
+
+            {plannerDrawerNode && !planModal && (
+              <CanvasPanel
+                testId="planner-node-drawer"
+                label={
+                  <>
+                    <span className="pill accent">规划助理</span>
+                    {plannerDrawerNode.title}
+                  </>
+                }
+                actions={
+                  <>
+                    {(plannerDrawerNode.draft || plannerDrawerNode.pendingProposal) && (
+                      <button type="button" onClick={() => handleDoubleClickPlanNode(plannerDrawerNode.id)}>
+                        查看草稿
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-testid="assistant-open-settings-btn"
@@ -2505,17 +3906,13 @@ export function RuntimeCanvasShell() {
                     >
                       设置
                     </button>
-                    <button
-                      type="button"
-                      data-testid="planner-drawer-close-btn"
-                      onClick={() => setPlannerDrawerNodeId(null)}
-                    >
-                      关闭
-                    </button>
-                  </div>
-                </div>
+                  </>
+                }
+                onClose={() => setPlannerDrawerNodeId(null)}
+              >
                 <div className="planner-node-drawer-body">
                   <AssistantChatPanel
+                    key={plannerDrawerNode.id}
                     activePlan={activePlan}
                     onOpenSettings={() => setPlanModal('settings')}
                     anchorNode={plannerDrawerNode}
@@ -2523,7 +3920,7 @@ export function RuntimeCanvasShell() {
                     onExtractMaterial={handleExtractMaterial}
                   />
                 </div>
-              </aside>
+              </CanvasPanel>
             )}
           </div>
 
@@ -2679,1241 +4076,6 @@ export function RuntimeCanvasShell() {
           </div>
         </section>
       </div>
-
-      {/* Double-click node conversation & diff full-height modal */}
-      <NodeConversationModal
-        open={convModalState.open}
-        title={convModalPlanNode?.title ?? convModalWork?.title ?? '节点对话'}
-        subtitle={
-          convModalWork
-            ? `${convModalWork.id} · ${convModalWork.title}`
-            : convModalPlanNode
-              ? `${convModalPlanNode.id} · ${convModalPlanNode.kind}`
-              : ''
-        }
-        work={convModalWork}
-        initialWorkNodeId={convModalState.workNodeId ?? null}
-        directRunId={convModalState.directRunId ?? null}
-        lease={convModalLease}
-        defaultMountWorkspace={defaultMountWorkspace}
-        parentBranch={planLease?.branchName ?? null}
-        decisionChain={decisionChain}
-        initialTab={convModalState.initialTab ?? 'conversation'}
-        onExtractMaterial={handleExtractMaterial}
-        {...(convModalPlanNode && convModalPlanNode.kind !== 'root' && convModalPlanNode.kind !== 'join'
-          ? {
-              planNodeActions: {
-                onForkAlternative: () => {
-                  setSelectedPlanNodeId(convModalPlanNode.id);
-                  setConvModalState({ open: false, planNodeId: null });
-                  setPlanModal('fork');
-                },
-              },
-            }
-          : {})}
-        {...(convModalPlanNode?.kind === 'run'
-          ? {
-              onTabContinueNext: () => {
-                const nid = convModalPlanNode.id;
-                setConvModalState({ open: false, planNodeId: null });
-                window.requestAnimationFrame(() => {
-                  const anchor = canvasActionsRef.current?.screenPosForNodeRight?.(nid) ?? {
-                    x: window.innerWidth * 0.45,
-                    y: window.innerHeight * 0.38,
-                  };
-                  openQuickCreateTab(nid, anchor);
-                });
-              },
-            }
-          : {})}
-        onDecisionMade={() => void loadDecisionChain()}
-        onLeaseMounted={(lid) => selectLease(lid)}
-        onClose={() => setConvModalState({ open: false, planNodeId: null })}
-      />
-
-      {/* Secondary Plan node / settings modals */}
-      {planModal !== null && planModal !== 'leases' && (
-        <div className="modal-backdrop" data-testid={`plan-${planModal}-modal`}>
-          <button
-            type="button"
-            className="modal-scrim-btn"
-            aria-label="关闭弹窗"
-            onClick={() => setPlanModal(null)}
-          />
-          <div className="card col plan-editor-modal" role="dialog" aria-modal="true">
-            <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-              <strong style={{ fontSize: 15 }}>
-                {planModal === 'settings'
-                  ? '执行设置与提示词'
-                  : planModal === 'draft'
-                    ? '确认与编辑 · 草稿节点'
-                    : planModal === 'wait'
-                      ? '投喂等待 · Wait'
-                      : planModal === 'join'
-                        ? '汇合节点 · Join'
-                        : planModal === 'branch_fork'
-                          ? '系统指令 · 拉出分支'
-                          : planModal === 'land'
-                            ? '系统指令 · 合回分支'
-                            : '换路分叉 · B2'}
-              </strong>
-              <button type="button" data-testid="plan-modal-close-btn" onClick={() => setPlanModal(null)}>
-                关闭 (Esc)
-              </button>
-            </div>
-
-            <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
-              {planModal === 'settings' && <WorkSettingsAndPromptPanel activePlan={activePlan} />}
-
-              {planModal === 'wait' && selectedPlanNode?.kind === 'wait' && (
-                <div className="card-subtle col drawer-panel" data-testid="drawer-wait-panel">
-                  <strong>投喂 Wait: {selectedPlanNode.waitArm.label}</strong>
-                  <div className="muted">{selectedPlanNode.waitArm.reason}</div>
-                  <div className="muted mono">状态: {selectedPlanNode.waitArm.status}</div>
-                  {selectedPlanNode.waitArm.status === 'fed' &&
-                    selectedPlanNode.waitArm.attachments &&
-                    selectedPlanNode.waitArm.attachments.length > 0 && (
-                      <div className="ns-conv-user-images" data-testid="drawer-wait-fed-images">
-                        {keyAttachments(selectedPlanNode.waitArm.attachments).map(({ att, key, order }) => (
-                          <BlobImage
-                            key={key}
-                            className="ns-conv-user-img-thumb"
-                            sha256={att.blob.sha256}
-                            src={client.getBlobUrl(att.blob.sha256)}
-                            alt={att.name ?? `附件图片 ${order}`}
-                            {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  {selectedPlanNode.waitArm.status !== 'fed' && (
-                    <PromptComposer
-                      variant="compact"
-                      rows={3}
-                      testId="drawer-wait-note-input"
-                      submitTestId="drawer-wait-feed-btn"
-                      submitLabel="确认投喂"
-                      allowEmptySubmit
-                      placeholder="填写外部交付说明或确认备注（支持粘贴/拖拽截图）..."
-                      value={waitNotes[selectedPlanNode.id] ?? ''}
-                      onChange={(nextVal) => setWaitNotes((p) => ({ ...p, [selectedPlanNode.id]: nextVal }))}
-                      attachments={waitAttachments[selectedPlanNode.id] ?? []}
-                      onChangeAttachments={(nextAtts) =>
-                        setWaitAttachments((p) => ({ ...p, [selectedPlanNode.id]: nextAtts }))
-                      }
-                      onSubmit={async () => {
-                        const nodeId = selectedPlanNode.id;
-                        const atts = waitAttachments[nodeId] ?? [];
-                        const note = waitNotes[nodeId]?.trim() || '已确认投喂';
-                        const ok = await runPlanCommand({
-                          type: 'plan.wait_feed',
-                          planId: activePlan.id,
-                          planNodeId: nodeId,
-                          note,
-                          ...(atts.length > 0 ? { attachments: atts } : {}),
-                        });
-                        if (ok) {
-                          setWaitNotes((p) => ({ ...p, [nodeId]: '' }));
-                          setWaitAttachments((p) => ({ ...p, [nodeId]: [] }));
-                          setPlanModal(null);
-                        }
-                      }}
-                    />
-                  )}
-                  <div
-                    className="col"
-                    style={{ gap: 4, paddingTop: 6, borderTop: '1px solid var(--border)' }}
-                  >
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      阻塞下游节点（blocks）
-                    </span>
-                    {activePlan.nodes
-                      .filter(
-                        (n) => n.id !== selectedPlanNode.id && n.kind !== 'root' && n.status !== 'archived',
-                      )
-                      .map((n) => {
-                        const checked = selectedPlanNode.blocks.includes(n.id);
-                        return (
-                          <label key={n.id} className="row" style={{ gap: 6, fontSize: 12 }}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const nextBlocks = e.target.checked
-                                  ? [...selectedPlanNode.blocks, n.id]
-                                  : selectedPlanNode.blocks.filter((id) => id !== n.id);
-                                void runPlanCommand({
-                                  type: 'plan.branch_patch',
-                                  planId: activePlan.id,
-                                  planNodeId: selectedPlanNode.id,
-                                  blocks: nextBlocks,
-                                });
-                              }}
-                            />
-                            <span>{n.title}</span>
-                          </label>
-                        );
-                      })}
-                  </div>
-                  <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() =>
-                        void runPlanCommand({
-                          type: 'plan.branch_remove',
-                          planId: activePlan.id,
-                          planNodeId: selectedPlanNode.id,
-                          by: 'human',
-                        }).then((ok) => {
-                          if (ok) setPlanModal(null);
-                        })
-                      }
-                    >
-                      {selectedPlanNode.draft ? '删除虚线等待' : '移除/归档等待'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {planModal === 'draft' &&
-                selectedPlanNode &&
-                (selectedPlanNode.draft || selectedPlanNode.pendingProposal) && (
-                  <div className="card-subtle col drawer-panel" data-testid="drawer-draft-panel">
-                    {selectedPlanNode.pendingProposal && (
-                      <div className="node-proposal-banner">
-                        <strong>待确认助理提议（{selectedPlanNode.pendingProposal.kind}）</strong>
-                        {selectedPlanNode.pendingProposal.reason && (
-                          <span className="muted">{selectedPlanNode.pendingProposal.reason}</span>
-                        )}
-                        <div className="row" style={{ gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn-amber-solid"
-                            onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.proposal_resolve',
-                                planId: activePlan.id,
-                                planNodeId: selectedPlanNode.id,
-                                action: 'accept',
-                              }).then((ok) => {
-                                if (ok) setPlanModal(null);
-                              })
-                            }
-                          >
-                            采纳提议
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.proposal_resolve',
-                                planId: activePlan.id,
-                                planNodeId: selectedPlanNode.id,
-                                action: 'dismiss',
-                              }).then((ok) => {
-                                if (ok) setPlanModal(null);
-                              })
-                            }
-                          >
-                            忽略
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedPlanNode.kind === 'work' && selectedPlanNode.inlineFlow && (
-                      <div className="col" style={{ gap: 6 }}>
-                        <strong>
-                          临时轻度流 · {selectedPlanNode.inlineFlow.name} ·{' '}
-                          {selectedPlanNode.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 个步骤
-                        </strong>
-                        <details>
-                          <summary>查看流程</summary>
-                          {selectedPlanNode.inlineFlow.nodes.map((n) => (
-                            <div key={n.id}>
-                              {n.name} {n.executor?.kind === 'agent' ? n.executor.agentRef : ''} →{' '}
-                              {selectedPlanNode.inlineFlow?.edges
-                                .filter((e) => e.from === n.id)
-                                .map(
-                                  (e) => selectedPlanNode.inlineFlow?.nodes.find((t) => t.id === e.to)?.name,
-                                )
-                                .join('、') || '结束'}
-                            </div>
-                          ))}
-                        </details>
-                        <div className="row">
-                          {selectedPlanNode.draft && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFlowEditor({
-                                  doc: selectedPlanNode.inlineFlow!,
-                                  nodeId: selectedPlanNode.id,
-                                })
-                              }
-                            >
-                              编辑流程
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setFlowEditor({
-                                doc: {
-                                  ...selectedPlanNode.inlineFlow!,
-                                  id: unusedCopyId(
-                                    selectedPlanNode.inlineFlow!.id,
-                                    canvasConfig?.flows ?? [],
-                                  ),
-                                },
-                              })
-                            }
-                          >
-                            另存为资产
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {selectedPlanNode.draft && (
-                      <>
-                        <strong>编辑草稿预览: {selectedPlanNode.title}</strong>
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="muted">节点标题</span>
-                          <input
-                            data-testid="drawer-draft-title-input"
-                            value={draftEdits[selectedPlanNode.id] ?? selectedPlanNode.title}
-                            onChange={(e) =>
-                              setDraftEdits((p) => ({ ...p, [selectedPlanNode.id]: e.target.value }))
-                            }
-                          />
-                        </label>
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="muted">分支目标（goal）</span>
-                          <textarea
-                            rows={2}
-                            data-testid="drawer-draft-goal-input"
-                            placeholder="分支目标..."
-                            value={draftGoalEdits[selectedPlanNode.id] ?? selectedPlanNode.goal ?? ''}
-                            onChange={(e) =>
-                              setDraftGoalEdits((p) => ({ ...p, [selectedPlanNode.id]: e.target.value }))
-                            }
-                          />
-                        </label>
-                        {selectedPlanNode.kind === 'join' && (
-                          <div className="muted" style={{ fontSize: 12 }}>
-                            纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合摘要并放行下游节点（不会额外启动
-                            CLI 执行）。
-                          </div>
-                        )}
-                        {selectedPlanNode.kind === 'land' && (
-                          <>
-                            <label className="col" style={{ gap: 3 }}>
-                              <span className="muted">目标主线分支</span>
-                              <input
-                                data-testid="drawer-draft-land-target-input"
-                                value={
-                                  draftLandTargetEdits[selectedPlanNode.id] ??
-                                  selectedPlanNode.targetBranch ??
-                                  planLease?.targetBranch ??
-                                  'main'
-                                }
-                                onChange={(e) =>
-                                  setDraftLandTargetEdits((p) => ({
-                                    ...p,
-                                    [selectedPlanNode.id]: e.target.value,
-                                  }))
-                                }
-                              />
-                            </label>
-                            <label className="col" style={{ gap: 3 }}>
-                              <span className="muted">合入方式</span>
-                              <select
-                                data-testid="drawer-draft-land-style-select"
-                                value={
-                                  draftLandStyleEdits[selectedPlanNode.id] ??
-                                  selectedPlanNode.landingStyle ??
-                                  'merge'
-                                }
-                                onChange={(e) =>
-                                  setDraftLandStyleEdits((p) => ({
-                                    ...p,
-                                    [selectedPlanNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
-                                  }))
-                                }
-                              >
-                                <option value="merge">保留提交合并 (--no-ff)</option>
-                                <option value="squash">压平单提交合并 (squash)</option>
-                                <option value="ff_only">仅快进合并 (ff-only)</option>
-                              </select>
-                            </label>
-                            <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
-                              <input
-                                type="checkbox"
-                                checked={
-                                  draftLandReleaseEdits[selectedPlanNode.id] ??
-                                  selectedPlanNode.releaseAfter ??
-                                  true
-                                }
-                                onChange={(e) =>
-                                  setDraftLandReleaseEdits((p) => ({
-                                    ...p,
-                                    [selectedPlanNode.id]: e.target.checked,
-                                  }))
-                                }
-                              />
-                              <span>合入后自动清理规划分支 worktree</span>
-                            </label>
-                          </>
-                        )}
-                        {selectedPlanNode.kind !== 'wait' &&
-                          selectedPlanNode.kind !== 'join' &&
-                          selectedPlanNode.kind !== 'land' && (
-                            <>
-                              <label className="col" style={{ gap: 3 }}>
-                                <span className="muted">执行智能体（Agent）</span>
-                                <select
-                                  data-testid="drawer-draft-agent-select"
-                                  value={
-                                    draftAgentEdits[selectedPlanNode.id] ??
-                                    selectedPlanNode.agentId ??
-                                    validAgents[0]?.id ??
-                                    ''
-                                  }
-                                  onChange={(e) =>
-                                    setDraftAgentEdits((p) => ({
-                                      ...p,
-                                      [selectedPlanNode.id]: e.target.value,
-                                    }))
-                                  }
-                                >
-                                  {validAgents.map((a) => (
-                                    <option key={a.id} value={a.id}>
-                                      {a.config?.name ?? a.id} ({a.id})
-                                    </option>
-                                  ))}
-                                  {validAgents.length === 0 && (
-                                    <option value="">（未定义智能体，将由默认/模拟执行）</option>
-                                  )}
-                                </select>
-                              </label>
-                              {selectedPlanNode.kind === 'work' && (
-                                <>
-                                  <label className="col" style={{ gap: 3 }}>
-                                    <span className="muted">绑定轻度流模板（可选，留空按单步执行）</span>
-                                    <select
-                                      data-testid="drawer-draft-flow-select"
-                                      value={
-                                        draftFlowEdits[selectedPlanNode.id] ??
-                                        (selectedPlanNode.inlineFlow
-                                          ? '@local'
-                                          : (selectedPlanNode.flowId ?? ''))
-                                      }
-                                      onChange={(e) => {
-                                        const nextFlowId = e.target.value;
-                                        setDraftFlowEdits((p) => ({
-                                          ...p,
-                                          [selectedPlanNode.id]: nextFlowId,
-                                        }));
-                                        const flowEntry = validFlows.find((f) => f.id === nextFlowId);
-                                        if (flowEntry?.executionMode === 'target_direct') {
-                                          setDraftExecModeEdits((p) => ({
-                                            ...p,
-                                            [selectedPlanNode.id]: 'target_direct',
-                                          }));
-                                        }
-                                      }}
-                                    >
-                                      {selectedPlanNode.inlineFlow && (
-                                        <option value="@local">当前临时流程</option>
-                                      )}
-                                      <option value="">（默认单步任务 + 可选 Gate）</option>
-                                      {validFlows.map((f) => (
-                                        <option key={f.id} value={f.id}>
-                                          {f.name ?? f.id} ({f.id})
-                                          {f.executionMode === 'target_direct' ? ' · 目标分支直跑' : ''}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                  <label className="col" style={{ gap: 3 }}>
-                                    <span className="muted">执行模式</span>
-                                    <select
-                                      data-testid="drawer-draft-exec-mode-select"
-                                      value={
-                                        draftExecModeEdits[selectedPlanNode.id] ??
-                                        selectedPlanNode.executionMode ??
-                                        'inherit'
-                                      }
-                                      onChange={(e) =>
-                                        setDraftExecModeEdits((p) => ({
-                                          ...p,
-                                          [selectedPlanNode.id]: e.target.value as PlanNodeExecutionMode,
-                                        }))
-                                      }
-                                    >
-                                      <option value="inherit">跟随规划图隔离 (inherit)</option>
-                                      <option value="target_direct">
-                                        合入后在目标分支直跑 (target_direct · 不拉 worktree)
-                                      </option>
-                                    </select>
-                                  </label>
-                                </>
-                              )}
-                              <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
-                                <input
-                                  type="checkbox"
-                                  data-testid="drawer-draft-gate-checkbox"
-                                  checked={
-                                    draftGateEdits[selectedPlanNode.id] ??
-                                    selectedPlanNode.includeGate ??
-                                    activePlan.settings.gatePolicy === 'required'
-                                  }
-                                  onChange={(e) =>
-                                    setDraftGateEdits((p) => ({
-                                      ...p,
-                                      [selectedPlanNode.id]: e.target.checked,
-                                    }))
-                                  }
-                                />
-                                <span>交付前需要人工 Gate 拍板</span>
-                              </label>
-                            </>
-                          )}
-                        {selectedPlanNode.kind !== 'join' && (
-                          <label className="col" style={{ gap: 3 }}>
-                            <span className="muted">挂接父节点</span>
-                            <select
-                              data-testid="drawer-draft-parent-select"
-                              value={
-                                draftParentEdits[selectedPlanNode.id] ??
-                                getParentNodeIdOf(selectedPlanNode.id)
-                              }
-                              onChange={(e) =>
-                                setDraftParentEdits((p) => ({
-                                  ...p,
-                                  [selectedPlanNode.id]: e.target.value,
-                                }))
-                              }
-                            >
-                              {activePlan.nodes
-                                .filter((n) => n.id !== selectedPlanNode.id && n.status !== 'archived')
-                                .map((n) => (
-                                  <option key={n.id} value={n.id}>
-                                    {n.title} ({n.kind})
-                                  </option>
-                                ))}
-                            </select>
-                          </label>
-                        )}
-                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextAgent = draftAgentEdits[selectedPlanNode.id];
-                              const nextFlow =
-                                draftFlowEdits[selectedPlanNode.id] === '@local'
-                                  ? undefined
-                                  : draftFlowEdits[selectedPlanNode.id];
-                              const nextExecMode = draftExecModeEdits[selectedPlanNode.id];
-                              const nextGate = draftGateEdits[selectedPlanNode.id];
-                              const curParent = getParentNodeIdOf(selectedPlanNode.id);
-                              const nextParent = draftParentEdits[selectedPlanNode.id];
-                              const nextLandTarget = draftLandTargetEdits[selectedPlanNode.id];
-                              const nextLandStyle = draftLandStyleEdits[selectedPlanNode.id];
-                              const nextLandRelease = draftLandReleaseEdits[selectedPlanNode.id];
-                              void runPlanCommand({
-                                type: 'plan.branch_patch',
-                                planId: activePlan.id,
-                                planNodeId: selectedPlanNode.id,
-                                title: draftEdits[selectedPlanNode.id] ?? selectedPlanNode.title,
-                                ...(draftGoalEdits[selectedPlanNode.id] !== undefined
-                                  ? { goal: draftGoalEdits[selectedPlanNode.id] }
-                                  : {}),
-                                ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
-                                ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
-                                ...(nextExecMode !== undefined ? { executionMode: nextExecMode } : {}),
-                                ...(nextGate !== undefined ? { includeGate: nextGate } : {}),
-                                ...(nextParent && nextParent !== curParent
-                                  ? { parentNodeId: asPlanNodeId(nextParent) }
-                                  : {}),
-                                ...(nextLandTarget !== undefined ? { targetBranch: nextLandTarget } : {}),
-                                ...(nextLandStyle !== undefined ? { landingStyle: nextLandStyle } : {}),
-                                ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
-                              });
-                            }}
-                          >
-                            保存草稿
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-amber-solid"
-                            data-testid="drawer-draft-confirm-btn"
-                            onClick={async () => {
-                              const nextTitle = draftEdits[selectedPlanNode.id];
-                              const nextGoal = draftGoalEdits[selectedPlanNode.id];
-                              const nextAgent = draftAgentEdits[selectedPlanNode.id];
-                              const nextFlow =
-                                draftFlowEdits[selectedPlanNode.id] === '@local'
-                                  ? undefined
-                                  : draftFlowEdits[selectedPlanNode.id];
-                              const nextExecMode = draftExecModeEdits[selectedPlanNode.id];
-                              const nextGate = draftGateEdits[selectedPlanNode.id];
-                              const curParent = getParentNodeIdOf(selectedPlanNode.id);
-                              const nextParent = draftParentEdits[selectedPlanNode.id];
-                              const nextLandTarget = draftLandTargetEdits[selectedPlanNode.id];
-                              const nextLandStyle = draftLandStyleEdits[selectedPlanNode.id];
-                              const nextLandRelease = draftLandReleaseEdits[selectedPlanNode.id];
-                              if (
-                                nextTitle !== undefined ||
-                                nextGoal !== undefined ||
-                                nextAgent !== undefined ||
-                                nextFlow !== undefined ||
-                                nextExecMode !== undefined ||
-                                nextGate !== undefined ||
-                                nextLandTarget !== undefined ||
-                                nextLandStyle !== undefined ||
-                                nextLandRelease !== undefined ||
-                                (nextParent && nextParent !== curParent)
-                              ) {
-                                await runPlanCommand({
-                                  type: 'plan.branch_patch',
-                                  planId: activePlan.id,
-                                  planNodeId: selectedPlanNode.id,
-                                  title: nextTitle ?? selectedPlanNode.title,
-                                  ...(nextGoal !== undefined ? { goal: nextGoal } : {}),
-                                  ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
-                                  ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
-                                  ...(nextExecMode !== undefined ? { executionMode: nextExecMode } : {}),
-                                  ...(nextGate !== undefined ? { includeGate: nextGate } : {}),
-                                  ...(nextParent && nextParent !== curParent
-                                    ? { parentNodeId: asPlanNodeId(nextParent) }
-                                    : {}),
-                                  ...(nextLandTarget !== undefined ? { targetBranch: nextLandTarget } : {}),
-                                  ...(nextLandStyle !== undefined ? { landingStyle: nextLandStyle } : {}),
-                                  ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
-                                });
-                              }
-                              const ok = await runPlanCommand({
-                                type: 'plan.branch_confirm',
-                                planId: activePlan.id,
-                                planNodeIds: [selectedPlanNode.id],
-                              });
-                              if (ok) setPlanModal(null);
-                            }}
-                          >
-                            确认草稿
-                          </button>
-                          <button
-                            type="button"
-                            className="danger"
-                            data-testid="drawer-draft-remove-btn"
-                            onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.branch_remove',
-                                planId: activePlan.id,
-                                planNodeId: asPlanNodeId(selectedPlanNode.id),
-                                by: 'human',
-                              }).then((ok) => {
-                                if (ok) setPlanModal(null);
-                              })
-                            }
-                          >
-                            删除虚线（含下游）
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-
-              {planModal === 'join' && selectedPlanNode?.kind === 'join' && (
-                <div className="card-subtle col drawer-panel" data-testid="drawer-join-panel">
-                  <strong>汇合节点 Join: {selectedPlanNode.title}</strong>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合交付摘要并放行下游节点（不会启动额外
-                    CLI）。
-                  </span>
-                  {selectedPlanNode.deliverySummary && (
-                    <pre className="mono" style={{ fontSize: 11.5, whiteSpace: 'pre-wrap', margin: 0 }}>
-                      {selectedPlanNode.deliverySummary}
-                    </pre>
-                  )}
-                  <label className="col" style={{ gap: 3 }}>
-                    <span className="muted">汇合名称</span>
-                    <input value={joinTitleEdit} onChange={(e) => setJoinTitleEdit(e.target.value)} />
-                  </label>
-                  <div className="col" style={{ gap: 4 }}>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      上游依赖节点（dependsOn · 已选 {joinDepsEdit.length}）
-                    </span>
-                    {activePlan.nodes
-                      .filter(
-                        (n) => n.id !== selectedPlanNode.id && n.kind !== 'root' && n.status !== 'archived',
-                      )
-                      .map((n) => {
-                        const checked = joinDepsEdit.includes(n.id);
-                        return (
-                          <label key={n.id} className="row" style={{ gap: 6, fontSize: 12 }}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) =>
-                                setJoinDepsEdit((prev) =>
-                                  e.target.checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
-                                )
-                              }
-                            />
-                            <span>
-                              {n.title} <span className="muted mono">({n.status})</span>
-                            </span>
-                          </label>
-                        );
-                      })}
-                  </div>
-                  <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void runPlanCommand({
-                          type: 'plan.join_patch',
-                          planId: activePlan.id,
-                          planNodeId: selectedPlanNode.id,
-                          title: joinTitleEdit,
-                          dependsOn: joinDepsEdit,
-                        })
-                      }
-                    >
-                      保存依赖
-                    </button>
-                    {selectedPlanNode.draft && (
-                      <button
-                        type="button"
-                        className="btn-amber-solid"
-                        onClick={() =>
-                          void runPlanCommand({
-                            type: 'plan.branch_confirm',
-                            planId: activePlan.id,
-                            planNodeIds: [selectedPlanNode.id],
-                          }).then((ok) => {
-                            if (ok) setPlanModal(null);
-                          })
-                        }
-                      >
-                        确认汇合点
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="danger"
-                      data-testid="drawer-join-remove-btn"
-                      onClick={() =>
-                        void runPlanCommand({
-                          type: 'plan.join_remove',
-                          planId: activePlan.id,
-                          planNodeId: selectedPlanNode.id,
-                          by: 'human',
-                        }).then((ok) => {
-                          if (ok) setPlanModal(null);
-                        })
-                      }
-                    >
-                      拆除汇合点
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {planModal === 'branch_fork' && selectedPlanNode?.kind === 'branch_fork' && (
-                <div className="card-subtle col drawer-panel" data-testid="drawer-branch-fork-panel">
-                  <strong>拉出分支：{selectedPlanNode.title}</strong>
-                  <div className="col mono" style={{ gap: 4, fontSize: 12 }}>
-                    <span>目标分支名：{selectedPlanNode.branchName ?? '（自动生成）'}</span>
-                    <span>基准分支：{selectedPlanNode.baseBranch ?? 'main'}</span>
-                    <span>状态：{selectedPlanNode.status}</span>
-                    {selectedPlanNode.effectiveCwd && (
-                      <span className="muted">工作目录：{selectedPlanNode.effectiveCwd}</span>
-                    )}
-                    {selectedPlanNode.errorMessage && (
-                      <span className="pill red">{selectedPlanNode.errorMessage}</span>
-                    )}
-                  </div>
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    {selectedPlanNode.leaseId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectLease(selectedPlanNode.leaseId!);
-                          setPlanModal('leases');
-                        }}
-                      >
-                        查看分支 Diff
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() =>
-                        void runPlanCommand({
-                          type: 'plan.branch_remove',
-                          planId: activePlan.id,
-                          planNodeId: selectedPlanNode.id,
-                          by: 'human',
-                        }).then((ok) => {
-                          if (ok) setPlanModal(null);
-                        })
-                      }
-                    >
-                      {selectedPlanNode.draft ? '删除草稿' : '移除/归档'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {planModal === 'lock_node' &&
-                (selectedPlanNode?.kind === 'lock_acquire' || selectedPlanNode?.kind === 'lock_release') && (
-                  <div className="card-subtle col drawer-panel" data-testid="drawer-lock-node-panel">
-                    <strong>
-                      {selectedPlanNode.kind === 'lock_acquire' ? '申请资源锁' : '释放资源锁'}：
-                      {selectedPlanNode.title}
-                    </strong>
-                    <div className="col" style={{ gap: 4, fontSize: 12 }}>
-                      <span className="muted">
-                        目标锁：
-                        {selectedPlanNode.lockIds && selectedPlanNode.lockIds.length > 0
-                          ? selectedPlanNode.lockIds.join('、')
-                          : '释放上游全部已持锁'}
-                      </span>
-                      {selectedPlanNode.kind === 'lock_acquire' && selectedPlanNode.status === 'waiting' && (
-                        <span className="pill wait">
-                          排队中
-                          {selectedPlanNode.queuePosition !== undefined
-                            ? ` · 第 ${selectedPlanNode.queuePosition} 位`
-                            : ''}
-                          {selectedPlanNode.holderSummary
-                            ? `（持有：${selectedPlanNode.holderSummary}）`
-                            : ''}
-                        </span>
-                      )}
-                      {selectedPlanNode.kind === 'lock_acquire' &&
-                        (selectedPlanNode.acquiredBuckets?.length ?? 0) > 0 &&
-                        !selectedPlanNode.released && (
-                          <span className="mono muted">
-                            已持桶：{selectedPlanNode.acquiredBuckets!.join(', ')}
-                          </span>
-                        )}
-                      {selectedPlanNode.errorMessage && (
-                        <span className="pill red">{selectedPlanNode.errorMessage}</span>
-                      )}
-                    </div>
-                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                      {selectedPlanNode.kind === 'lock_acquire' && !selectedPlanNode.released && (
-                        <button
-                          type="button"
-                          className="btn-amber-outline"
-                          data-testid="drawer-lock-manual-release-btn"
-                          onClick={() =>
-                            void runPlanCommand({
-                              type: 'plan.lock_release_manual',
-                              planId: activePlan.id,
-                              planNodeId: selectedPlanNode.id,
-                            })
-                          }
-                        >
-                          手动释放锁
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="danger"
-                        onClick={() =>
-                          void runPlanCommand({
-                            type: 'plan.branch_remove',
-                            planId: activePlan.id,
-                            planNodeId: selectedPlanNode.id,
-                            by: 'human',
-                          }).then((ok) => {
-                            if (ok) setPlanModal(null);
-                          })
-                        }
-                      >
-                        {selectedPlanNode.draft ? '删除草稿' : '移除节点'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-              {planModal === 'land' &&
-                (selectedPlanNode?.kind === 'land' || selectedPlanNode?.kind === 'branch_merge') && (
-                  <div className="card-subtle col drawer-panel" data-testid="drawer-land-panel">
-                    <strong>{selectedPlanNode.kind === 'branch_merge' ? '合回分支' : '合入目标分支'}</strong>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {selectedPlanNode.kind === 'branch_merge'
-                        ? '合回上游功能分支。修改目标后请重新体检，完成后将放行下游节点。'
-                        : `将规划分支（${planLease?.branchName ?? '当前分支'}）合入目标分支，完成后放行下游节点。`}
-                    </span>
-                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                      <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
-                        <span className="muted">目标分支</span>
-                        <input
-                          data-testid="drawer-land-target-input"
-                          disabled={
-                            selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
-                          }
-                          value={
-                            draftLandTargetEdits[selectedPlanNode.id] ??
-                            selectedPlanNode.targetBranch ??
-                            planLease?.targetBranch ??
-                            'main'
-                          }
-                          onChange={(e) =>
-                            setDraftLandTargetEdits((p) => ({
-                              ...p,
-                              [selectedPlanNode.id]: e.target.value,
-                            }))
-                          }
-                        />
-                      </label>
-                      <label className="col" style={{ gap: 3, flex: 1, minWidth: 160 }}>
-                        <span className="muted">合入方式</span>
-                        <select
-                          data-testid="drawer-land-style-select"
-                          disabled={
-                            selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
-                          }
-                          value={
-                            draftLandStyleEdits[selectedPlanNode.id] ??
-                            selectedPlanNode.landingStyle ??
-                            'merge'
-                          }
-                          onChange={(e) =>
-                            setDraftLandStyleEdits((p) => ({
-                              ...p,
-                              [selectedPlanNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
-                            }))
-                          }
-                        >
-                          <option value="merge">保留提交合并 (--no-ff)</option>
-                          <option value="squash">压平单提交合并 (squash)</option>
-                          <option value="ff_only">仅快进合并 (ff-only)</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12.5 }}>
-                      <input
-                        type="checkbox"
-                        disabled={
-                          selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
-                        }
-                        checked={
-                          draftLandReleaseEdits[selectedPlanNode.id] ?? selectedPlanNode.releaseAfter ?? true
-                        }
-                        onChange={(e) =>
-                          setDraftLandReleaseEdits((p) => ({
-                            ...p,
-                            [selectedPlanNode.id]: e.target.checked,
-                          }))
-                        }
-                      />
-                      <span>合入后自动清理规划分支 worktree</span>
-                    </label>
-
-                    {(() => {
-                      const targetBr = (
-                        draftLandTargetEdits[selectedPlanNode.id] ??
-                        selectedPlanNode.targetBranch ??
-                        planLease?.targetBranch ??
-                        'main'
-                      ).trim();
-                      const pf =
-                        selectedPlanNode.preflight?.targetBranch === targetBr
-                          ? selectedPlanNode.preflight
-                          : undefined;
-                      const styleVal =
-                        draftLandStyleEdits[selectedPlanNode.id] ?? selectedPlanNode.landingStyle ?? 'merge';
-                      const releaseVal =
-                        draftLandReleaseEdits[selectedPlanNode.id] ?? selectedPlanNode.releaseAfter ?? true;
-                      return (
-                        <>
-                          <div
-                            className={`land-preflight-card ${pf ? (pf.ready ? 'is-ready' : 'is-blocked') : ''}`}
-                            data-testid="drawer-land-preflight-card"
-                          >
-                            {selectedPlanNode.status === 'completed' ? (
-                              <div className="col" style={{ gap: 4 }}>
-                                <strong>已完成合入：{selectedPlanNode.targetBranch ?? targetBr}</strong>
-                                <span className="muted" style={{ fontSize: 12 }}>
-                                  {selectedPlanNode.deliverySummary ?? '已合入目标分支，下游节点已放行。'}
-                                </span>
-                              </div>
-                            ) : !pf ? (
-                              <span className="muted">
-                                点击「重新体检」检查目标分支工作区是否干净、是否存在冲突。
-                              </span>
-                            ) : pf.ready ? (
-                              <div className="col" style={{ gap: 4 }}>
-                                <strong>
-                                  {pf.alreadyLanded
-                                    ? `目标分支 ${pf.targetBranch} 已包含全部改动`
-                                    : `体检通过，可合入 ${pf.targetBranch}`}
-                                </strong>
-                                <span className="mono muted" style={{ fontSize: 12 }}>
-                                  {pf.sourceBranch
-                                    ? `${pf.sourceBranch} → ${pf.targetBranch}`
-                                    : pf.targetBranch}{' '}
-                                  {selectedPlanNode.kind === 'branch_merge' &&
-                                  (selectedPlanNode.sourceLeaseIds?.length ?? 0) > 1
-                                    ? null
-                                    : ` · +${pf.ahead} 领先 / -${pf.behind} 落后`}
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="col" style={{ gap: 5 }}>
-                                <strong>合入前置体检受阻：{pf.blockerMessage ?? '目标分支暂不可合入'}</strong>
-                                {pf.hint && <span style={{ fontSize: 12 }}>{pf.hint}</span>}
-                                {pf.targetDirtyFiles && pf.targetDirtyFiles.length > 0 && (
-                                  <ul className="land-dirty-files-list mono">
-                                    {pf.targetDirtyFiles.map((f) => (
-                                      <li key={f}>{f}</li>
-                                    ))}
-                                  </ul>
-                                )}
-                                {pf.conflictFiles && pf.conflictFiles.length > 0 && (
-                                  <ul className="land-dirty-files-list mono">
-                                    {pf.conflictFiles.map((f) => (
-                                      <li key={f}>冲突: {f}</li>
-                                    ))}
-                                  </ul>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                            {selectedPlanNode.status !== 'completed' && (
-                              <>
-                                <button
-                                  type="button"
-                                  data-testid="drawer-land-preflight-btn"
-                                  disabled={
-                                    !targetBr ||
-                                    (selectedPlanNode.status !== 'awaiting_approval' &&
-                                      selectedPlanNode.status !== 'failed')
-                                  }
-                                  onClick={() =>
-                                    void runPlanCommand({
-                                      type: 'plan.land_preflight',
-                                      targetBranch: targetBr,
-                                      planId: activePlan.id,
-                                      planNodeId: selectedPlanNode.id,
-                                    })
-                                  }
-                                >
-                                  重新体检
-                                </button>
-                                {(
-                                  selectedPlanNode.kind === 'branch_merge'
-                                    ? selectedPlanNode.sourceLeaseIds?.length
-                                    : planLease
-                                ) ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const id =
-                                        selectedPlanNode.kind === 'branch_merge'
-                                          ? selectedPlanNode.sourceLeaseIds?.[0]
-                                          : planLease?.id;
-                                      if (id) selectLease(id);
-                                      setPlanModal('leases');
-                                    }}
-                                  >
-                                    查看分支差异
-                                  </button>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  className="btn-amber-solid"
-                                  data-testid="drawer-land-approve-btn"
-                                  disabled={
-                                    selectedPlanNode.status === 'running' ||
-                                    selectedPlanNode.status === 'pending' ||
-                                    !pf?.ready
-                                  }
-                                  onClick={() =>
-                                    void runPlanCommand({
-                                      type: 'plan.land_approve',
-                                      planId: activePlan.id,
-                                      planNodeId: selectedPlanNode.id,
-                                      targetBranch: targetBr,
-                                      style: styleVal,
-                                      releaseAfter: releaseVal,
-                                    })
-                                  }
-                                >
-                                  {selectedPlanNode.status === 'running'
-                                    ? '正在合入…'
-                                    : `确认合入 ${targetBr}`}
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="drawer-land-manual-btn"
-                                  disabled={
-                                    selectedPlanNode.status === 'running' ||
-                                    targetBr !==
-                                      (selectedPlanNode.targetBranch ??
-                                        selectedPlanNode.preflight?.targetBranch ??
-                                        'main')
-                                  }
-                                  onClick={() =>
-                                    void runPlanCommand({
-                                      type: 'plan.land_confirm_manual',
-                                      planId: activePlan.id,
-                                      planNodeId: selectedPlanNode.id,
-                                    }).then((ok) => {
-                                      if (ok) setPlanModal(null);
-                                    })
-                                  }
-                                >
-                                  已手动合入，标记完成
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              className="danger"
-                              data-testid="drawer-land-remove-btn"
-                              onClick={() =>
-                                void runPlanCommand({
-                                  type: 'plan.branch_remove',
-                                  planId: activePlan.id,
-                                  planNodeId: selectedPlanNode.id,
-                                  by: 'human',
-                                }).then((ok) => {
-                                  if (ok) setPlanModal(null);
-                                })
-                              }
-                            >
-                              {selectedPlanNode.draft ? '删除虚线' : '移除/归档'}
-                            </button>
-                          </div>
-                        </>
-                      );
-                    })()}
-                  </div>
-                )}
-
-              {planModal === 'fork' &&
-                selectedPlanNode &&
-                selectedPlanNode.kind !== 'root' &&
-                selectedPlanNode.kind !== 'join' && (
-                  <div className="card-subtle col drawer-panel" data-testid="drawer-fork-panel">
-                    <strong>从上游分叉新决策分支 (B2)</strong>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      当前已定框节点「{selectedPlanNode.title}」将保留历史留痕，不硬删桥接下游；新分支 B2
-                      将从上游节点{' '}
-                      <span className="mono">
-                        {activePlan.nodes.find((n) => n.id === getParentNodeIdOf(selectedPlanNode.id))
-                          ?.title ?? 'Root'}
-                      </span>{' '}
-                      拉出。
-                    </div>
-                    <label className="col" style={{ gap: 3 }}>
-                      <span className="muted">新分支 B2 标题</span>
-                      <input
-                        data-testid="drawer-fork-title-input"
-                        value={forkTitle}
-                        onChange={(e) => setForkTitle(e.target.value)}
-                      />
-                    </label>
-                    <label className="col" style={{ gap: 3 }}>
-                      <span className="muted">新分支 B2 目标说明</span>
-                      <textarea
-                        rows={2}
-                        data-testid="drawer-fork-goal-input"
-                        value={forkGoal}
-                        onChange={(e) => setForkGoal(e.target.value)}
-                      />
-                    </label>
-                    <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        data-testid="drawer-fork-cancel-checkbox"
-                        checked={forkCancelOriginal}
-                        onChange={(e) => setForkCancelOriginal(e.target.checked)}
-                      />
-                      <span>同时中止/标记原节点为「已替代」（并清理其未跑虚线）</span>
-                    </label>
-                    <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn-amber-solid"
-                        data-testid="drawer-fork-chat-btn"
-                        onClick={() =>
-                          void runPlanCommand(
-                            {
-                              type: 'plan.branch_fork_alternative',
-                              planId: activePlan.id,
-                              targetNodeId: selectedPlanNode.id,
-                              title: forkTitle,
-                              ...(forkGoal.trim() ? { goal: forkGoal.trim() } : {}),
-                              cancelOriginal: forkCancelOriginal,
-                              draft: true,
-                              by: 'human',
-                            },
-                            { openPlannerDrawer: true },
-                          ).then((ok) => {
-                            if (ok) setPlanModal(null);
-                          })
-                        }
-                      >
-                        创建 B2 并和助理规划
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="drawer-fork-only-btn"
-                        onClick={() =>
-                          void runPlanCommand(
-                            {
-                              type: 'plan.branch_fork_alternative',
-                              planId: activePlan.id,
-                              targetNodeId: selectedPlanNode.id,
-                              title: forkTitle,
-                              ...(forkGoal.trim() ? { goal: forkGoal.trim() } : {}),
-                              cancelOriginal: forkCancelOriginal,
-                              draft: true,
-                              by: 'human',
-                            },
-                            { nextModal: 'draft' },
-                          )
-                        }
-                      >
-                        仅创建 B2 草稿预览
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
-                        data-testid="drawer-archive-branch-btn"
-                        onClick={() =>
-                          void runPlanCommand({
-                            type: 'plan.branch_remove',
-                            planId: activePlan.id,
-                            planNodeId: selectedPlanNode.id,
-                            archiveOnly: true,
-                            by: 'human',
-                          }).then((ok) => {
-                            if (ok) setPlanModal(null);
-                          })
-                        }
-                      >
-                        仅中止并归档原节点
-                      </button>
-                    </div>
-                  </div>
-                )}
-            </div>
-          </div>
-        </div>
-      )}
 
       <BranchDiffModal
         open={planModal === 'leases'}

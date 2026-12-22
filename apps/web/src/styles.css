@@ -5237,45 +5237,6 @@ body.is-resizing-col {
   align-items: center;
 }
 
-.plan-work-expand-btn {
-  height: 22px;
-  padding: 0 7px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    color 0.14s ease,
-    border-color 0.14s ease,
-    background-color 0.14s ease;
-}
-
-.plan-work-expand-btn:hover {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-dim);
-}
-
-.plan-work-expand-btn.is-expanded {
-  color: var(--accent);
-  border-color: var(--accent-border);
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
-}
-
-.plan-work-expand-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 .plan-rf-node-inner-head {
   display: flex;
   flex-direction: column;
@@ -5286,7 +5247,7 @@ body.is-resizing-col {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  min-height: 88px;
+  min-height: 60px;
   padding: 9px 12px 8px;
   background: var(--surface);
   border-bottom: 1px dashed var(--border-strong);
@@ -7435,18 +7396,6 @@ body.is-resizing-col {
   color: var(--red);
   background: transparent;
   border-color: transparent;
-}
-
-.plan-editor-modal {
-  position: relative;
-  z-index: 1;
-  width: min(680px, calc(100vw - 24px));
-  max-height: min(86vh, calc(100vh - 28px));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  box-shadow: 0 20px 48px var(--shadow-color);
-  border-color: var(--border-strong);
 }
 
 .plan-editor-modal-body {
@@ -10274,32 +10223,200 @@ button.canvas-stage-toggle {
   box-sizing: border-box;
 }
 
-.planner-node-drawer {
+/* Canvas node inspector */
+.canvas-panel {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  bottom: 12px;
-  width: min(400px, calc(100% - 24px));
+  inset: 12px 12px 12px auto;
+  max-width: calc(100% - 24px);
   z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  box-sizing: border-box;
   border-radius: 14px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
   box-shadow: 0 18px 44px var(--shadow-color);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  isolation: isolate;
 }
-
-.planner-node-drawer-head {
+.canvas-panel-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
+  flex-wrap: wrap;
 }
-
+.canvas-panel-title {
+  flex: 1;
+  min-width: 100px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+}
+.canvas-panel-title small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.canvas-panel .canvas-panel-head > button {
+  background: transparent;
+  border-color: transparent;
+  white-space: nowrap;
+}
+.canvas-panel-head > button:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.canvas-panel-head > button:last-child {
+  font-size: 19px;
+  line-height: 1;
+}
+button.canvas-panel-resize {
+  position: absolute;
+  z-index: 2;
+  left: -5px;
+  top: 12px;
+  bottom: 12px;
+  width: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.canvas-panel-resize:hover::after,
+.canvas-panel-resize:focus-visible::after {
+  content: "";
+  display: block;
+  height: 100%;
+  width: 2px;
+  background: var(--accent);
+  margin: auto;
+}
+.canvas-panel > .node-conv-modal.is-drawer {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: auto;
+  border: none;
+  box-shadow: none;
+  border-radius: 0 0 14px 14px;
+}
+.canvas-panel .node-conv-modal-head {
+  padding: 8px 14px;
+  background: transparent;
+}
+.canvas-panel [hidden] {
+  display: none;
+}
+.canvas-panel > .plan-editor-modal-body {
+  padding: 18px 20px 0;
+  overscroll-behavior: contain;
+}
+.canvas-panel .drawer-panel {
+  border: none;
+  background: transparent;
+  padding: 0 0 18px;
+  gap: 16px;
+}
+.canvas-panel [data-testid="drawer-draft-panel"] {
+  padding: 0;
+  min-height: 100%;
+}
+.canvas-panel [data-testid="drawer-draft-title-input"] {
+  font-size: 19px;
+  font-weight: 600;
+  background: transparent;
+  border-color: transparent;
+  padding: 6px 0;
+}
+.canvas-panel [data-testid="drawer-draft-title-input"]:hover {
+  border-color: var(--border);
+}
+.canvas-panel [data-testid="drawer-draft-goal-input"] {
+  field-sizing: content;
+  min-height: 9em;
+  max-height: 40vh;
+  line-height: 1.7;
+  padding: 12px;
+  resize: vertical;
+}
+.canvas-panel .ns-seg-bar {
+  align-self: flex-start;
+}
+.canvas-panel label.col {
+  gap: 7px;
+}
+.canvas-panel select {
+  width: 100%;
+  min-height: 38px;
+}
+.draft-more {
+  position: relative;
+}
+.canvas-panel .draft-more summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 6px;
+}
+.canvas-panel .draft-more button {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 3;
+  background: var(--surface);
+  white-space: nowrap;
+}
+.draft-actions {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  background: var(--surface);
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+  justify-content: flex-end;
+  gap: 10px;
+}
+.draft-advanced,
+.draft-preview {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+.canvas-panel .draft-advanced summary,
+.canvas-panel .draft-preview summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.draft-advanced label,
+.draft-preview div {
+  margin-top: 12px;
+}
+.plan-subflow-node:not(.plan-subflow-merge-node) .lf-node-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+}
+.plan-subflow-node .lf-node-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-size: 12px;
+}
+.plan-subflow-node small {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--muted);
+}
+.plan-subflow-node .lf-node-head button {
+  padding: 3px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
 .planner-node-drawer-body {
   flex: 1;
   min-height: 0;
