@@ -10,6 +10,7 @@ import {
   loadConfigSnapshot,
   resolveAssetsForAgent,
   resolveModelForEngine,
+  SnapshotCompileEnvReader,
   snapshotToCompileEnv,
 } from '../config/loader.js';
 import { ConfigManager } from '../config/watcher.js';
@@ -30,6 +31,45 @@ afterEach(() => {
 });
 
 describe('config, builtin parity & assets (T2)', () => {
+  it('[PLAN-C01] resolves same-id agents by workspace and invalidates scoped snapshots on reload', () => {
+    const home = makeHome();
+    const nan = asWorkspaceId('nan');
+    const farm = asWorkspaceId('farm');
+    const workspaces = [nan, farm].map((id) => ({
+      id,
+      title: id,
+      rootPath: join(home, id),
+      configMode: 'repo',
+      isolation: 'serial',
+    }));
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({ schemaVersion: 1, activeWorkspaceId: farm, workspaces }),
+    );
+    const writeAgent = (id: string, name: string) => {
+      const dir = join(home, id, '.ns', 'agents');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'reviewer.md'),
+        `---\nschemaVersion: 1\nname: ${name}\nengine: agy\n---\n${name}\n`,
+      );
+    };
+    writeAgent(nan, 'NaN Reviewer');
+    writeAgent(farm, 'Farm Reviewer');
+    const mgr = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
+    const reader = new SnapshotCompileEnvReader((id) => mgr.getSnapshot(id));
+    const before = mgr.getSnapshot();
+    expect(reader.getAgent('reviewer', nan)?.name).toBe('NaN Reviewer');
+    expect(reader.getAgent('reviewer')?.name).toBe('Farm Reviewer');
+    expect(mgr.getSnapshot()).toBe(before);
+    const scoped = mgr.getSnapshot(nan);
+    expect(mgr.getSnapshot(nan)).toBe(scoped);
+    writeAgent(nan, 'NaN Updated');
+    mgr.reload();
+    expect(reader.getAgent('reviewer', nan)?.name).toBe('NaN Updated');
+    expect(reader.getAgent('reviewer', farm)?.name).toBe('Farm Reviewer');
+    expect(mgr.getSnapshot().activeWorkspaceId).toBe(farm);
+  });
   it('keeps embedded builtin studio-guide agent and assets byte-for-byte identical to resources/builtin', () => {
     expect(Object.keys(EMBEDDED_BUILTIN_AGENTS)).toEqual([STUDIO_GUIDE_AGENT_ID]);
     const builtinDir = resolve(import.meta.dirname, '../../resources/builtin');

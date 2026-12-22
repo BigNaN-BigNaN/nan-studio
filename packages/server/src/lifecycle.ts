@@ -286,7 +286,7 @@ export async function startStudioServer(
     const clock = new SystemClock();
     const timer = new NodeTimer();
     const ids = new RandomIds();
-    const compileEnv = new SnapshotCompileEnvReader(() => configManager!.getSnapshot());
+    const compileEnv = new SnapshotCompileEnvReader((workspaceId) => configManager!.getSnapshot(workspaceId));
     const turnCredentials = new InMemoryTurnCredentialIssuer();
     const workspaceOps = new DefaultWorkspaceOps(() => configManager!.getSnapshot());
     const review = new ReviewService(workspaceOps);
@@ -302,14 +302,18 @@ export async function startStudioServer(
     });
     const promptAssembler = new DefaultPromptAssembler(
       blobs,
-      () => configManager!.getSnapshot(),
+      (workspaceId) => configManager!.getSnapshot(workspaceId),
       () => engines.listCached(),
     );
-    const assistantPlanner = new DefaultAssistantPlanner(() => configManager!.getSnapshot(), engines, {
-      clock,
-      ids,
-      defaultCwd: homeDir,
-    });
+    const assistantPlanner = new DefaultAssistantPlanner(
+      (workspaceId) => configManager!.getSnapshot(workspaceId),
+      engines,
+      {
+        clock,
+        ids,
+        defaultCwd: homeDir,
+      },
+    );
     const leaseConflictResolver = new DefaultLeaseConflictResolver(
       () => configManager!.getSnapshot(),
       () => engines.listCached(),

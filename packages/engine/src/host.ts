@@ -776,7 +776,7 @@ export class AggregateHost {
     if (agentId === ASSISTANT_AGENT_ID) {
       return err(makeError('PERMISSION_UNSUPPORTED', '统筹助理仅支持只读模式，不能用于解决合并冲突'));
     }
-    const ag = this.ports.compileEnv.getAgent(agentId);
+    const ag = this.ports.compileEnv.getAgent(agentId, workspaceId);
     if (!ag) {
       const envAgent = this.ports.compileEnv.getCompileEnv(workspaceId).agents[agentId];
       if (envAgent && envAgent.status === 'invalid') {
@@ -881,7 +881,7 @@ export class AggregateHost {
           (a.id as string) !== (ASSISTANT_AGENT_ID as string) &&
           (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
       )
-      .map((a) => this.ports.compileEnv.getAgent(a.id))
+      .map((a) => this.ports.compileEnv.getAgent(a.id, state.workspaceId))
       .filter((ag): ag is AgentConfig => Boolean(ag && ag.permission.mode !== 'read_only'));
 
     validRoster.sort((a, b) => {
@@ -1171,7 +1171,7 @@ export class AggregateHost {
           ),
         );
       }
-      const ag = this.ports.compileEnv.getAgent(executor.agentRef);
+      const ag = this.ports.compileEnv.getAgent(executor.agentRef, wsId);
       if (ag) {
         const frozenRes = this.freezeAgentConfig(ag, executor.overrides);
         if (!frozenRes.ok) return frozenRes;
@@ -1301,7 +1301,7 @@ export class AggregateHost {
         workspaces[n.workspace] = { leaseId: null, cwd: wsCfg?.rootPath ?? '.' };
       }
       if (n.executor?.kind === 'agent') {
-        const ag = this.ports.compileEnv.getAgent(n.executor.agentRef);
+        const ag = this.ports.compileEnv.getAgent(n.executor.agentRef, n.workspace ?? resolvedWsId);
         if (ag) {
           const frozenRes = this.freezeAgentConfig(ag, n.executor.overrides);
           if (!frozenRes.ok) return frozenRes;
@@ -1390,7 +1390,7 @@ export class AggregateHost {
         );
         const rawIds = new Set<string>(updated.locks ?? []);
         if (updated.executor?.kind === 'agent') {
-          const ag = this.ports.compileEnv.getAgent(updated.executor.agentRef);
+          const ag = this.ports.compileEnv.getAgent(updated.executor.agentRef, nodeWsId);
           for (const id of ag?.requiredLocks ?? []) rawIds.add(id);
         }
         for (const id of parentPlanState?.settings.requiredLocks ?? []) rawIds.add(id);
@@ -1467,9 +1467,9 @@ export class AggregateHost {
       });
     }
 
-    const ag = this.ports.compileEnv.getAgent(cmd.agentId);
+    const ag = this.ports.compileEnv.getAgent(cmd.agentId, cmd.workspaceId);
     if (!ag) {
-      const envAgent = this.ports.compileEnv.getCompileEnv().agents[cmd.agentId];
+      const envAgent = this.ports.compileEnv.getCompileEnv(cmd.workspaceId).agents[cmd.agentId];
       if (envAgent && envAgent.status === 'invalid') {
         return err(
           makeError(
@@ -1619,7 +1619,9 @@ export class AggregateHost {
       }
     }
 
-    const ag = agentId ? this.ports.compileEnv.getAgent(agentId) : undefined;
+    const wsId =
+      state.config.workspaceId ?? (state.origin.kind === 'chat' ? state.origin.workspaceId : workWorkspaceId);
+    const ag = agentId ? this.ports.compileEnv.getAgent(agentId, wsId) : undefined;
     const resolvedModel = state.config.model ?? workFrozenAgent?.model ?? ag?.model ?? 'default';
     const fallbackPermission = state.config.permission ??
       workFrozenAgent?.permission ??
@@ -1629,9 +1631,6 @@ export class AggregateHost {
       : { mode: 'read_only' as const };
     let resolvedPersona = ag?.persona;
     if (resolvedPersona && this.ports.promptAssembler.expandPersona) {
-      const wsId =
-        state.config.workspaceId ??
-        (state.origin.kind === 'chat' ? state.origin.workspaceId : workWorkspaceId);
       const expanded = this.ports.promptAssembler.expandPersona(resolvedPersona, {
         cwd: state.config.cwd,
         input: cmd.text,
@@ -1680,7 +1679,8 @@ export class AggregateHost {
         this.abortControllers.set(eff.turnId, ac);
         const sink = this.streamHub.createSink(eff.turnId);
         const workState = this.workMailboxes.get(eff.workId)?.getState();
-        const wsId = workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace;
+        const wsId =
+          workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace ?? workState?.workspaceId;
         const cwd =
           (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ??
           (workState ? Object.values(workState.workspaces)[0]?.cwd : undefined);
@@ -1693,6 +1693,7 @@ export class AggregateHost {
               attempt: eff.attempt,
               input: eff.input,
               ...(cwd ? { cwd } : {}),
+              ...(wsId ? { workspaceId: wsId } : {}),
             },
             ac.signal,
             sink,
@@ -1747,20 +1748,21 @@ export class AggregateHost {
       }
 
       case 'request_turn': {
-        const ag = this.ports.compileEnv.getAgent(eff.agentRef);
         const workState = this.workMailboxes.get(eff.workId)?.getState();
+        const wsId =
+          workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace ?? workState?.workspaceId;
+        const ag = this.ports.compileEnv.getAgent(eff.agentRef, wsId);
         const frozen = workState?.definitions.agents[eff.agentRef];
         const targetEngine = frozen?.engine ?? ag?.engine;
         const driver = targetEngine ? this.ports.engines.get(targetEngine) : undefined;
         const status = driver ? await driver.probe() : undefined;
-        const nodeWsId = workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace;
-        const wsId = nodeWsId ?? workState?.workspaceId;
         const cwd =
           (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ??
           (workState ? Object.values(workState.workspaces)[0]?.cwd : undefined) ??
           '.';
         const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
         const assembled = await this.ports.promptAssembler.assemble({
+          ...(wsId ? { workspaceId: wsId } : {}),
           input: eff.input,
           session: eff.target.mode === 'continue' ? 'resumed' : 'new',
           systemPromptMode: caps.systemPrompt,
@@ -2021,7 +2023,9 @@ export class AggregateHost {
           scopes: ['read', 'config.validate', ...(spec.studioAccess as never[])],
         });
 
-        const agentCfg = spec.agentId ? this.ports.compileEnv.getAgent(spec.agentId) : undefined;
+        const agentCfg = spec.agentId
+          ? this.ports.compileEnv.getAgent(spec.agentId, runState.config.workspaceId)
+          : undefined;
         let runLockOwner: LockOwner | undefined;
         let runLocksAcquired = false;
         let serialGroupKey: string | undefined;
@@ -2650,7 +2654,7 @@ export class AggregateHost {
           await initPromise;
         } else {
           const fallbackInit = (async () => {
-            const ag = this.ports.compileEnv.getAgent(eff.agentId);
+            const ag = this.ports.compileEnv.getAgent(eff.agentId, this.getLease(eff.leaseId)?.workspaceId);
             const leaseState = this.getLease(eff.leaseId);
             const firstRepo = leaseState?.mount?.repos[0];
             const branchName = leaseState?.branchName ?? firstRepo?.branch;
@@ -2739,13 +2743,13 @@ export class AggregateHost {
     switch (eff.kind) {
       case 'spawn_work': {
         const workId = this.ports.ids.next('work');
-        const cEnv = this.ports.compileEnv.getCompileEnv(eff.workspaceId);
+        const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const cEnv = this.ports.compileEnv.getCompileEnv(resolvedSpawnWsId);
         const useTemplate = Boolean(eff.flowId && cEnv.templates && eff.flowId in cEnv.templates);
         const firstValidWorkerAgent = Object.values(cEnv.agents).find(
           (a) => a.status === 'valid' && (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
         )?.id;
         const requestedAgent = eff.agentId;
-        const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         const resolvedAgentId: string | undefined =
           requestedAgent &&
           requestedAgent !== ASSISTANT_AGENT_ID &&
@@ -3623,7 +3627,7 @@ export class AggregateHost {
           'main';
         const anchorTemplateDoc =
           anchorNodeFound?.kind === 'work' && anchorNodeFound.flowId
-            ? (this.ports.compileEnv.getCompileEnv().templates?.[anchorNodeFound.flowId] as
+            ? (this.ports.compileEnv.getCompileEnv(scopeWsId).templates?.[anchorNodeFound.flowId] as
                 | FlowDocument
                 | undefined)
             : undefined;
@@ -3675,7 +3679,7 @@ export class AggregateHost {
             {
               planId: eff.planId,
               prompt: eff.prompt,
-              scope: state.scope,
+              scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
               interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
               ...(rootNodeId ? { rootNodeId } : {}),
               sessionKey: targetAssistantRunId,

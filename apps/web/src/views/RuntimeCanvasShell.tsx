@@ -2,6 +2,7 @@ import type {
   AnyCommand,
   Attachment,
   CanvasMaterialNode,
+  ConfigSnapshotPublic,
   DecisionChainItem,
   ExtractedMaterialDraft,
   ExtractMaterialRequest,
@@ -444,10 +445,50 @@ export function RuntimeCanvasShell() {
     [plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds],
   );
 
-  const validFlows = useMemo(() => (config?.flows ?? []).filter((f) => f.status === 'valid'), [config]);
+  // Settings follow the user's selection. The canvas follows its own plan instead.
+  const planWorkspaceId =
+    activePlan?.scope.kind === 'workspace' ? activePlan.scope.workspaceId : activePlan?.defaultWorkspaceId;
+  const scopedId =
+    planWorkspaceId && planWorkspaceId !== config?.activeWorkspaceId ? planWorkspaceId : undefined;
+  const [catalog, setCatalog] = useState<{
+    id: string;
+    generation: number;
+    snapshot?: ConfigSnapshotPublic;
+    error?: string;
+  }>();
+  const generation = config?.generation;
+  useEffect(() => {
+    if (!scopedId || generation === undefined) return;
+    let cancelled = false;
+    const key = { id: scopedId, generation };
+    void client
+      .getConfigSnapshot(scopedId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok && res.value.activeWorkspaceId === scopedId) setCatalog({ ...key, snapshot: res.value });
+        else
+          setCatalog({
+            ...key,
+            error: res.ok ? '未能加载画布所属工作区，请检查服务版本' : res.error.message,
+          });
+      })
+      .catch(() => {
+        if (!cancelled) setCatalog({ ...key, error: '加载画布工作区失败，请刷新重试' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, scopedId, generation]);
+  const currentCatalog =
+    scopedId && catalog?.id === scopedId && catalog.generation === generation ? catalog : undefined;
+  const canvasConfig = scopedId ? currentCatalog?.snapshot : config;
+  const validFlows = useMemo(
+    () => (canvasConfig?.flows ?? []).filter((f) => f.status === 'valid'),
+    [canvasConfig],
+  );
   const validAgents = useMemo(
-    () => (config?.agents ?? []).filter((a) => a.status === 'valid' && a.config),
-    [config],
+    () => (canvasConfig?.agents ?? []).filter((a) => a.status === 'valid' && a.config),
+    [canvasConfig],
   );
 
   const selectedLease = useMemo(
@@ -2123,6 +2164,11 @@ export function RuntimeCanvasShell() {
             </div>
           )}
 
+          {currentCatalog?.error && (
+            <div role="alert" className="pill red">
+              {currentCatalog.error}
+            </div>
+          )}
           {canvasOpError && (
             <div className="canvas-op-error-banner" data-testid="canvas-op-error">
               <span>{canvasOpError.message}</span>
@@ -2159,8 +2205,8 @@ export function RuntimeCanvasShell() {
               edges={activePlan.edges}
               expandedWorkNodeIds={expandedWorkNodeIds}
               workStatesById={mergedWorkStatesById}
-              flows={config?.flows ?? []}
-              agents={config?.agents ?? []}
+              flows={canvasConfig?.flows ?? []}
+              agents={canvasConfig?.agents ?? []}
               selectedNodeId={selectedPlanNodeId}
               selectedSubNode={selectedSubNode}
               focusTarget={focusTarget}
@@ -2240,7 +2286,7 @@ export function RuntimeCanvasShell() {
                 open={quickCreate.open}
                 mode={quickCreate.mode}
                 anchorClient={quickCreate.anchorClient}
-                agents={config?.agents ?? []}
+                agents={canvasConfig?.agents ?? []}
                 {...(quickCreate.initialItemType ? { initialItemType: quickCreate.initialItemType } : {})}
                 {...(quickCreate.contextSummaryLabel
                   ? { contextSummaryLabel: quickCreate.contextSummaryLabel }

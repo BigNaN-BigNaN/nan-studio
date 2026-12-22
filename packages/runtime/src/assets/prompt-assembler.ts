@@ -148,7 +148,7 @@ function flattenLeaves(
 export class DefaultPromptAssembler implements PromptAssembler {
   constructor(
     private readonly blobs: BlobStore,
-    private readonly getSnapshot: () => ConfigSnapshot,
+    private readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot,
     private readonly getEngines?: () => readonly EngineStatus[],
   ) {}
 
@@ -157,19 +157,20 @@ export class DefaultPromptAssembler implements PromptAssembler {
     opts?: { readonly cwd?: string; readonly workspaceId?: WorkspaceId },
   ): Result<string, StudioError> {
     const engines = this.getEngines?.();
-    return expandAgentPersona(persona, this.getSnapshot(), {
+    return expandAgentPersona(persona, this.getSnapshot(opts?.workspaceId), {
       ...(opts ?? {}),
       ...(engines && engines.length > 0 ? { engines } : {}),
     });
   }
 
   async assemble(req: PromptAssembleRequest) {
-    const snapshot = this.getSnapshot();
+    const snapshot = this.getSnapshot(req.workspaceId);
     const assets = resolveAssetsForAgent(snapshot, req.agent);
     let expandedPersona = req.agent?.persona;
     if (expandedPersona) {
       const engines = this.getEngines?.();
       const expRes = expandAgentPersona(expandedPersona, snapshot, {
+        ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
         ...(engines && engines.length > 0 ? { engines } : {}),
       });
       if (expRes.ok) {

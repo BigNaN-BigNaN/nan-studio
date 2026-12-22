@@ -75,8 +75,24 @@ export class ConfigManager {
     return this.reload();
   }
 
-  getSnapshot(): ConfigSnapshot {
-    return this.snapshot;
+  // A plan can outlive the current workspace selection. Never switch the global
+  // selection or notify subscribers to serve a workspace-scoped read.
+  private readonly workspaceSnapshots = new Map<WorkspaceId, ConfigSnapshot>();
+
+  getSnapshot(workspaceId?: WorkspaceId): ConfigSnapshot {
+    if (!workspaceId || workspaceId === this.snapshot.activeWorkspaceId) return this.snapshot;
+    const cached = this.workspaceSnapshots.get(workspaceId);
+    if (cached) return cached;
+    const scoped = loadConfigSnapshot({
+      homeDir: this.opts.homeDir,
+      channel: this.opts.channel,
+      generation: this.snapshot.generation,
+      nowMs: this.snapshot.loadedAtMs,
+      activeWorkspaceId: workspaceId,
+      ...(this.opts.builtinDir ? { builtinDir: this.opts.builtinDir } : {}),
+    });
+    if (scoped.activeWorkspaceId === workspaceId) this.workspaceSnapshots.set(workspaceId, scoped);
+    return scoped;
   }
 
   subscribe(listener: (notif: ConfigChangeNotification) => void): Unsubscribe {
@@ -89,6 +105,7 @@ export class ConfigManager {
   reload(trigger?: ConfigChangeNotification): ConfigSnapshot {
     const prevSettingsPort = this.snapshot.settings.server?.port;
     this.generation += 1;
+    this.workspaceSnapshots.clear();
     this.snapshot = loadConfigSnapshot({
       homeDir: this.opts.homeDir,
       channel: this.opts.channel,

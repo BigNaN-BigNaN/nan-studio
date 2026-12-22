@@ -1250,7 +1250,13 @@ export class StudioHttpServer {
 
     // 6. Config APIs
     if (method === 'GET' && (path === '/api/config' || path === '/api/config/snapshot')) {
-      sendJson(res, 200, this.toPublicConfigSnapshot());
+      const id = url.searchParams.get('workspaceId')?.trim();
+      const workspaceId = id ? asWorkspaceId(id) : undefined;
+      if (workspaceId && !this.deps.configManager.getSnapshot().workspacesById.has(workspaceId)) {
+        sendError(res, 404, makeError('WORKSPACE_NOT_FOUND', '找不到画布所属工作区'));
+        return;
+      }
+      sendJson(res, 200, this.toPublicConfigSnapshot(workspaceId));
       return;
     }
 
@@ -2490,8 +2496,8 @@ export class StudioHttpServer {
     return assets.filter((a) => set.has(`${a.kind}:${a.id}`));
   }
 
-  private toPublicConfigSnapshot(): ConfigSnapshotPublic {
-    const snap = this.deps.configManager.getSnapshot();
+  private toPublicConfigSnapshot(workspaceId?: WorkspaceId): ConfigSnapshotPublic {
+    const snap = this.deps.configManager.getSnapshot(workspaceId);
     const mapAgent = (a: ConfigSnapshotPublic['agents'][number]) => ({
       id: a.id,
       layer: a.layer,

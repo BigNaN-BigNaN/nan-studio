@@ -2603,14 +2603,14 @@ export function snapshotToCompileEnv(snapshot: ConfigSnapshot, workspaceId?: Wor
 }
 
 export class SnapshotCompileEnvReader implements CompileEnvReader {
-  constructor(private readonly getSnapshot: () => ConfigSnapshot) {}
+  constructor(private readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot) {}
 
   getCompileEnv(workspaceId?: WorkspaceId): CompileEnv {
-    return snapshotToCompileEnv(this.getSnapshot(), workspaceId);
+    return snapshotToCompileEnv(this.getSnapshot(workspaceId), workspaceId);
   }
 
-  getAgent(agentId: string): AgentConfig | undefined {
-    const entry = this.getSnapshot().agentsById.get(asAgentId(agentId));
+  getAgent(agentId: string, workspaceId?: WorkspaceId): AgentConfig | undefined {
+    const entry = this.getSnapshot(workspaceId).agentsById.get(asAgentId(agentId));
     return entry?.status === 'valid' ? entry.config : undefined;
   }
 

@@ -361,7 +361,7 @@ export interface ExtendedStudioClient extends StudioClient {
   ): Promise<CommandResult<ResolveLeaseConflictResult>>;
   queryDiffSummary?(query: DiffQuery): Promise<CommandResult<DiffSummaryResult>>;
   getDecisionChain(workId: WorkId): Promise<CommandResult<readonly DecisionChainItem[]>>;
-  getConfigSnapshot(): Promise<CommandResult<ConfigSnapshotPublic>>;
+  getConfigSnapshot(workspaceId?: WorkspaceId): Promise<CommandResult<ConfigSnapshotPublic>>;
   putConfig(
     kind: ConfigKind,
     id: string,

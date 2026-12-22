@@ -112,7 +112,7 @@ export class DefaultNodeRunner implements NodeRunner {
     }
 
     // exec.kind === 'agent'
-    const agent: AgentConfig | undefined = this.opts.compileEnv.getAgent(exec.agentRef);
+    const agent: AgentConfig | undefined = this.opts.compileEnv.getAgent(exec.agentRef, req.workspaceId);
     const engineId = agent?.engine ?? 'native';
     const driver = this.opts.engines.get(engineId);
     if (!driver) {
@@ -126,6 +126,7 @@ export class DefaultNodeRunner implements NodeRunner {
     const sessionMode = req.input.node.cause === 'initial' ? 'new' : 'resumed';
     const assembled = await this.opts.promptAssembler.assemble({
       input: req.input,
+      ...(req.workspaceId ? { workspaceId: req.workspaceId } : {}),
       session: sessionMode,
       systemPromptMode: caps.systemPrompt,
       ...(agent ? { agent } : {}),

@@ -73,6 +73,7 @@ export interface StreamSink {
 }
 
 export interface RunNodeRequest {
+  readonly workspaceId?: WorkspaceId;
   readonly workId: WorkId;
   readonly nodeId: NodeId;
   readonly turnId: TurnId;
@@ -162,7 +163,7 @@ export interface BlobStore {
 
 export interface CompileEnvReader {
   getCompileEnv(workspaceId?: WorkspaceId): CompileEnv;
-  getAgent(agentId: string): AgentConfig | undefined;
+  getAgent(agentId: string, workspaceId?: WorkspaceId): AgentConfig | undefined;
   getWorkspace(workspaceId: WorkspaceId): WorkspaceConfig | undefined;
   getDefaultWorkspaceId(): WorkspaceId | undefined;
   getGlobalResourceLocks?(): readonly ResourceLockRule[];
@@ -170,6 +171,7 @@ export interface CompileEnvReader {
 }
 
 export interface PromptAssembleRequest {
+  readonly workspaceId?: WorkspaceId;
   readonly input: RunNodeInput;
   readonly session: 'new' | 'resumed';
   readonly systemPromptMode: 'native' | 'fold_into_prompt';

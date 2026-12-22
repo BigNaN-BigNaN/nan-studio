@@ -343,7 +343,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   private readonly lastSessionDigestByKey = new Map<string, SessionContextDigest>();
 
   constructor(
-    private readonly getSnapshot: () => ConfigSnapshot,
+    private readonly getSnapshot: (workspaceId?: WorkspaceId) => ConfigSnapshot,
     private readonly engines: EngineRegistry,
     private readonly ports: AssistantPlannerPorts,
   ) {}
@@ -486,7 +486,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     readonly modelOverride?: string;
     readonly permissionOverride?: PermissionPolicy;
   }): Promise<Result<AssistantRuntimeConfig, StudioError>> {
-    const snap = this.getSnapshot();
+    const snap = this.getSnapshot(opts?.workspaceId);
     const customOrchEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const customOrch = customOrchEntry?.status === 'valid' ? customOrchEntry.config : undefined;
     const asst = snap.settings.assistant;
@@ -538,7 +538,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   }
 
   previewPrompt(ctx: Omit<AssistantContext, 'executeFormalTurn'>): AssistantPromptPreview {
-    const snap = this.getSnapshot();
+    const snap = this.getSnapshot(ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined);
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const orchestrator = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
     const asst = snap.settings.assistant;
@@ -598,7 +598,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   }
 
   async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<PlanProposal, StudioError>> {
-    const snap = this.getSnapshot();
+    const snap = this.getSnapshot(ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined);
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const customOrch = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
     const cfgRes = await this.resolveRuntimeConfig({

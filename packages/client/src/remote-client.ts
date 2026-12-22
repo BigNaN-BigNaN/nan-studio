@@ -678,8 +678,13 @@ export class RemoteStudioClient implements ExtendedStudioClient {
 
   // --- Config ---
 
-  getConfigSnapshot(): Promise<CommandResult<ConfigSnapshotPublic>> {
-    return this.requestJson('GET', '/api/config/snapshot');
+  getConfigSnapshot(workspaceId?: WorkspaceId): Promise<CommandResult<ConfigSnapshotPublic>> {
+    return this.requestJson(
+      'GET',
+      workspaceId
+        ? `/api/config/snapshot?workspaceId=${encodeURIComponent(workspaceId)}`
+        : '/api/config/snapshot',
+    );
   }
 
   putConfig(

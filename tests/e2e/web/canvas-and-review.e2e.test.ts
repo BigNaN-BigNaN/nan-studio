@@ -885,6 +885,76 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
   });
 });
 
+it('[PLAN-C01] keeps the plan agent menu and execution scoped when another workspace becomes active', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const srv = sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  const el = (id: string) => page.getByTestId(id);
+  const register = async (id: string) => {
+    const rootPath = sb.createPlainDir(id, { 'README.md': id });
+    const reg = await client.registerWorkspace({
+      id,
+      title: id,
+      rootPath,
+      configMode: 'repo',
+      setCurrent: true,
+    });
+    if (!reg.ok) throw new Error(reg.error.message);
+    const put = await client.putConfig(
+      'agents',
+      `${id}-worker`,
+      `---\nschemaVersion: 1\nname: ${id} worker\nengine: agy\n---\n${id} agent\n`,
+      '*',
+      'workspace',
+    );
+    if (!put.ok) throw new Error(put.error.message);
+  };
+  try {
+    await register('nan');
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await el('sidebar-new-task-btn').click();
+    await el('launch-mode-plan').click();
+    await el('launch-title-input').fill('NaN');
+    await el('launch-plan-goal-input').fill('测试工作区隔离');
+    await el('launch-submit-btn').click();
+    await el('runtime-canvas-shell').waitFor();
+    const plans = await client.listPlans();
+    if (!plans.ok) throw new Error(plans.error.message);
+    const id = plans.value[0]!.id;
+    const scoped = page.waitForResponse((r) => r.url().includes('/api/config/snapshot?workspaceId=nan'), {
+      timeout: 6000,
+    });
+    await register('farm');
+    expect((await scoped).status()).toBe(200);
+    await page.locator('[data-kind="root"]').first().click();
+    await page.keyboard.press('Tab');
+    await el('qc-item-agent-nan-worker').waitFor();
+    expect(await el('qc-item-agent-farm-worker').count()).toBe(0);
+    await el('qc-item-agent-nan-worker').click();
+    await el('qc-prompt-input').fill('测试');
+    await el('qc-prompt-submit-btn').click();
+    await page.locator('[data-kind="run"][data-status="completed"]').first().waitFor();
+    const plan = await client.getPlan(id);
+    if (!plan.ok) throw new Error(plan.error.message);
+    const node = plan.value.nodes.find((n) => n.kind === 'run');
+    if (!node?.runId) throw new Error('未生成对话');
+    const run = await client.getRun(node.runId);
+    if (!run.ok) throw new Error(run.error.message);
+    expect(run.value.origin).toMatchObject({ agentId: 'nan-worker', workspaceId: 'nan' });
+    const current = await client.getConfigSnapshot();
+    expect(current.ok && current.value.activeWorkspaceId).toBe('farm');
+    expect((await client.getConfigSnapshot(asWorkspaceId('missing'))).ok).toBe(false);
+  } finally {
+    await page.close();
+    client.dispose();
+    await srv.kill();
+  }
+}, 30000);
+
 it('[PLAN-C05] connects a right-click fork to the chosen canvas branch origin', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
