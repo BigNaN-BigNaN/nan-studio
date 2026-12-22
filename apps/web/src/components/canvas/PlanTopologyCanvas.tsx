@@ -85,6 +85,7 @@ import {
   type NodeSecondLineMeta,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
+  resolvePlanEdgeLinePattern,
   resolvePlanNodeRectSize,
   shouldRenderPlanOutHandle,
 } from './canvasViewModel.js';
@@ -2798,7 +2799,14 @@ export function PlanTopologyCanvas({
           targetEffectiveMergeStatus,
           dashed: re.dashed,
         });
-        const isFlowing = !isSourceRef && flowState.isFlowing;
+        const linePattern = resolvePlanEdgeLinePattern({
+          kind: re.kind,
+          targetStatus: targetNode?.status,
+          targetDraft: targetNode?.draft,
+          targetEffectiveMergeStatus,
+          dashed: re.dashed,
+        });
+        const isFlowing = linePattern === 'flowing_dashed';
         const isDimmed = Boolean(
           !isSourceRef && hoveredNodeId && mappedSource !== hoveredNodeId && mappedTarget !== hoveredNodeId,
         );
@@ -2840,9 +2848,9 @@ export function PlanTopologyCanvas({
           style: {
             stroke,
             strokeWidth: isSourceRef ? 1.75 : isSelected ? 2.6 : 2,
-            ...(isSourceRef
+            ...(linePattern === 'source_ref'
               ? { strokeDasharray: '2 5', strokeLinecap: 'round' as const }
-              : re.dashed
+              : linePattern === 'static_dashed'
                 ? { strokeDasharray: '6 6' }
                 : {}),
           },

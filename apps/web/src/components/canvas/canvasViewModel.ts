@@ -124,6 +124,45 @@ export function computePlanEdgeFlowState(input: {
   };
 }
 
+export type PlanEdgeLinePattern = 'flowing_dashed' | 'static_dashed' | 'solid' | 'source_ref';
+
+const UNEXECUTED_EDGE_TARGET_STATUSES = new Set(['draft', 'pending', 'waiting']);
+const TERMINAL_EDGE_TARGET_STATUSES = new Set(['completed', 'failed', 'cancelled', 'archived', 'superseded']);
+
+/**
+ * Resolve the visual line pattern for a main-topology plan edge strictly from
+ * edge kind, target node lifecycle/draft/merge status, and edge draft flag.
+ */
+export function resolvePlanEdgeLinePattern(input: {
+  readonly kind?: string | undefined;
+  readonly targetStatus?: string | undefined;
+  readonly targetDraft?: boolean | undefined;
+  readonly targetEffectiveMergeStatus?: string | undefined;
+  readonly dashed?: boolean | undefined;
+}): PlanEdgeLinePattern {
+  if (input.kind === 'source_ref') {
+    return 'source_ref';
+  }
+  const flowState = computePlanEdgeFlowState({
+    targetStatus: input.targetStatus,
+    targetEffectiveMergeStatus: input.targetEffectiveMergeStatus,
+    dashed: input.dashed,
+  });
+  if (flowState.isFlowing) {
+    return 'flowing_dashed';
+  }
+  if (
+    input.targetDraft === true ||
+    (input.targetStatus !== undefined && UNEXECUTED_EDGE_TARGET_STATUSES.has(input.targetStatus))
+  ) {
+    return 'static_dashed';
+  }
+  if (input.targetStatus !== undefined && TERMINAL_EDGE_TARGET_STATUSES.has(input.targetStatus)) {
+    return 'solid';
+  }
+  return input.dashed ? 'static_dashed' : 'solid';
+}
+
 export const MATERIAL_LINE_HEIGHT_PX = 18;
 export const MATERIAL_MAX_COLLAPSED_LINES = 5;
 

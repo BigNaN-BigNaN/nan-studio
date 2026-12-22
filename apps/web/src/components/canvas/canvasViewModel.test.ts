@@ -12,6 +12,7 @@ import {
   isValidMeasuredNodeBox,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
+  resolvePlanEdgeLinePattern,
   resolvePlanNodeRectSize,
   shouldRenderPlanOutHandle,
 } from './canvasViewModel.js';
@@ -104,6 +105,85 @@ describe('computePlanEdgeFlowState (AC-2)', () => {
     });
     expect(state.isConflict).toBe(true);
     expect(state.animated).toBe(false);
+  });
+});
+
+describe('resolvePlanEdgeLinePattern [PLAN-B14]', () => {
+  it('[PLAN-B14] renders static dashed lines for dependency edges targeting draft, pending, or waiting nodes', () => {
+    const depKinds = ['branch', 'join', 'land', 'input', 'sys', 'wait', 'wait_blocks'] as const;
+    const unexecutedStatuses = ['draft', 'pending', 'waiting'] as const;
+
+    for (const kind of depKinds) {
+      for (const targetStatus of unexecutedStatuses) {
+        expect(
+          resolvePlanEdgeLinePattern({
+            kind,
+            targetStatus,
+            dashed: kind === 'wait' || kind === 'wait_blocks',
+          }),
+        ).toBe('static_dashed');
+      }
+    }
+
+    expect(
+      resolvePlanEdgeLinePattern({
+        kind: 'branch',
+        targetStatus: 'completed',
+        targetDraft: true,
+        dashed: false,
+      }),
+    ).toBe('static_dashed');
+  });
+
+  it('[PLAN-B14] keeps flowing dashed lines for running and resolving targets', () => {
+    expect(
+      resolvePlanEdgeLinePattern({
+        kind: 'branch',
+        targetStatus: 'running',
+        dashed: false,
+      }),
+    ).toBe('flowing_dashed');
+
+    expect(
+      resolvePlanEdgeLinePattern({
+        kind: 'land',
+        targetStatus: 'completed',
+        targetEffectiveMergeStatus: 'resolving',
+        dashed: false,
+      }),
+    ).toBe('flowing_dashed');
+  });
+
+  it('[PLAN-B14] renders solid lines for completed and terminal targets including wait edges', () => {
+    const terminalStatuses = ['completed', 'failed', 'cancelled', 'archived', 'superseded'] as const;
+    for (const targetStatus of terminalStatuses) {
+      expect(
+        resolvePlanEdgeLinePattern({
+          kind: 'branch',
+          targetStatus,
+          dashed: false,
+        }),
+      ).toBe('solid');
+      expect(
+        resolvePlanEdgeLinePattern({
+          kind: 'wait_blocks',
+          targetStatus,
+          dashed: true,
+        }),
+      ).toBe('solid');
+    }
+  });
+
+  it('[PLAN-B14] preserves independent source_ref fine-dotted semantics across all target statuses', () => {
+    for (const targetStatus of ['draft', 'pending', 'waiting', 'running', 'completed'] as const) {
+      expect(
+        resolvePlanEdgeLinePattern({
+          kind: 'source_ref',
+          targetStatus,
+          dashed: true,
+        }),
+      ).toBe('source_ref');
+    }
   });
 });
 
