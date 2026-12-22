@@ -3,9 +3,9 @@ name: Full Suite
 on:
   workflow_call:
     inputs:
-      ubuntu_only:
-        type: boolean
-        default: false
+      runners:
+        type: string
+        default: '["ubuntu-latest","windows-latest","macos-latest"]'
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.ubuntu_only && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ${{ fromJSON(inputs.runners) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +27,7 @@ jobs:
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
       # PRs already passed the Ubuntu check in the calling workflow.
-      - if: ${{ !inputs.ubuntu_only }}
+      - if: github.event_name != 'pull_request'
         run: pnpm check
       - run: pnpm build:release
       - name: Verify zero native .node files in dist/ (POSIX)

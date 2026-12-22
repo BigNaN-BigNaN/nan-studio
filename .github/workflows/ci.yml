@@ -34,7 +34,7 @@ jobs:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/full-suite.yml
     with:
-      ubuntu_only: true
+      runners: '["ubuntu-latest"]'
 
   test-matrix:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

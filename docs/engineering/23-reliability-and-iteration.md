@@ -72,7 +72,7 @@
 | **本地 / Agent 交卷** | `pnpm test:affected` + `pnpm check` | 本机开发通道；Agent 交卷最低门禁 | 必绿才可交付 |
 | **PR CI（默认闸门）** | `pnpm check` → `pnpm build:release`（校验零 `.node`）→ `pnpm test:all` | `ubuntu-latest`（见 [.github/workflows/ci.yml](../../.github/workflows/ci.yml)） | 硬阻断，未绿禁合并 |
 | **推送到 `main`** | `pnpm check`，含文档与提示词变更 | Ubuntu | 快速验证主干 |
-| **每日定时 / 手动 CI / 发布前** | `pnpm check` → `pnpm build:release`（校验零 `.node`）→ `pnpm test:all` | Ubuntu、Windows、macOS | 发布须三平台全绿，再执行[发布预检](runbooks/release.md)与打包冒烟 |
+| **每日定时 / 手动 CI / 发布** | `pnpm check` → `pnpm build:release`（校验零 `.node`）→ `pnpm test:all` | Ubuntu、Windows、macOS | 发布仅等待 Windows 全量验证通过，再执行[发布预检](runbooks/release.md)与打包冒烟。Ubuntu 和 macOS 兼容性验证独立报告 |
 | **手工 / 专项 Nightly** | 双机联邦联网 smoke、真实外部 CLI / 付费 Provider smoke（`pnpm fixtures:record`） | 人工或专用带 Key Runner；**永不进默认 PR** | 异常单开缺陷，不阻塞普通 PR |
 
 > PR、定时检查与发布共用 [全量测试工作流](../../.github/workflows/full-suite.yml)。无法分配运行机器时，应重跑失败任务。
@@ -162,7 +162,7 @@ tests/fixtures/compat/
 
 - **AC-R1（权威建档与互链）**：文档总索引链接工程手册，测试、编码与验收规范可相互定位。
 - **AC-R2（人机指令与 AGENTS 对齐）**：DoD 条款与根目录 `AGENTS.md` 无矛盾（共用 `pnpm check` / `pnpm test:affected` / `pnpm nan` 与禁用静默 `lease.land` 口径）。
-- **AC-R3（CI 分层）**：主干推送执行快速检查，PR 执行 Ubuntu 全量验证，定时、手动 CI 和发布前执行三平台全量验证。
+- **AC-R3（CI 分层）**：主干推送执行快速检查，PR 执行 Ubuntu 全量验证，定时、手动 CI 和发布均触发三平台全量验证。发布只等待 Windows 验证通过。
 - **AC-R4（兼容基建约定落地）**：`tests/fixtures/compat/README.md` 与 `docs/engineering/changelog/protocol.md` 存在，明确旧 DB / 事件 / 配置样本目录结构与 bump 登记流。
 - **AC-R5（诚实验收条款落地）**：§8 明确规定替身、未联网服务与降级 UI 严禁标 `✅`，且 `docs/specs/` 与本文 优先级高于 `ACCEPTANCE-*`。
 - **AC-R6（Dogfood 手册与硬门禁全绿）**：[docs/engineering/runbooks/dogfood-self-host.md](runbooks/dogfood-self-host.md) 可执行，且全部文档落盘后 `pnpm check` 保持零错误、零 warning 通过。

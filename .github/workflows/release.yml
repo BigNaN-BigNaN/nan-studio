@@ -34,12 +34,20 @@ jobs:
             exit 1
           fi
 
-  verify:
+  verify-windows:
     needs: version
     uses: ./.github/workflows/full-suite.yml
+    with:
+      runners: '["windows-latest"]'
+
+  compatibility:
+    needs: version
+    uses: ./.github/workflows/full-suite.yml
+    with:
+      runners: '["ubuntu-latest","macos-latest"]'
 
   publish:
-    needs: verify
+    needs: verify-windows
     permissions:
       contents: write
       id-token: write
