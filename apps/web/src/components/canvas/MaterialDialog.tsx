@@ -1,0 +1,681 @@
+import {
+  type Attachment,
+  type CanvasMaterialNode,
+  type ExtractedMaterialDraft,
+  IMAGE_LIMITS,
+  makeAssistantNodeRunId,
+  type PlanId,
+  type PlanNode,
+  type RunId,
+  type TurnRecord,
+  type WorkspaceId,
+} from '@nan-studio/protocol';
+import { useEffect, useRef, useState } from 'react';
+import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
+import { useStudio } from '../../studio/StudioContext.js';
+import { parseUnifiedDiffRows } from '../branch/BranchDiffView.js';
+import { MarkdownView } from '../conversation/MarkdownView.js';
+import { getMaterialKindLabel } from './canvasSidecarStore.js';
+import { extractNodeArtifacts, extractNodeRunId } from './gateReviewModel.js';
+import { customDraft, fullBlob, fullText } from './materialContent.js';
+import './material.css';
+
+type Mode = 'text' | 'image' | 'files' | 'turn' | 'latest' | 'diff' | 'detail';
+export interface MaterialAction {
+  mode: Mode;
+  node?: PlanNode;
+  step?: string;
+  material?: CanvasMaterialNode;
+  files?: File[];
+  initialText?: string;
+  anchor?: { x: number; y: number };
+}
+export function materialMenu(
+  open: (v: MaterialAction) => void,
+  base: Omit<MaterialAction, 'mode'>,
+): ContextMenuItem {
+  const n = base.node;
+  const children: ContextMenuItem[] = [];
+  function item(mode: Mode, label: string) {
+    children.push({ kind: 'item', id: `material-${mode}`, label, onSelect: () => open({ ...base, mode }) });
+  }
+  if (!n) item('text', '文本');
+  if (n && n.kind !== 'branch_fork') {
+    item('latest', n.kind === 'work' && !base.step ? '最终交付结论' : '最新回复');
+    item('turn', n.kind === 'work' && !base.step ? '选择步骤与轮次…' : '选择对话轮次…');
+  }
+  item('files', !n ? '文件' : n.kind === 'work' ? '选择产物或文件…' : '选择文件…');
+  item('image', n ? '图片与对话附件…' : '图片');
+  if ((n?.kind === 'work' && n.workId) || (n && 'leaseId' in n && n.leaseId)) item('diff', '代码改动…');
+  return { kind: 'submenu', id: 'material-menu', label: n ? '切出素材' : '新建素材', children };
+}
+interface Choice {
+  label: string;
+  runId?: RunId;
+  artifacts: readonly Attachment[];
+}
+export function MaterialDialog({
+  action,
+  planId,
+  workspaceId,
+  onClose,
+  onSave,
+  onDerive,
+  onLocate,
+}: {
+  action: MaterialAction;
+  planId: PlanId;
+  workspaceId: WorkspaceId | undefined;
+  onClose: () => void;
+  onSave: (d: ExtractedMaterialDraft, original?: CanvasMaterialNode, width?: number) => void;
+  onDerive: (m: CanvasMaterialNode) => void;
+  onLocate: (id: string) => void;
+}) {
+  const { client } = useStudio();
+  const { mode, node, step, material: m } = action;
+  const snap = m?.snapshot;
+  const [title, setTitle] = useState(m?.title ?? '');
+  const [text, setText] = useState(m ? fullText(m) : (action.initialText ?? ''));
+  const [preview, setPreview] = useState(false);
+  const [copy, setCopy] = useState(false);
+  const [width, setWidth] = useState(m?.width ?? 280);
+  const [zoom, setZoom] = useState(1);
+  const [files, setFiles] = useState<File[]>(action.files ?? []);
+  const [paths, setPaths] = useState('');
+  const [choices, setChoices] = useState<Choice[]>([]);
+  const [choice, setChoice] = useState(0);
+  const [turns, setTurns] = useState<readonly TurnRecord[]>([]);
+  const [index, setIndex] = useState(0);
+  const [diffFiles, setDiffFiles] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Attachment[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const current = choices[choice];
+  const runId = current?.runId;
+  const workId = node?.kind === 'work' ? node.workId : undefined;
+  const leaseId = node && 'leaseId' in node ? node.leaseId : undefined;
+  const isText = mode === 'text' || (snap?.kind === 'text' && !m?.source.planNodeId) || copy;
+  const source = m?.source.planNodeId;
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  useEffect(() => {
+    if (!node || mode === 'detail' || mode === 'text') return;
+    let live = true;
+    async function load() {
+      if (mode === 'diff') {
+        const res = leaseId
+          ? await client.getLeaseDiffSummary(leaseId)
+          : workId
+            ? await client.getWorkDiffSummary(workId)
+            : null;
+        if (!res?.ok) throw new Error(res?.error.message ?? '没有可用分支');
+        if (live) setDiffFiles(res.value.files.map((f) => f.path));
+        return;
+      }
+      if (workId) {
+        const result = await client.getWork(workId);
+        if (!result.ok) throw new Error('未找到这份工作记录，查看副本可能未包含步骤详情。');
+        const w = result.value;
+        const list = w.plan.nodes
+          .filter((n) => !step || n.id === step)
+          .map((n) => {
+            const state = w.nodes[n.id];
+            const rid = extractNodeRunId(state);
+            return {
+              label: n.name,
+              ...(rid ? { runId: rid } : {}),
+              artifacts: extractNodeArtifacts(state).map((blob, i) => ({
+                blob,
+                name: `${n.name} · 产物 ${i + 1}`,
+              })),
+            };
+          })
+          .filter((v) => (mode === 'files' ? v.artifacts.length : v.runId));
+        if (live) setChoices(list.reverse());
+        return;
+      }
+      const id =
+        node?.kind === 'run'
+          ? node.runId
+          : node?.kind === 'root' || node?.kind === 'planner'
+            ? makeAssistantNodeRunId(planId, node.id, node.kind === 'root' ? node.id : null)
+            : undefined;
+      if (live && id) setChoices([{ label: node!.title, runId: id, artifacts: [] }]);
+    }
+    void load().catch((e) => {
+      if (live) setError(String(e.message));
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, node, step, mode, workId, leaseId, planId]);
+  useEffect(() => {
+    if (!runId || mode === 'files') return;
+    let live = true;
+    setLoading(true);
+    void client
+      .getRun(runId)
+      .then((r) => {
+        if (!live) return;
+        if (r.ok)
+          setTurns(
+            r.value.turns
+              .filter((t) => t.status === 'completed')
+              .slice()
+              .reverse(),
+          );
+        else setError('未找到原始对话，请确认该会话仍在当前环境中。');
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, runId, mode]);
+  useEffect(() => {
+    if (!m || copy) return;
+    const blob = snap?.kind === 'files' ? snap.items[index]?.blob : fullBlob(m);
+    if (!blob) return;
+    let live = true;
+    setText('');
+    setLoading(true);
+    void client
+      .fetchBlob(blob.sha256)
+      .then((res) => {
+        if (!live) return;
+        if (!res.ok) {
+          setError(res.error.message);
+          return;
+        }
+        try {
+          if (res.value.bytes.slice(0, 4096).includes(0)) throw Error();
+          setText(new TextDecoder('utf8', { fatal: true }).decode(res.value.bytes));
+        } catch {
+          setText('二进制文件，请下载原件查看。');
+        }
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, m, snap, index, copy]);
+  const available = mode === 'image' ? turns.flatMap((t) => t.images ?? []) : (current?.artifacts ?? []);
+  async function save() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      let draft: ExtractedMaterialDraft;
+      if (isText) {
+        if (!text.trim()) throw Error('请输入正文');
+        draft = await customDraft(
+          title.trim() || text.split('\n')[0]?.slice(0, 40) || '文本',
+          { kind: 'text', text },
+          copy ? undefined : source,
+        );
+      } else if (m) draft = m;
+      else if (mode === 'files' || mode === 'image') {
+        const items = [...selected];
+        for (const path of paths
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean)) {
+          const res = await client.extractPlanMaterial(planId, {
+            kind: 'artifact',
+            path,
+            ...(leaseId ? { leaseId } : workId ? { workId } : workspaceId ? { workspaceId } : {}),
+          });
+          if (!res.ok) throw Error(res.error.message);
+          const s = res.value.source;
+          if (s.kind !== 'artifact' || !s.blobRef) throw Error('无法保存文件快照');
+          items.push({ blob: s.blobRef, name: path });
+        }
+        if (mode === 'image' && items.length + files.length > IMAGE_LIMITS.MAX_IMAGES_PER_TURN)
+          throw Error('每组最多 8 张图片');
+        for (const f of files) {
+          if (mode === 'image' && !IMAGE_LIMITS.ALLOWED_MIMES.some((x) => x === f.type))
+            throw Error('仅支持 PNG、JPEG、WebP 或 GIF');
+          if (f.size > IMAGE_LIMITS.MAX_BYTES_PER_IMAGE) throw Error('单个文件不能超过 20 MB');
+          const res = await client.uploadBlob(
+            new Uint8Array(await f.arrayBuffer()),
+            f.type || 'application/octet-stream',
+          );
+          if (!res.ok) throw Error(res.error.message);
+          items.push({ blob: res.value, name: f.name });
+        }
+        if (!items.length) throw Error('请先选择内容');
+        if (
+          mode === 'image' &&
+          items.reduce((n, item) => n + item.blob.size, 0) > IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES
+        )
+          throw Error('图片总大小不能超过 64 MB');
+        draft = await customDraft(title.trim() || items[0]?.name || '素材', { kind: mode, items }, node?.id);
+      } else {
+        if (!node) throw Error('来源节点不可用');
+        const turn = turns[index];
+        if (mode === 'latest' && node.kind === 'work' && !step && node.deliverySummary) {
+          draft = await customDraft(
+            title.trim() || `${node.title} · 交付结论`,
+            { kind: 'text', text: node.deliverySummary },
+            node.id,
+          );
+        } else {
+          if (mode !== 'diff' && (!runId || !turn)) throw Error('暂无已完成轮次');
+          const path = diffFiles[index - 1];
+          const res = await client.extractPlanMaterial(planId, {
+            ...(mode === 'diff'
+              ? {
+                  kind: 'diff' as const,
+                  ...(leaseId ? { leaseId } : workId ? { workId } : {}),
+                  ...(path ? { path } : {}),
+                }
+              : { kind: 'turn' as const, runId: runId!, turnId: turn!.turnId }),
+            planNodeId: node.id,
+            ...(title.trim() ? { title: title.trim() } : {}),
+          });
+          if (!res.ok) throw Error(res.error.message);
+          draft = res.value;
+        }
+      }
+      if (!dialog.current?.open) return;
+      onSave({ ...draft, title: title.trim() || draft.title }, copy ? undefined : m, width);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const heading =
+    m && !copy
+      ? getMaterialKindLabel(m.source.kind)
+      : isText
+        ? '文本'
+        : mode === 'diff'
+          ? '代码改动'
+          : mode === 'image'
+            ? '图片'
+            : mode === 'files'
+              ? '文件'
+              : '对话结论';
+  const image = snap?.kind === 'image' ? snap.items[index] : undefined;
+  const download =
+    snap?.kind === 'files'
+      ? snap.items[index]?.blob
+      : snap?.kind === 'artifact' && m?.source.kind === 'artifact'
+        ? m.source.blobRef
+        : undefined;
+  const canSummary = mode === 'latest' && node?.kind === 'work' && !step && node.deliverySummary;
+  return (
+    <dialog
+      ref={dialog}
+      className="material-dialog"
+      data-mode={mode}
+      aria-label={heading}
+      onCancel={onClose}
+      onKeyDown={(ev) => ev.stopPropagation()}
+      onPaste={(e) => {
+        if (mode === 'image' && e.clipboardData.files.length) {
+          e.preventDefault();
+          setFiles([...files, ...e.clipboardData.files]);
+        }
+      }}
+    >
+      <header>
+        <strong>{heading}</strong>
+        <input
+          placeholder="素材标题"
+          aria-label="素材标题"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+        <button type="button" onClick={onClose}>
+          关闭
+        </button>
+      </header>
+      <section>
+        {node && (
+          <small>
+            来源 · {node.title}
+            {!canSummary && current && current.label !== node.title ? ` / ${current.label}` : ''}
+          </small>
+        )}
+        {snap && 'truncated' in snap && snap.truncated && !fullBlob(m!) && (
+          <small>旧快照只包含已保存的部分内容。</small>
+        )}
+        {source && (
+          <button type="button" onClick={() => onLocate(source)}>
+            定位来源{m?.source.kind === 'turn' ? ` · 第 ${m.source.turnIndex + 1} 轮` : ''}
+          </button>
+        )}
+        {isText ? (
+          <>
+            <button type="button" onClick={() => setPreview(!preview)}>
+              {preview ? '继续编辑' : '预览排版'}
+            </button>
+            {preview ? (
+              <MarkdownView text={text} />
+            ) : (
+              <textarea
+                aria-label="素材正文"
+                placeholder="输入 Markdown 文本"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+            )}
+          </>
+        ) : m ? (
+          <div className="material-preview">
+            {snap?.kind === 'files' && (
+              <nav>
+                <FileTree
+                  items={snap.items.map((a, i) => ({ name: a.name || a.blob.sha256, index: i }))}
+                  selected={index}
+                  select={setIndex}
+                />
+              </nav>
+            )}
+            {snap?.kind === 'image' && (
+              <nav>
+                {snap.items.map((item, i) => (
+                  <button
+                    type="button"
+                    key={`${item.blob.sha256}-${item.name}`}
+                    aria-pressed={index === i}
+                    onClick={() => {
+                      setIndex(i);
+                      setZoom(1);
+                    }}
+                  >
+                    {item.name || `第 ${i + 1} 项`}
+                  </button>
+                ))}
+              </nav>
+            )}
+            {snap?.kind === 'diff' && (
+              <nav>
+                {snap.files.map((f) => (
+                  <button
+                    type="button"
+                    key={f.path}
+                    onClick={() => document.getElementById(`patch-${f.path}`)?.scrollIntoView()}
+                  >
+                    {f.path} +{f.insertions} −{f.deletions}
+                  </button>
+                ))}
+              </nav>
+            )}
+            <article>
+              {download && (
+                <a
+                  href={client.getBlobUrl(download.sha256)}
+                  download={snap?.kind === 'files' ? snap.items[index]?.name : m.title}
+                >
+                  下载原件
+                </a>
+              )}
+              {image ? (
+                <>
+                  <input
+                    type="range"
+                    min=".25"
+                    max="4"
+                    step=".25"
+                    aria-label="缩放图片"
+                    value={zoom}
+                    onChange={(e) => setZoom(Number(e.target.value))}
+                  />
+                  <a href={client.getBlobUrl(image.blob.sha256)} target="_blank" rel="noreferrer">
+                    查看原图
+                  </a>
+                  <img
+                    alt={image.name ?? '图片'}
+                    style={{ width: `${zoom * 100}%`, maxWidth: 'none' }}
+                    src={client.getBlobUrl(image.blob.sha256)}
+                  />
+                </>
+              ) : snap?.kind === 'turn' || snap?.kind === 'text' ? (
+                <MarkdownView text={text} />
+              ) : snap?.kind === 'diff' ? (
+                <pre>
+                  {parseUnifiedDiffRows(text).map((row) => (
+                    <div
+                      key={row.key}
+                      id={row.text.startsWith('### ') ? `patch-${row.text.slice(4)}` : undefined}
+                      className={`mat-${row.kind}`}
+                    >
+                      {row.marker}
+                      {row.text}
+                    </div>
+                  ))}
+                </pre>
+              ) : (
+                <pre>
+                  <code>{highlightFile(text)}</code>
+                </pre>
+              )}
+            </article>
+          </div>
+        ) : (
+          <>
+            {choices.length > 1 && !canSummary && (
+              <select
+                aria-label="选择步骤"
+                value={choice}
+                onChange={(e) => {
+                  setChoice(Number(e.target.value));
+                  setIndex(0);
+                  setTurns([]);
+                  setError('');
+                }}
+              >
+                {choices.map((v, i) => (
+                  <option key={v.runId ?? v.label} value={i}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            {mode === 'turn' || mode === 'latest' ? (
+              canSummary ? (
+                <MarkdownView text={canSummary} />
+              ) : loading ? (
+                '正在加载…'
+              ) : turns.length ? (
+                <select
+                  aria-label="选择轮次"
+                  value={index}
+                  onChange={(e) => setIndex(Number(e.target.value))}
+                >
+                  {turns.map((turn, i) => (
+                    <option key={turn.turnId} value={i}>
+                      第 {turn.index + 1} 轮 · {turn.summary?.slice(0, 80) || turn.model}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                '暂无已完成轮次'
+              )
+            ) : mode === 'diff' ? (
+              <select aria-label="选择改动" value={index} onChange={(e) => setIndex(Number(e.target.value))}>
+                <option value="0">全部改动（{diffFiles.length} 个文件）</option>
+                {diffFiles.map((path, i) => (
+                  <option key={path} value={i + 1}>
+                    {path}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <>
+                <label
+                  className="material-drop"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setFiles([...files, ...e.dataTransfer.files]);
+                  }}
+                >
+                  <strong>{mode === 'image' ? '拖入图片，或直接粘贴' : '将文件拖到这里'}</strong>
+                  <span>{mode === 'image' ? '选择图片' : '选择文件'}</span>
+                  <small>
+                    {mode === 'image' ? '最多 8 张 · 合计不超过 64 MB' : '支持多选 · 单个文件不超过 20 MB'}
+                  </small>
+                  <input
+                    type="file"
+                    aria-label={mode === 'image' ? '选择图片' : '选择文件'}
+                    multiple
+                    accept={mode === 'image' ? 'image/png,image/jpeg,image/webp,image/gif' : undefined}
+                    onChange={(e) => setFiles([...files, ...(e.target.files ?? [])])}
+                  />
+                </label>
+                {files.map((f, i) => (
+                  <button
+                    type="button"
+                    key={`${f.name}-${f.lastModified}`}
+                    onClick={() => setFiles(files.filter((_, j) => i !== j))}
+                  >
+                    {f.name} ×
+                  </button>
+                ))}
+                {mode === 'files' && (
+                  <textarea
+                    className="material-paths"
+                    placeholder="也可填写工作区相对路径，每行一个"
+                    value={paths}
+                    onChange={(e) => setPaths(e.target.value)}
+                  />
+                )}
+                {available.map((a) => (
+                  <label key={`${a.blob.sha256}-${a.name}`}>
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(a)}
+                      onChange={(e) =>
+                        setSelected(e.target.checked ? [...selected, a] : selected.filter((v) => v !== a))
+                      }
+                    />
+                    {a.name || a.blob.sha256.slice(0, 10)} · {a.blob.size} 字节
+                  </label>
+                ))}
+              </>
+            )}
+          </>
+        )}
+      </section>
+      {error && <div role="alert">{error}</div>}
+      <footer>
+        {m && !copy && (
+          <>
+            <label>
+              卡宽{' '}
+              <input
+                type="range"
+                min="220"
+                max="560"
+                value={width}
+                onChange={(e) => setWidth(Number(e.target.value))}
+              />
+            </label>
+            {!image && (
+              <button type="button" onClick={() => void navigator.clipboard.writeText(text)}>
+                复制内容
+              </button>
+            )}
+            {!isText && !image && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCopy(true);
+                  setLoading(false);
+                  setTitle(`副本 · ${title}`);
+                }}
+              >
+                复制为文本
+              </button>
+            )}
+            <button type="button" disabled={busy || loading} onClick={() => onDerive(m)}>
+              基于此素材创建节点
+            </button>
+          </>
+        )}
+        <button className="mat-save" type="button" disabled={busy || loading} onClick={() => void save()}>
+          {busy ? '保存中…' : m && !copy ? '保存' : '放到画布'}
+        </button>
+      </footer>
+    </dialog>
+  );
+}
+
+function highlightFile(text: string) {
+  if (text.length > 150000) return text;
+  const result = [];
+  let pos = 0;
+  for (const m of text.matchAll(
+    /\b(?:class|const|let|function|import|export|return|interface|type|from|async|await|def|true|false|null)\b/g,
+  )) {
+    result.push(
+      text.slice(pos, m.index),
+      <strong className="mat-keyword" key={m.index}>
+        {m[0]}
+      </strong>,
+    );
+    pos = m.index + m[0].length;
+  }
+  result.push(text.slice(pos));
+  return result;
+}
+
+interface FileEntry {
+  name: string;
+  index: number;
+}
+function FileTree({
+  items,
+  selected,
+  select,
+}: {
+  items: FileEntry[];
+  selected: number;
+  select: (index: number) => void;
+}) {
+  const folders = new Map<string, FileEntry[]>();
+  const leaves: FileEntry[] = [];
+  for (const item of items) {
+    const slash = item.name.search(/[\\/]/);
+    if (slash < 0) {
+      leaves.push(item);
+      continue;
+    }
+    const key = item.name.slice(0, slash);
+    const group = folders.get(key) ?? [];
+    group.push({ ...item, name: item.name.slice(slash + 1) });
+    folders.set(key, group);
+  }
+  return (
+    <>
+      {Array.from(folders, ([name, children]) => (
+        <details open key={name}>
+          <summary>{name}</summary>
+          <FileTree items={children} selected={selected} select={select} />
+        </details>
+      ))}
+      {leaves.map((item) => (
+        <button
+          key={item.index}
+          type="button"
+          aria-pressed={selected === item.index}
+          onClick={() => select(item.index)}
+        >
+          {item.name}
+        </button>
+      ))}
+    </>
+  );
+}

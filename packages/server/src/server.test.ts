@@ -1936,6 +1936,9 @@ permission: read_only
     expect(blobRes.status).toBe(201);
     const uploadedBlob = (await blobRes.json()) as { sha256: string };
 
+    const ref = await client1.materialReference(planId, uploadedBlob.sha256);
+    expect(ref.ok && ref.value.path.endsWith(uploadedBlob.sha256)).toBe(true);
+    expect((await client1.materialReference(planId, '0'.repeat(64))).ok).toBe(false);
     const badExtract = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/materials/extract`, {
       method: 'POST',
       headers: {

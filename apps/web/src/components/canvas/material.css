@@ -1,0 +1,215 @@
+.material-dialog button {
+  overflow-wrap: anywhere;
+}
+.material-dialog {
+  width: min(920px, 94vw);
+  height: min(680px, 88vh);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 20px 70px #0003;
+}
+.material-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+.material-dialog::backdrop {
+  background: #10142070;
+}
+.material-dialog header,
+.material-dialog footer {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 16px 20px;
+  flex-wrap: wrap;
+}
+.material-dialog header {
+  border-bottom: 1px solid var(--border);
+}
+.material-dialog footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+}
+.material-dialog header input {
+  min-width: 100px;
+  flex: 1;
+}
+.material-dialog section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.material-dialog :is(button, input:not([type="checkbox"]), textarea, select) {
+  background: var(--surface-inset);
+  color: inherit;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font: inherit;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.material-dialog :is(button:hover, button[aria-pressed="true"]) {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+.material-dialog button.mat-save {
+  background: var(--accent);
+  color: var(--accent-contrast, white);
+}
+.material-dialog textarea {
+  flex: 1;
+  resize: none;
+  line-height: 1.7;
+  min-height: 110px;
+}
+.material-dialog .material-drop {
+  display: grid;
+  place-items: center;
+  gap: 16px;
+  padding: 36px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+}
+.material-dialog [role="alert"],
+.material-dialog .mat-del {
+  color: var(--danger);
+  padding-inline: 16px;
+}
+.material-preview {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 16px;
+}
+.material-preview nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 28%;
+  overflow: auto;
+}
+.material-preview nav button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.material-preview article {
+  overflow: auto;
+  flex: 1;
+  min-width: 0;
+}
+.material-preview pre {
+  line-height: 1.65;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mat-keyword {
+  color: var(--accent);
+}
+.mat-thumb {
+  width: 100%;
+  height: 105px;
+  object-fit: contain;
+}
+.mat-add,
+.material-dialog a {
+  color: var(--accent);
+}
+.bb-material-image,
+.bb-material-files,
+.bb-material-text {
+  border-left: 3px solid var(--accent);
+}
+@media (max-width: 640px) {
+  .material-preview {
+    flex-direction: column;
+  }
+  .material-preview nav {
+    width: 100%;
+    max-height: 25%;
+  }
+  .material-dialog footer {
+    gap: 5px;
+    padding: 8px;
+  }
+  .material-dialog footer label {
+    display: none;
+  }
+}
+
+.material-dialog:not([data-mode="detail"], [data-mode="text"]) {
+  width: min(620px, 94vw);
+  height: fit-content;
+  max-height: 88vh;
+}
+.material-dialog .material-drop {
+  position: relative;
+  gap: 10px;
+  cursor: pointer;
+  background: var(--surface-inset);
+  padding: 24px;
+}
+.material-dialog .material-drop input[type="file"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+.material-dialog .material-drop span {
+  padding: 6px 16px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--accent);
+}
+.material-dialog .material-drop:focus-within,
+.material-dialog .material-drop:hover {
+  border-color: var(--accent);
+}
+.material-dialog small {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.material-preview summary {
+  cursor: pointer;
+  padding: 6px;
+}
+.material-preview details {
+  padding-left: 8px;
+}
+.material-preview nav button {
+  width: 100%;
+}
+.material-dialog select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.material-dialog .material-paths {
+  min-height: 78px;
+  flex: 0 0 82px;
+}
+.material-dialog header strong {
+  white-space: nowrap;
+}
+.bb-material .bb-material-kind-badge {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.bb-material .bb-material-kind-badge svg {
+  width: 14px;
+  height: 14px;
+}
+.material-dialog:not([data-mode="detail"], [data-mode="text"]) section {
+  flex: 0 1 auto;
+}

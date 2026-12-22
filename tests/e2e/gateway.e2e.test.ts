@@ -114,14 +114,14 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     });
     expect(mountAck.ok).toBe(true);
 
-    for (let i = 0; i < 40; i++) {
-      const l = await client.getLease(leaseId);
-      if (l.ok && l.value.status === 'mounted') break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
+    const waitForLease = async (status: 'mounted' | 'released') => {
+      await expect
+        .poll(() => client.getLease(leaseId), { timeout: 15_000, interval: 100 })
+        .toMatchObject({ ok: true, value: { status } });
+    };
+    await waitForLease('mounted');
     const mounted = await client.getLease(leaseId);
-    expect(mounted.ok).toBe(true);
-    if (!mounted.ok || !mounted.value.mount) return;
+    if (!mounted.ok || !mounted.value.mount) throw new Error('Missing mounted worktree');
 
     const wtFile = join(mounted.value.mount.effectiveCwd, 'src', 'hello.txt');
     writeFileSync(wtFile, 'hello v2 from lease\n', 'utf8');
@@ -141,11 +141,7 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     const landRes = await sb.spawnCli(['workspace', 'lease', 'land', leaseId, '--release', '--json']).wait();
     expect(landRes.code).toBe(0);
 
-    for (let i = 0; i < 40; i++) {
-      const l = await client.getLease(leaseId);
-      if (l.ok && l.value.status === 'released') break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
+    await waitForLease('released');
     expect(readFileSync(join(repoDir, 'src', 'hello.txt'), 'utf8')).toBe('hello v2 from lease\n');
 
     client.dispose();

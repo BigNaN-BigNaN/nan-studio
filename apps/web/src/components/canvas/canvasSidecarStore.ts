@@ -291,6 +291,9 @@ export function deleteSidecarItems(
 }
 
 export function getMaterialKindLabel(kind: CanvasMaterialNode['source']['kind']): string {
+  if (kind === 'text') return '文本';
+  if (kind === 'files') return '文件';
+  if (kind === 'image') return '图片';
   if (kind === 'turn') return '轮次结论';
   if (kind === 'artifact') return '产物文件';
   return '代码改动';
@@ -303,24 +306,28 @@ export function formatMaterialSnapshotSummary(material: CanvasMaterialNode, maxC
     return `${s.slice(0, maxChars)}…`;
   };
 
-  if (material.snapshot.kind === 'turn') {
-    const reply = material.snapshot.assistantText.trim();
+  const snap = material.snapshot;
+  if (snap.kind === 'text') return clip(snap.text);
+  if (snap.kind === 'files' || snap.kind === 'image')
+    return clip(snap.items.map((a) => a.name || a.blob.sha256.slice(0, 8)).join('\n'));
+  if (snap.kind === 'turn') {
+    const reply = snap.assistantText.trim();
     if (reply) return clip(reply);
-    const prompt = material.snapshot.userPrompt.trim();
+    const prompt = snap.userPrompt.trim();
     return prompt ? clip(`提问：${prompt}`) : '（空轮次快照）';
   }
 
-  if (material.snapshot.kind === 'artifact') {
-    if (material.snapshot.binary) {
+  if (snap.kind === 'artifact') {
+    if (snap.binary) {
       const mime = material.source.kind === 'artifact' ? material.source.mime : 'application/octet-stream';
       const size = material.source.kind === 'artifact' ? material.source.size : 0;
       return `二进制产物（${mime}，${size} B）`;
     }
-    return material.snapshot.text?.trim() ? clip(material.snapshot.text) : '（空文件快照）';
+    return snap.text?.trim() ? clip(snap.text) : '（空文件快照）';
   }
 
   // diff
-  const { files, totalInsertions, totalDeletions, patch } = material.snapshot;
+  const { files, totalInsertions, totalDeletions, patch } = snap;
   const header = `${files.length} 个文件（+${totalInsertions} / -${totalDeletions}）`;
   if (patch?.trim()) {
     return `${header}\n${clip(patch)}`;

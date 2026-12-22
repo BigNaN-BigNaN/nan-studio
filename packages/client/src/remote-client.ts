@@ -81,6 +81,8 @@ import type {
   WorkspaceBrowseResult,
   WorkspaceId,
   WorkspaceInspectResult,
+  WorkspaceMcpRequest,
+  WorkspaceMcpResult,
   WorkspaceTopology,
   WsClientFrame,
   WsServerFrame,
@@ -509,6 +511,13 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
+  materialReference(planId: PlanId, hash: string): Promise<CommandResult<{ path: string }>> {
+    return this.requestJson(
+      'POST',
+      `/api/plans/${encodeURIComponent(planId)}/materials/reference/${encodeURIComponent(hash)}`,
+      { json: {} },
+    );
+  }
   extractPlanMaterial(
     planId: PlanId,
     req: ExtractMaterialRequest,
@@ -729,6 +738,12 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return this.requestJson('POST', '/api/admin/config-reload');
   }
 
+  workspaceMcp(opts: WorkspaceMcpRequest): Promise<CommandResult<WorkspaceMcpResult>> {
+    return this.requestJson('POST', '/api/workspaces/mcp', {
+      json: opts,
+      map: (raw) => raw as WorkspaceMcpResult,
+    });
+  }
   inspectCliAssetSync(opts: {
     readonly scope: CliAssetSyncScope;
     readonly workspaceId?: WorkspaceId;

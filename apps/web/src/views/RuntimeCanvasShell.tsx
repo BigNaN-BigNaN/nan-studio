@@ -49,6 +49,8 @@ import {
 import type { AnnotationPatch } from '../components/canvas/canvasSidecarStore.js';
 import { estimatePlanNodeDefaultSize } from '../components/canvas/canvasViewModel.js';
 import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
+import { type MaterialAction, MaterialDialog, materialMenu } from '../components/canvas/MaterialDialog.js';
+import { materialImages, prepareMaterialContext } from '../components/canvas/materialContent.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { PlanTopologyCanvas, type SelectedSubflowNode } from '../components/canvas/PlanTopologyCanvas.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
@@ -148,6 +150,24 @@ export function RuntimeCanvasShell() {
     dispatchResult,
     refresh,
   } = useStudio();
+  const [materialAction, setMaterialAction] = useState<MaterialAction | null>(null);
+  useEffect(() => {
+    if (!activePlan || materialAction) return;
+    function paste(e: ClipboardEvent) {
+      if (
+        (e.target as Element)?.closest?.('textarea,input,[contenteditable],dialog,.modal-backdrop') ||
+        document.querySelector('.modal-backdrop,dialog[open]')
+      )
+        return;
+      const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
+      if (files.length) {
+        e.preventDefault();
+        setMaterialAction({ mode: 'image', files });
+      }
+    }
+    document.addEventListener('paste', paste);
+    return () => document.removeEventListener('paste', paste);
+  }, [activePlan, materialAction]);
   const [engineeringStatusOpen, setEngineeringStatusOpen] = useState(false);
 
   const [selectedPlanNodeId, setSelectedPlanNodeId] = useState<string | null>(null);
@@ -240,6 +260,7 @@ export function RuntimeCanvasShell() {
       clientY: number,
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
+    readonly replaceMaterial?: (m: CanvasMaterialNode) => void;
     readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
       readonly x: number;
@@ -272,6 +293,7 @@ export function RuntimeCanvasShell() {
     setManualPositions(loadManualPositions(activePlanId));
     setPlannerDrawerNodeId(null);
     setQuickCreate({ open: false, mode: 'tab', anchorClient: { x: 0, y: 0 } });
+    setMaterialAction(null);
     setSelectedPlanNodeId(null);
     setSelectedSubNode(null);
     setPlanModal(null);
@@ -1112,7 +1134,18 @@ export function RuntimeCanvasShell() {
   const handleExtractMaterial = useCallback(
     async (req: ExtractMaterialRequest): Promise<boolean> => {
       if (!activePlan) return false;
-      const res = await client.extractPlanMaterial(activePlan.id, req);
+      const origin =
+        req.planNodeId ??
+        (convModalState.open ? convModalState.planNodeId : plannerDrawerNodeId) ??
+        activePlan.nodes.find(
+          (n) =>
+            (n.kind === 'work' && 'workId' in req && req.workId && n.workId === req.workId) ||
+            ('leaseId' in req && req.leaseId && 'leaseId' in n && n.leaseId === req.leaseId),
+        )?.id;
+      const res = await client.extractPlanMaterial(activePlan.id, {
+        ...req,
+        ...(origin ? { planNodeId: origin } : {}),
+      });
       if (!res.ok) {
         setCanvasOpError({ message: res.error.message || '摘取素材失败', code: res.error.code });
         return false;
@@ -1124,7 +1157,7 @@ export function RuntimeCanvasShell() {
       }
       return true;
     },
-    [activePlan, client],
+    [activePlan, client, convModalState.open, convModalState.planNodeId, plannerDrawerNodeId],
   );
 
   const openQuickCreateMultiselect = useCallback(
@@ -1243,6 +1276,22 @@ export function RuntimeCanvasShell() {
       const isMultiselect = quickCreate.mode === 'multiselect';
       const srcNodes = quickCreate.selectedNodes ?? [];
       const srcMaterials = quickCreate.selectedMaterials ?? [];
+      let context = quickCreate.contextPreviewText ?? '';
+      if (srcMaterials.length) {
+        try {
+          const materialRefs = await prepareMaterialContext(client, activePlan.id, srcMaterials);
+          context = buildDerivedNodeContextPrompt({
+            selectedMaterials: srcMaterials,
+            selectedNodes: srcNodes,
+            workStatesById: mergedWorkStatesById,
+            materialRefs,
+          });
+        } catch (e) {
+          setCanvasOpError({ message: e instanceof Error ? e.message : '无法读取完整素材' });
+          return;
+        }
+      }
+      const images = [...materialImages(srcMaterials), ...('images' in payload ? payload.images : [])];
       const sourceRefs =
         isMultiselect && (srcNodes.length > 0 || srcMaterials.length > 0)
           ? {
@@ -1273,7 +1322,7 @@ export function RuntimeCanvasShell() {
           : rawDesiredPos;
 
       if (payload.kind === 'assistant') {
-        const mergedGoal = combineContextAndPrompt(quickCreate.contextPreviewText ?? '', payload.prompt);
+        const mergedGoal = combineContextAndPrompt(context, payload.prompt);
         const ok = await runPlanCommand(
           {
             type: 'plan.branch_add',
@@ -1284,7 +1333,7 @@ export function RuntimeCanvasShell() {
             draft: false,
             ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
             ...(sourceRefs ? { sourceRefs } : {}),
-            ...(payload.images.length > 0 ? { images: payload.images } : {}),
+            ...(images.length > 0 ? { images } : {}),
           },
           { desiredPos },
         );
@@ -1301,9 +1350,7 @@ export function RuntimeCanvasShell() {
           quickCreate.selectedNodes?.[0]?.title ??
           payload.agentLabel;
         const cleanTitle = payload.prompt.replace(/\s+/g, ' ').trim().slice(0, 22) || fallbackTitle;
-        const mergedGoal = isMultiselect
-          ? combineContextAndPrompt(quickCreate.contextPreviewText ?? '', payload.prompt)
-          : payload.prompt;
+        const mergedGoal = isMultiselect ? combineContextAndPrompt(context, payload.prompt) : payload.prompt;
         const ok = await runPlanCommand(
           {
             type: 'plan.branch_add',
@@ -1315,7 +1362,7 @@ export function RuntimeCanvasShell() {
             draft: false,
             ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
             ...(sourceRefs ? { sourceRefs } : {}),
-            ...(payload.images.length > 0 ? { images: payload.images } : {}),
+            ...(images.length > 0 ? { images } : {}),
           },
           { desiredPos },
         );
@@ -1427,6 +1474,8 @@ export function RuntimeCanvasShell() {
     [
       activePlan,
       defaultMountWorkspace?.worktree?.defaultBaseBranch,
+      client,
+      mergedWorkStatesById,
       quickCreate,
       quickCreateBranchDefaults.canvasActiveBranches,
       forkSources,
@@ -1499,7 +1548,7 @@ export function RuntimeCanvasShell() {
 
   // Keyboard shortcuts when no modal is open: Delete/Backspace deletes selected draft node; Escape clears selection
   useEffect(() => {
-    if (planModal || convModalState.open || createModalOpen || runFlowModal.open) return;
+    if (materialAction || planModal || convModalState.open || createModalOpen || runFlowModal.open) return;
     const onKey = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
       if (
@@ -1545,6 +1594,7 @@ export function RuntimeCanvasShell() {
   }, [
     activePlan,
     planModal,
+    materialAction,
     convModalState.open,
     createModalOpen,
     runPlanCommand,
@@ -1555,6 +1605,16 @@ export function RuntimeCanvasShell() {
   useRegisterContextMenuProvider('runtime-canvas', (req) => {
     if (!activePlan) return null;
 
+    if (req.selectedText.trim() && !req.isEditable && req.target.kind === 'chat-turn') {
+      return [
+        {
+          kind: 'item',
+          id: 'selection-to-material',
+          label: '将选中文字切出为素材',
+          onSelect: () => setMaterialAction({ mode: 'text', initialText: req.selectedText }),
+        },
+      ];
+    }
     if (req.target.kind === 'plan-pane') {
       const cx = req.clientX ?? window.innerWidth * 0.42;
       const cy = req.clientY ?? window.innerHeight * 0.42;
@@ -1565,6 +1625,7 @@ export function RuntimeCanvasShell() {
           label: '在此处新建对话节点',
           onSelect: () => openQuickCreateDetached(cx, cy),
         },
+        materialMenu(setMaterialAction, { anchor: { x: cx, y: cy } }),
         {
           kind: 'submenu',
           id: 'plan-pane-sys-cmds',
@@ -1705,6 +1766,8 @@ export function RuntimeCanvasShell() {
         },
       ];
 
+      if (['planner', 'root', 'run', 'work', 'branch_fork'].includes(node.kind))
+        items.push(materialMenu(setMaterialAction, { node }));
       if (node.kind === 'planner') {
         items.push({
           kind: 'item',
@@ -1945,6 +2008,8 @@ export function RuntimeCanvasShell() {
           },
         },
       ];
+      const parent = activePlan.nodes.find((n) => n.id === planNodeId);
+      if (parent) items.push(materialMenu(setMaterialAction, { node: parent, step: nodeId }));
       if (planNode?.kind === 'gate' && runtimeNode?.status === 'awaiting' && ws) {
         items.push({
           kind: 'item',
@@ -2008,7 +2073,88 @@ export function RuntimeCanvasShell() {
   }
 
   return (
-    <div className="canvas-shell-unified" data-testid="runtime-canvas-shell">
+    <div
+      className="canvas-shell-unified"
+      data-testid="runtime-canvas-shell"
+      role="application"
+      aria-label="规划画布"
+      onDragOver={(e) => {
+        if (!materialAction && e.dataTransfer.types.includes('Files')) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (materialAction || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        const files = Array.from(e.dataTransfer.files);
+        setMaterialAction({
+          mode: files.every((f) => f.type.startsWith('image/')) ? 'image' : 'files',
+          files,
+          anchor: { x: e.clientX, y: e.clientY },
+        });
+      }}
+    >
+      {materialAction && (
+        <MaterialDialog
+          key={activePlan.id}
+          planId={activePlan.id}
+          workspaceId={defaultWorkspaceId}
+          action={materialAction}
+          onClose={() => setMaterialAction(null)}
+          onLocate={(id) => {
+            setMaterialAction(null);
+            const src = materialAction.material?.source;
+            const parent = activePlan.nodes.find((n) => n.id === id);
+            if (!parent) {
+              setCanvasOpError({ message: '来源已移除，素材快照仍可使用' });
+              return;
+            }
+            if (src?.kind === 'turn' && parent.kind === 'work') {
+              setConvModalState({
+                open: true,
+                planNodeId: parent.id,
+                directRunId: src.runId,
+                initialTab: 'conversation',
+              });
+            } else handleDoubleClickPlanNode(asPlanNodeId(id));
+            if (src?.kind === 'turn') {
+              const focus = () => {
+                const button = document.querySelector(
+                  `[data-testid="conv-copy-turn-${CSS.escape(src.turnId)}"]`,
+                );
+                if (!button) return false;
+                button.closest('.ns-conv-assistant')?.scrollIntoView({ block: 'center' });
+                return true;
+              };
+              const observer = new MutationObserver(() => {
+                if (focus()) observer.disconnect();
+              });
+              observer.observe(document.body, { childList: true, subtree: true });
+              window.setTimeout(() => observer.disconnect(), 3000);
+            }
+          }}
+          onDerive={(m) => {
+            setMaterialAction(null);
+            openQuickCreateMultiselect([], [m], { x: window.innerWidth / 2, y: window.innerHeight / 2 });
+          }}
+          onSave={(draft, original, width) => {
+            const api = canvasActionsRef.current;
+            if (original) {
+              api?.replaceMaterial?.({
+                ...original,
+                ...draft,
+                createdAtMs: original.createdAtMs,
+                width: width ?? original.width,
+              });
+            } else {
+              const anchor = draft.source.planNodeId
+                ? api?.screenPosForNodeRight?.(draft.source.planNodeId)
+                : materialAction.anchor;
+              if (!api?.addExtractedMaterial?.(draft, anchor)) throw Error('画布尚未就绪');
+            }
+            setMaterialAction(null);
+          }}
+        />
+      )}
+
       {/* Header strip */}
       <header className="stage-header-bar plan-header" data-testid="plan-header">
         <div className="row plan-header-info">
@@ -2223,6 +2369,7 @@ export function RuntimeCanvasShell() {
               onSelectNode={handleSelectCanvasNode}
               onSelectSubNode={handleSelectSubNode}
               onDoubleClickPlanNode={handleDoubleClickPlanNode}
+              onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
               onDoubleClickSubNode={handleDoubleClickSubNode}
               onApproveSubGate={handleApproveSubGate}
               onRejectSubGate={handleRejectSubGate}

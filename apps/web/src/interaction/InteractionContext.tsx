@@ -507,8 +507,9 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
         }
       }
 
-      // 5. Global footer
-      if (!authRequiredRef.current) {
+      // Keep canvas menus local, including nested nodes, annotations and edges.
+      const inCanvas = targetEl?.closest('[data-cm-type="plan-pane"], [data-cm-type="flow-pane"]');
+      if (!authRequiredRef.current && !inCanvas) {
         items.push(
           {
             kind: 'item',
@@ -598,7 +599,10 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
       }
 
       const finalItems = dedupeSeparators(items);
-      if (finalItems.length === 0) return;
+      if (finalItems.length === 0) {
+        setContextMenu(null);
+        return;
+      }
 
       setPalette((prev) => (prev.open ? { ...prev, open: false } : prev));
       setContextMenu({
@@ -733,7 +737,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
 
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
-      if (recordingShortcutRef.current) return;
+      if (recordingShortcutRef.current || document.querySelector('dialog[open]')) return;
 
       if (ev.key === 'Shift' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         if (!ev.repeat) {

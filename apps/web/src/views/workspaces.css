@@ -1,0 +1,241 @@
+.ws-browser {
+  display: grid;
+  grid-template-columns: clamp(210px, 21%, 285px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.ws-list,
+.ws-detail,
+.ws-mcp,
+.ws-add,
+.ws-drawer section {
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ws-list {
+  gap: 8px;
+  padding: 12px;
+}
+.ws-list > span {
+  font-size: 12px;
+  padding: 10px 6px 2px;
+}
+.ws-list > button,
+.ws-name {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: 5px;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 12px;
+  white-space: normal;
+  height: auto;
+}
+.ws-list > button[aria-pressed="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+.ws-between,
+.ws-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ws-summary {
+  padding: 18px 14px;
+  height: auto;
+  background: var(--surface-2);
+  margin-top: 6px;
+}
+.ws-summary span {
+  color: var(--text-secondary);
+}
+.ws-detail {
+  padding: 24px;
+}
+.ws-tabs,
+.ws-segment {
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+  overflow: auto;
+}
+.ws-tabs {
+  border-bottom: 1px solid var(--border);
+  margin: 10px 0 14px;
+}
+.ws-tabs button,
+.ws-segment button {
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  white-space: nowrap;
+  padding: 10px 12px;
+  height: auto;
+}
+.ws-tabs button {
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.ws-tabs button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.ws-segment {
+  background: var(--surface-inset);
+  border-radius: 8px;
+  padding: 4px;
+  align-self: flex-start;
+}
+.ws-segment button[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.ws-table {
+  overflow: auto;
+}
+.ws-line {
+  display: grid;
+  grid-template-columns: minmax(155px, 2fr) 1.3fr 1fr 1fr 54px;
+  align-items: center;
+  min-width: 560px;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  padding: 4px 2px;
+  font-size: 13px;
+}
+.ws-name {
+  padding: 1px 0;
+  gap: 1px;
+  line-height: 1.35;
+  min-width: 0;
+}
+.ws-switch {
+  width: 34px;
+  height: 20px;
+  background: var(--muted);
+  padding: 3px;
+  border: none;
+  border-radius: 14px;
+  display: flex;
+}
+.ws-switch::after {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: var(--surface-inset);
+  border-radius: 50%;
+}
+.ws-switch[aria-checked="true"] {
+  background: var(--accent);
+  justify-content: flex-end;
+}
+.ws-add {
+  width: min(620px, 100%);
+  max-height: 88vh;
+  overflow: auto;
+}
+.ws-drawer {
+  justify-content: flex-end;
+  padding: 0;
+}
+.ws-drawer section {
+  height: 100%;
+  width: min(420px, 100%);
+  overflow: auto;
+  padding: 22px;
+}
+@media (max-width: 850px) {
+  .ws-browser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ws-list {
+    max-height: 210px;
+    overflow: auto;
+  }
+  .ws-detail {
+    padding: 14px;
+  }
+}
+
+.ws-mcp {
+  gap: 6px;
+  font-size: 13px;
+}
+.ws-mcp .ws-tabs {
+  margin: 0;
+}
+.ws-mcp .ws-tabs button {
+  padding: 8px;
+}
+.ws-mcp > .notice-banner {
+  padding: 6px 10px;
+}
+
+.ws-detail > .col > .row {
+  flex-wrap: wrap;
+}
+.ws-detail .ws-switch:disabled {
+  opacity: 0.45;
+}
+.ws-list > button strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ws-mcp > .ws-between > .row {
+  flex-wrap: wrap;
+}
+
+.ws-detail > .col > .row > .row {
+  flex-wrap: wrap;
+}
+
+.ws-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #939ba8;
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+.ws-dot[data-state="ok"] {
+  background: #26ad70;
+}
+.ws-dot[data-state="auth"] {
+  background: #e4ac16;
+}
+.ws-name small {
+  padding-left: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-login {
+  justify-self: start;
+  color: var(--accent);
+  padding: 2px 9px;
+  font-size: 12px;
+  height: 25px;
+}
+.ws-mcp .ws-segment button,
+.ws-mcp .ws-tabs button {
+  padding: 5px 10px;
+}
+.ws-detail .ws-mcp .ws-switch {
+  width: 30px;
+  height: 18px;
+}
+.ws-mcp .ws-switch::after {
+  width: 12px;
+  height: 12px;
+}
+.ws-detail .ws-mcp > .muted {
+  font-size: 12px;
+}

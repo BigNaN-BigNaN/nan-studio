@@ -16,11 +16,33 @@ on:
           - beta
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag version ($TAG_VER) does not match package.json version ($PKG_VER)"
+            exit 1
+          fi
+
+  verify:
+    needs: version
+    uses: ./.github/workflows/full-suite.yml
+
   publish:
+    needs: verify
+    permissions:
+      contents: write
+      id-token: write
     name: Build, Smoke Test & Publish to npm
     runs-on: ubuntu-latest
     steps:
@@ -38,17 +60,6 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Verify tag matches package.json version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          PKG_VER="$(node -p "require('./package.json').version")"
-          if [ "$TAG_VER" != "$PKG_VER" ]; then
-            echo "Tag version ($TAG_VER) does not match package.json version ($PKG_VER)"
-            exit 1
-          fi
 
       - name: Run release preflight (check + build + npm pack smoke)
         run: pnpm release:preflight

@@ -10,14 +10,22 @@
     }
   },
   "dependencies": {
-    "@nan-studio/protocol": "workspace:*",
     "@nan-studio/core": "workspace:*",
     "@nan-studio/engine": "workspace:*",
-    "@nan-studio/sys-ops": "workspace:*",
     "@nan-studio/native-loop": "workspace:*",
+    "@nan-studio/protocol": "workspace:*",
+    "@nan-studio/sys-ops": "workspace:*",
+    "cross-spawn": "^8.0.0",
+    "jsonc-parser": "^3.3.1",
+    "smol-toml": "^1.9.1",
+    "which": "^7.0.0",
     "yaml": "^2.7.1"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
+    "@types/which": "^3.0.5"
   }
 }

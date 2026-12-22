@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { defineConfig } from 'tsdown';
 
 const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
@@ -17,8 +18,13 @@ const shared = {
   outDir: 'dist',
   clean: false,
   dts: false,
-  noExternal: [/^@nan-studio\//, 'yaml', 'zod', 'ws'],
+  noExternal: [/^@nan-studio\//, 'yaml', 'zod', 'ws', 'cross-spawn', 'which', 'smol-toml', 'jsonc-parser'],
   external: ['node:sqlite'],
+  alias: {
+    'jsonc-parser': createRequire(import.meta.url).resolve('jsonc-parser/lib/esm/main.js', {
+      paths: ['./packages/runtime'],
+    }),
+  },
   inputOptions: {
     transform: {
       define: {

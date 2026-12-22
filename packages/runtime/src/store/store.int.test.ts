@@ -183,13 +183,18 @@ describe('runtime persistence & recovery (T2)', () => {
     db.close();
   });
 
-  it('guards non-prod channel home against prod home with case-insensitivity (AC-I5)', async () => {
+  it('guards prod home and descendants, including Windows case variants (AC-I5)', async () => {
     const { resolveStudioHome } = await import('../channels/home.js');
     const { homedir } = await import('node:os');
     const prod = join(homedir(), '.ns');
-    const devRes = resolveStudioHome({}, 'dev', prod.toUpperCase());
-    expect(devRes.ok).toBe(false);
-    if (!devRes.ok) expect(devRes.error.code).toBe('HOME_FORBIDDEN');
+    const candidates = [prod, join(prod, 'nested')];
+    if (process.platform === 'win32') candidates.push(prod.toUpperCase());
+    for (const candidate of candidates) {
+      expect(resolveStudioHome({}, 'dev', candidate)).toMatchObject({
+        ok: false,
+        error: { code: 'HOME_FORBIDDEN' },
+      });
+    }
     const testMissing = resolveStudioHome({}, 'test');
     expect(testMissing.ok).toBe(false);
     if (!testMissing.ok) expect(testMissing.error.code).toBe('HOME_REQUIRED');

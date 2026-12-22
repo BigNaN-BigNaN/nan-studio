@@ -190,7 +190,7 @@ function extractNodeSummary(nodeState: NodeState | undefined): string | undefine
   return undefined;
 }
 
-function extractNodeArtifacts(nodeState: NodeState | undefined): readonly BlobRef[] {
+export function extractNodeArtifacts(nodeState: NodeState | undefined): readonly BlobRef[] {
   if (!nodeState) return [];
   if (nodeState.status === 'completed' && nodeState.output?.artifacts?.length) {
     return nodeState.output.artifacts;

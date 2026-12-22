@@ -384,8 +384,12 @@ const diffSummaryFileSchema = z
 
 const snapshotHashSchema = z.string().regex(/^[a-f0-9]{16,128}$/i, 'Invalid snapshotHash');
 
+const customSource = { snapshotHash: snapshotHashSchema, planNodeId: z.string().min(1).optional() };
 export const canvasMaterialSourceSchema = z
   .discriminatedUnion('kind', [
+    z.object({ ...customSource, kind: z.literal('text') }),
+    z.object({ ...customSource, kind: z.literal('files') }),
+    z.object({ ...customSource, kind: z.literal('image') }),
     z.object({
       kind: z.literal('turn'),
       runId: z.string().min(1),
@@ -423,6 +427,14 @@ export const canvasMaterialSourceSchema = z
   ])
   .transform((v): CanvasMaterialSource => {
     switch (v.kind) {
+      case 'files':
+      case 'image':
+      case 'text':
+        return {
+          kind: v.kind,
+          snapshotHash: v.snapshotHash,
+          ...(v.planNodeId ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+        };
       case 'turn':
         return {
           kind: 'turn',
@@ -465,10 +477,14 @@ export const canvasMaterialSourceSchema = z
 
 export const canvasMaterialSnapshotSchema = z
   .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('text'), text: z.string().min(1) }),
+    z.object({ kind: z.literal('files'), items: z.array(attachmentSchema).min(1) }),
+    z.object({ kind: z.literal('image'), items: z.array(attachmentSchema).min(1).max(8) }),
     z.object({
       kind: z.literal('turn'),
       userPrompt: z.string(),
       assistantText: z.string(),
+      fullContent: blobRefSchema.optional(),
       partCount: z.number().int().nonnegative(),
       truncated: z.boolean(),
     }),
@@ -482,6 +498,7 @@ export const canvasMaterialSnapshotSchema = z
       kind: z.literal('diff'),
       files: z.array(diffSummaryFileSchema).readonly(),
       patch: z.string().optional(),
+      fullContent: blobRefSchema.optional(),
       totalInsertions: z.number().int().nonnegative(),
       totalDeletions: z.number().int().nonnegative(),
       truncated: z.boolean(),
@@ -489,8 +506,23 @@ export const canvasMaterialSnapshotSchema = z
   ])
   .transform((v): CanvasMaterialSnapshot => {
     switch (v.kind) {
-      case 'turn':
+      case 'image':
+      case 'files':
+        return {
+          kind: v.kind,
+          items: v.items.map(({ blob, name }) => ({ blob, ...(name ? { name } : {}) })),
+        };
+      case 'text':
         return v;
+      case 'turn':
+        return {
+          kind: v.kind,
+          userPrompt: v.userPrompt,
+          assistantText: v.assistantText,
+          partCount: v.partCount,
+          truncated: v.truncated,
+          ...(v.fullContent ? { fullContent: v.fullContent } : {}),
+        };
       case 'artifact':
         return {
           kind: 'artifact',
@@ -502,6 +534,7 @@ export const canvasMaterialSnapshotSchema = z
         return {
           kind: 'diff',
           files: v.files,
+          ...(v.fullContent ? { fullContent: v.fullContent } : {}),
           ...(v.patch !== undefined ? { patch: v.patch } : {}),
           totalInsertions: v.totalInsertions,
           totalDeletions: v.totalDeletions,
@@ -768,3 +801,14 @@ assertTypeEqual<Equal<z.infer<typeof blobRefSchema>, import('@nan-studio/protoco
 assertTypeEqual<Equal<z.infer<typeof jsonValueSchema>, import('@nan-studio/protocol').JsonValue>>();
 assertTypeEqual<Equal<z.infer<typeof planCanvasSidecarStateSchema>, PlanCanvasSidecarState>>();
 assertTypeEqual<Equal<z.infer<typeof extractMaterialRequestSchema>, ExtractMaterialRequest>>();
+
+export const workspaceMcpSchema = z.object({
+  workspaceId: z.string().min(1),
+  engine: z.enum(['codex', 'cursor', 'agy', 'codebuddy']),
+  action: z.enum(['read', 'check', 'toggle', 'save', 'remove', 'tools', 'login']),
+  scope: z.enum(['workspace', 'user']),
+  name: z.string().max(256),
+  revision: z.string().optional(),
+  endpoint: z.string().max(2048).optional(),
+  enabled: z.boolean().optional(),
+});

@@ -325,6 +325,11 @@ describe('MaterialExtractionService', () => {
       });
     }
 
+    const group = await svc.extract({ kind: 'diff', workId: work.id });
+    expect(group).toMatchObject({
+      ok: true,
+      value: { snapshot: { patch: expect.stringContaining('+export const x = 1;') } },
+    });
     const emptyRes = await svc.extract({
       kind: 'diff',
       workId: emptyWork.id,

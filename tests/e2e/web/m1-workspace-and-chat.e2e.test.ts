@@ -64,13 +64,20 @@ afterAll(async () => {
 });
 
 describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, multi-turn chat, ask & engine probe', () => {
-  it('completes full M1 Chinese Web journey without touching prod or defaulting to Canvas', async () => {
+  it('[WS-M04] completes full M1 Chinese Web journey without touching prod or defaulting to Canvas', async () => {
     const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
     sandboxes.push(sb);
     const mockLlm = await sb.startMockOpenAiServer();
     const plainDir = sb.createPlainDir('my-plain-workspace', { 'hello.txt': 'world\n' });
 
-    const srv = sb.spawnServer({ env: { OPENAI_API_KEY: 'sk-web-m1' } });
+    const srv = sb.spawnServer({
+      env: {
+        OPENAI_API_KEY: 'sk-web-m1',
+        CODEX_HOME: join(sb.home, 'codex'),
+        HOME: sb.home,
+        USERPROFILE: sb.home,
+      },
+    });
     const info = await waitForServer(sb.home);
     const baseUrl = `http://${info.host}:${info.port}`;
     const client = new RemoteStudioClient({ baseUrl, token: info.token });
@@ -140,6 +147,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       }
       await route.continue();
     });
+    await page.getByRole('button', { name: /添加工作区/ }).click();
     await page.getByTestId('workspace-pick-dir-btn').click();
     await page.getByTestId('dir-picker-modal').waitFor({ state: 'visible' });
     await page.getByTestId('dir-picker-choose-my-plain-workspace').click();
@@ -154,6 +162,79 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     const wsCardText = await page.getByTestId('workspace-card-my-plain-workspace').textContent();
     expect(wsCardText).toContain('.ns 已就绪');
     expect(wsCardText).toContain('核心项目');
+    const panel = page.getByTestId('workspaces-view');
+    const engines: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/workspaces/mcp')) engines.push(request.postDataJSON().engine);
+    });
+    await panel.getByRole('button', { name: 'MCP 连接', exact: true }).click();
+    await panel.getByText('没有匹配的 MCP 服务').waitFor();
+    expect([...new Set(engines)]).toEqual(['codex']);
+    await panel.getByRole('button', { name: /添加 MCP/ }).click();
+    await panel.getByPlaceholder('服务名称').fill('sample');
+    await panel.getByPlaceholder('https://example.com/mcp').fill('https://example.invalid/mcp');
+    page.once('dialog', (dialog) => void dialog.accept());
+    await panel.getByRole('button', { name: '确认写入' }).click();
+    const toggle = panel.getByRole('switch', { name: 'sample' });
+    await toggle.waitFor();
+    // Keep the test independent of installed CLIs, OAuth providers and real service endpoints.
+    let authorized = false;
+    let checks = 0;
+    const mockMcp = async (route: import('playwright').Route) => {
+      const { action } = route.request().postDataJSON();
+      if (action === 'login') authorized = true;
+      if (action === 'check' && ++checks === 2) {
+        await route.fulfill({
+          status: 500,
+          json: { error: { code: 'INTERNAL_ERROR', message: '模拟离线' } },
+        });
+        return;
+      }
+      const layer = { enabled: true, target: 'https://example.invalid' };
+      await route.fulfill({
+        json: {
+          installed: true,
+          revision: 'mock-v1',
+          workspacePath: 'project',
+          userPath: 'user',
+          warning: '',
+          rows: [
+            {
+              name: 'sample',
+              workspace: layer,
+              user: null,
+              effective: layer,
+              tools: [],
+              connection: action !== 'check' ? '未检测' : authorized ? '已连接' : '待认证',
+              auth: action !== 'check' ? '未知' : authorized ? '已授权' : '待认证',
+            },
+          ],
+        },
+      });
+    };
+    await page.route('**/api/workspaces/mcp', mockMcp);
+    for (let visit = 0; visit < 2; visit++) {
+      await panel.getByRole('button', { name: '概览', exact: true }).click();
+      await panel
+        .locator('nav')
+        .getByRole('button', { name: /MCP 连接/ })
+        .click();
+      await panel.locator('.ws-dot[data-state="auth"]').waitFor();
+      await expect.poll(() => checks).toBe(visit + 1);
+    }
+    await panel.getByRole('button', { name: '去认证' }).click();
+    await panel.locator('.ws-dot[data-state="ok"]').waitFor();
+    expect(checks).toBe(3);
+    await page.unroute('**/api/workspaces/mcp', mockMcp);
+    await panel.getByRole('button', { name: '刷新配置' }).click();
+    await panel.locator('.ws-dot[data-state="idle"]').waitFor();
+
+    await toggle.click();
+    await panel.getByText('已关闭', { exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Cursor', exact: true }).click();
+    await panel.getByText('没有匹配的 MCP 服务').waitFor();
+    expect([...new Set(engines)]).toEqual(['codex', 'cursor']);
+    await panel.getByRole('button', { name: '概览', exact: true }).click();
     expect(await page.getByTestId('topbar-workspace-btn').textContent()).toContain('核心项目');
     expect(await page.getByTestId('studio-statusbar').textContent()).toContain('核心项目');
     expect(existsSync(join(plainDir, '.ns', 'README.md'))).toBe(true);

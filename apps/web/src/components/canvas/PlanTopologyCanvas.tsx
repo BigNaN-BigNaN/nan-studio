@@ -141,6 +141,7 @@ export interface PlanTopologyCanvasProps {
   readonly onSelectNode: (nodeId: string | null) => void;
   readonly onSelectSubNode?: (sel: SelectedSubflowNode | null) => void;
   readonly onDoubleClickPlanNode?: (nodeId: PlanNodeId) => void;
+  readonly onMaterialOpen?: (m: CanvasMaterialNode) => void;
   readonly onDoubleClickSubNode?: (sel: SelectedSubflowNode) => void;
   readonly onApproveSubGate?: (workId: WorkId, nodeId: string, attempt: number) => void | Promise<void>;
   readonly onRejectSubGate?: (
@@ -193,6 +194,7 @@ export interface PlanTopologyCanvasProps {
       clientY: number,
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
+    readonly replaceMaterial?: (m: CanvasMaterialNode) => void;
     readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
       readonly x: number;
@@ -635,7 +637,15 @@ function CanvasNodeSecondLine({ meta }: { readonly meta: NodeSecondLineMeta }) {
   );
 }
 
-function StagePreview({ flow, nodeId }: { flow: CompactStageFlowModel; nodeId: string }) {
+function StagePreview({
+  flow,
+  nodeId,
+  workId,
+}: {
+  flow: CompactStageFlowModel;
+  nodeId: string;
+  workId: string | undefined;
+}) {
   const [history, setHistory] = useState(false);
   const items = history ? [...flow.historyItems, ...flow.activeItems] : flow.activeItems;
   const labels = {
@@ -673,7 +683,14 @@ function StagePreview({ flow, nodeId }: { flow: CompactStageFlowModel; nodeId: s
           <div>
             {item.kind === 'parallel' && <small className="muted">并行 · {item.branches.length} 项</small>}
             {(item.kind === 'step' ? [item.step] : item.branches).map((step) => (
-              <div className="canvas-stage-step" key={step.id}>
+              <div
+                className="canvas-stage-step"
+                data-cm-type="plan-subnode"
+                data-cm-plan-node-id={nodeId}
+                data-cm-work-id={workId}
+                data-cm-node-id={step.id}
+                key={step.id}
+              >
                 <span>{step.label}</span>
                 <small data-state={step.status}>{labels[step.status]}</small>
               </div>
@@ -1129,7 +1146,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </div>
         </div>
 
-        {stages && stagesOpen && <StagePreview flow={stages} nodeId={node.id} />}
+        {stages && stagesOpen && (
+          <StagePreview
+            flow={stages}
+            nodeId={node.id}
+            workId={node.kind === 'work' ? node.workId : undefined}
+          />
+        )}
         {!isCardCollapsed && !isExpanded && effectiveMergeStatus === 'conflict' && effectiveMergeError && (
           <div className="plan-node-error-hint" title={effectiveMergeError}>
             {effectiveMergeError}
@@ -2058,6 +2081,7 @@ export function PlanTopologyCanvas({
   onSelectNode,
   onSelectSubNode,
   onDoubleClickPlanNode,
+  onMaterialOpen,
   onDoubleClickSubNode,
   onApproveSubGate,
   onRejectSubGate,
@@ -3051,6 +3075,20 @@ export function PlanTopologyCanvas({
         }
       }
 
+      for (const m of sidecar.materials) {
+        const src = m.source.planNodeId;
+        if (src && visibleRectsById.has(src))
+          nextEdges.push({
+            id: `origin-${m.id}`,
+            source: src,
+            target: m.id,
+            sourceHandle: 'out',
+            targetHandle: 'in',
+            type: 'default',
+            selectable: false,
+            style: { stroke: 'var(--accent)', strokeDasharray: '2 5', strokeWidth: 1.5 },
+          });
+      }
       return { nextNodes: [...planNodesOut, ...materialNodesOut, ...subNodesOut], nextEdges };
     },
     [
@@ -3379,6 +3417,14 @@ export function PlanTopologyCanvas({
         const screen = rfRef.current?.flowToScreenPosition({ x: pos.x + 280, y: pos.y });
         return screen ?? { x: window.innerWidth * 0.45, y: window.innerHeight * 0.38 };
       },
+      replaceMaterial: (material) =>
+        updateSidecar(
+          (prev) => ({
+            ...prev,
+            materials: prev.materials.map((m) => (m.id === material.id ? material : m)),
+          }),
+          true,
+        ),
       getMaterialById: (materialId: string) => sidecarRef.current.materials.find((m) => m.id === materialId),
       findFreePositionNear: (desired) => {
         const prevSidecar = sidecarRef.current;
@@ -3612,6 +3658,7 @@ export function PlanTopologyCanvas({
   useEffect(() => {
     if (!onRequestTabCreate || !selectedNodeId) return;
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (document.querySelector('dialog.material-dialog[open]')) return;
       if (ev.key !== 'Tab' || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const target = ev.target as HTMLElement | null;
       if (
@@ -3862,6 +3909,7 @@ export function PlanTopologyCanvas({
               return;
             }
             if (node.data.kindTag === 'bbMaterial') {
+              onMaterialOpen?.(node.data.material);
               return;
             }
             if (node.data.kindTag === 'subflowNode') {

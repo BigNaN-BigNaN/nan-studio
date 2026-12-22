@@ -66,6 +66,7 @@ import {
   type ReviewService,
   type SqliteEventStore,
   scanCliAssets,
+  workspaceMcp,
 } from '@nan-studio/runtime';
 import type { AuthManager, AuthSubject } from './auth.js';
 import { type HubFederationService, httpStatusFromResult, readLocalTranscript } from './federation/index.js';
@@ -102,6 +103,7 @@ import {
   validateConfigBodySchema,
   workspaceActiveBodySchema,
   workspaceInspectBodySchema,
+  workspaceMcpSchema,
   workspaceRegisterBodySchema,
 } from './schema/index.js';
 
@@ -888,6 +890,32 @@ export class StudioHttpServer {
       return;
     }
 
+    const materialRef = /^\/api\/plans\/([^/]+)\/materials\/reference\/([a-f0-9]{64})$/.exec(path);
+    if (materialRef && method === 'POST') {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权读取素材'));
+        return;
+      }
+      let planId: string;
+      try {
+        planId = decodeURIComponent(materialRef[1]!);
+      } catch {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '规划标识编码无效'));
+        return;
+      }
+      const plan = await this.deps.engine.client.getPlan(asPlanId(planId));
+      if (!plan.ok) {
+        sendResult(res, plan);
+        return;
+      }
+      const hash = materialRef[2]!;
+      if (!(await this.deps.blobs.get(hash))) {
+        sendError(res, 404, makeError('BLOB_NOT_FOUND', '找不到素材原文'));
+        return;
+      }
+      sendJson(res, 200, { path: join(this.deps.runtimeDir, 'blobs', hash.slice(0, 2), hash) });
+      return;
+    }
     const extractMaterialMatch = /^\/api\/plans\/([^/]+)\/materials\/extract$/.exec(path);
     if (extractMaterialMatch && method === 'POST') {
       let rawPlanId: string;
@@ -1391,6 +1419,45 @@ export class StudioHttpServer {
       return;
     }
 
+    if (method === 'POST' && path === '/api/workspaces/mcp') {
+      if (
+        !this.deps.auth.canWriteConfig(subject, 'workspaces') ||
+        !this.deps.auth.canWriteConfig(subject, 'assets')
+      ) {
+        sendError(res, 403, makeError('FORBIDDEN', '无权管理工作区 MCP'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = workspaceMcpSchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '无效的 MCP 请求'));
+        return;
+      }
+      const ws = this.resolveCliSyncWorkspacePath(
+        this.deps.configManager.getSnapshot(),
+        'workspace',
+        parsed.data.workspaceId,
+      );
+      if (!ws.ok || !ws.value) {
+        sendError(res, 400, makeError('WORKSPACE_NOT_FOUND', '工作区不存在'));
+        return;
+      }
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        sendJson(res, 200, await workspaceMcp(ws.value, parsed.data));
+      } catch (e) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            e instanceof Error && e.name === 'McpError' ? e.message : '无法处理配置，请检查文件格式及权限',
+          ),
+        );
+      }
+      return;
+    }
     if (method === 'POST' && path === '/api/assets/cli/inspect') {
       const body = await this.parseJsonBody(req, res);
       if (body === undefined) return;

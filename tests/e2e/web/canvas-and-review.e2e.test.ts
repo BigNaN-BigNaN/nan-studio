@@ -213,9 +213,30 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('planner-drawer-close-btn').click();
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden' });
 
+    // [PLAN-B03] Cutting out a turn is available directly on the planner, with no conversation drawer.
+    await plannerCard.click({ button: 'right' });
+    const globalItems = page.getByRole('menuitem', {
+      name: /命令面板|全站搜索|切换视图|刷新工作台状态|快捷键设置/,
+    });
+    await page.getByRole('menuitem', { name: '切出素材' }).waitFor();
+    expect(await globalItems.count()).toBe(0);
+    await page.getByRole('menuitem', { name: '切出素材' }).hover();
+    await page.getByRole('menuitem', { name: '选择对话轮次' }).click();
+    const turnDialog = page.getByRole('dialog', { name: '对话结论' });
+    await turnDialog.getByLabel('选择轮次').waitFor({ state: 'visible', timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await turnDialog.waitFor({ state: 'hidden', timeout: 2000 });
+    await material.locator('.bb-material-body').dblclick();
+    await page.getByRole('dialog').getByRole('button', { name: '复制为文本' }).click();
+    await page.getByLabel('素材正文').fill('独立文本预览');
+    await page.getByRole('dialog').getByRole('button', { name: '预览排版' }).click();
+    await page.getByRole('dialog').getByText('独立文本预览').waitFor();
+    await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
+
     // [PLAN-C03] Right-click empty canvas shows clean detached node menu (no legacy 新建草稿分支)
     await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
     await page.getByRole('menuitem', { name: '在此处新建对话节点' }).waitFor({ state: 'visible' });
+    expect(await globalItems.count()).toBe(0);
     expect(await page.getByRole('menuitem', { name: '在此处新建便签' }).count()).toBe(0);
     expect(await page.getByRole('menuitem', { name: '新建草稿分支' }).count()).toBe(0);
     await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
@@ -285,6 +306,34 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(Math.abs(placed.x - drop.x)).toBeLessThan(240);
     expect(Math.abs(placed.y - drop.y)).toBeLessThan(160);
 
+    for (const label of ['文本', '文件', '图片']) {
+      await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
+      await page.getByRole('menuitem', { name: '新建素材' }).hover();
+      await page.getByRole('menuitem', { name: label, exact: true }).click();
+      const create = page.getByRole('dialog', { name: label });
+      await create.getByLabel('素材标题').fill(`验收${label}`);
+      if (label === '文本') await create.getByLabel('素材正文').fill('跨轮次保留的结论');
+      else
+        await create.locator('input[type=file]').setInputFiles(
+          label === '文件'
+            ? ['a', 'b'].map((name) => ({
+                name: `${name}.txt`,
+                mimeType: 'text/plain',
+                buffer: Buffer.from(name),
+              }))
+            : {
+                name: '图.png',
+                mimeType: 'image/png',
+                buffer: Buffer.from(
+                  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                  'base64',
+                ),
+              },
+        );
+      await create.getByRole('button', { name: '放到画布' }).click();
+      await create.waitFor({ state: 'hidden', timeout: 5000 });
+      await page.getByText(`验收${label}`, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+    }
     // Create draft branch via client command and verify draft editing & confirmation flow
     const initialPlans = await client.listPlans();
     expect(initialPlans.ok).toBe(true);

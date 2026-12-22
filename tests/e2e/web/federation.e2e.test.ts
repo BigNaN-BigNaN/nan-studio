@@ -207,11 +207,11 @@ describe('T4 Web Playwright: 1-Hub + 2-Node Federation UI, Proxied Remote Diff, 
     // Kill node-b and sync twice -> UI reflects offline status
     nodeBClient.dispose();
     await nodeBSrv.kill();
-    await page.getByTestId('fed-sync-btn').click();
-    await page.waitForTimeout(200);
-    await page.getByTestId('fed-sync-btn').click();
-    await page.waitForTimeout(200);
-    expect(await page.getByTestId('fed-member-status-node-b').textContent()).toBe('offline');
+    const status = page.getByTestId('fed-member-status-node-b');
+    for (const expected of ['degraded', 'offline']) {
+      await page.getByTestId('fed-sync-btn').click();
+      await expect.poll(() => status.textContent(), { timeout: 10_000 }).toBe(expected);
+    }
 
     await ctx.close();
     nodeAClient.dispose();

@@ -11,7 +11,8 @@ import {
   type WorkspaceBranchInfo,
   type WorkspaceConfig,
 } from '@nan-studio/protocol';
-import { formatMaterialSnapshotSummary, getMaterialKindLabel } from './canvasSidecarStore.js';
+import { getMaterialKindLabel } from './canvasSidecarStore.js';
+import { fullBlob, fullText, INLINE_MATERIAL_CHARS } from './materialContent.js';
 
 export type QuickCreateMenuEntry =
   | {
@@ -165,6 +166,7 @@ function clipBlock(text: string, maxChars: number): string {
 export interface DerivedContextInput {
   readonly selectedNodes: readonly PlanNode[];
   readonly selectedMaterials: readonly CanvasMaterialNode[];
+  readonly materialRefs?: ReadonlyMap<string, string>;
   readonly workStatesById?: Readonly<Record<string, WorkState | undefined>>;
 }
 
@@ -179,10 +181,14 @@ export function buildDerivedNodeContextPrompt(input: DerivedContextInput): strin
   const sections: string[] = [];
 
   if (input.selectedMaterials.length > 0) {
+    let available = INLINE_MATERIAL_CHARS;
     const materialLines = input.selectedMaterials.map((m) => {
       const kindLabel = getMaterialKindLabel(m.source.kind);
       const hashTag = m.source.snapshotHash.slice(0, 8);
-      const summary = formatMaterialSnapshotSummary(m, 600);
+      const text = fullText(m);
+      const asFile = m.snapshot.kind === 'files' || fullBlob(m) || text.length > available;
+      if (!asFile && m.snapshot.kind !== 'image') available -= text.length;
+      const summary = input.materialRefs?.get(m.id) ?? (asFile ? '发送时附完整文件引用\n' : '') + text;
       return `- 【${kindLabel} · ${m.title} #${hashTag}】\n  ${summary.replace(/\n/g, '\n  ')}`;
     });
     sections.push(`### 引用固定素材（${input.selectedMaterials.length}）\n${materialLines.join('\n')}`);

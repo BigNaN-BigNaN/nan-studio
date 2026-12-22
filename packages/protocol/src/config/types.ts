@@ -287,3 +287,37 @@ export interface ConfigSnapshotPublic {
   readonly paths?: ConfigPathsInfo;
   readonly diagnostics: readonly ConfigDiagnostic[];
 }
+
+export interface WorkspaceMcpRequest {
+  workspaceId: string;
+  engine: ExternalCliEngineId;
+  action: 'read' | 'check' | 'save' | 'remove' | 'toggle' | 'tools' | 'login';
+  scope: 'user' | 'workspace';
+  name: string;
+  revision?: string | undefined;
+  enabled?: boolean | undefined;
+  endpoint?: string | undefined;
+}
+export interface McpLayer {
+  enabled: boolean;
+  target: string;
+}
+export interface WorkspaceMcpRow {
+  local: boolean;
+  blocked: boolean;
+  name: string;
+  user: McpLayer | null;
+  workspace: McpLayer | null;
+  effective: McpLayer;
+  connection: string;
+  auth: string;
+  tools: string[];
+}
+export interface WorkspaceMcpResult {
+  rows: WorkspaceMcpRow[];
+  revision: string;
+  installed: boolean;
+  userPath: string;
+  workspacePath: string | null;
+  warning: string;
+}

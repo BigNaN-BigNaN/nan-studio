@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, resolve, sep } from 'node:path';
 import type { StudioEngine } from '@nan-studio/engine';
 import type {
@@ -180,7 +180,7 @@ export class MaterialExtractionService {
         turnId: req.turnId,
         turnIndex: turn.index,
         userPrompt,
-        assistantText,
+        assistantText: rawAssistant,
         partCount,
         truncated,
       }),
@@ -197,6 +197,9 @@ export class MaterialExtractionService {
     };
     const snapshot: CanvasMaterialSnapshot = {
       kind: 'turn',
+      ...(assistantTruncated
+        ? { fullContent: await this.deps.blobs.put(Buffer.from(rawAssistant), 'text/plain') }
+        : {}),
       userPrompt,
       assistantText,
       partCount,
@@ -255,6 +258,9 @@ export class MaterialExtractionService {
       }
       if (!existsSync(resolvedFile)) {
         return err(makeError('INVALID_COMMAND_PAYLOAD', `Artifact file "${req.path}" does not exist`));
+      }
+      if (!realpathSync(resolvedFile).startsWith(realpathSync(resolvedBase) + sep)) {
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '文件实际位置超出工作区'));
       }
       const st = statSync(resolvedFile);
       if (!st.isFile()) {
@@ -353,7 +359,7 @@ export class MaterialExtractionService {
     req: Extract<ExtractMaterialRequest, { readonly kind: 'diff' }>,
   ): Promise<Result<ExtractedMaterialDraft, StudioError>> {
     let summaryRes: Awaited<ReturnType<ReviewService['getLeaseDiffSummary']>>;
-    let fileRes: Awaited<ReturnType<ReviewService['getLeaseDiffFile']>> | undefined;
+    let readPatch: (path: string) => ReturnType<ReviewService['getLeaseDiffFile']>;
     let resolvedWorkspaceId = req.workspaceId;
 
     if (req.leaseId) {
@@ -363,9 +369,7 @@ export class MaterialExtractionService {
       }
       resolvedWorkspaceId = lease.workspaceId;
       summaryRes = await this.deps.review.getLeaseDiffSummary(lease, req.relPath);
-      if (summaryRes.ok && req.path) {
-        fileRes = await this.deps.review.getLeaseDiffFile(lease, req.path, req.relPath);
-      }
+      readPatch = (path) => this.deps.review.getLeaseDiffFile(lease, path, req.relPath);
     } else if (req.workId) {
       const work = this.deps.engine.host.getWork(req.workId);
       if (!work) {
@@ -375,13 +379,8 @@ export class MaterialExtractionService {
         work,
         ...(req.relPath ? { relPath: req.relPath } : {}),
       });
-      if (summaryRes.ok && req.path) {
-        fileRes = await this.deps.review.getWorkDiffFile({
-          work,
-          path: req.path,
-          ...(req.relPath ? { relPath: req.relPath } : {}),
-        });
-      }
+      readPatch = (path) =>
+        this.deps.review.getWorkDiffFile({ work, path, ...(req.relPath ? { relPath: req.relPath } : {}) });
     } else if (req.workspaceId && req.left && req.right) {
       const query: DiffQuery = {
         workspaceId: req.workspaceId,
@@ -390,9 +389,7 @@ export class MaterialExtractionService {
         ...(req.path ? { pathspec: [req.path] } : {}),
       };
       summaryRes = await this.deps.workspaceOps.diffSummary(query, req.relPath);
-      if (summaryRes.ok && req.path) {
-        fileRes = await this.deps.workspaceOps.diffFile(query, req.path, req.relPath);
-      }
+      readPatch = (path) => this.deps.workspaceOps.diffFile(query, path, req.relPath);
     } else {
       return err(
         makeError(
@@ -403,14 +400,20 @@ export class MaterialExtractionService {
     }
 
     if (!summaryRes.ok) return summaryRes;
-    if (fileRes && !fileRes.ok) return fileRes;
 
     const summary = summaryRes.value;
     const files: readonly DiffSummaryFile[] = req.path
       ? summary.files.filter((f) => f.path === req.path || f.oldPath === req.path)
       : summary.files;
 
-    const rawPatch = fileRes?.ok ? fileRes.value.patch : undefined;
+    const parts: string[] = [];
+    for (const file of files) {
+      const result = await readPatch(file.path);
+      if (!result.ok) return result;
+      const patch = result.value.patch;
+      parts.push(req.path ? patch : `### ${file.path}\n${patch || '（无文本补丁）'}`);
+    }
+    const rawPatch = parts.join('\n');
     if (files.length === 0 && !rawPatch) {
       return err(
         makeError(
@@ -443,7 +446,7 @@ export class MaterialExtractionService {
         rightLabel: summary.rightLabel,
         filePath: req.path ?? null,
         files,
-        patch: patch ?? null,
+        patch: rawPatch,
         truncated,
       }),
     );
@@ -464,6 +467,9 @@ export class MaterialExtractionService {
       kind: 'diff',
       files,
       ...(patch !== undefined ? { patch } : {}),
+      ...(truncated && rawPatch
+        ? { fullContent: await this.deps.blobs.put(Buffer.from(rawPatch), 'text/plain') }
+        : {}),
       totalInsertions,
       totalDeletions,
       truncated,

@@ -3,6 +3,7 @@ export const RUNTIME_READY = true;
 export * from './assets/assistant-prompt-assembler.js';
 export * from './assets/cli-sync.js';
 export * from './assets/prompt-assembler.js';
+export * from './assets/workspace-mcp.js';
 export * from './assistant/planner.js';
 export * from './channels/dev-lock.js';
 export * from './channels/home.js';

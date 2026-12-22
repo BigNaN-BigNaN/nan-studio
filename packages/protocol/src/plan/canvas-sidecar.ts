@@ -1,4 +1,4 @@
-import type { BlobRef } from '../kernel/blob.js';
+import { type Attachment, type BlobRef, IMAGE_LIMITS } from '../kernel/blob.js';
 import type { LeaseId, PlanNodeId, RunId, TurnId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { DiffSide, DiffSummaryFile } from '../review/diff.js';
 
@@ -20,9 +20,14 @@ export interface CanvasPoint {
   readonly y: number;
 }
 
-export type CanvasMaterialSourceKind = 'turn' | 'artifact' | 'diff';
+export type CanvasMaterialSourceKind = 'text' | 'files' | 'image' | 'turn' | 'artifact' | 'diff';
 
 export type CanvasMaterialSource =
+  | {
+      readonly kind: 'text' | 'files' | 'image';
+      readonly snapshotHash: string;
+      readonly planNodeId?: PlanNodeId;
+    }
   | {
       readonly kind: 'turn';
       readonly runId: RunId;
@@ -59,10 +64,14 @@ export type CanvasMaterialSource =
     };
 
 export type CanvasMaterialSnapshot =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'files'; readonly items: readonly Attachment[] }
+  | { readonly kind: 'image'; readonly items: readonly Attachment[] }
   | {
       readonly kind: 'turn';
       readonly userPrompt: string;
       readonly assistantText: string;
+      readonly fullContent?: BlobRef;
       readonly partCount: number;
       readonly truncated: boolean;
     }
@@ -75,6 +84,7 @@ export type CanvasMaterialSnapshot =
   | {
       readonly kind: 'diff';
       readonly files: readonly DiffSummaryFile[];
+      readonly fullContent?: BlobRef;
       readonly patch?: string;
       readonly totalInsertions: number;
       readonly totalDeletions: number;
@@ -197,6 +207,25 @@ export function isCanvasMaterialNodeValid(node: CanvasMaterialNode): boolean {
   if (!Number.isFinite(node.height) || node.height < 0) return false;
   if (!Number.isFinite(node.createdAtMs) || node.createdAtMs < 0) return false;
   if (node.source.kind !== node.snapshot.kind) return false;
+  const snap = node.snapshot;
+  if (snap.kind === 'text')
+    return (
+      typeof snap.text === 'string' &&
+      !!snap.text.trim() &&
+      /^[a-f0-9]{16,128}$/i.test(node.source.snapshotHash)
+    );
+  if (snap.kind === 'files' || snap.kind === 'image') {
+    if (
+      !Array.isArray(snap.items) ||
+      !snap.items.length ||
+      (snap.kind === 'image' &&
+        (snap.items.length > IMAGE_LIMITS.MAX_IMAGES_PER_TURN ||
+          snap.items.some((item) => !IMAGE_LIMITS.ALLOWED_MIMES.some((m) => m === item?.blob?.mime)) ||
+          snap.items.reduce((n, item) => n + item.blob.size, 0) > IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES)) ||
+      snap.items.some((item) => !item?.blob || !/^[a-f0-9]{64}$/i.test(item.blob.sha256))
+    )
+      return false;
+  }
   if (!/^[a-f0-9]{16,128}$/i.test(node.source.snapshotHash)) return false;
   return true;
 }
