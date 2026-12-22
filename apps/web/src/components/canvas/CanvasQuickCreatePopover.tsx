@@ -1,0 +1,647 @@
+import type { AgentCatalogEntry, Attachment, ResourceLockRule } from '@nan-studio/protocol';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { PromptComposer } from '../common/PromptComposer.js';
+import {
+  buildQuickCreateMenuEntries,
+  type CanvasForkSource,
+  computePopoverPosition,
+  getFirstSelectableIndex,
+  moveQuickCreateSelection,
+  type QuickCreateSelectableEntry,
+  type SelectableBranchOption,
+} from './canvasQuickCreateModel.js';
+
+export type QuickCreateMode = 'tab' | 'detached' | 'multiselect';
+
+export type QuickCreateSubmitPayload =
+  | {
+      readonly kind: 'assistant';
+      readonly prompt: string;
+      readonly images: readonly Attachment[];
+    }
+  | {
+      readonly kind: 'agent';
+      readonly agentId: string;
+      readonly agentLabel: string;
+      readonly prompt: string;
+      readonly images: readonly Attachment[];
+    }
+  | {
+      readonly kind: 'branch_fork';
+      readonly branchName: string;
+      readonly baseBranch: string;
+      readonly parentNodeId: CanvasForkSource['parentNodeId'];
+    }
+  | {
+      readonly kind: 'branch_merge';
+      readonly targetBranch: string;
+      readonly landingStyle: 'merge' | 'squash' | 'ff_only';
+      readonly releaseAfter: boolean;
+    }
+  | {
+      readonly kind: 'lock_acquire';
+      readonly lockIds: readonly string[];
+    }
+  | {
+      readonly kind: 'lock_release';
+      readonly lockIds: readonly string[];
+    };
+
+export interface CanvasQuickCreatePopoverProps {
+  readonly open: boolean;
+  readonly mode: QuickCreateMode;
+  readonly anchorClient: { readonly x: number; readonly y: number };
+  readonly agents: readonly AgentCatalogEntry[];
+  readonly contextSummaryLabel?: string;
+  readonly contextPreviewText?: string;
+  readonly forkSources: readonly CanvasForkSource[];
+  readonly defaultForkBaseBranch?: string;
+  readonly defaultTargetBranch?: string;
+  readonly availableBranches?: readonly SelectableBranchOption[];
+  readonly availableLocks?: readonly ResourceLockRule[];
+  readonly branchesLoading?: boolean;
+  readonly worktreeEnabled?: boolean;
+  readonly resourceLocksEnabled?: boolean;
+  readonly serialParallelWarning?: boolean;
+  readonly initialItemType?: 'assistant' | 'branch_fork' | 'branch_merge' | 'lock_acquire' | 'lock_release';
+  readonly onSubmit: (payload: QuickCreateSubmitPayload) => void | Promise<void>;
+  readonly onClose: () => void;
+}
+
+export function CanvasQuickCreatePopover({
+  open,
+  mode,
+  anchorClient,
+  agents,
+  contextSummaryLabel,
+  contextPreviewText,
+  forkSources,
+  defaultForkBaseBranch,
+  defaultTargetBranch = 'main',
+  availableBranches = [],
+  availableLocks = [],
+  branchesLoading = false,
+  worktreeEnabled = true,
+  resourceLocksEnabled = true,
+  serialParallelWarning = false,
+  initialItemType,
+  onSubmit,
+  onClose,
+}: CanvasQuickCreatePopoverProps) {
+  const entries = useMemo(
+    () => buildQuickCreateMenuEntries(agents, { worktreeEnabled, resourceLocksEnabled }),
+    [agents, worktreeEnabled, resourceLocksEnabled],
+  );
+  const [activeIndex, setActiveIndex] = useState<number>(() => {
+    const matchIdx = initialItemType
+      ? entries.findIndex((entry) => entry.kind === 'item' && entry.itemType === initialItemType)
+      : -1;
+    return matchIdx >= 0 ? matchIdx : getFirstSelectableIndex(entries);
+  });
+  const [chosen, setChosen] = useState<QuickCreateSelectableEntry | null>(() => {
+    if (!initialItemType) return null;
+    const match = entries.find((entry) => entry.kind === 'item' && entry.itemType === initialItemType);
+    return match && match.kind === 'item' ? match : null;
+  });
+  const [prompt, setPrompt] = useState('');
+  const [images, setImages] = useState<readonly Attachment[]>([]);
+  const [showContextPreview, setShowContextPreview] = useState(false);
+  const [branchName, setBranchName] = useState('');
+  const [chosenSource, setChosenSource] = useState<CanvasForkSource | null>(null);
+  const forkSource = chosenSource
+    ? forkSources.find((s) => s.parentNodeId === chosenSource.parentNodeId && s.name === chosenSource.name)
+    : (forkSources.find((s) => s.name === defaultForkBaseBranch) ?? forkSources[0]);
+  const [targetBranch, setTargetBranch] = useState(defaultTargetBranch);
+  const [landingStyle, setLandingStyle] = useState<'merge' | 'squash' | 'ff_only'>('squash');
+  const [releaseAfter, setReleaseAfter] = useState(true);
+  const [selectedLockIds, setSelectedLockIds] = useState<string[]>([]);
+  const [customLockId, setCustomLockId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const branchInputRef = useRef<HTMLInputElement | null>(null);
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const defaultTargetBranchRef = useRef(defaultTargetBranch);
+  defaultTargetBranchRef.current = defaultTargetBranch;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const chosenRef = useRef(chosen);
+  chosenRef.current = chosen;
+
+  useEffect(() => {
+    if (!open) {
+      setChosen(null);
+      return;
+    }
+    const currentEntries = entriesRef.current;
+    const matchIdx = initialItemType
+      ? currentEntries.findIndex((entry) => entry.kind === 'item' && entry.itemType === initialItemType)
+      : -1;
+    const match = matchIdx >= 0 ? currentEntries[matchIdx] : undefined;
+    if (match && match.kind === 'item') {
+      setActiveIndex(matchIdx);
+      setChosen(match);
+    } else {
+      setActiveIndex(getFirstSelectableIndex(currentEntries));
+      setChosen(null);
+    }
+    setPrompt('');
+    setImages([]);
+    setShowContextPreview(false);
+    setBranchName('');
+    setChosenSource(null);
+    setTargetBranch(defaultTargetBranchRef.current);
+    setLandingStyle('squash');
+    setReleaseAfter(true);
+    setSelectedLockIds([]);
+    setCustomLockId('');
+    setSubmitting(false);
+  }, [open, initialItemType]);
+
+  useEffect(() => {
+    if (!open) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (!chosen) {
+        rootRef.current?.focus();
+      } else if (chosen.itemType === 'assistant' || chosen.itemType === 'agent') {
+        promptRef.current?.focus();
+      } else {
+        branchInputRef.current?.focus();
+        branchInputRef.current?.select();
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, chosen]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(ev.target as Node)) {
+        onCloseRef.current();
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (chosenRef.current) {
+          setChosen(null);
+        } else {
+          onCloseRef.current();
+        }
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const estSize = chosen
+    ? { width: 360, height: showContextPreview ? 340 : 260 }
+    : { width: 280, height: Math.min(380, entries.length * 40 + 44) };
+  const pos = computePopoverPosition(anchorClient, estSize, {
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  });
+
+  const handleSelectEntry = (entry: QuickCreateSelectableEntry) => {
+    if (entry.disabled) return;
+    setChosen(entry);
+  };
+
+  const handleSubmitPrompt = async () => {
+    if (!chosen || submitting) return;
+    if (chosen.itemType !== 'assistant' && chosen.itemType !== 'agent') return;
+    const trimmed = prompt.trim();
+    if (!trimmed && images.length === 0) return;
+    setSubmitting(true);
+    try {
+      if (chosen.itemType === 'assistant') {
+        await onSubmit({ kind: 'assistant', prompt: trimmed || '请结合附带图片进行规划', images });
+      } else {
+        await onSubmit({
+          kind: 'agent',
+          agentId: chosen.agentId!,
+          agentLabel: chosen.label,
+          prompt: trimmed || '请查看附带图片',
+          images,
+        });
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitSystemNode = async () => {
+    if (!chosen || submitting) return;
+    setSubmitting(true);
+    try {
+      if (chosen.itemType === 'branch_fork') {
+        if (!forkSource) return;
+        await onSubmit({
+          kind: 'branch_fork',
+          branchName: branchName.trim(),
+          baseBranch: forkSource.name,
+          parentNodeId: forkSource.parentNodeId,
+        });
+      } else if (chosen.itemType === 'branch_merge') {
+        await onSubmit({
+          kind: 'branch_merge',
+          targetBranch: targetBranch.trim() || defaultTargetBranch || 'main',
+          landingStyle,
+          releaseAfter,
+        });
+      } else if (chosen.itemType === 'lock_acquire') {
+        const extra = customLockId.trim();
+        const lockIds = [...new Set([...selectedLockIds, ...(extra ? [extra] : [])])];
+        if (lockIds.length === 0) return;
+        await onSubmit({ kind: 'lock_acquire', lockIds });
+      } else if (chosen.itemType === 'lock_release') {
+        const extra = customLockId.trim();
+        const lockIds = [...new Set([...selectedLockIds, ...(extra ? [extra] : [])])];
+        await onSubmit({ kind: 'lock_release', lockIds });
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const modeTitle =
+    mode === 'tab' ? '创建下一个节点' : mode === 'multiselect' ? '基于选中项创建节点' : '新建独立节点';
+
+  return (
+    <div
+      ref={rootRef}
+      role="dialog"
+      aria-label={modeTitle}
+      tabIndex={-1}
+      className={`canvas-quick-create-popover${chosen ? ' is-step-detail' : ''}`}
+      data-testid="canvas-quick-create-popover"
+      style={{ left: pos.left, top: pos.top }}
+      onKeyDown={(ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (chosen) {
+            setChosen(null);
+          } else {
+            onClose();
+          }
+          return;
+        }
+        if (!chosen) {
+          if (ev.key === 'ArrowDown') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            setActiveIndex((cur) => moveQuickCreateSelection(entries, cur, 1));
+          } else if (ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            setActiveIndex((cur) => moveQuickCreateSelection(entries, cur, -1));
+          } else if (ev.key === 'Enter') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const entry = entries[activeIndex];
+            if (entry?.kind === 'item') handleSelectEntry(entry);
+          }
+        }
+      }}
+    >
+      <div className="qc-head">
+        {chosen ? (
+          <button
+            type="button"
+            className="qc-back-btn"
+            data-testid="qc-back-btn"
+            onClick={() => setChosen(null)}
+            title="返回选单 (Esc)"
+          >
+            ← 返回
+          </button>
+        ) : (
+          <span className="qc-title">{modeTitle}</span>
+        )}
+        {chosen && <span className="qc-chosen-badge">{chosen.label}</span>}
+        <button type="button" className="qc-close-btn" onClick={onClose} aria-label="关闭快速创建菜单">
+          ×
+        </button>
+      </div>
+
+      {!chosen ? (
+        <div className="qc-menu-list" role="listbox" aria-label={modeTitle}>
+          {serialParallelWarning && (
+            <div className="notice-banner warn" style={{ fontSize: 11, margin: '2px 4px' }}>
+              并行步骤共享目录，可能互相覆盖。请自行处理冲突。
+            </div>
+          )}
+          {entries.map((entry, idx) => {
+            if (entry.kind === 'separator') {
+              return <hr key={entry.id} className="qc-menu-sep" />;
+            }
+            const isActive = idx === activeIndex && !entry.disabled;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                role="option"
+                aria-selected={isActive}
+                aria-disabled={entry.disabled ? true : undefined}
+                disabled={entry.disabled}
+                title={entry.disabledReason}
+                data-testid={
+                  entry.itemType === 'assistant'
+                    ? 'qc-item-assistant'
+                    : entry.itemType === 'branch_fork'
+                      ? 'qc-item-branch-fork'
+                      : entry.itemType === 'branch_merge'
+                        ? 'qc-item-branch-merge'
+                        : entry.itemType === 'lock_acquire'
+                          ? 'qc-item-lock-acquire'
+                          : entry.itemType === 'lock_release'
+                            ? 'qc-item-lock-release'
+                            : `qc-item-agent-${entry.agentId}`
+                }
+                className={`qc-menu-item ${isActive ? 'is-active' : ''} ${entry.disabled ? 'is-disabled' : ''} ${entry.itemType === 'assistant' ? 'is-assistant' : ''} ${entry.itemType === 'branch_fork' || entry.itemType === 'branch_merge' || entry.itemType === 'lock_acquire' || entry.itemType === 'lock_release' ? 'is-system' : ''}`}
+                onMouseEnter={() => {
+                  if (!entry.disabled) setActiveIndex(idx);
+                }}
+                onClick={() => handleSelectEntry(entry)}
+              >
+                <div className="qc-menu-item-main">
+                  <span className="qc-menu-label">{entry.label}</span>
+                  {entry.badge && <span className="qc-menu-badge">{entry.badge}</span>}
+                </div>
+                {entry.subtitle && <span className="qc-menu-sub">{entry.subtitle}</span>}
+              </button>
+            );
+          })}
+          <div className="qc-hint mono">↑↓ 选择 · Enter 确认 · Esc 取消</div>
+        </div>
+      ) : chosen.itemType === 'assistant' || chosen.itemType === 'agent' ? (
+        <div className="qc-composer-step">
+          {contextSummaryLabel && (
+            <div className="qc-ctx-bar">
+              <span>{contextSummaryLabel}</span>
+              {contextPreviewText && (
+                <button
+                  type="button"
+                  className="qc-ctx-toggle"
+                  onClick={() => setShowContextPreview((v) => !v)}
+                >
+                  {showContextPreview ? '收起' : '预览'}
+                </button>
+              )}
+            </div>
+          )}
+          {showContextPreview && contextPreviewText && (
+            <pre className="qc-ctx-preview mono">{contextPreviewText}</pre>
+          )}
+          <PromptComposer
+            variant="compact"
+            textareaRef={promptRef}
+            value={prompt}
+            onChange={setPrompt}
+            attachments={images}
+            onChangeAttachments={setImages}
+            onSubmit={handleSubmitPrompt}
+            rows={2}
+            submitting={submitting}
+            testId="qc-prompt-input"
+            submitTestId="qc-prompt-submit-btn"
+            submitLabel={submitting ? '创建中…' : chosen.itemType === 'assistant' ? '规划草稿' : '发送执行'}
+            placeholder={
+              chosen.itemType === 'assistant'
+                ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
+                : '输入提示词开始对话（支持粘贴/上传图片）…'
+            }
+          />
+        </div>
+      ) : chosen.itemType === 'branch_fork' ? (
+        <form
+          className="qc-sys-form"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            void handleSubmitSystemNode();
+          }}
+        >
+          <div className="col" style={{ gap: 4 }}>
+            <label htmlFor="qc-fork-base-ctrl" className="muted" style={{ fontSize: 11.5 }}>
+              基准分支（当前画布）
+            </label>
+            <select
+              id="qc-fork-base-ctrl"
+              data-testid="qc-fork-base-select"
+              value={forkSource?.parentNodeId ?? ''}
+              onChange={(e) =>
+                setChosenSource(forkSources.find((s) => s.parentNodeId === e.target.value) ?? null)
+              }
+            >
+              {!forkSource && (
+                <option disabled value="">
+                  请选择有效的画布分支
+                </option>
+              )}
+              {forkSources.map((source) => (
+                <option key={source.parentNodeId} value={source.parentNodeId}>
+                  {source.label}
+                </option>
+              ))}
+            </select>
+            <span className="muted">新节点将连接到所选分支的来源节点，默认合回该分支。</span>
+          </div>
+          <label className="col" style={{ gap: 4 }}>
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              新分支名称（留空自动生成）
+            </span>
+            <input
+              ref={branchInputRef}
+              data-testid="qc-fork-branch-input"
+              value={branchName}
+              onChange={(ev) => setBranchName(ev.target.value)}
+              placeholder="例如 feat/canvas-v2"
+            />
+          </label>
+          <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+            <button type="button" onClick={() => setChosen(null)}>
+              返回
+            </button>
+            <button
+              type="submit"
+              className="btn-amber-solid"
+              data-testid="qc-fork-submit-btn"
+              disabled={submitting || !forkSource}
+            >
+              {submitting ? '创建中…' : '创建并拉出分支'}
+            </button>
+          </div>
+        </form>
+      ) : chosen.itemType === 'lock_acquire' || chosen.itemType === 'lock_release' ? (
+        <form
+          className="qc-sys-form"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            void handleSubmitSystemNode();
+          }}
+        >
+          <div className="col" style={{ gap: 6 }}>
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              {chosen.itemType === 'lock_acquire'
+                ? '选择需要申请的资源锁（未获锁前阻塞下游排队）'
+                : '选择要释放的资源锁（留空默认释放上游全部已持锁）'}
+            </span>
+            <div className="col" style={{ gap: 4, maxHeight: 160, overflowY: 'auto' }}>
+              {!resourceLocksEnabled && (
+                <div className="notice-banner warn" style={{ fontSize: 11 }}>
+                  当前工作区未启用资源锁，执行时将跳过排队。
+                </div>
+              )}
+              {availableLocks.map((lockRule) => {
+                const scopedId =
+                  lockRule.scope === 'global' ? `global:${lockRule.id}` : `workspace:${lockRule.id}`;
+                const checked = selectedLockIds.includes(scopedId) || selectedLockIds.includes(lockRule.id);
+                return (
+                  <label key={scopedId} className="row" style={{ gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedLockIds((prev) =>
+                          checked
+                            ? prev.filter((x) => x !== scopedId && x !== lockRule.id)
+                            : [...prev, scopedId],
+                        )
+                      }
+                    />
+                    <span className="pill">{lockRule.scope === 'global' ? '全局' : '工作区'}</span>
+                    <span>{lockRule.label ?? lockRule.id}</span>
+                    <span className="pill mono">{lockRule.id}</span>
+                    <span className="muted mono" style={{ fontSize: 11 }}>
+                      上限 {lockRule.capacity ?? 1}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <input
+              ref={branchInputRef}
+              data-testid="qc-lock-custom-input"
+              value={customLockId}
+              onChange={(ev) => setCustomLockId(ev.target.value)}
+              placeholder="可选：自定义锁标识（如 db-migrate）"
+            />
+          </div>
+          <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+            <button type="button" onClick={() => setChosen(null)}>
+              返回
+            </button>
+            <button
+              type="submit"
+              className="btn-amber-solid"
+              data-testid={
+                chosen.itemType === 'lock_acquire'
+                  ? 'qc-lock-acquire-submit-btn'
+                  : 'qc-lock-release-submit-btn'
+              }
+              disabled={
+                submitting ||
+                (chosen.itemType === 'lock_acquire' && selectedLockIds.length === 0 && !customLockId.trim())
+              }
+            >
+              {submitting
+                ? '创建中…'
+                : chosen.itemType === 'lock_acquire'
+                  ? '创建申请锁节点'
+                  : '创建释放锁节点'}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <form
+          className="qc-sys-form"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            void handleSubmitSystemNode();
+          }}
+        >
+          <div className="col" style={{ gap: 4 }}>
+            <label htmlFor="qc-merge-target-ctrl" className="muted" style={{ fontSize: 11.5 }}>
+              目标分支（同目标分支将自动串行排队）
+            </label>
+            {availableBranches.length > 0 ? (
+              <select
+                id="qc-merge-target-ctrl"
+                data-testid="qc-merge-target-select"
+                value={targetBranch}
+                onChange={(ev) => setTargetBranch(ev.target.value)}
+              >
+                {targetBranch && !availableBranches.some((b) => b.name === targetBranch) && (
+                  <option value={targetBranch}>{targetBranch}</option>
+                )}
+                {availableBranches.map((b) => (
+                  <option key={b.name} value={b.name}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="qc-merge-target-ctrl"
+                ref={branchInputRef}
+                data-testid="qc-merge-target-input"
+                value={targetBranch}
+                onChange={(ev) => setTargetBranch(ev.target.value)}
+                placeholder="main 或父规划分支"
+              />
+            )}
+            {branchesLoading && (
+              <span className="muted" style={{ fontSize: 10.5 }}>
+                正在加载仓库分支…
+              </span>
+            )}
+          </div>
+          <label className="col" style={{ gap: 4 }}>
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              合回方式
+            </span>
+            <select
+              value={landingStyle}
+              onChange={(ev) => setLandingStyle(ev.target.value as 'merge' | 'squash' | 'ff_only')}
+            >
+              <option value="squash">压平单提交 (squash)</option>
+              <option value="merge">保留历史 (--no-ff)</option>
+              <option value="ff_only">仅快进 (ff-only)</option>
+            </select>
+          </label>
+          <label className="row" style={{ gap: 6, fontSize: 12, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={releaseAfter}
+              onChange={(ev) => setReleaseAfter(ev.target.checked)}
+            />
+            <span>合回后清理源分支工作目录</span>
+          </label>
+          <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+            <button type="button" onClick={() => setChosen(null)}>
+              返回
+            </button>
+            <button
+              type="submit"
+              className="btn-amber-solid"
+              data-testid="qc-merge-submit-btn"
+              disabled={submitting}
+            >
+              {submitting ? '创建中…' : '创建合回节点'}
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}

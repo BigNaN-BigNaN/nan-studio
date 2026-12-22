@@ -1,27 +1,20 @@
 import type {
   AssistantPromptPreview,
   AssistMode,
-  CanvasIsolation,
   FacetValue,
   GatePolicy,
   IsolationLatch,
   LandingMode,
-  LockPolicy,
   PlanState,
   WorkExecutionSettings,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
-import { DEFAULT_WORK_EXECUTION_SETTINGS } from '@nan-studio/protocol';
+import { DEFAULT_WORK_EXECUTION_SETTINGS, isWorkspaceResourceLocksEnabled } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 
 export interface WorkSettingsAndPromptPanelProps {
   readonly activePlan: PlanState;
-  readonly onSwitchLatchError?: (attempt: {
-    readonly latch: IsolationLatch;
-    readonly target: CanvasIsolation;
-    readonly reason?: string;
-  }) => void;
 }
 
 function parseFacetInputValue(raw: string): FacetValue {
@@ -33,11 +26,9 @@ function parseFacetInputValue(raw: string): FacetValue {
   return t;
 }
 
-export function WorkSettingsAndPromptPanel({
-  activePlan,
-  onSwitchLatchError,
-}: WorkSettingsAndPromptPanelProps) {
-  const { client, config, leases, dispatchResult, refresh, reloadConfig, setView } = useStudio();
+export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPromptPanelProps) {
+  const { client, config, leases, dispatchResult, refresh, reloadConfig, setView, openWorkspaceSettings } =
+    useStudio();
 
   const workTypes = useMemo<readonly WorkTypeConfig[]>(
     () =>
@@ -185,13 +176,6 @@ export function WorkSettingsAndPromptPanel({
         if (details?.latch === 'yellow') {
           setConfirmDiscardPending(true);
         }
-        if (details?.latch && onSwitchLatchError) {
-          onSwitchLatchError({
-            latch: details.latch,
-            target: effectiveDraftSettings.isolation,
-            reason: res.error.message,
-          });
-        }
         setSaveError(res.error.message);
         return;
       }
@@ -263,43 +247,70 @@ export function WorkSettingsAndPromptPanel({
           </select>
         </label>
 
+        {(() => {
+          const boundWsId =
+            activePlan.defaultWorkspaceId ??
+            (activePlan.scope.kind === 'workspace' ? activePlan.scope.workspaceId : undefined);
+          const boundWs = boundWsId ? config?.workspaces.find((w) => w.id === boundWsId) : undefined;
+          const activePlanLeases = leases.filter(
+            (l) =>
+              l.status !== 'released' &&
+              ((l.owner.kind === 'work' && activePlan.workIds.includes(l.owner.workId)) ||
+                (l.owner.kind === 'plan' && l.owner.planId === activePlan.id)),
+          );
+          const isoLabel = !boundWs
+            ? '未绑定工作区'
+            : boundWs.isolation === 'worktree'
+              ? 'Git 独立工作树'
+              : boundWs.isolation === 'serial'
+                ? '任务间串行'
+                : boundWs.isolation === 'direct'
+                  ? '不限制'
+                  : boundWs.isolation;
+          const locksOn = boundWs ? isWorkspaceResourceLocksEnabled(boundWs) : false;
+          return (
+            <div className="col" style={{ gap: 6 }}>
+              <div
+                className="row"
+                style={{
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  padding: '6px 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border)',
+                  fontSize: 12,
+                }}
+              >
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <span className="muted">工作区策略（唯一事实源）：</span>
+                  <span className="pill">{isoLabel}</span>
+                  <span className={`pill ${locksOn ? 'green' : ''}`}>
+                    {locksOn ? '资源锁已开' : '资源锁已关'}
+                  </span>
+                </div>
+                {boundWs && (
+                  <button
+                    type="button"
+                    data-testid="plan-settings-goto-ws-settings"
+                    onClick={() => openWorkspaceSettings(boundWs.id)}
+                  >
+                    前往工作区设置 →
+                  </button>
+                )}
+              </div>
+              {activePlanLeases.length > 0 && (
+                <div className="notice-banner warn" style={{ fontSize: 11.5 }}>
+                  当前规划保留了 {activePlanLeases.length}{' '}
+                  个历史/活跃分支租约；隔离与并发策略已统一收口至工作区设置，画布仅通过「拉出分支 /
+                  合回分支」节点控制分支。
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         <div className="settings-form-grid">
-          <label className="col" style={{ gap: 3 }}>
-            <span className="muted">隔离模式</span>
-            <select
-              data-testid="settings-isolation-select"
-              value={draftSettings.isolation}
-              onChange={(e) =>
-                setDraftSettings((prev) => ({
-                  ...prev,
-                  isolation: e.target.value as CanvasIsolation,
-                }))
-              }
-            >
-              <option value="parallel">parallel</option>
-              <option value="shared">shared</option>
-              <option value="direct">direct</option>
-            </select>
-          </label>
-
-          <label className="col" style={{ gap: 3 }}>
-            <span className="muted">资源锁策略</span>
-            <select
-              data-testid="settings-lock-policy-select"
-              value={draftSettings.lockPolicy}
-              onChange={(e) =>
-                setDraftSettings((prev) => ({
-                  ...prev,
-                  lockPolicy: e.target.value as LockPolicy,
-                }))
-              }
-            >
-              <option value="advisory">advisory</option>
-              <option value="strict">strict</option>
-              <option value="none">none</option>
-            </select>
-          </label>
-
           <label className="col" style={{ gap: 3 }}>
             <span className="muted">门禁策略</span>
             <select

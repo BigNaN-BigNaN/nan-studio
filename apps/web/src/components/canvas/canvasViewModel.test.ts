@@ -1,4 +1,6 @@
 import {
+  asPlanNodeId,
+  asRunId,
   type CanvasStickyNote,
   getStickyDisplayTitle,
   normalizeStickyTitle,
@@ -6,6 +8,8 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  canvasContent,
+  canvasUsage,
   computePlanEdgeFlowState,
   computeStickyTextareaHeightPx,
   estimatePlanNodeDefaultSize,
@@ -58,13 +62,14 @@ describe('reconcileCanvasSelection (AC-1)', () => {
     expect(res.removedPlanIds).toEqual([]);
   });
 
-  it('ignores single-node selection (< 2) so Ctrl+Click multi-select is preserved', () => {
+  it('[PLAN-B06] drops stale members when narrowing a selection', () => {
     const res = reconcileCanvasSelection(
       [{ id: 'w-1', kindTag: 'planNode', nodeKind: 'work' }],
       ['w-1' as PlanNodeId, 'w-2' as PlanNodeId],
       ['sticky-1'],
     );
-    expect(res.changed).toBe(false);
+    expect(res.removedPlanIds).toEqual(['w-2']);
+    expect(res.nextSidecarIds).toEqual([]);
   });
 });
 
@@ -270,7 +275,10 @@ describe('Plan node sizing, measurement validation, and handle visibility [PLAN-
     expect(estimatePlanNodeDefaultSize({ kind: 'root' })).toEqual({ width: 220, height: 112 });
     expect(estimatePlanNodeDefaultSize({ kind: 'join' })).toEqual({ width: 280, height: 114 });
     expect(estimatePlanNodeDefaultSize({ kind: 'land' })).toEqual({ width: 280, height: 114 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'run' })).toEqual({ width: 328, height: 114 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'run' })).toEqual({ width: 300, height: 118 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'planner' })).toEqual({ width: 200, height: 84 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'branch_fork' })).toEqual({ width: 252, height: 90 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'branch_merge' })).toEqual({ width: 252, height: 90 });
     expect(estimatePlanNodeDefaultSize({ kind: 'wait' })).toEqual({ width: 328, height: 114 });
     expect(estimatePlanNodeDefaultSize({ kind: 'work' })).toEqual({ width: 328, height: 114 });
     expect(estimatePlanNodeDefaultSize({ kind: 'work', workId: 'w-1' })).toEqual({ width: 328, height: 148 });
@@ -327,4 +335,35 @@ describe('Plan node sizing, measurement validation, and handle visibility [PLAN-
     expect(shouldRenderPlanOutHandle('work', false)).toBe(true);
     expect(shouldRenderPlanOutHandle('join', false)).toBe(true);
   });
+});
+
+it('[PLAN-B11] limits conversation content to a linked reply and distinguishes missing usage', () => {
+  const base = {
+    id: asPlanNodeId('a'),
+    title: '标题',
+    draft: false,
+    status: 'completed',
+    goal: '不要显示提示词',
+  } as const;
+  expect(canvasContent({ ...base, kind: 'run', deliverySummary: '启动失败' })).toBeUndefined();
+  expect(canvasContent({ ...base, kind: 'run', runId: asRunId('r'), deliverySummary: '回复' })).toBe('回复');
+  expect(canvasContent({ ...base, kind: 'work', folded: false, deliverySummary: '步骤输出' })).toBe(
+    '步骤输出',
+  );
+  expect(canvasContent({ ...base, kind: 'branch_merge', targetBranch: 'main' })).toContain('合回分支 → main');
+  expect(canvasUsage([])).toContain('未上报');
+  const usage = {
+    status: 'complete',
+    totalTokens: 12,
+    inputTokens: 8,
+    outputTokens: 4,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    turnCount: 1,
+    reportedTurnCount: 1,
+    unreportedTurnCount: 0,
+  } as const;
+  expect(canvasUsage([{ model: 'A', usage }, { model: 'A', usage }, { model: 'B' }])).toBe(
+    'A / B · 24 Token（部分）',
+  );
 });

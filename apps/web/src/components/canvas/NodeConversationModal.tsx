@@ -41,6 +41,7 @@ export interface NodeConversationModalProps {
   };
   readonly onDecisionMade?: () => void;
   readonly onLeaseMounted?: (leaseId: LeaseId) => void;
+  readonly onTabContinueNext?: () => void;
   readonly onClose: () => void;
 }
 
@@ -70,6 +71,7 @@ export function NodeConversationModal({
   planNodeActions,
   onDecisionMade,
   onLeaseMounted,
+  onTabContinueNext,
   onClose,
 }: NodeConversationModalProps) {
   const { client, config, dispatchResult, refresh } = useStudio();
@@ -107,11 +109,39 @@ export function NodeConversationModal({
         ev.preventDefault();
         ev.stopPropagation();
         onClose();
+        return;
+      }
+      if (
+        ev.key === 'Tab' &&
+        !ev.shiftKey &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.altKey &&
+        onTabContinueNext &&
+        directRunId &&
+        runDetail &&
+        runDetail.status !== 'running' &&
+        runDetail.status !== 'awaiting_permission'
+      ) {
+        const active = document.activeElement as HTMLElement | null;
+        const isComposerEmpty =
+          active === composerRef.current && composerRef.current?.value.trim().length === 0;
+        const isNonEditable =
+          !active ||
+          (active.tagName !== 'INPUT' &&
+            active.tagName !== 'TEXTAREA' &&
+            active.tagName !== 'SELECT' &&
+            !active.isContentEditable);
+        if (isComposerEmpty || isNonEditable) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onTabContinueNext();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [open, onClose]);
+  }, [open, onClose, onTabContinueNext, directRunId, runDetail]);
 
   const inspectableSteps = useMemo(
     () => (work ? work.plan.nodes.filter((n) => n.kind === 'task' || n.kind === 'gate') : []),
@@ -948,8 +978,22 @@ export function NodeConversationModal({
                           : '继续向该节点会话发送消息（Ctrl+Enter 发送）...'
                     }
                     leftSlot={
-                      <span className="muted mono" style={{ fontSize: 11 }}>
-                        Run: {linkedRunId} · {runDetail.config.engine}
+                      <span className="row" style={{ gap: 8, alignItems: 'center' }}>
+                        <span className="muted mono" style={{ fontSize: 11 }}>
+                          Run: {linkedRunId} · {runDetail.config.engine}
+                        </span>
+                        {onTabContinueNext && canContinueChat && (
+                          <button
+                            type="button"
+                            className="btn-amber-outline"
+                            data-testid="node-conv-tab-next-btn"
+                            style={{ fontSize: 11, padding: '2px 8px' }}
+                            onClick={onTabContinueNext}
+                            title="关闭对话并在右侧呼出下一节点选单 (Tab)"
+                          >
+                            Tab 下一步
+                          </button>
+                        )}
                       </span>
                     }
                   />

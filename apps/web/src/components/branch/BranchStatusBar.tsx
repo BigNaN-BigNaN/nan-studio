@@ -26,6 +26,7 @@ const BRANCH_STATUS_LABELS: Readonly<Record<string, string>> = {
 };
 
 export interface BranchStatusBarProps {
+  readonly routeOnly?: boolean;
   readonly lease: LeaseSummary | null;
   readonly workspace: WorkspaceConfig | null;
   readonly owner?: LeaseOwner;
@@ -42,6 +43,7 @@ export interface BranchStatusBarProps {
 }
 
 export function BranchStatusBar({
+  routeOnly = false,
   lease,
   workspace,
   owner,
@@ -207,6 +209,7 @@ export function BranchStatusBar({
   };
 
   if (!activeLease) {
+    if (routeOnly) return null;
     const canPull = Boolean(workspace && owner);
     return (
       <div className="branch-status-bar empty" data-testid="branch-status-bar">
@@ -302,47 +305,65 @@ export function BranchStatusBar({
       ? 'AI 解冲突中'
       : (BRANCH_STATUS_LABELS[activeLease.status] ?? activeLease.status);
 
+  const route = (
+    <span
+      className="branch-route-chip mono"
+      data-testid="branch-route-badge"
+      title={`${branchName} → ${targetBranch}`}
+    >
+      <IconGitBranch />
+      <strong>{branchName}</strong>
+      <span className="muted">→</span>
+      {!activeLease.targetBranchLocked && isMounted ? (
+        targetPickerOpen && targetOptions.length > 0 ? (
+          <select
+            aria-label="切换目标分支"
+            data-testid="branch-bar-target-select"
+            value={targetBranch}
+            disabled={isBusyState}
+            onChange={(e) => void handleSelectTargetBranch(e.target.value)}
+            onBlur={() => setTargetPickerOpen(false)}
+          >
+            {targetOptions.map((b) => (
+              <option key={b.name} value={b.name}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <button
+            type="button"
+            className="branch-target-btn mono"
+            data-testid="branch-bar-target-btn"
+            title="点击切换目标分支"
+            disabled={isBusyState}
+            onClick={() => void handleOpenTargetPicker()}
+          >
+            {targetBranch} ▾
+          </button>
+        )
+      ) : (
+        <span>{targetBranch}</span>
+      )}
+    </span>
+  );
+  if (routeOnly)
+    return (
+      <>
+        {route}
+        {opError && (
+          <span role="alert" className="plan-route-error" title={opError}>
+            {opError}
+          </span>
+        )}
+      </>
+    );
   return (
     <div className="branch-status-bar col" data-testid="branch-status-bar">
       <div className="branch-status-main">
         <div className="branch-status-info">
           <span className={`pill ${statusPillClass}`}>{statusPillLabel}</span>
-          <span className="branch-route-chip mono" data-testid="branch-route-badge">
-            <IconGitBranch />
-            <strong>{branchName}</strong>
-            <span className="muted">→</span>
-            {!activeLease.targetBranchLocked && isMounted ? (
-              targetPickerOpen && targetOptions.length > 0 ? (
-                <select
-                  aria-label="切换目标分支"
-                  data-testid="branch-bar-target-select"
-                  value={targetBranch}
-                  disabled={isBusyState}
-                  onChange={(e) => void handleSelectTargetBranch(e.target.value)}
-                  onBlur={() => setTargetPickerOpen(false)}
-                >
-                  {targetOptions.map((b) => (
-                    <option key={b.name} value={b.name}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <button
-                  type="button"
-                  className="branch-target-btn mono"
-                  data-testid="branch-bar-target-btn"
-                  title="点击切换目标分支"
-                  disabled={isBusyState}
-                  onClick={() => void handleOpenTargetPicker()}
-                >
-                  {targetBranch} ▾
-                </button>
-              )
-            ) : (
-              <span>{targetBranch}</span>
-            )}
-          </span>
+          {route}
           {activeLease.targetBranchLocked && (
             <span
               className="pill accent"

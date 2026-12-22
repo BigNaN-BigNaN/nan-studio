@@ -3,6 +3,7 @@ import {
   DEFAULT_NODE_GAP,
   type PlanNode,
   type PlanNodeId,
+  type RunSummary,
   resolveNodesNonOverlap,
 } from '@nan-studio/protocol';
 
@@ -40,7 +41,7 @@ export function reconcileCanvasSelection(
   prevMultiSelectedIds: readonly PlanNodeId[],
   prevSelectedSidecarIds: readonly string[],
 ): ReconciledCanvasSelection {
-  if (selectedNodes.length < 2) {
+  if (selectedNodes.length < 2 && prevMultiSelectedIds.length + prevSelectedSidecarIds.length < 2) {
     return {
       changed: false,
       sidecarChanged: false,
@@ -225,12 +226,20 @@ export function estimatePlanNodeDefaultSize(
   switch (node.kind) {
     case 'root':
       return { width: 220, height: 112 };
+    case 'planner':
+      return { width: 200, height: 84 };
+    case 'branch_fork':
+    case 'branch_merge':
+    case 'lock_acquire':
+    case 'lock_release':
+      return { width: 252, height: 90 };
     case 'join':
     case 'land':
       return { width: 280, height: 114 };
     case 'work':
       return { width: 328, height: node.workId || node.flowId ? 148 : 114 };
     case 'run':
+      return { width: 300, height: 118 };
     case 'wait':
       return { width: 328, height: 114 };
   }
@@ -378,4 +387,58 @@ export function reconcilePlanNodePositions(input: {
   }
 
   return out;
+}
+
+export function canvasUsage(runs: readonly Pick<RunSummary, 'model' | 'usage'>[]) {
+  const models = [...new Set(runs.map((r) => r.model).filter(Boolean))];
+  let total = 0;
+  let reported = false;
+  let partial = false;
+  for (const { usage } of runs) {
+    if (usage?.status !== 'complete') partial = true;
+    if (!usage || usage.status === 'unreported') continue;
+    reported = true;
+    total += usage.totalTokens;
+  }
+  return (
+    (models.join(' / ') || '模型未知') +
+    ' · ' +
+    (reported ? `${total.toLocaleString('zh-CN')} Token${partial ? '（部分）' : ''}` : 'Token 未上报')
+  );
+}
+
+export function canvasContent(node: PlanNode) {
+  switch (node.kind) {
+    case 'run':
+      return node.runId ? node.deliverySummary?.trim() : undefined;
+    case 'work':
+      return node.deliverySummary?.trim();
+    case 'branch_fork':
+      return `拉出分支 ${node.baseBranch ?? '工作区基线'} → ${node.branchName ?? '自动命名'}`;
+    case 'branch_merge':
+      return `合回分支 → ${node.targetBranch ?? '上游父分支'}`;
+    case 'lock_acquire':
+      return (
+        '申请资源锁 ' +
+        node.lockIds.join('、') +
+        (node.status === 'waiting' && node.holderSummary ? ` · 持有者 ${node.holderSummary}` : '')
+      );
+    case 'lock_release':
+      return `释放资源锁 ${node.lockIds?.join('、') || '上游全部已持锁'}`;
+    case 'land':
+      return (
+        '合入 ' +
+        (node.targetBranch ?? 'main') +
+        ' · ' +
+        (node.landingStyle === 'squash'
+          ? '压平合入'
+          : node.landingStyle === 'ff_only'
+            ? '快进合入'
+            : '保留提交合并')
+      );
+    case 'join':
+      return `汇合 ${node.dependsOn.length} 路上游`;
+    default:
+      return undefined;
+  }
 }

@@ -1,16 +1,17 @@
 import type {
   AssistMode,
-  CanvasIsolation,
   GatePolicy,
-  LandingMode,
-  LockPolicy,
   PlanId,
   WorkExecutionSettings,
   WorkspaceConfig,
   WorkspaceId,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
-import { asPlanId, DEFAULT_WORK_EXECUTION_SETTINGS } from '@nan-studio/protocol';
+import {
+  asPlanId,
+  DEFAULT_WORK_EXECUTION_SETTINGS,
+  isWorkspaceResourceLocksEnabled,
+} from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 
@@ -27,7 +28,7 @@ const LAYER_LABELS: Record<string, string> = {
 };
 
 export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalProps) {
-  const { config, activeWorkspaceId, plans, dispatchResult } = useStudio();
+  const { config, activeWorkspaceId, plans, dispatchResult, openWorkspaceSettings } = useStudio();
 
   const workTypes = useMemo<readonly WorkTypeConfig[]>(
     () =>
@@ -171,9 +172,8 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                     {wt.description}
                   </div>
                   <div className="row" style={{ flexWrap: 'wrap', gap: 4, marginTop: 2 }}>
-                    <span className="pill mono">{wt.defaultSettings.isolation}</span>
-                    <span className="pill mono">lock:{wt.defaultSettings.lockPolicy}</span>
                     <span className="pill mono">gate:{wt.defaultSettings.gatePolicy}</span>
+                    <span className="pill mono">branch:{wt.defaultSettings.branchAssist}</span>
                   </div>
                 </button>
               );
@@ -226,35 +226,53 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
 
         <div className="card-subtle col" style={{ gap: 8 }}>
           <span className="muted" style={{ fontSize: 12 }}>
-            2. 本次执行契约微调（将同步约束引擎执行与助理提示词）
+            2. 协作与门禁契约（隔离策略与资源锁统一由工作区设置控制）
           </span>
+          {(() => {
+            const boundWs = workspaces.find((w) => w.id === workspaceId);
+            if (!boundWs) return null;
+            const isoLabel =
+              boundWs.isolation === 'worktree'
+                ? 'Git 独立工作树'
+                : boundWs.isolation === 'serial'
+                  ? '任务间串行'
+                  : boundWs.isolation === 'direct'
+                    ? '不限制'
+                    : boundWs.isolation;
+            const locksOn = isWorkspaceResourceLocksEnabled(boundWs);
+            return (
+              <div
+                className="row"
+                style={{
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  padding: '6px 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border)',
+                  fontSize: 12,
+                }}
+              >
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <span className="muted">工作区策略：</span>
+                  <span className="pill">{isoLabel}</span>
+                  <span className={`pill ${locksOn ? 'green' : ''}`}>
+                    {locksOn ? '资源锁已开启' : '资源锁未开启'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openWorkspaceSettings(boundWs.id);
+                    onClose();
+                  }}
+                >
+                  前往工作区设置 →
+                </button>
+              </div>
+            );
+          })()}
           <div className="settings-form-grid">
-            <label className="col" style={{ gap: 3 }}>
-              <span className="muted">隔离模式</span>
-              <select
-                value={settings.isolation}
-                onChange={(e) =>
-                  setSettings((prev) => ({ ...prev, isolation: e.target.value as CanvasIsolation }))
-                }
-              >
-                <option value="parallel">parallel（并行 Worktree）</option>
-                <option value="shared">shared（共享 Worktree）</option>
-                <option value="direct">direct（主目录直跑）</option>
-              </select>
-            </label>
-            <label className="col" style={{ gap: 3 }}>
-              <span className="muted">资源锁策略</span>
-              <select
-                value={settings.lockPolicy}
-                onChange={(e) =>
-                  setSettings((prev) => ({ ...prev, lockPolicy: e.target.value as LockPolicy }))
-                }
-              >
-                <option value="advisory">advisory（建议提示）</option>
-                <option value="strict">strict（严格互斥）</option>
-                <option value="none">none（无锁）</option>
-              </select>
-            </label>
             <label className="col" style={{ gap: 3 }}>
               <span className="muted">门禁策略</span>
               <select
@@ -266,19 +284,6 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                 <option value="required">required（强制 Gate）</option>
                 <option value="optional">optional（可选 Gate）</option>
                 <option value="none">none（免 Gate）</option>
-              </select>
-            </label>
-            <label className="col" style={{ gap: 3 }}>
-              <span className="muted">合并方式</span>
-              <select
-                value={settings.landingMode}
-                onChange={(e) =>
-                  setSettings((prev) => ({ ...prev, landingMode: e.target.value as LandingMode }))
-                }
-              >
-                <option value="merge_local">merge_local（本地合并）</option>
-                <option value="push_branch">push_branch（推送分支）</option>
-                <option value="keep_branch">keep_branch（保留分支）</option>
               </select>
             </label>
             <label className="col" style={{ gap: 3 }}>

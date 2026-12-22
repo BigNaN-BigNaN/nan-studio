@@ -1,7 +1,7 @@
 import type { PlanEdge, PlanNode } from '@nan-studio/protocol';
 import { asPlanEdgeId, asPlanNodeId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { layoutPlanGraph } from './planLayout.js';
+import { buildPlanRenderEdges, layoutPlanGraph } from './planLayout.js';
 
 const rootId = asPlanNodeId('root');
 const aId = asPlanNodeId('node_a');
@@ -40,5 +40,48 @@ describe('layoutPlanGraph', () => {
     expect(layout.coords.get(aId)?.y).toBe(700);
     expect(layout.width).toBeGreaterThanOrEqual(900 + 280);
     expect(layout.height).toBeGreaterThanOrEqual(700 + 200);
+  });
+
+  it('[PLAN-B06] [PLAN-C03] always renders source_ref dashed edges and skips deleted stickies', () => {
+    const derivedId = asPlanNodeId('node_derived');
+    const nodes: readonly PlanNode[] = [
+      { id: rootId, kind: 'root', title: 'Root', draft: false, status: 'completed' },
+      { id: aId, kind: 'run', title: 'Source Chat', draft: false, status: 'completed' },
+      {
+        id: derivedId,
+        kind: 'run',
+        title: 'Derived Node',
+        draft: false,
+        status: 'running',
+        sourceRefs: {
+          nodeIds: [aId],
+          stickyIds: ['sticky_live', 'sticky_deleted'],
+        },
+      },
+    ];
+    const edges: readonly PlanEdge[] = [];
+
+    const unselected = buildPlanRenderEdges(nodes, edges, {
+      selectedNodeId: null,
+      stickyIds: new Set(['sticky_live']),
+    });
+    expect(unselected.filter((e) => e.kind === 'source_ref')).toHaveLength(2);
+
+    const otherSelected = buildPlanRenderEdges(nodes, edges, {
+      selectedNodeId: aId,
+      stickyIds: new Set(['sticky_live']),
+    });
+    expect(otherSelected.filter((e) => e.kind === 'source_ref')).toHaveLength(2);
+
+    const selected = buildPlanRenderEdges(nodes, edges, {
+      selectedNodeId: derivedId,
+      stickyIds: new Set(['sticky_live']),
+    });
+    const refEdges = selected.filter((e) => e.kind === 'source_ref');
+    expect(refEdges).toHaveLength(2);
+    expect(refEdges.map((e) => ({ from: e.from, to: e.to, sourceIsSticky: e.sourceIsSticky }))).toEqual([
+      { from: aId, to: derivedId, sourceIsSticky: false },
+      { from: 'sticky_live', to: derivedId, sourceIsSticky: true },
+    ]);
   });
 });

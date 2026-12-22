@@ -1,23 +1,26 @@
 import type {
   AnyCommand,
   Attachment,
-  CanvasIsolation,
   DecisionChainItem,
   FlowDocument,
-  IsolationLatch,
   LeaseSummary,
   NodeId,
+  PlanCanvasSidecarState,
+  PlanNode,
   PlanNodeExecutionMode,
   PlanNodeId,
   RunId,
   WorkId,
   WorkState,
+  WorkspaceBranchInfo,
 } from '@nan-studio/protocol';
 import {
   asAgentId,
   asPlanNodeId,
   asWorkId,
+  getEffectiveWorkspaceResourceLocks,
   getWorkspaceDisplayName,
+  isWorkspaceResourceLocksEnabled,
   makeStreamId,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -25,7 +28,21 @@ import { BranchConflictResolveModal } from '../components/branch/BranchConflictR
 import { BranchDiffModal, type BranchDiffModalItem } from '../components/branch/BranchDiffView.js';
 import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { AssistantChatPanel } from '../components/canvas/AssistantChatPanel.js';
+import {
+  CanvasQuickCreatePopover,
+  type QuickCreateMode,
+  type QuickCreateSubmitPayload,
+} from '../components/canvas/CanvasQuickCreatePopover.js';
 import { CreatePlanModal } from '../components/canvas/CreatePlanModal.js';
+import {
+  buildDerivedNodeContextPrompt,
+  buildSelectableBranchOptions,
+  canvasForkSources,
+  combineContextAndPrompt,
+  resolveQuickCreateBranchDefaults,
+} from '../components/canvas/canvasQuickCreateModel.js';
+import { estimatePlanNodeDefaultSize } from '../components/canvas/canvasViewModel.js';
+import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { PlanTopologyCanvas, type SelectedSubflowNode } from '../components/canvas/PlanTopologyCanvas.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
@@ -46,25 +63,28 @@ import {
 } from '../studio/dogfoodTemplates.js';
 import { useStudio } from '../studio/StudioContext.js';
 import {
+  buildPlanRunIdSet,
   buildPlanWorkLinkMap,
   buildUnifiedTaskItems,
   collectUnifiedTags,
 } from '../studio/taskSidebarModel.js';
-import {
-  ASSISTANT_HEIGHT_STORAGE_KEY,
-  ASSISTANT_WIDTH_STORAGE_KEY,
-  clampAssistantHeight,
-  clampAssistantWidth,
-  computeAssistantResize,
-  DEFAULT_ASSISTANT_HEIGHT,
-  DEFAULT_ASSISTANT_WIDTH,
-  MIN_ASSISTANT_HEIGHT,
-  MIN_ASSISTANT_WIDTH,
-  type ResizeDirection,
-} from './assistantBubbleGeometry.js';
 import { collectPendingGates, type PendingGateEntry } from './pendingGates.js';
 
-type PlanModalKind = 'settings' | 'draft' | 'wait' | 'join' | 'land' | 'fork' | 'leases' | null;
+type PlanModalKind =
+  'settings' | 'draft' | 'wait' | 'join' | 'land' | 'branch_fork' | 'lock_node' | 'fork' | 'leases' | null;
+
+interface QuickCreateState {
+  readonly open: boolean;
+  readonly mode: QuickCreateMode;
+  readonly anchorClient: { readonly x: number; readonly y: number };
+  readonly sourceNodeId?: PlanNodeId;
+  readonly flowPos?: { readonly x: number; readonly y: number };
+  readonly selectedNodes?: readonly PlanNode[];
+  readonly selectedStickies?: readonly PlanCanvasSidecarState['stickies'][number][];
+  readonly contextSummaryLabel?: string;
+  readonly contextPreviewText?: string;
+  readonly initialItemType?: 'assistant' | 'branch_fork' | 'branch_merge' | 'lock_acquire' | 'lock_release';
+}
 
 interface CanvasOpError {
   readonly message: string;
@@ -75,50 +95,6 @@ interface CanvasOpError {
 interface ManualPos {
   readonly x: number;
   readonly y: number;
-}
-
-function loadAssistantWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_ASSISTANT_WIDTH;
-  try {
-    const raw = window.localStorage.getItem(ASSISTANT_WIDTH_STORAGE_KEY);
-    if (!raw) return DEFAULT_ASSISTANT_WIDTH;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed < MIN_ASSISTANT_WIDTH) return DEFAULT_ASSISTANT_WIDTH;
-    return clampAssistantWidth(parsed, { viewportWidth: window.innerWidth });
-  } catch {
-    return DEFAULT_ASSISTANT_WIDTH;
-  }
-}
-
-function saveAssistantWidth(width: number): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(ASSISTANT_WIDTH_STORAGE_KEY, String(Math.round(width)));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-function loadAssistantHeight(): number {
-  if (typeof window === 'undefined') return DEFAULT_ASSISTANT_HEIGHT;
-  try {
-    const raw = window.localStorage.getItem(ASSISTANT_HEIGHT_STORAGE_KEY);
-    if (!raw) return DEFAULT_ASSISTANT_HEIGHT;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed < MIN_ASSISTANT_HEIGHT) return DEFAULT_ASSISTANT_HEIGHT;
-    return clampAssistantHeight(parsed, { viewportHeight: window.innerHeight });
-  } catch {
-    return DEFAULT_ASSISTANT_HEIGHT;
-  }
-}
-
-function saveAssistantHeight(height: number): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(ASSISTANT_HEIGHT_STORAGE_KEY, String(Math.round(height)));
-  } catch {
-    // ignore storage quota errors
-  }
 }
 
 function loadManualPositions(planId: string | null): Record<string, ManualPos> {
@@ -150,6 +126,7 @@ export function RuntimeCanvasShell() {
     runs,
     leases,
     inbox,
+    locks,
     config,
     activePlanId,
     activeWorkId,
@@ -159,12 +136,14 @@ export function RuntimeCanvasShell() {
     pendingRootChatPlanId,
     consumePendingRootChatPlanId,
     openPlan,
+    openWorkspaceSettings,
     selectWork,
     selectLease,
     dispatch,
     dispatchResult,
     refresh,
   } = useStudio();
+  const [engineeringStatusOpen, setEngineeringStatusOpen] = useState(false);
 
   const [selectedPlanNodeId, setSelectedPlanNodeId] = useState<string | null>(null);
   const [selectedSubNode, setSelectedSubNode] = useState<SelectedSubflowNode | null>(null);
@@ -174,22 +153,16 @@ export function RuntimeCanvasShell() {
     readonly doc: FlowDocument | null;
   }>({ open: false, flowId: null, doc: null });
 
-  const [assistantOpen, setAssistantOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth > 900 : true,
-  );
-  const [assistantFocusSeq, setAssistantFocusSeq] = useState(0);
-  const [assistantPrefill, setAssistantPrefill] = useState<{
-    readonly text: string;
-    readonly seq: number;
-  } | null>(null);
-  const [assistantWidth, setAssistantWidth] = useState<number>(loadAssistantWidth);
-  const [assistantHeight, setAssistantHeight] = useState<number>(loadAssistantHeight);
-  const [resizingAssistant, setResizingAssistant] = useState(false);
-  const [bubbleOffset, setBubbleOffset] = useState<{
-    readonly right: number;
-    readonly bottom: number;
-  } | null>(null);
-  const [draggingBubble, setDraggingBubble] = useState(false);
+  const [plannerDrawerNodeId, setPlannerDrawerNodeId] = useState<PlanNodeId | null>(null);
+  const [quickCreate, setQuickCreate] = useState<QuickCreateState>({
+    open: false,
+    mode: 'tab',
+    anchorClient: { x: 0, y: 0 },
+  });
+  const [quickCreateWorkspaceBranches, setQuickCreateWorkspaceBranches] = useState<
+    readonly WorkspaceBranchInfo[]
+  >([]);
+  const [quickCreateBranchesLoading, setQuickCreateBranchesLoading] = useState(false);
 
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
   const [customConflictModal, setCustomConflictModal] = useState<{
@@ -234,7 +207,6 @@ export function RuntimeCanvasShell() {
   const [canvasOpError, setCanvasOpError] = useState<CanvasOpError | null>(null);
   const [busySeed, setBusySeed] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [assistantAnchorNodeId, setAssistantAnchorNodeId] = useState<string | null>(null);
   const [multiSelectedIds, setMultiSelectedIds] = useState<readonly PlanNodeId[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [manualPositions, setManualPositions] = useState<Record<string, ManualPos>>({});
@@ -253,41 +225,26 @@ export function RuntimeCanvasShell() {
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
+    readonly flowPositionFromClient?: (
+      clientX: number,
+      clientY: number,
+    ) => { readonly x: number; readonly y: number };
+    readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
+    readonly getStickyById?: (stickyId: string) => PlanCanvasSidecarState['stickies'][number] | undefined;
+    readonly findFreePositionNear?: (desired: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }) => { readonly x: number; readonly y: number };
   } | null>(null);
   const autoFocusedGatePlanIdsRef = useRef<Set<string>>(new Set());
-  const bubbleCardRef = useRef<HTMLElement | null>(null);
-  const resizeDragRef = useRef<{
-    readonly dir: ResizeDirection;
-    readonly startX: number;
-    readonly startY: number;
-    readonly startWidth: number;
-    readonly startHeight: number;
-    readonly startRight: number;
-    readonly startBottom: number;
-    readonly stageWidth?: number;
-    readonly stageHeight?: number;
-  } | null>(null);
-  const bubbleDragRef = useRef<{
-    readonly startX: number;
-    readonly startY: number;
-    readonly origRight: number;
-    readonly origBottom: number;
-    readonly cardW: number;
-    readonly cardH: number;
-    readonly stageW: number;
-    readonly stageH: number;
-  } | null>(null);
 
   const pendingAutoSelectRef = useRef<{
     readonly prevIds: Set<string>;
     readonly nextModal?: PlanModalKind;
-    readonly anchorAfter?: boolean;
-  } | null>(null);
-
-  const [switchLatchAttempt, setSwitchLatchAttempt] = useState<{
-    readonly latch: IsolationLatch;
-    readonly target: CanvasIsolation;
-    readonly reason?: string;
+    readonly openPlannerDrawer?: boolean;
+    readonly desiredPos?: { readonly x: number; readonly y: number } | null;
   } | null>(null);
 
   const [decisionChain, setDecisionChain] = useState<readonly DecisionChainItem[]>([]);
@@ -297,15 +254,14 @@ export function RuntimeCanvasShell() {
     const scopeKey = `${activePlanId ?? ''}:${activeWorkId ?? ''}`;
     if (prevScopeRef.current === scopeKey) return;
     prevScopeRef.current = scopeKey;
-    setSwitchLatchAttempt(null);
     setCanvasOpError(null);
     setMultiSelectedIds([]);
   }, [activePlanId, activeWorkId]);
 
   useEffect(() => {
     setManualPositions(loadManualPositions(activePlanId));
-    setAssistantAnchorNodeId(null);
-    setBubbleOffset(null);
+    setPlannerDrawerNodeId(null);
+    setQuickCreate({ open: false, mode: 'tab', anchorClient: { x: 0, y: 0 } });
     setSelectedPlanNodeId(null);
     setSelectedSubNode(null);
     setPlanModal(null);
@@ -319,9 +275,6 @@ export function RuntimeCanvasShell() {
     const rootId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
     if (rootId) setSelectedPlanNodeId(rootId);
     setSelectedSubNode(null);
-    setAssistantAnchorNodeId(null);
-    setAssistantOpen(true);
-    setAssistantFocusSeq((n) => n + 1);
     consumePendingRootChatPlanId();
   }, [activePlan, pendingRootChatPlanId, consumePendingRootChatPlanId]);
 
@@ -443,111 +396,21 @@ export function RuntimeCanvasShell() {
     handleLocatePendingGate(firstGate);
   }, [activePlan, pendingRootChatPlanId, pendingGates, handleLocatePendingGate]);
 
-  // Re-clamp assistant width & height on viewport resize
+  // Esc closes planner drawer when no modal is open
   useEffect(() => {
-    const onWinResize = () => {
-      const cardEl = bubbleCardRef.current;
-      const stageEl = cardEl?.offsetParent as HTMLElement | null;
-      const stageRect = stageEl?.getBoundingClientRect();
-      const bounds = {
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        ...(stageRect ? { stageWidth: stageRect.width, stageHeight: stageRect.height } : {}),
-      };
-      setAssistantWidth((prev) => clampAssistantWidth(prev, bounds));
-      setAssistantHeight((prev) => clampAssistantHeight(prev, bounds));
-    };
-    window.addEventListener('resize', onWinResize);
-    return () => window.removeEventListener('resize', onWinResize);
-  }, []);
-
-  // Drag resize handlers for floating assistant bubble (8-direction)
-  useEffect(() => {
-    if (!resizingAssistant) return;
-    document.body.classList.add('is-resizing-col');
-    const onMove = (ev: MouseEvent) => {
-      const drag = resizeDragRef.current;
-      if (!drag) return;
-      const res = computeAssistantResize({
-        dir: drag.dir,
-        dx: ev.clientX - drag.startX,
-        dy: ev.clientY - drag.startY,
-        startWidth: drag.startWidth,
-        startHeight: drag.startHeight,
-        startRight: drag.startRight,
-        startBottom: drag.startBottom,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        ...(drag.stageWidth !== undefined ? { stageWidth: drag.stageWidth } : {}),
-        ...(drag.stageHeight !== undefined ? { stageHeight: drag.stageHeight } : {}),
-      });
-      setAssistantWidth(res.width);
-      setAssistantHeight(res.height);
-      if (drag.dir.includes('e') || drag.dir.includes('s')) {
-        setBubbleOffset({ right: res.right, bottom: res.bottom });
-      }
-    };
-    const onUp = () => {
-      resizeDragRef.current = null;
-      setResizingAssistant(false);
-      document.body.classList.remove('is-resizing-col');
-      setAssistantWidth((cur) => {
-        saveAssistantWidth(cur);
-        return cur;
-      });
-      setAssistantHeight((cur) => {
-        saveAssistantHeight(cur);
-        return cur;
-      });
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      document.body.classList.remove('is-resizing-col');
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [resizingAssistant]);
-
-  // Drag move handlers for floating assistant bubble
-  useEffect(() => {
-    if (!draggingBubble) return;
-    const onMove = (ev: MouseEvent) => {
-      const drag = bubbleDragRef.current;
-      if (!drag) return;
-      const dx = ev.clientX - drag.startX;
-      const dy = ev.clientY - drag.startY;
-      const maxRight = Math.max(12, drag.stageW - drag.cardW - 12);
-      const maxBottom = Math.max(12, drag.stageH - drag.cardH - 12);
-      const right = Math.max(12, Math.min(maxRight, drag.origRight - dx));
-      const bottom = Math.max(12, Math.min(maxBottom, drag.origBottom - dy));
-      setBubbleOffset({ right, bottom });
-    };
-    const onUp = () => {
-      bubbleDragRef.current = null;
-      setDraggingBubble(false);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-  }, [draggingBubble]);
-
-  // Esc collapses floating assistant bubble when no modal is open
-  useEffect(() => {
-    if (!assistantOpen || planModal || convModalState.open || createModalOpen || runFlowModal.open) return;
+    if (!plannerDrawerNodeId || planModal || convModalState.open || createModalOpen || runFlowModal.open) {
+      return;
+    }
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        setAssistantOpen(false);
+        setPlannerDrawerNodeId(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [assistantOpen, planModal, convModalState.open, createModalOpen, runFlowModal.open]);
+  }, [plannerDrawerNodeId, planModal, convModalState.open, createModalOpen, runFlowModal.open]);
 
-  // Esc closes secondary modals (settings / draft / wait / join / fork / leases)
+  // Esc closes secondary modals (settings / draft / wait / join / fork / branch_fork / leases)
   useEffect(() => {
     if (!planModal) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -562,10 +425,14 @@ export function RuntimeCanvasShell() {
   }, [planModal]);
 
   const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
+  const extraPlanRunIds = useMemo(() => buildPlanRunIdSet(activePlan), [activePlan]);
 
   const allTags = useMemo(
-    () => collectUnifiedTags(buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap })),
-    [plans, works, runs, inbox, leases, extraPlanWorkMap],
+    () =>
+      collectUnifiedTags(
+        buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds }),
+      ),
+    [plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds],
   );
 
   const validFlows = useMemo(() => (config?.flows ?? []).filter((f) => f.status === 'valid'), [config]);
@@ -578,50 +445,6 @@ export function RuntimeCanvasShell() {
     () => leases.find((l) => l.id === activeLeaseId) ?? null,
     [leases, activeLeaseId],
   );
-
-  const displayedLatch: IsolationLatch | null = useMemo(() => {
-    if (switchLatchAttempt) return switchLatchAttempt.latch;
-    if (!activePlan) return null;
-    const lastIso = [...activePlan.timeline].reverse().find((e) => e.kind === 'isolation_changed');
-    return lastIso?.kind === 'isolation_changed' ? lastIso.latch : null;
-  }, [activePlan, switchLatchAttempt]);
-
-  const handleIsolationChange = async (targetIso: CanvasIsolation, confirmDiscard = false) => {
-    if (!activePlan) return;
-    const activePlanWorkLeases = leases.filter(
-      (l) => l.owner.kind === 'work' && activePlan.workIds.includes(l.owner.workId),
-    );
-    const hasLandingOrConflict = activePlanWorkLeases.some(
-      (l) => l.status === 'landing' || l.status === 'conflict',
-    );
-    const hasDirty = activePlanWorkLeases.some((l) => Boolean(l.dirty));
-
-    const res = await client.dispatch({
-      type: 'plan.set_isolation',
-      planId: activePlan.id,
-      isolation: targetIso,
-      ...(hasLandingOrConflict
-        ? { hasDirtyOrLanding: 'landing_or_conflict' as const }
-        : hasDirty
-          ? { hasDirtyOrLanding: 'dirty_unlanded' as const }
-          : {}),
-      ...(confirmDiscard ? { confirmDiscard: true } : {}),
-    });
-
-    if (!res.ok) {
-      const details = res.error.details as { readonly latch?: IsolationLatch } | undefined;
-      const latch: IsolationLatch = details?.latch ?? 'red';
-      setSwitchLatchAttempt({
-        latch,
-        target: targetIso,
-        reason: res.error.message,
-      });
-      return;
-    }
-
-    setSwitchLatchAttempt(null);
-    await refresh();
-  };
 
   const inspectedWorkId = convModalState.workId ?? activeWorkId;
 
@@ -653,19 +476,33 @@ export function RuntimeCanvasShell() {
     pendingAutoSelectRef.current = null;
     setSelectedPlanNodeId(created.id);
     setSelectedSubNode(null);
-    if (pending.anchorAfter) {
-      setAssistantAnchorNodeId(created.id);
-      setAssistantOpen(true);
+    if (pending.desiredPos) {
+      const nextManual = {
+        ...manualPositions,
+        [created.id]: {
+          x: Math.round(pending.desiredPos.x),
+          y: Math.round(pending.desiredPos.y),
+        },
+      };
+      setManualPositions(nextManual);
+      saveManualPositions(activePlan.id, nextManual);
+    }
+    if (pending.openPlannerDrawer && created.kind === 'planner') {
+      setPlannerDrawerNodeId(created.id);
     }
     if (pending.nextModal) {
       setPlanModal(pending.nextModal);
     }
-  }, [activePlan]);
+  }, [activePlan, manualPositions]);
 
   const runPlanCommand = useCallback(
     async (
       cmd: AnyCommand,
-      autoSelect?: { readonly nextModal?: PlanModalKind; readonly anchorAfter?: boolean },
+      autoSelect?: {
+        readonly nextModal?: PlanModalKind;
+        readonly openPlannerDrawer?: boolean;
+        readonly desiredPos?: { readonly x: number; readonly y: number } | null;
+      },
     ): Promise<boolean> => {
       if (autoSelect && activePlan) {
         pendingAutoSelectRef.current = {
@@ -722,25 +559,16 @@ export function RuntimeCanvasShell() {
     return activePlan.nodes.find((n) => n.id === selectedPlanNodeId) ?? null;
   }, [activePlan, selectedPlanNodeId]);
 
-  const rootPlanNodeId = useMemo(
-    () => activePlan?.nodes.find((n) => n.kind === 'root')?.id ?? null,
-    [activePlan],
-  );
+  const plannerDrawerNode = useMemo(() => {
+    if (!activePlan || !plannerDrawerNodeId) return null;
+    return activePlan.nodes.find((n) => n.id === plannerDrawerNodeId && n.kind === 'planner') ?? null;
+  }, [activePlan, plannerDrawerNodeId]);
 
-  const assistantAnchorNode = useMemo(() => {
-    if (!activePlan || !assistantAnchorNodeId) return null;
-    return activePlan.nodes.find((n) => n.id === assistantAnchorNodeId) ?? null;
-  }, [activePlan, assistantAnchorNodeId]);
-
-  const handleOpenNodeChat = useCallback(
-    (nodeId: PlanNodeId) => {
-      setSelectedPlanNodeId(nodeId);
-      setSelectedSubNode(null);
-      setAssistantAnchorNodeId(nodeId === rootPlanNodeId ? null : nodeId);
-      setAssistantOpen(true);
-    },
-    [rootPlanNodeId],
-  );
+  const handleOpenNodeChat = useCallback((nodeId: PlanNodeId) => {
+    setSelectedPlanNodeId(nodeId);
+    setSelectedSubNode(null);
+    setPlannerDrawerNodeId(nodeId);
+  }, []);
 
   useEffect(() => {
     if (selectedPlanNode?.kind === 'join') {
@@ -755,11 +583,6 @@ export function RuntimeCanvasShell() {
 
   const archivedNodesCount = useMemo(
     () => (activePlan ? activePlan.nodes.filter((n) => n.status === 'archived').length : 0),
-    [activePlan],
-  );
-
-  const activePlanWorkIds = useMemo(
-    () => (activePlan ? activePlan.nodes.filter((n) => n.kind === 'work').map((n) => n.id) : []),
     [activePlan],
   );
 
@@ -814,7 +637,7 @@ export function RuntimeCanvasShell() {
       planNodeIds: draftNodes.map((n) => n.id),
     });
     if (res.ok) {
-      setAssistantOpen(false);
+      setPlannerDrawerNodeId(null);
     }
   };
 
@@ -1043,9 +866,17 @@ export function RuntimeCanvasShell() {
   const handleSelectCanvasNode = useCallback(
     (nodeId: string | null) => {
       setSelectedPlanNodeId(nodeId);
-      if (!nodeId || !activePlan) return;
+      if (!nodeId || !activePlan) {
+        setPlannerDrawerNodeId(null);
+        return;
+      }
       const node = activePlan.nodes.find((n) => n.id === nodeId);
       if (!node) return;
+      if (node.kind === 'planner') {
+        setPlannerDrawerNodeId(node.id);
+      } else {
+        setPlannerDrawerNodeId(null);
+      }
       if (node.kind === 'work' && node.workId) {
         selectWork(asWorkId(node.workId));
         const linkedLease = leases.find(
@@ -1090,7 +921,19 @@ export function RuntimeCanvasShell() {
         setPlanModal('join');
         return;
       }
-      if (node.kind === 'land') {
+      if (node.kind === 'planner') {
+        setPlannerDrawerNodeId(node.id);
+        return;
+      }
+      if (node.kind === 'branch_fork') {
+        setPlanModal('branch_fork');
+        return;
+      }
+      if (node.kind === 'lock_acquire' || node.kind === 'lock_release') {
+        setPlanModal('lock_node');
+        return;
+      }
+      if (node.kind === 'land' || node.kind === 'branch_merge') {
         setPlanModal('land');
         if (!node.draft && node.status !== 'completed') {
           void runPlanCommand({
@@ -1178,74 +1021,359 @@ export function RuntimeCanvasShell() {
         });
       } else {
         await runPlanCommand({
-          type: 'plan.branch_patch',
+          type: 'plan.edge_add',
           planId: activePlan.id,
-          planNodeId: toId,
-          parentNodeId: fromId,
+          fromNodeId: fromId,
+          toNodeId: toId,
+          kind:
+            targetNode.kind === 'branch_fork' ||
+            targetNode.kind === 'branch_merge' ||
+            targetNode.kind === 'lock_acquire' ||
+            targetNode.kind === 'lock_release'
+              ? 'sys'
+              : 'input',
         });
       }
     },
     [activePlan, runPlanCommand],
   );
 
-  const handleAddChildBranch = useCallback(
-    async (parentNodeId: PlanNodeId, kind: 'work' | 'wait' | 'join' | 'land') => {
+  const openQuickCreateTab = useCallback(
+    (sourceNodeId: PlanNodeId, anchorClient: { readonly x: number; readonly y: number }) => {
       if (!activePlan) return;
-      if (kind === 'work') {
-        await runPlanCommand(
+      const src = activePlan.nodes.find((n) => n.id === sourceNodeId);
+      setQuickCreate({
+        open: true,
+        mode: 'tab',
+        anchorClient,
+        sourceNodeId,
+        ...(src && src.kind !== 'root'
+          ? {
+              contextSummaryLabel: `续接自「${src.title}」输出`,
+              ...(src.deliverySummary ? { contextPreviewText: src.deliverySummary } : {}),
+            }
+          : {}),
+      });
+    },
+    [activePlan],
+  );
+
+  const openQuickCreateDetached = useCallback((clientX: number, clientY: number) => {
+    const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(clientX, clientY) ?? {
+      x: 200,
+      y: 200,
+    };
+    setQuickCreate({
+      open: true,
+      mode: 'detached',
+      anchorClient: { x: clientX, y: clientY },
+      flowPos,
+      contextSummaryLabel: '独立空基点（无父节点，不继承分支）',
+    });
+  }, []);
+
+  const openQuickCreateMultiselect = useCallback(
+    (
+      selectedNodes: readonly PlanNode[],
+      selectedStickies: readonly PlanCanvasSidecarState['stickies'][number][],
+      anchorClient: { readonly x: number; readonly y: number },
+    ) => {
+      const preview = buildDerivedNodeContextPrompt({
+        selectedNodes,
+        selectedStickies,
+        workStatesById: mergedWorkStatesById,
+      });
+      const labelParts: string[] = [];
+      if (selectedNodes.length > 0) labelParts.push(`${selectedNodes.length} 个节点`);
+      if (selectedStickies.length > 0) labelParts.push(`${selectedStickies.length} 张便签`);
+      setQuickCreate({
+        open: true,
+        mode: 'multiselect',
+        flowPos: canvasActionsRef.current?.flowPositionFromClient?.(anchorClient.x, anchorClient.y) ?? {
+          x: 160,
+          y: 160,
+        },
+        anchorClient,
+        selectedNodes,
+        selectedStickies,
+        contextSummaryLabel: `引用 ${labelParts.join(' · ')}（无父独立派生）`,
+        contextPreviewText: preview,
+      });
+    },
+    [mergedWorkStatesById],
+  );
+
+  const defaultWorkspaceBaseBranch = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
+  const defaultWorkspaceId = defaultMountWorkspace?.id;
+
+  useEffect(() => {
+    if (!quickCreate.open || quickCreate.initialItemType === 'branch_fork' || !defaultWorkspaceId) {
+      setQuickCreateWorkspaceBranches([]);
+      setQuickCreateBranchesLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setQuickCreateBranchesLoading(true);
+    void client
+      .getWorkspaceBranches?.(defaultWorkspaceId)
+      ?.then((res) => {
+        if (cancelled) return;
+        setQuickCreateBranchesLoading(false);
+        if (res.ok) {
+          setQuickCreateWorkspaceBranches(res.value.branches);
+        } else {
+          setQuickCreateWorkspaceBranches([]);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setQuickCreateBranchesLoading(false);
+        setQuickCreateWorkspaceBranches([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [quickCreate.open, quickCreate.initialItemType, defaultWorkspaceId, client]);
+
+  const quickCreateBranchDefaults = useMemo(
+    () =>
+      resolveQuickCreateBranchDefaults({
+        plan: activePlan,
+        ...(quickCreate.sourceNodeId ? { sourceNodeId: quickCreate.sourceNodeId } : {}),
+        ...(quickCreate.selectedNodes ? { selectedNodes: quickCreate.selectedNodes } : {}),
+        leases,
+        ...(defaultMountWorkspace ? { workspace: defaultMountWorkspace } : {}),
+        defaultWorkspaceBaseBranch,
+      }),
+    [
+      activePlan,
+      quickCreate.sourceNodeId,
+      quickCreate.selectedNodes,
+      leases,
+      defaultMountWorkspace,
+      defaultWorkspaceBaseBranch,
+    ],
+  );
+
+  const forkSources = useMemo(
+    () => canvasForkSources(activePlan, leases, defaultWorkspaceBaseBranch, defaultWorkspaceId),
+    [activePlan, leases, defaultWorkspaceBaseBranch, defaultWorkspaceId],
+  );
+  const quickCreateBranchOptions = useMemo(
+    () =>
+      buildSelectableBranchOptions({
+        workspaceBranches: quickCreateWorkspaceBranches,
+        canvasActiveBranches: quickCreateBranchDefaults.canvasActiveBranches,
+        preferredBranch:
+          quickCreate.initialItemType === 'branch_merge'
+            ? quickCreateBranchDefaults.mergeTargetBranch
+            : quickCreateBranchDefaults.forkBaseBranch,
+        defaultBranch: defaultWorkspaceBaseBranch,
+      }),
+    [
+      quickCreateWorkspaceBranches,
+      quickCreateBranchDefaults.canvasActiveBranches,
+      quickCreateBranchDefaults.forkBaseBranch,
+      quickCreateBranchDefaults.mergeTargetBranch,
+      quickCreate.initialItemType,
+      defaultWorkspaceBaseBranch,
+    ],
+  );
+
+  const handleQuickCreateSubmit = useCallback(
+    async (payload: QuickCreateSubmitPayload) => {
+      if (!activePlan) return;
+      const defaultBase = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
+      const isTab = quickCreate.mode === 'tab' && quickCreate.sourceNodeId;
+      const isMultiselect = quickCreate.mode === 'multiselect';
+      const srcNodes = quickCreate.selectedNodes ?? [];
+      const srcStickies = quickCreate.selectedStickies ?? [];
+      const sourceRefs =
+        isMultiselect && (srcNodes.length > 0 || srcStickies.length > 0)
+          ? {
+              nodeIds: srcNodes.map((n) => n.id),
+              stickyIds: srcStickies.map((s) => s.id),
+            }
+          : undefined;
+
+      const rawDesiredPos = quickCreate.flowPos
+        ? quickCreate.flowPos
+        : quickCreate.sourceNodeId
+          ? (() => {
+              const base = manualPositions[quickCreate.sourceNodeId];
+              return base ? { x: base.x + 340, y: base.y } : null;
+            })()
+          : null;
+      const estSize = estimatePlanNodeDefaultSize({
+        kind: payload.kind === 'assistant' ? 'planner' : payload.kind === 'agent' ? 'run' : payload.kind,
+      });
+      const desiredPos =
+        rawDesiredPos && canvasActionsRef.current?.findFreePositionNear
+          ? canvasActionsRef.current.findFreePositionNear({
+              x: rawDesiredPos.x,
+              y: rawDesiredPos.y,
+              width: estSize.width,
+              height: estSize.height,
+            })
+          : rawDesiredPos;
+
+      if (payload.kind === 'assistant') {
+        const mergedGoal = combineContextAndPrompt(quickCreate.contextPreviewText ?? '', payload.prompt);
+        const ok = await runPlanCommand(
           {
             type: 'plan.branch_add',
             planId: activePlan.id,
-            parentNodeId,
-            kind: 'work',
-            title: `分支任务 ${activePlan.nodes.length}`,
-            draft: true,
+            kind: 'planner',
+            title: '规划任务',
+            goal: mergedGoal,
+            draft: false,
+            ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
+            ...(sourceRefs ? { sourceRefs } : {}),
+            ...(payload.images.length > 0 ? { images: payload.images } : {}),
           },
-          {},
+          { desiredPos },
         );
-      } else if (kind === 'wait') {
-        await runPlanCommand(
+        if (ok) {
+          setQuickCreate((prev) => ({ ...prev, open: false }));
+          if (isMultiselect) setMultiSelectedIds([]);
+        }
+        return;
+      }
+
+      if (payload.kind === 'agent') {
+        const cleanTitle = payload.prompt.replace(/\s+/g, ' ').trim().slice(0, 22) || payload.agentLabel;
+        const mergedGoal = isMultiselect
+          ? combineContextAndPrompt(quickCreate.contextPreviewText ?? '', payload.prompt)
+          : payload.prompt;
+        const ok = await runPlanCommand(
           {
             type: 'plan.branch_add',
             planId: activePlan.id,
-            parentNodeId,
-            kind: 'wait',
-            title: '人工等待',
-            waitReason: '等待人工投喂输入',
-            draft: true,
+            kind: 'run',
+            title: cleanTitle,
+            goal: mergedGoal,
+            agentId: asAgentId(payload.agentId),
+            draft: false,
+            ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
+            ...(sourceRefs ? { sourceRefs } : {}),
+            ...(payload.images.length > 0 ? { images: payload.images } : {}),
           },
-          {},
+          { desiredPos },
         );
-      } else if (kind === 'land') {
-        await runPlanCommand(
+        if (ok) {
+          setQuickCreate((prev) => ({ ...prev, open: false }));
+          if (isMultiselect) setMultiSelectedIds([]);
+        }
+        return;
+      }
+
+      if (payload.kind === 'branch_fork') {
+        const source = forkSources.find(
+          (s) => s.parentNodeId === payload.parentNodeId && s.name === payload.baseBranch,
+        );
+        if (!source) return;
+        const baseBranch = source.name;
+        const title = payload.branchName ? `拉出 ${payload.branchName}` : '拉出分支';
+        const ok = await runPlanCommand(
           {
             type: 'plan.branch_add',
             planId: activePlan.id,
-            parentNodeId,
-            kind: 'land',
-            title: '合入主线',
-            targetBranch:
-              planLease?.targetBranch ?? defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main',
-            landingStyle: 'merge',
-            releaseAfter: true,
-            draft: true,
+            kind: 'branch_fork',
+            title,
+            ...(payload.branchName ? { branchName: payload.branchName } : {}),
+            baseBranch,
+            targetBranch: baseBranch,
+            draft: false,
+            parentNodeId: source.parentNodeId,
           },
-          {},
+          { desiredPos },
         );
-      } else {
-        await runPlanCommand(
+        if (ok) {
+          setQuickCreate((prev) => ({ ...prev, open: false }));
+        }
+        return;
+      }
+
+      if (payload.kind === 'lock_acquire') {
+        const ok = await runPlanCommand(
           {
-            type: 'plan.join_add',
+            type: 'plan.branch_add',
             planId: activePlan.id,
-            title: `汇合捆扎 ${activePlan.nodes.length}`,
-            dependsOn: [parentNodeId],
-            draft: true,
+            kind: 'lock_acquire',
+            title: `申请锁: ${payload.lockIds.join(', ')}`.slice(0, 32),
+            lockIds: payload.lockIds,
+            draft: false,
+            ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
           },
-          {},
+          { desiredPos },
         );
+        if (ok) {
+          setQuickCreate((prev) => ({ ...prev, open: false }));
+        }
+        return;
+      }
+
+      if (payload.kind === 'lock_release') {
+        const ok = await runPlanCommand(
+          {
+            type: 'plan.branch_add',
+            planId: activePlan.id,
+            kind: 'lock_release',
+            title:
+              payload.lockIds.length > 0
+                ? `释放锁: ${payload.lockIds.join(', ')}`.slice(0, 32)
+                : '释放上游资源锁',
+            ...(payload.lockIds.length > 0 ? { lockIds: payload.lockIds } : {}),
+            draft: false,
+            ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
+          },
+          { desiredPos },
+        );
+        if (ok) {
+          setQuickCreate((prev) => ({ ...prev, open: false }));
+        }
+        return;
+      }
+
+      if (payload.kind === 'branch_merge') {
+        const targetBranch = payload.targetBranch || defaultBase;
+        const isActiveCanvasBranch = quickCreateBranchDefaults.canvasActiveBranches.includes(targetBranch);
+        const isMain = !isActiveCanvasBranch && targetBranch === defaultBase;
+        const parentNodeIds = isMultiselect
+          ? srcNodes.map((n) => n.id)
+          : isTab
+            ? [quickCreate.sourceNodeId!]
+            : [];
+        const ok = await runPlanCommand(
+          {
+            type: 'plan.branch_add',
+            planId: activePlan.id,
+            kind: 'branch_merge',
+            title: `合回 ${targetBranch}`,
+            targetBranch,
+            landingStyle: payload.landingStyle,
+            releaseAfter: payload.releaseAfter,
+            requiresApproval: isMain,
+            draft: false,
+            ...(parentNodeIds.length > 0 ? { parentNodeIds } : { detached: true }),
+          },
+          { desiredPos },
+        );
+        if (ok) {
+          setQuickCreate((prev) => ({ ...prev, open: false }));
+          if (isMultiselect) setMultiSelectedIds([]);
+        }
       }
     },
-    [activePlan, planLease?.targetBranch, defaultMountWorkspace?.worktree?.defaultBaseBranch, runPlanCommand],
+    [
+      activePlan,
+      defaultMountWorkspace?.worktree?.defaultBaseBranch,
+      quickCreate,
+      quickCreateBranchDefaults.canvasActiveBranches,
+      forkSources,
+      manualPositions,
+      runPlanCommand,
+    ],
   );
 
   const handleOpenLandGate = useCallback(
@@ -1269,65 +1397,6 @@ export function RuntimeCanvasShell() {
     },
     [activePlan, runPlanCommand],
   );
-
-  const handleCreateJoinFromSelection = useCallback(async () => {
-    if (!activePlan || multiSelectedIds.length < 2) return;
-    const deps = [...multiSelectedIds];
-    setMultiSelectedIds([]);
-    await runPlanCommand(
-      {
-        type: 'plan.join_add',
-        planId: activePlan.id,
-        title: `汇合捆扎 ${activePlan.nodes.length}`,
-        dependsOn: deps,
-        draft: true,
-      },
-      {},
-    );
-  }, [activePlan, multiSelectedIds, runPlanCommand]);
-
-  const handleCreateJoinAndLandFromSelection = useCallback(async () => {
-    if (!activePlan || multiSelectedIds.length < 2) return;
-    const deps = [...multiSelectedIds];
-    const prevIds = new Set(activePlan.nodes.map((n) => n.id));
-    setMultiSelectedIds([]);
-    const okJoin = await runPlanCommand(
-      {
-        type: 'plan.join_add',
-        planId: activePlan.id,
-        title: `汇合捆扎 ${activePlan.nodes.length}`,
-        dependsOn: deps,
-        draft: true,
-      },
-      {},
-    );
-    if (!okJoin) return;
-    const latest = await client.getPlan?.(activePlan.id);
-    const createdJoin = latest?.ok
-      ? latest.value.nodes.find((n) => n.kind === 'join' && !prevIds.has(n.id))
-      : undefined;
-    await runPlanCommand(
-      {
-        type: 'plan.branch_add',
-        planId: activePlan.id,
-        ...(createdJoin ? { parentNodeId: createdJoin.id } : {}),
-        kind: 'land',
-        title: '合入主线',
-        targetBranch: planLease?.targetBranch ?? defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main',
-        landingStyle: 'merge',
-        releaseAfter: true,
-        draft: true,
-      },
-      {},
-    );
-  }, [
-    activePlan,
-    planLease?.targetBranch,
-    client,
-    defaultMountWorkspace?.worktree?.defaultBaseBranch,
-    multiSelectedIds,
-    runPlanCommand,
-  ]);
 
   const updatePlanMeta = async (patch: {
     readonly title?: string;
@@ -1425,7 +1494,15 @@ export function RuntimeCanvasShell() {
     if (!activePlan) return null;
 
     if (req.target.kind === 'plan-pane') {
+      const cx = req.clientX ?? window.innerWidth * 0.42;
+      const cy = req.clientY ?? window.innerHeight * 0.42;
       const items: ContextMenuItem[] = [
+        {
+          kind: 'item',
+          id: 'plan-pane-new-chat-node',
+          label: '在此处新建对话节点',
+          onSelect: () => openQuickCreateDetached(cx, cy),
+        },
         {
           kind: 'item',
           id: 'plan-pane-add-sticky',
@@ -1433,91 +1510,92 @@ export function RuntimeCanvasShell() {
           onSelect: () => canvasActionsRef.current?.addStickyAtClient?.(req.clientX, req.clientY),
         },
         {
-          kind: 'item',
-          id: 'plan-pane-undo-bb',
-          label: '撤回黑板操作 (Ctrl+Z)',
-          onSelect: () => canvasActionsRef.current?.undoBlackboard?.(),
+          kind: 'submenu',
+          id: 'plan-pane-sys-cmds',
+          label: '系统指令',
+          children: [
+            {
+              kind: 'item',
+              id: 'plan-pane-sys-fork',
+              label: '拉出分支',
+              disabled: defaultMountWorkspace?.isolation !== 'worktree',
+              disabledReason: '当前工作区未开启 Git 独立工作树，请前往工作区设置开启',
+              onSelect: () => {
+                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
+                  x: 200,
+                  y: 200,
+                };
+                setQuickCreate({
+                  open: true,
+                  mode: 'detached',
+                  anchorClient: { x: cx, y: cy },
+                  flowPos,
+                  initialItemType: 'branch_fork',
+                });
+              },
+            },
+            {
+              kind: 'item',
+              id: 'plan-pane-sys-merge',
+              label: '合回分支',
+              onSelect: () => {
+                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
+                  x: 200,
+                  y: 200,
+                };
+                setQuickCreate({
+                  open: true,
+                  mode: 'detached',
+                  anchorClient: { x: cx, y: cy },
+                  flowPos,
+                  initialItemType: 'branch_merge',
+                });
+              },
+            },
+            {
+              kind: 'item',
+              id: 'plan-pane-sys-lock-acquire',
+              label: '申请资源锁',
+              onSelect: () => {
+                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
+                  x: 200,
+                  y: 200,
+                };
+                setQuickCreate({
+                  open: true,
+                  mode: 'detached',
+                  anchorClient: { x: cx, y: cy },
+                  flowPos,
+                  initialItemType: 'lock_acquire',
+                });
+              },
+            },
+            {
+              kind: 'item',
+              id: 'plan-pane-sys-lock-release',
+              label: '释放资源锁',
+              onSelect: () => {
+                const flowPos = canvasActionsRef.current?.flowPositionFromClient?.(cx, cy) ?? {
+                  x: 200,
+                  y: 200,
+                };
+                setQuickCreate({
+                  open: true,
+                  mode: 'detached',
+                  anchorClient: { x: cx, y: cy },
+                  flowPos,
+                  initialItemType: 'lock_release',
+                });
+              },
+            },
+          ],
         },
         { kind: 'separator', id: 'plan-pane-sep-bb' },
         {
           kind: 'item',
-          id: 'plan-pane-add-work',
-          label: '新建草稿分支',
-          onSelect: () => {
-            void runPlanCommand(
-              {
-                type: 'plan.branch_add',
-                planId: activePlan.id,
-                kind: 'work',
-                title: `草稿分支 ${activePlan.nodes.length}`,
-                draft: true,
-              },
-              {},
-            );
-          },
-        },
-        {
-          kind: 'item',
-          id: 'plan-pane-add-wait',
-          label: '新建外部等待',
-          onSelect: () => {
-            void runPlanCommand(
-              {
-                type: 'plan.branch_add',
-                planId: activePlan.id,
-                kind: 'wait',
-                title: '人工等待节点',
-                waitReason: '等待人工投喂输入',
-              },
-              {},
-            );
-          },
-        },
-      ];
-      if (activePlanWorkIds.length >= 2) {
-        items.push({
-          kind: 'item',
-          id: 'plan-pane-add-join',
-          label: '新建汇合捆扎',
-          onSelect: () => {
-            void runPlanCommand(
-              {
-                type: 'plan.join_add',
-                planId: activePlan.id,
-                title: '汇合捆扎节点',
-                dependsOn: activePlanWorkIds.slice(-2),
-                draft: true,
-              },
-              {},
-            );
-          },
-        });
-      }
-      items.push(
-        {
-          kind: 'item',
-          id: 'plan-pane-add-land',
-          label: '合入主线',
-          onSelect: () => {
-            const joinLeaf = [...activePlan.nodes]
-              .reverse()
-              .find((n) => n.kind === 'join' && n.status !== 'archived');
-            void runPlanCommand(
-              {
-                type: 'plan.branch_add',
-                planId: activePlan.id,
-                ...(joinLeaf ? { parentNodeId: joinLeaf.id } : {}),
-                kind: 'land',
-                title: '合入主线',
-                targetBranch:
-                  planLease?.targetBranch ?? defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main',
-                landingStyle: 'merge',
-                releaseAfter: true,
-                draft: true,
-              },
-              {},
-            );
-          },
+          id: 'plan-pane-undo-bb',
+          label: '撤回黑板操作 (Ctrl+Z)',
+          onSelect: () => canvasActionsRef.current?.undoBlackboard?.(),
         },
         { kind: 'separator', id: 'plan-pane-sep-layout' },
         {
@@ -1532,7 +1610,7 @@ export function RuntimeCanvasShell() {
           label: '适应画布',
           onSelect: () => canvasActionsRef.current?.fitView(),
         },
-      );
+      ];
       if (archivedNodesCount > 0) {
         items.push({
           kind: 'item',
@@ -1550,74 +1628,48 @@ export function RuntimeCanvasShell() {
       const targetNodeId = req.target.nodeId;
       const node = activePlan.nodes.find((n) => n.id === targetNodeId);
       if (!node) return null;
-      const items: ContextMenuItem[] = [];
-      if (multiSelectedIds.length >= 2) {
-        items.push(
-          {
-            kind: 'item',
-            id: 'plan-node-multi-join',
-            label: '汇合为捆扎点',
-            onSelect: () => {
-              void handleCreateJoinFromSelection();
-            },
+      const items: ContextMenuItem[] = [
+        {
+          kind: 'item',
+          id: 'plan-node-tab-next',
+          label: 'Tab 添加下游节点',
+          onSelect: () => {
+            const anchor = canvasActionsRef.current?.screenPosForNodeRight?.(node.id) ?? {
+              x: req.clientX ?? window.innerWidth * 0.45,
+              y: req.clientY ?? window.innerHeight * 0.38,
+            };
+            openQuickCreateTab(node.id, anchor);
           },
-          {
-            kind: 'item',
-            id: 'plan-node-multi-join-land',
-            label: '汇合并合入主线',
-            onSelect: () => {
-              void handleCreateJoinAndLandFromSelection();
-            },
-          },
-          {
-            kind: 'item',
-            id: 'plan-node-multi-clear',
-            label: `清空选择 (${multiSelectedIds.length})`,
-            onSelect: () => setMultiSelectedIds([]),
-          },
-          { kind: 'separator', id: 'plan-node-multi-sep' },
-        );
-      }
+        },
+      ];
 
-      items.push({
-        kind: 'submenu',
-        id: 'plan-node-add-downstream',
-        label: '从此处添加下游',
-        children: [
-          {
-            kind: 'item',
-            id: 'plan-node-add-work',
-            label: '子工作分支 (Work)',
-            onSelect: () => {
-              void handleAddChildBranch(node.id, 'work');
-            },
+      if (node.kind === 'planner') {
+        items.push({
+          kind: 'item',
+          id: 'plan-node-open-planner',
+          label: '打开规划会话',
+          onSelect: () => setPlannerDrawerNodeId(node.id),
+        });
+      }
+      if (node.kind === 'branch_fork') {
+        items.push({
+          kind: 'item',
+          id: 'plan-node-open-fork',
+          label: '查看分支详情',
+          onSelect: () => {
+            setSelectedPlanNodeId(node.id);
+            setPlanModal('branch_fork');
           },
-          {
-            kind: 'item',
-            id: 'plan-node-add-wait',
-            label: '外部等待 (Wait)',
-            onSelect: () => {
-              void handleAddChildBranch(node.id, 'wait');
-            },
-          },
-          {
-            kind: 'item',
-            id: 'plan-node-add-join',
-            label: '汇合捆扎 (Join)',
-            onSelect: () => {
-              void handleAddChildBranch(node.id, 'join');
-            },
-          },
-          {
-            kind: 'item',
-            id: 'plan-node-add-land',
-            label: '合入主线 (Land)',
-            onSelect: () => {
-              void handleAddChildBranch(node.id, 'land');
-            },
-          },
-        ],
-      });
+        });
+      }
+      if (node.kind === 'branch_merge' && !node.draft) {
+        items.push({
+          kind: 'item',
+          id: 'plan-node-open-merge',
+          label: '检查并合回',
+          onSelect: () => handleOpenLandGate(node.id),
+        });
+      }
 
       if (node.draft || node.pendingProposal) {
         items.push({
@@ -1719,7 +1771,6 @@ export function RuntimeCanvasShell() {
           onSelect: () => handleOpenLandGate(node.id),
         });
       }
-
       if (node.kind === 'work' || (node.kind === 'run' && node.runId)) {
         items.push({
           kind: 'item',
@@ -1744,22 +1795,11 @@ export function RuntimeCanvasShell() {
           onSelect: () => openWorkNodeModal(node.id, node.workId, null, 'diff'),
         });
       }
-      items.push({
-        kind: 'item',
-        id: 'plan-node-anchor-assistant',
-        label: '锚定给规划助理',
-        onSelect: () => {
-          setSelectedPlanNodeId(node.id);
-          setSelectedSubNode(null);
-          setAssistantAnchorNodeId(node.id === rootPlanNodeId ? null : node.id);
-          setAssistantOpen(true);
-        },
-      });
-      if (node.kind !== 'root' && node.kind !== 'join') {
+      if (node.kind !== 'root' && node.kind !== 'join' && !node.draft) {
         items.push({
           kind: 'item',
           id: 'plan-node-fork-archive',
-          label: '换路 B2 / 归档',
+          label: '归档 / 换路',
           onSelect: () => {
             setSelectedPlanNodeId(node.id);
             setSelectedSubNode(null);
@@ -1775,9 +1815,16 @@ export function RuntimeCanvasShell() {
       return [
         {
           kind: 'item',
-          id: 'bb-sticky-send-ai',
-          label: '交给助理拆草稿预览',
-          onSelect: () => canvasActionsRef.current?.sendSidecarToAssistant?.([stickyId]),
+          id: 'bb-sticky-derive-node',
+          label: '基于此便签创建节点',
+          onSelect: () => {
+            const sticky = canvasActionsRef.current?.getStickyById?.(stickyId);
+            if (!sticky) return;
+            openQuickCreateMultiselect([], [sticky], {
+              x: req.clientX ?? window.innerWidth * 0.45,
+              y: req.clientY ?? window.innerHeight * 0.4,
+            });
+          },
         },
         { kind: 'separator', id: 'bb-sticky-sep-del' },
         {
@@ -1866,7 +1913,6 @@ export function RuntimeCanvasShell() {
           onClose={() => setCreateModalOpen(false)}
           onCreated={(cid) => {
             openPlan(cid);
-            setAssistantOpen(true);
           }}
         />
       </div>
@@ -1876,9 +1922,17 @@ export function RuntimeCanvasShell() {
   return (
     <div className="canvas-shell-unified" data-testid="runtime-canvas-shell">
       {/* Header strip */}
-      <header className="stage-header-bar">
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap', flex: 1, minWidth: 0 }}>
-          <span className="pill accent">规划图</span>
+      <header className="stage-header-bar plan-header" data-testid="plan-header">
+        <div className="row plan-header-info">
+          <button
+            type="button"
+            className="pill accent"
+            data-testid="plan-settings-btn"
+            title={`规划设置 · ${activeWorkTypeName}，点击查看执行设置与助理提示词`}
+            onClick={() => setPlanModal('settings')}
+          >
+            规划图
+          </button>
           <InlineTitleEditor
             title={activePlan.brief.title}
             onSave={(nextTitle) => updatePlanMeta({ title: nextTitle })}
@@ -1913,8 +1967,18 @@ export function RuntimeCanvasShell() {
               />
             );
           })()}
+          {planLease && (
+            <BranchStatusBar
+              routeOnly
+              workspace={defaultMountWorkspace}
+              lease={planLease}
+              onBranchChanged={(lid) => {
+                if (lid) selectLease(lid);
+              }}
+            />
+          )}
         </div>
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <div className="row plan-header-actions">
           {(planLease || planMountedLeases.length > 0) && (
             <button
               type="button"
@@ -1928,94 +1992,42 @@ export function RuntimeCanvasShell() {
               分支对比与合并 ({planMountedLeases.length + (planLease ? 1 : 0)})
             </button>
           )}
-          <button
-            type="button"
-            data-testid="canvas-toggle-drawer-btn"
-            onClick={() => setAssistantOpen((v) => !v)}
-          >
-            {assistantOpen ? '收起助理' : '展开助理'}
-          </button>
+          {(() => {
+            const engLeaseCount = planMountedLeases.length + (planLease ? 1 : 0);
+            const hasLeaseAlert = [...(planLease ? [planLease] : []), ...planMountedLeases].some(
+              (l) => l.status === 'conflict' || l.status === 'blocked',
+            );
+            const activeLockCount = locks
+              ? Object.values(locks.buckets).filter((b) => {
+                  if (!b.bucket.startsWith('res:')) return false;
+                  if (b.holders.length === 0 && b.waiters.length === 0) return false;
+                  if (defaultMountWorkspace && b.bucket.startsWith(`res:${defaultMountWorkspace.id}:`)) {
+                    return true;
+                  }
+                  if (b.bucket.startsWith('res:global:')) return true;
+                  return false;
+                }).length
+              : 0;
+            return (
+              <button
+                type="button"
+                data-testid="canvas-engineering-status-btn"
+                className={hasLeaseAlert ? 'btn-amber-outline' : ''}
+                title="查看当前画布工作树状态与工作区资源锁状态"
+                onClick={() => setEngineeringStatusOpen(true)}
+              >
+                工程状态{hasLeaseAlert ? ' · 分支异常' : ''}
+                {engLeaseCount > 0 ? ` · ${engLeaseCount} 分支` : ''}
+                {activeLockCount > 0 ? ` · ${activeLockCount} 锁` : ''}
+              </button>
+            );
+          })()}
         </div>
       </header>
-
-      <BranchStatusBar
-        lease={planLease}
-        workspace={defaultMountWorkspace}
-        owner={{ kind: 'plan', planId: activePlan.id }}
-        childBranchCount={planMountedLeases.length}
-        onOpenDiff={() => {
-          if (planLease) selectLease(planLease.id);
-          setPlanModal('leases');
-        }}
-        onOpenChildBranches={() => {
-          const firstChild = planMountedLeases[0];
-          if (firstChild) selectLease(firstChild.id);
-          setPlanModal('leases');
-        }}
-        onBranchChanged={(lid) => {
-          if (lid) selectLease(lid);
-        }}
-      />
 
       {/* Main Split: Canvas Left + Resizable Assistant Panel Right */}
       <div className="canvas-body-split" ref={splitContainerRef}>
         <section className="canvas-pane-center">
-          <div className="canvas-toolbar">
-            <div className="toolbar-group">
-              <button
-                type="button"
-                className="pill accent"
-                data-testid="active-work-type-badge"
-                title="点击查看与修改工作类型、执行设置及助理提示词轨迹"
-                onClick={() => setPlanModal('settings')}
-              >
-                类型: {activeWorkTypeName}
-              </button>
-              <label className="row">
-                <span className="muted">隔离模式</span>
-                <select
-                  data-testid="isolation-select"
-                  value={activePlan.canvasIsolation}
-                  onChange={(e) => void handleIsolationChange(e.target.value as CanvasIsolation)}
-                >
-                  <option value="parallel">parallel</option>
-                  <option value="shared">shared</option>
-                  <option value="direct">direct</option>
-                </select>
-              </label>
-              <span
-                className={`pill ${displayedLatch ?? ''}`}
-                data-testid="isolation-latch"
-                data-latch={displayedLatch ?? 'idle'}
-                title={switchLatchAttempt?.reason ?? '切换锁存反映最近一次隔离切换或预检结果'}
-              >
-                <span className={`led ${displayedLatch ?? ''}`} />
-                锁存: {displayedLatch ?? 'idle'}
-              </span>
-              {switchLatchAttempt?.latch === 'yellow' && (
-                <button
-                  type="button"
-                  className="btn-amber-solid"
-                  data-testid="isolation-confirm-discard-btn"
-                  onClick={() => void handleIsolationChange(switchLatchAttempt.target, true)}
-                >
-                  确认切换 ({switchLatchAttempt.target})
-                </button>
-              )}
-
-              {archivedNodesCount > 0 && (
-                <button
-                  type="button"
-                  data-testid="toggle-show-archived-btn"
-                  className={showArchived ? 'btn-amber-outline' : ''}
-                  onClick={() => setShowArchived((v) => !v)}
-                >
-                  {showArchived ? `隐藏已归档 (${archivedNodesCount})` : `显示已归档 (${archivedNodesCount})`}
-                </button>
-              )}
-            </div>
-          </div>
-
           {(conflictedWorkLeases.length > 0 || resolvingWorkLeases.length > 0) && (
             <div className="plan-conflict-alert-bar" data-testid="plan-conflict-alert-bar">
               <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
@@ -2105,6 +2117,7 @@ export function RuntimeCanvasShell() {
               selectedNodeId={selectedPlanNodeId}
               selectedSubNode={selectedSubNode}
               focusTarget={focusTarget}
+              runs={runs}
               multiSelectedIds={multiSelectedIds}
               showArchived={showArchived}
               manualPositions={manualPositions}
@@ -2112,7 +2125,7 @@ export function RuntimeCanvasShell() {
               branchByWorkId={branchByWorkId}
               allChildWorksCompleted={allChildWorksCompleted}
               planStatus={activePlan.status}
-              anchoredChatNodeId={assistantAnchorNodeId ?? rootPlanNodeId}
+              anchoredChatNodeId={plannerDrawerNodeId}
               onOpenNodeChat={handleOpenNodeChat}
               onSelectNode={handleSelectCanvasNode}
               onSelectSubNode={handleSelectSubNode}
@@ -2123,7 +2136,7 @@ export function RuntimeCanvasShell() {
               onOpenSubGateModal={handleOpenSubGateModal}
               onToggleMultiSelect={(nodeId, checked) =>
                 setMultiSelectedIds((prev) =>
-                  checked ? [...prev, nodeId] : prev.filter((id) => id !== nodeId),
+                  checked ? [...new Set([...prev, nodeId])] : prev.filter((id) => id !== nodeId),
                 )
               }
               onToggleExpandWork={handleToggleExpandWork}
@@ -2134,8 +2147,6 @@ export function RuntimeCanvasShell() {
               onAbortWorkMerge={handleAbortWorkMerge}
               onOpenWorkResolveProgress={handleOpenWorkResolveProgress}
               onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
-              onCreateJoinFromSelection={() => void handleCreateJoinFromSelection()}
-              onCreateJoinAndLandFromSelection={() => void handleCreateJoinAndLandFromSelection()}
               onClearMultiSelection={() => setMultiSelectedIds([])}
               onConfirmDraftNode={async (nodeId) => {
                 await runPlanCommand({
@@ -2144,11 +2155,26 @@ export function RuntimeCanvasShell() {
                   planNodeIds: [nodeId],
                 });
               }}
-              onSendSelectionToAssistant={(briefMarkdown) => {
-                setAssistantAnchorNodeId(null);
-                setAssistantOpen(true);
-                setAssistantPrefill((prev) => ({ text: briefMarkdown, seq: (prev?.seq ?? 0) + 1 }));
-                setAssistantFocusSeq((s) => s + 1);
+              onRequestTabCreate={openQuickCreateTab}
+              onDeriveFromSelection={openQuickCreateMultiselect}
+              onMergeSelectedBranches={(selectedNodes, anchorClient) => {
+                const defaultBase = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
+                const preview = buildDerivedNodeContextPrompt({
+                  selectedNodes,
+                  selectedStickies: [],
+                  workStatesById: mergedWorkStatesById,
+                });
+                setQuickCreate({
+                  open: true,
+                  mode: 'multiselect',
+                  anchorClient,
+                  selectedNodes,
+                  selectedStickies: [],
+                  contextSummaryLabel: `合回所选 ${selectedNodes.length} 个分支`,
+                  contextPreviewText: preview,
+                  initialItemType: 'branch_merge',
+                });
+                void defaultBase;
               }}
               canvasActionsRef={canvasActionsRef}
               onConnectWire={handleConnectWire}
@@ -2162,250 +2188,78 @@ export function RuntimeCanvasShell() {
               }}
             />
 
-            {/* Screen-space floating assistant bubble inside canvas */}
-            {!assistantOpen && (
-              <div className="canvas-assistant-bubble-anchor">
-                <button
-                  type="button"
-                  className="canvas-assistant-pill"
-                  data-testid="assistant-bubble-pill"
-                  title="展开规划助理对话气泡"
-                  onClick={() => setAssistantOpen(true)}
-                >
-                  <span className="canvas-assistant-avatar">
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2V3.5z"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span className="canvas-assistant-pulse-dot" />
-                  </span>
-                  <span className="canvas-assistant-pill-text">
-                    <span className="canvas-assistant-pill-title">规划助理</span>
-                    <span className="canvas-assistant-pill-sub">
-                      独立会话 ·{' '}
-                      {assistantAnchorNode && assistantAnchorNode.id !== rootPlanNodeId
-                        ? assistantAnchorNode.title
-                        : '根节点'}
-                    </span>
-                  </span>
-                </button>
-              </div>
+            {quickCreate.open && (
+              <CanvasQuickCreatePopover
+                open={quickCreate.open}
+                mode={quickCreate.mode}
+                anchorClient={quickCreate.anchorClient}
+                agents={config?.agents ?? []}
+                {...(quickCreate.initialItemType ? { initialItemType: quickCreate.initialItemType } : {})}
+                {...(quickCreate.contextSummaryLabel
+                  ? { contextSummaryLabel: quickCreate.contextSummaryLabel }
+                  : {})}
+                {...(quickCreate.contextPreviewText
+                  ? { contextPreviewText: quickCreate.contextPreviewText }
+                  : {})}
+                forkSources={forkSources}
+                defaultForkBaseBranch={quickCreateBranchDefaults.forkBaseBranch}
+                defaultTargetBranch={quickCreateBranchDefaults.mergeTargetBranch}
+                availableBranches={quickCreateBranchOptions}
+                availableLocks={getEffectiveWorkspaceResourceLocks(defaultMountWorkspace ?? undefined, {
+                  includeDisabled: true,
+                  globalLocks: config?.settings.globalResourceLocks ?? [],
+                })}
+                worktreeEnabled={defaultMountWorkspace?.isolation === 'worktree'}
+                resourceLocksEnabled={isWorkspaceResourceLocksEnabled(defaultMountWorkspace ?? undefined)}
+                serialParallelWarning={
+                  defaultMountWorkspace?.isolation === 'serial' &&
+                  Boolean(
+                    quickCreate.sourceNodeId &&
+                      activePlan.edges.some((e) => e.from === quickCreate.sourceNodeId && e.kind !== 'input'),
+                  )
+                }
+                branchesLoading={quickCreateBranchesLoading}
+                onSubmit={handleQuickCreateSubmit}
+                onClose={() => setQuickCreate((prev) => ({ ...prev, open: false }))}
+              />
             )}
 
-            {assistantOpen && (
+            {plannerDrawerNode && (
               <aside
-                ref={bubbleCardRef}
-                className={`canvas-assistant-floating-card ${draggingBubble ? 'is-dragging' : ''}`}
-                data-testid="canvas-drawer"
+                className="planner-node-drawer"
+                data-testid="planner-node-drawer"
                 onWheel={(e) => e.stopPropagation()}
-                style={
-                  {
-                    '--assistant-pane-width': `${assistantWidth}px`,
-                    '--assistant-pane-height': `${assistantHeight}px`,
-                    ...(bubbleOffset ? { right: bubbleOffset.right, bottom: bubbleOffset.bottom } : {}),
-                  } as React.CSSProperties
-                }
               >
-                {(['w', 'e', 'n', 's', 'nw', 'ne', 'sw', 'se'] as const).map((dir) => {
-                  const startResize = (ev: React.MouseEvent) => {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    const cardEl = bubbleCardRef.current;
-                    const stageEl = cardEl?.offsetParent as HTMLElement | null;
-                    const cardRect = cardEl?.getBoundingClientRect();
-                    const stageRect = stageEl?.getBoundingClientRect();
-                    const curRight =
-                      cardRect && stageRect
-                        ? Math.max(12, Math.round(stageRect.right - cardRect.right))
-                        : (bubbleOffset?.right ?? 18);
-                    const curBottom =
-                      cardRect && stageRect
-                        ? Math.max(12, Math.round(stageRect.bottom - cardRect.bottom))
-                        : (bubbleOffset?.bottom ?? 18);
-                    resizeDragRef.current = {
-                      dir,
-                      startX: ev.clientX,
-                      startY: ev.clientY,
-                      startWidth: cardRect ? Math.round(cardRect.width) : assistantWidth,
-                      startHeight: cardRect ? Math.round(cardRect.height) : assistantHeight,
-                      startRight: curRight,
-                      startBottom: curBottom,
-                      ...(stageRect ? { stageWidth: stageRect.width, stageHeight: stageRect.height } : {}),
-                    };
-                    setResizingAssistant(true);
-                  };
-                  const resetDefaultSize = () => {
-                    const cardEl = bubbleCardRef.current;
-                    const stageEl = cardEl?.offsetParent as HTMLElement | null;
-                    const stageRect = stageEl?.getBoundingClientRect();
-                    const bounds = {
-                      viewportWidth: window.innerWidth,
-                      viewportHeight: window.innerHeight,
-                      ...(stageRect ? { stageWidth: stageRect.width, stageHeight: stageRect.height } : {}),
-                    };
-                    const resetW = clampAssistantWidth(DEFAULT_ASSISTANT_WIDTH, bounds);
-                    const resetH = clampAssistantHeight(DEFAULT_ASSISTANT_HEIGHT, bounds);
-                    setAssistantWidth(resetW);
-                    setAssistantHeight(resetH);
-                    saveAssistantWidth(resetW);
-                    saveAssistantHeight(resetH);
-                  };
-
-                  if (dir === 'w') {
-                    return (
-                      <hr
-                        key={dir}
-                        aria-orientation="vertical"
-                        aria-label="拖拽调整助理气泡尺寸（双击恢复默认）"
-                        aria-valuemin={MIN_ASSISTANT_WIDTH}
-                        aria-valuenow={assistantWidth}
-                        tabIndex={0}
-                        data-testid="assistant-resize-handle"
-                        className={`canvas-bubble-resize-handle dir-w ${resizingAssistant ? 'is-dragging' : ''}`}
-                        title="拖拽边缘或四角调整尺寸，双击恢复默认宽高"
-                        onMouseDown={startResize}
-                        onDoubleClick={resetDefaultSize}
-                        onKeyDown={(ev) => {
-                          const stageRect = (
-                            bubbleCardRef.current?.offsetParent as HTMLElement | null
-                          )?.getBoundingClientRect();
-                          const bounds = {
-                            viewportWidth: window.innerWidth,
-                            viewportHeight: window.innerHeight,
-                            ...(stageRect
-                              ? { stageWidth: stageRect.width, stageHeight: stageRect.height }
-                              : {}),
-                          };
-                          if (ev.key === 'ArrowLeft') {
-                            ev.preventDefault();
-                            const next = clampAssistantWidth(assistantWidth + 24, bounds);
-                            setAssistantWidth(next);
-                            saveAssistantWidth(next);
-                          } else if (ev.key === 'ArrowRight') {
-                            ev.preventDefault();
-                            const next = clampAssistantWidth(assistantWidth - 24, bounds);
-                            setAssistantWidth(next);
-                            saveAssistantWidth(next);
-                          } else if (ev.key === 'ArrowUp') {
-                            ev.preventDefault();
-                            const next = clampAssistantHeight(assistantHeight + 24, bounds);
-                            setAssistantHeight(next);
-                            saveAssistantHeight(next);
-                          } else if (ev.key === 'ArrowDown') {
-                            ev.preventDefault();
-                            const next = clampAssistantHeight(assistantHeight - 24, bounds);
-                            setAssistantHeight(next);
-                            saveAssistantHeight(next);
-                          }
-                        }}
-                      />
-                    );
-                  }
-                  return (
-                    <div
-                      key={dir}
-                      aria-hidden="true"
-                      data-testid={`assistant-resize-${dir}`}
-                      className={`canvas-bubble-resize-handle dir-${dir} ${resizingAssistant ? 'is-dragging' : ''}`}
-                      title="拖拽调整尺寸，双击恢复默认宽高"
-                      onMouseDown={startResize}
-                      onDoubleClick={resetDefaultSize}
-                    />
-                  );
-                })}
-                <div
-                  role="toolbar"
-                  aria-label="助理对话气泡标题栏"
-                  className="canvas-assistant-floating-head"
-                  title="拖拽移动对话气泡位置"
-                  onMouseDown={(ev) => {
-                    if ((ev.target as HTMLElement | null)?.closest('button')) return;
-                    const cardEl = bubbleCardRef.current;
-                    const stageEl = cardEl?.offsetParent as HTMLElement | null;
-                    if (!cardEl || !stageEl) return;
-                    ev.preventDefault();
-                    const cardRect = cardEl.getBoundingClientRect();
-                    const stageRect = stageEl.getBoundingClientRect();
-                    bubbleDragRef.current = {
-                      startX: ev.clientX,
-                      startY: ev.clientY,
-                      origRight: stageRect.right - cardRect.right,
-                      origBottom: stageRect.bottom - cardRect.bottom,
-                      cardW: cardRect.width,
-                      cardH: cardRect.height,
-                      stageW: stageRect.width,
-                      stageH: stageRect.height,
-                    };
-                    setDraggingBubble(true);
-                  }}
-                >
-                  <div className="col" style={{ gap: 2, minWidth: 0 }}>
-                    <div className="row" style={{ gap: 6, minWidth: 0 }}>
-                      <span className="canvas-assistant-avatar is-sm">
-                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                          <path
-                            d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2V3.5z"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </span>
-                      <span>规划助理</span>
-                      <span
-                        className="pill accent mono canvas-assistant-anchor-pill"
-                        style={{ fontSize: 10.5 }}
-                      >
-                        <span>
-                          {assistantAnchorNode && assistantAnchorNode.id !== rootPlanNodeId
-                            ? assistantAnchorNode.title
-                            : '根节点'}
-                        </span>
-                        {assistantAnchorNode && assistantAnchorNode.id !== rootPlanNodeId && (
-                          <button
-                            type="button"
-                            className="canvas-assistant-anchor-clear"
-                            data-testid="assistant-clear-anchor-btn"
-                            aria-label="清除锚点"
-                            title="清除锚点（恢复根节点）"
-                            onClick={() => setAssistantAnchorNodeId(null)}
-                          >
-                            ×
-                          </button>
-                        )}
-                      </span>
-                    </div>
+                <div className="planner-node-drawer-head">
+                  <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                    <span className="pill accent">规划任务</span>
+                    <strong className="mono" style={{ fontSize: 12 }}>
+                      {plannerDrawerNode.title}
+                    </strong>
                   </div>
-                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                  <div className="row" style={{ gap: 6 }}>
                     <button
                       type="button"
                       data-testid="assistant-open-settings-btn"
                       onClick={() => setPlanModal('settings')}
                     >
-                      执行设置
+                      设置
                     </button>
                     <button
                       type="button"
-                      data-testid="assistant-collapse-btn"
-                      onClick={() => setAssistantOpen(false)}
+                      data-testid="planner-drawer-close-btn"
+                      onClick={() => setPlannerDrawerNodeId(null)}
                     >
-                      收起
+                      关闭
                     </button>
                   </div>
                 </div>
-
-                <div className="canvas-assistant-floating-body col" style={{ gap: 10 }}>
+                <div className="planner-node-drawer-body">
                   <AssistantChatPanel
                     activePlan={activePlan}
                     onOpenSettings={() => setPlanModal('settings')}
-                    anchorNode={assistantAnchorNode}
-                    onClearAnchor={() => setAssistantAnchorNodeId(null)}
-                    autoFocusSignal={assistantFocusSeq}
-                    prefillDraft={assistantPrefill}
+                    anchorNode={plannerDrawerNode}
+                    onClearAnchor={() => setPlannerDrawerNodeId(null)}
                   />
                 </div>
               </aside>
@@ -2586,23 +2440,29 @@ export function RuntimeCanvasShell() {
         parentBranch={planLease?.branchName ?? null}
         decisionChain={decisionChain}
         initialTab={convModalState.initialTab ?? 'conversation'}
-        {...(convModalPlanNode && convModalPlanNode.kind !== 'root'
+        {...(convModalPlanNode && convModalPlanNode.kind !== 'root' && convModalPlanNode.kind !== 'join'
           ? {
               planNodeActions: {
-                onAnchorToAssistant: () => {
-                  setAssistantAnchorNodeId(convModalPlanNode.id);
-                  setAssistantOpen(true);
+                onForkAlternative: () => {
+                  setSelectedPlanNodeId(convModalPlanNode.id);
                   setConvModalState({ open: false, planNodeId: null });
+                  setPlanModal('fork');
                 },
-                ...(convModalPlanNode.kind !== 'join'
-                  ? {
-                      onForkAlternative: () => {
-                        setSelectedPlanNodeId(convModalPlanNode.id);
-                        setConvModalState({ open: false, planNodeId: null });
-                        setPlanModal('fork');
-                      },
-                    }
-                  : {}),
+              },
+            }
+          : {})}
+        {...(convModalPlanNode?.kind === 'run'
+          ? {
+              onTabContinueNext: () => {
+                const nid = convModalPlanNode.id;
+                setConvModalState({ open: false, planNodeId: null });
+                window.requestAnimationFrame(() => {
+                  const anchor = canvasActionsRef.current?.screenPosForNodeRight?.(nid) ?? {
+                    x: window.innerWidth * 0.45,
+                    y: window.innerHeight * 0.38,
+                  };
+                  openQuickCreateTab(nid, anchor);
+                });
               },
             }
           : {})}
@@ -2626,12 +2486,16 @@ export function RuntimeCanvasShell() {
                 {planModal === 'settings'
                   ? '执行设置与提示词'
                   : planModal === 'draft'
-                    ? '确认与编辑 · 草稿分支'
+                    ? '确认与编辑 · 草稿节点'
                     : planModal === 'wait'
                       ? '投喂等待 · Wait'
                       : planModal === 'join'
                         ? '汇合节点 · Join'
-                        : '换路分叉 · B2'}
+                        : planModal === 'branch_fork'
+                          ? '系统指令 · 拉出分支'
+                          : planModal === 'land'
+                            ? '系统指令 · 合回分支'
+                            : '换路分叉 · B2'}
               </strong>
               <button type="button" data-testid="plan-modal-close-btn" onClick={() => setPlanModal(null)}>
                 关闭 (Esc)
@@ -2639,12 +2503,7 @@ export function RuntimeCanvasShell() {
             </div>
 
             <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
-              {planModal === 'settings' && (
-                <WorkSettingsAndPromptPanel
-                  activePlan={activePlan}
-                  onSwitchLatchError={(attempt) => setSwitchLatchAttempt(attempt)}
-                />
-              )}
+              {planModal === 'settings' && <WorkSettingsAndPromptPanel activePlan={activePlan} />}
 
               {planModal === 'wait' && selectedPlanNode?.kind === 'wait' && (
                 <div className="card-subtle col drawer-panel" data-testid="drawer-wait-panel">
@@ -3240,232 +3099,356 @@ export function RuntimeCanvasShell() {
                 </div>
               )}
 
-              {planModal === 'land' && selectedPlanNode?.kind === 'land' && (
-                <div className="card-subtle col drawer-panel" data-testid="drawer-land-panel">
-                  <strong>合入目标分支（Land Gate）：{selectedPlanNode.title}</strong>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    将规划分支（{planLease?.branchName ?? '当前分支'}
-                    ）经人工核验后正式合入目标分支，完成后自动放行下游发版等直跑节点。
-                  </span>
-                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
-                      <span className="muted">目标分支</span>
+              {planModal === 'branch_fork' && selectedPlanNode?.kind === 'branch_fork' && (
+                <div className="card-subtle col drawer-panel" data-testid="drawer-branch-fork-panel">
+                  <strong>拉出分支：{selectedPlanNode.title}</strong>
+                  <div className="col mono" style={{ gap: 4, fontSize: 12 }}>
+                    <span>目标分支名：{selectedPlanNode.branchName ?? '（自动生成）'}</span>
+                    <span>基准分支：{selectedPlanNode.baseBranch ?? 'main'}</span>
+                    <span>状态：{selectedPlanNode.status}</span>
+                    {selectedPlanNode.effectiveCwd && (
+                      <span className="muted">工作目录：{selectedPlanNode.effectiveCwd}</span>
+                    )}
+                    {selectedPlanNode.errorMessage && (
+                      <span className="pill red">{selectedPlanNode.errorMessage}</span>
+                    )}
+                  </div>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    {selectedPlanNode.leaseId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectLease(selectedPlanNode.leaseId!);
+                          setPlanModal('leases');
+                        }}
+                      >
+                        查看分支 Diff
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="danger"
+                      onClick={() =>
+                        void runPlanCommand({
+                          type: 'plan.branch_remove',
+                          planId: activePlan.id,
+                          planNodeId: selectedPlanNode.id,
+                          by: 'human',
+                        }).then((ok) => {
+                          if (ok) setPlanModal(null);
+                        })
+                      }
+                    >
+                      {selectedPlanNode.draft ? '删除草稿' : '移除/归档'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {planModal === 'lock_node' &&
+                (selectedPlanNode?.kind === 'lock_acquire' || selectedPlanNode?.kind === 'lock_release') && (
+                  <div className="card-subtle col drawer-panel" data-testid="drawer-lock-node-panel">
+                    <strong>
+                      {selectedPlanNode.kind === 'lock_acquire' ? '申请资源锁' : '释放资源锁'}：
+                      {selectedPlanNode.title}
+                    </strong>
+                    <div className="col" style={{ gap: 4, fontSize: 12 }}>
+                      <span className="muted">
+                        目标锁：
+                        {selectedPlanNode.lockIds && selectedPlanNode.lockIds.length > 0
+                          ? selectedPlanNode.lockIds.join('、')
+                          : '释放上游全部已持锁'}
+                      </span>
+                      {selectedPlanNode.kind === 'lock_acquire' && selectedPlanNode.status === 'waiting' && (
+                        <span className="pill wait">
+                          排队中
+                          {selectedPlanNode.queuePosition !== undefined
+                            ? ` · 第 ${selectedPlanNode.queuePosition} 位`
+                            : ''}
+                          {selectedPlanNode.holderSummary
+                            ? `（持有：${selectedPlanNode.holderSummary}）`
+                            : ''}
+                        </span>
+                      )}
+                      {selectedPlanNode.kind === 'lock_acquire' &&
+                        (selectedPlanNode.acquiredBuckets?.length ?? 0) > 0 &&
+                        !selectedPlanNode.released && (
+                          <span className="mono muted">
+                            已持桶：{selectedPlanNode.acquiredBuckets!.join(', ')}
+                          </span>
+                        )}
+                      {selectedPlanNode.errorMessage && (
+                        <span className="pill red">{selectedPlanNode.errorMessage}</span>
+                      )}
+                    </div>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      {selectedPlanNode.kind === 'lock_acquire' && !selectedPlanNode.released && (
+                        <button
+                          type="button"
+                          className="btn-amber-outline"
+                          data-testid="drawer-lock-manual-release-btn"
+                          onClick={() =>
+                            void runPlanCommand({
+                              type: 'plan.lock_release_manual',
+                              planId: activePlan.id,
+                              planNodeId: selectedPlanNode.id,
+                            })
+                          }
+                        >
+                          手动释放锁
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() =>
+                          void runPlanCommand({
+                            type: 'plan.branch_remove',
+                            planId: activePlan.id,
+                            planNodeId: selectedPlanNode.id,
+                            by: 'human',
+                          }).then((ok) => {
+                            if (ok) setPlanModal(null);
+                          })
+                        }
+                      >
+                        {selectedPlanNode.draft ? '删除草稿' : '移除节点'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {planModal === 'land' &&
+                (selectedPlanNode?.kind === 'land' || selectedPlanNode?.kind === 'branch_merge') && (
+                  <div className="card-subtle col drawer-panel" data-testid="drawer-land-panel">
+                    <strong>合入目标分支（Land Gate）：{selectedPlanNode.title}</strong>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      将规划分支（{planLease?.branchName ?? '当前分支'}
+                      ）经人工核验后正式合入目标分支，完成后自动放行下游发版等直跑节点。
+                    </span>
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
+                        <span className="muted">目标分支</span>
+                        <input
+                          data-testid="drawer-land-target-input"
+                          disabled={
+                            selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
+                          }
+                          value={
+                            draftLandTargetEdits[selectedPlanNode.id] ??
+                            selectedPlanNode.targetBranch ??
+                            planLease?.targetBranch ??
+                            'main'
+                          }
+                          onChange={(e) =>
+                            setDraftLandTargetEdits((p) => ({
+                              ...p,
+                              [selectedPlanNode.id]: e.target.value,
+                            }))
+                          }
+                        />
+                      </label>
+                      <label className="col" style={{ gap: 3, flex: 1, minWidth: 160 }}>
+                        <span className="muted">合入方式</span>
+                        <select
+                          data-testid="drawer-land-style-select"
+                          disabled={
+                            selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
+                          }
+                          value={
+                            draftLandStyleEdits[selectedPlanNode.id] ??
+                            selectedPlanNode.landingStyle ??
+                            'merge'
+                          }
+                          onChange={(e) =>
+                            setDraftLandStyleEdits((p) => ({
+                              ...p,
+                              [selectedPlanNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
+                            }))
+                          }
+                        >
+                          <option value="merge">保留提交合并 (--no-ff)</option>
+                          <option value="squash">压平单提交合并 (squash)</option>
+                          <option value="ff_only">仅快进合并 (ff-only)</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12.5 }}>
                       <input
-                        data-testid="drawer-land-target-input"
+                        type="checkbox"
                         disabled={
                           selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
                         }
-                        value={
-                          draftLandTargetEdits[selectedPlanNode.id] ??
-                          selectedPlanNode.targetBranch ??
-                          planLease?.targetBranch ??
-                          'main'
+                        checked={
+                          draftLandReleaseEdits[selectedPlanNode.id] ?? selectedPlanNode.releaseAfter ?? true
                         }
                         onChange={(e) =>
-                          setDraftLandTargetEdits((p) => ({
+                          setDraftLandReleaseEdits((p) => ({
                             ...p,
-                            [selectedPlanNode.id]: e.target.value,
+                            [selectedPlanNode.id]: e.target.checked,
                           }))
                         }
                       />
+                      <span>合入后自动清理规划分支 worktree</span>
                     </label>
-                    <label className="col" style={{ gap: 3, flex: 1, minWidth: 160 }}>
-                      <span className="muted">合入方式</span>
-                      <select
-                        data-testid="drawer-land-style-select"
-                        disabled={
-                          selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
-                        }
-                        value={
-                          draftLandStyleEdits[selectedPlanNode.id] ?? selectedPlanNode.landingStyle ?? 'merge'
-                        }
-                        onChange={(e) =>
-                          setDraftLandStyleEdits((p) => ({
-                            ...p,
-                            [selectedPlanNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
-                          }))
-                        }
-                      >
-                        <option value="merge">保留提交合并 (--no-ff)</option>
-                        <option value="squash">压平单提交合并 (squash)</option>
-                        <option value="ff_only">仅快进合并 (ff-only)</option>
-                      </select>
-                    </label>
-                  </div>
-                  <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12.5 }}>
-                    <input
-                      type="checkbox"
-                      disabled={
-                        selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
-                      }
-                      checked={
-                        draftLandReleaseEdits[selectedPlanNode.id] ?? selectedPlanNode.releaseAfter ?? true
-                      }
-                      onChange={(e) =>
-                        setDraftLandReleaseEdits((p) => ({
-                          ...p,
-                          [selectedPlanNode.id]: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>合入后自动清理规划分支 worktree</span>
-                  </label>
 
-                  {(() => {
-                    const pf = selectedPlanNode.preflight;
-                    const targetBr =
-                      draftLandTargetEdits[selectedPlanNode.id] ??
-                      selectedPlanNode.targetBranch ??
-                      pf?.targetBranch ??
-                      planLease?.targetBranch ??
-                      'main';
-                    const styleVal =
-                      draftLandStyleEdits[selectedPlanNode.id] ?? selectedPlanNode.landingStyle ?? 'merge';
-                    const releaseVal =
-                      draftLandReleaseEdits[selectedPlanNode.id] ?? selectedPlanNode.releaseAfter ?? true;
-                    return (
-                      <>
-                        <div
-                          className={`land-preflight-card ${pf ? (pf.ready ? 'is-ready' : 'is-blocked') : ''}`}
-                          data-testid="drawer-land-preflight-card"
-                        >
-                          {selectedPlanNode.status === 'completed' ? (
-                            <div className="col" style={{ gap: 4 }}>
-                              <strong>已完成合入：{selectedPlanNode.targetBranch ?? targetBr}</strong>
-                              <span className="muted" style={{ fontSize: 12 }}>
-                                {selectedPlanNode.deliverySummary ?? '已合入目标分支，下游节点已放行。'}
+                    {(() => {
+                      const pf = selectedPlanNode.preflight;
+                      const targetBr =
+                        draftLandTargetEdits[selectedPlanNode.id] ??
+                        selectedPlanNode.targetBranch ??
+                        pf?.targetBranch ??
+                        planLease?.targetBranch ??
+                        'main';
+                      const styleVal =
+                        draftLandStyleEdits[selectedPlanNode.id] ?? selectedPlanNode.landingStyle ?? 'merge';
+                      const releaseVal =
+                        draftLandReleaseEdits[selectedPlanNode.id] ?? selectedPlanNode.releaseAfter ?? true;
+                      return (
+                        <>
+                          <div
+                            className={`land-preflight-card ${pf ? (pf.ready ? 'is-ready' : 'is-blocked') : ''}`}
+                            data-testid="drawer-land-preflight-card"
+                          >
+                            {selectedPlanNode.status === 'completed' ? (
+                              <div className="col" style={{ gap: 4 }}>
+                                <strong>已完成合入：{selectedPlanNode.targetBranch ?? targetBr}</strong>
+                                <span className="muted" style={{ fontSize: 12 }}>
+                                  {selectedPlanNode.deliverySummary ?? '已合入目标分支，下游节点已放行。'}
+                                </span>
+                              </div>
+                            ) : !pf ? (
+                              <span className="muted">
+                                点击「重新体检」检查目标分支工作区是否干净、是否存在冲突。
                               </span>
-                            </div>
-                          ) : !pf ? (
-                            <span className="muted">
-                              点击「重新体检」检查目标分支工作区是否干净、是否存在冲突。
-                            </span>
-                          ) : pf.ready ? (
-                            <div className="col" style={{ gap: 4 }}>
-                              <strong>
-                                {pf.alreadyLanded
-                                  ? `目标分支 ${pf.targetBranch} 已包含全部改动`
-                                  : `主线干净，可合入 ${pf.targetBranch}`}
-                              </strong>
-                              <span className="mono muted" style={{ fontSize: 12 }}>
-                                {pf.sourceBranch
-                                  ? `${pf.sourceBranch} → ${pf.targetBranch}`
-                                  : pf.targetBranch}{' '}
-                                · +{pf.ahead} 领先 / -{pf.behind} 落后
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="col" style={{ gap: 5 }}>
-                              <strong>合入前置体检受阻：{pf.blockerMessage ?? '目标分支暂不可合入'}</strong>
-                              {pf.hint && <span style={{ fontSize: 12 }}>{pf.hint}</span>}
-                              {pf.targetDirtyFiles && pf.targetDirtyFiles.length > 0 && (
-                                <ul className="land-dirty-files-list mono">
-                                  {pf.targetDirtyFiles.map((f) => (
-                                    <li key={f}>{f}</li>
-                                  ))}
-                                </ul>
-                              )}
-                              {pf.conflictFiles && pf.conflictFiles.length > 0 && (
-                                <ul className="land-dirty-files-list mono">
-                                  {pf.conflictFiles.map((f) => (
-                                    <li key={f}>冲突: {f}</li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                            ) : pf.ready ? (
+                              <div className="col" style={{ gap: 4 }}>
+                                <strong>
+                                  {pf.alreadyLanded
+                                    ? `目标分支 ${pf.targetBranch} 已包含全部改动`
+                                    : `主线干净，可合入 ${pf.targetBranch}`}
+                                </strong>
+                                <span className="mono muted" style={{ fontSize: 12 }}>
+                                  {pf.sourceBranch
+                                    ? `${pf.sourceBranch} → ${pf.targetBranch}`
+                                    : pf.targetBranch}{' '}
+                                  · +{pf.ahead} 领先 / -{pf.behind} 落后
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="col" style={{ gap: 5 }}>
+                                <strong>合入前置体检受阻：{pf.blockerMessage ?? '目标分支暂不可合入'}</strong>
+                                {pf.hint && <span style={{ fontSize: 12 }}>{pf.hint}</span>}
+                                {pf.targetDirtyFiles && pf.targetDirtyFiles.length > 0 && (
+                                  <ul className="land-dirty-files-list mono">
+                                    {pf.targetDirtyFiles.map((f) => (
+                                      <li key={f}>{f}</li>
+                                    ))}
+                                  </ul>
+                                )}
+                                {pf.conflictFiles && pf.conflictFiles.length > 0 && (
+                                  <ul className="land-dirty-files-list mono">
+                                    {pf.conflictFiles.map((f) => (
+                                      <li key={f}>冲突: {f}</li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            )}
+                          </div>
 
-                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                          {selectedPlanNode.status !== 'completed' && (
-                            <>
-                              <button
-                                type="button"
-                                data-testid="drawer-land-preflight-btn"
-                                onClick={() =>
-                                  void runPlanCommand({
-                                    type: 'plan.land_preflight',
-                                    planId: activePlan.id,
-                                    planNodeId: selectedPlanNode.id,
-                                  })
-                                }
-                              >
-                                重新体检
-                              </button>
-                              {planLease && (
+                          <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                            {selectedPlanNode.status !== 'completed' && (
+                              <>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    selectLease(planLease.id);
-                                    setPlanModal('leases');
-                                  }}
+                                  data-testid="drawer-land-preflight-btn"
+                                  onClick={() =>
+                                    void runPlanCommand({
+                                      type: 'plan.land_preflight',
+                                      planId: activePlan.id,
+                                      planNodeId: selectedPlanNode.id,
+                                    })
+                                  }
                                 >
-                                  查看分支 Diff
+                                  重新体检
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                className="btn-amber-solid"
-                                data-testid="drawer-land-approve-btn"
-                                disabled={
-                                  selectedPlanNode.status === 'running' ||
-                                  selectedPlanNode.status === 'pending' ||
-                                  Boolean(pf && !pf.ready)
-                                }
-                                onClick={() =>
-                                  void runPlanCommand({
-                                    type: 'plan.land_approve',
-                                    planId: activePlan.id,
-                                    planNodeId: selectedPlanNode.id,
-                                    targetBranch: targetBr,
-                                    style: styleVal,
-                                    releaseAfter: releaseVal,
-                                  })
-                                }
-                              >
-                                {selectedPlanNode.status === 'running' ? '正在合入…' : `确认合入 ${targetBr}`}
-                              </button>
-                              <button
-                                type="button"
-                                data-testid="drawer-land-manual-btn"
-                                disabled={selectedPlanNode.status === 'running'}
-                                onClick={() =>
-                                  void runPlanCommand({
-                                    type: 'plan.land_confirm_manual',
-                                    planId: activePlan.id,
-                                    planNodeId: selectedPlanNode.id,
-                                  }).then((ok) => {
-                                    if (ok) setPlanModal(null);
-                                  })
-                                }
-                              >
-                                已手动合入，标记完成
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            className="danger"
-                            data-testid="drawer-land-remove-btn"
-                            onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.branch_remove',
-                                planId: activePlan.id,
-                                planNodeId: selectedPlanNode.id,
-                                by: 'human',
-                              }).then((ok) => {
-                                if (ok) setPlanModal(null);
-                              })
-                            }
-                          >
-                            {selectedPlanNode.draft ? '删除虚线' : '移除/归档'}
-                          </button>
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
+                                {planLease && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      selectLease(planLease.id);
+                                      setPlanModal('leases');
+                                    }}
+                                  >
+                                    查看分支 Diff
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn-amber-solid"
+                                  data-testid="drawer-land-approve-btn"
+                                  disabled={
+                                    selectedPlanNode.status === 'running' ||
+                                    selectedPlanNode.status === 'pending' ||
+                                    Boolean(pf && !pf.ready)
+                                  }
+                                  onClick={() =>
+                                    void runPlanCommand({
+                                      type: 'plan.land_approve',
+                                      planId: activePlan.id,
+                                      planNodeId: selectedPlanNode.id,
+                                      targetBranch: targetBr,
+                                      style: styleVal,
+                                      releaseAfter: releaseVal,
+                                    })
+                                  }
+                                >
+                                  {selectedPlanNode.status === 'running'
+                                    ? '正在合入…'
+                                    : `确认合入 ${targetBr}`}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="drawer-land-manual-btn"
+                                  disabled={selectedPlanNode.status === 'running'}
+                                  onClick={() =>
+                                    void runPlanCommand({
+                                      type: 'plan.land_confirm_manual',
+                                      planId: activePlan.id,
+                                      planNodeId: selectedPlanNode.id,
+                                    }).then((ok) => {
+                                      if (ok) setPlanModal(null);
+                                    })
+                                  }
+                                >
+                                  已手动合入，标记完成
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              className="danger"
+                              data-testid="drawer-land-remove-btn"
+                              onClick={() =>
+                                void runPlanCommand({
+                                  type: 'plan.branch_remove',
+                                  planId: activePlan.id,
+                                  planNodeId: selectedPlanNode.id,
+                                  by: 'human',
+                                }).then((ok) => {
+                                  if (ok) setPlanModal(null);
+                                })
+                              }
+                            >
+                              {selectedPlanNode.draft ? '删除虚线' : '移除/归档'}
+                            </button>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
 
               {planModal === 'fork' &&
                 selectedPlanNode &&
@@ -3525,7 +3508,7 @@ export function RuntimeCanvasShell() {
                               draft: true,
                               by: 'human',
                             },
-                            { anchorAfter: true },
+                            { openPlannerDrawer: true },
                           ).then((ok) => {
                             if (ok) setPlanModal(null);
                           })
@@ -3622,7 +3605,6 @@ export function RuntimeCanvasShell() {
         onClose={() => setCreateModalOpen(false)}
         onCreated={(cid) => {
           openPlan(cid);
-          setAssistantOpen(true);
         }}
       />
 
@@ -3631,6 +3613,20 @@ export function RuntimeCanvasShell() {
         flowId={runFlowModal.flowId}
         doc={runFlowModal.doc}
         onClose={() => setRunFlowModal({ open: false, flowId: null, doc: null })}
+      />
+
+      <EngineeringStatusModal
+        open={engineeringStatusOpen}
+        activePlan={activePlan}
+        {...(defaultMountWorkspace ? { workspace: defaultMountWorkspace } : {})}
+        planLeases={[...(planLease ? [planLease] : []), ...planMountedLeases]}
+        locks={locks}
+        onClose={() => setEngineeringStatusOpen(false)}
+        onOpenLeaseDiff={(lid) => {
+          selectLease(lid);
+          setPlanModal('leases');
+        }}
+        onOpenWorkspaceSettings={(wsId) => openWorkspaceSettings(wsId)}
       />
     </div>
   );

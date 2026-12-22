@@ -148,7 +148,6 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
 
     // Scenario 2: Launch Chat C0 -> send prompt -> upgrade to Plan Canvas -> draft branch editing
-    await page.getByTestId('nav-work').click();
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-mode-chat').click();
@@ -163,69 +162,150 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
     await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
-    await page.getByTestId('canvas-drawer').waitFor({ state: 'visible' });
-    await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
-    // Expand/full-width toggle button must be completely removed
+    // Expand/full-width toggle button & removed floating assistant chrome must be gone
     expect(await page.getByTestId('canvas-drawer-expand-btn').count()).toBe(0);
     expect(await page.getByTestId('drawer-tab-diff').count()).toBe(0);
+    expect(await page.getByTestId('assistant-resize-handle').count()).toBe(0);
+    expect(await page.getByTestId('assistant-collapse-btn').count()).toBe(0);
+    expect(await page.getByTestId('assistant-bubble-pill').count()).toBe(0);
+    expect(await page.getByTestId('canvas-toggle-drawer-btn').count()).toBe(0);
 
-    // Resizable right assistant panel via drag handle & double-click reset
-    const resizeHandle = page.getByTestId('assistant-resize-handle');
-    await resizeHandle.waitFor({ state: 'visible' });
-    const beforeDrawerBox = await page.getByTestId('canvas-drawer').boundingBox();
-    const handleBox = await resizeHandle.boundingBox();
-    expect(beforeDrawerBox).not.toBeNull();
-    expect(handleBox).not.toBeNull();
-    if (beforeDrawerBox && handleBox) {
-      const startX = handleBox.x + handleBox.width / 2;
-      const startY = handleBox.y + handleBox.height / 2;
-      await page.mouse.move(startX, startY);
-      await page.mouse.down();
-      await page.mouse.move(startX - 90, startY, { steps: 6 });
-      await page.mouse.up();
-      await page.waitForTimeout(150);
-      const widenedBox = await page.getByTestId('canvas-drawer').boundingBox();
-      expect(widenedBox?.width ?? 0).toBeGreaterThan((beforeDrawerBox.width ?? 0) + 50);
-      const storedW = await page.evaluate(() =>
-        window.localStorage.getItem('nan-studio:plan-assistant-width:v1'),
-      );
-      expect(Number(storedW)).toBeGreaterThan(360);
-
-      await resizeHandle.dblclick();
-      await page.waitForTimeout(150);
-      const resetBox = await page.getByTestId('canvas-drawer').boundingBox();
-      expect(Math.round(resetBox?.width ?? 0)).toBe(440);
-    }
-
-    // B1: Before any isolation switch, isolation=parallel and switchLatch=idle (never fake red/green)
-    expect(await page.getByTestId('isolation-select').inputValue()).toBe('parallel');
+    // Workspace policy is authoritative. The canvas exposes runtime status only.
+    expect(await page.getByTestId('isolation-select').count()).toBe(0);
     expect(await page.getByTestId('isolation-mode').count()).toBe(0);
     expect(await page.getByTestId('branch-assist-select').count()).toBe(0);
     expect(await page.getByTestId('join-assist-select').count()).toBe(0);
     expect(await page.getByTestId('add-draft-branch-btn').count()).toBe(0);
-    expect(await page.getByTestId('isolation-latch').getAttribute('data-latch')).toBe('idle');
-    expect(await page.getByTestId('isolation-latch').textContent()).toContain('idle');
+    await page.getByTestId('canvas-engineering-status-btn').click();
+    await page.getByTestId('engineering-panel-worktrees').waitFor({ state: 'visible' });
+    await page.getByTestId('engineering-tab-locks').click();
+    await page.getByTestId('engineering-panel-locks').waitFor({ state: 'visible' });
+    await page
+      .getByTestId('engineering-status-modal')
+      .getByRole('button', { name: '关闭', exact: true })
+      .click();
 
-    // Switching to direct must show direct mode with green latch (proving direct != red)
-    await page.getByTestId('isolation-select').selectOption('direct');
-    await page.waitForTimeout(250);
-    expect(await page.getByTestId('isolation-select').inputValue()).toBe('direct');
-    expect(await page.getByTestId('isolation-latch').getAttribute('data-latch')).toBe('green');
-    await page.getByTestId('isolation-select').selectOption('parallel');
-    await page.waitForTimeout(250);
-    expect(await page.getByTestId('isolation-select').inputValue()).toBe('parallel');
+    // [PLAN-C01][PLAN-C02] Tab quick-create on selected root node -> pinned Assistant -> compact planner square -> drawer
+    const rootCard = page.locator('[data-kind="root"]').first();
+    await rootCard.waitFor({ state: 'visible' });
+    await rootCard.click();
+    await page.keyboard.press('Tab');
+    await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
+    await page.getByTestId('qc-item-assistant').waitFor({ state: 'visible' });
+    await page.getByTestId('qc-item-assistant').click();
+    await page.getByTestId('qc-prompt-input').fill('拆分登录重构与单测');
+    await page.getByTestId('qc-prompt-submit-btn').click();
+    const plannerCard = page.locator('[data-kind="planner"]').first();
+    await plannerCard.waitFor({ state: 'visible' });
+    await plannerCard.click();
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
+    await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
+    await page.getByTestId('planner-drawer-close-btn').click();
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden' });
 
-    // Create draft branch via canvas pane context menu
+    // [PLAN-C03] Right-click empty canvas shows clean detached node menu (no legacy 新建草稿分支)
     await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
-    await page.getByRole('menuitem', { name: '新建草稿分支' }).click();
+    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).waitFor({ state: 'visible' });
+    await page.getByRole('menuitem', { name: '在此处新建便签' }).waitFor({ state: 'visible' });
+    expect(await page.getByRole('menuitem', { name: '新建草稿分支' }).count()).toBe(0);
+    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
+    await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'hidden' });
+
+    // [PLAN-B03] Chromium replaces the entire preedit range on each IME update.
+    await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
+    await page.getByRole('menuitem', { name: '在此处新建便签' }).click();
+    const sticky = page.locator('[data-sticky-id]').first();
+    await sticky.getByLabel('编辑便签内容').click();
+    const body = sticky.getByLabel('便签内容', { exact: true });
+    const ime = await page.context().newCDPSession(page);
+    const compose = async (text: string) =>
+      ime.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    for (const text of ['s', 'sh', 'shu', "shu'c", "shu'ch", "shu'chu"]) {
+      await compose(text);
+      expect(await body.inputValue()).toBe(text);
+    }
+    await ime.send('Input.insertText', { text: '输出' });
+    await compose('qu');
+    await compose('');
+    expect(await body.inputValue()).toBe('输出');
+    await body.blur();
+    expect(await sticky.getByLabel('编辑便签内容').textContent()).toBe('输出');
+    await sticky.locator('.bb-sticky-add-title').click();
+    const heading = sticky.getByLabel('便签标题', { exact: true });
+    await compose('biao');
+    await compose("biao'ti");
+    await ime.send('Input.insertText', { text: '标题' });
+    await heading.press('Enter');
+    expect(await sticky.locator('.bb-sticky-header').textContent()).toBe('标题');
+    await ime.detach();
+
+    // [PLAN-B06] [PLAN-B10] Select across node types, drag together, derive at release.
+    await sticky.click({ position: { x: 6, y: 6 } });
+    await plannerCard.click({ modifiers: ['Control'] });
+    const menu = page.getByTestId('canvas-multiselect-bar');
+    await menu.waitFor({ state: 'visible' });
+    expect(await menu.textContent()).toContain('已选 2 项');
+    expect(await page.getByTestId('planner-node-drawer').count()).toBe(0);
+    const beforeSticky = await sticky.boundingBox();
+    const beforePlanner = await plannerCard.boundingBox();
+    if (!beforeSticky || !beforePlanner) throw new Error('缺少选区节点');
+    const drop = { x: beforeSticky.x + 96, y: beforeSticky.y + 116 };
+    await page.mouse.move(beforeSticky.x + 6, beforeSticky.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(drop.x, drop.y, { steps: 16 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      ({ x, y }) => {
+        const rect = document.querySelector('.plan-multiselect-floating-bar')?.getBoundingClientRect();
+        return rect && Math.abs(rect.left - x - 8) < 3 && Math.abs(rect.top - y - 8) < 3;
+      },
+      drop,
+      { timeout: 4000 },
+    );
+    const afterSticky = await sticky.boundingBox();
+    const afterPlanner = await plannerCard.boundingBox();
+    if (!afterSticky || !afterPlanner) throw new Error('拖动后节点丢失');
+    expect(afterSticky.x - beforeSticky.x).toBeGreaterThan(70);
+    expect(afterPlanner.x - afterSticky.x).toBeCloseTo(beforePlanner.x - beforeSticky.x, 0);
+    expect(afterPlanner.y - afterSticky.y).toBeCloseTo(beforePlanner.y - beforeSticky.y, 0);
+    await page.getByTestId('multiselect-derive-node-btn').click();
+    await page.getByTestId('qc-item-assistant').click();
+    await page.getByTestId('qc-prompt-input').fill('基于选区规划');
+    await page.getByTestId('qc-prompt-submit-btn').click();
+    const derived = page.locator('[data-kind="planner"]').nth(1);
+    await derived.waitFor({ state: 'visible' });
+    expect(await derived.innerText()).toContain('基于选区规划');
+    await rootCard.click();
+    await menu.waitFor({ state: 'hidden' });
+    expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
+    const placed = await derived.boundingBox();
+    if (!placed) throw new Error('未找到派生规划');
+    expect(Math.abs(placed.x - drop.x)).toBeLessThan(240);
+    expect(Math.abs(placed.y - drop.y)).toBeLessThan(160);
+
+    // Create draft branch via client command and verify draft editing & confirmation flow
+    const initialPlans = await client.listPlans();
+    expect(initialPlans.ok).toBe(true);
+    const seedCid = initialPlans.ok ? initialPlans.value[0]?.id : undefined;
+    expect(seedCid).toBeDefined();
+    if (seedCid) {
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId: seedCid,
+        kind: 'work',
+        title: 'Draft Branch',
+        draft: true,
+      });
+    }
 
     const draftNode = page.locator('[data-draft="true"]').first();
     await draftNode.waitFor({ state: 'visible' });
 
-    // Single-clicking draft node keeps Assistant visible without bottom selection bar
+    // Single-clicking draft node selects it cleanly without opening draft modal
     await draftNode.click();
     expect(await page.getByTestId('canvas-selection-bar').count()).toBe(0);
-    expect(await page.getByTestId('drawer-assistant-panel').isVisible()).toBe(true);
     expect(await page.getByTestId('plan-draft-modal').count()).toBe(0);
 
     // Right-clicking draft node opens context menu -> 编辑草稿 opens Draft editor modal
@@ -327,9 +407,6 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           expect(await page.getByTestId(`sidebar-task-work-${cw2Final.workId}`).count()).toBe(0);
         }
 
-        // Collapse floating assistant bubble so canvas toolbar and rightmost nodes are unobstructed
-        await page.getByTestId('assistant-collapse-btn').click();
-
         // Single-clicking wait node selects it cleanly; double-clicking opens Wait feed modal (Esc closes)
         if (waitNode) {
           await page.getByTestId(`plan-node-${waitNode.id}`).waitFor({ state: 'attached' });
@@ -345,56 +422,29 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'hidden' });
         }
 
-        // Expanding w1 renders inner subflow nodes in-place with zero overlaps; collapsing w1 & expanding w2 toggles folded independently
+        // Compact work cards render with zero overlaps; double-clicking w1 opens NodeConversationModal and Esc returns to canvas
         await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
-        if ((await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')) !== 'true') {
-          await page.getByTestId('plan-fit-view-btn').click();
-          await page.waitForTimeout(250);
-          await page.getByTestId(`work-expand-${w1.id}`).click();
-        }
-        await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'visible' });
-        await page
-          .locator(`[data-testid^="plan-subflow-node-${w1.id}-"]`)
-          .first()
-          .waitFor({ state: 'visible', timeout: 8000 });
-        await page.waitForTimeout(300);
-        expect(await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')).toBe('true');
-        expect(
-          await page.locator(`[data-testid^="plan-subflow-node-${w1.id}-"]`).count(),
-        ).toBeGreaterThanOrEqual(2);
-        await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
-        await assertNoOverlappingBoxes(page, '[data-subflow-node-id]');
-
-        // Double-clicking an expanded subflow task node opens NodeConversationModal; Esc returns to canvas
-        const firstSubTask = page
-          .locator(`[data-testid^="plan-subflow-node-${w1.id}-"][data-kind="task"]`)
-          .first();
-        await firstSubTask.dispatchEvent('dblclick');
+        await page.getByTestId('plan-fit-view-btn').click();
+        await page.waitForTimeout(250);
+        // [PLAN-B11] Stage details occupy their own space above usage and output.
+        const workCard = page.getByTestId(`plan-node-${w1.id}`);
+        const toggle = workCard.getByRole('button', { name: /阶段/ });
+        await toggle.click({ timeout: 3500 });
+        const stageList = page.getByTestId(`work-stage-flow-${w1.id}`);
+        await stageList.waitFor({ state: 'visible', timeout: 3500 });
+        const layout = await workCard.evaluate((card) => {
+          const stages = card.querySelector('.canvas-stage-list')!.getBoundingClientRect();
+          const usage = card.querySelector('.canvas-usage')!.getBoundingClientRect();
+          const preview = card.querySelector('.canvas-preview')?.getBoundingClientRect();
+          return { bottom: stages.bottom, next: Math.min(usage.top, preview?.top ?? usage.top) };
+        });
+        expect(layout.bottom).toBeLessThanOrEqual(layout.next);
+        await toggle.click();
+        await stageList.waitFor({ state: 'hidden' });
+        await workCard.dblclick();
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'hidden' });
-
-        await page.getByTestId('plan-fit-view-btn').click();
-        await page.waitForTimeout(250);
-        await page.getByTestId(`work-expand-${w1.id}`).click();
-        await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'hidden' });
-        expect(await page.getByTestId(`plan-node-${w1.id}`).getAttribute('data-expanded')).toBe('false');
-
-        if ((await page.getByTestId(`plan-node-${w2.id}`).getAttribute('data-expanded')) !== 'true') {
-          await page.getByTestId(`work-expand-${w2.id}`).click();
-        }
-        await page.getByTestId(`expanded-work-${w2.id}`).waitFor({ state: 'visible' });
-        await page
-          .locator(`[data-testid^="plan-subflow-node-${w2.id}-"]`)
-          .first()
-          .waitFor({ state: 'visible', timeout: 8000 });
-        await page.waitForTimeout(300);
-        expect(await page.getByTestId(`plan-node-${w2.id}`).getAttribute('data-expanded')).toBe('true');
-        expect(
-          await page.locator(`[data-testid^="plan-subflow-node-${w2.id}-"]`).count(),
-        ).toBeGreaterThanOrEqual(2);
-        await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
-        await assertNoOverlappingBoxes(page, '[data-subflow-node-id]');
       }
     }
 
@@ -582,7 +632,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await devSrv.kill();
   });
 
-  it('supports empty-state Web Seed CTA, auto-routing to Canvas when active Plan exists, and Graphite Instrument design tokens', async () => {
+  it('supports empty-state Web Seed CTA, auto-routing to Canvas when active Plan exists, and Studio light design tokens', async () => {
     const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -623,12 +673,12 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
 
     // Slim Left Rail: Work / Agents / Settings (no Federation in single-machine mode)
-    expect(await page.getByTestId('nav-work').isVisible()).toBe(true);
+    expect(await page.getByTestId('unified-task-sidebar').isVisible()).toBe(true);
     expect(await page.getByTestId('nav-agents').isVisible()).toBe(true);
     expect(await page.getByTestId('nav-settings').isVisible()).toBe(true);
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
 
-    // Graphite Instrument brand & CSS variables check (temp/web-ui-interaction-spec.md)
+    // Default Studio theme and brand
     expect(await page.getByTestId('brand-mark').isVisible()).toBe(true);
     const tokens = await page.evaluate(() => {
       const s = getComputedStyle(document.documentElement);
@@ -646,10 +696,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         fontMono: s.getPropertyValue('--font-mono').trim(),
       };
     });
-    expect(tokens.bg).toBe('#12141a');
-    expect(tokens.surface).toBe('#1a1d26');
-    expect(tokens.surface2).toBe('#22262f');
-    expect(tokens.accent).toBe('#e6a23c');
+    expect(tokens.bg).toBe('#fafbfd');
+    expect(tokens.surface).toBe('#ffffff');
+    expect(tokens.surface2).toBe('#f1f3f8');
+    expect(tokens.accent).toBe('#4655ce');
     expect(tokens.gate).toBeTruthy();
     expect(tokens.wait).toBeTruthy();
     expect(tokens.ask).toBeTruthy();
@@ -659,7 +709,6 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(tokens.fontMono).toContain('IBM Plex Mono');
 
     // Launch self-host-boot seed via LaunchTaskModal -> jumps straight to RuntimeCanvasShell
-    await page.getByTestId('nav-work').click();
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-mode-plan').click();
@@ -667,7 +716,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
     await page.locator('[data-draft="true"]').first().waitFor({ state: 'visible' });
-    expect(await page.getByTestId('isolation-latch').getAttribute('data-latch')).toBe('idle');
+    expect(await page.getByTestId('isolation-latch').count()).toBe(0);
     expect(await page.locator('[data-edge-kind="wait_blocks"]').count()).toBe(1);
     await page.getByTestId('canvas-draft-bar').waitFor({ state: 'visible' });
     expect(await page.getByTestId('confirm-all-drafts-btn').isVisible()).toBe(true);
@@ -676,8 +725,6 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     const autoCtx = await b.newContext();
     const autoPage = await autoCtx.newPage();
     await autoPage.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await autoPage.getByTestId('nav-work').click();
-    await autoPage.getByTestId('work-shell').waitFor({ state: 'visible' });
     await autoPage.getByTestId('sidebar-task-plan-self-host-boot').waitFor({ state: 'visible' });
     await autoPage.getByTestId('sidebar-task-plan-self-host-boot').click();
     await autoPage.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
@@ -736,7 +783,6 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
 
     // Open LaunchTaskModal -> 规划图 -> choose bugfix preset -> create plan
-    await page.getByTestId('nav-work').click();
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
     await page.getByTestId('launch-mode-plan').click();
@@ -747,13 +793,29 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
 
-    // Active Plan reflects bugfix work type and Assistant panel opens
-    await page.getByTestId('active-work-type-badge').waitFor({ state: 'visible' });
-    expect(await page.getByTestId('active-work-type-badge').textContent()).toContain('缺陷排查与修复');
-    await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
+    // Active Plan reflects bugfix work type (assistant drawer opens only via planner node)
+    const header = page.getByTestId('plan-header');
+    await header.waitFor();
+    expect(await header.getByTestId('plan-settings-btn').getAttribute('title')).toContain('缺陷排查与修复');
+    expect(await page.locator('.canvas-toolbar').count()).toBe(0);
+    expect(await page.getByTestId('runtime-canvas-shell').getByTestId('branch-status-bar').count()).toBe(0);
+    expect(await header.evaluate((el) => getComputedStyle(el).flexWrap)).toBe('nowrap');
+    const initialViewport = page.viewportSize();
+    if (initialViewport) {
+      await page.setViewportSize({ width: 640, height: initialViewport.height });
+      const centers = await header.evaluate((el) =>
+        Array.from(el.children, (child) => {
+          const box = child.getBoundingClientRect();
+          return box.top + box.height / 2;
+        }),
+      );
+      expect(centers[0]).toBeCloseTo(centers[1]!, 0);
+      await page.setViewportSize(initialViewport);
+    }
+    expect(await page.getByTestId('drawer-assistant-panel').count()).toBe(0);
 
-    // Open Settings & Prompt Trace modal via WorkType badge -> verify bugfix facets & trace hit, add extraFacet & save
-    await page.getByTestId('active-work-type-badge').click();
+    // Open Settings & Prompt Trace modal via Plan badge -> verify bugfix facets & trace hit, add extraFacet & save
+    await header.getByTestId('plan-settings-btn').click();
     await page.getByTestId('plan-settings-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-settings-panel').waitFor({ state: 'visible' });
     await page.getByTestId('prompt-trace-list').waitFor({ state: 'visible' });
@@ -764,7 +826,8 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       await page.getByTestId('prompt-trace-item-worktype.worktype-bugfix').getAttribute('data-status'),
     ).toBe('hit');
 
-    await page.getByTestId('settings-isolation-select').selectOption('parallel');
+    // GIT-M08: Plan settings modal no longer exposes an isolation selector; it delegates to workspace settings.
+    expect(await page.getByTestId('settings-isolation-select').count()).toBe(0);
     await page.getByTestId('settings-extra-facet-key').fill('envTier');
     await page.getByTestId('settings-extra-facet-val').fill('staging');
     await page.getByTestId('settings-extra-facet-add-btn').click();
@@ -774,22 +837,28 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       () =>
         document
           .querySelector('[data-testid="prompt-facet-snapshot"]')
-          ?.textContent?.includes('isolation=parallel') &&
-        document
-          .querySelector('[data-testid="prompt-facet-snapshot"]')
           ?.textContent?.includes('envTier=staging'),
       undefined,
       { timeout: 10_000 },
     );
     expect(await page.getByTestId('prompt-facet-snapshot').textContent()).toContain('envTier=staging');
 
-    // Close Settings modal and send a planning message in Assistant panel
+    // Close Settings modal, then Tab-create a planner node on root and open its anchored Assistant drawer
     await page.getByTestId('plan-modal-close-btn').click();
     await page.getByTestId('plan-settings-modal').waitFor({ state: 'hidden' });
+    const bugfixRoot = page.locator('[data-kind="root"]').first();
+    await bugfixRoot.click();
+    await page.keyboard.press('Tab');
+    await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
+    await page.getByTestId('qc-item-assistant').click();
+    await page.getByTestId('qc-prompt-input').fill('请帮我拆解排查与验证分支');
+    await page.getByTestId('qc-prompt-submit-btn').click();
+    const bugfixPlanner = page.locator('[data-kind="planner"]').first();
+    await bugfixPlanner.waitFor({ state: 'visible' });
+    await bugfixPlanner.click();
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
-    await page.getByTestId('assistant-chat-input').fill('请帮我拆解排查与验证分支');
-    await page.getByTestId('assistant-chat-send-btn').click();
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
     // Delete active Plan via left sidebar right-click menu + Enter confirmation and verify removal
     const bugfixCid = (await client.listPlans()).ok
@@ -815,3 +884,72 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await srv.kill();
   });
 });
+
+it('[PLAN-C05] connects a right-click fork to the chosen canvas branch origin', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const repoDir = await sb.createGitRepo('fork-origin', { initialFiles: { 'README.md': 'test' } });
+  const srv = sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: 'ws-fork',
+            title: 'Fork',
+            rootPath: repoDir,
+            isolation: 'worktree',
+            worktree: { baseDir: sb.worktreesDir, landingStyle: 'squash' },
+          },
+        ],
+      }),
+      snap.value.workspacesEtag,
+    );
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    const el = (id: string) => page.getByTestId(id);
+    await el('sidebar-new-task-btn').click();
+    await el('launch-mode-plan').click();
+    await el('launch-title-input').fill('画布分支');
+    await el('launch-plan-goal-input').fill('验证画布分支');
+    await el('launch-submit-btn').click();
+    await el('runtime-canvas-shell').waitFor();
+    const plans = await client.listPlans();
+    if (!plans.ok) throw new Error(plans.error.message);
+    const id = plans.value[0]!.id;
+    for (const [index, name] of ['feature/a', 'feature/b'].entries()) {
+      await page
+        .locator('[data-cm-type="plan-pane"]')
+        .click({ button: 'right', position: { x: 70, y: 100 + index * 130 } });
+      await page.getByRole('menuitem', { name: '系统指令' }).hover();
+      await page.getByRole('menuitem', { name: '拉出分支' }).click();
+      const bases = el('qc-fork-base-select');
+      await bases.waitFor();
+      expect(await bases.locator('option').count()).toBe(index + 1);
+      if (index) await bases.selectOption({ index: 1 });
+      await el('qc-fork-branch-input').fill(name);
+      await el('qc-fork-submit-btn').click();
+      await page.locator('[data-kind="branch_fork"][data-status="completed"]').nth(index).waitFor();
+    }
+    const plan = await client.getPlan(id);
+    if (!plan.ok) throw new Error(plan.error.message);
+    const [first, second] = plan.value.nodes.filter((n) => n.kind === 'branch_fork');
+    expect(second?.baseBranch).toBe('feature/a');
+    expect(plan.value.edges.filter((e) => e.to === second?.id).map((e) => e.from)).toEqual([first?.id]);
+    expect(plan.value.edges.find((e) => e.to === first?.id)?.from).toBe(
+      plan.value.nodes.find((n) => n.kind === 'root')?.id,
+    );
+  } finally {
+    await page.close();
+    client.dispose();
+    await srv.kill();
+  }
+}, 30000);

@@ -1,0 +1,489 @@
+import {
+  type AgentCatalogEntry,
+  type CanvasStickyNote,
+  formatWorkspaceBranchName,
+  getStickyDisplayTitle,
+  type LeaseSummary,
+  type PlanNode,
+  type PlanNodeId,
+  type PlanState,
+  STUDIO_GUIDE_AGENT_ID,
+  type WorkState,
+  type WorkspaceBranchInfo,
+  type WorkspaceConfig,
+} from '@nan-studio/protocol';
+
+export type QuickCreateMenuEntry =
+  | {
+      readonly kind: 'item';
+      readonly id: string;
+      readonly itemType:
+        | 'assistant'
+        | 'agent'
+        | 'branch_fork'
+        | 'branch_merge'
+        | 'lock_acquire'
+        | 'lock_release';
+      readonly label: string;
+      readonly subtitle?: string;
+      readonly agentId?: string;
+      readonly badge?: string;
+      readonly disabled?: boolean;
+      readonly disabledReason?: string;
+    }
+  | {
+      readonly kind: 'separator';
+      readonly id: string;
+    };
+
+export type QuickCreateSelectableEntry = Extract<QuickCreateMenuEntry, { readonly kind: 'item' }>;
+
+export interface QuickCreateMenuOptions {
+  readonly worktreeEnabled?: boolean;
+  readonly resourceLocksEnabled?: boolean;
+}
+
+/**
+ * Build the Tab / right-click / multi-select quick-create menu strictly in contract order:
+ * 1. Pinned "助理" (creates small `planner` node that emits draft downstream nodes)
+ * 2. Valid business agents (creates `run` conversation node)
+ * 3. Separator + System instruction nodes (`拉出分支` / `合回分支` / `申请资源锁` / `释放资源锁`)
+ */
+export function buildQuickCreateMenuEntries(
+  agents: readonly AgentCatalogEntry[],
+  opts?: QuickCreateMenuOptions,
+): readonly QuickCreateMenuEntry[] {
+  const worktreeEnabled = opts?.worktreeEnabled ?? true;
+  const resourceLocksEnabled = opts?.resourceLocksEnabled ?? true;
+  const entries: QuickCreateMenuEntry[] = [
+    {
+      kind: 'item',
+      id: 'qc-assistant',
+      itemType: 'assistant',
+      label: '助理（规划任务）',
+      subtitle: '根据输入规划草稿节点',
+      badge: '置顶',
+    },
+  ];
+
+  const workerAgents = agents.filter(
+    (a) => a.status === 'valid' && a.config && a.id !== STUDIO_GUIDE_AGENT_ID,
+  );
+  for (const agent of workerAgents) {
+    const cfg = agent.config!;
+    entries.push({
+      kind: 'item',
+      id: `qc-agent-${agent.id}`,
+      itemType: 'agent',
+      agentId: agent.id,
+      label: cfg.name || agent.id,
+      subtitle: cfg.description || `${cfg.engine}`,
+    });
+  }
+
+  entries.push(
+    { kind: 'separator', id: 'qc-sep-sys' },
+    {
+      kind: 'item',
+      id: 'qc-sys-fork',
+      itemType: 'branch_fork',
+      label: '拉出分支',
+      subtitle: worktreeEnabled
+        ? '创建隔离分支与工作目录'
+        : '当前工作区未开启 Git 独立工作树，请前往工作区设置开启',
+      badge: '系统',
+      ...(worktreeEnabled
+        ? {}
+        : {
+            disabled: true,
+            disabledReason: '当前工作区未开启 Git 独立工作树，请前往工作区设置开启',
+          }),
+    },
+    {
+      kind: 'item',
+      id: 'qc-sys-merge',
+      itemType: 'branch_merge',
+      label: '合回分支',
+      subtitle: '排队合回父分支或主干',
+      badge: '系统',
+    },
+    {
+      kind: 'item',
+      id: 'qc-sys-lock-acquire',
+      itemType: 'lock_acquire',
+      label: '申请资源锁',
+      subtitle: resourceLocksEnabled
+        ? '未获锁前阻塞下游排队等待'
+        : '当前工作区未启用资源锁（执行时跳过排队）',
+      badge: '系统',
+    },
+    {
+      kind: 'item',
+      id: 'qc-sys-lock-release',
+      itemType: 'lock_release',
+      label: '释放资源锁',
+      subtitle: resourceLocksEnabled ? '归还锁并唤醒队列下一位' : '当前工作区未启用资源锁（执行时跳过排队）',
+      badge: '系统',
+    },
+  );
+
+  return entries;
+}
+
+/**
+ * Step the active selectable index up/down while skipping separators and wrapping cleanly.
+ */
+export function moveQuickCreateSelection(
+  entries: readonly QuickCreateMenuEntry[],
+  currentIndex: number,
+  delta: 1 | -1,
+): number {
+  const selectableIndexes: number[] = [];
+  entries.forEach((e, idx) => {
+    if (e.kind === 'item' && !e.disabled) selectableIndexes.push(idx);
+  });
+  if (selectableIndexes.length === 0) return -1;
+
+  const curPos = selectableIndexes.indexOf(currentIndex);
+  if (curPos < 0) {
+    return delta === 1 ? selectableIndexes[0]! : selectableIndexes[selectableIndexes.length - 1]!;
+  }
+  const nextPos = (curPos + delta + selectableIndexes.length) % selectableIndexes.length;
+  return selectableIndexes[nextPos]!;
+}
+
+export function getFirstSelectableIndex(entries: readonly QuickCreateMenuEntry[]): number {
+  return entries.findIndex((e) => e.kind === 'item' && !e.disabled);
+}
+
+function clipBlock(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars)}…`;
+}
+
+export interface DerivedContextInput {
+  readonly selectedNodes: readonly PlanNode[];
+  readonly selectedStickies: readonly CanvasStickyNote[];
+  readonly workStatesById?: Readonly<Record<string, WorkState | undefined>>;
+}
+
+/**
+ * Deterministic structured prompt assembly for derived multi-select nodes:
+ * - Stickies: header title (if any) + full original text
+ * - Chat (`run`) nodes: title + latest reply (`deliverySummary`)
+ * - Lite-flow (`work`) nodes: title + status + stepProgress + completed step summaries
+ * - Other nodes: title + status + summary/goal/fedNote
+ */
+export function buildDerivedNodeContextPrompt(input: DerivedContextInput): string {
+  const sections: string[] = [];
+
+  if (input.selectedStickies.length > 0) {
+    const stickyLines = input.selectedStickies.map((s) => {
+      const title = getStickyDisplayTitle(s);
+      const body = s.text.trim() || '（空便签）';
+      return title ? `- [${title}] ${body}` : `- ${body}`;
+    });
+    sections.push(`### 引用便签（${input.selectedStickies.length}）\n${stickyLines.join('\n')}`);
+  }
+
+  if (input.selectedNodes.length > 0) {
+    const nodeBlocks: string[] = [];
+    for (const n of input.selectedNodes) {
+      if (n.kind === 'work') {
+        const ws = n.workId ? input.workStatesById?.[n.workId] : undefined;
+        const lines: string[] = [`- 【轻度流 · ${n.title}】（状态：${n.status}）`];
+        if (n.stepProgress) lines.push(`  进度：${n.stepProgress}`);
+        if (ws) {
+          const stepSummaries: string[] = [];
+          for (const fn of ws.plan.nodes) {
+            const ns = ws.nodes[fn.id];
+            if (ns?.status === 'completed' && ns.output?.summary?.trim()) {
+              stepSummaries.push(`  - 步骤「${fn.name}」：${clipBlock(ns.output.summary, 320)}`);
+            }
+          }
+          if (stepSummaries.length > 0) {
+            lines.push(...stepSummaries);
+          }
+        } else if (n.deliverySummary?.trim()) {
+          lines.push(`  摘要：${clipBlock(n.deliverySummary, 600)}`);
+        } else if (n.goal?.trim()) {
+          lines.push(`  目标：${clipBlock(n.goal, 400)}`);
+        }
+        nodeBlocks.push(lines.join('\n'));
+      } else if (n.kind === 'run') {
+        const content = n.deliverySummary?.trim()
+          ? `最新输出：\n${clipBlock(n.deliverySummary, 800)}`
+          : n.goal?.trim()
+            ? `目标：${clipBlock(n.goal, 400)}`
+            : '（尚无输出）';
+        nodeBlocks.push(`- 【对话节点 · ${n.title}】（状态：${n.status}）\n  ${content}`);
+      } else if (n.kind === 'wait') {
+        const note = n.waitArm.fedNote?.trim() || n.waitArm.reason || '';
+        nodeBlocks.push(`- 【等待 · ${n.title}】${note ? `：${clipBlock(note, 400)}` : ''}`);
+      } else if (n.kind === 'branch_fork') {
+        nodeBlocks.push(
+          `- 【拉出分支 · ${n.title}】分支=${n.branchName ?? '-'}（基准=${n.baseBranch ?? '-'}）`,
+        );
+      } else if (n.kind === 'branch_merge') {
+        nodeBlocks.push(
+          `- 【合回分支 · ${n.title}】目标=${n.targetBranch ?? '-'}（状态：${n.status}）${n.deliverySummary ? `：${clipBlock(n.deliverySummary, 400)}` : ''}`,
+        );
+      } else {
+        const content = n.deliverySummary?.trim() || n.goal?.trim() || '';
+        nodeBlocks.push(
+          `- 【${n.title}】（状态：${n.status}）${content ? `：${clipBlock(content, 400)}` : ''}`,
+        );
+      }
+    }
+    sections.push(`### 引用节点（${input.selectedNodes.length}）\n${nodeBlocks.join('\n')}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+export function combineContextAndPrompt(contextText: string, extraPrompt: string): string {
+  const ctx = contextText.trim();
+  const extra = extraPrompt.trim();
+  if (!ctx) return extra;
+  if (!extra) return ctx;
+  return `${ctx}\n\n---\n${extra}`;
+}
+
+export function computePopoverPosition(
+  anchor: { readonly x: number; readonly y: number },
+  size: { readonly width: number; readonly height: number },
+  viewport: { readonly width: number; readonly height: number },
+  margin = 12,
+): { readonly left: number; readonly top: number } {
+  let left = anchor.x;
+  let top = anchor.y;
+  if (left + size.width > viewport.width - margin) {
+    left = viewport.width - size.width - margin;
+  }
+  if (top + size.height > viewport.height - margin) {
+    top = viewport.height - size.height - margin;
+  }
+  return {
+    left: Math.max(margin, left),
+    top: Math.max(margin, top),
+  };
+}
+
+export interface SelectableBranchOption {
+  readonly name: string;
+  readonly label: string;
+}
+
+/**
+ * Derive sensible default base/target branches when opening the quick-create popover
+ * for `branch_fork` or `branch_merge`.
+ *
+ * - Walks execution edges upstream starting from `sourceNodeId` (or `selectedNodes`),
+ *   including the start node itself when it is a `branch_fork`.
+ * - Stops at completed `branch_merge` barriers and stops at the nearest active `branch_fork`.
+ * - When a single upstream `branch_fork` is found:
+ *   - Forking from it defaults `forkBaseBranch` to that fork's own branch name.
+ *   - Merging from it defaults `mergeTargetBranch` to that fork's parent/target branch.
+ */
+export function resolveQuickCreateBranchDefaults(input: {
+  readonly plan: PlanState | null;
+  readonly sourceNodeId?: PlanNodeId;
+  readonly selectedNodes?: readonly PlanNode[];
+  readonly leases?: readonly LeaseSummary[];
+  readonly workspace?: WorkspaceConfig;
+  readonly defaultWorkspaceBaseBranch: string;
+}): {
+  readonly forkBaseBranch: string;
+  readonly mergeTargetBranch: string;
+  readonly suggestedBranchName: string;
+  readonly canvasActiveBranches: readonly string[];
+} {
+  const defaultBase =
+    input.workspace?.worktree?.defaultBaseBranch?.trim() || input.defaultWorkspaceBaseBranch.trim() || 'main';
+  const plan = input.plan;
+  const suffix = plan ? `${plan.id.slice(-6)}-${(input.sourceNodeId ?? 'fork').slice(-4)}` : 'branch';
+  const suggestedBranchName = formatWorkspaceBranchName(input.workspace, suffix);
+  if (!plan) {
+    return {
+      forkBaseBranch: defaultBase,
+      mergeTargetBranch: defaultBase,
+      suggestedBranchName,
+      canvasActiveBranches: [],
+    };
+  }
+
+  const leaseById = new Map<string, LeaseSummary>((input.leases ?? []).map((l) => [l.id, l]));
+  const getForkBranch = (n: Extract<PlanNode, { kind: 'branch_fork' }>): string | undefined => {
+    const lease = n.leaseId ? leaseById.get(n.leaseId) : undefined;
+    return n.branchName?.trim() || lease?.branchName?.trim() || undefined;
+  };
+  const getForkTarget = (n: Extract<PlanNode, { kind: 'branch_fork' }>): string | undefined => {
+    const lease = n.leaseId ? leaseById.get(n.leaseId) : undefined;
+    return (
+      n.targetBranch?.trim() ||
+      n.baseBranch?.trim() ||
+      lease?.targetBranch?.trim() ||
+      lease?.parentBranch?.trim() ||
+      undefined
+    );
+  };
+
+  const canvasActiveBranches: string[] = [];
+  const seenCanvasBranches = new Set<string>();
+  for (const n of plan.nodes) {
+    if (n.kind !== 'branch_fork' || n.status === 'archived' || n.status === 'failed') continue;
+    const b = getForkBranch(n);
+    if (b && !seenCanvasBranches.has(b)) {
+      seenCanvasBranches.add(b);
+      canvasActiveBranches.push(b);
+    }
+  }
+
+  const startIds: PlanNodeId[] = input.sourceNodeId
+    ? [input.sourceNodeId]
+    : (input.selectedNodes ?? []).map((n) => n.id);
+  if (startIds.length === 0) {
+    return {
+      forkBaseBranch: defaultBase,
+      mergeTargetBranch: defaultBase,
+      suggestedBranchName,
+      canvasActiveBranches,
+    };
+  }
+
+  const byId = new Map<PlanNodeId, PlanNode>(plan.nodes.map((n) => [n.id, n]));
+  const visited = new Set<PlanNodeId>();
+  const foundForks = new Map<PlanNodeId, Extract<PlanNode, { kind: 'branch_fork' }>>();
+
+  const walk = (curId: PlanNodeId): void => {
+    if (visited.has(curId)) return;
+    visited.add(curId);
+    const node = byId.get(curId);
+    if (!node || node.kind === 'root') return;
+    if (node.kind === 'branch_fork') {
+      if (node.status !== 'archived' && node.status !== 'failed') {
+        foundForks.set(node.id, node);
+      }
+      return;
+    }
+    if (node.kind === 'branch_merge' && node.status === 'completed') {
+      return;
+    }
+    for (const edge of plan.edges) {
+      if (edge.to === curId) {
+        walk(edge.from);
+      }
+    }
+  };
+
+  for (const sid of startIds) {
+    walk(sid);
+  }
+
+  const upstreamForks = [...foundForks.values()];
+  if (upstreamForks.length === 1) {
+    const uf = upstreamForks[0]!;
+    return {
+      forkBaseBranch: getForkBranch(uf) ?? defaultBase,
+      mergeTargetBranch: getForkTarget(uf) ?? defaultBase,
+      suggestedBranchName,
+      canvasActiveBranches,
+    };
+  }
+
+  if (upstreamForks.length > 1) {
+    const targets = new Set(upstreamForks.map((f) => getForkTarget(f) ?? '').filter(Boolean));
+    const sharedTarget = targets.size === 1 ? [...targets][0]! : defaultBase;
+    return {
+      forkBaseBranch: defaultBase,
+      mergeTargetBranch: sharedTarget,
+      suggestedBranchName,
+      canvasActiveBranches,
+    };
+  }
+
+  return {
+    forkBaseBranch: defaultBase,
+    mergeTargetBranch: defaultBase,
+    suggestedBranchName,
+    canvasActiveBranches,
+  };
+}
+
+export interface CanvasForkSource {
+  readonly name: string;
+  readonly parentNodeId: PlanNodeId;
+  readonly label: string;
+}
+
+/** Fork sources must identify a parent on this canvas. Repository branches are merge targets only. */
+export function canvasForkSources(
+  plan: PlanState | null,
+  leases: readonly LeaseSummary[],
+  base: string,
+  workspaceId?: string,
+): CanvasForkSource[] {
+  if (!plan) return [];
+  const root = plan.nodes.find((n) => n.kind === 'root');
+  const mounted = leases.filter(
+    (l) =>
+      l.owner.kind === 'plan' &&
+      l.owner.planId === plan.id &&
+      l.status === 'mounted' &&
+      (!workspaceId || l.workspaceId === workspaceId),
+  );
+  const byId = new Map(mounted.map((l) => [l.id, l]));
+  const sources: CanvasForkSource[] = [];
+  const forkIds = new Set(
+    plan.nodes.flatMap((n) => (n.kind === 'branch_fork' && n.leaseId ? [n.leaseId] : [])),
+  );
+  const rootName = mounted.find((l) => !forkIds.has(l.id))?.branchName?.trim() || base.trim() || 'main';
+  if (root) sources.push({ name: rootName, parentNodeId: root.id, label: `${rootName} · 画布根节点` });
+  for (const node of plan.nodes) {
+    if (node.kind !== 'branch_fork' || node.draft || node.status !== 'completed') continue;
+    const lease = node.leaseId ? byId.get(node.leaseId) : undefined;
+    if (node.leaseId && !lease) continue;
+    const name = lease?.branchName?.trim() || node.branchName?.trim();
+    if (!name) continue;
+    sources.push({ name, parentNodeId: node.id, label: `${name} · ${node.title}` });
+  }
+  return sources;
+}
+
+/**
+ * Build deduplicated selectable branch options combining preferred default,
+ * active canvas `branch_fork` branches, and workspace Git branches.
+ */
+export function buildSelectableBranchOptions(input: {
+  readonly workspaceBranches: readonly WorkspaceBranchInfo[];
+  readonly canvasActiveBranches: readonly string[];
+  readonly preferredBranch: string;
+  readonly defaultBranch?: string | null;
+}): readonly SelectableBranchOption[] {
+  const out: SelectableBranchOption[] = [];
+  const seen = new Set<string>();
+  const wsByName = new Map(input.workspaceBranches.map((b) => [b.name, b]));
+  const canvasSet = new Set(input.canvasActiveBranches);
+  const defaultName = input.defaultBranch?.trim() || undefined;
+
+  const push = (name: string) => {
+    const clean = name.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    const ws = wsByName.get(clean);
+    const tags: string[] = [];
+    if (canvasSet.has(clean)) tags.push('画布分支');
+    if (ws?.current) tags.push('当前');
+    if (defaultName && clean === defaultName) tags.push('默认');
+    out.push({
+      name: clean,
+      label: tags.length > 0 ? `${clean}（${tags.join(' · ')}）` : clean,
+    });
+  };
+
+  if (input.preferredBranch) push(input.preferredBranch);
+  for (const cb of input.canvasActiveBranches) push(cb);
+  for (const wb of input.workspaceBranches) push(wb.name);
+  return out;
+}

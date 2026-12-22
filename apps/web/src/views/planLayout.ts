@@ -10,10 +10,11 @@ export interface PlanLayoutNodeCoord {
 
 export interface PlanRenderEdge {
   readonly id: string;
-  readonly from: PlanNodeId;
+  readonly from: string;
   readonly to: PlanNodeId;
-  readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks' | 'land';
+  readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks' | 'land' | 'input' | 'sys' | 'source_ref';
   readonly dashed: boolean;
+  readonly sourceIsSticky?: boolean;
 }
 
 export interface PlanGraphLayout {
@@ -26,9 +27,14 @@ export interface PlanGraphLayout {
 export function buildPlanRenderEdges(
   nodes: readonly PlanNode[],
   edges: readonly PlanEdge[],
+  opts?: {
+    readonly selectedNodeId?: string | null;
+    readonly stickyIds?: ReadonlySet<string>;
+  },
 ): readonly PlanRenderEdge[] {
   const result: PlanRenderEdge[] = [];
   const seen = new Set<string>();
+  const nodeIdSet = new Set<string>(nodes.map((n) => n.id));
 
   for (const e of edges) {
     const key = `${e.from}->${e.to}:${e.kind}`;
@@ -73,6 +79,40 @@ export function buildPlanRenderEdges(
     }
   }
 
+  // References are visible independently of selection and never participate in layout.
+  for (const selected of nodes) {
+    if (selected?.sourceRefs) {
+      for (const srcNodeId of selected.sourceRefs.nodeIds) {
+        if (!nodeIdSet.has(srcNodeId) || srcNodeId === selected.id) continue;
+        const key = `${srcNodeId}->${selected.id}:source_ref`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({
+          id: `sref-n-${srcNodeId}-${selected.id}`,
+          from: srcNodeId,
+          to: selected.id,
+          kind: 'source_ref',
+          dashed: true,
+          sourceIsSticky: false,
+        });
+      }
+      for (const srcStickyId of selected.sourceRefs.stickyIds) {
+        if (opts?.stickyIds && !opts.stickyIds.has(srcStickyId)) continue;
+        const key = `${srcStickyId}->${selected.id}:source_ref`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({
+          id: `sref-s-${srcStickyId}-${selected.id}`,
+          from: srcStickyId,
+          to: selected.id,
+          kind: 'source_ref',
+          dashed: true,
+          sourceIsSticky: true,
+        });
+      }
+    }
+  }
+
   return result;
 }
 
@@ -88,13 +128,13 @@ export function layoutPlanGraph(
 ): PlanGraphLayout {
   const showArchived = opts?.showArchived ?? false;
   const visibleNodes = showArchived ? nodes : nodes.filter((n) => n.status !== 'archived');
-  const visibleIds = new Set(visibleNodes.map((n) => n.id));
+  const visibleIds = new Set<string>(visibleNodes.map((n) => n.id));
   const visibleEdges = edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to));
 
   const renderEdges = buildPlanRenderEdges(visibleNodes, visibleEdges).filter(
-    (e) => visibleIds.has(e.from) && visibleIds.has(e.to),
+    (e) => e.kind !== 'source_ref' && visibleIds.has(e.from) && visibleIds.has(e.to),
   );
-  const nodeIds = new Set(visibleNodes.map((n) => n.id));
+  const nodeIds = new Set<string>(visibleNodes.map((n) => n.id));
   const incoming = new Map<string, Set<string>>();
   const outgoing = new Map<string, Set<string>>();
 

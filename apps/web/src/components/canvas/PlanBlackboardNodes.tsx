@@ -1,5 +1,5 @@
 import { type CanvasStickyNote, getStickyDisplayTitle, normalizeStickyTitle } from '@nan-studio/protocol';
-import type { Node, NodeProps } from '@xyflow/react';
+import { Handle, type Node, type NodeProps, Position } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   computeStickyTextareaHeightPx,
@@ -31,7 +31,13 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
 
   const displayTitle = getStickyDisplayTitle(sticky);
   const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(displayTitle ?? '');
+  const composing = useRef(false);
+  const lastBody = useRef(sticky.text);
+  const publishBody = (text: string) => {
+    if (lastBody.current === text) return;
+    lastBody.current = text;
+    onUpdateStickyText(sticky.id, text);
+  };
   const [isEditingBody, setIsEditingBody] = useState(false);
   const [expandedLong, setExpandedLong] = useState(false);
   const [isLongContent, setIsLongContent] = useState(false);
@@ -64,7 +70,7 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
       el.style.height = 'auto';
       const fullH = el.scrollHeight;
       el.style.height = `${computeStickyTextareaHeightPx(fullH)}px`;
-      setIsLongContent(isStickyBodyOverLimit(sticky.text, fullH));
+      setIsLongContent(isStickyBodyOverLimit(el.value, fullH));
       return;
     }
 
@@ -86,7 +92,8 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
   }, [syncBodyMetrics]);
 
   const commitTitle = () => {
-    onUpdateStickyTitle(sticky.id, normalizeStickyTitle(titleDraft));
+    composing.current = false;
+    onUpdateStickyTitle(sticky.id, normalizeStickyTitle(titleInputRef.current?.value ?? ''));
     setEditingTitle(false);
   };
 
@@ -106,6 +113,13 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
           ✓
         </div>
       )}
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="ref-out"
+        isConnectable={false}
+        className="bb-sticky-ref-handle"
+      />
 
       <div className="bb-sticky-top">
         {editingTitle ? (
@@ -115,18 +129,23 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
             className="bb-sticky-title-input nodrag nopan nowheel"
             aria-label="便签标题"
             placeholder="输入标题，清空恢复无标题"
-            value={titleDraft}
+            defaultValue={displayTitle ?? ''}
             onMouseDown={(ev) => ev.stopPropagation()}
-            onChange={(ev) => setTitleDraft(ev.target.value)}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+            }}
             onBlur={commitTitle}
             onKeyDown={(ev) => {
+              if (composing.current || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
               if (ev.key === 'Enter') {
                 ev.preventDefault();
                 commitTitle();
               } else if (ev.key === 'Escape') {
                 ev.preventDefault();
                 setEditingTitle(false);
-                setTitleDraft(displayTitle ?? '');
               }
             }}
           />
@@ -137,7 +156,6 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
             title="点击编辑标题"
             onClick={(ev) => {
               ev.stopPropagation();
-              setTitleDraft(displayTitle);
               setEditingTitle(true);
             }}
           >
@@ -150,7 +168,6 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
             data-testid={`sticky-add-title-${sticky.id}`}
             onClick={(ev) => {
               ev.stopPropagation();
-              setTitleDraft('');
               setEditingTitle(true);
             }}
           >
@@ -165,19 +182,37 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
           className="bb-sticky-body is-editing nodrag nopan nowheel"
           aria-label="便签内容"
           placeholder="输入想法或需求批注…"
-          value={sticky.text}
+          defaultValue={sticky.text}
+          onCompositionStart={() => {
+            composing.current = true;
+          }}
+          onCompositionEnd={(ev) => {
+            composing.current = false;
+            publishBody(ev.currentTarget.value);
+            syncBodyMetrics();
+          }}
           rows={2}
           onMouseDown={(ev) => ev.stopPropagation()}
           onClick={(ev) => ev.stopPropagation()}
-          onBlur={() => setIsEditingBody(false)}
+          onBlur={(ev) => {
+            composing.current = false;
+            publishBody(ev.currentTarget.value);
+            setIsEditingBody(false);
+          }}
           onKeyDown={(ev) => {
+            if (composing.current || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
             if (ev.key === 'Escape') {
               ev.preventDefault();
               ev.stopPropagation();
               setIsEditingBody(false);
             }
           }}
-          onChange={(ev) => onUpdateStickyText(sticky.id, ev.target.value)}
+          onChange={(ev) => {
+            // The DOM owns the IME preedit range. Only committed text enters the canvas sidecar.
+            if (!composing.current && !(ev.nativeEvent as InputEvent).isComposing)
+              publishBody(ev.currentTarget.value);
+            syncBodyMetrics();
+          }}
         />
       ) : (
         <button
@@ -202,6 +237,7 @@ export function PlanStickyRfNode({ data, selected }: NodeProps<Node<StickyRfNode
               })
             ) {
               ev.stopPropagation();
+              lastBody.current = sticky.text;
               setIsEditingBody(true);
             }
           }}
