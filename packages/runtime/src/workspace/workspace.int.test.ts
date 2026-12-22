@@ -23,6 +23,47 @@ afterEach(() => {
 });
 
 describe('workspace ops & two-stage review (T2)', () => {
+  it('[GIT-M02] leaves tracked and untracked changes in the original workspace by default', async () => {
+    const home = makeHome();
+    const repo = join(home, 'repo');
+    mkdirSync(repo);
+    writeFileSync(join(repo, 'a.txt'), 'base');
+    const { proc } = await import('@nan-studio/sys-ops');
+    await proc.shellExec({
+      command:
+        'git init -b main && git add a.txt && git -c user.name=Test -c user.email=test@example.com commit -m base',
+      cwd: repo,
+    });
+    writeFileSync(join(repo, 'a.txt'), 'local');
+    writeFileSync(join(repo, 'new.txt'), 'new');
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: 'ws1',
+            title: 'Repo',
+            rootPath: repo,
+            isolation: 'worktree',
+            worktree: { baseDir: join(home, 'worktrees') },
+          },
+        ],
+      }),
+    );
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const result = await new DefaultWorkspaceOps(() => snap).mount({
+      leaseId: asLeaseId('lease_isolated'),
+      owner: { kind: 'work', workId: asWorkId('w1') },
+      workspaceId: asWorkspaceId('ws1'),
+      strategy: 'worktree',
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(readFileSync(join(result.value.effectiveCwd, 'a.txt'), 'utf8')).toBe('base');
+    expect(existsSync(join(result.value.effectiveCwd, 'new.txt'))).toBe(false);
+    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('local');
+    expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('new');
+  });
   it('mounts worktree with dirty-carry, produces two-stage diff, and lands cleanly (AC-W4, W6, V1, V2)', async () => {
     const home = makeHome();
     const repo = join(home, 'repo');

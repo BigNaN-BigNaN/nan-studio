@@ -24,6 +24,7 @@ import {
   buildDerivedNodeContextPrompt,
   buildQuickCreateMenuEntries,
   buildSelectableBranchOptions,
+  canvasBranchLeases,
   canvasForkSources,
   combineContextAndPrompt,
   getFirstSelectableIndex,
@@ -216,6 +217,17 @@ describe('canvasQuickCreateModel', () => {
         n.kind === 'branch_fork' ? { ...n, leaseId: lease.id, draft: n.id === fork2Id } : n,
       ),
     };
+    const rootLease = { ...lease, id: asLeaseId('rootLease'), branchName: 'plan/root' };
+    const otherFork = { ...lease, id: asLeaseId('second'), branchName: 'plan/second' };
+    const withBoth = {
+      ...linked,
+      nodes: linked.nodes.map((n) => (n.id === fork2Id ? { ...n, leaseId: otherFork.id, draft: false } : n)),
+    };
+    expect(canvasBranchLeases(withBoth, [lease, otherFork, rootLease])).toEqual({
+      planLease: rootLease,
+      planMountedLeases: [lease, otherFork],
+    });
+    expect(canvasBranchLeases(linked, [lease]).planLease).toBeNull();
     expect(canvasForkSources(linked, [lease], 'main').map((s) => [s.name, s.parentNodeId])).toEqual([
       ['main', rootId],
       ['plan/live', fork1Id],

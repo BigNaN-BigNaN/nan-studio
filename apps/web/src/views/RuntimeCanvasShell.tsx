@@ -40,6 +40,7 @@ import { ANNOTATION_PALETTE } from '../components/canvas/canvasAnnotationModel.j
 import {
   buildDerivedNodeContextPrompt,
   buildSelectableBranchOptions,
+  canvasBranchLeases,
   canvasForkSources,
   combineContextAndPrompt,
   resolveQuickCreateBranchDefaults,
@@ -659,25 +660,10 @@ export function RuntimeCanvasShell() {
     return ids;
   }, [leases]);
 
-  const planLease = useMemo(() => {
-    if (!activePlan) return null;
-    return (
-      leases.find(
-        (l) => l.status !== 'released' && l.owner.kind === 'plan' && l.owner.planId === activePlan.id,
-      ) ?? null
-    );
-  }, [activePlan, leases]);
-
-  const planMountedLeases = useMemo(() => {
-    if (!activePlan) return [];
-    const planWorkIdSet = new Set<string>(activePlan.workIds);
-    for (const n of activePlan.nodes) {
-      if (n.kind === 'work' && n.workId) planWorkIdSet.add(n.workId);
-    }
-    return leases.filter(
-      (l) => l.status !== 'released' && l.owner.kind === 'work' && planWorkIdSet.has(l.owner.workId),
-    );
-  }, [activePlan, leases]);
+  const { planLease, planMountedLeases } = useMemo(
+    () => canvasBranchLeases(activePlan, leases),
+    [activePlan, leases],
+  );
 
   const branchByWorkId = useMemo(() => {
     const map: Record<string, LeaseSummary> = {};
@@ -825,7 +811,9 @@ export function RuntimeCanvasShell() {
     }
     for (const l of planMountedLeases) {
       const wid = l.owner.kind === 'work' ? l.owner.workId : null;
-      const node = wid ? activePlan.nodes.find((n) => n.kind === 'work' && n.workId === wid) : undefined;
+      const node = wid
+        ? activePlan.nodes.find((n) => n.kind === 'work' && n.workId === wid)
+        : activePlan.nodes.find((n) => n.kind === 'branch_fork' && n.leaseId === l.id);
       const ws = config?.workspaces.find((w) => w.id === l.workspaceId) ?? defaultMountWorkspace;
       out.push({
         lease: l,
@@ -943,7 +931,7 @@ export function RuntimeCanvasShell() {
       }
       if (node.kind === 'land' || node.kind === 'branch_merge') {
         setPlanModal('land');
-        if (!node.draft && node.status !== 'completed') {
+        if (!node.draft && (node.status === 'awaiting_approval' || node.status === 'failed')) {
           void runPlanCommand({
             type: 'plan.land_preflight',
             planId: activePlan.id,
@@ -1417,7 +1405,10 @@ export function RuntimeCanvasShell() {
         return;
       }
       setPlanModal('land');
-      if (targetNode?.kind === 'land' && targetNode.status !== 'completed') {
+      if (
+        (targetNode?.kind === 'land' || targetNode?.kind === 'branch_merge') &&
+        (targetNode.status === 'awaiting_approval' || targetNode.status === 'failed')
+      ) {
         void runPlanCommand({
           type: 'plan.land_preflight',
           planId: activePlan.id,
@@ -3295,10 +3286,11 @@ export function RuntimeCanvasShell() {
               {planModal === 'land' &&
                 (selectedPlanNode?.kind === 'land' || selectedPlanNode?.kind === 'branch_merge') && (
                   <div className="card-subtle col drawer-panel" data-testid="drawer-land-panel">
-                    <strong>合入目标分支（Land Gate）：{selectedPlanNode.title}</strong>
+                    <strong>{selectedPlanNode.kind === 'branch_merge' ? '合回分支' : '合入目标分支'}</strong>
                     <span className="muted" style={{ fontSize: 12 }}>
-                      将规划分支（{planLease?.branchName ?? '当前分支'}
-                      ）经人工核验后正式合入目标分支，完成后自动放行下游发版等直跑节点。
+                      {selectedPlanNode.kind === 'branch_merge'
+                        ? '合回上游功能分支。修改目标后请重新体检，完成后将放行下游节点。'
+                        : `将规划分支（${planLease?.branchName ?? '当前分支'}）合入目标分支，完成后放行下游节点。`}
                     </span>
                     <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                       <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
@@ -3367,13 +3359,16 @@ export function RuntimeCanvasShell() {
                     </label>
 
                     {(() => {
-                      const pf = selectedPlanNode.preflight;
-                      const targetBr =
+                      const targetBr = (
                         draftLandTargetEdits[selectedPlanNode.id] ??
                         selectedPlanNode.targetBranch ??
-                        pf?.targetBranch ??
                         planLease?.targetBranch ??
-                        'main';
+                        'main'
+                      ).trim();
+                      const pf =
+                        selectedPlanNode.preflight?.targetBranch === targetBr
+                          ? selectedPlanNode.preflight
+                          : undefined;
                       const styleVal =
                         draftLandStyleEdits[selectedPlanNode.id] ?? selectedPlanNode.landingStyle ?? 'merge';
                       const releaseVal =
@@ -3400,13 +3395,16 @@ export function RuntimeCanvasShell() {
                                 <strong>
                                   {pf.alreadyLanded
                                     ? `目标分支 ${pf.targetBranch} 已包含全部改动`
-                                    : `主线干净，可合入 ${pf.targetBranch}`}
+                                    : `体检通过，可合入 ${pf.targetBranch}`}
                                 </strong>
                                 <span className="mono muted" style={{ fontSize: 12 }}>
                                   {pf.sourceBranch
                                     ? `${pf.sourceBranch} → ${pf.targetBranch}`
                                     : pf.targetBranch}{' '}
-                                  · +{pf.ahead} 领先 / -{pf.behind} 落后
+                                  {selectedPlanNode.kind === 'branch_merge' &&
+                                  (selectedPlanNode.sourceLeaseIds?.length ?? 0) > 1
+                                    ? null
+                                    : ` · +${pf.ahead} 领先 / -${pf.behind} 落后`}
                                 </span>
                               </div>
                             ) : (
@@ -3437,9 +3435,15 @@ export function RuntimeCanvasShell() {
                                 <button
                                   type="button"
                                   data-testid="drawer-land-preflight-btn"
+                                  disabled={
+                                    !targetBr ||
+                                    (selectedPlanNode.status !== 'awaiting_approval' &&
+                                      selectedPlanNode.status !== 'failed')
+                                  }
                                   onClick={() =>
                                     void runPlanCommand({
                                       type: 'plan.land_preflight',
+                                      targetBranch: targetBr,
                                       planId: activePlan.id,
                                       planNodeId: selectedPlanNode.id,
                                     })
@@ -3447,17 +3451,25 @@ export function RuntimeCanvasShell() {
                                 >
                                   重新体检
                                 </button>
-                                {planLease && (
+                                {(
+                                  selectedPlanNode.kind === 'branch_merge'
+                                    ? selectedPlanNode.sourceLeaseIds?.length
+                                    : planLease
+                                ) ? (
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      selectLease(planLease.id);
+                                      const id =
+                                        selectedPlanNode.kind === 'branch_merge'
+                                          ? selectedPlanNode.sourceLeaseIds?.[0]
+                                          : planLease?.id;
+                                      if (id) selectLease(id);
                                       setPlanModal('leases');
                                     }}
                                   >
-                                    查看分支 Diff
+                                    查看分支差异
                                   </button>
-                                )}
+                                ) : null}
                                 <button
                                   type="button"
                                   className="btn-amber-solid"
@@ -3465,7 +3477,7 @@ export function RuntimeCanvasShell() {
                                   disabled={
                                     selectedPlanNode.status === 'running' ||
                                     selectedPlanNode.status === 'pending' ||
-                                    Boolean(pf && !pf.ready)
+                                    !pf?.ready
                                   }
                                   onClick={() =>
                                     void runPlanCommand({
@@ -3485,7 +3497,13 @@ export function RuntimeCanvasShell() {
                                 <button
                                   type="button"
                                   data-testid="drawer-land-manual-btn"
-                                  disabled={selectedPlanNode.status === 'running'}
+                                  disabled={
+                                    selectedPlanNode.status === 'running' ||
+                                    targetBr !==
+                                      (selectedPlanNode.targetBranch ??
+                                        selectedPlanNode.preflight?.targetBranch ??
+                                        'main')
+                                  }
                                   onClick={() =>
                                     void runPlanCommand({
                                       type: 'plan.land_confirm_manual',

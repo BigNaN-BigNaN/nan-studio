@@ -2085,7 +2085,7 @@ export class StudioHttpServer {
         isolation: finalIso,
         ...(nextCanvas ? { canvas: nextCanvas } : {}),
         ...(finalIso === 'worktree' && !existing?.worktree
-          ? { worktree: { branchPrefix: 'nan/', carry: 'move' as const } }
+          ? { worktree: { branchPrefix: 'nan/', carry: 'none' as const } }
           : {}),
       };
 

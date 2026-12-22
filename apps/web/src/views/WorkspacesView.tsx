@@ -1030,18 +1030,18 @@ export function WorkspacesView() {
                                       />
                                     </label>
                                     <label className="col" style={{ gap: 2 }}>
-                                      <span className="muted">脏改动携带策略</span>
+                                      <span className="muted">新工作树如何处理未提交改动</span>
                                       <select
-                                        value={w.worktree?.carry ?? 'move'}
+                                        value={w.worktree?.carry ?? 'none'}
                                         onChange={(e) =>
                                           void handleUpdateWorkspaceWorktree(w.id, {
                                             carry: e.target.value as DirtyCarryMode,
                                           })
                                         }
                                       >
-                                        <option value="move">搬迁（move）</option>
-                                        <option value="copy">复制（copy）</option>
-                                        <option value="none">不携带（none）</option>
+                                        <option value="move">搬迁（原目录移除改动）</option>
+                                        <option value="copy">复制（原目录保留改动）</option>
+                                        <option value="none">不携带（默认）</option>
                                       </select>
                                     </label>
                                   </div>

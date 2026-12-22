@@ -190,6 +190,7 @@ export type PlanEvent =
       readonly type: 'plan.land_preflight_requested';
       readonly payload: {
         readonly planNodeId: PlanNodeId;
+        readonly targetBranch?: string;
       };
     }
   | {

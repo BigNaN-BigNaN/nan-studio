@@ -464,7 +464,7 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     mkdirSync(baseDir, { recursive: true });
     const defaultBranch = this.makeDefaultBranchName(opts.owner);
     const requestedBranch = opts.branchName?.trim() || defaultBranch;
-    const carryMode = ws.worktree?.carry ?? 'move';
+    const carryMode = ws.worktree?.carry ?? 'none';
 
     const createdWorktrees: { repoPath: string; wtPath: string }[] = [];
     const rollback = async () => {
@@ -1345,7 +1345,7 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
         ...(targetDirtyFiles.length > 0 ? { targetDirtyFiles } : {}),
         blockerCode: 'LANDING_BLOCKED_DIRTY',
         blockerMessage: `目标分支 "${targetBranch}" 所在工作目录存在 ${targetDirtyFiles.length || '若干'} 个未提交或未跟踪改动`,
-        hint: '请先在主仓库提交或暂存改动（例如：git stash push -u -m "wip"），再点击「重新体检」。',
+        hint: '请先在目标分支所在工作目录提交或搁置改动（例如：git stash push -u -m "wip"），再点击「重新体检」。',
       };
     }
 

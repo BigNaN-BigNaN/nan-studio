@@ -567,8 +567,14 @@ export function evolvePlan(
     }
 
     case 'plan.land_preflight_requested': {
+      const { planNodeId, targetBranch } = ev.payload;
       return {
         ...state,
+        nodes: state.nodes.map((n) => {
+          if (n.id !== planNodeId || (n.kind !== 'land' && n.kind !== 'branch_merge')) return n;
+          const { preflight: _previous, ...rest } = n;
+          return targetBranch ? { ...rest, targetBranch } : rest;
+        }),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };

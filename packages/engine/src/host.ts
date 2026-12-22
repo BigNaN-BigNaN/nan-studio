@@ -496,7 +496,7 @@ export class AggregateHost {
     for (const mb of this.leaseMailboxes.values()) {
       const st = mb.getState();
       if (st.lastSeq === 0 || st.status === 'released') continue;
-      if (st.owner.kind === 'plan' && st.owner.planId === planId) {
+      if (st.owner.kind === 'plan' && st.owner.planId === planId && !this.planNodeLeaseLinks.has(st.id)) {
         if (!workspaceId || st.workspaceId === workspaceId) {
           return st;
         }
@@ -1342,6 +1342,26 @@ export class AggregateHost {
       nodeExecMode === 'target_direct'
         ? 'target_direct'
         : (templateDoc?.executionMode ?? nodeExecMode ?? 'inherit');
+    // Linked flows share the upstream worktree. Explicit target-direct flows stay at the root.
+    if (parentPlanState && linkedPlanNodeId && effectiveExecMode !== 'target_direct') {
+      const scope = resolveInheritedBranchLeaseDetailed(
+        parentPlanState,
+        linkedPlanNodeId,
+        this.getActiveLeasesMap(),
+      );
+      const lease =
+        scope.kind === 'single'
+          ? scope.info.lease
+          : scope.kind === 'none' && parentPlanIsolation === 'parallel' && resolvedWsId
+            ? this.findActivePlanLease(parentPlanState.id, resolvedWsId)
+            : undefined;
+      if (lease && workspaces[lease.workspaceId]) {
+        if (lease.status !== 'mounted' || !lease.mount?.effectiveCwd) {
+          return err(makeError('INVALID_STATE_TRANSITION', '上游分支工作目录不可用，请先检查分支状态'));
+        }
+        workspaces[lease.workspaceId] = { leaseId: lease.id, cwd: lease.mount.effectiveCwd };
+      }
+    }
     const nextNodes: FlowNode[] = [];
     for (const n of compiled.value.nodes) {
       if (n.kind !== 'task') {
@@ -2740,18 +2760,24 @@ export class AggregateHost {
           eff.executionMode === 'target_direct'
             ? 'target_direct'
             : (templateDoc?.executionMode ?? eff.executionMode ?? 'inherit');
-        const isTargetDirect = effectiveExecMode === 'target_direct' || eff.canvasIsolation === 'direct';
+        const inherited =
+          planState && effectiveExecMode !== 'target_direct'
+            ? resolveInheritedBranchLease(planState, eff.planNodeId, this.getActiveLeasesMap())
+            : undefined;
+        const isTargetDirect =
+          effectiveExecMode === 'target_direct' || (!inherited && eff.canvasIsolation === 'direct');
         if (
           !isTargetDirect &&
+          !inherited &&
           resolvedSpawnWsId &&
           eff.canvasIsolation === 'parallel' &&
           planState?.settings.autoMergeToParentBranch !== false
         ) {
           await this.ensureParentPlanLeaseMounted(eff.planId, resolvedSpawnWsId);
         }
-        const planLease = resolvedSpawnWsId
-          ? this.findActivePlanLease(eff.planId, resolvedSpawnWsId)
-          : undefined;
+        const planLease =
+          inherited?.lease ??
+          (resolvedSpawnWsId ? this.findActivePlanLease(eff.planId, resolvedSpawnWsId) : undefined);
         const hasParentPlanBranch = Boolean(!isTargetDirect && planLease);
         const wsCfg = resolvedSpawnWsId ? this.ports.compileEnv.getWorkspace(resolvedSpawnWsId) : undefined;
         const targetBranch =
@@ -2785,12 +2811,18 @@ export class AggregateHost {
         const gitContextLines: string[] = [
           '[执行环境与 Git 上下文]',
           `- 目标主线分支：${targetBranch}`,
-          ...(planBranch ? [`- 所属规划分支：${planBranch}`] : []),
+          ...(inherited
+            ? [`- 当前执行分支：${inherited.branchName}，仅在工作目录 ${inherited.effectiveCwd} 中修改文件。`]
+            : planBranch
+              ? [`- 所属规划分支：${planBranch}`]
+              : []),
           isTargetDirect
             ? `- 执行模式：target_direct（直接在目标分支 ${targetBranch} 主工作区执行，非独立 worktree；请勿自行切分支或执行 lease.land）`
-            : eff.canvasIsolation === 'parallel'
-              ? `- 执行模式：parallel（独立子工作区，完成后由平台自动合入规划分支 ${planBranch ?? targetBranch}；勿自行修改无关公共文件或直接合回 ${targetBranch}）`
-              : `- 执行模式：${eff.canvasIsolation}`,
+            : inherited
+              ? '- 使用上游分支工作树，完成后由画布合回分支。'
+              : eff.canvasIsolation === 'parallel'
+                ? `- 执行模式：parallel（独立子工作区，完成后由平台自动合入规划分支 ${planBranch ?? targetBranch}；勿自行修改无关公共文件或直接合回 ${targetBranch}）`
+                : `- 执行模式：${eff.canvasIsolation}`,
           ...upstreamNotes,
         ];
         const planTitle = planState?.brief.title.trim();
@@ -2823,6 +2855,7 @@ export class AggregateHost {
           type: 'work.create',
           workId,
           title: eff.title,
+          ...(resolvedSpawnWsId ? { workspaceId: resolvedSpawnWsId } : {}),
           goal: branchTaskPrompt,
           source: useTemplate ? { kind: 'template', ref: eff.flowId! } : { kind: 'linear', steps },
           ...(useTemplate ? { input: { goal: branchTaskPrompt } } : {}),
@@ -2860,6 +2893,15 @@ export class AggregateHost {
             planNodeId: eff.planNodeId,
             workId,
             workStatus: this.workMailboxes.get(workId)?.getState().status ?? 'running',
+          });
+        } else {
+          this.planWorkLinks.delete(workId);
+          await this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
+            type: 'work.linked_status',
+            planNodeId: eff.planNodeId,
+            workId,
+            workStatus: 'failed',
+            deliverySummary: created.error.message,
           });
         }
         return;
@@ -3126,13 +3168,51 @@ export class AggregateHost {
         const firstLease = scope.leases[0];
         let report: LandPreflightReport;
         if (this.ports.workspaceOps?.preflightLand && wsId && firstLease) {
-          report = await this.ports.workspaceOps.preflightLand({
-            workspaceId: wsId,
-            leaseId: firstLease.leaseId,
-            ...(firstLease.branchName ? { branchName: firstLease.branchName } : {}),
-            targetBranch: scope.targetBranch,
-            ...(firstLease.effectiveCwd ? { worktreePath: firstLease.effectiveCwd } : {}),
-          });
+          const reports: LandPreflightReport[] = [];
+          for (const source of scope.leases) {
+            const lockedTarget = source.lease.parentBranch ?? source.targetBranch;
+            if (
+              source.branchName === scope.targetBranch ||
+              (source.lease.targetBranchLocked && lockedTarget && lockedTarget !== scope.targetBranch)
+            ) {
+              reports.push({
+                checkedAtMs: this.ports.clock.nowMs(),
+                targetBranch: scope.targetBranch,
+                ...(source.branchName ? { sourceBranch: source.branchName } : {}),
+                ready: false,
+                ahead: 0,
+                behind: 0,
+                targetDirty: false,
+                blockerMessage:
+                  source.branchName === scope.targetBranch
+                    ? '来源分支不能作为自己的合回目标'
+                    : `请合回已锁定的父分支 ${lockedTarget}`,
+              });
+              continue;
+            }
+            reports.push(
+              await this.ports.workspaceOps.preflightLand({
+                workspaceId: wsId,
+                leaseId: source.leaseId,
+                ...(source.branchName ? { branchName: source.branchName } : {}),
+                targetBranch: scope.targetBranch,
+                ...(source.effectiveCwd ? { worktreePath: source.effectiveCwd } : {}),
+              }),
+            );
+          }
+          // Show the first blocker; a clean first source cannot vouch for the rest.
+          const first = reports.find((r) => !r.ready) ?? reports[0]!;
+          report =
+            reports.length === 1
+              ? first
+              : {
+                  ...first,
+                  alreadyLanded: reports.every((r) => r.alreadyLanded),
+                  sourceBranch: scope.leases.map((l) => l.branchName ?? l.leaseId).join('、'),
+                  ...(first.blockerMessage && first.sourceBranch
+                    ? { blockerMessage: `${first.sourceBranch}：${first.blockerMessage}` }
+                    : {}),
+                };
         } else {
           report = {
             checkedAtMs: this.ports.clock.nowMs(),

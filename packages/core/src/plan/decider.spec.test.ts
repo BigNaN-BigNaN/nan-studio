@@ -1653,6 +1653,41 @@ describe('planDecider topological tree & latches (T0)', () => {
     }
     expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('awaiting_approval');
 
+    // [PLAN-C05] A blocked report cannot be approved until a fresh check succeeds.
+    expect(
+      planDecider.decide(
+        s,
+        { source: 'command', command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id } },
+        ctx,
+      ).ok,
+    ).toBe(false);
+    s = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.land_preflight', planId: s.id, planNodeId: landNode.id, targetBranch: 'main' },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'land.preflight_result',
+          planNodeId: landNode.id,
+          report: {
+            targetBranch: 'main',
+            ready: true,
+            checkedAtMs: 1,
+            ahead: 1,
+            behind: 0,
+            targetDirty: false,
+          },
+        },
+      },
+      ctx,
+    );
     // Re-approve & complete landing -> Land Gate completes and spawns target_direct release work!
     s = step(
       s,

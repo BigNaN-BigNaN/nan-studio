@@ -179,6 +179,7 @@ export type PlanCommand =
       readonly type: 'plan.land_preflight';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
+      readonly targetBranch?: string;
     }
   | {
       readonly type: 'plan.land_approve';

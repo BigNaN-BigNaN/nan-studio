@@ -419,6 +419,24 @@ export interface CanvasForkSource {
 }
 
 /** Fork sources must identify a parent on this canvas. Repository branches are merge targets only. */
+export function canvasBranchLeases(plan: PlanState | null | undefined, leases: readonly LeaseSummary[]) {
+  if (!plan) return { planLease: null, planMountedLeases: [] };
+  const workIds = new Set(plan.workIds);
+  const forkIds = new Set(
+    plan.nodes.flatMap((n) => (n.kind === 'branch_fork' && n.leaseId ? [n.leaseId] : [])),
+  );
+  for (const n of plan.nodes) if (n.kind === 'work' && n.workId) workIds.add(n.workId);
+  const active = leases.filter(
+    (l) =>
+      l.status !== 'released' &&
+      (l.owner.kind === 'plan'
+        ? l.owner.planId === plan.id
+        : l.owner.kind === 'work' && workIds.has(l.owner.workId)),
+  );
+  const planLease = active.find((l) => l.owner.kind === 'plan' && !forkIds.has(l.id)) ?? null;
+  return { planLease, planMountedLeases: active.filter((l) => l !== planLease) };
+}
+
 export function canvasForkSources(
   plan: PlanState | null,
   leases: readonly LeaseSummary[],

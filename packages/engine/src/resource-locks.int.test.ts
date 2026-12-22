@@ -494,8 +494,9 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
     await waitFor(() => engine.host.getLease(l2.id)?.status === 'mounted');
   });
 
-  it('[GIT-M03] blocks branch_fork when upstream has multiple ambiguous active branches', async () => {
+  it('[GIT-M03] [GIT-M07] [PLAN-C05] binds flows to their fork, blocks ambiguous forks and checks every merge source', async () => {
     const wsId = asWorkspaceId('ws_amb_fork');
+    const checked: string[] = [];
     const ws: WorkspaceConfig = {
       id: wsId,
       title: 'Amb Fork WS',
@@ -551,6 +552,17 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
           },
         }),
         sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/tmp', repos: [] } }),
+        preflightLand: async (req) => {
+          checked.push(req.branchName ?? '');
+          return {
+            targetBranch: req.targetBranch ?? 'main',
+            checkedAtMs: 1000,
+            ahead: 1,
+            behind: 0,
+            targetDirty: false,
+            ready: req.branchName !== 'feat/b',
+          };
+        },
         land: async () => ({ ok: true as const }),
         abortLanding: async () => {},
         release: async () => {},
@@ -592,6 +604,44 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       return forks.length === 2 && forks.every((f) => f.status === 'completed');
     });
     const [forkA, forkB] = engine.host.getPlan(planId)!.nodes.filter((n) => n.kind === 'branch_fork');
+    for (const fork of [forkA!, forkB!]) {
+      const title = `Flow ${fork.id}`;
+      await engine.host.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        parentNodeId: fork.id,
+        kind: 'work',
+        title,
+        goal: 'test',
+        draft: false,
+        includeGate: false,
+      });
+      const flow = () => engine.host.getPlan(planId)?.nodes.find((n) => n.title === title);
+      await waitFor(() => {
+        const n = flow();
+        return n?.kind === 'work' && Boolean(n.workId);
+      });
+      const n = flow();
+      if (n?.kind !== 'work' || !n.workId) throw new Error('Missing work');
+      expect(engine.host.getWork(n.workId)?.workspaces[wsId]).toEqual({
+        leaseId: fork.leaseId,
+        cwd: `/tmp/wt/${fork.leaseId}`,
+      });
+    }
+    await engine.host.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeIds: [forkA!.id, forkB!.id],
+      kind: 'branch_merge',
+      title: 'Merge both',
+      targetBranch: 'main',
+      requiresApproval: true,
+      draft: false,
+    });
+    const merge = () => engine.host.getPlan(planId)?.nodes.find((n) => n.kind === 'branch_merge');
+    await waitFor(() => Boolean(merge()?.preflight));
+    expect(checked).toEqual(expect.arrayContaining(['feat/a', 'feat/b']));
+    expect(merge()?.preflight?.ready).toBe(false);
     await engine.host.dispatch({
       type: 'plan.branch_add',
       planId,

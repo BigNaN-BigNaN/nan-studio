@@ -200,25 +200,32 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await plannerCard.click();
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
+    // [PLAN-B03] Extract a completed turn as a fixed material, then rename it via IME.
+    const material = page.locator('[data-material-id]').first();
+    const extract = page.locator('[data-testid^="extract-turn-material-"]').first();
+    await page
+      .locator('.ns-conv-assistant')
+      .filter({ has: page.locator('[data-testid^="extract-turn-material-"]') })
+      .first()
+      .hover({ timeout: 7000 });
+    await extract.click({ timeout: 4000 });
+    await material.waitFor({ state: 'visible', timeout: 5000 });
     await page.getByTestId('planner-drawer-close-btn').click();
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden' });
 
     // [PLAN-C03] Right-click empty canvas shows clean detached node menu (no legacy 新建草稿分支)
     await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
     await page.getByRole('menuitem', { name: '在此处新建对话节点' }).waitFor({ state: 'visible' });
-    await page.getByRole('menuitem', { name: '在此处新建便签' }).waitFor({ state: 'visible' });
+    expect(await page.getByRole('menuitem', { name: '在此处新建便签' }).count()).toBe(0);
     expect(await page.getByRole('menuitem', { name: '新建草稿分支' }).count()).toBe(0);
     await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'hidden' });
 
-    // [PLAN-B03] Chromium replaces the entire preedit range on each IME update.
-    await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
-    await page.getByRole('menuitem', { name: '在此处新建便签' }).click();
-    const sticky = page.locator('[data-sticky-id]').first();
-    await sticky.getByLabel('编辑便签内容').click();
-    const body = sticky.getByLabel('便签内容', { exact: true });
+    await material.getByTitle('点击重命名素材').click({ timeout: 5000 });
+    const body = material.getByLabel('素材标题');
+    await body.fill('');
     const ime = await page.context().newCDPSession(page);
     const compose = async (text: string) =>
       ime.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
@@ -230,29 +237,22 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await compose('qu');
     await compose('');
     expect(await body.inputValue()).toBe('输出');
-    await body.blur();
-    expect(await sticky.getByLabel('编辑便签内容').textContent()).toBe('输出');
-    await sticky.locator('.bb-sticky-add-title').click();
-    const heading = sticky.getByLabel('便签标题', { exact: true });
-    await compose('biao');
-    await compose("biao'ti");
-    await ime.send('Input.insertText', { text: '标题' });
-    await heading.press('Enter');
-    expect(await sticky.locator('.bb-sticky-header').textContent()).toBe('标题');
+    await body.press('Enter');
+    await material.getByTitle('点击重命名素材').filter({ hasText: '输出' }).waitFor({ timeout: 3000 });
     await ime.detach();
 
     // [PLAN-B06] [PLAN-B10] Select across node types, drag together, derive at release.
-    await sticky.click({ position: { x: 6, y: 6 } });
+    await material.click({ position: { x: 6, y: 6 } });
     await plannerCard.click({ modifiers: ['Control'] });
     const menu = page.getByTestId('canvas-multiselect-bar');
     await menu.waitFor({ state: 'visible' });
     expect(await menu.textContent()).toContain('已选 2 项');
     expect(await page.getByTestId('planner-node-drawer').count()).toBe(0);
-    const beforeSticky = await sticky.boundingBox();
+    const beforeMaterial = await material.boundingBox();
     const beforePlanner = await plannerCard.boundingBox();
-    if (!beforeSticky || !beforePlanner) throw new Error('缺少选区节点');
-    const drop = { x: beforeSticky.x + 96, y: beforeSticky.y + 116 };
-    await page.mouse.move(beforeSticky.x + 6, beforeSticky.y + 6);
+    if (!beforeMaterial || !beforePlanner) throw new Error('缺少选区节点');
+    const drop = { x: beforeMaterial.x + 96, y: beforeMaterial.y + 116 };
+    await page.mouse.move(beforeMaterial.x + 6, beforeMaterial.y + 6);
     await page.mouse.down();
     await page.mouse.move(drop.x, drop.y, { steps: 16 });
     await page.mouse.up();
@@ -264,12 +264,12 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       drop,
       { timeout: 4000 },
     );
-    const afterSticky = await sticky.boundingBox();
+    const afterMaterial = await material.boundingBox();
     const afterPlanner = await plannerCard.boundingBox();
-    if (!afterSticky || !afterPlanner) throw new Error('拖动后节点丢失');
-    expect(afterSticky.x - beforeSticky.x).toBeGreaterThan(70);
-    expect(afterPlanner.x - afterSticky.x).toBeCloseTo(beforePlanner.x - beforeSticky.x, 0);
-    expect(afterPlanner.y - afterSticky.y).toBeCloseTo(beforePlanner.y - beforeSticky.y, 0);
+    if (!afterMaterial || !afterPlanner) throw new Error('拖动后节点丢失');
+    expect(afterMaterial.x - beforeMaterial.x).toBeGreaterThan(70);
+    expect(afterPlanner.x - afterMaterial.x).toBeCloseTo(beforePlanner.x - beforeMaterial.x, 0);
+    expect(afterPlanner.y - afterMaterial.y).toBeCloseTo(beforePlanner.y - beforeMaterial.y, 0);
     await page.getByTestId('multiselect-derive-node-btn').click();
     await page.getByTestId('qc-item-assistant').click();
     await page.getByTestId('qc-prompt-input').fill('基于选区规划');
@@ -942,6 +942,14 @@ it('[PLAN-C05] connects a right-click fork to the chosen canvas branch origin', 
     const plan = await client.getPlan(id);
     if (!plan.ok) throw new Error(plan.error.message);
     const [first, second] = plan.value.nodes.filter((n) => n.kind === 'branch_fork');
+    await el('plan-open-leases-btn').filter({ hasText: '(2)' }).click();
+    await el('branch-diff-switcher').waitFor();
+    for (const branch of ['feature/a', 'feature/b']) {
+      const tab = el(`branch-switch-${branch}`);
+      await tab.click();
+      expect(await tab.getAttribute('class')).toContain('active');
+    }
+    await el('branch-diff-modal-close-btn').click();
     expect(second?.baseBranch).toBe('feature/a');
     expect(plan.value.edges.filter((e) => e.to === second?.id).map((e) => e.from)).toEqual([first?.id]);
     expect(plan.value.edges.find((e) => e.to === first?.id)?.from).toBe(

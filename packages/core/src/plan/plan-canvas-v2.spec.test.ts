@@ -453,6 +453,45 @@ describe('planDecider Canvas v2 interactions', () => {
       },
       ctx,
     );
+    // [PLAN-C05] Changing the target must invalidate stale reports, including late responses.
+    const recheck = step(
+      preflightSynced.state,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.land_preflight',
+          planId: s.id,
+          planNodeId: mainMerge.id,
+          targetBranch: '  plan/topic  ',
+        },
+      },
+      ctx,
+    );
+    expect(recheck.effects).toMatchObject([{ kind: 'preflight_branch_merge', targetBranch: 'plan/topic' }]);
+    const stale = step(
+      recheck.state,
+      {
+        source: 'signal',
+        signal: {
+          type: 'branch_merge.synced',
+          planNodeId: mainMerge.id,
+          nodeStatus: 'awaiting_approval',
+          targetBranch: 'main',
+          preflight: {
+            checkedAtMs: 1,
+            targetBranch: 'main',
+            ready: true,
+            ahead: 0,
+            behind: 0,
+            targetDirty: false,
+          },
+        },
+      },
+      ctx,
+    );
+    expect(stale.state.nodes.find((n) => n.id === mainMerge.id)).toMatchObject({
+      targetBranch: 'plan/topic',
+    });
     s = preflightSynced.state;
     expect(s.nodes.find((n) => n.id === mainMerge.id)?.status).toBe('awaiting_approval');
 

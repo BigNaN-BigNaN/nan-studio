@@ -1916,17 +1916,32 @@ export const planDecider: Decider<
         }
 
         case 'plan.land_preflight': {
+          if (cmd.targetBranch !== undefined && !cmd.targetBranch.trim())
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择目标分支'));
           const target = state.nodes.find(
             (n) => n.id === cmd.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge'),
           );
           if (!target) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Land node "${cmd.planNodeId}" not found`));
           }
+          if (
+            target.status === 'running' ||
+            target.status === 'completed' ||
+            target.status === 'archived' ||
+            target.draft
+          )
+            return err(makeError('INVALID_STATE_TRANSITION', '当前节点无法重新体检'));
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
-              { type: 'plan.land_preflight_requested', payload: { planNodeId: cmd.planNodeId } },
+              {
+                type: 'plan.land_preflight_requested',
+                payload: {
+                  planNodeId: cmd.planNodeId,
+                  ...(cmd.targetBranch?.trim() ? { targetBranch: cmd.targetBranch.trim() } : {}),
+                },
+              },
               ctx,
             ),
           ]);
@@ -1955,7 +1970,13 @@ export const planDecider: Decider<
             );
           }
           const style = cmd.style ?? target.landingStyle ?? 'squash';
-          const targetBranch = cmd.targetBranch ?? target.targetBranch;
+          const targetBranch = cmd.targetBranch?.trim() ?? target.targetBranch;
+          if (
+            (cmd.targetBranch !== undefined && (!targetBranch || targetBranch !== target.targetBranch)) ||
+            (target.preflight && (!target.preflight.ready || target.preflight.targetBranch !== targetBranch))
+          ) {
+            return err(makeError('INVALID_STATE_TRANSITION', '请先对当前目标分支重新体检并通过'));
+          }
           const releaseAfter = cmd.releaseAfter ?? target.releaseAfter ?? true;
           return ok([
             makeEnv(
@@ -2417,6 +2438,18 @@ export const planDecider: Decider<
       case 'branch_merge.synced': {
         const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'branch_merge');
         if (!node) return ok([]);
+        if (
+          sig.preflight &&
+          node.kind === 'branch_merge' &&
+          (node.status === 'completed' ||
+            (node.status === 'running' &&
+              (node.requiresApproval !== false ||
+                node.mergeStatus === 'queued' ||
+                node.mergeStatus === 'merging')) ||
+            node.status === 'archived' ||
+            (node.targetBranch && node.targetBranch !== sig.preflight.targetBranch))
+        )
+          return ok([]);
         const ev = makeEnv(
           state.id,
           state.lastSeq + 1,
@@ -2545,7 +2578,13 @@ export const planDecider: Decider<
         const node = state.nodes.find(
           (n) => n.id === sig.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge'),
         );
-        if (!node) return ok([]);
+        if (
+          !node ||
+          ((node.kind === 'land' || node.kind === 'branch_merge') &&
+            node.targetBranch &&
+            node.targetBranch !== sig.report.targetBranch)
+        )
+          return ok([]);
         return ok([
           makeEnv(
             state.id,
