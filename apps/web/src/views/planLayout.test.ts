@@ -42,6 +42,22 @@ describe('layoutPlanGraph', () => {
     expect(layout.height).toBeGreaterThanOrEqual(700 + 200);
   });
 
+  it('[PLAN-B09] opens a v1.2.0 canvas with sticky references and preserves node references', () => {
+    const legacyNode: PlanNode = {
+      ...sampleNodes[1]!,
+      sourceRefs: JSON.parse('{"nodeIds":["root"],"stickyIds":["sticky-1"]}'),
+    };
+    const nodes = [sampleNodes[0]!, legacyNode];
+    const edges = [sampleEdges[0]!];
+    const layout = layoutPlanGraph(nodes, edges);
+    expect(layout.coords.has(aId)).toBe(true);
+    expect(layout.renderEdges).toHaveLength(1);
+    expect(buildPlanRenderEdges(nodes, edges)).toMatchObject([
+      { kind: 'branch', from: rootId, to: aId },
+      { kind: 'source_ref', from: rootId, to: aId, sourceIsMaterial: false },
+    ]);
+  });
+
   it('[PLAN-B06] [PLAN-C03] always renders source_ref dashed edges and skips deleted materials', () => {
     const derivedId = asPlanNodeId('node_derived');
     const nodes: readonly PlanNode[] = [

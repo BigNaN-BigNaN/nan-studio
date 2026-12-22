@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AnyEnvelope, PlanCanvasSidecarState, PlanEventEnvelope } from '@nan-studio/protocol';
@@ -406,6 +406,20 @@ describe('runtime persistence & recovery (T2)', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('[PLAN-B09] reads v1.2.0 sticky canvases without rewriting the file or losing positions', () => {
+    const dir = makeTempDir();
+    const store = new FsPlanCanvasSidecarStore(dir);
+    const id = asPlanId('plan-sticky');
+    const path = join(dir, 'plan-canvas-sidecars', `${id}.json`);
+    const base = { schemaVersion: 1, strokes: [], workOverrides: { work1: { x: 12, y: 34 } } };
+    const raw = JSON.stringify({ ...base, stickies: [{ id: 'sticky-1', text: 'note' }] });
+    writeFileSync(path, raw);
+    expect(store.read(id)).toEqual({ ok: true, value: { ...base, materials: [] } });
+    expect(readFileSync(path, 'utf8')).toBe(raw);
+    writeFileSync(path, JSON.stringify({ ...base, stickies: [], materials: null }));
+    expect(store.read(id).ok).toBe(false);
   });
 
   it('persists, updates, deletes, and guards PlanCanvasSidecarState in FsPlanCanvasSidecarStore', () => {

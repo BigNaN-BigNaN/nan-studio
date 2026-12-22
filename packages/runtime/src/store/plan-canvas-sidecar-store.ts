@@ -145,6 +145,10 @@ export class FsPlanCanvasSidecarStore {
     try {
       const raw = readFileSync(filePath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
+      // v1.2.0 used the same schema version, but stored stickies instead of pinned materials.
+      if (isPlainRecord(parsed) && Array.isArray(parsed['stickies']) && parsed['materials'] === undefined) {
+        parsed['materials'] = [];
+      }
       if (!isValidSidecarSnapshot(parsed)) {
         return err(makeError('STORE_UNAVAILABLE', `Corrupted plan canvas sidecar snapshot for "${planId}"`));
       }

@@ -96,7 +96,8 @@ export function buildPlanRenderEdges(
           sourceIsMaterial: false,
         });
       }
-      for (const srcMaterialId of selected.sourceRefs.materialIds) {
+      // v1.2.0 stored stickyIds instead. Legacy stickies are not pinned materials.
+      for (const srcMaterialId of selected.sourceRefs.materialIds ?? []) {
         if (opts?.materialIds && !opts.materialIds.has(srcMaterialId)) continue;
         const key = `${srcMaterialId}->${selected.id}:source_ref`;
         if (seen.has(key)) continue;
