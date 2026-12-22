@@ -22,12 +22,15 @@ const TURN_STATUS_LABELS: Record<string, string> = {
   interrupted: '已中断',
 };
 
+export type OrchestratorTurnOutcome = 'valid' | 'retried' | 'invalid';
+
 export interface AssistantTurnProps {
   readonly turn: TurnRecord;
   readonly engine: EngineId;
   readonly parts: readonly Part[];
   readonly aliases?: Readonly<Record<string, string>>;
   readonly parseOrchestratorOutput?: boolean;
+  readonly orchestratorTurnOutcome?: OrchestratorTurnOutcome;
   readonly compact?: boolean;
   readonly isLatestTurn?: boolean;
   readonly nextUserReply?: string;
@@ -38,6 +41,7 @@ export interface AssistantTurnProps {
 function OrchestratorPlanView({
   plan,
   isStreaming,
+  outcome = 'valid',
   compact = false,
   isActiveDecision = false,
   nextUserReply,
@@ -45,6 +49,7 @@ function OrchestratorPlanView({
 }: {
   readonly plan: ParsedOrchestratorPlan;
   readonly isStreaming: boolean;
+  readonly outcome?: OrchestratorTurnOutcome;
   readonly compact?: boolean;
   readonly isActiveDecision?: boolean;
   readonly nextUserReply?: string;
@@ -74,6 +79,25 @@ function OrchestratorPlanView({
       return { key: `${base}-${count}`, act };
     });
   }, [plan.actions]);
+
+  if (outcome === 'invalid' || outcome === 'retried') {
+    const badgeText = outcome === 'retried' ? '校验未通过（已触发自动纠错）' : '提案无效（未创建节点）';
+    const badgeClass = outcome === 'retried' ? 'pill yellow' : 'pill red';
+    return (
+      <div className="ns-orch-plan" data-testid="orchestrator-plan-invalid" data-outcome={outcome}>
+        {plan.leadingProse && <MarkdownView text={plan.leadingProse} isStreaming={isStreaming} />}
+        <div className="ns-orch-summary is-invalid">
+          <span className={badgeClass}>{badgeText}</span>
+          {plan.summary && <span className="ns-orch-summary-text muted">{plan.summary}</span>}
+        </div>
+        <details className="ns-orch-raw-fold">
+          <summary className="ns-orch-branch-fold-summary">查看原始输出</summary>
+          <pre className="ns-conv-context-pre">{plan.rawJson}</pre>
+        </details>
+        {plan.trailingProse && <MarkdownView text={plan.trailingProse} isStreaming={isStreaming} />}
+      </div>
+    );
+  }
 
   return (
     <div className="ns-orch-plan" data-testid="orchestrator-plan-view">
@@ -183,6 +207,7 @@ export function AssistantTurn({
   parts,
   aliases,
   parseOrchestratorOutput = false,
+  orchestratorTurnOutcome,
   compact = false,
   isLatestTurn = true,
   nextUserReply,
@@ -193,8 +218,17 @@ export function AssistantTurn({
   const [extractStatus, setExtractStatus] = useState<'idle' | 'extracting' | 'extracted'>('idle');
   const [detailOpen, setDetailOpen] = useState(false);
   const isStreaming = turn.status === 'running';
+  const effectiveOutcome: OrchestratorTurnOutcome =
+    orchestratorTurnOutcome ??
+    (turn.status === 'failed' || turn.status === 'aborted' || turn.status === 'interrupted'
+      ? 'invalid'
+      : 'valid');
   const isActiveDecision =
-    isLatestTurn && !isStreaming && turn.status !== 'failed' && turn.status !== 'aborted';
+    isLatestTurn &&
+    !isStreaming &&
+    turn.status !== 'failed' &&
+    turn.status !== 'aborted' &&
+    effectiveOutcome === 'valid';
 
   const segments = useMemo(() => groupTurnParts(parts), [parts]);
 
@@ -413,6 +447,7 @@ export function AssistantTurn({
                     key={segKey}
                     plan={parsedPlan}
                     isStreaming={isStreaming}
+                    outcome={effectiveOutcome}
                     compact={compact}
                     isActiveDecision={isActiveDecision}
                     {...(nextUserReply !== undefined ? { nextUserReply } : {})}

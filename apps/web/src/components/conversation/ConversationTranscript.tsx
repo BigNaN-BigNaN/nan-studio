@@ -1,7 +1,7 @@
 import type { EngineId, Part, StreamFrame, Transcript, TurnRecord } from '@nan-studio/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FetchBlobFn } from '../common/BlobImage.js';
-import { AssistantTurn } from './AssistantTurn.js';
+import { AssistantTurn, type OrchestratorTurnOutcome } from './AssistantTurn.js';
 import { unwrapUserReplyText } from './decisionReply.js';
 import { normalizeLiveParts } from './normalizeLiveParts.js';
 import { UserBubble } from './UserBubble.js';
@@ -15,6 +15,7 @@ export interface ConversationTranscriptProps {
   readonly aliases?: Readonly<Record<string, string>>;
   readonly emptyHint?: string;
   readonly parseOrchestratorOutput?: boolean;
+  readonly orchestratorTurnOutcomes?: Readonly<Record<string, OrchestratorTurnOutcome>>;
   readonly compact?: boolean;
   readonly getBlobUrl?: (sha256: string) => string;
   readonly fetchBlob?: FetchBlobFn;
@@ -34,6 +35,7 @@ export function ConversationTranscript({
   aliases,
   emptyHint = '会话已就绪，请在下方输入问题或指令开始第一轮对话（同会话后续轮次将自动续聊）。',
   parseOrchestratorOutput = false,
+  orchestratorTurnOutcomes,
   compact = false,
   getBlobUrl,
   fetchBlob,
@@ -127,6 +129,9 @@ export function ConversationTranscript({
                 {...(onExtractTurnMaterial ? { onExtractTurnMaterial } : {})}
                 {...(aliases ? { aliases } : {})}
                 {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
+                {...(orchestratorTurnOutcomes?.[turn.turnId]
+                  ? { orchestratorTurnOutcome: orchestratorTurnOutcomes[turn.turnId] }
+                  : {})}
               />
             </div>
           );

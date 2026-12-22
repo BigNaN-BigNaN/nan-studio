@@ -441,6 +441,11 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       }
       slots['anchorNode'] =
         `当前用户锚定节点：${n.title} (id=${n.id}, kind=${n.kind}, status=${n.draft ? 'draft' : n.status})。`;
+      if (n.kind === 'planner') {
+        nodeLines.push(
+          `- 会话类型：规划任务节点（请围绕上述目标直接分析需求，并在需要拆分子任务或分支时输出单个合法 JSON 提案，将草稿节点挂在当前锚点 \`${n.id}\` 下游）`,
+        );
+      }
       if (settings.branchAssist === 'off') {
         nodeLines.push(
           '- 锚点向下追加约束：当前 `branchAssist=off`，禁止输出 `propose_branch` / `propose_join` / `arm_wait`，仅可通过 `reply` 或 `request_human` 进行只读分析与建议。',

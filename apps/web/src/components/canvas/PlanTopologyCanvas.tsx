@@ -832,6 +832,20 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       (node.title !== '规划任务' ? node.title.trim() : '') ||
       prompt ||
       (goal ? '根据引用内容规划' : '点击补充规划目标');
+    const plannerStatusText =
+      node.status === 'running'
+        ? '规划中'
+        : node.status === 'failed'
+          ? '规划失败'
+          : node.status === 'completed'
+            ? '已完成'
+            : statusText;
+    const plannerTitle =
+      node.status === 'failed' && node.deliverySummary
+        ? `规划失败：${node.deliverySummary}（点击查看详情并重试）`
+        : node.goal
+          ? `规划任务：${node.goal}`
+          : '规划任务（点击查看或继续向助理规划）';
     return (
       <div
         ref={cardRef}
@@ -843,7 +857,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         data-kind="planner"
         data-status={node.status}
         data-draft={node.draft ? 'true' : 'false'}
-        title={node.goal ? `规划任务：${node.goal}` : '规划任务（点击查看或继续向助理规划）'}
+        title={plannerTitle}
       >
         <Handle type="target" position={Position.Left} id="in" className="plan-rf-handle" />
         <div className="plan-planner-square-inner">
@@ -857,9 +871,14 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             />
           </svg>
           <span>规划任务</span>
-          <span className="muted">{statusText}</span>
+          <span className="muted">{plannerStatusText}</span>
         </div>
         <strong className="plan-planner-goal">{summary}</strong>
+        {node.status === 'failed' && node.deliverySummary && (
+          <span className="plan-planner-error" data-testid={`plan-node-error-${node.id}`}>
+            {node.deliverySummary}
+          </span>
+        )}
         {shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
           <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
         )}

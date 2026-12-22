@@ -250,7 +250,7 @@ export type PlanEvent =
         readonly errorMessage?: string | null;
         readonly landedCommit?: string;
         readonly preflight?: LandPreflightReport;
-        readonly deliverySummary?: string;
+        readonly deliverySummary?: string | null;
         readonly artifactRefs?: readonly ArtifactTransferRef[];
         readonly mergeStatus?: PlanNodeMergeStatus;
         readonly mergedAtMs?: number;

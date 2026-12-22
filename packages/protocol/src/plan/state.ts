@@ -247,6 +247,8 @@ export type TimelineEntry =
   | {
       readonly kind: 'note';
       readonly validationError?: string;
+      readonly validationIssues?: readonly ProposalValidationIssue[];
+      readonly rawResponse?: string;
       readonly at: number;
       readonly text: string;
       readonly by: 'human' | 'assistant';
@@ -436,8 +438,19 @@ export type AssistantStep =
     }
   | { readonly kind: 'close_plan'; readonly reason: string };
 
+export interface ProposalValidationIssue {
+  readonly stepIndex?: number;
+  readonly field?: string;
+  readonly reason: string;
+}
+
 export interface PlanProposal {
   readonly validationError?: string;
+  readonly validationIssues?: readonly ProposalValidationIssue[];
+  readonly rawResponse?: string;
+  readonly firstFailureRawResponse?: string;
+  readonly firstFailureError?: string;
+  readonly retryCount?: number;
   readonly summary: string;
   readonly steps: readonly AssistantStep[];
 }

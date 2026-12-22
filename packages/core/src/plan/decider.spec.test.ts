@@ -889,6 +889,8 @@ describe('planDecider topological tree & latches (T0)', () => {
     });
     expect(chatEffects.some((e) => e.kind === 'run_planner' && e.anchorNodeId === anchorA.id)).toBe(true);
 
+    // Mixed valid + topologyEditAssist=off step rejects the entire batch atomically
+    const countBeforeRejected = s.nodes.length;
     s = step(
       s,
       {
@@ -900,8 +902,31 @@ describe('planDecider topological tree & latches (T0)', () => {
             summary: 'Add child under A & try remove A',
             steps: [
               { kind: 'propose_branch', title: 'Child Draft', goal: 'Do child' },
-              { kind: 'propose_remove_node', planNodeId: anchorA.id, reason: 'Off should ignore' },
+              { kind: 'propose_remove_node', planNodeId: anchorA.id, reason: 'Off should reject' },
             ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.length).toBe(countBeforeRejected);
+    expect(s.timeline.at(-1)).toMatchObject({
+      kind: 'note',
+      anchorNodeId: anchorA.id,
+      validationError: expect.stringContaining('第2步'),
+    });
+
+    // Valid-only batch attaches child under anchorA
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: anchorA.id,
+          proposal: {
+            summary: 'Add child under A',
+            steps: [{ kind: 'propose_branch', title: 'Child Draft', goal: 'Do child' }],
           },
         },
       },
@@ -1140,7 +1165,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(spawnEff?.kind === 'spawn_work' ? spawnEff.flowId : undefined).toBe('dev-review');
     expect(spawnEff?.kind === 'spawn_work' ? spawnEff.source.kind : undefined).toBe('template');
 
-    // Orchestrator proposes two draft_lite_flow steps: one workspace (allowed), one global (blocked by AC-S4)
+    // Orchestrator proposes global draft_lite_flow in workspace Plan -> rejected atomically (AC-S4)
     s = step(
       s,
       {
@@ -1148,15 +1173,15 @@ describe('planDecider topological tree & latches (T0)', () => {
         signal: {
           type: 'planner.proposed',
           proposal: {
-            summary: 'Propose lite flows',
+            summary: 'Propose global lite flow (blocked)',
             steps: [
               {
                 kind: 'draft_lite_flow',
                 layer: 'workspace',
-                id: 'ws-flow',
+                id: 'ws-flow-blocked',
                 flowJson: {
                   schemaVersion: 1,
-                  id: 'ws-flow',
+                  id: 'ws-flow-blocked',
                   name: 'WS Flow',
                   profile: 'lite',
                   nodes: [],
@@ -1171,6 +1196,37 @@ describe('planDecider topological tree & latches (T0)', () => {
                   schemaVersion: 1,
                   id: 'global-forbidden',
                   name: 'Global',
+                  profile: 'lite',
+                  nodes: [],
+                  edges: [],
+                },
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.pendingFlowDrafts?.length ?? 0).toBe(0);
+
+    // Valid workspace-only draft_lite_flow succeeds
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          proposal: {
+            summary: 'Propose workspace lite flow',
+            steps: [
+              {
+                kind: 'draft_lite_flow',
+                layer: 'workspace',
+                id: 'ws-flow',
+                flowJson: {
+                  schemaVersion: 1,
+                  id: 'ws-flow',
+                  name: 'WS Flow',
                   profile: 'lite',
                   nodes: [],
                   edges: [],
@@ -1283,7 +1339,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     }
   });
 
-  it('resolves same-turn tempId in propose_branch + propose_join, strips dangling dependsOn, and waits for merged before firing Join', () => {
+  it('resolves same-turn tempId in propose_branch + propose_join, rejects dangling dependsOn atomically, and waits for merged before firing Join', () => {
     const ctx = makeCtx();
     let s = step(
       planDecider.initial,
@@ -1300,6 +1356,34 @@ describe('planDecider topological tree & latches (T0)', () => {
       ctx,
     );
 
+    // Dangling dependsOn rejects entire batch atomically without creating partial branches
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          proposal: {
+            summary: 'Invalid batch with dangling dependsOn',
+            steps: [
+              { kind: 'propose_branch', tempId: 'b1', title: 'Part 1', goal: 'Edit header' },
+              {
+                kind: 'propose_join',
+                title: 'Broken Delivery',
+                dependsOn: ['b1' as never, 'nonexistent' as never],
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.nodes.filter((n) => n.kind !== 'root')).toHaveLength(0);
+    expect(s.timeline.at(-1)).toMatchObject({
+      kind: 'note',
+      validationError: expect.stringContaining('第2步'),
+    });
+
     s = step(
       s,
       {
@@ -1314,7 +1398,7 @@ describe('planDecider topological tree & latches (T0)', () => {
               {
                 kind: 'propose_join',
                 title: 'Overall Delivery',
-                dependsOn: ['b1' as never, 'b2' as never, 'nonexistent' as never],
+                dependsOn: ['b1' as never, 'b2' as never],
               },
               { kind: 'request_human', prompt: '请确认上述 2 个分支草稿' },
               { kind: 'suggest_land', planNodeId: 'b1' as never, reason: '待全部完成后合回 main' },
@@ -2018,6 +2102,58 @@ describe('planDecider topological tree & latches (T0)', () => {
     );
     const siblingNode = s.nodes.find((n) => n.title === 'Sibling Node')!;
 
+    // Mixed batch containing any unauthorized step rejects the whole batch atomically (zero partial nodes)
+    const countBeforeInvalid = s.nodes.length;
+    for (const badStep of [
+      {
+        kind: 'propose_branch' as const,
+        title: 'Unauthorized Root Child',
+        goal: 'Blocked',
+        parentNodeId: rootId,
+      },
+      {
+        kind: 'propose_branch' as const,
+        title: 'Unauthorized Sibling Child',
+        goal: 'Blocked',
+        parentNodeId: siblingNode.id,
+      },
+      {
+        kind: 'propose_join' as const,
+        title: 'Cross-Branch Join',
+        dependsOn: ['c1' as never, siblingNode.id],
+      },
+      {
+        kind: 'arm_wait' as const,
+        wait: { waitId: 'w_bad', label: 'Wait Under Sibling', reason: 'Hijack', status: 'armed' as const },
+        parentNodeId: siblingNode.id,
+      },
+      { kind: 'propose_patch_node' as const, planNodeId: siblingNode.id, title: 'Hijacked Sibling' },
+      { kind: 'propose_remove_node' as const, planNodeId: siblingNode.id },
+      { kind: 'propose_fork_alternative' as const, planNodeId: anchorNode.id, title: 'Hijack Fork' },
+    ]) {
+      s = step(
+        s,
+        {
+          source: 'signal',
+          signal: {
+            type: 'planner.proposed',
+            anchorNodeId: anchorNode.id,
+            proposal: {
+              summary: 'Mixed valid downward and unauthorized step',
+              steps: [
+                { kind: 'propose_branch', tempId: 'c1', title: 'Should Roll Back', goal: 'Atomic guard' },
+                badStep,
+              ],
+            },
+          },
+        },
+        ctx,
+      );
+      expect(s.nodes.length).toBe(countBeforeInvalid);
+      expect(s.nodes.some((n) => n.title === 'Should Roll Back')).toBe(false);
+    }
+
+    // Pure valid downward batch succeeds cleanly
     s = step(
       s,
       {
@@ -2026,7 +2162,7 @@ describe('planDecider topological tree & latches (T0)', () => {
           type: 'planner.proposed',
           anchorNodeId: anchorNode.id,
           proposal: {
-            summary: 'Mixed valid downward and unauthorized steps',
+            summary: 'Valid downward subtree',
             steps: [
               { kind: 'propose_branch', tempId: 'c1', title: 'Downstream 1', goal: 'Attached to anchor' },
               {
@@ -2044,46 +2180,14 @@ describe('planDecider topological tree & latches (T0)', () => {
                 parentNodeId: 'c1' as never,
               },
               {
-                kind: 'propose_branch',
-                tempId: 'bad_b',
-                title: 'Unauthorized Root Child',
-                goal: 'Should be blocked',
-                parentNodeId: rootId,
-              },
-              {
-                kind: 'propose_branch',
-                title: 'Unauthorized Sibling Child',
-                goal: 'Should be blocked',
-                parentNodeId: siblingNode.id,
-              },
-              {
-                kind: 'propose_branch',
-                title: 'Unauthorized Missing Temp Parent',
-                goal: 'Should be blocked because bad_b was rejected',
-                parentNodeId: 'bad_b' as never,
-              },
-              {
                 kind: 'propose_join',
                 title: 'Downstream Join',
                 dependsOn: ['c2' as never, 'c3' as never],
               },
               {
-                kind: 'propose_join',
-                title: 'Cross-Branch Join',
-                dependsOn: ['c1' as never, siblingNode.id],
-              },
-              {
                 kind: 'arm_wait',
                 wait: { waitId: 'w_ok', label: 'Wait Under Anchor', reason: 'Verify', status: 'armed' },
               },
-              {
-                kind: 'arm_wait',
-                wait: { waitId: 'w_bad', label: 'Wait Under Sibling', reason: 'Hijack', status: 'armed' },
-                parentNodeId: siblingNode.id,
-              },
-              { kind: 'propose_patch_node', planNodeId: siblingNode.id, title: 'Hijacked Sibling' },
-              { kind: 'propose_remove_node', planNodeId: siblingNode.id },
-              { kind: 'propose_fork_alternative', planNodeId: anchorNode.id, title: 'Hijack Fork' },
               { kind: 'reply', markdown: 'Anchored reply kept' },
             ],
           },
@@ -2109,13 +2213,6 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(s.edges.some((e) => e.from === d1.id && e.to === d3.id)).toBe(true);
     expect(s.edges.some((e) => e.from === anchorNode.id && e.to === waitOk.id)).toBe(true);
 
-    // Blocked steps produced zero nodes/proposals/mutations
-    expect(s.nodes.some((n) => n.title === 'Unauthorized Root Child')).toBe(false);
-    expect(s.nodes.some((n) => n.title === 'Unauthorized Sibling Child')).toBe(false);
-    expect(s.nodes.some((n) => n.title === 'Unauthorized Missing Temp Parent')).toBe(false);
-    expect(s.nodes.some((n) => n.title === 'Cross-Branch Join')).toBe(false);
-    expect(s.nodes.some((n) => n.title === 'Wait Under Sibling')).toBe(false);
-    expect(s.nodes.some((n) => n.title === 'Hijack Fork')).toBe(false);
     expect(s.nodes.find((n) => n.id === siblingNode.id)?.title).toBe('Sibling Node');
     expect(s.nodes.find((n) => n.id === siblingNode.id)?.pendingProposal).toBeUndefined();
     expect(s.nodes.find((n) => n.id === anchorNode.id)?.pendingProposal).toBeUndefined();

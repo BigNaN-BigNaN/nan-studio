@@ -20,7 +20,7 @@ import { describe, expect, it } from 'vitest';
 import { EMBEDDED_BUILTIN_ASSETS } from '../config/builtin-defaults.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
-import { checkProposal, DefaultAssistantPlanner, parsePlanProposal } from './planner.js';
+import { analyzePlanProposal, checkProposal, DefaultAssistantPlanner, parsePlanProposal } from './planner.js';
 
 function makeOrchestratorAgent(): AgentConfig {
   return {
@@ -96,31 +96,59 @@ function makeSnapshot(): ConfigSnapshot {
 }
 
 describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
-  it('parses fenced JSON, strips forbidden/invalid steps, and respects branchAssist/joinAssist', () => {
-    const raw = [
+  it('[PLAN-C02] parses valid fenced JSON atomically, rejects invalid/disabled steps without partial leakage, and handles plain replies', () => {
+    const validRaw = [
       'Here is the proposed Plan:',
       '```json',
       JSON.stringify({
         summary: 'Split backend and UI',
         steps: [
-          { kind: 'propose_branch', title: 'Backend API', goal: 'Implement REST', workspaceId: 'ws-hub' },
-          { kind: 'propose_join', title: 'Integrate', dependsOn: [] },
-          { kind: 'lease.land', leaseId: 'l1' },
-          { kind: 'branch_remove', planNodeId: 'n1' },
+          {
+            kind: 'propose_branch',
+            tempId: 'b1',
+            title: 'Backend API',
+            goal: 'Implement REST',
+            workspaceId: 'ws-hub',
+          },
+          { kind: 'propose_join', title: 'Integrate', dependsOn: ['b1'] },
           { kind: 'suggest_land', leaseId: 'l1' },
         ],
       }),
       '```',
     ].join('\n');
 
-    const proposePlan = parsePlanProposal(raw, { branchAssist: 'propose', joinAssist: 'propose' });
+    const proposePlan = parsePlanProposal(validRaw, { branchAssist: 'propose', joinAssist: 'propose' });
+    expect(proposePlan.validationError).toBeUndefined();
     expect(proposePlan.summary).toBe('Split backend and UI');
     expect(proposePlan.steps.map((s) => s.kind)).toEqual(['propose_branch', 'propose_join', 'suggest_land']);
 
-    const offPlan = parsePlanProposal(raw, { branchAssist: 'off', joinAssist: 'off' });
-    expect(offPlan.steps.map((s) => s.kind)).toEqual(['suggest_land']);
+    // When branchAssist/joinAssist are off, steps containing propose_branch/propose_join reject the whole batch
+    const offPlan = parsePlanProposal(validRaw, { branchAssist: 'off', joinAssist: 'off' });
+    expect(offPlan.validationError).toBeTruthy();
+    expect(offPlan.validationIssues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stepIndex: 0, field: 'kind' }),
+        expect.objectContaining({ stepIndex: 1, field: 'kind' }),
+      ]),
+    );
+    expect(offPlan.steps).toHaveLength(1);
+    expect(offPlan.steps[0]?.kind).toBe('reply');
+
+    // Mixed valid + unknown/forbidden step rejects whole batch with stepIndex & field
+    const mixedRaw = JSON.stringify({
+      summary: 'Mixed',
+      steps: [
+        { kind: 'propose_branch', title: 'Backend API', goal: 'Implement REST', workspaceId: 'ws-hub' },
+        { kind: 'lease.land', leaseId: 'l1' },
+      ],
+    });
+    const mixedPlan = parsePlanProposal(mixedRaw, { branchAssist: 'propose', joinAssist: 'propose' });
+    expect(mixedPlan.validationError).toContain('第2步');
+    expect(mixedPlan.validationIssues).toEqual([expect.objectContaining({ stepIndex: 1, field: 'kind' })]);
+    expect(mixedPlan.steps.every((s) => s.kind === 'reply')).toBe(true);
 
     const fallback = parsePlanProposal('Just plain markdown guidance');
+    expect(fallback.validationError).toBeUndefined();
     expect(fallback.steps).toEqual([{ kind: 'reply', markdown: 'Just plain markdown guidance' }]);
 
     const topoRaw = JSON.stringify({
@@ -132,9 +160,9 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
         { kind: 'reply', markdown: 'Done' },
       ],
     });
-    expect(parsePlanProposal(topoRaw, { topologyEditAssist: 'off' }).steps.map((s) => s.kind)).toEqual([
-      'reply',
-    ]);
+    const topoOff = parsePlanProposal(topoRaw, { topologyEditAssist: 'off' });
+    expect(topoOff.validationError).toBeTruthy();
+    expect(topoOff.steps.map((s) => s.kind)).toEqual(['reply']);
     expect(parsePlanProposal(topoRaw, { topologyEditAssist: 'propose' }).steps.map((s) => s.kind)).toEqual([
       'propose_patch_node',
       'propose_remove_node',
@@ -738,7 +766,8 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       }
     }
 
-    // 2. Once a real worker agent exists, propose_branch succeeds and invalid studio-guide/__assistant__ agentId is sanitized
+    // 2. Once a real worker agent exists, studio-guide/__assistant__ agentId is REJECTED (never silently stripped),
+    // triggers correction retry, and succeeds once model picks a valid worker agentId
     const devCfg: AgentConfig = {
       ...makeOrchestratorAgent(),
       id: asAgentId('web-dev'),
@@ -770,16 +799,47 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     );
     expect(allowedRes.ok).toBe(true);
     if (allowedRes.ok) {
-      expect(allowedRes.value.steps.map((s) => s.kind)).toEqual([
-        'propose_branch',
-        'propose_branch',
-        'propose_join',
-      ]);
-      for (const st of allowedRes.value.steps) {
-        if (st.kind === 'propose_branch') {
-          expect(st.agentId).toBeUndefined();
-        }
-      }
+      expect(allowedRes.value.validationError).toContain('agentId');
+      expect(allowedRes.value.retryCount).toBe(2);
+      expect(allowedRes.value.steps.every((s) => s.kind === 'reply')).toBe(true);
+    }
+
+    let retryAttempt = 0;
+    const retriedRes = await planner.propose(
+      {
+        planId: 'c-with-worker-fixed',
+        prompt: '帮我拆两个分支改代码',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        executeFormalTurn: async () => {
+          retryAttempt++;
+          return {
+            kind: 'completed',
+            finalText: JSON.stringify({
+              summary: 'Split UI',
+              steps: [
+                {
+                  kind: 'propose_branch',
+                  tempId: 'b1',
+                  title: '改样式',
+                  goal: '改 styles.css',
+                  agentId: retryAttempt === 1 ? STUDIO_GUIDE_AGENT_ID : 'web-dev',
+                },
+              ],
+            }),
+            transcript: { turnId: ids.next('turn'), parts: [] },
+          };
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(retryAttempt).toBe(2);
+    expect(retriedRes.ok).toBe(true);
+    if (retriedRes.ok) {
+      expect(retriedRes.value.validationError).toBeUndefined();
+      expect(retriedRes.value.steps[0]).toMatchObject({
+        kind: 'propose_branch',
+        agentId: 'web-dev',
+      });
     }
   });
 
@@ -869,12 +929,22 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       ],
     });
 
-    const sanitizedPlan = parsePlanProposal(invalidRaw);
-    expect(sanitizedPlan.steps).toEqual([{ kind: 'reply', markdown: 'Fallback guidance' }]);
+    const malformedAnalysis = analyzePlanProposal(invalidRaw);
+    expect(malformedAnalysis.kind).toBe('invalid_proposal');
+    if (malformedAnalysis.kind === 'invalid_proposal') {
+      expect(malformedAnalysis.issues.map((iss) => iss.stepIndex)).toEqual([0, 1, 2, 3, 4]);
+      expect(malformedAnalysis.issues.map((iss) => iss.field)).toEqual([
+        'options',
+        'options',
+        'options',
+        'questions',
+        'questions',
+      ]);
+    }
   });
 
-  it('enforces plan_node downward-only append in parsePlanProposal (filters edits, cross-branch parents, and out-of-scope joins)', () => {
-    const raw = JSON.stringify({
+  it('[PLAN-A05] [PLAN-C02] enforces plan_node downward-only append atomically (rejects mixed batches with edits/cross-branch/out-of-scope joins)', () => {
+    const validRaw = JSON.stringify({
       summary: 'Anchored child split',
       steps: [
         { kind: 'propose_branch', tempId: 'b1', title: 'Child 1', goal: 'Do 1' },
@@ -893,19 +963,6 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
           parentNodeId: 'b1',
         },
         {
-          kind: 'propose_branch',
-          tempId: 'b_bad',
-          title: 'Cross-branch hijack',
-          goal: 'Mount onto sibling',
-          parentNodeId: 'sibling_9',
-        },
-        {
-          kind: 'propose_branch',
-          title: 'Depends on rejected b_bad',
-          goal: 'Should also be filtered',
-          parentNodeId: 'b_bad',
-        },
-        {
           kind: 'propose_join',
           title: 'Valid downward join',
           dependsOn: ['b2', 'b3'],
@@ -916,14 +973,50 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
           dependsOn: ['anchor_1', 'b1'],
         },
         {
-          kind: 'propose_join',
-          title: 'Cross-branch join',
-          dependsOn: ['b1', 'sibling_9'],
-        },
-        {
           kind: 'arm_wait',
           wait: { waitId: 'w1', label: 'Wait QA', reason: 'Manual verify', status: 'armed' },
           parentNodeId: 'b1',
+        },
+        { kind: 'reply', markdown: '向下拆分完成' },
+        { kind: 'request_human', prompt: '请确认子分支' },
+      ],
+    });
+
+    const validPlan = parsePlanProposal(validRaw, {
+      interactionMode: 'plan_node',
+      anchorNodeId: 'anchor_1',
+      branchAssist: 'propose',
+      joinAssist: 'propose',
+      topologyEditAssist: 'auto',
+    });
+    expect(validPlan.validationError).toBeUndefined();
+    expect(validPlan.steps.map((s) => s.kind)).toEqual([
+      'propose_branch',
+      'propose_branch',
+      'propose_branch',
+      'propose_join',
+      'propose_join',
+      'arm_wait',
+      'reply',
+      'request_human',
+    ]);
+
+    // Mixed batch with unauthorized cross-branch/edit steps fails atomically with structured issues
+    const mixedInvalidRaw = JSON.stringify({
+      summary: 'Anchored child split with hijack',
+      steps: [
+        { kind: 'propose_branch', tempId: 'b1', title: 'Child 1', goal: 'Do 1' },
+        {
+          kind: 'propose_branch',
+          tempId: 'b_bad',
+          title: 'Cross-branch hijack',
+          goal: 'Mount onto sibling',
+          parentNodeId: 'sibling_9',
+        },
+        {
+          kind: 'propose_join',
+          title: 'Cross-branch join',
+          dependsOn: ['b1', 'sibling_9'],
         },
         {
           kind: 'arm_wait',
@@ -934,38 +1027,21 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
         { kind: 'propose_remove_node', planNodeId: 'sibling_9' },
         { kind: 'propose_fork_alternative', planNodeId: 'anchor_1', title: 'Fork' },
         { kind: 'suggest_land', planNodeId: 'anchor_1' },
-        { kind: 'reply', markdown: '向下拆分完成' },
-        { kind: 'request_human', prompt: '请确认子分支' },
       ],
     });
 
-    // Even if topologyEditAssist='auto' is passed, plan_node forces topologyEditAssist='off'
-    const plan = parsePlanProposal(raw, {
+    const rejected = analyzePlanProposal(mixedInvalidRaw, {
       interactionMode: 'plan_node',
       anchorNodeId: 'anchor_1',
       branchAssist: 'propose',
       joinAssist: 'propose',
       topologyEditAssist: 'auto',
     });
-
-    expect(plan.steps.map((s) => s.kind)).toEqual([
-      'propose_branch',
-      'propose_branch',
-      'propose_branch',
-      'propose_join',
-      'propose_join',
-      'arm_wait',
-      'reply',
-      'request_human',
-    ]);
-    expect(
-      plan.steps
-        .filter(
-          (s): s is Extract<(typeof plan.steps)[number], { kind: 'propose_branch' }> =>
-            s.kind === 'propose_branch',
-        )
-        .map((s) => s.title),
-    ).toEqual(['Child 1', 'Child 2', 'Chained Child 3']);
+    expect(rejected.kind).toBe('invalid_proposal');
+    if (rejected.kind === 'invalid_proposal') {
+      expect(rejected.issues.map((iss) => iss.stepIndex)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(rejected.proposal.steps.every((s) => s.kind === 'reply')).toBe(true);
+    }
   });
 
   it('runs DefaultAssistantPlanner.propose() in plan_node mode through parsePlanProposal with roster and anchor guard', async () => {
@@ -1171,17 +1247,32 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       branchAssist: 'off',
       joinAssist: 'propose',
     });
-    expect(noBranch.steps.map((s) => s.kind)).toEqual(['propose_branch_merge']);
+    expect(noBranch.validationError).toContain('branchAssist=off');
+    expect(noBranch.steps.map((s) => s.kind)).toEqual(['reply']);
 
     const noJoin = parsePlanProposal(raw, {
       branchAssist: 'propose',
       joinAssist: 'off',
     });
-    expect(noJoin.steps.map((s) => s.kind)).toEqual([
-      'propose_branch_fork',
-      'propose_branch',
-      'propose_branch',
-    ]);
+    expect(noJoin.validationError).toContain('joinAssist=off');
+    expect(noJoin.steps.map((s) => s.kind)).toEqual(['reply']);
+
+    const mergeOnly = parsePlanProposal(
+      JSON.stringify({
+        summary: 'Merge existing',
+        steps: [
+          {
+            kind: 'propose_branch_merge',
+            title: '合回 main',
+            dependsOn: ['existing_1'],
+            targetBranch: 'main',
+          },
+        ],
+      }),
+      { branchAssist: 'off', joinAssist: 'propose' },
+    );
+    expect(mergeOnly.validationError).toBeUndefined();
+    expect(mergeOnly.steps.map((s) => s.kind)).toEqual(['propose_branch_merge']);
   });
 
   it('[PLAN-C05] embeds merge-before-fork cross-branch planning rule in default assistant prompts', async () => {
@@ -1251,4 +1342,428 @@ it('[PLAN-C02] derives a task-local document without changing its template and n
   expect(checkProposal(bad, parsePlanProposal(bad, { templates: { existing: base } }), env)).toContain(
     '第2步',
   );
+});
+
+describe('Planner reliability: normalization conflicts, truncated JSON, natural language isolation, and detached/root/node retries [PLAN-C02]', () => {
+  it('[PLAN-C02] distinguishes plain replies from truncated/malformed JSON and preserves first+last diagnostics on exhaustion', async () => {
+    const baseSnap = makeSnapshot();
+    const devCfg: AgentConfig = {
+      ...makeOrchestratorAgent(),
+      id: asAgentId('core-dev'),
+      name: '核心开发',
+      permission: { mode: 'auto' },
+    };
+    const snap: ConfigSnapshot = {
+      ...baseSnap,
+      agents: [
+        ...baseSnap.agents,
+        { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+      ],
+      agentsById: new Map([
+        ...baseSnap.agentsById,
+        [
+          devCfg.id,
+          { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+        ],
+      ]),
+    };
+    let seqId = 0;
+    const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
+    const stubDriver: EngineDriver = {
+      id: 'codex',
+      async probe(): Promise<EngineStatus> {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['default'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req) {
+        return { kind: 'completed', finalText: 'ok', transcript: { turnId: req.turnId, parts: [] } };
+      },
+    };
+    const engines: EngineRegistry = {
+      get: (id) => (id === 'codex' ? stubDriver : undefined),
+      list: async () => [await stubDriver.probe()],
+    };
+    const planner = new DefaultAssistantPlanner(() => snap, engines, {
+      clock: { nowMs: () => 90_000 },
+      ids,
+      defaultCwd: '/repo',
+    });
+
+    // 1. Plain natural language reply (even mentioning `propose_branch` in inline backticks) does NOT retry
+    let plainTurns = 0;
+    const plainRes = await planner.propose(
+      {
+        planId: 'c-plain',
+        prompt: '先讨论下拆分支思路',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        executeFormalTurn: async () => {
+          plainTurns++;
+          return {
+            kind: 'completed',
+            finalText: '建议先用 `propose_branch` 拆一个任务，确认后再继续。',
+            transcript: { turnId: ids.next('turn'), parts: [] },
+          };
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(plainTurns).toBe(1);
+    expect(plainRes.ok).toBe(true);
+    if (plainRes.ok) {
+      expect(plainRes.value.validationError).toBeUndefined();
+      expect(plainRes.value.steps[0]?.kind).toBe('reply');
+    }
+
+    // 2. Truncated JSON & missing summary & action/sourceNodeId conflicts trigger retry and preserve first+last failure
+    const outputs = [
+      '```json\n{"summary":"被截断的方案","steps":[{"kind":"propose_bra',
+      JSON.stringify({
+        summary: '字段冲突',
+        steps: [
+          { action: 'propose_branch', kind: 'propose_join', tempId: 'b1', title: 'T', goal: 'G' },
+          { kind: 'propose_branch_merge', sourceNodeId: 'b1', dependsOn: ['b1'] },
+        ],
+      }),
+      '{"steps":[{"kind":"propose_branch","title":"缺summary","goal":"G"}]}',
+    ];
+    let idx = 0;
+    const exhaustedRes = await planner.propose(
+      {
+        planId: 'c-exhausted',
+        prompt: '拆分支',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        executeFormalTurn: async () => ({
+          kind: 'completed',
+          finalText: outputs[idx++]!,
+          transcript: { turnId: ids.next('turn'), parts: [] },
+        }),
+      },
+      new AbortController().signal,
+    );
+    expect(idx).toBe(3);
+    expect(exhaustedRes.ok).toBe(true);
+    if (exhaustedRes.ok) {
+      expect(exhaustedRes.value.validationError).toContain('summary');
+      expect(exhaustedRes.value.firstFailureRawResponse).toBe(outputs[0]);
+      expect(exhaustedRes.value.firstFailureError).toContain('格式不完整');
+      expect(exhaustedRes.value.rawResponse).toBe(outputs[2]);
+      expect(exhaustedRes.value.retryCount).toBe(2);
+      expect(
+        exhaustedRes.value.steps[0]?.kind === 'reply' ? exhaustedRes.value.steps[0].markdown : '',
+      ).toContain('首次原始回复');
+    }
+
+    // 3. Model failure returns err (not request_human) and unexpected abort returns err (not empty steps)
+    const modelFailRes = await planner.propose(
+      {
+        planId: 'c-model-fail',
+        prompt: '拆分支',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        executeFormalTurn: async () => ({
+          kind: 'failed',
+          error: { code: 'ENGINE_EXIT_NONZERO', message: 'Upstream timeout' },
+        }),
+      },
+      new AbortController().signal,
+    );
+    expect(modelFailRes.ok).toBe(false);
+
+    const unexpectedAbortRes = await planner.propose(
+      {
+        planId: 'c-model-abort',
+        prompt: '拆分支',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        executeFormalTurn: async () => ({ kind: 'aborted' }),
+      },
+      new AbortController().signal,
+    );
+    expect(unexpectedAbortRes.ok).toBe(false);
+  });
+
+  it('[PLAN-C02] repairs unambiguous action/sourceNodeId and rejects ambiguous ones across root, ordinary node, and detached planner node via engine', async () => {
+    const baseSnap = makeSnapshot();
+    const devCfg: AgentConfig = {
+      ...makeOrchestratorAgent(),
+      id: asAgentId('core-dev'),
+      name: '核心开发',
+      permission: { mode: 'auto' },
+    };
+    const snap: ConfigSnapshot = {
+      ...baseSnap,
+      agents: [
+        ...baseSnap.agents,
+        { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+      ],
+      agentsById: new Map([
+        ...baseSnap.agentsById,
+        [
+          devCfg.id,
+          { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+        ],
+      ]),
+    };
+
+    const scriptedResponses: string[] = [
+      // Attempt 0 (root): ambiguous action+kind conflict and sourceNodeId+parentNodeId conflict
+      JSON.stringify({
+        summary: 'Root invalid',
+        steps: [
+          {
+            action: 'propose_branch',
+            kind: 'propose_join',
+            tempId: 'b1',
+            title: 'R1',
+            goal: 'G1',
+            agentId: 'core-dev',
+          },
+          { kind: 'propose_branch_merge', sourceNodeId: 'b1', parentNodeId: 'other', targetBranch: 'main' },
+        ],
+      }),
+      // Attempt 1 (root retry): unambiguous action + sourceNodeId -> succeeds with 0 duplicate nodes
+      JSON.stringify({
+        summary: 'Root repaired',
+        steps: [
+          {
+            action: 'propose_branch',
+            tempId: 'b1',
+            title: 'Root Work',
+            goal: 'Do root work',
+            nodeKind: 'work',
+            agentId: 'core-dev',
+          },
+          { action: 'propose_branch_merge', sourceNodeId: 'b1', targetBranch: 'main' },
+        ],
+      }),
+      // Detached planner node: unambiguous action + sourceNodeId -> creates draft children under detached planner node
+      JSON.stringify({
+        summary: 'Detached planner split',
+        steps: [
+          {
+            action: 'propose_branch',
+            tempId: 'd1',
+            title: 'Detached Child',
+            goal: 'Run detached child',
+            nodeKind: 'run',
+            agentId: 'core-dev',
+          },
+          { action: 'propose_branch_merge', sourceNodeId: 'd1', targetBranch: 'main' },
+        ],
+      }),
+    ];
+    let respIdx = 0;
+
+    const fakeDriver: EngineDriver = {
+      id: 'codex',
+      async probe(): Promise<EngineStatus> {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['default'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req, _signal, _sink, hooks) {
+        hooks.onSession(`sess_${req.turnId}`);
+        return {
+          kind: 'completed',
+          sessionId: `sess_${req.turnId}`,
+          finalText: scriptedResponses[respIdx++]!,
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'ok' }] },
+        };
+      },
+    };
+
+    let seqId = 0;
+    const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
+    const clock = { nowMs: () => 95_000 };
+    const engines: EngineRegistry = {
+      get: (id) => (id === 'codex' ? fakeDriver : undefined),
+      list: async () => [await fakeDriver.probe()],
+    };
+    const planner = new DefaultAssistantPlanner(() => snap, engines, {
+      clock,
+      ids,
+      defaultCwd: '/injected/ws-hub',
+    });
+    const blobs = new InMemoryBlobStore();
+    const compileEnv: CompileEnvReader = {
+      getCompileEnv: () => snapshotToCompileEnv(snap, asWorkspaceId('ws-hub')),
+      getAgent: (id) => snap.agentsById.get(asAgentId(id))?.config,
+      getWorkspace: (id) => snap.workspacesById.get(id),
+      getDefaultWorkspaceId: () => asWorkspaceId('ws-hub'),
+    };
+    const promptAssembler: PromptAssembler = {
+      async assemble(req) {
+        const ref = await blobs.put(new TextEncoder().encode(req.input.node.name), 'text/plain');
+        return { prompt: req.input.node.name, inputRef: ref };
+      },
+    };
+    const credentials: TurnCredentialIssuer = { issue: () => ({}), revoke: () => {} };
+    const { snapshotToCompileEnv } = await import('../config/loader.js');
+
+    const engine = createStudioEngine({
+      eventStore: new InMemoryEventStore(),
+      streamStore: new InMemoryStreamStore(),
+      blobStore: blobs,
+      clock,
+      ids,
+      timer: { schedule: () => () => {} },
+      nodeRunner: new DefaultNodeRunner({ engines, compileEnv, promptAssembler, credentials }),
+      engines,
+      compileEnv,
+      promptAssembler,
+      credentials,
+      assistantPlanner: planner,
+    });
+
+    const planId = asPlanId('plan-e2e-reliability');
+    await engine.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+      title: 'Reliability Plan',
+      goal: 'Cover root + detached planner',
+    });
+
+    // 1. Root assistant chat triggers retry once and creates exactly 1 work + 1 branch_merge (no duplicates)
+    await engine.client.dispatch({ type: 'assistant.chat', planId, text: '拆一个任务并合回' });
+    for (let i = 0; i < 40; i++) {
+      const p = await engine.client.getPlan(planId);
+      if (p.ok && p.value.nodes.some((n) => n.title === 'Root Work')) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const afterRoot = await engine.client.getPlan(planId);
+    expect(afterRoot.ok).toBe(true);
+    if (afterRoot.ok) {
+      expect(afterRoot.value.nodes.filter((n) => n.kind === 'work')).toHaveLength(1);
+      expect(afterRoot.value.nodes.filter((n) => n.kind === 'branch_merge')).toHaveLength(1);
+    }
+
+    // 2. Detached planner node runs in plan_node mode and creates draft children attached to planner node
+    await engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      detached: true,
+      kind: 'planner',
+      title: '规划任务',
+      goal: '独立节点拆分并合回',
+      draft: false,
+    });
+    for (let i = 0; i < 40; i++) {
+      const p = await engine.client.getPlan(planId);
+      if (p.ok && p.value.nodes.some((n) => n.kind === 'planner' && n.status === 'completed')) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const afterDetached = await engine.client.getPlan(planId);
+    expect(afterDetached.ok).toBe(true);
+    if (afterDetached.ok) {
+      const plannerNode = afterDetached.value.nodes.find((n) => n.kind === 'planner')!;
+      const detachedChild = afterDetached.value.nodes.find((n) => n.title === 'Detached Child')!;
+      expect(plannerNode.status).toBe('completed');
+      expect(detachedChild.draft).toBe(true);
+      expect(detachedChild.kind).toBe('run');
+      expect(
+        afterDetached.value.edges.some((e) => e.from === plannerNode.id && e.to === detachedChild.id),
+      ).toBe(true);
+
+      // 3. Ordinary work node (plan_node) repairs unambiguous action/sourceNodeId and rejects out-of-subtree parent
+      scriptedResponses.push(
+        JSON.stringify({
+          summary: 'Ordinary node cross-branch attempt',
+          steps: [
+            {
+              action: 'propose_branch',
+              tempId: 'n1',
+              title: 'Bad Child',
+              goal: 'Out of subtree',
+              parentNodeId: 'root',
+            },
+          ],
+        }),
+        JSON.stringify({
+          summary: 'Ordinary node repaired',
+          steps: [
+            {
+              action: 'propose_branch',
+              tempId: 'n1',
+              title: 'Sub Work Child',
+              goal: 'Valid child under anchor',
+              nodeKind: 'work',
+              agentId: 'core-dev',
+              parentNodeId: detachedChild.id,
+            },
+            { action: 'propose_branch_merge', sourceNodeId: 'n1', targetBranch: 'main' },
+          ],
+        }),
+      );
+      await engine.client.dispatch({
+        type: 'assistant.chat',
+        planId,
+        anchorNodeId: detachedChild.id,
+        text: '在这个节点下游拆个子任务并合回',
+      });
+      for (let i = 0; i < 40; i++) {
+        const p = await engine.client.getPlan(planId);
+        if (p.ok && p.value.nodes.some((n) => n.title === 'Sub Work Child')) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const afterOrdinary = await engine.client.getPlan(planId);
+      expect(afterOrdinary.ok).toBe(true);
+      if (afterOrdinary.ok) {
+        expect(afterOrdinary.value.nodes.some((n) => n.title === 'Bad Child')).toBe(false);
+        const subWork = afterOrdinary.value.nodes.find((n) => n.title === 'Sub Work Child')!;
+        expect(subWork).toBeDefined();
+        expect(
+          afterOrdinary.value.edges.some((e) => e.from === detachedChild.id && e.to === subWork.id),
+        ).toBe(true);
+      }
+
+      // 4. Engine failure on planner node transitions planner node to failed instead of hanging or completing
+      const prevRunTurn = fakeDriver.runTurn;
+      fakeDriver.runTurn = async () => ({
+        kind: 'failed',
+        error: { code: 'ENGINE_EXIT_NONZERO', message: 'Simulated engine outage' },
+      });
+      await engine.client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        detached: true,
+        kind: 'planner',
+        title: '失败规划任务',
+        goal: '模拟引擎失败',
+        draft: false,
+      });
+      for (let i = 0; i < 20; i++) {
+        const p = await engine.client.getPlan(planId);
+        if (p.ok && p.value.nodes.some((n) => n.title === '失败规划任务' && n.status === 'failed')) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      fakeDriver.runTurn = prevRunTurn;
+      const afterFail = await engine.client.getPlan(planId);
+      expect(afterFail.ok).toBe(true);
+      if (afterFail.ok) {
+        const failedPlanner = afterFail.value.nodes.find((n) => n.title === '失败规划任务')!;
+        expect(failedPlanner.status).toBe('failed');
+        expect(failedPlanner.deliverySummary).toContain('Simulated engine outage');
+      }
+    }
+  });
 });

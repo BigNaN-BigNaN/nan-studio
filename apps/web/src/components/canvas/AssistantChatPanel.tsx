@@ -16,6 +16,7 @@ import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
 import { getAssistantAnchorCopy } from './assistantAnchorCopy.js';
+import { deriveAssistantPlannerViewState, formatValidationIssue } from './assistantPlannerViewModel.js';
 
 export interface AssistantChatPanelProps {
   readonly activePlan: PlanState;
@@ -215,11 +216,13 @@ export function AssistantChatPanel({
     if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
     return !entry.anchorNodeId || entry.anchorNodeId === rootNodeId;
   });
-  const recent = [...scopedTimeline].reverse();
-  const lastNote = recent.find((entry) => entry.kind === 'note');
-  const request = recent.find((entry) => entry.kind === 'note' && entry.by === 'human');
-  const retryText = request?.kind === 'note' ? request.text : anchorNode?.goal;
-  const currentTurn = runDetail?.turns.at(-1);
+  const plannerView = deriveAssistantPlannerViewState({
+    scopedTimeline,
+    turns: runDetail?.turns ?? [],
+    inputTexts,
+    anchorNode,
+    sending,
+  });
   const hasHistory =
     hasAssistantRun ||
     (runDetail?.turns.length ?? 0) > 0 ||
@@ -242,6 +245,7 @@ export function AssistantChatPanel({
             inputTexts={inputTexts}
             engine={runDetail.config.engine}
             parseOrchestratorOutput
+            orchestratorTurnOutcomes={plannerView.orchestratorTurnOutcomes}
             compact
             getBlobUrl={(sha) => client.getBlobUrl(sha)}
             {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
@@ -325,29 +329,79 @@ export function AssistantChatPanel({
         )}
       </div>
 
-      {currentTurn?.status === 'running' ? (
-        <span role="status">
-          {inputTexts[currentTurn.inputRef.sha256]?.startsWith('正在纠正规划')
-            ? '正在纠正规划…'
-            : '正在规划…'}
-        </span>
-      ) : (
-        lastNote?.validationError && (
-          <div role="alert" className="col" style={{ gap: 4 }}>
-            <span>规划失败，未创建节点。{lastNote.validationError}</span>
-            {retryText && (
+      {plannerView.phase === 'planning' && (
+        <div
+          role="status"
+          className="assistant-status-banner is-planning"
+          data-testid="assistant-status-planning"
+        >
+          <span className="pill accent">规划中</span>
+          <span>正在生成规划方案…</span>
+        </div>
+      )}
+
+      {plannerView.phase === 'correcting' && (
+        <div
+          role="status"
+          className="assistant-status-banner is-correcting"
+          data-testid="assistant-status-correcting"
+        >
+          <span className="pill yellow">纠错中</span>
+          <span>{plannerView.correctionLabel ?? '正在纠正规划…'}</span>
+        </div>
+      )}
+
+      {plannerView.phase === 'succeeded' && (
+        <div
+          role="status"
+          className="assistant-status-banner is-succeeded"
+          data-testid="assistant-status-succeeded"
+        >
+          <span className="pill green">规划成功</span>
+          <span>已就绪，可继续补充或确认草稿。</span>
+        </div>
+      )}
+
+      {plannerView.phase === 'failed' && plannerView.failure && (
+        <div role="alert" className="assistant-plan-error" data-testid="assistant-plan-error">
+          <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="pill red">规划失败</span>
+            <span>未创建任何节点：{plannerView.failure.error}</span>
+          </div>
+          {plannerView.failure.issues.length > 0 && (
+            <ul className="assistant-plan-error-issues" data-testid="assistant-plan-error-issues">
+              {plannerView.failure.issues.map((issue) => (
+                <li key={`${issue.stepIndex ?? 'global'}-${issue.field ?? 'all'}-${issue.reason}`}>
+                  {formatValidationIssue(issue)}
+                </li>
+              ))}
+            </ul>
+          )}
+          {plannerView.failure.retryText && (
+            <div className="assistant-plan-error-footer">
+              <span className="muted assistant-plan-error-req" title={plannerView.failure.retryText}>
+                原需求：{plannerView.failure.retryText}
+              </span>
               <button
                 type="button"
+                className="ns-composer-img-btn"
+                data-testid="assistant-retry-btn"
                 disabled={sending || resetting}
                 onClick={() =>
-                  void handleSend(retryText, request?.kind === 'note' ? request.images : undefined)
+                  void handleSend(plannerView.failure!.retryText!, plannerView.failure!.retryImages)
                 }
               >
                 重新生成规划
               </button>
-            )}
-          </div>
-        )
+            </div>
+          )}
+          {plannerView.failure.rawResponse && (
+            <details className="ns-orch-raw-fold" data-testid="assistant-error-raw-fold">
+              <summary className="ns-orch-branch-fold-summary">查看原始输出</summary>
+              <pre className="ns-conv-context-pre">{plannerView.failure.rawResponse}</pre>
+            </details>
+          )}
+        </div>
       )}
       {sendError && <span className="pill red">{sendError}</span>}
 

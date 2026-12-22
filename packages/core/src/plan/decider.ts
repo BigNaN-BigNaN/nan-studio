@@ -2184,29 +2184,47 @@ export const planDecider: Decider<
         }
 
         case 'assistant.chat': {
-          if (cmd.anchorNodeId && !state.nodes.some((n) => n.id === cmd.anchorNodeId)) {
+          const anchorNode = cmd.anchorNodeId
+            ? state.nodes.find((n) => n.id === cmd.anchorNodeId)
+            : undefined;
+          if (cmd.anchorNodeId && !anchorNode) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Anchor plan node "${cmd.anchorNodeId}" not found`));
           }
-          return ok([
-            makeEnv(
+          const chatEv = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'plan.timeline_appended',
+              payload: {
+                entry: {
+                  kind: 'note',
+                  at: ctx.nowMs,
+                  text: cmd.text,
+                  by: 'human',
+                  ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
+                  ...(cmd.images && cmd.images.length > 0 ? { images: cmd.images } : {}),
+                },
+              },
+            },
+            ctx,
+          );
+          if (anchorNode?.kind === 'planner') {
+            const syncEv = makeEnv(
               state.id,
-              state.lastSeq + 1,
+              state.lastSeq + 2,
               {
-                type: 'plan.timeline_appended',
+                type: 'plan.node_synced',
                 payload: {
-                  entry: {
-                    kind: 'note',
-                    at: ctx.nowMs,
-                    text: cmd.text,
-                    by: 'human',
-                    ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
-                    ...(cmd.images && cmd.images.length > 0 ? { images: cmd.images } : {}),
-                  },
+                  planNodeId: anchorNode.id,
+                  nodeStatus: 'running',
+                  deliverySummary: null,
                 },
               },
               ctx,
-            ),
-          ]);
+            );
+            return ok([chatEv, syncEv]);
+          }
+          return ok([chatEv]);
         }
 
         case 'assistant.reset': {
@@ -2675,6 +2693,85 @@ export const planDecider: Decider<
       }
 
       case 'planner.proposed': {
+        const anchorNode = sig.anchorNodeId ? state.nodes.find((n) => n.id === sig.anchorNodeId) : undefined;
+        const hasMissingAnchor = sig.anchorNodeId !== undefined && !anchorNode;
+        const isPlannerAnchor = anchorNode?.kind === 'planner';
+        const isAnchoredSubNode = Boolean(anchorNode && anchorNode.kind !== 'root');
+        const anchorId = isAnchoredSubNode ? anchorNode!.id : undefined;
+
+        const buildFailureEvents = (
+          errorText: string,
+          issues: readonly import('@nan-studio/protocol').ProposalValidationIssue[],
+          noteText?: string,
+        ): readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] => {
+          const out: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+          let fSeq = state.lastSeq + 1;
+          out.push(
+            makeEnv(
+              state.id,
+              fSeq++,
+              {
+                type: 'plan.timeline_appended',
+                payload: {
+                  entry: {
+                    kind: 'note',
+                    at: ctx.nowMs,
+                    text: noteText ?? `规划生成失败，未创建任何节点。${errorText}`,
+                    by: 'assistant',
+                    ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
+                    validationError: errorText,
+                    ...(issues.length > 0 ? { validationIssues: issues } : {}),
+                    ...(sig.proposal.rawResponse ? { rawResponse: sig.proposal.rawResponse } : {}),
+                  },
+                },
+              },
+              ctx,
+            ),
+          );
+          if (isPlannerAnchor && anchorNode) {
+            out.push(
+              makeEnv(
+                state.id,
+                fSeq++,
+                {
+                  type: 'plan.node_synced',
+                  payload: {
+                    planNodeId: anchorNode.id,
+                    nodeStatus: 'failed',
+                    deliverySummary: errorText,
+                  },
+                },
+                ctx,
+              ),
+            );
+          }
+          return out;
+        };
+
+        if (sig.proposal.validationError) {
+          const replyStep = sig.proposal.steps.find((s) => s.kind === 'reply');
+          const issues = sig.proposal.validationIssues ?? [{ reason: sig.proposal.validationError }];
+          return ok(
+            buildFailureEvents(
+              sig.proposal.validationError,
+              issues,
+              replyStep?.kind === 'reply' ? replyStep.markdown : undefined,
+            ),
+          );
+        }
+
+        if (hasMissingAnchor) {
+          return ok(
+            buildFailureEvents('目标锚点节点不存在或已删除', [
+              { field: 'anchorNodeId', reason: '目标锚点节点不存在或已删除' },
+            ]),
+          );
+        }
+
+        if (sig.proposal.steps.length === 0) {
+          return ok(buildFailureEvents('步骤为空', [{ field: 'steps', reason: '步骤为空' }]));
+        }
+
         const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
         let cur = state;
         let seq = state.lastSeq + 1;
@@ -2688,54 +2785,186 @@ export const planDecider: Decider<
         cur = evolvePlan(cur, pEv);
 
         const root = cur.nodes.find((n) => n.kind === 'root');
-        const anchorNode = sig.anchorNodeId ? cur.nodes.find((n) => n.id === sig.anchorNodeId) : undefined;
-        const hasMissingAnchor = sig.anchorNodeId !== undefined && !anchorNode;
-        const isPlannerAnchor = anchorNode?.kind === 'planner';
-        const isAnchoredSubNode = Boolean(anchorNode && anchorNode.kind !== 'root');
-        const anchorId = isAnchoredSubNode ? anchorNode!.id : undefined;
         const tempNodeMap = new Map<string, PlanNodeId>();
         const downstreamNodeIds = new Set<PlanNodeId>();
 
-        const resolveAnchoredParent = (rawParent?: PlanNodeId): PlanNodeId | null => {
-          const trimmed = rawParent?.trim();
-          if (!trimmed) return anchorId ?? null;
-          const resolved = (tempNodeMap.get(trimmed) ?? trimmed) as PlanNodeId;
-          if (resolved === anchorId || downstreamNodeIds.has(resolved)) {
-            return resolved;
+        const formatStepFailure = (
+          stepIndex: number,
+          field: string | undefined,
+          reason: string,
+        ): {
+          readonly message: string;
+          readonly issue: import('@nan-studio/protocol').ProposalValidationIssue;
+        } => ({
+          message: `第${stepIndex + 1}步${field ? `（${field}）` : ''}：${reason}`,
+          issue: { stepIndex, ...(field ? { field } : {}), reason },
+        });
+
+        const registerTempId = (
+          stepIndex: number,
+          rawTempId: string | undefined,
+          nodeId: PlanNodeId,
+        ):
+          | { readonly ok: true }
+          | {
+              readonly ok: false;
+              readonly message: string;
+              readonly issue: import('@nan-studio/protocol').ProposalValidationIssue;
+            } => {
+          if (rawTempId === undefined) return { ok: true };
+          const trimmed = rawTempId.trim();
+          if (
+            !trimmed ||
+            trimmed !== rawTempId ||
+            trimmed === anchorId ||
+            cur.nodes.some((n) => n.id === trimmed) ||
+            tempNodeMap.has(trimmed)
+          ) {
+            return {
+              ok: false,
+              ...formatStepFailure(stepIndex, 'tempId', `临时编号 "${rawTempId}" 无效或重复`),
+            };
           }
-          return null;
+          tempNodeMap.set(trimmed, nodeId);
+          return { ok: true };
         };
 
-        for (const step of sig.proposal.steps) {
-          // Enforce Workspace scope boundary (AC-S4)
+        const resolveParent = (
+          stepIndex: number,
+          rawParent: string | undefined,
+        ):
+          | { readonly ok: true; readonly nodeId: PlanNodeId | null }
+          | {
+              readonly ok: false;
+              readonly message: string;
+              readonly issue: import('@nan-studio/protocol').ProposalValidationIssue;
+            } => {
+          if (isAnchoredSubNode) {
+            if (rawParent !== undefined) {
+              const trimmed = rawParent.trim();
+              if (!trimmed) {
+                return {
+                  ok: false,
+                  ...formatStepFailure(stepIndex, 'parentNodeId', 'parentNodeId 不能为空'),
+                };
+              }
+              const resolved = (tempNodeMap.get(trimmed) ?? trimmed) as PlanNodeId;
+              if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
+                return {
+                  ok: false,
+                  ...formatStepFailure(
+                    stepIndex,
+                    'parentNodeId',
+                    `父节点 "${rawParent}" 不在当前锚点子树范围内`,
+                  ),
+                };
+              }
+              return { ok: true, nodeId: resolved };
+            }
+            return { ok: true, nodeId: anchorId ?? null };
+          }
+
+          if (rawParent !== undefined) {
+            const trimmed = rawParent.trim();
+            if (!trimmed) {
+              return { ok: false, ...formatStepFailure(stepIndex, 'parentNodeId', 'parentNodeId 不能为空') };
+            }
+            const resolved = (tempNodeMap.get(trimmed) ?? trimmed) as PlanNodeId;
+            if (!cur.nodes.some((n) => n.id === resolved)) {
+              return {
+                ok: false,
+                ...formatStepFailure(stepIndex, 'parentNodeId', `父节点 "${rawParent}" 不存在或尚未创建`),
+              };
+            }
+            return { ok: true, nodeId: resolved };
+          }
+
+          const fallback =
+            sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
+              ? sig.anchorNodeId
+              : (root?.id ?? null);
+          return { ok: true, nodeId: fallback };
+        };
+
+        const resolveDeps = (
+          stepIndex: number,
+          rawDeps: readonly string[],
+          allowRoot: boolean,
+        ):
+          | { readonly ok: true; readonly deps: readonly PlanNodeId[] }
+          | {
+              readonly ok: false;
+              readonly message: string;
+              readonly issue: import('@nan-studio/protocol').ProposalValidationIssue;
+            } => {
+          const resolvedDeps: PlanNodeId[] = [];
+          const seenDeps = new Set<PlanNodeId>();
+          for (const rawDep of rawDeps) {
+            const trimmedDep = rawDep.trim();
+            if (!trimmedDep) {
+              return { ok: false, ...formatStepFailure(stepIndex, 'dependsOn', '依赖节点编号不能为空') };
+            }
+            const resolved = (tempNodeMap.get(trimmedDep) ?? trimmedDep) as PlanNodeId;
+            if (isAnchoredSubNode) {
+              if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
+                return {
+                  ok: false,
+                  ...formatStepFailure(stepIndex, 'dependsOn', `依赖节点 "${rawDep}" 不在当前锚点子树范围内`),
+                };
+              }
+            } else if (!cur.nodes.some((n) => n.id === resolved && (allowRoot || n.kind !== 'root'))) {
+              return {
+                ok: false,
+                ...formatStepFailure(
+                  stepIndex,
+                  'dependsOn',
+                  `依赖节点 "${rawDep}" 不存在、尚未创建或不可作为合回/汇合来源`,
+                ),
+              };
+            }
+            if (!seenDeps.has(resolved)) {
+              seenDeps.add(resolved);
+              resolvedDeps.push(resolved);
+            }
+          }
+          if (resolvedDeps.length === 0) {
+            return { ok: false, ...formatStepFailure(stepIndex, 'dependsOn', '缺少有效依赖节点') };
+          }
+          return { ok: true, deps: resolvedDeps };
+        };
+
+        for (const [stepIndex, step] of sig.proposal.steps.entries()) {
           if (step.kind === 'propose_branch') {
-            if (hasMissingAnchor) continue;
-            if (cur.branchAssist === 'off') continue;
+            if (cur.branchAssist === 'off') {
+              const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             if (
               cur.scope.kind === 'workspace' &&
               step.workspaceId &&
               step.workspaceId !== cur.scope.workspaceId
             ) {
-              continue;
+              const f = formatStepFailure(stepIndex, 'workspaceId', '工作区超出当前规划范围');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
+            if (
+              step.inlineFlow &&
+              (step.nodeKind === 'run' || step.agentId || step.flowId || step.workspaceId || step.nodeId)
+            ) {
+              const f = formatStepFailure(stepIndex, 'inlineFlow', '临时流程只能单独绑定本地工作节点');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
+            const parentRes = resolveParent(stepIndex, step.parentNodeId);
+            if (!parentRes.ok) {
+              return ok(buildFailureEvents(parentRes.message, [parentRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const ceId = ctx.newId('plan_edge');
-            let parentFrom: PlanNodeId;
-            if (isAnchoredSubNode) {
-              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
-              if (!anchoredParent) continue;
-              parentFrom = anchoredParent;
-            } else {
-              const resolvedParentId = step.parentNodeId
-                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-                : undefined;
-              parentFrom =
-                resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
-                  ? resolvedParentId
-                  : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
-                    ? sig.anchorNodeId
-                    : (root?.id ?? cnId);
+            const tempRes = registerTempId(stepIndex, step.tempId, cnId);
+            if (!tempRes.ok) {
+              return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
+            const ceId = ctx.newId('plan_edge');
+            const parentFrom = parentRes.nodeId ?? cnId;
             const isDraft = isPlannerAnchor || step.inlineFlow ? true : cur.branchAssist !== 'auto';
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
@@ -2785,7 +3014,7 @@ export const planDecider: Decider<
                   };
             const edge: PlanEdge = {
               id: ceId,
-              from: parentFrom || cnId,
+              from: parentFrom,
               to: cnId,
               kind: 'branch',
               draft: isDraft,
@@ -2799,38 +3028,30 @@ export const planDecider: Decider<
             events.push(bEv);
             cur = evolvePlan(cur, bEv);
             downstreamNodeIds.add(cnId);
-            const trimmedTemp = step.tempId?.trim();
-            if (trimmedTemp && trimmedTemp !== anchorId) {
-              tempNodeMap.set(trimmedTemp, cnId);
-            }
           } else if (step.kind === 'propose_branch_fork') {
-            if (hasMissingAnchor) continue;
-            if (cur.branchAssist === 'off') continue;
+            if (cur.branchAssist === 'off') {
+              const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             if (
               cur.scope.kind === 'workspace' &&
               step.workspaceId &&
               step.workspaceId !== cur.scope.workspaceId
             ) {
-              continue;
+              const f = formatStepFailure(stepIndex, 'workspaceId', '工作区超出当前规划范围');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
+            const parentRes = resolveParent(stepIndex, step.parentNodeId);
+            if (!parentRes.ok) {
+              return ok(buildFailureEvents(parentRes.message, [parentRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const ceId = ctx.newId('plan_edge');
-            let parentFrom: PlanNodeId;
-            if (isAnchoredSubNode) {
-              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
-              if (!anchoredParent) continue;
-              parentFrom = anchoredParent;
-            } else {
-              const resolvedParentId = step.parentNodeId
-                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-                : undefined;
-              parentFrom =
-                resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
-                  ? resolvedParentId
-                  : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
-                    ? sig.anchorNodeId
-                    : (root?.id ?? cnId);
+            const tempRes = registerTempId(stepIndex, step.tempId, cnId);
+            if (!tempRes.ok) {
+              return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
+            const ceId = ctx.newId('plan_edge');
+            const parentFrom = parentRes.nodeId ?? cnId;
             const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
@@ -2847,7 +3068,7 @@ export const planDecider: Decider<
             };
             const edge: PlanEdge = {
               id: ceId,
-              from: parentFrom || cnId,
+              from: parentFrom,
               to: cnId,
               kind: 'sys',
               draft: isDraft,
@@ -2861,42 +3082,20 @@ export const planDecider: Decider<
             events.push(fEv);
             cur = evolvePlan(cur, fEv);
             downstreamNodeIds.add(cnId);
-            const trimmedTemp = step.tempId?.trim();
-            if (trimmedTemp && trimmedTemp !== anchorId) {
-              tempNodeMap.set(trimmedTemp, cnId);
-            }
           } else if (step.kind === 'propose_branch_merge') {
-            if (hasMissingAnchor) continue;
-            if (cur.joinAssist === 'off') continue;
-            const resolvedDeps: PlanNodeId[] = [];
-            const seenDeps = new Set<PlanNodeId>();
-            let hasUnauthorizedDep = false;
-            for (const rawDep of step.dependsOn) {
-              const trimmedDep = rawDep.trim();
-              if (!trimmedDep) {
-                hasUnauthorizedDep = true;
-                break;
-              }
-              const resolved = (tempNodeMap.get(trimmedDep) ?? trimmedDep) as PlanNodeId;
-              if (isAnchoredSubNode) {
-                if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
-                  hasUnauthorizedDep = true;
-                  break;
-                }
-                if (!seenDeps.has(resolved)) {
-                  seenDeps.add(resolved);
-                  resolvedDeps.push(resolved);
-                }
-              } else if (
-                !seenDeps.has(resolved) &&
-                cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')
-              ) {
-                seenDeps.add(resolved);
-                resolvedDeps.push(resolved);
-              }
+            if (cur.joinAssist === 'off') {
+              const f = formatStepFailure(stepIndex, 'kind', '当前已关闭汇合协助（joinAssist=off）');
+              return ok(buildFailureEvents(f.message, [f.issue]));
             }
-            if (hasUnauthorizedDep || resolvedDeps.length === 0) continue;
+            const depsRes = resolveDeps(stepIndex, step.dependsOn, false);
+            if (!depsRes.ok) {
+              return ok(buildFailureEvents(depsRes.message, [depsRes.issue]));
+            }
             const mId = ctx.newId('plan_node');
+            const tempRes = registerTempId(stepIndex, step.tempId, mId);
+            if (!tempRes.ok) {
+              return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
+            }
             const isDraft = isPlannerAnchor ? true : cur.joinAssist !== 'auto';
             const node: PlanNode = {
               id: mId,
@@ -2910,7 +3109,7 @@ export const planDecider: Decider<
               requiresApproval: true,
               ...(cur.defaultWorkspaceId ? { workspaceId: cur.defaultWorkspaceId } : {}),
             };
-            const edges: PlanEdge[] = resolvedDeps.map((dep) => ({
+            const edges: PlanEdge[] = depsRes.deps.map((dep) => ({
               id: ctx.newId('plan_edge'),
               from: dep,
               to: mId,
@@ -2934,31 +3133,26 @@ export const planDecider: Decider<
             events.push(mEv);
             cur = evolvePlan(cur, mEv);
             downstreamNodeIds.add(mId);
-            const trimmedTemp = step.tempId?.trim();
-            if (trimmedTemp && trimmedTemp !== anchorId) {
-              tempNodeMap.set(trimmedTemp, mId);
-            }
           } else if (step.kind === 'propose_lock_acquire') {
-            if (hasMissingAnchor) continue;
-            if (cur.branchAssist === 'off') continue;
-            const cnId = ctx.newId('plan_node');
-            const ceId = ctx.newId('plan_edge');
-            let parentFrom: PlanNodeId;
-            if (isAnchoredSubNode) {
-              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
-              if (!anchoredParent) continue;
-              parentFrom = anchoredParent;
-            } else {
-              const resolvedParentId = step.parentNodeId
-                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-                : undefined;
-              parentFrom =
-                resolvedParentId && cur.nodes.some((n) => n.id === resolvedParentId)
-                  ? resolvedParentId
-                  : sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
-                    ? sig.anchorNodeId
-                    : (root?.id ?? cnId);
+            if (cur.branchAssist === 'off') {
+              const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
+              return ok(buildFailureEvents(f.message, [f.issue]));
             }
+            if (step.lockIds.length === 0 || step.lockIds.some((id) => !id.trim())) {
+              const f = formatStepFailure(stepIndex, 'lockIds', '资源锁列表不能为空');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
+            const parentRes = resolveParent(stepIndex, step.parentNodeId);
+            if (!parentRes.ok) {
+              return ok(buildFailureEvents(parentRes.message, [parentRes.issue]));
+            }
+            const cnId = ctx.newId('plan_node');
+            const tempRes = registerTempId(stepIndex, step.tempId, cnId);
+            if (!tempRes.ok) {
+              return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
+            }
+            const ceId = ctx.newId('plan_edge');
+            const parentFrom = parentRes.nodeId ?? cnId;
             const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
@@ -2971,7 +3165,7 @@ export const planDecider: Decider<
             };
             const edge: PlanEdge = {
               id: ceId,
-              from: parentFrom || cnId,
+              from: parentFrom,
               to: cnId,
               kind: 'sys',
               draft: isDraft,
@@ -2985,52 +3179,36 @@ export const planDecider: Decider<
             events.push(lEv);
             cur = evolvePlan(cur, lEv);
             downstreamNodeIds.add(cnId);
-            const trimmedTemp = step.tempId?.trim();
-            if (trimmedTemp && trimmedTemp !== anchorId) {
-              tempNodeMap.set(trimmedTemp, cnId);
-            }
           } else if (step.kind === 'propose_lock_release') {
-            if (hasMissingAnchor) continue;
-            if (cur.branchAssist === 'off') continue;
-            const rawDeps =
-              step.dependsOn && step.dependsOn.length > 0
-                ? step.dependsOn
-                : step.parentNodeId
-                  ? [step.parentNodeId]
-                  : [];
-            const resolvedDeps: PlanNodeId[] = [];
-            const seenDeps = new Set<PlanNodeId>();
-            let hasUnauthorizedDep = false;
-            for (const rawDep of rawDeps) {
-              const trimmedDep = rawDep.trim();
-              if (!trimmedDep) continue;
-              const resolved = (tempNodeMap.get(trimmedDep) ?? trimmedDep) as PlanNodeId;
-              if (isAnchoredSubNode) {
-                if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
-                  hasUnauthorizedDep = true;
-                  break;
-                }
-                if (!seenDeps.has(resolved)) {
-                  seenDeps.add(resolved);
-                  resolvedDeps.push(resolved);
-                }
-              } else if (
-                !seenDeps.has(resolved) &&
-                cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')
-              ) {
-                seenDeps.add(resolved);
-                resolvedDeps.push(resolved);
-              }
+            if (cur.branchAssist === 'off') {
+              const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
+              return ok(buildFailureEvents(f.message, [f.issue]));
             }
-            if (hasUnauthorizedDep) continue;
-            if (resolvedDeps.length === 0) {
+            let resolvedDeps: readonly PlanNodeId[];
+            if (step.dependsOn !== undefined) {
+              const depsRes = resolveDeps(stepIndex, step.dependsOn, false);
+              if (!depsRes.ok) {
+                return ok(buildFailureEvents(depsRes.message, [depsRes.issue]));
+              }
+              resolvedDeps = depsRes.deps;
+            } else if (step.parentNodeId !== undefined) {
+              const parentRes = resolveParent(stepIndex, step.parentNodeId);
+              if (!parentRes.ok) {
+                return ok(buildFailureEvents(parentRes.message, [parentRes.issue]));
+              }
+              resolvedDeps = parentRes.nodeId ? [parentRes.nodeId] : [];
+            } else {
               const fallback =
                 sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
                   ? sig.anchorNodeId
                   : root?.id;
-              if (fallback) resolvedDeps.push(fallback);
+              resolvedDeps = fallback ? [fallback] : [];
             }
             const rId = ctx.newId('plan_node');
+            const tempRes = registerTempId(stepIndex, step.tempId, rId);
+            if (!tempRes.ok) {
+              return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
+            }
             const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: rId,
@@ -3065,41 +3243,15 @@ export const planDecider: Decider<
             events.push(rEv);
             cur = evolvePlan(cur, rEv);
             downstreamNodeIds.add(rId);
-            const trimmedTemp = step.tempId?.trim();
-            if (trimmedTemp && trimmedTemp !== anchorId) {
-              tempNodeMap.set(trimmedTemp, rId);
-            }
           } else if (step.kind === 'propose_join') {
-            if (hasMissingAnchor) continue;
-            if (cur.joinAssist === 'off') continue;
-            const resolvedDeps: PlanNodeId[] = [];
-            const seenDeps = new Set<PlanNodeId>();
-            let hasUnauthorizedDep = false;
-            for (const rawDep of step.dependsOn) {
-              const trimmedDep = rawDep.trim();
-              if (!trimmedDep) {
-                hasUnauthorizedDep = true;
-                break;
-              }
-              const resolved = (tempNodeMap.get(trimmedDep) ?? trimmedDep) as PlanNodeId;
-              if (isAnchoredSubNode) {
-                if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
-                  hasUnauthorizedDep = true;
-                  break;
-                }
-                if (!seenDeps.has(resolved)) {
-                  seenDeps.add(resolved);
-                  resolvedDeps.push(resolved);
-                }
-              } else if (
-                !seenDeps.has(resolved) &&
-                cur.nodes.some((n) => n.id === resolved && n.kind !== 'root')
-              ) {
-                seenDeps.add(resolved);
-                resolvedDeps.push(resolved);
-              }
+            if (cur.joinAssist === 'off') {
+              const f = formatStepFailure(stepIndex, 'kind', '当前已关闭汇合协助（joinAssist=off）');
+              return ok(buildFailureEvents(f.message, [f.issue]));
             }
-            if (hasUnauthorizedDep || resolvedDeps.length === 0) continue;
+            const depsRes = resolveDeps(stepIndex, step.dependsOn, false);
+            if (!depsRes.ok) {
+              return ok(buildFailureEvents(depsRes.message, [depsRes.issue]));
+            }
             const jId = ctx.newId('plan_node');
             const isDraft = cur.joinAssist !== 'auto';
             const node: PlanNode = {
@@ -3108,7 +3260,7 @@ export const planDecider: Decider<
               title: step.title,
               draft: isDraft,
               status: isDraft ? 'draft' : 'pending',
-              dependsOn: resolvedDeps,
+              dependsOn: depsRes.deps,
               ...(step.integrateNodeId
                 ? { integrateNodeId: step.integrateNodeId }
                 : cur.defaultNodeId
@@ -3116,7 +3268,7 @@ export const planDecider: Decider<
                   : {}),
               ...(cur.defaultWorkspaceId ? { integrateWorkspaceId: cur.defaultWorkspaceId } : {}),
             };
-            const edges: PlanEdge[] = resolvedDeps.map((dep) => ({
+            const edges: PlanEdge[] = depsRes.deps.map((dep) => ({
               id: ctx.newId('plan_edge'),
               from: dep,
               to: jId,
@@ -3132,9 +3284,21 @@ export const planDecider: Decider<
             events.push(jEv);
             cur = evolvePlan(cur, jEv);
           } else if (step.kind === 'spawn_work') {
-            if (hasMissingAnchor || isAnchoredSubNode) continue;
+            if (isAnchoredSubNode) {
+              const f = formatStepFailure(
+                stepIndex,
+                'kind',
+                '节点会话仅允许从当前锚点向下追加，不支持 spawn_work',
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
+            if (cur.branchAssist === 'off') {
+              const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             if (cur.scope.kind === 'workspace' && step.workspaceId !== cur.scope.workspaceId) {
-              continue;
+              const f = formatStepFailure(stepIndex, 'workspaceId', '工作区超出当前规划范围');
+              return ok(buildFailureEvents(f.message, [f.issue]));
             }
             const cnId = ctx.newId('plan_node');
             const ceId = ctx.newId('plan_edge');
@@ -3171,20 +3335,9 @@ export const planDecider: Decider<
             events.push(bEv);
             cur = evolvePlan(cur, bEv);
           } else if (step.kind === 'arm_wait') {
-            if (hasMissingAnchor) continue;
-            let waitFrom: PlanNodeId | undefined;
-            if (isAnchoredSubNode) {
-              const anchoredParent = resolveAnchoredParent(step.parentNodeId);
-              if (!anchoredParent) continue;
-              waitFrom = anchoredParent;
-            } else {
-              const resolvedWaitParent = step.parentNodeId
-                ? (tempNodeMap.get(step.parentNodeId) ?? step.parentNodeId)
-                : undefined;
-              waitFrom =
-                resolvedWaitParent && cur.nodes.some((n) => n.id === resolvedWaitParent)
-                  ? resolvedWaitParent
-                  : root?.id;
+            const waitRes = resolveParent(stepIndex, step.parentNodeId);
+            if (!waitRes.ok) {
+              return ok(buildFailureEvents(waitRes.message, [waitRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
             const ceId = ctx.newId('plan_edge');
@@ -3199,7 +3352,7 @@ export const planDecider: Decider<
             };
             const edge: PlanEdge = {
               id: ceId,
-              from: waitFrom ?? cnId,
+              from: waitRes.nodeId ?? cnId,
               to: cnId,
               kind: 'wait',
               draft: false,
@@ -3214,11 +3367,28 @@ export const planDecider: Decider<
             cur = evolvePlan(cur, wEv);
             downstreamNodeIds.add(cnId);
           } else if (step.kind === 'propose_patch_node') {
-            if (hasMissingAnchor || isAnchoredSubNode) continue;
+            if (isAnchoredSubNode) {
+              const f = formatStepFailure(stepIndex, 'kind', '节点会话禁止改删既有节点');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
-            if (topologyEditAssist === 'off') continue;
+            if (topologyEditAssist === 'off') {
+              const f = formatStepFailure(
+                stepIndex,
+                'kind',
+                '当前已关闭拓扑编辑协助（topologyEditAssist=off）',
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             const target = cur.nodes.find((n) => n.id === step.planNodeId);
-            if (!target || target.kind === 'root') continue;
+            if (!target || target.kind === 'root') {
+              const f = formatStepFailure(
+                stepIndex,
+                'planNodeId',
+                `目标节点 "${step.planNodeId}" 不存在或不可编辑`,
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             if (topologyEditAssist === 'auto' && target.draft) {
               const patchEv = makeEnv(
                 cur.id,
@@ -3262,19 +3432,38 @@ export const planDecider: Decider<
               cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'propose_remove_node') {
-            if (hasMissingAnchor || isAnchoredSubNode) continue;
+            if (isAnchoredSubNode) {
+              const f = formatStepFailure(stepIndex, 'kind', '节点会话禁止改删既有节点');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
-            if (topologyEditAssist === 'off') continue;
+            if (topologyEditAssist === 'off') {
+              const f = formatStepFailure(
+                stepIndex,
+                'kind',
+                '当前已关闭拓扑编辑协助（topologyEditAssist=off）',
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             const target = cur.nodes.find((n) => n.id === step.planNodeId);
-            if (!target || target.kind === 'root') continue;
+            if (!target || target.kind === 'root') {
+              const f = formatStepFailure(
+                stepIndex,
+                'planNodeId',
+                `目标节点 "${step.planNodeId}" 不存在或不可删除`,
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             if (topologyEditAssist === 'auto' && target.draft) {
               const rmRes = buildBranchRemoveEvents(cur, target, { detachFromJoins: true }, ctx, seq);
-              if (rmRes.ok) {
-                for (const ev of rmRes.value) {
-                  events.push(ev);
-                  cur = evolvePlan(cur, ev);
-                  seq = cur.lastSeq + 1;
-                }
+              if (!rmRes.ok) {
+                const f = formatStepFailure(stepIndex, 'planNodeId', rmRes.error.message);
+                return ok(buildFailureEvents(f.message, [f.issue]));
+              }
+              for (const ev of rmRes.value) {
+                events.push(ev);
+                cur = evolvePlan(cur, ev);
+                seq = cur.lastSeq + 1;
               }
             } else {
               const propEv = makeEnv(
@@ -3297,11 +3486,28 @@ export const planDecider: Decider<
               cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'propose_fork_alternative') {
-            if (hasMissingAnchor || isAnchoredSubNode) continue;
+            if (isAnchoredSubNode) {
+              const f = formatStepFailure(stepIndex, 'kind', '节点会话禁止改删既有节点');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
-            if (topologyEditAssist === 'off') continue;
+            if (topologyEditAssist === 'off') {
+              const f = formatStepFailure(
+                stepIndex,
+                'kind',
+                '当前已关闭拓扑编辑协助（topologyEditAssist=off）',
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             const target = cur.nodes.find((n) => n.id === step.planNodeId);
-            if (!target || target.kind === 'root') continue;
+            if (!target || target.kind === 'root') {
+              const f = formatStepFailure(
+                stepIndex,
+                'planNodeId',
+                `目标节点 "${step.planNodeId}" 不存在或不可分叉`,
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             if (topologyEditAssist === 'auto') {
               const forkRes = buildForkAlternativeEvents(
                 cur,
@@ -3316,12 +3522,14 @@ export const planDecider: Decider<
                 ctx,
                 seq,
               );
-              if (forkRes.ok) {
-                for (const ev of forkRes.value) {
-                  events.push(ev);
-                  cur = evolvePlan(cur, ev);
-                  seq = cur.lastSeq + 1;
-                }
+              if (!forkRes.ok) {
+                const f = formatStepFailure(stepIndex, 'planNodeId', forkRes.error.message);
+                return ok(buildFailureEvents(f.message, [f.issue]));
+              }
+              for (const ev of forkRes.value) {
+                events.push(ev);
+                cur = evolvePlan(cur, ev);
+                seq = cur.lastSeq + 1;
               }
             } else {
               const propEv = makeEnv(
@@ -3347,10 +3555,18 @@ export const planDecider: Decider<
               cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'draft_lite_flow') {
-            if (hasMissingAnchor || isAnchoredSubNode) continue;
+            if (isAnchoredSubNode) {
+              const f = formatStepFailure(
+                stepIndex,
+                'kind',
+                '节点会话仅允许从当前锚点向下追加，不支持 draft_lite_flow',
+              );
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             // Enforce workspace ACL (AC-S4): workspace-scoped Plan cannot propose global layer
             if (cur.scope.kind === 'workspace' && step.layer === 'global') {
-              continue;
+              const f = formatStepFailure(stepIndex, 'layer', '工作区级规划禁止提议全局层轻度流');
+              return ok(buildFailureEvents(f.message, [f.issue]));
             }
             const draftId = `fd_${ctx.newId('event')}`;
             const fdEv = makeEnv(
@@ -3385,9 +3601,6 @@ export const planDecider: Decider<
                     text: step.markdown,
                     by: 'assistant',
                     ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
-                    ...(sig.proposal.validationError
-                      ? { validationError: sig.proposal.validationError }
-                      : {}),
                   },
                 },
               },
@@ -3401,14 +3614,25 @@ export const planDecider: Decider<
               seq++,
               {
                 type: 'plan.timeline_appended',
-                payload: { entry: { kind: 'note', at: ctx.nowMs, text: step.prompt, by: 'assistant' } },
+                payload: {
+                  entry: {
+                    kind: 'note',
+                    at: ctx.nowMs,
+                    text: step.prompt,
+                    by: 'assistant',
+                    ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
+                  },
+                },
               },
               ctx,
             );
             events.push(tEv);
             cur = evolvePlan(cur, tEv);
           } else if (step.kind === 'suggest_land') {
-            if (hasMissingAnchor || isAnchoredSubNode) continue;
+            if (isAnchoredSubNode) {
+              const f = formatStepFailure(stepIndex, 'kind', '节点会话不支持 suggest_land');
+              return ok(buildFailureEvents(f.message, [f.issue]));
+            }
             // 'suggest_land' NEVER emits lease.land — only records timeline suggestion (AC-S5)
             const targetRef = step.planNodeId ?? step.leaseId ?? '当前分支';
             const noteText = step.reason?.trim()
@@ -3425,6 +3649,9 @@ export const planDecider: Decider<
             );
             events.push(tEv);
             cur = evolvePlan(cur, tEv);
+          } else {
+            const f = formatStepFailure(stepIndex, 'kind', `当前规划环境不支持步骤类型 "${step.kind}"`);
+            return ok(buildFailureEvents(f.message, [f.issue]));
           }
         }
         if (isPlannerAnchor && anchorNode) {
@@ -3435,8 +3662,8 @@ export const planDecider: Decider<
               type: 'plan.node_synced',
               payload: {
                 planNodeId: anchorNode.id,
-                nodeStatus: sig.proposal.validationError ? 'failed' : 'completed',
-                deliverySummary: sig.proposal.validationError ?? sig.proposal.summary,
+                nodeStatus: 'completed',
+                deliverySummary: sig.proposal.summary,
               },
             },
             ctx,

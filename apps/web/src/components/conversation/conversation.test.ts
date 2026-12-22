@@ -1,5 +1,5 @@
 import type { Part, StreamFrame } from '@nan-studio/protocol';
-import { asPlanId, asTurnId } from '@nan-studio/protocol';
+import { asPlanId, asRunId, asTurnId } from '@nan-studio/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -374,5 +374,50 @@ describe('conversation rendering helpers', () => {
     expect(parsed?.streaming).toBe(true);
     expect(parsed?.summary).toBe('正在核查分支状态');
     expect(parsed?.replies[0]).toBe('第一行结论\n第二行建议');
+  });
+
+  it('does not render invalid or retried orchestrator JSON as 规划结论 [PLAN-C02]', () => {
+    const invalidJson = JSON.stringify({
+      summary: '看似正常的摘要',
+      steps: [{ kind: 'propose_branch', title: '分支A', goal: '目标A' }],
+    });
+    const baseTurn = {
+      turnId: asTurnId('turn-invalid'),
+      runId: asRunId('run-1'),
+      index: 0,
+      session: 'new' as const,
+      status: 'completed' as const,
+      model: 'stub-model',
+      origin: { kind: 'assistant' as const, planId: asPlanId('plan-1') },
+      permission: { mode: 'ask' as const },
+      startedAtMs: 1,
+      endedAtMs: 2,
+      inputRef: { sha256: 'inline', size: 10, mime: 'text/plain' },
+    };
+
+    const invalidHtml = renderToStaticMarkup(
+      createElement(AssistantTurn, {
+        engine: 'codex',
+        parseOrchestratorOutput: true,
+        orchestratorTurnOutcome: 'invalid',
+        parts: [{ kind: 'text', text: invalidJson }],
+        turn: baseTurn,
+      }),
+    );
+    expect(invalidHtml).not.toContain('规划结论');
+    expect(invalidHtml).toContain('提案无效（未创建节点）');
+    expect(invalidHtml).toContain('查看原始输出');
+
+    const retriedHtml = renderToStaticMarkup(
+      createElement(AssistantTurn, {
+        engine: 'codex',
+        parseOrchestratorOutput: true,
+        orchestratorTurnOutcome: 'retried',
+        parts: [{ kind: 'text', text: invalidJson }],
+        turn: baseTurn,
+      }),
+    );
+    expect(retriedHtml).not.toContain('规划结论');
+    expect(retriedHtml).toContain('校验未通过（已触发自动纠错）');
   });
 });

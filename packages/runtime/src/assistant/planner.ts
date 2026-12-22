@@ -1,6 +1,7 @@
 import { validateTaskFlow } from '@nan-studio/core';
 import type {
   AssistantContext,
+  AssistantNodeSummaryItem,
   AssistantPlanner,
   AssistantRuntimeConfig,
   Clock,
@@ -21,6 +22,7 @@ import type {
   FlowDocument,
   PermissionPolicy,
   PlanProposal,
+  ProposalValidationIssue,
   Result,
   StudioError,
   WorkExecutionSettings,
@@ -80,13 +82,28 @@ const PLAN_NODE_ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
   'request_human',
 ]);
 
+const TEMP_ID_STEP_KINDS = new Set<AssistantStep['kind']>([
+  'propose_branch',
+  'propose_branch_fork',
+  'propose_branch_merge',
+  'propose_lock_acquire',
+  'propose_lock_release',
+]);
+
+const PROPOSAL_MARKER_RE =
+  /"(?:steps|summary|action|tempId|parentNodeId|dependsOn|sourceNodeId|nodeKind|deriveFlow|inlineFlow)"\s*:|"(?:kind|action)"\s*:\s*"(?:propose_|arm_wait|request_human|spawn_work|draft_lite_flow)/;
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isNonEmptyString(v: unknown): v is string {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
 function isValidDecisionOption(v: unknown): v is AssistantDecisionOption {
   if (!isRecord(v)) return false;
-  if (typeof v['label'] !== 'string' || v['label'].trim().length === 0) return false;
+  if (!isNonEmptyString(v['label'])) return false;
   if (v['description'] !== undefined && typeof v['description'] !== 'string') return false;
   if (v['value'] !== undefined && typeof v['value'] !== 'string') return false;
   if (v['recommended'] !== undefined && typeof v['recommended'] !== 'boolean') return false;
@@ -95,111 +112,18 @@ function isValidDecisionOption(v: unknown): v is AssistantDecisionOption {
 
 function isValidDecisionQuestion(v: unknown): v is AssistantDecisionQuestion {
   if (!isRecord(v)) return false;
-  if (typeof v['id'] !== 'string' || v['id'].trim().length === 0) return false;
-  if (typeof v['title'] !== 'string' || v['title'].trim().length === 0) return false;
+  if (!isNonEmptyString(v['id'])) return false;
+  if (!isNonEmptyString(v['title'])) return false;
   if (v['detail'] !== undefined && typeof v['detail'] !== 'string') return false;
   if (!Array.isArray(v['options']) || v['options'].length === 0) return false;
   return v['options'].every(isValidDecisionOption);
 }
 
-function isValidAssistantStep(step: unknown): step is AssistantStep {
-  if (!isRecord(step) || typeof step['kind'] !== 'string') return false;
-  if (!ALLOWED_STEP_KINDS.has(step['kind'] as AssistantStep['kind'])) return false;
-  switch (step['kind']) {
-    case 'reply':
-      return typeof step['markdown'] === 'string';
-    case 'propose_branch':
-      return (
-        typeof step['title'] === 'string' &&
-        typeof step['goal'] === 'string' &&
-        (step['nodeKind'] === undefined || step['nodeKind'] === 'work' || step['nodeKind'] === 'run') &&
-        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
-        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
-      );
-    case 'propose_branch_fork':
-      return (
-        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
-        (step['title'] === undefined || typeof step['title'] === 'string') &&
-        (step['branchName'] === undefined || typeof step['branchName'] === 'string') &&
-        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
-      );
-    case 'propose_branch_merge':
-      return (
-        Array.isArray(step['dependsOn']) &&
-        step['dependsOn'].every((d) => typeof d === 'string' && d.trim()) &&
-        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
-        (step['title'] === undefined || typeof step['title'] === 'string') &&
-        (step['targetBranch'] === undefined || typeof step['targetBranch'] === 'string')
-      );
-    case 'propose_lock_acquire':
-      return (
-        typeof step['title'] === 'string' &&
-        Array.isArray(step['lockIds']) &&
-        step['lockIds'].every((id) => typeof id === 'string') &&
-        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
-        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
-      );
-    case 'propose_lock_release':
-      return (
-        typeof step['title'] === 'string' &&
-        (step['lockIds'] === undefined ||
-          (Array.isArray(step['lockIds']) && step['lockIds'].every((id) => typeof id === 'string'))) &&
-        (step['dependsOn'] === undefined ||
-          (Array.isArray(step['dependsOn']) &&
-            step['dependsOn'].every((d) => typeof d === 'string' && d.trim()) &&
-            step['dependsOn'].every((id) => typeof id === 'string'))) &&
-        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
-        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
-      );
-    case 'propose_join':
-      return typeof step['title'] === 'string' && Array.isArray(step['dependsOn']);
-    case 'propose_patch_node':
-      return typeof step['planNodeId'] === 'string';
-    case 'propose_remove_node':
-      return typeof step['planNodeId'] === 'string';
-    case 'propose_fork_alternative':
-      return typeof step['planNodeId'] === 'string' && typeof step['title'] === 'string';
-    case 'spawn_work':
-      return (
-        typeof step['title'] === 'string' &&
-        typeof step['goal'] === 'string' &&
-        typeof step['workspaceId'] === 'string' &&
-        isRecord(step['source'])
-      );
-    case 'arm_wait':
-      return (
-        isRecord(step['wait']) &&
-        typeof step['wait']['label'] === 'string' &&
-        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
-      );
-    case 'request_human': {
-      if (typeof step['prompt'] !== 'string') return false;
-      if (step['options'] !== undefined) {
-        if (!Array.isArray(step['options']) || !step['options'].every(isValidDecisionOption)) {
-          return false;
-        }
-      }
-      if (step['questions'] !== undefined) {
-        if (!Array.isArray(step['questions']) || !step['questions'].every(isValidDecisionQuestion)) {
-          return false;
-        }
-      }
-      return true;
-    }
-    case 'suggest_land':
-      return (
-        (typeof step['leaseId'] === 'string' && step['leaseId'].trim().length > 0) ||
-        (typeof step['planNodeId'] === 'string' && step['planNodeId'].trim().length > 0)
-      );
-    case 'draft_lite_flow':
-      return (
-        (step['layer'] === 'workspace' || step['layer'] === 'global') &&
-        step['flowJson'] !== undefined &&
-        typeof step['id'] === 'string'
-      );
-    default:
-      return false;
-  }
+function formatIssue(issue: ProposalValidationIssue): string {
+  if (issue.stepIndex === undefined) return issue.reason;
+  const prefix = `第${issue.stepIndex + 1}步`;
+  const fieldPart = issue.field ? `（${issue.field}）` : '';
+  return `${prefix}${fieldPart}：${issue.reason}`;
 }
 
 function extractJsonCandidates(rawText: string): readonly string[] {
@@ -221,25 +145,819 @@ function extractJsonCandidates(rawText: string): readonly string[] {
   return candidates;
 }
 
-// Only repair unambiguous legacy aliases. Never infer a merge from a parent alone.
-function normalizeStep(raw: unknown): unknown {
-  if (!isRecord(raw)) return raw;
-  const { action, ...step } = raw;
-  if (action !== undefined && step['kind'] !== undefined && action !== step['kind']) return null;
-  step['kind'] ??= action;
-  if (step['kind'] === 'propose_branch_merge' && step['sourceNodeId'] !== undefined) {
-    if (
-      typeof step['sourceNodeId'] !== 'string' ||
-      !step['sourceNodeId'].trim() ||
-      step['dependsOn'] !== undefined ||
-      (step['parentNodeId'] !== undefined && step['parentNodeId'] !== step['sourceNodeId'])
-    )
-      return null;
-    step['dependsOn'] = [step['sourceNodeId']];
-    const { sourceNodeId: _s, parentNodeId: _p, ...merge } = step;
-    return merge;
+function isProposalEnvelopeRecord(v: unknown): v is Record<string, unknown> {
+  if (!isRecord(v)) return false;
+  return 'steps' in v || 'summary' in v || 'kind' in v || 'action' in v;
+}
+
+function isProposalArrayEnvelope(v: unknown): boolean {
+  return (
+    Array.isArray(v) &&
+    v.length > 0 &&
+    v.some((item) => isRecord(item) && ('kind' in item || 'action' in item || 'tempId' in item))
+  );
+}
+
+function isBrokenProposalAttempt(rawText: string, trimmed: string): boolean {
+  if (!trimmed) return false;
+  if (trimmed.startsWith('{')) return true;
+  if (trimmed.startsWith('[') && PROPOSAL_MARKER_RE.test(trimmed)) return true;
+  if (/```json\b/i.test(rawText) && /```json\s*[{[]/i.test(rawText)) return true;
+  if (PROPOSAL_MARKER_RE.test(rawText) && (rawText.includes('{') || /```/.test(rawText))) return true;
+  return false;
+}
+
+function normalizeStepForValidation(
+  raw: unknown,
+  stepIndex: number,
+  issues: ProposalValidationIssue[],
+): Record<string, unknown> | null {
+  if (!isRecord(raw)) {
+    issues.push({ stepIndex, reason: '步骤必须为 JSON 对象' });
+    return null;
   }
+
+  const step: Record<string, unknown> = { ...raw };
+  const rawAction = step['action'];
+  delete step['action'];
+
+  if (rawAction !== undefined) {
+    if (!isNonEmptyString(rawAction)) {
+      issues.push({ stepIndex, field: 'action', reason: 'action 必须为非空字符串' });
+      return null;
+    }
+    const normalizedAction = rawAction.trim();
+    if (step['kind'] !== undefined && step['kind'] !== normalizedAction) {
+      issues.push({
+        stepIndex,
+        field: 'action',
+        reason: `action("${rawAction}") 与 kind("${String(step['kind'])}") 冲突，请统一使用 kind`,
+      });
+      return null;
+    }
+    step['kind'] ??= normalizedAction;
+  }
+
+  if (step['kind'] === 'propose_branch_merge') {
+    if (step['sourceNodeId'] !== undefined) {
+      const src = step['sourceNodeId'];
+      if (!isNonEmptyString(src)) {
+        issues.push({ stepIndex, field: 'sourceNodeId', reason: 'sourceNodeId 必须为非空节点编号' });
+        return null;
+      }
+      if (step['dependsOn'] !== undefined) {
+        issues.push({
+          stepIndex,
+          field: 'dependsOn',
+          reason:
+            'propose_branch_merge 同时存在 sourceNodeId 与 dependsOn，存在字段冲突，请统一使用 dependsOn',
+        });
+        return null;
+      }
+      if (
+        step['parentNodeId'] !== undefined &&
+        (!isNonEmptyString(step['parentNodeId']) || step['parentNodeId'].trim() !== src.trim())
+      ) {
+        issues.push({
+          stepIndex,
+          field: 'parentNodeId',
+          reason: 'propose_branch_merge 的 parentNodeId 与 sourceNodeId 不一致，存在语义冲突',
+        });
+        return null;
+      }
+      step['dependsOn'] = [src.trim()];
+      delete step['sourceNodeId'];
+      delete step['parentNodeId'];
+    } else if (step['dependsOn'] === undefined && step['parentNodeId'] !== undefined) {
+      issues.push({
+        stepIndex,
+        field: 'dependsOn',
+        reason: 'propose_branch_merge 缺少 dependsOn（禁止仅根据 parentNodeId 推断合回依赖）',
+      });
+      return null;
+    } else if (step['dependsOn'] !== undefined && step['parentNodeId'] !== undefined) {
+      issues.push({
+        stepIndex,
+        field: 'parentNodeId',
+        reason: 'propose_branch_merge 请统一使用 dependsOn 指定依赖，勿混用 parentNodeId',
+      });
+      return null;
+    }
+  }
+
   return step;
+}
+
+function expandDeriveFlow(
+  step: Record<string, unknown>,
+  stepIndex: number,
+  templates: CompileEnv['templates'] | undefined,
+  issues: ProposalValidationIssue[],
+): Record<string, unknown> | null {
+  const { deriveFlow, ...rest } = step;
+  if (rest['nodeKind'] === 'run') {
+    issues.push({ stepIndex, field: 'nodeKind', reason: 'nodeKind="run" 对话节点不能绑定 deriveFlow' });
+    return null;
+  }
+  if (rest['inlineFlow'] !== undefined) {
+    issues.push({ stepIndex, field: 'deriveFlow', reason: 'deriveFlow 与 inlineFlow 不能同时指定' });
+    return null;
+  }
+  if (rest['flowId'] !== undefined) {
+    issues.push({ stepIndex, field: 'deriveFlow', reason: 'deriveFlow 与 flowId 不能同时指定' });
+    return null;
+  }
+  if (rest['agentId'] !== undefined) {
+    issues.push({ stepIndex, field: 'agentId', reason: 'deriveFlow 与 agentId 不能同时指定，请四选一' });
+    return null;
+  }
+  if (!isRecord(deriveFlow) || !isNonEmptyString(deriveFlow['base'])) {
+    issues.push({ stepIndex, field: 'deriveFlow', reason: 'deriveFlow 缺少有效的 base 模板编号' });
+    return null;
+  }
+  const base = templates?.[deriveFlow['base'].trim()] as FlowDocument | undefined;
+  if (!base) {
+    issues.push({
+      stepIndex,
+      field: 'deriveFlow',
+      reason: `deriveFlow 引用的模板 "${deriveFlow['base']}" 不存在`,
+    });
+    return null;
+  }
+  const nodes = deriveFlow['nodes'] ?? base.nodes;
+  const edges = deriveFlow['edges'] ?? base.edges;
+  if (!Array.isArray(nodes) || !Array.isArray(edges)) {
+    issues.push({ stepIndex, field: 'deriveFlow', reason: 'deriveFlow.nodes 与 edges 必须为数组' });
+    return null;
+  }
+  const flow = {
+    ...base,
+    id: `${base.id}-local`,
+    name: typeof rest['title'] === 'string' && rest['title'].trim() ? rest['title'] : base.name,
+    nodes: [...nodes],
+    edges: [...edges],
+  };
+  if (deriveFlow['append'] !== undefined) {
+    if (!Array.isArray(deriveFlow['append'])) {
+      issues.push({ stepIndex, field: 'deriveFlow', reason: 'deriveFlow.append 必须为数组' });
+      return null;
+    }
+    const end = flow.nodes.filter((n) => n.kind === 'end');
+    const incoming = flow.edges.filter((e) => e.to === end[0]?.id);
+    if (end.length !== 1 || incoming.length !== 1) {
+      issues.push({
+        stepIndex,
+        field: 'deriveFlow',
+        reason: '仅支持在拥有唯一结束入口的模板末尾追加任务',
+      });
+      return null;
+    }
+    for (const task of deriveFlow['append']) {
+      if (!isRecord(task) || task['kind'] !== 'task' || !isNonEmptyString(task['id'])) {
+        issues.push({ stepIndex, field: 'deriveFlow', reason: 'deriveFlow.append 仅支持追加有效 task 节点' });
+        return null;
+      }
+      const edge = flow.edges.find((e) => e.to === end[0]!.id);
+      if (!edge) {
+        issues.push({ stepIndex, field: 'deriveFlow', reason: 'deriveFlow 找不到结束连线' });
+        return null;
+      }
+      flow.nodes.splice(flow.nodes.indexOf(end[0]!), 0, task as never);
+      flow.edges[flow.edges.indexOf(edge)] = { ...edge, to: task['id'] as never };
+      flow.edges.push({ from: task['id'] as never, to: end[0]!.id });
+    }
+  }
+  return { ...rest, inlineFlow: flow };
+}
+
+function validateStepFields(
+  step: Record<string, unknown>,
+  stepIndex: number,
+  issues: ProposalValidationIssue[],
+): step is AssistantStep {
+  if (typeof step['kind'] !== 'string' || !ALLOWED_STEP_KINDS.has(step['kind'] as AssistantStep['kind'])) {
+    issues.push({
+      stepIndex,
+      field: 'kind',
+      reason: `不支持的步骤类型 "${String(step['kind'] ?? '')}"`,
+    });
+    return false;
+  }
+
+  const kind = step['kind'] as AssistantStep['kind'];
+  const checkOptionalString = (field: string): boolean => {
+    if (step[field] === undefined) return true;
+    if (!isNonEmptyString(step[field])) {
+      issues.push({ stepIndex, field, reason: `${field} 必须为非空字符串` });
+      return false;
+    }
+    return true;
+  };
+
+  switch (kind) {
+    case 'reply': {
+      if (typeof step['markdown'] !== 'string') {
+        issues.push({ stepIndex, field: 'markdown', reason: 'reply 缺少 markdown 字符串' });
+        return false;
+      }
+      return true;
+    }
+    case 'propose_branch': {
+      let valid = true;
+      if (!isNonEmptyString(step['title'])) {
+        issues.push({ stepIndex, field: 'title', reason: 'propose_branch 缺少有效的 title' });
+        valid = false;
+      }
+      if (!isNonEmptyString(step['goal'])) {
+        issues.push({ stepIndex, field: 'goal', reason: 'propose_branch 缺少有效的 goal' });
+        valid = false;
+      }
+      if (step['nodeKind'] !== undefined && step['nodeKind'] !== 'work' && step['nodeKind'] !== 'run') {
+        issues.push({ stepIndex, field: 'nodeKind', reason: 'nodeKind 仅允许 "work" 或 "run"' });
+        valid = false;
+      }
+      if (!checkOptionalString('tempId')) valid = false;
+      if (!checkOptionalString('parentNodeId')) valid = false;
+      if (!checkOptionalString('agentId')) valid = false;
+      if (!checkOptionalString('flowId')) valid = false;
+      if (!checkOptionalString('workspaceId')) valid = false;
+      if (!checkOptionalString('nodeId')) valid = false;
+      if (step['includeGate'] !== undefined && typeof step['includeGate'] !== 'boolean') {
+        issues.push({ stepIndex, field: 'includeGate', reason: 'includeGate 必须为布尔值' });
+        valid = false;
+      }
+      if (step['nodeKind'] === 'run' && (step['flowId'] !== undefined || step['inlineFlow'] !== undefined)) {
+        issues.push({
+          stepIndex,
+          field: 'nodeKind',
+          reason: 'nodeKind="run" 对话节点不能绑定 flowId 或临时轻度流',
+        });
+        valid = false;
+      }
+      if (step['flowId'] !== undefined && step['inlineFlow'] !== undefined) {
+        issues.push({ stepIndex, field: 'flowId', reason: 'flowId 与 inlineFlow 不能同时指定' });
+        valid = false;
+      }
+      if (
+        step['agentId'] !== undefined &&
+        (step['flowId'] !== undefined || step['inlineFlow'] !== undefined)
+      ) {
+        issues.push({
+          stepIndex,
+          field: 'agentId',
+          reason: 'agentId 与 flowId/临时流程不能同时指定，请四选一',
+        });
+        valid = false;
+      }
+      return valid;
+    }
+    case 'propose_branch_fork': {
+      let valid = true;
+      if (!checkOptionalString('tempId')) valid = false;
+      if (!checkOptionalString('title')) valid = false;
+      if (!checkOptionalString('branchName')) valid = false;
+      if (!checkOptionalString('parentNodeId')) valid = false;
+      if (!checkOptionalString('workspaceId')) valid = false;
+      return valid;
+    }
+    case 'propose_branch_merge': {
+      let valid = true;
+      if (!Array.isArray(step['dependsOn']) || step['dependsOn'].length === 0) {
+        issues.push({
+          stepIndex,
+          field: 'dependsOn',
+          reason: 'propose_branch_merge 缺少非空 dependsOn 数组',
+        });
+        valid = false;
+      } else if (!step['dependsOn'].every((d) => isNonEmptyString(d))) {
+        issues.push({ stepIndex, field: 'dependsOn', reason: 'dependsOn 元素必须为非空节点编号' });
+        valid = false;
+      }
+      if (!checkOptionalString('tempId')) valid = false;
+      if (!checkOptionalString('title')) valid = false;
+      if (!checkOptionalString('targetBranch')) valid = false;
+      return valid;
+    }
+    case 'propose_lock_acquire': {
+      let valid = true;
+      if (!isNonEmptyString(step['title'])) {
+        issues.push({ stepIndex, field: 'title', reason: 'propose_lock_acquire 缺少 title' });
+        valid = false;
+      }
+      if (
+        !Array.isArray(step['lockIds']) ||
+        step['lockIds'].length === 0 ||
+        !step['lockIds'].every((id) => isNonEmptyString(id))
+      ) {
+        issues.push({ stepIndex, field: 'lockIds', reason: 'propose_lock_acquire 缺少非空 lockIds 数组' });
+        valid = false;
+      }
+      if (!checkOptionalString('tempId')) valid = false;
+      if (!checkOptionalString('parentNodeId')) valid = false;
+      return valid;
+    }
+    case 'propose_lock_release': {
+      let valid = true;
+      if (!isNonEmptyString(step['title'])) {
+        issues.push({ stepIndex, field: 'title', reason: 'propose_lock_release 缺少 title' });
+        valid = false;
+      }
+      if (
+        step['lockIds'] !== undefined &&
+        (!Array.isArray(step['lockIds']) || !step['lockIds'].every((id) => isNonEmptyString(id)))
+      ) {
+        issues.push({ stepIndex, field: 'lockIds', reason: 'lockIds 必须为非空字符串数组' });
+        valid = false;
+      }
+      if (
+        step['dependsOn'] !== undefined &&
+        (!Array.isArray(step['dependsOn']) ||
+          step['dependsOn'].length === 0 ||
+          !step['dependsOn'].every((d) => isNonEmptyString(d)))
+      ) {
+        issues.push({ stepIndex, field: 'dependsOn', reason: 'dependsOn 必须为非空节点编号数组' });
+        valid = false;
+      }
+      if (!checkOptionalString('tempId')) valid = false;
+      if (!checkOptionalString('parentNodeId')) valid = false;
+      return valid;
+    }
+    case 'propose_join': {
+      let valid = true;
+      if (!isNonEmptyString(step['title'])) {
+        issues.push({ stepIndex, field: 'title', reason: 'propose_join 缺少 title' });
+        valid = false;
+      }
+      if (
+        !Array.isArray(step['dependsOn']) ||
+        step['dependsOn'].length === 0 ||
+        !step['dependsOn'].every((d) => isNonEmptyString(d))
+      ) {
+        issues.push({ stepIndex, field: 'dependsOn', reason: 'propose_join 缺少非空 dependsOn 数组' });
+        valid = false;
+      }
+      return valid;
+    }
+    case 'propose_patch_node':
+    case 'propose_remove_node': {
+      if (!isNonEmptyString(step['planNodeId'])) {
+        issues.push({ stepIndex, field: 'planNodeId', reason: `${kind} 缺少 planNodeId` });
+        return false;
+      }
+      return true;
+    }
+    case 'propose_fork_alternative': {
+      let valid = true;
+      if (!isNonEmptyString(step['planNodeId'])) {
+        issues.push({ stepIndex, field: 'planNodeId', reason: 'propose_fork_alternative 缺少 planNodeId' });
+        valid = false;
+      }
+      if (!isNonEmptyString(step['title'])) {
+        issues.push({ stepIndex, field: 'title', reason: 'propose_fork_alternative 缺少 title' });
+        valid = false;
+      }
+      return valid;
+    }
+    case 'spawn_work': {
+      let valid = true;
+      if (!isNonEmptyString(step['title'])) {
+        issues.push({ stepIndex, field: 'title', reason: 'spawn_work 缺少 title' });
+        valid = false;
+      }
+      if (!isNonEmptyString(step['goal'])) {
+        issues.push({ stepIndex, field: 'goal', reason: 'spawn_work 缺少 goal' });
+        valid = false;
+      }
+      if (!isNonEmptyString(step['workspaceId'])) {
+        issues.push({ stepIndex, field: 'workspaceId', reason: 'spawn_work 缺少 workspaceId' });
+        valid = false;
+      }
+      if (!isRecord(step['source'])) {
+        issues.push({ stepIndex, field: 'source', reason: 'spawn_work 缺少 source 对象' });
+        valid = false;
+      }
+      return valid;
+    }
+    case 'arm_wait': {
+      let valid = true;
+      if (!isRecord(step['wait']) || !isNonEmptyString(step['wait']['label'])) {
+        issues.push({ stepIndex, field: 'wait', reason: 'arm_wait 缺少有效的 wait.label' });
+        valid = false;
+      }
+      if (!checkOptionalString('parentNodeId')) valid = false;
+      return valid;
+    }
+    case 'request_human': {
+      let valid = true;
+      if (!isNonEmptyString(step['prompt'])) {
+        issues.push({ stepIndex, field: 'prompt', reason: 'request_human 缺少 prompt' });
+        valid = false;
+      }
+      if (
+        step['options'] !== undefined &&
+        (!Array.isArray(step['options']) || !step['options'].every(isValidDecisionOption))
+      ) {
+        issues.push({ stepIndex, field: 'options', reason: 'request_human.options 格式无效' });
+        valid = false;
+      }
+      if (
+        step['questions'] !== undefined &&
+        (!Array.isArray(step['questions']) || !step['questions'].every(isValidDecisionQuestion))
+      ) {
+        issues.push({ stepIndex, field: 'questions', reason: 'request_human.questions 格式无效' });
+        valid = false;
+      }
+      return valid;
+    }
+    case 'suggest_land': {
+      if (!isNonEmptyString(step['leaseId']) && !isNonEmptyString(step['planNodeId'])) {
+        issues.push({ stepIndex, field: 'planNodeId', reason: 'suggest_land 缺少 leaseId 或 planNodeId' });
+        return false;
+      }
+      return true;
+    }
+    case 'draft_lite_flow': {
+      let valid = true;
+      if (step['layer'] !== 'workspace' && step['layer'] !== 'global') {
+        issues.push({
+          stepIndex,
+          field: 'layer',
+          reason: 'draft_lite_flow.layer 仅允许 workspace 或 global',
+        });
+        valid = false;
+      }
+      if (step['flowJson'] === undefined) {
+        issues.push({ stepIndex, field: 'flowJson', reason: 'draft_lite_flow 缺少 flowJson' });
+        valid = false;
+      }
+      if (!isNonEmptyString(step['id'])) {
+        issues.push({ stepIndex, field: 'id', reason: 'draft_lite_flow 缺少 id' });
+        valid = false;
+      }
+      return valid;
+    }
+    default:
+      issues.push({ stepIndex, field: 'kind', reason: `不支持的步骤类型 "${kind}"` });
+      return false;
+  }
+}
+
+export interface ProposalAnalyzeOptions {
+  readonly branchAssist?: AssistMode;
+  readonly joinAssist?: AssistMode;
+  readonly topologyEditAssist?: AssistMode;
+  readonly interactionMode?: AssistantInteractionMode;
+  readonly anchorNodeId?: string;
+  readonly templates?: CompileEnv['templates'];
+  readonly env?: CompileEnv;
+  readonly scope?: AssistantContext['scope'];
+  readonly nodesSummary?: readonly AssistantNodeSummaryItem[];
+  readonly rootNodeId?: string;
+  readonly isRetry?: boolean;
+}
+
+export type ProposalAnalysisResult =
+  | { readonly kind: 'plain_reply'; readonly proposal: PlanProposal }
+  | { readonly kind: 'valid_proposal'; readonly proposal: PlanProposal }
+  | {
+      readonly kind: 'invalid_proposal';
+      readonly validationError: string;
+      readonly issues: readonly ProposalValidationIssue[];
+      readonly proposal: PlanProposal;
+    };
+
+function buildFailureProposal(
+  rawText: string,
+  issues: readonly ProposalValidationIssue[],
+  markdown?: string,
+): Extract<ProposalAnalysisResult, { readonly kind: 'invalid_proposal' }> {
+  const validationError = issues.map(formatIssue).join('；');
+  return {
+    kind: 'invalid_proposal',
+    validationError,
+    issues,
+    proposal: {
+      summary: '规划生成失败',
+      validationError,
+      validationIssues: issues,
+      rawResponse: rawText,
+      steps: [
+        {
+          kind: 'reply',
+          markdown:
+            markdown ?? `规划生成失败，未创建任何节点。${validationError}\n\n原始回复：\n\n${rawText}`,
+        },
+      ],
+    },
+  };
+}
+
+export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptions): ProposalAnalysisResult {
+  const trimmed = rawText.trim();
+  const anchorId = opts?.anchorNodeId?.trim() || undefined;
+  const isPlanNode = opts?.interactionMode === 'plan_node' || Boolean(anchorId);
+  const effectiveTopologyEditAssist: AssistMode = isPlanNode ? 'off' : (opts?.topologyEditAssist ?? 'off');
+  const templates = opts?.env?.templates ?? opts?.templates;
+
+  let parsedEnvelope: Record<string, unknown> | undefined;
+  let foundArrayEnvelope = false;
+
+  for (const candidate of extractJsonCandidates(rawText)) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (isProposalEnvelopeRecord(parsed)) {
+        parsedEnvelope = parsed;
+        break;
+      }
+      if (isProposalArrayEnvelope(parsed)) {
+        foundArrayEnvelope = true;
+      }
+    } catch {
+      // Try next JSON candidate
+    }
+  }
+
+  if (!parsedEnvelope) {
+    if (foundArrayEnvelope) {
+      return buildFailureProposal(rawText, [
+        { field: 'steps', reason: '提案顶层必须为包含 summary 与 steps 的 JSON 对象' },
+      ]);
+    }
+    if (opts?.isRetry || isBrokenProposalAttempt(rawText, trimmed)) {
+      const reason =
+        opts?.isRetry && !trimmed.includes('{')
+          ? '纠正回复缺少完整 JSON 提案'
+          : '提案 JSON 格式不完整或存在语法错误';
+      return buildFailureProposal(rawText, [{ reason }]);
+    }
+    return {
+      kind: 'plain_reply',
+      proposal: {
+        summary: trimmed.slice(0, 200) || 'Assistant response',
+        steps: [{ kind: 'reply', markdown: rawText }],
+      },
+    };
+  }
+
+  const issues: ProposalValidationIssue[] = [];
+  if (!isNonEmptyString(parsedEnvelope['summary'])) {
+    issues.push({ field: 'summary', reason: '缺少有效的 summary 摘要' });
+  }
+  if (!Array.isArray(parsedEnvelope['steps'])) {
+    issues.push({ field: 'steps', reason: '缺少有效的 steps 数组' });
+    return buildFailureProposal(rawText, issues);
+  }
+  if (parsedEnvelope['steps'].length === 0) {
+    issues.push({ field: 'steps', reason: '步骤为空' });
+    return buildFailureProposal(rawText, issues);
+  }
+
+  const hasKnownTopology = Boolean(opts?.nodesSummary);
+  const knownNodeIds = new Set<string>(opts?.nodesSummary?.map((n) => n.id) ?? []);
+  const knownNonRootIds = new Set<string>(
+    opts?.nodesSummary?.filter((n) => n.kind !== 'root').map((n) => n.id) ?? [],
+  );
+  if (opts?.rootNodeId) knownNodeIds.add(opts.rootNodeId);
+  if (anchorId) {
+    knownNodeIds.add(anchorId);
+    knownNonRootIds.add(anchorId);
+  }
+
+  const batchTempIds = new Set<string>();
+  const validatedSteps: AssistantStep[] = [];
+
+  for (const [i, item] of parsedEnvelope['steps'].entries()) {
+    const normalized = normalizeStepForValidation(item, i, issues);
+    if (!normalized) continue;
+
+    let stepObj: Record<string, unknown> = normalized;
+    if (stepObj['kind'] === 'propose_branch' && stepObj['deriveFlow'] !== undefined) {
+      const expanded = expandDeriveFlow(stepObj, i, templates, issues);
+      if (!expanded) continue;
+      stepObj = expanded;
+    }
+
+    if (!validateStepFields(stepObj, i, issues)) {
+      continue;
+    }
+    const step: AssistantStep = stepObj;
+
+    if (isPlanNode && !PLAN_NODE_ALLOWED_STEP_KINDS.has(step.kind)) {
+      issues.push({
+        stepIndex: i,
+        field: 'kind',
+        reason: `节点会话仅允许从当前锚点向下追加，禁止操作 "${step.kind}"`,
+      });
+      continue;
+    }
+    if (
+      opts?.branchAssist === 'off' &&
+      (step.kind === 'propose_branch' ||
+        step.kind === 'propose_branch_fork' ||
+        step.kind === 'propose_lock_acquire' ||
+        step.kind === 'propose_lock_release' ||
+        step.kind === 'spawn_work')
+    ) {
+      issues.push({
+        stepIndex: i,
+        field: 'kind',
+        reason: '当前已关闭分支协助（branchAssist=off），禁止输出此类步骤',
+      });
+      continue;
+    }
+    if (
+      opts?.joinAssist === 'off' &&
+      (step.kind === 'propose_join' || step.kind === 'propose_branch_merge')
+    ) {
+      issues.push({
+        stepIndex: i,
+        field: 'kind',
+        reason: '当前已关闭汇合协助（joinAssist=off），禁止输出此类步骤',
+      });
+      continue;
+    }
+    if (
+      effectiveTopologyEditAssist === 'off' &&
+      (step.kind === 'propose_patch_node' ||
+        step.kind === 'propose_remove_node' ||
+        step.kind === 'propose_fork_alternative')
+    ) {
+      issues.push({
+        stepIndex: i,
+        field: 'kind',
+        reason: '当前已关闭拓扑编辑协助（topologyEditAssist=off）',
+      });
+      continue;
+    }
+
+    if (
+      isPlanNode &&
+      !anchorId &&
+      (step.kind === 'propose_branch' ||
+        step.kind === 'propose_branch_fork' ||
+        step.kind === 'propose_branch_merge' ||
+        step.kind === 'propose_lock_acquire' ||
+        step.kind === 'propose_lock_release' ||
+        step.kind === 'propose_join' ||
+        step.kind === 'arm_wait')
+    ) {
+      issues.push({
+        stepIndex: i,
+        field: 'anchorNodeId',
+        reason: '节点会话缺少有效锚点，无法挂载下游节点',
+      });
+      continue;
+    }
+
+    if (opts?.scope?.kind === 'workspace') {
+      if (
+        (step.kind === 'propose_branch' ||
+          step.kind === 'propose_branch_fork' ||
+          step.kind === 'spawn_work') &&
+        step.workspaceId &&
+        step.workspaceId !== opts.scope.workspaceId
+      ) {
+        issues.push({
+          stepIndex: i,
+          field: 'workspaceId',
+          reason: `工作区 "${step.workspaceId}" 超出当前规划范围`,
+        });
+      }
+      if (step.kind === 'draft_lite_flow' && step.layer === 'global') {
+        issues.push({
+          stepIndex: i,
+          field: 'layer',
+          reason: '工作区级规划禁止提议全局层轻度流',
+        });
+      }
+    }
+
+    if (step.kind === 'propose_branch') {
+      if (step.agentId) {
+        if (step.agentId === ASSISTANT_AGENT_ID || step.agentId === STUDIO_GUIDE_AGENT_ID) {
+          issues.push({
+            stepIndex: i,
+            field: 'agentId',
+            reason: `禁止将业务分支指派给 "${step.agentId}"，请从可用执行资源名册选择业务智能体`,
+          });
+        } else if (opts?.env && opts.env.agents[step.agentId]?.status !== 'valid') {
+          issues.push({
+            stepIndex: i,
+            field: 'agentId',
+            reason: `智能体 "${step.agentId}" 不存在或不可用，请核对名册`,
+          });
+        }
+      }
+      if (step.flowId && opts?.env && !Object.hasOwn(opts.env.templates ?? {}, step.flowId)) {
+        issues.push({
+          stepIndex: i,
+          field: 'flowId',
+          reason: `轻度流 "${step.flowId}" 不存在，请核对名册`,
+        });
+      }
+      if (step.inlineFlow !== undefined) {
+        if (step.workspaceId || step.nodeId) {
+          issues.push({
+            stepIndex: i,
+            field: 'inlineFlow',
+            reason: '临时流程只能单独绑定本地工作节点，不能指定 workspaceId 或 nodeId',
+          });
+        } else if (opts?.env) {
+          const reason = validateTaskFlow(step.inlineFlow, opts.env);
+          if (reason) {
+            issues.push({ stepIndex: i, field: 'inlineFlow', reason });
+          }
+        }
+      }
+    }
+
+    if ('parentNodeId' in step && step.parentNodeId !== undefined) {
+      const parent = step.parentNodeId.trim();
+      if (isPlanNode && anchorId) {
+        if (parent !== anchorId && !batchTempIds.has(parent)) {
+          issues.push({
+            stepIndex: i,
+            field: 'parentNodeId',
+            reason: `父节点 "${step.parentNodeId}" 不在当前锚点子树范围内`,
+          });
+        }
+      } else if (hasKnownTopology && !knownNodeIds.has(parent) && !batchTempIds.has(parent)) {
+        issues.push({
+          stepIndex: i,
+          field: 'parentNodeId',
+          reason: `父节点 "${step.parentNodeId}" 不存在或尚未创建`,
+        });
+      }
+    }
+
+    if ('dependsOn' in step && step.dependsOn !== undefined) {
+      for (const rawDep of step.dependsOn) {
+        const dep = rawDep.trim();
+        if (isPlanNode && anchorId) {
+          if (dep !== anchorId && !batchTempIds.has(dep)) {
+            issues.push({
+              stepIndex: i,
+              field: 'dependsOn',
+              reason: `依赖节点 "${rawDep}" 不在当前锚点子树范围内`,
+            });
+          }
+        } else if (hasKnownTopology && !knownNonRootIds.has(dep) && !batchTempIds.has(dep)) {
+          issues.push({
+            stepIndex: i,
+            field: 'dependsOn',
+            reason: `依赖节点 "${rawDep}" 不存在、尚未创建或不可作为依赖来源`,
+          });
+        }
+      }
+    }
+
+    if (
+      hasKnownTopology &&
+      (step.kind === 'propose_patch_node' ||
+        step.kind === 'propose_remove_node' ||
+        step.kind === 'propose_fork_alternative') &&
+      !knownNonRootIds.has(step.planNodeId)
+    ) {
+      issues.push({
+        stepIndex: i,
+        field: 'planNodeId',
+        reason: `目标节点 "${step.planNodeId}" 不存在或不可编辑`,
+      });
+    }
+
+    if (TEMP_ID_STEP_KINDS.has(step.kind) && 'tempId' in step && step.tempId !== undefined) {
+      const trimmedTemp = step.tempId.trim();
+      if (!trimmedTemp || trimmedTemp !== step.tempId || knownNodeIds.has(trimmedTemp)) {
+        issues.push({
+          stepIndex: i,
+          field: 'tempId',
+          reason: `临时编号 "${step.tempId}" 无效或与已有节点冲突`,
+        });
+      } else if (batchTempIds.has(trimmedTemp)) {
+        issues.push({
+          stepIndex: i,
+          field: 'tempId',
+          reason: `临时编号 "${step.tempId}" 重复`,
+        });
+      } else {
+        batchTempIds.add(trimmedTemp);
+      }
+    }
+
+    validatedSteps.push(step);
+  }
+
+  if (issues.length > 0) {
+    return buildFailureProposal(rawText, issues);
+  }
+
+  return {
+    kind: 'valid_proposal',
+    proposal: {
+      summary: parsedEnvelope['summary'] as string,
+      steps: validatedSteps,
+    },
+  };
 }
 
 export function parsePlanProposal(
@@ -253,152 +971,7 @@ export function parsePlanProposal(
     readonly templates?: CompileEnv['templates'];
   },
 ): PlanProposal {
-  const anchorId = opts?.anchorNodeId?.trim() || undefined;
-  const isPlanNode = opts?.interactionMode === 'plan_node' || Boolean(anchorId);
-  const effectiveTopologyEditAssist: AssistMode = isPlanNode ? 'off' : (opts?.topologyEditAssist ?? 'off');
-
-  for (const candidate of extractJsonCandidates(rawText)) {
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      if (!isRecord(parsed) || typeof parsed['summary'] !== 'string' || !Array.isArray(parsed['steps'])) {
-        continue;
-      }
-      const downstreamTempIds = new Set<string>();
-      const filteredSteps: AssistantStep[] = [];
-      for (const item of parsed['steps']) {
-        let rawStep = normalizeStep(item);
-        if (
-          isRecord(rawStep) &&
-          rawStep['kind'] === 'propose_branch' &&
-          rawStep['deriveFlow'] !== undefined
-        ) {
-          const { deriveFlow, ...rest } = rawStep;
-          if (
-            rest['inlineFlow'] !== undefined ||
-            !isRecord(deriveFlow) ||
-            typeof deriveFlow['base'] !== 'string'
-          )
-            continue;
-          const base = opts?.templates?.[deriveFlow['base']] as FlowDocument | undefined;
-          if (!base) continue;
-          const nodes = deriveFlow['nodes'] ?? base.nodes;
-          const edges = deriveFlow['edges'] ?? base.edges;
-          if (!Array.isArray(nodes) || !Array.isArray(edges)) continue;
-          const flow = {
-            ...base,
-            id: `${base.id}-local`,
-            name: rest['title'],
-            nodes: [...nodes],
-            edges: [...edges],
-          };
-          if (deriveFlow['append'] !== undefined) {
-            if (!Array.isArray(deriveFlow['append'])) continue;
-            const end = flow.nodes.filter((n) => n.kind === 'end');
-            const incoming = flow.edges.filter((e) => e.to === end[0]?.id);
-            if (end.length !== 1 || incoming.length !== 1) continue;
-            for (const task of deriveFlow['append']) {
-              if (!isRecord(task) || task['kind'] !== 'task') throw new Error('仅支持追加任务');
-              const edge = flow.edges.find((e) => e.to === end[0].id);
-              flow.nodes.splice(flow.nodes.indexOf(end[0]), 0, task);
-              flow.edges[flow.edges.indexOf(edge)] = { ...edge, to: task['id'] };
-              flow.edges.push({ from: task['id'], to: end[0].id });
-            }
-          }
-          rawStep = { ...rest, inlineFlow: flow };
-        }
-        if (!isValidAssistantStep(rawStep)) continue;
-        let step: AssistantStep = rawStep;
-
-        if (isPlanNode && !PLAN_NODE_ALLOWED_STEP_KINDS.has(step.kind)) {
-          continue;
-        }
-        if (
-          opts?.branchAssist === 'off' &&
-          (step.kind === 'propose_branch' ||
-            step.kind === 'propose_branch_fork' ||
-            step.kind === 'spawn_work')
-        ) {
-          continue;
-        }
-        if (
-          opts?.joinAssist === 'off' &&
-          (step.kind === 'propose_join' || step.kind === 'propose_branch_merge')
-        ) {
-          continue;
-        }
-        if (
-          effectiveTopologyEditAssist === 'off' &&
-          (step.kind === 'propose_patch_node' ||
-            step.kind === 'propose_remove_node' ||
-            step.kind === 'propose_fork_alternative')
-        ) {
-          continue;
-        }
-
-        if (isPlanNode) {
-          if (
-            !anchorId &&
-            (step.kind === 'propose_branch' ||
-              step.kind === 'propose_branch_fork' ||
-              step.kind === 'propose_branch_merge' ||
-              step.kind === 'propose_join' ||
-              step.kind === 'arm_wait')
-          ) {
-            continue;
-          }
-          if (anchorId) {
-            if (step.kind === 'propose_branch' || step.kind === 'propose_branch_fork') {
-              const rawParent = step.parentNodeId?.trim();
-              if (rawParent && rawParent !== anchorId && !downstreamTempIds.has(rawParent)) {
-                continue;
-              }
-              if (step.parentNodeId !== undefined && !rawParent) {
-                const { parentNodeId: _drop, ...rest } = step;
-                step = rest;
-              }
-              const trimmedTemp = step.tempId?.trim();
-              if (trimmedTemp && trimmedTemp !== anchorId) {
-                downstreamTempIds.add(trimmedTemp);
-              }
-            } else if (step.kind === 'arm_wait') {
-              const rawParent = step.parentNodeId?.trim();
-              if (rawParent && rawParent !== anchorId && !downstreamTempIds.has(rawParent)) {
-                continue;
-              }
-              if (step.parentNodeId !== undefined && !rawParent) {
-                const { parentNodeId: _drop, ...rest } = step;
-                step = rest;
-              }
-            } else if (step.kind === 'propose_join' || step.kind === 'propose_branch_merge') {
-              const deps = step.dependsOn.map((d) => d.trim()).filter(Boolean);
-              if (deps.length === 0 || deps.some((d) => d !== anchorId && !downstreamTempIds.has(d))) {
-                continue;
-              }
-              if (step.kind === 'propose_branch_merge') {
-                const trimmedTemp = step.tempId?.trim();
-                if (trimmedTemp && trimmedTemp !== anchorId) {
-                  downstreamTempIds.add(trimmedTemp);
-                }
-              }
-            }
-          }
-        }
-
-        filteredSteps.push(step);
-      }
-      return {
-        summary: parsed['summary'],
-        steps: filteredSteps,
-      };
-    } catch {
-      // Try next JSON candidate
-    }
-  }
-
-  return {
-    summary: rawText.trim().slice(0, 200) || 'Assistant response',
-    steps: [{ kind: 'reply', markdown: rawText }],
-  };
+  return analyzePlanProposal(rawText, opts).proposal;
 }
 
 interface SessionContextDigest {
@@ -673,20 +1246,13 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       ...(ctx.scope.kind === 'workspace' ? { workspaceId: ctx.scope.workspaceId } : {}),
     });
 
-    const qaAsset = snap.assetsByKind.prompts.get('orchestrator-qa');
     if (!cfgRes.ok) {
-      return ok({
-        summary: cfgRes.error.message,
-        steps: [{ kind: 'reply', markdown: qaAsset?.content ?? cfgRes.error.message }],
-      });
+      return err(cfgRes.error);
     }
     const cfg = cfgRes.value;
     const driver = this.engines.get(cfg.engine);
     if (!driver) {
-      return ok({
-        summary: `No driver for ${cfg.engine}`,
-        steps: [{ kind: 'reply', markdown: qaAsset?.content ?? 'Platform Q&A asset missing.' }],
-      });
+      return err(makeError('ENGINE_NOT_FOUND', `未找到执行引擎 "${cfg.engine}"`));
     }
 
     const interactionMode = this.resolveInteractionMode(ctx);
@@ -704,8 +1270,23 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     // Plan canvas assistant conversations (plan_root & plan_node) are strictly read-only advisors/planners:
     // code modifications must ONLY execute inside confirmed Work branches, never directly from the chat bubble.
     const planReadOnlyPermission: PermissionPolicy = { mode: 'read_only' };
+    const hasWorkerAgent = snap.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID);
+    const hasValidFlow = snap.flows.some((f) => f.status === 'valid');
+    const isPlanNode = interactionMode === 'plan_node';
+    const env = snapshotToCompileEnv(
+      snap,
+      ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined,
+    );
 
     let prompt = originalPrompt;
+    let firstFailure:
+      | {
+          readonly rawResponse: string;
+          readonly error: string;
+          readonly issues: readonly ProposalValidationIssue[];
+        }
+      | undefined;
+
     for (let attempt = 0; ; attempt++) {
       let outcome: TurnOutcome;
       if (ctx.executeFormalTurn) {
@@ -746,66 +1327,74 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       }
 
       if (outcome.kind === 'failed') {
-        return ok({
-          summary: outcome.error.message,
-          steps: [{ kind: 'request_human', prompt: outcome.error.message }],
-        });
+        return err(
+          makeError(
+            outcome.error.code,
+            outcome.error.message,
+            firstFailure
+              ? {
+                  firstFailureRawResponse: firstFailure.rawResponse,
+                  firstFailureError: firstFailure.error,
+                  validationIssues: firstFailure.issues.map((iss) => ({
+                    ...(iss.stepIndex !== undefined ? { stepIndex: iss.stepIndex } : {}),
+                    ...(iss.field !== undefined ? { field: iss.field } : {}),
+                    reason: iss.reason,
+                  })),
+                  retryCount: attempt,
+                }
+              : outcome.error.details,
+          ),
+        );
       }
       if (outcome.kind === 'aborted') {
-        return ok({ summary: 'Aborted', steps: [] });
-      }
-
-      const isPlanNode = interactionMode === 'plan_node';
-      const env = snapshotToCompileEnv(
-        snap,
-        ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined,
-      );
-      const parsed = parsePlanProposal(outcome.finalText, {
-        templates: env.templates,
-        branchAssist: mergedSettings.branchAssist,
-        joinAssist: mergedSettings.joinAssist,
-        topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
-        interactionMode,
-        ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
-      });
-
-      if (interactionMode !== 'chat') {
-        const issue =
-          checkProposal(outcome.finalText, parsed, () => env, ctx) ??
-          (attempt > 0 && !/"steps"\s*:/.test(outcome.finalText) ? '纠正回复缺少完整提案' : undefined);
-        if (issue) {
-          if (attempt >= 2 || signal.aborted)
-            return ok({
-              summary: '规划生成失败',
-              validationError: issue,
-              steps: [
-                {
-                  kind: 'reply',
-                  markdown:
-                    '规划生成失败，未创建任何节点。' +
-                    issue +
-                    '。请在本会话重新生成。\n\n原始回复\n\n' +
-                    outcome.finalText,
-                },
-              ],
-            });
-          prompt =
-            originalPrompt +
-            '\n上次规划校验失败：' +
-            issue +
-            '。请重新生成完整的单个 JSON 提案，步骤用 kind，合回用 dependsOn。上次输出：' +
-            outcome.finalText.slice(0, 12000);
-          continue;
+        if (signal.aborted) {
+          return err(makeError('NODE_ABORTED', '规划已中止'));
         }
-      }
-      if (parsed.steps.some((s) => s.kind === 'propose_branch')) {
-        const hasWorkerAgent = snap.agents.some(
-          (a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID,
+        return err(
+          makeError(
+            'NODE_INTERRUPTED',
+            '规划执行被意外中断，未生成任何节点',
+            firstFailure
+              ? {
+                  firstFailureRawResponse: firstFailure.rawResponse,
+                  firstFailureError: firstFailure.error,
+                  validationIssues: firstFailure.issues.map((iss) => ({
+                    ...(iss.stepIndex !== undefined ? { stepIndex: iss.stepIndex } : {}),
+                    ...(iss.field !== undefined ? { field: iss.field } : {}),
+                    reason: iss.reason,
+                  })),
+                  retryCount: attempt,
+                }
+              : undefined,
+          ),
         );
-        const hasValidFlow = snap.flows.some((f) => f.status === 'valid');
-        if (!hasWorkerAgent && !hasValidFlow) {
-          const keptReplies = parsed.steps
+      }
+
+      if (interactionMode === 'chat') {
+        return ok({
+          summary: outcome.finalText.trim().slice(0, 200) || 'Assistant response',
+          steps: [{ kind: 'reply', markdown: outcome.finalText }],
+        });
+      }
+
+      // If no worker agents or flows exist in workspace, guide user to studio-guide immediately
+      // when the model attempts to propose branches (retrying cannot conjure worker agents).
+      if (!hasWorkerAgent && !hasValidFlow) {
+        const preParse = parsePlanProposal(outcome.finalText, {
+          templates: env.templates,
+          branchAssist: mergedSettings.branchAssist,
+          joinAssist: mergedSettings.joinAssist,
+          topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
+          interactionMode,
+          ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
+        });
+        const attemptedBranch =
+          preParse.steps.some((s) => s.kind === 'propose_branch') ||
+          /"(?:kind|action)"\s*:\s*"propose_branch"/.test(outcome.finalText);
+        if (attemptedBranch) {
+          const keptReplies = preParse.steps
             .filter((s): s is Extract<AssistantStep, { readonly kind: 'reply' }> => s.kind === 'reply')
+            .filter((s) => !preParse.validationError || !s.markdown.startsWith('规划生成失败'))
             .map((s) => s.markdown.trim())
             .filter(Boolean);
           const guideNotice =
@@ -821,95 +1410,84 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             ],
           });
         }
-
-        const sanitizedSteps = parsed.steps.map((s) => {
-          if (
-            s.kind === 'propose_branch' &&
-            (s.agentId === ASSISTANT_AGENT_ID || s.agentId === STUDIO_GUIDE_AGENT_ID)
-          ) {
-            const { agentId: _dropped, ...rest } = s;
-            return rest;
-          }
-          return s;
-        });
-        return ok({ ...parsed, steps: sanitizedSteps });
       }
 
-      return ok(parsed);
+      const analysis = analyzePlanProposal(outcome.finalText, {
+        templates: env.templates,
+        env,
+        scope: ctx.scope,
+        ...(ctx.nodesSummary ? { nodesSummary: ctx.nodesSummary } : {}),
+        ...(ctx.rootNodeId ? { rootNodeId: ctx.rootNodeId } : {}),
+        branchAssist: mergedSettings.branchAssist,
+        joinAssist: mergedSettings.joinAssist,
+        topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
+        interactionMode,
+        ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
+        isRetry: attempt > 0,
+      });
+
+      if (analysis.kind === 'plain_reply' || analysis.kind === 'valid_proposal') {
+        return ok(analysis.proposal);
+      }
+
+      if (!firstFailure) {
+        firstFailure = {
+          rawResponse: outcome.finalText,
+          error: analysis.validationError,
+          issues: analysis.issues,
+        };
+      }
+
+      if (attempt >= 2 || signal.aborted) {
+        const diffInitial =
+          firstFailure.rawResponse !== outcome.finalText
+            ? `\n\n首次失败原因：${firstFailure.error}\n\n首次原始回复：\n\n${firstFailure.rawResponse}\n\n末次纠错回复：\n\n${outcome.finalText}`
+            : `\n\n原始回复：\n\n${outcome.finalText}`;
+        return ok({
+          summary: '规划生成失败',
+          validationError: analysis.validationError,
+          validationIssues: analysis.issues,
+          rawResponse: outcome.finalText,
+          firstFailureRawResponse: firstFailure.rawResponse,
+          firstFailureError: firstFailure.error,
+          retryCount: attempt,
+          steps: [
+            {
+              kind: 'reply',
+              markdown: `规划生成失败，未创建任何节点。${analysis.validationError}。请在本会话重新生成。${diffInitial}`,
+            },
+          ],
+        });
+      }
+
+      prompt =
+        originalPrompt +
+        `\n上次规划校验失败：${analysis.validationError}。` +
+        '请严格修复上述错误并重新输出完整的单个 JSON 提案（步骤用 kind 禁 action，合回/汇合用 dependsOn 禁 sourceNodeId，nodeKind 为 work/run，agentId/flowId 按名册四选一且禁用 studio-guide/__assistant__）。' +
+        `上次输出：${outcome.finalText.slice(0, 12000)}`;
     }
   }
 }
 
 export function checkProposal(
   text: string,
-  proposal: PlanProposal,
+  _proposal: PlanProposal,
   env: () => CompileEnv,
   ctx?: AssistantContext,
 ): string | undefined {
-  if (
-    !/"steps"\s*:/.test(text) ||
-    (!/"summary"\s*:/.test(text) && !/"(?:kind|action)"\s*:\s*"propose_/.test(text))
-  )
-    return;
-  for (const candidate of extractJsonCandidates(text)) {
-    let data: unknown;
-    try {
-      data = JSON.parse(candidate);
-    } catch {
-      continue;
-    }
-    if (!isRecord(data) || !Array.isArray(data['steps']) || typeof data['summary'] !== 'string') continue;
-    if (!data['steps'].length) return '步骤为空';
-    const ids = new Set<string>();
-    const known = new Set(ctx?.nodesSummary?.map((n) => n.id) ?? []);
-    if (ctx?.rootNodeId) known.add(ctx.rootNodeId);
-    if (ctx?.anchorNode) known.add(ctx.anchorNode.id);
-    for (const [i, item] of data['steps'].entries()) {
-      const s = normalizeStep(item);
-      const prefix = `第${i + 1}步：`;
-      if (isRecord(s) && s['deriveFlow'] !== undefined && proposal.steps[i]?.kind === 'reply')
-        return `${prefix}无法派生临时流程`;
-      if (!isValidAssistantStep(s)) return `${prefix}请检查 kind、必填字段和合回依赖`;
-      if (
-        s.kind === 'propose_branch' &&
-        s.workspaceId &&
-        ctx?.scope.kind === 'workspace' &&
-        s.workspaceId !== ctx.scope.workspaceId
-      )
-        return `${prefix}工作区超出当前范围`;
-      if (
-        s.kind === 'propose_branch' &&
-        s.flowId &&
-        (!Object.hasOwn(env().templates ?? {}, s.flowId) || s.nodeKind === 'run')
-      )
-        return `${prefix}轻度流不可用，请核对名册`;
-      const deps =
-        s.kind === 'propose_branch_merge' || s.kind === 'propose_join'
-          ? s.dependsOn
-          : 'parentNodeId' in s && s.parentNodeId
-            ? [s.parentNodeId]
-            : [];
-      if ((s.kind === 'propose_branch_merge' || s.kind === 'propose_join') && !deps.length)
-        return `${prefix}缺少依赖`;
-      if (ctx?.nodesSummary && deps.some((id) => typeof id !== 'string' || (!known.has(id) && !ids.has(id))))
-        return `${prefix}依赖不存在或尚未创建`;
-      if ('tempId' in s && s.tempId !== undefined) {
-        if (!s.tempId.trim() || s.tempId !== s.tempId.trim() || known.has(s.tempId))
-          return `${prefix}无效的临时编号`;
-        if (ids.has(s.tempId.trim())) return `${prefix}临时编号重复`;
-        ids.add(s.tempId.trim());
-      }
-      const applied = proposal.steps[i];
-      if (applied?.kind === 'propose_branch' && applied.inlineFlow !== undefined) {
-        const s = applied;
-        if (s.nodeKind === 'run' || s.agentId || s.flowId || s.workspaceId || s.nodeId)
-          return `${prefix}临时流程只能单独绑定本地工作节点`;
-        const reason = validateTaskFlow(applied.inlineFlow, env());
-        if (reason) return prefix + reason;
-      }
-    }
-    if (proposal.steps.length !== data['steps'].length) return '包含越界依赖、被禁用或无法识别的步骤';
-    return;
-  }
-  return '提案 JSON 格式不完整';
+  const resolvedEnv = env();
+  const isPlanNode = ctx?.interactionMode === 'plan_node' || Boolean(ctx?.anchorNode);
+  const analysis = analyzePlanProposal(text, {
+    templates: resolvedEnv.templates,
+    env: resolvedEnv,
+    ...(ctx?.scope ? { scope: ctx.scope } : {}),
+    ...(ctx?.nodesSummary ? { nodesSummary: ctx.nodesSummary } : {}),
+    ...(ctx?.rootNodeId ? { rootNodeId: ctx.rootNodeId } : {}),
+    ...(ctx?.branchAssist ? { branchAssist: ctx.branchAssist } : {}),
+    ...(ctx?.joinAssist ? { joinAssist: ctx.joinAssist } : {}),
+    topologyEditAssist: isPlanNode ? 'off' : (ctx?.topologyEditAssist ?? 'off'),
+    ...(ctx?.interactionMode ? { interactionMode: ctx.interactionMode } : {}),
+    ...(ctx?.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
+  });
+  return analysis.kind === 'invalid_proposal' ? analysis.validationError : undefined;
 }

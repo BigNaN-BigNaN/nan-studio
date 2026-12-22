@@ -496,6 +496,28 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(gitNodeRes.systemPrompt).toContain('plan/mxsigvng');
     expect(gitNodeRes.systemPrompt).toContain('target_direct');
     expect(gitNodeRes.systemPrompt).toContain('修复弹窗遮挡');
+
+    // 6. planner task node injects planner-specific guidance and full schema contract
+    const plannerFacet = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'ws-ov' },
+      interactionMode: 'plan_node',
+      anchorNode: {
+        id: 'planner_1',
+        kind: 'planner',
+        title: '规划任务',
+        status: 'running',
+        draft: false,
+        goal: '拆解核心与前端子任务',
+      },
+    });
+    const plannerNodeRes = assembleAssistantPrompt({
+      planId: 'c-ov',
+      workTypeId: 'code-feature',
+      snapshot: plannerFacet,
+      configSnapshot: snap,
+    });
+    expect(plannerNodeRes.systemPrompt).toContain('规划任务节点');
+    expect(plannerNodeRes.systemPrompt).toContain('planner_1');
   });
 
   it('formats lightweight read-only git summary and injects it into plan_root workspaceContext', () => {

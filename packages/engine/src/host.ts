@@ -70,9 +70,11 @@ import type {
   PlanCommand,
   PlanId,
   PlanNodeId,
+  PlanProposal,
   PlanSource,
   PlanState,
   PlanSummary,
+  ProposalValidationIssue,
   RequestId,
   ResolvedResourceLockSpec,
   Result,
@@ -3808,10 +3810,44 @@ export class AggregateHost {
             this.assistantPlannerAbortControllers.delete(targetAssistantRunId);
           }
         }
-        if (res.ok && !ac.signal.aborted) {
+        if (!ac.signal.aborted) {
+          let proposal: PlanProposal;
+          if (res.ok) {
+            proposal = res.value;
+          } else {
+            const details = res.error.details as Record<string, unknown> | undefined;
+            const validationIssues = Array.isArray(details?.['validationIssues'])
+              ? (details['validationIssues'] as readonly ProposalValidationIssue[])
+              : [{ reason: res.error.message }];
+            const rawResponse =
+              typeof details?.['rawResponse'] === 'string' ? details['rawResponse'] : undefined;
+            const firstFailureRawResponse =
+              typeof details?.['firstFailureRawResponse'] === 'string'
+                ? details['firstFailureRawResponse']
+                : undefined;
+            const firstFailureError =
+              typeof details?.['firstFailureError'] === 'string' ? details['firstFailureError'] : undefined;
+            const retryCount =
+              typeof details?.['retryCount'] === 'number' ? details['retryCount'] : undefined;
+            proposal = {
+              summary: '规划生成失败',
+              validationError: res.error.message,
+              validationIssues,
+              ...(rawResponse !== undefined ? { rawResponse } : {}),
+              ...(firstFailureRawResponse !== undefined ? { firstFailureRawResponse } : {}),
+              ...(firstFailureError !== undefined ? { firstFailureError } : {}),
+              ...(retryCount !== undefined ? { retryCount } : {}),
+              steps: [
+                {
+                  kind: 'reply',
+                  markdown: `规划生成失败，未创建任何节点。${res.error.message}`,
+                },
+              ],
+            };
+          }
           await mb.enqueueSignal({
             type: 'planner.proposed',
-            proposal: res.value,
+            proposal,
             ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
           });
         }

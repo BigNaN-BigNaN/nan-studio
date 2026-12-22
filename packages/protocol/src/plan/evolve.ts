@@ -753,6 +753,7 @@ export function evolvePlan(
                     ? undefined
                     : n.mergeErrorSummary;
             const {
+              deliverySummary: _dropDeliverySummary,
               mergeResolveRunId: _dropRunId,
               mergeErrorSummary: _dropErr,
               lockWaitBucket: _dropLockWaitB,
@@ -760,6 +761,8 @@ export function evolvePlan(
               lockHolderSummary: _dropLockHolder,
               ...restNode
             } = n;
+            const nextDeliverySummary =
+              p.deliverySummary === null ? undefined : (p.deliverySummary ?? n.deliverySummary);
             const nextLockWaitBucket =
               p.lockWaitBucket === null ? undefined : (p.lockWaitBucket ?? n.lockWaitBucket);
             const nextLockQueuePosition =
@@ -770,7 +773,7 @@ export function evolvePlan(
               ...restNode,
               draft: false,
               status,
-              ...(p.deliverySummary !== undefined ? { deliverySummary: p.deliverySummary } : {}),
+              ...(nextDeliverySummary !== undefined ? { deliverySummary: nextDeliverySummary } : {}),
               ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
               ...(p.mergeStatus !== undefined ? { mergeStatus: p.mergeStatus } : {}),
               ...(p.mergedAtMs !== undefined ? { mergedAtMs: p.mergedAtMs } : {}),

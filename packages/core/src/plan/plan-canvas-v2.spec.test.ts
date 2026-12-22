@@ -215,6 +215,71 @@ describe('planDecider Canvas v2 interactions', () => {
     expect(runNode?.draft).toBe(true);
     expect(mergeNode?.draft).toBe(true);
     expect(proposed.effects).toHaveLength(0);
+
+    // Failed proposal marks planner node failed, and retrying via assistant.chat resets it to running
+    const failedPlanner = step(
+      { ...base, branchAssist: 'propose' },
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: base.id,
+          detached: true,
+          kind: 'planner',
+          title: '独立规划任务',
+          goal: '拆解独立需求',
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const detachedPlanner = failedPlanner.state.nodes.find((n) => n.kind === 'planner')!;
+    const afterFail = step(
+      failedPlanner.state,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: detachedPlanner.id,
+          proposal: {
+            summary: '规划生成失败',
+            validationError: '第1步（dependsOn）：缺少依赖',
+            validationIssues: [{ stepIndex: 0, field: 'dependsOn', reason: '缺少依赖' }],
+            steps: [{ kind: 'reply', markdown: '规划失败，未创建任何节点。第1步（dependsOn）：缺少依赖' }],
+          },
+        },
+      },
+      ctx,
+    );
+    const syncedFailed = afterFail.state.nodes.find((n) => n.id === detachedPlanner.id)!;
+    expect(syncedFailed.status).toBe('failed');
+    expect(syncedFailed.deliverySummary).toBe('第1步（dependsOn）：缺少依赖');
+    expect(afterFail.state.timeline.some((e) => e.kind === 'decision')).toBe(false);
+
+    const retried = step(
+      afterFail.state,
+      {
+        source: 'command',
+        command: {
+          type: 'assistant.chat',
+          planId: base.id,
+          anchorNodeId: detachedPlanner.id,
+          text: '拆解独立需求',
+        },
+      },
+      ctx,
+    );
+    const syncedRunning = retried.state.nodes.find((n) => n.id === detachedPlanner.id)!;
+    expect(syncedRunning.status).toBe('running');
+    expect(syncedRunning.deliverySummary).toBeUndefined();
+    expect(retried.effects).toEqual([
+      expect.objectContaining({
+        kind: 'run_planner',
+        planId: base.id,
+        anchorNodeId: detachedPlanner.id,
+        prompt: '拆解独立需求',
+      }),
+    ]);
   });
 
   it('[PLAN-C03] supports detached rootless nodes and persists sourceRefs', () => {
