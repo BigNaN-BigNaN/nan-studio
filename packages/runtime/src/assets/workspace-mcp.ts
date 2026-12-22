@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { WorkspaceMcpRequest, WorkspaceMcpResult, WorkspaceMcpRow } from '@nan-studio/protocol';
@@ -6,6 +7,16 @@ import which from 'which';
 import { applyCodexStatus, codexStatus } from './mcp-codex.js';
 import { commit, type Dict, decode, dict, fail, get, patchJson, patchToml, raw } from './mcp-files.js';
 import { diagnose, runMcp, serviceName } from './mcp-native.js';
+
+function hasEntry(path: string): boolean {
+  return existsSync(path) || !!lstatSync(path, { throwIfNoEntry: false });
+}
+function pickPath(candidates: readonly [string, ...string[]]): string {
+  return candidates.find(hasEntry) ?? candidates[0];
+}
+function errorMessage(err: unknown): string {
+  return err instanceof Error && err.name === 'McpError' ? err.message : '配置解析失败，请检查原文件';
+}
 
 function names(value: unknown): string[] {
   if (value === undefined) return [];
@@ -37,7 +48,7 @@ export async function workspaceMcp(
   const userPath = codex
     ? join((home === homedir() && process.env['CODEX_HOME']) || join(home, '.codex'), 'config.toml')
     : buddy
-      ? join(home, '.codebuddy', '.mcp.json')
+      ? pickPath([join(home, '.codebuddy', 'mcp.json'), join(home, '.codebuddy', '.mcp.json')])
       : cursor
         ? join(home, '.cursor', 'mcp.json')
         : join(home, '.gemini', 'config', 'mcp_config.json');
@@ -46,40 +57,72 @@ export async function workspaceMcp(
     : codex
       ? join(ws, '.codex', 'config.toml')
       : buddy
-        ? join(ws, '.mcp.json')
+        ? pickPath([
+            join(ws, '.mcp.json'),
+            join(ws, '.codebuddy', 'mcp.json'),
+            join(ws, '.codebuddy', '.mcp.json'),
+          ])
         : join(ws, '.cursor', 'mcp.json');
-  const u = raw(userPath),
-    w = workspacePath ? raw(workspacePath) : '';
-  const user = decode(u, codex),
-    project = decode(w, codex);
+  const u = raw(userPath);
+  const user = decode(u, codex);
   const key = codex ? 'mcp_servers' : 'mcpServers';
-  const users = dict(user[key]),
-    projects = dict(project[key]);
-  const extra = cursor
-    ? raw(
-        join(
-          home,
-          '.cursor',
-          'projects',
-          resolve(ws).replace(/[:]/g, '').replace(/[\\/]/g, '-'),
-          'mcp-disabled.json',
-        ),
-      )
-    : buddy
-      ? raw(join(home, '.codebuddy.json'))
-      : '';
-  const cursorOff = cursor && extra ? names(JSON.parse(extra)) : [];
-  const locals = buddy ? dict(decode(extra)['projects']) : {};
-  const localKey = Object.keys(locals).find((k) =>
-    process.platform === 'win32' ? k.toLowerCase() === resolve(ws).toLowerCase() : k === resolve(ws),
-  );
-  const local = localKey ? dict(locals[localKey]) : {};
-  const privateMap = dict(local['mcpServers']);
+  const users = dict(user[key]);
   const userOff = names(user['disabledMcpServers']);
-  const projectOff = names(project['disabledMcpServers']);
-  const localOff = names(local['disabledMcpServers']);
+
+  let w = '';
+  let projects: Dict = {};
+  let projectOff: string[] = [];
+  let workspaceConfigError = '';
+  if (workspacePath) {
+    try {
+      w = raw(workspacePath);
+      const project = decode(w, codex);
+      projects = dict(project[key]);
+      projectOff = names(project['disabledMcpServers']);
+    } catch (err) {
+      w = '';
+      projects = {};
+      projectOff = [];
+      workspaceConfigError = errorMessage(err);
+    }
+  }
+
+  let extra = '';
+  let cursorOff: string[] = [];
+  let privateMap: Dict = {};
+  let localOff: string[] = [];
+  let extraError = '';
+  if (cursor || buddy) {
+    try {
+      extra = cursor
+        ? raw(
+            join(
+              home,
+              '.cursor',
+              'projects',
+              resolve(ws).replace(/[:]/g, '').replace(/[\\/]/g, '-'),
+              'mcp-disabled.json',
+            ),
+          )
+        : raw(join(home, '.codebuddy.json'));
+      cursorOff = cursor && extra.trim() ? names(JSON.parse(extra)) : [];
+      const locals = buddy ? dict(decode(extra)['projects']) : {};
+      const localKey = Object.keys(locals).find((k) =>
+        process.platform === 'win32' ? k.toLowerCase() === resolve(ws).toLowerCase() : k === resolve(ws),
+      );
+      const local = localKey ? dict(locals[localKey]) : {};
+      privateMap = dict(local['mcpServers']);
+      localOff = names(local['disabledMcpServers']);
+    } catch (err) {
+      extra = '';
+      cursorOff = [];
+      privateMap = {};
+      localOff = [];
+      extraError = errorMessage(err);
+    }
+  }
   const revision = createHash('sha256')
-    .update(JSON.stringify([ws, engine, u, w, extra]))
+    .update(JSON.stringify([ws, engine, u, w, extra, workspaceConfigError, extraError]))
     .digest('hex');
   const bin = which.sync(cursor ? 'cursor-agent' : engine, { nothrow: true });
   const rows: WorkspaceMcpRow[] = [];
@@ -109,13 +152,17 @@ export async function workspaceMcp(
       blocked: cursorOff.includes(id) || localOff.includes(id) || projectOff.includes(id),
     });
   }
-  let warning = codex
+  const baseWarning = codex
     ? '仅受信任项目加载工作区配置。检测时由 Codex 查询授权与服务工具。'
     : agy
       ? '仅管理用户配置，修改会影响所有工作区。'
       : buddy
         ? '项目私有配置优先。开关对应配置中的禁用列表，CLI 健康检查可能仍连接禁用项。'
         : '项目授权和禁用由 Cursor 管理，启用会同时批准服务。';
+  const readErrors = [workspaceConfigError, extraError].filter(Boolean);
+  let warning = readErrors.length
+    ? `工作区配置读取失败（${readErrors.join('；')}），已保留用户级配置。${baseWarning}`
+    : baseWarning;
   const result = () => ({ rows, userPath, workspacePath, installed: !!bin, revision, warning });
   if (action === 'read') return result();
   if (q.revision !== revision) fail('配置已变化，请刷新后重试');
@@ -171,6 +218,7 @@ export async function workspaceMcp(
   const path = global ? userPath : workspacePath;
   if (!path || (!global && resolve(path).toLowerCase() === resolve(userPath).toLowerCase()))
     fail('当前目录无法独立写入工作区配置');
+  if (!global && workspaceConfigError) fail(workspaceConfigError);
   const source = global ? u : w;
   const map = global ? users : projects;
   const existing = get(map, name);

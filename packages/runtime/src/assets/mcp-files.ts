@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { applyEdits, parse as json, modify, type ParseError } from 'jsonc-parser';
 import { parse, stringify } from 'smol-toml';
@@ -28,11 +28,25 @@ export function dict(v: unknown): Dict {
 export function get(o: Dict, k: string) {
   return Object.hasOwn(o, k) ? o[k] : undefined;
 }
+function resolveConfigDir(dir: string): string | undefined {
+  const dirLstat = lstatSync(dir, { throwIfNoEntry: false });
+  if (!dirLstat) return undefined;
+  // Allow valid directory links (including Windows NTFS junctions), reject dangling links or non-directories.
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    fail(dirLstat.isSymbolicLink() ? '不支持无效的链接目录' : '配置目录异常');
+  }
+  return realpathSync(dir);
+}
 export function raw(path: string) {
-  if (lstatSync(dirname(path), { throwIfNoEntry: false })?.isSymbolicLink()) fail('不支持链接目录');
-  if (!existsSync(path)) return '';
-  if (lstatSync(path).isSymbolicLink() || statSync(path).size > 4194304) fail('不支持符号链接或超大配置文件');
-  return readFileSync(path, 'utf8');
+  const realDir = resolveConfigDir(dirname(path));
+  if (!realDir) return '';
+  const target = join(realDir, basename(path));
+  const fileLstat = lstatSync(target, { throwIfNoEntry: false });
+  if (!fileLstat) return '';
+  if (fileLstat.isSymbolicLink()) fail('不支持符号链接或超大配置文件');
+  const fileStat = statSync(target, { throwIfNoEntry: false });
+  if (!fileStat?.isFile() || fileStat.size > 4194304) fail('不支持符号链接或超大配置文件');
+  return readFileSync(target, 'utf8');
 }
 export function decode(s: string, toml = false) {
   if (!s.trim()) return {};
@@ -76,12 +90,17 @@ export function patchToml(s: string, name: string, entry: Dict | undefined) {
 }
 export function commit(path: string, before: string, after: string) {
   const parent = dirname(path);
+  const parentLstat = lstatSync(parent, { throwIfNoEntry: false });
+  if (parentLstat && !statSync(parent, { throwIfNoEntry: false })?.isDirectory()) {
+    fail('路径异常或内容已变化，请刷新');
+  }
   mkdirSync(parent, { recursive: true });
-  if (lstatSync(parent).isSymbolicLink() || raw(path) !== before) fail('路径异常或内容已变化，请刷新');
-  const tmp = `${path}.${randomUUID()}.tmp`;
+  const target = join(realpathSync(parent), basename(path));
+  if (raw(target) !== before) fail('路径异常或内容已变化，请刷新');
+  const tmp = `${target}.${randomUUID()}.tmp`;
   try {
     writeFileSync(tmp, after, { flag: 'wx', mode: 0o600 });
-    renameSync(tmp, path);
+    renameSync(tmp, target);
   } finally {
     rmSync(tmp, { force: true });
   }
