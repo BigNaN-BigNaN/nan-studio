@@ -4,6 +4,7 @@ export * from './assets/assistant-prompt-assembler.js';
 export * from './assets/cli-sync.js';
 export * from './assets/prompt-assembler.js';
 export * from './assistant/planner.js';
+export * from './channels/dev-lock.js';
 export * from './channels/home.js';
 export * from './clock.js';
 export * from './config/builtin-defaults.js';

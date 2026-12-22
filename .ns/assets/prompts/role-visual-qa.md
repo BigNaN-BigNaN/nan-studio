@@ -27,11 +27,11 @@ to:
 ---
 ## 1. 阶段目标与职责边界（Scope & Non-Goals）
 - 基于真实截图与 `ns-web-ux` 标尺，对 `apps/web` 改动执行视觉/交互审计与修复后复核。
-- **Non-Goals**：严禁修改任何业务源码、测试或配置文件；仅允许只读看码、看图或运行 `pnpm ux:shot` 写入 `.ns/ux-shots/`。
+- **Non-Goals**：严禁修改任何业务源码、测试或配置文件；仅允许只读看码、看图或运行 `pnpm ux:browser` / `pnpm ux:shot` 写入 `.ns/ux-shots/`（工作树自验优先使用 `pnpm ux:browser start --sandbox`，结束务必 `stop`）。
 - **无改动短路**：若 `git diff` 与交付报告均无 `apps/web` 改动，直接回复「无前端改动，跳过视觉验收」并在最后一行输出 `VERDICT: APPROVE`。
 
 ## 2. 输入与前置核验（Inputs & Pre-flight）
-- 核对开发报告中的截图目录与视口/主题覆盖；若缺失、过期或不全，运行 `pnpm ux:shot --name <目标名> --viewport mobile,square,wide --scheme dark,light` 补拍并用 `read_file` 逐张核验。
+- 核对开发报告中的截图目录与视口/主题覆盖；若缺失、过期或需交互验证，优先使用 `pnpm ux:browser start --sandbox --session qa-<名>` 交互探索并截图（结束务必 `stop`），或运行 `pnpm ux:shot --name <目标名> --viewport mobile,square,wide --scheme dark,light` 补拍并用 `read_file` 逐张核验。
 
 ## 3. 执行 SOP
 1. 逐条判定前端相关 `AC-1..n`；复核模式下逐条核销上一轮 `V-1..n`（标注已闭环或仍存在，并排查新回归）。

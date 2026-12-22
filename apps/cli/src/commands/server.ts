@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FederatedRole } from '@nan-studio/protocol';
 import { asFederatedNodeId, err, makeError, ok } from '@nan-studio/protocol';
+import { acquireDevChannelFileLock, releaseDevChannelFileLock } from '@nan-studio/runtime';
 import { startStudioServer } from '@nan-studio/server';
 import { boolFlag, numFlag, type ParsedArgs, strFlag } from '../args.js';
 import { connectClient, type ResolvedTarget, startDetachedServerProcess } from '../connect.js';
@@ -87,23 +88,49 @@ export async function runServerCommand(
     const joinToken = strFlag(args, 'join-token');
     const hubUrl = strFlag(args, 'hub-url');
 
-    const res = await startDetachedServerProcess({
-      channel: target.channel,
-      homeDir: target.homeDir,
-      ...(port !== undefined ? { port } : {}),
-      ...(host ? { host } : {}),
-      ...(fedRaw !== undefined ? { federatedBind: fedRaw } : {}),
-      ...(roles ? { roles } : {}),
-      ...(nodeId ? { nodeId } : {}),
-      ...(joinToken ? { joinToken } : {}),
-      ...(hubUrl ? { hubUrl } : {}),
-    });
-    return emitResult(
-      'server.start',
-      res,
-      json,
-      (info) => `Started at http://${info.host}:${info.port} (pid=${info.pid})`,
-    );
+    let devLockToken: string | undefined;
+    if (target.channel === 'dev' && (port === undefined || port === 47220)) {
+      const lockRes = await acquireDevChannelFileLock({
+        homeDir: target.homeDir,
+        label: 'nan server start (dev)',
+        wait: false,
+      });
+      if (!lockRes.ok) {
+        return emitResult(
+          'server.start',
+          err(
+            makeError(
+              'INVALID_STATE_TRANSITION',
+              `开发环境 47220 独占锁已被占用（持有方：${lockRes.holder?.label ?? `PID ${lockRes.holder?.pid ?? '?'}`}），请等待其释放后重试。`,
+            ),
+          ),
+          json,
+        );
+      }
+      devLockToken = lockRes.record.token;
+    }
+
+    try {
+      const res = await startDetachedServerProcess({
+        channel: target.channel,
+        homeDir: target.homeDir,
+        ...(port !== undefined ? { port } : {}),
+        ...(host ? { host } : {}),
+        ...(fedRaw !== undefined ? { federatedBind: fedRaw } : {}),
+        ...(roles ? { roles } : {}),
+        ...(nodeId ? { nodeId } : {}),
+        ...(joinToken ? { joinToken } : {}),
+        ...(hubUrl ? { hubUrl } : {}),
+      });
+      return emitResult(
+        'server.start',
+        res,
+        json,
+        (info) => `Started at http://${info.host}:${info.port} (pid=${info.pid})`,
+      );
+    } finally {
+      if (devLockToken) releaseDevChannelFileLock(target.homeDir, devLockToken);
+    }
   }
 
   if (action === 'status') {
@@ -124,42 +151,92 @@ export async function runServerCommand(
   }
 
   if (action === 'stop') {
-    return emitResult(
-      'server.stop',
-      await postAdmin(target, '/api/admin/shutdown'),
-      json,
-      () => 'Server shutting down',
-    );
+    let devLockToken: string | undefined;
+    if (target.channel === 'dev') {
+      const lockRes = await acquireDevChannelFileLock({
+        homeDir: target.homeDir,
+        label: 'nan server stop (dev)',
+        wait: false,
+      });
+      if (!lockRes.ok) {
+        return emitResult(
+          'server.stop',
+          err(
+            makeError(
+              'INVALID_STATE_TRANSITION',
+              `开发环境 47220 独占锁已被占用（持有方：${lockRes.holder?.label ?? `PID ${lockRes.holder?.pid ?? '?'}`}），请等待其释放后重试。`,
+            ),
+          ),
+          json,
+        );
+      }
+      devLockToken = lockRes.record.token;
+    }
+    try {
+      return emitResult(
+        'server.stop',
+        await postAdmin(target, '/api/admin/shutdown'),
+        json,
+        () => 'Server shutting down',
+      );
+    } finally {
+      if (devLockToken) releaseDevChannelFileLock(target.homeDir, devLockToken);
+    }
   }
 
   if (action === 'restart') {
-    const when = boolFlag(args, 'idle') ? 'idle' : 'now';
-    const restartRes = await postAdmin(target, '/api/admin/restart', { when });
-    if (!restartRes.ok) {
-      return emitResult('server.restart', restartRes, json);
+    let devLockToken: string | undefined;
+    if (target.channel === 'dev') {
+      const lockRes = await acquireDevChannelFileLock({
+        homeDir: target.homeDir,
+        label: 'nan server restart (dev)',
+        wait: false,
+      });
+      if (!lockRes.ok) {
+        return emitResult(
+          'server.restart',
+          err(
+            makeError(
+              'INVALID_STATE_TRANSITION',
+              `开发环境 47220 独占锁已被占用（持有方：${lockRes.holder?.label ?? `PID ${lockRes.holder?.pid ?? '?'}`}），请等待其释放后重试。`,
+            ),
+          ),
+          json,
+        );
+      }
+      devLockToken = lockRes.record.token;
     }
-    const pending = Boolean((restartRes.value as { pending?: boolean } | null)?.pending);
-    if (pending) {
+    try {
+      const when = boolFlag(args, 'idle') ? 'idle' : 'now';
+      const restartRes = await postAdmin(target, '/api/admin/restart', { when });
+      if (!restartRes.ok) {
+        return emitResult('server.restart', restartRes, json);
+      }
+      const pending = Boolean((restartRes.value as { pending?: boolean } | null)?.pending);
+      if (pending) {
+        return emitResult(
+          'server.restart',
+          restartRes,
+          json,
+          () => 'Restart scheduled when current tasks become idle',
+        );
+      }
+      const started = await startDetachedServerProcess({
+        channel: target.channel,
+        homeDir: target.homeDir,
+        ...(target.serverInfo?.port !== undefined ? { port: target.serverInfo.port } : {}),
+        ...(target.serverInfo?.host ? { host: target.serverInfo.host } : {}),
+        ...(target.serverInfo?.pid !== undefined ? { successorOfPid: target.serverInfo.pid } : {}),
+      });
       return emitResult(
         'server.restart',
-        restartRes,
+        started,
         json,
-        () => 'Restart scheduled when current tasks become idle',
+        (info) => `Restarted at http://${info.host}:${info.port} (pid=${info.pid})`,
       );
+    } finally {
+      if (devLockToken) releaseDevChannelFileLock(target.homeDir, devLockToken);
     }
-    const started = await startDetachedServerProcess({
-      channel: target.channel,
-      homeDir: target.homeDir,
-      ...(target.serverInfo?.port !== undefined ? { port: target.serverInfo.port } : {}),
-      ...(target.serverInfo?.host ? { host: target.serverInfo.host } : {}),
-      ...(target.serverInfo?.pid !== undefined ? { successorOfPid: target.serverInfo.pid } : {}),
-    });
-    return emitResult(
-      'server.restart',
-      started,
-      json,
-      (info) => `Restarted at http://${info.host}:${info.port} (pid=${info.pid})`,
-    );
   }
 
   if (action === 'restart-cancel') {

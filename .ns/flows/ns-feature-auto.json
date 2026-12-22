@@ -88,7 +88,7 @@
         "kind": "agent",
         "agentRef": "ns-visual-qa",
         "prompt": {
-          "template": "请审查本次前端改动（无 `apps/web` 改动直接跳过并在末行输出 `VERDICT: APPROVE`），基于 `pnpm ux:shot` 真实截图逐条判定前端 AC 并输出问题清单 V-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+          "template": "请审查本次前端改动（无 `apps/web` 改动直接跳过并在末行输出 `VERDICT: APPROVE`），基于 `pnpm ux:browser start --sandbox`（结束务必 `stop`）或 `pnpm ux:shot` 真实截图逐条判定前端 AC 并输出问题清单 V-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
         }
       }
     },

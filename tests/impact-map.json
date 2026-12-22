@@ -71,11 +71,12 @@
       "specs": ["docs/specs/06-web-shell-and-auth.md", "docs/specs/07-channels-and-release.md"]
     },
     "cli": {
-      "sources": ["apps/cli/src/**"],
+      "sources": ["apps/cli/src/**", "scripts/ux-browser.ts"],
       "tests": [
         "tests/e2e/cli.e2e.test.ts",
         "tests/e2e/workflow.e2e.test.ts",
-        "tests/e2e/dogfood.e2e.test.ts"
+        "tests/e2e/dogfood.e2e.test.ts",
+        "tests/e2e/ux-browser.e2e.test.ts"
       ],
       "specs": ["docs/specs/01-workspace-and-assets.md", "docs/specs/07-channels-and-release.md"]
     },

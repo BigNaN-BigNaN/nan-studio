@@ -37,6 +37,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm check:boundaries && pnpm test:fast",
     "build:release": "tsx scripts/build-release.ts",
     "ux:shot": "tsx scripts/ux-shot.ts",
+    "ux:browser": "tsx scripts/ux-browser.ts",
     "git:commit": "tsx scripts/git-safe-commit.ts",
     "release:guard": "tsx scripts/release-publish.ts --guard",
     "release:preflight": "tsx scripts/release-preflight.ts",
