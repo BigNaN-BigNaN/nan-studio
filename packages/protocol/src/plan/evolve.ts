@@ -107,11 +107,12 @@ export function evolvePlan(
     case 'plan.branch_added': {
       const p = ev.payload;
       const waits = p.node.kind === 'wait' ? [...state.waits, p.node.waitArm] : state.waits;
+      const addedEdges: readonly PlanEdge[] = p.edges ?? (p.edge ? [p.edge] : []);
       return withPlanTiming(
         {
           ...state,
           nodes: [...state.nodes, p.node],
-          edges: [...state.edges, p.edge],
+          edges: [...state.edges, ...addedEdges],
           waits,
           timeline: [
             ...state.timeline,
@@ -129,17 +130,65 @@ export function evolvePlan(
       );
     }
 
+    case 'plan.edge_added': {
+      const p = ev.payload;
+      const exists = state.edges.some(
+        (e) => e.from === p.edge.from && e.to === p.edge.to && e.kind === p.edge.kind,
+      );
+      if (exists) {
+        return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
+      }
+      return {
+        ...state,
+        edges: [...state.edges, p.edge],
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'plan.edge_removed': {
+      const p = ev.payload;
+      const removed = state.edges.find((e) => e.id === p.edgeId);
+      const nextNodes =
+        removed?.kind === 'join'
+          ? state.nodes.map((n) =>
+              n.id === removed.to && n.kind === 'join'
+                ? { ...n, dependsOn: n.dependsOn.filter((d) => d !== removed.from) }
+                : n,
+            )
+          : state.nodes;
+      return {
+        ...state,
+        nodes: nextNodes,
+        edges: state.edges.filter((e) => e.id !== p.edgeId),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
     case 'plan.branch_patched': {
       const p = ev.payload;
       const target = state.nodes.find((n) => n.id === p.planNodeId);
       let nextEdges = state.edges;
       if (p.parentNodeId !== undefined && p.newParentEdgeId !== undefined && target) {
         const edgeKind: PlanEdge['kind'] =
-          target.kind === 'wait' ? 'wait' : target.kind === 'land' ? 'land' : 'branch';
+          target.kind === 'wait'
+            ? 'wait'
+            : target.kind === 'land'
+              ? 'land'
+              : target.kind === 'branch_fork' ||
+                  target.kind === 'branch_merge' ||
+                  target.kind === 'lock_acquire' ||
+                  target.kind === 'lock_release'
+                ? 'sys'
+                : 'branch';
         nextEdges = [
           ...state.edges.filter(
             (e) =>
-              !(e.to === p.planNodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land')),
+              !(
+                e.to === p.planNodeId &&
+                (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land' || e.kind === 'sys')
+              ),
           ),
           {
             id: p.newParentEdgeId,
@@ -187,6 +236,28 @@ export function evolvePlan(
               ...(p.releaseAfter !== undefined ? { releaseAfter: p.releaseAfter } : {}),
             };
           }
+          if (patched.kind === 'branch_fork') {
+            return {
+              ...patched,
+              ...(p.branchName !== undefined ? { branchName: p.branchName } : {}),
+              ...(p.baseBranch !== undefined ? { baseBranch: p.baseBranch } : {}),
+              ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+            };
+          }
+          if (patched.kind === 'branch_merge') {
+            return {
+              ...patched,
+              ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+              ...(p.landingStyle !== undefined ? { landingStyle: p.landingStyle } : {}),
+              ...(p.releaseAfter !== undefined ? { releaseAfter: p.releaseAfter } : {}),
+            };
+          }
+          if (patched.kind === 'lock_acquire' && p.lockIds !== undefined) {
+            return { ...patched, lockIds: p.lockIds };
+          }
+          if (patched.kind === 'lock_release' && p.lockIds !== undefined) {
+            return { ...patched, lockIds: p.lockIds };
+          }
           return patched;
         }),
         edges: nextEdges,
@@ -223,7 +294,13 @@ export function evolvePlan(
                 ...(p.runId !== undefined ? { runId: p.runId } : {}),
               };
             }
-            if (n.kind === 'land') {
+            if (n.kind === 'land' || n.kind === 'branch_fork' || n.kind === 'branch_merge') {
+              return { ...n, draft: false, status: 'pending' };
+            }
+            if (n.kind === 'lock_acquire' || n.kind === 'lock_release') {
+              return { ...n, draft: false, status: 'pending' };
+            }
+            if (n.kind === 'planner') {
               return { ...n, draft: false, status: 'pending' };
             }
             return { ...n, draft: false, status: 'waiting' };
@@ -448,7 +525,19 @@ export function evolvePlan(
           ...state,
           nodes: state.nodes.map((n) =>
             n.id === p.planNodeId
-              ? { ...n, draft: false, status: n.kind === 'work' ? 'running' : n.status }
+              ? {
+                  ...n,
+                  draft: false,
+                  status:
+                    n.kind === 'work' ||
+                    n.kind === 'run' ||
+                    n.kind === 'branch_fork' ||
+                    n.kind === 'branch_merge' ||
+                    n.kind === 'lock_acquire' ||
+                    n.kind === 'lock_release'
+                      ? 'running'
+                      : n.status,
+                }
               : n,
           ),
           edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
@@ -465,7 +554,7 @@ export function evolvePlan(
         {
           ...state,
           nodes: state.nodes.map((n) =>
-            n.id === p.planNodeId && n.kind === 'land'
+            n.id === p.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge')
               ? { ...n, draft: false, status: 'awaiting_approval' }
               : n,
           ),
@@ -490,7 +579,7 @@ export function evolvePlan(
       return {
         ...state,
         nodes: state.nodes.map((n) =>
-          n.id === p.planNodeId && n.kind === 'land'
+          n.id === p.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge')
             ? { ...n, preflight: p.report, targetBranch: n.targetBranch ?? p.report.targetBranch }
             : n,
         ),
@@ -505,7 +594,7 @@ export function evolvePlan(
         {
           ...state,
           nodes: state.nodes.map((n) =>
-            n.id === p.planNodeId && n.kind === 'land'
+            n.id === p.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge')
               ? {
                   ...n,
                   draft: false,
@@ -529,7 +618,7 @@ export function evolvePlan(
         {
           ...state,
           nodes: state.nodes.map((n) =>
-            n.id === p.planNodeId && n.kind === 'land'
+            n.id === p.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge')
               ? {
                   ...n,
                   draft: false,
@@ -537,6 +626,7 @@ export function evolvePlan(
                   targetBranch: p.targetBranch,
                   landedAtMs: now,
                   ...(p.landedCommit !== undefined ? { landedCommit: p.landedCommit } : {}),
+                  ...(n.kind === 'branch_merge' ? { mergeStatus: 'merged' as const } : {}),
                   deliverySummary: p.note ?? `已合入 ${p.targetBranch}`,
                 }
               : n,
@@ -563,7 +653,7 @@ export function evolvePlan(
         {
           ...state,
           nodes: state.nodes.map((n) => {
-            if (n.id !== p.planNodeId || n.kind !== 'land') return n;
+            if (n.id !== p.planNodeId || (n.kind !== 'land' && n.kind !== 'branch_merge')) return n;
             const nextPreflight =
               p.preflight ??
               (n.preflight
@@ -588,8 +678,16 @@ export function evolvePlan(
                   });
             return {
               ...n,
-              status: 'awaiting_approval',
+              status:
+                n.kind === 'branch_merge' && n.requiresApproval === false ? 'failed' : 'awaiting_approval',
               preflight: nextPreflight,
+              ...(n.kind === 'branch_merge'
+                ? {
+                    mergeStatus: p.conflictFiles?.length ? ('conflict' as const) : ('idle' as const),
+                    mergeErrorMessage: p.errorMessage,
+                    ...(p.conflictFiles !== undefined ? { mergeConflictFiles: p.conflictFiles } : {}),
+                  }
+                : {}),
             };
           }),
           timeline: [
@@ -619,7 +717,8 @@ export function evolvePlan(
           workIds: nextWorkIds,
           nodes: state.nodes.map((n) => {
             if (n.id !== p.planNodeId) return n;
-            const status = p.workStatus ? mapWorkStatusToPlanNodeStatus(p.workStatus) : n.status;
+            const status =
+              p.nodeStatus ?? (p.workStatus ? mapWorkStatusToPlanNodeStatus(p.workStatus) : n.status);
             const nextMergeConflictFiles =
               p.mergeConflictFiles !== undefined
                 ? p.mergeConflictFiles
@@ -646,7 +745,20 @@ export function evolvePlan(
                       p.mergeStatus === 'idle'
                     ? undefined
                     : n.mergeErrorSummary;
-            const { mergeResolveRunId: _dropRunId, mergeErrorSummary: _dropErr, ...restNode } = n;
+            const {
+              mergeResolveRunId: _dropRunId,
+              mergeErrorSummary: _dropErr,
+              lockWaitBucket: _dropLockWaitB,
+              lockQueuePosition: _dropLockQPos,
+              lockHolderSummary: _dropLockHolder,
+              ...restNode
+            } = n;
+            const nextLockWaitBucket =
+              p.lockWaitBucket === null ? undefined : (p.lockWaitBucket ?? n.lockWaitBucket);
+            const nextLockQueuePosition =
+              p.lockQueuePosition === null ? undefined : (p.lockQueuePosition ?? n.lockQueuePosition);
+            const nextLockHolderSummary =
+              p.lockHolderSummary === null ? undefined : (p.lockHolderSummary ?? n.lockHolderSummary);
             const base = {
               ...restNode,
               draft: false,
@@ -658,6 +770,9 @@ export function evolvePlan(
               ...(nextMergeConflictFiles !== undefined ? { mergeConflictFiles: nextMergeConflictFiles } : {}),
               ...(nextMergeResolveRunId !== undefined ? { mergeResolveRunId: nextMergeResolveRunId } : {}),
               ...(nextMergeErrorSummary !== undefined ? { mergeErrorSummary: nextMergeErrorSummary } : {}),
+              ...(nextLockWaitBucket !== undefined ? { lockWaitBucket: nextLockWaitBucket } : {}),
+              ...(nextLockQueuePosition !== undefined ? { lockQueuePosition: nextLockQueuePosition } : {}),
+              ...(nextLockHolderSummary !== undefined ? { lockHolderSummary: nextLockHolderSummary } : {}),
             };
             if (base.kind === 'work') {
               return {
@@ -666,6 +781,80 @@ export function evolvePlan(
                 ...(p.workStatus !== undefined ? { workStatus: p.workStatus } : {}),
                 ...(p.workTimingActive !== undefined ? { workTimingActive: p.workTimingActive } : {}),
                 ...(p.stepProgress !== undefined ? { stepProgress: p.stepProgress } : {}),
+              };
+            }
+            if (base.kind === 'run') {
+              return {
+                ...base,
+                ...(p.runId !== undefined ? { runId: p.runId } : {}),
+                ...(p.turnCount !== undefined ? { turnCount: p.turnCount } : {}),
+                ...(p.leaseId !== undefined ? { leaseId: p.leaseId } : {}),
+              };
+            }
+            if (base.kind === 'branch_fork') {
+              const { errorMessage: _dropForkErr, ...forkRest } = base;
+              const nextForkErr = p.errorMessage === null ? undefined : (p.errorMessage ?? base.errorMessage);
+              return {
+                ...forkRest,
+                ...(p.leaseId !== undefined ? { leaseId: p.leaseId } : {}),
+                ...(p.branchName !== undefined ? { branchName: p.branchName } : {}),
+                ...(p.baseBranch !== undefined ? { baseBranch: p.baseBranch } : {}),
+                ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+                ...(p.effectiveCwd !== undefined ? { effectiveCwd: p.effectiveCwd } : {}),
+                ...(nextForkErr !== undefined ? { errorMessage: nextForkErr } : {}),
+              };
+            }
+            if (base.kind === 'branch_merge') {
+              const { mergeErrorMessage: _dropMergeErr, ...mergeRest } = base;
+              const nextMergeErr =
+                p.errorMessage === null ? undefined : (p.errorMessage ?? base.mergeErrorMessage);
+              return {
+                ...mergeRest,
+                ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+                ...(p.sourceLeaseIds !== undefined ? { sourceLeaseIds: p.sourceLeaseIds } : {}),
+                ...(p.preflight !== undefined ? { preflight: p.preflight } : {}),
+                ...(p.landedCommit !== undefined ? { landedCommit: p.landedCommit } : {}),
+                ...(p.mergeStatus === 'merged' ? { landedAtMs: p.mergedAtMs ?? now } : {}),
+                ...(nextMergeErr !== undefined ? { mergeErrorMessage: nextMergeErr } : {}),
+              };
+            }
+            if (base.kind === 'lock_acquire') {
+              const {
+                waitingBucket: _dropWaitB,
+                queuePosition: _dropQPos,
+                holderSummary: _dropHolder,
+                errorMessage: _dropLockErr,
+                ...lockRest
+              } = base;
+              const nextWaitB =
+                p.waitingBucket === null ? undefined : (p.waitingBucket ?? base.waitingBucket);
+              const nextQPos = p.queuePosition === null ? undefined : (p.queuePosition ?? base.queuePosition);
+              const nextHolder =
+                p.holderSummary === null ? undefined : (p.holderSummary ?? base.holderSummary);
+              const nextLockErr = p.errorMessage === null ? undefined : (p.errorMessage ?? base.errorMessage);
+              return {
+                ...lockRest,
+                ...(p.acquiredBuckets !== undefined ? { acquiredBuckets: p.acquiredBuckets } : {}),
+                ...(p.released !== undefined ? { released: p.released } : {}),
+                ...(p.pendingRelease !== undefined ? { pendingRelease: p.pendingRelease } : {}),
+                ...(p.activeUserPaths !== undefined ? { activeUserPaths: p.activeUserPaths } : {}),
+                ...(p.lockGeneration !== undefined ? { lockGeneration: p.lockGeneration } : {}),
+                ...(p.revokedByForceRelease !== undefined
+                  ? { revokedByForceRelease: p.revokedByForceRelease }
+                  : {}),
+                ...(nextWaitB !== undefined ? { waitingBucket: nextWaitB } : {}),
+                ...(nextQPos !== undefined ? { queuePosition: nextQPos } : {}),
+                ...(nextHolder !== undefined ? { holderSummary: nextHolder } : {}),
+                ...(nextLockErr !== undefined ? { errorMessage: nextLockErr } : {}),
+              };
+            }
+            if (base.kind === 'lock_release') {
+              const { errorMessage: _dropRelErr, ...relRest } = base;
+              const nextRelErr = p.errorMessage === null ? undefined : (p.errorMessage ?? base.errorMessage);
+              return {
+                ...relRest,
+                ...(p.releasedBuckets !== undefined ? { releasedBuckets: p.releasedBuckets } : {}),
+                ...(nextRelErr !== undefined ? { errorMessage: nextRelErr } : {}),
               };
             }
             if (base.kind === 'join' && p.workId !== undefined) {

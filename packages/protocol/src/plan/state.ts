@@ -8,6 +8,7 @@ import {
   asRunId,
   type FederatedNodeId,
   type LeaseId,
+  type LockBucketId,
   type PlanEdgeId,
   type PlanId,
   type PlanNodeId,
@@ -75,7 +76,23 @@ export type PlanNodeProposal =
 export type PlanNodeMergeStatus =
   'idle' | 'queued' | 'merging' | 'conflict' | 'resolving' | 'resolved' | 'merged';
 
-export type PlanNodeKind = 'root' | 'work' | 'run' | 'wait' | 'join' | 'land';
+export type PlanNodeKind =
+  | 'root'
+  | 'work'
+  | 'run'
+  | 'planner'
+  | 'branch_fork'
+  | 'branch_merge'
+  | 'lock_acquire'
+  | 'lock_release'
+  | 'wait'
+  | 'join'
+  | 'land';
+
+export interface PlanNodeSourceRefs {
+  readonly nodeIds: readonly PlanNodeId[];
+  readonly stickyIds: readonly string[];
+}
 
 export type PlanNodeExecutionMode = 'inherit' | 'target_direct';
 
@@ -117,6 +134,12 @@ interface PlanNodeBase {
   readonly supersededBy?: PlanNodeId;
   readonly forkedFrom?: PlanNodeId;
   readonly pendingProposal?: PlanNodeProposal;
+  readonly sourceRefs?: PlanNodeSourceRefs;
+  readonly initialImages?: readonly Attachment[];
+  readonly requiredLocks?: readonly string[];
+  readonly lockWaitBucket?: LockBucketId;
+  readonly lockQueuePosition?: number;
+  readonly lockHolderSummary?: string;
 }
 
 export interface PendingFlowDraft {
@@ -142,6 +165,52 @@ export type PlanNode =
   | (PlanNodeBase & {
       readonly kind: 'run';
       readonly runId?: RunId;
+      readonly leaseId?: LeaseId;
+      readonly turnCount?: number;
+    })
+  | (PlanNodeBase & {
+      readonly kind: 'planner';
+    })
+  | (PlanNodeBase & {
+      readonly kind: 'branch_fork';
+      readonly leaseId?: LeaseId;
+      readonly branchName?: string;
+      readonly baseBranch?: string;
+      readonly targetBranch?: string;
+      readonly effectiveCwd?: string;
+      readonly errorMessage?: string;
+    })
+  | (PlanNodeBase & {
+      readonly kind: 'branch_merge';
+      readonly targetBranch?: string;
+      readonly sourceLeaseIds?: readonly LeaseId[];
+      readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
+      readonly releaseAfter?: boolean;
+      readonly requiresApproval?: boolean;
+      readonly preflight?: LandPreflightReport;
+      readonly landedCommit?: string;
+      readonly landedAtMs?: number;
+      readonly mergeErrorMessage?: string;
+    })
+  | (PlanNodeBase & {
+      readonly kind: 'lock_acquire';
+      readonly lockIds: readonly string[];
+      readonly acquiredBuckets?: readonly LockBucketId[];
+      readonly waitingBucket?: LockBucketId;
+      readonly queuePosition?: number;
+      readonly holderSummary?: string;
+      readonly released?: boolean;
+      readonly pendingRelease?: boolean;
+      readonly activeUserPaths?: readonly PlanNodeId[];
+      readonly lockGeneration?: number;
+      readonly revokedByForceRelease?: boolean;
+      readonly errorMessage?: string;
+    })
+  | (PlanNodeBase & {
+      readonly kind: 'lock_release';
+      readonly lockIds?: readonly string[];
+      readonly releasedBuckets?: readonly LockBucketId[];
+      readonly errorMessage?: string;
     })
   | (PlanNodeBase & {
       readonly kind: 'wait';
@@ -169,7 +238,7 @@ export interface PlanEdge {
   readonly id: PlanEdgeId;
   readonly from: PlanNodeId;
   readonly to: PlanNodeId;
-  readonly kind: 'branch' | 'wait' | 'join' | 'land';
+  readonly kind: 'branch' | 'wait' | 'join' | 'land' | 'input' | 'sys';
   readonly draft: boolean;
 }
 
@@ -282,12 +351,45 @@ export type AssistantStep =
       readonly tempId?: string;
       readonly title: string;
       readonly goal: string;
+      readonly nodeKind?: 'work' | 'run';
       readonly parentNodeId?: PlanNodeId;
       readonly agentId?: AgentId;
       readonly flowId?: string;
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;
       readonly workspaceId?: WorkspaceId;
+    }
+  | {
+      readonly kind: 'propose_branch_fork';
+      readonly tempId?: string;
+      readonly title?: string;
+      readonly branchName?: string;
+      readonly parentNodeId?: PlanNodeId;
+      readonly workspaceId?: WorkspaceId;
+    }
+  | {
+      readonly kind: 'propose_branch_merge';
+      readonly tempId?: string;
+      readonly title?: string;
+      readonly dependsOn: readonly PlanNodeId[];
+      readonly targetBranch?: string;
+      readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
+      readonly releaseAfter?: boolean;
+    }
+  | {
+      readonly kind: 'propose_lock_acquire';
+      readonly tempId?: string;
+      readonly title: string;
+      readonly lockIds: readonly string[];
+      readonly parentNodeId?: PlanNodeId;
+    }
+  | {
+      readonly kind: 'propose_lock_release';
+      readonly tempId?: string;
+      readonly title: string;
+      readonly lockIds?: readonly string[];
+      readonly parentNodeId?: PlanNodeId;
+      readonly dependsOn?: readonly PlanNodeId[];
     }
   | {
       readonly kind: 'propose_join';

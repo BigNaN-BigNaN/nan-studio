@@ -2,6 +2,7 @@ import type { Attachment, BlobRef } from '../kernel/blob.js';
 import type {
   AgentId,
   LeaseId,
+  LockBucketId,
   NodeId,
   PlanId,
   RequestId,
@@ -219,6 +220,13 @@ export interface PermissionRequest {
   readonly summary: string;
 }
 
+export interface RunLockWaitInfo {
+  readonly bucket: LockBucketId;
+  readonly lockId: string;
+  readonly queuePosition?: number;
+  readonly holderSummary?: string;
+}
+
 export type RunStatus = 'idle' | 'running' | 'awaiting_permission' | 'closed';
 
 export interface RunState {
@@ -235,6 +243,7 @@ export interface RunState {
   readonly activeTurnId: TurnId | null;
   readonly redirects: Readonly<Record<TurnId, RunId>>;
   readonly pendingPermission: PermissionRequest | null;
+  readonly lockWait?: RunLockWaitInfo | null;
   readonly lastSeq: number;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;

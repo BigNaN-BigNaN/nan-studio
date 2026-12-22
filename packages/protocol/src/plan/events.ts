@@ -5,6 +5,8 @@ import type { Attachment } from '../kernel/blob.js';
 import type {
   AgentId,
   FederatedNodeId,
+  LeaseId,
+  LockBucketId,
   PlanEdgeId,
   PlanId,
   PlanNodeId,
@@ -25,6 +27,7 @@ import type {
   PlanNodeExecutionMode,
   PlanNodeMergeStatus,
   PlanNodeProposal,
+  PlanNodeStatus,
   PlanProposal,
   TimelineEntry,
 } from './state.js';
@@ -52,8 +55,21 @@ export type PlanEvent =
       readonly type: 'plan.branch_added';
       readonly payload: {
         readonly node: PlanNode;
-        readonly edge: PlanEdge;
+        readonly edge?: PlanEdge;
+        readonly edges?: readonly PlanEdge[];
         readonly by: 'human' | 'assistant';
+      };
+    }
+  | {
+      readonly type: 'plan.edge_added';
+      readonly payload: {
+        readonly edge: PlanEdge;
+      };
+    }
+  | {
+      readonly type: 'plan.edge_removed';
+      readonly payload: {
+        readonly edgeId: PlanEdgeId;
       };
     }
   | {
@@ -72,9 +88,12 @@ export type PlanEvent =
         readonly blocks?: readonly PlanNodeId[];
         readonly parentNodeId?: PlanNodeId;
         readonly newParentEdgeId?: PlanEdgeId;
+        readonly branchName?: string;
+        readonly baseBranch?: string;
         readonly targetBranch?: string;
         readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
         readonly releaseAfter?: boolean;
+        readonly lockIds?: readonly string[];
       };
     }
   | {
@@ -217,6 +236,18 @@ export type PlanEvent =
         readonly workStatus?: WorkStatus;
         readonly workTimingActive?: boolean;
         readonly stepProgress?: string;
+        readonly runId?: RunId;
+        readonly turnCount?: number;
+        readonly nodeStatus?: PlanNodeStatus;
+        readonly leaseId?: LeaseId;
+        readonly sourceLeaseIds?: readonly LeaseId[];
+        readonly branchName?: string;
+        readonly baseBranch?: string;
+        readonly targetBranch?: string;
+        readonly effectiveCwd?: string;
+        readonly errorMessage?: string | null;
+        readonly landedCommit?: string;
+        readonly preflight?: LandPreflightReport;
         readonly deliverySummary?: string;
         readonly artifactRefs?: readonly ArtifactTransferRef[];
         readonly mergeStatus?: PlanNodeMergeStatus;
@@ -224,6 +255,19 @@ export type PlanEvent =
         readonly mergeConflictFiles?: readonly string[];
         readonly mergeResolveRunId?: RunId | null;
         readonly mergeErrorSummary?: string | null;
+        readonly acquiredBuckets?: readonly LockBucketId[];
+        readonly releasedBuckets?: readonly LockBucketId[];
+        readonly waitingBucket?: LockBucketId | null;
+        readonly queuePosition?: number | null;
+        readonly holderSummary?: string | null;
+        readonly released?: boolean;
+        readonly pendingRelease?: boolean;
+        readonly activeUserPaths?: readonly PlanNodeId[];
+        readonly lockGeneration?: number;
+        readonly revokedByForceRelease?: boolean;
+        readonly lockWaitBucket?: LockBucketId | null;
+        readonly lockQueuePosition?: number | null;
+        readonly lockHolderSummary?: string | null;
       };
     }
   | {

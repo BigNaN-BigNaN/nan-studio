@@ -97,6 +97,8 @@ export const dispatchCommandSchema = z
       'plan.create',
       'plan.branch_add',
       'plan.branch_patch',
+      'plan.edge_add',
+      'plan.edge_remove',
       'plan.branch_confirm',
       'plan.branch_remove',
       'plan.branch_fork_alternative',
@@ -118,6 +120,7 @@ export const dispatchCommandSchema = z
       'plan.resume',
       'plan.close',
       'plan.update_meta',
+      'plan.lock_release_manual',
       'assistant.chat',
       'assistant.reset',
     ]),
@@ -411,6 +414,41 @@ export const planCanvasSidecarStateSchema = z
     stickies: z.array(canvasStickyNoteSchema).readonly(),
     strokes: z.array(canvasInkStrokeSchema).readonly(),
     workOverrides: z.record(z.string().min(1), canvasWorkBoxOverrideSchema).readonly(),
+  })
+  .readonly();
+
+export const externalLockAcquireBodySchema = z
+  .object({
+    lockId: z.string().min(1),
+    workspaceId: z.string().min(1).optional(),
+    label: z.string().optional(),
+    pid: z.number().int().positive().optional(),
+    ttlMs: z.number().int().positive().optional(),
+    wait: z.boolean().optional(),
+    waitTimeoutMs: z.number().int().nonnegative().optional(),
+    leaseToken: z.string().min(1).optional(),
+  })
+  .readonly();
+
+export const externalLockHeartbeatBodySchema = z
+  .object({
+    bucket: z.string().min(1),
+    leaseToken: z.string().min(1),
+    ttlMs: z.number().int().positive().optional(),
+  })
+  .readonly();
+
+export const externalLockReleaseBodySchema = z
+  .object({
+    bucket: z.string().min(1).optional(),
+    leaseToken: z.string().min(1),
+  })
+  .readonly();
+
+export const forceReleaseLockBodySchema = z
+  .object({
+    bucket: z.string().min(1),
+    ownerKey: z.string().min(1),
   })
   .readonly();
 

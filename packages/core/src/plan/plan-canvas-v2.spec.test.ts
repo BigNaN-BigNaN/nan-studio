@@ -1,0 +1,511 @@
+import type { Attachment, IdKind, IdOf, PlanNode, PlanState } from '@nan-studio/protocol';
+import { asAgentId, asLeaseId, asPlanId, asPlanNodeId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
+import { describe, expect, it } from 'vitest';
+import type { DecideContext } from '../kernel/decider.js';
+import { type PlanInput, planDecider } from './decider.js';
+
+function makeCtx(): DecideContext {
+  let i = 0;
+  return {
+    nowMs: 10_000,
+    newId: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++i}` as IdOf<K>,
+  };
+}
+
+function step(state: PlanState, input: PlanInput, ctx: DecideContext) {
+  const res = planDecider.decide(state, input, ctx);
+  if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
+  let next = state;
+  const effects = [];
+  for (const ev of res.value) {
+    next = planDecider.evolve(next, ev);
+    effects.push(...planDecider.react(next, ev));
+  }
+  return { state: next, events: res.value, effects };
+}
+
+function createBasePlan(ctx: DecideContext): PlanState {
+  return step(
+    planDecider.initial,
+    {
+      source: 'command',
+      command: {
+        type: 'plan.create',
+        planId: asPlanId('plan_v2'),
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws_1') },
+        title: 'Canvas v2 Test Plan',
+        goal: 'Verify Plan Canvas v2 state machine',
+      },
+    },
+    ctx,
+  ).state;
+}
+
+describe('planDecider Canvas v2 interactions', () => {
+  it('[PLAN-C01] creates kind:run chat node, emits spawn_run, syncs turns/summary, and cascades downstream', () => {
+    const ctx = makeCtx();
+    const base = createBasePlan(ctx);
+    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
+    const sampleImg: Attachment = {
+      blob: { sha256: 'abc123', size: 12, mime: 'image/png' },
+      name: 'ui.png',
+    };
+
+    const addRun = step(
+      base,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: base.id,
+          parentNodeId: rootId,
+          kind: 'run',
+          title: '实现登录',
+          goal: '参考附件实现登录',
+          agentId: asAgentId('developer'),
+          images: [sampleImg],
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const runNode = addRun.state.nodes.find((n) => n.kind === 'run') as Extract<PlanNode, { kind: 'run' }>;
+    expect(runNode).toBeTruthy();
+    expect(runNode.status).toBe('pending');
+    expect(runNode.initialImages).toEqual([sampleImg]);
+    expect(addRun.effects).toEqual([
+      expect.objectContaining({
+        kind: 'spawn_run',
+        planNodeId: runNode.id,
+        agentId: 'developer',
+        images: [sampleImg],
+      }),
+    ]);
+
+    const addChild = step(
+      addRun.state,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: base.id,
+          parentNodeId: runNode.id,
+          kind: 'run',
+          title: '编写单测',
+          goal: '基于上游输出补单测',
+          agentId: asAgentId('developer'),
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const childRun = addChild.state.nodes.find((n) => n.id !== runNode.id && n.kind === 'run')!;
+    expect(childRun.status).toBe('pending');
+    expect(addChild.effects.some((e) => e.kind === 'spawn_run' && e.planNodeId === childRun.id)).toBe(false);
+
+    const synced = step(
+      addChild.state,
+      {
+        source: 'signal',
+        signal: {
+          type: 'run.linked_status',
+          planNodeId: runNode.id,
+          runId: asRunId('run_1'),
+          nodeStatus: 'completed',
+          turnCount: 2,
+          deliverySummary: '登录接口已完成并提交',
+        },
+      },
+      ctx,
+    );
+    const updatedRun = synced.state.nodes.find((n) => n.id === runNode.id) as Extract<
+      PlanNode,
+      { kind: 'run' }
+    >;
+    expect(updatedRun.runId).toBe('run_1');
+    expect(updatedRun.turnCount).toBe(2);
+    expect(updatedRun.deliverySummary).toBe('登录接口已完成并提交');
+    expect(updatedRun.status).toBe('completed');
+    expect(synced.effects.some((e) => e.kind === 'spawn_run' && e.planNodeId === childRun.id)).toBe(true);
+  });
+
+  it('[PLAN-C02] creates compact planner node and forces planner.proposed children to draft even with autoRun', () => {
+    const ctx = makeCtx();
+    const base = createBasePlan(ctx);
+    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
+
+    const addPlanner = step(
+      { ...base, branchAssist: 'auto', joinAssist: 'auto' },
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: base.id,
+          parentNodeId: rootId,
+          kind: 'planner',
+          title: '规划任务',
+          goal: '拆解后续开发任务',
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const plannerNode = addPlanner.state.nodes.find((n) => n.kind === 'planner')!;
+    expect(plannerNode).toBeTruthy();
+    expect(plannerNode.status).toBe('running');
+    expect(addPlanner.effects).toEqual([
+      expect.objectContaining({
+        kind: 'run_planner',
+        planId: base.id,
+        anchorNodeId: plannerNode.id,
+        prompt: '拆解后续开发任务',
+      }),
+    ]);
+
+    const proposed = step(
+      addPlanner.state,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: plannerNode.id,
+          proposal: {
+            summary: '规划拆分与分支合回',
+            steps: [
+              {
+                kind: 'propose_branch_fork',
+                tempId: 'f1',
+                title: '拉出 feat/auth',
+                branchName: 'feat/auth',
+              },
+              {
+                kind: 'propose_branch',
+                tempId: 'b1',
+                title: '实现认证',
+                goal: '编码认证模块',
+                nodeKind: 'run',
+                parentNodeId: asPlanNodeId('f1'),
+              },
+              {
+                kind: 'propose_branch_merge',
+                tempId: 'm1',
+                title: '合回 main',
+                dependsOn: [asPlanNodeId('b1')],
+                targetBranch: 'main',
+              },
+            ],
+          },
+        },
+      },
+      ctx,
+    );
+
+    const forkNode = proposed.state.nodes.find((n) => n.kind === 'branch_fork');
+    const runNode = proposed.state.nodes.find((n) => n.kind === 'run');
+    const mergeNode = proposed.state.nodes.find((n) => n.kind === 'branch_merge');
+    expect(forkNode?.draft).toBe(true);
+    expect(runNode?.draft).toBe(true);
+    expect(mergeNode?.draft).toBe(true);
+    expect(proposed.effects).toHaveLength(0);
+  });
+
+  it('[PLAN-C03] supports detached rootless nodes and persists sourceRefs', () => {
+    const ctx = makeCtx();
+    const base = createBasePlan(ctx);
+    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
+
+    const addDetached = step(
+      base,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: base.id,
+          detached: true,
+          kind: 'run',
+          title: '独立汇总节点',
+          goal: '汇总多节点与便签',
+          agentId: asAgentId('developer'),
+          sourceRefs: { nodeIds: [rootId], stickyIds: ['sticky_1'] },
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const detached = addDetached.state.nodes.find((n) => n.kind === 'run')!;
+    expect(detached.status).toBe('pending');
+    expect(detached.sourceRefs).toEqual({ nodeIds: [rootId], stickyIds: ['sticky_1'] });
+    expect(addDetached.state.edges.filter((e) => e.to === detached.id)).toHaveLength(0);
+    expect(addDetached.effects).toEqual([
+      expect.objectContaining({
+        kind: 'spawn_run',
+        planNodeId: detached.id,
+      }),
+    ]);
+  });
+
+  it('[PLAN-C04] allows multi-parent pin connections via plan.edge_add, rejects self-loops/cycles, and removes edges', () => {
+    const ctx = makeCtx();
+    let s = createBasePlan(ctx);
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+
+    const addA = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: rootId,
+          kind: 'run',
+          title: 'A',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    s = addA.state;
+    const nodeA = s.nodes.find((n) => n.title === 'A')!.id;
+
+    const addB = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: rootId,
+          kind: 'run',
+          title: 'B',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    s = addB.state;
+    const nodeB = s.nodes.find((n) => n.title === 'B')!.id;
+
+    const addC = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: nodeA,
+          kind: 'run',
+          title: 'C',
+          draft: true,
+        },
+      },
+      ctx,
+    );
+    s = addC.state;
+    const nodeC = s.nodes.find((n) => n.title === 'C')!.id;
+
+    // Connect second parent B -> C without overwriting A -> C
+    const addEdge = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.edge_add', planId: s.id, fromNodeId: nodeB, toNodeId: nodeC },
+      },
+      ctx,
+    );
+    s = addEdge.state;
+    const incomingToC = s.edges.filter((e) => e.to === nodeC);
+    expect(incomingToC.map((e) => e.from).sort()).toEqual([nodeA, nodeB].sort());
+
+    // Self-loop rejected
+    const selfRes = planDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.edge_add', planId: s.id, fromNodeId: nodeC, toNodeId: nodeC },
+      },
+      ctx,
+    );
+    expect(selfRes.ok).toBe(false);
+    if (!selfRes.ok) expect(selfRes.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Cycle C -> A rejected
+    const cycleRes = planDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.edge_add', planId: s.id, fromNodeId: nodeC, toNodeId: nodeA },
+      },
+      ctx,
+    );
+    expect(cycleRes.ok).toBe(false);
+    if (!cycleRes.ok) expect(cycleRes.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Remove B -> C cleanly
+    const edgeBC = incomingToC.find((e) => e.from === nodeB)!;
+    const rmRes = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.edge_remove', planId: s.id, edgeId: edgeBC.id },
+      },
+      ctx,
+    );
+    expect(rmRes.state.edges.filter((e) => e.to === nodeC).map((e) => e.from)).toEqual([nodeA]);
+  });
+
+  it('[PLAN-C05] handles branch_fork and branch_merge approval vs direct sub-branch merge', () => {
+    const ctx = makeCtx();
+    let s = createBasePlan(ctx);
+    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
+
+    const addFork = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: rootId,
+          kind: 'branch_fork',
+          title: '拉出 feat/a',
+          branchName: 'feat/a',
+          baseBranch: 'main',
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    s = addFork.state;
+    const forkNode = s.nodes.find((n) => n.kind === 'branch_fork')!;
+    expect(addFork.effects).toEqual([
+      expect.objectContaining({
+        kind: 'execute_branch_fork',
+        planNodeId: forkNode.id,
+        branchName: 'feat/a',
+        baseBranch: 'main',
+      }),
+    ]);
+
+    const forkSynced = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'branch_fork.synced',
+          planNodeId: forkNode.id,
+          nodeStatus: 'completed',
+          leaseId: asLeaseId('lease_a'),
+          branchName: 'feat/a',
+          baseBranch: 'main',
+          effectiveCwd: '/repo/.worktrees/lease_a',
+        },
+      },
+      ctx,
+    );
+    s = forkSynced.state;
+    const updatedFork = s.nodes.find((n) => n.id === forkNode.id) as Extract<
+      PlanNode,
+      { kind: 'branch_fork' }
+    >;
+    expect(updatedFork.leaseId).toBe('lease_a');
+    expect(updatedFork.effectiveCwd).toBe('/repo/.worktrees/lease_a');
+    expect(updatedFork.status).toBe('completed');
+
+    // Main-branch merge (requiresApproval: true) pauses at awaiting_approval until plan.land_approve
+    const addMainMerge = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: forkNode.id,
+          kind: 'branch_merge',
+          title: '合回 main',
+          targetBranch: 'main',
+          requiresApproval: true,
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    s = addMainMerge.state;
+    const mainMerge = s.nodes.find((n) => n.kind === 'branch_merge')!;
+    expect(addMainMerge.effects).toEqual([
+      expect.objectContaining({
+        kind: 'preflight_branch_merge',
+        planNodeId: mainMerge.id,
+        targetBranch: 'main',
+      }),
+    ]);
+
+    const preflightSynced = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'branch_merge.synced',
+          planNodeId: mainMerge.id,
+          nodeStatus: 'awaiting_approval',
+          mergeStatus: 'idle',
+          targetBranch: 'main',
+        },
+      },
+      ctx,
+    );
+    s = preflightSynced.state;
+    expect(s.nodes.find((n) => n.id === mainMerge.id)?.status).toBe('awaiting_approval');
+
+    const approved = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.land_approve',
+          planId: s.id,
+          planNodeId: mainMerge.id,
+          targetBranch: 'main',
+          style: 'squash',
+          releaseAfter: true,
+        },
+      },
+      ctx,
+    );
+    expect(approved.effects).toEqual([
+      expect.objectContaining({
+        kind: 'execute_branch_merge',
+        planNodeId: mainMerge.id,
+        targetBranch: 'main',
+        style: 'squash',
+        approved: true,
+      }),
+    ]);
+
+    // Sub-branch merge (requiresApproval: false) emits execute_branch_merge directly
+    const addSubMerge = step(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: s.id,
+          parentNodeId: asPlanNodeId(forkNode.id),
+          kind: 'branch_merge',
+          title: '合回父分支',
+          targetBranch: 'feat/parent',
+          requiresApproval: false,
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const subMerge = addSubMerge.state.nodes.find((n) => n.title === '合回父分支')!;
+    expect(addSubMerge.effects).toEqual([
+      expect.objectContaining({
+        kind: 'execute_branch_merge',
+        planNodeId: subMerge.id,
+        targetBranch: 'feat/parent',
+      }),
+    ]);
+  });
+});

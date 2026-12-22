@@ -31,11 +31,16 @@ import type {
   EventEnvelope,
   ExtendedStudioClient,
   ExternalCliEngineId,
+  ExternalLockAcquireRequest,
+  ExternalLockAcquireResult,
+  ExternalLockHeartbeatRequest,
+  ExternalLockReleaseRequest,
   FederatedCommand,
   FederatedNode,
   FederatedNodeId,
   FederatedWorkspace,
   FederationStatus,
+  ForceReleaseLockRequest,
   HelloResponse,
   InboxItem,
   JsonValue,
@@ -59,6 +64,7 @@ import type {
   StreamId,
   StudioError,
   StudioErrorCode,
+  SubscriptionQuota,
   SystemPushKind,
   Transcript,
   TurnId,
@@ -509,6 +515,10 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return this.requestJson('GET', '/api/inbox', {
       map: (raw) => unwrapItems<InboxItem>(raw, 'items', 'inbox'),
     });
+  }
+
+  getSubscriptionQuota(engine: 'agy' | 'codex'): Promise<CommandResult<readonly SubscriptionQuota[]>> {
+    return this.requestJson('GET', `/api/usage/quota/${engine}`);
   }
 
   getUsageStats(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>> {
@@ -1056,6 +1066,34 @@ export class RemoteStudioClient implements ExtendedStudioClient {
 
   subscribeLocks(listener: (snapshot: LockSnapshot) => void): Unsubscribe {
     return this.subscribeSnapshot('locks', listener as (data: unknown) => void);
+  }
+
+  async getLocks(): Promise<CommandResult<LockSnapshot>> {
+    return this.requestJson<LockSnapshot>('GET', '/api/locks');
+  }
+
+  async acquireExternalLock(
+    req: ExternalLockAcquireRequest,
+  ): Promise<CommandResult<ExternalLockAcquireResult>> {
+    return this.requestJson<ExternalLockAcquireResult>('POST', '/api/locks/acquire', { json: req });
+  }
+
+  async heartbeatExternalLock(
+    req: ExternalLockHeartbeatRequest,
+  ): Promise<CommandResult<{ readonly ok: true; readonly expiresAtMs: number }>> {
+    return this.requestJson<{ readonly ok: true; readonly expiresAtMs: number }>(
+      'POST',
+      '/api/locks/heartbeat',
+      { json: req },
+    );
+  }
+
+  async releaseExternalLock(req: ExternalLockReleaseRequest): Promise<CommandResult<{ readonly ok: true }>> {
+    return this.requestJson<{ readonly ok: true }>('POST', '/api/locks/release', { json: req });
+  }
+
+  async forceReleaseLock(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>> {
+    return this.requestJson<{ readonly ok: true }>('POST', '/api/locks/force-release', { json: req });
   }
 
   subscribeConfig(listener: (change: ConfigChangeNotification) => void): Unsubscribe {

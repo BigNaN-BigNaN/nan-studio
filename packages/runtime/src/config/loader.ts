@@ -36,6 +36,7 @@ import type {
   ResolvedAssetItem,
   ResolvedAssets,
   ResolvedEngineDefaults,
+  ResourceLockRule,
   Result,
   RuntimeChannel,
   SettingsConfig,
@@ -57,10 +58,13 @@ import {
   BUILTIN_THEMES,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
+  getEffectiveWorkspaceResourceLocks,
+  isWorkspaceResourceLocksEnabled,
   makeError,
   normalizeAssistantPromptTreeConfig,
   ok,
   validateThemeConfig,
+  validateWorkspaceLocksConfig,
 } from '@nan-studio/protocol';
 import { defaultPortFor } from '../channels/home.js';
 import { getDefaultAssistantPromptTreeConfig, loadBuiltinFiles } from './builtin-defaults.js';
@@ -97,6 +101,7 @@ const KNOWN_SETTINGS_KEYS = new Set([
   'logging',
   'channels',
   'theme',
+  'globalResourceLocks',
 ]);
 
 export const DEFAULT_ENGINE_CAPABILITIES: Readonly<Record<EngineId, EngineCapabilities>> = {
@@ -716,6 +721,43 @@ function parseSettingsFile(
     }
   }
 
+  let globalResourceLocks: ResourceLockRule[] | undefined;
+  if (data['globalResourceLocks'] !== undefined) {
+    if (!Array.isArray(data['globalResourceLocks'])) {
+      diags.push({
+        severity: 'error',
+        code: 'CONFIG_SCHEMA_INVALID',
+        kind: 'settings',
+        path,
+        message: 'settings.globalResourceLocks must be an array',
+      });
+    } else {
+      const seen = new Set<string>();
+      globalResourceLocks = [];
+      for (const item of data['globalResourceLocks']) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const r = item as Record<string, unknown>;
+        const id = typeof r['id'] === 'string' ? r['id'].trim() : '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const cap =
+          typeof r['capacity'] === 'number' && Number.isFinite(r['capacity'])
+            ? Math.max(1, Math.floor(r['capacity']))
+            : 1;
+        globalResourceLocks.push({
+          id,
+          ...(typeof r['label'] === 'string' && r['label'].trim() ? { label: r['label'].trim() } : {}),
+          scope: 'global',
+          capacity: cap,
+          enabled: r['enabled'] !== false,
+          ...(typeof r['description'] === 'string' && r['description'].trim()
+            ? { description: r['description'].trim() }
+            : {}),
+        });
+      }
+    }
+  }
+
   const settings: SettingsConfig = {
     schemaVersion: (data['schemaVersion'] as number) ?? 1,
     ...(defaultEngine !== undefined ? { defaultEngine } : {}),
@@ -733,6 +775,7 @@ function parseSettingsFile(
       ? { providers: data['providers'] as NonNullable<SettingsConfig['providers']> }
       : {}),
     assistant: assistantSettings,
+    ...(globalResourceLocks !== undefined ? { globalResourceLocks } : {}),
     logging:
       data['logging'] && typeof data['logging'] === 'object'
         ? {
@@ -2104,6 +2147,18 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
     etag: workspacesEtag,
   } = parseWorkspacesFile(join(globalConfigDir, 'workspaces.json'), diags);
 
+  const globalLocks = settings.globalResourceLocks ?? [];
+  for (const ws of workspaces) {
+    for (const msg of validateWorkspaceLocksConfig(ws, globalLocks)) {
+      diags.push({
+        severity: 'error',
+        code: 'CONFIG_SCHEMA_INVALID',
+        kind: 'workspaces',
+        id: ws.id,
+        message: msg,
+      });
+    }
+  }
   const workspacesById = new Map<WorkspaceId, WorkspaceConfig>(workspaces.map((w) => [w.id, w]));
   const activeWs = opts.activeWorkspaceId
     ? workspacesById.get(opts.activeWorkspaceId)
@@ -2174,11 +2229,15 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
   }
   const prelimCompileWorkspaces: Record<string, CompileWorkspaceInfo> = {};
   for (const ws of workspaces) {
+    const locksEnabled = isWorkspaceResourceLocksEnabled(ws);
+    const effectiveLocks = locksEnabled
+      ? getEffectiveWorkspaceResourceLocks(ws, { globalLocks: settings.globalResourceLocks ?? [] })
+      : [];
     prelimCompileWorkspaces[ws.id] = {
       id: ws.id,
-      ...(ws.resourceLocks
+      ...(effectiveLocks.length > 0
         ? {
-            resourceLockPatterns: ws.resourceLocks.map((r) => ({
+            resourceLockPatterns: effectiveLocks.map((r) => ({
               id: r.id,
               patterns: r.patterns ?? [r.id],
             })),
@@ -2498,11 +2557,15 @@ export function snapshotToCompileEnv(snapshot: ConfigSnapshot, workspaceId?: Wor
 
   const workspaces: Record<string, CompileWorkspaceInfo> = {};
   for (const ws of snapshot.workspaces) {
+    const locksEnabled = isWorkspaceResourceLocksEnabled(ws);
+    const effectiveLocks = locksEnabled
+      ? getEffectiveWorkspaceResourceLocks(ws, { globalLocks: snapshot.settings.globalResourceLocks ?? [] })
+      : [];
     workspaces[ws.id] = {
       id: ws.id,
-      ...(ws.resourceLocks
+      ...(effectiveLocks.length > 0
         ? {
-            resourceLockPatterns: ws.resourceLocks.map((r) => ({
+            resourceLockPatterns: effectiveLocks.map((r) => ({
               id: r.id,
               patterns: r.patterns ?? [r.id],
             })),
@@ -2559,6 +2622,10 @@ export class SnapshotCompileEnvReader implements CompileEnvReader {
     const snap = this.getSnapshot();
     if (snap.activeWorkspaceId) return snap.activeWorkspaceId;
     return snap.workspaces.length === 1 ? snap.workspaces[0]?.id : undefined;
+  }
+
+  getGlobalResourceLocks(): readonly ResourceLockRule[] {
+    return this.getSnapshot().settings.globalResourceLocks ?? [];
   }
 
   resolveModel(engine: EngineId, explicitModel?: string): Result<string, StudioError> {

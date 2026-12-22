@@ -6,6 +6,7 @@ import type { LogRef } from '../kernel/stream.js';
 import type {
   PermissionPolicy,
   RunConfig,
+  RunLockWaitInfo,
   RunOrigin,
   TokenUsage,
   ToolCategory,
@@ -126,6 +127,12 @@ export type RunEvent =
         readonly pinned?: boolean;
         readonly pinnedAtMs?: number | null;
         readonly tags?: readonly string[];
+      };
+    }
+  | {
+      readonly type: 'run.lock_wait_updated';
+      readonly payload: {
+        readonly lockWait: RunLockWaitInfo | null;
       };
     }
   | {

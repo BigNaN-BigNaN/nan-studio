@@ -32,6 +32,7 @@ import {
   DefaultNodeRunner,
   DefaultPromptAssembler,
   DefaultWorkspaceOps,
+  defaultIsPidAlive,
   ExclusiveFileLock,
   FsBlobStore,
   FsPlanCanvasSidecarStore,
@@ -337,6 +338,7 @@ export async function startStudioServer(
       workspaceOps,
       leaseConflictResolver,
       assistantPlanner,
+      isPidAlive: defaultIsPidAlive,
       federationRouter: {
         isRemoteNode: (nodeId) =>
           Boolean(nodeId && fedRef?.isEnabled() && nodeId !== fedRef.directory.getConfig().nodeId),

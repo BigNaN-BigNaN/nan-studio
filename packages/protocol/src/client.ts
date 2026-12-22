@@ -58,7 +58,7 @@ import type {
   RunSummary,
   Transcript,
 } from './run/state.js';
-import type { UsageStatsQuery, UsageStatsResult } from './run/usage.js';
+import type { SubscriptionQuota, UsageStatsQuery, UsageStatsResult } from './run/usage.js';
 import type { HelloResponse } from './system/build.js';
 import type { WorkCommand } from './work/commands.js';
 import type { WorkEvent } from './work/events.js';
@@ -75,7 +75,14 @@ import type {
 } from './workspace/config.js';
 import type { LeaseState, LeaseSummary } from './workspace/lease.js';
 import type { LeaseCommand, LeaseEvent } from './workspace/lease-protocol.js';
-import type { LockSnapshot } from './workspace/locks.js';
+import type {
+  ExternalLockAcquireRequest,
+  ExternalLockAcquireResult,
+  ExternalLockHeartbeatRequest,
+  ExternalLockReleaseRequest,
+  ForceReleaseLockRequest,
+  LockSnapshot,
+} from './workspace/locks.js';
 
 export type AnyCommand = WorkCommand | RunCommand | LeaseCommand | PlanCommand;
 export type AnyEvent = WorkEvent | RunEvent | LeaseEvent | PlanEvent;
@@ -205,6 +212,8 @@ export function routeCommand(
     }
     case 'plan.branch_add':
     case 'plan.branch_patch':
+    case 'plan.edge_add':
+    case 'plan.edge_remove':
     case 'plan.branch_confirm':
     case 'plan.branch_remove':
     case 'plan.branch_fork_alternative':
@@ -225,6 +234,7 @@ export function routeCommand(
     case 'plan.resume':
     case 'plan.close':
     case 'plan.update_meta':
+    case 'plan.lock_release_manual':
     case 'assistant.chat':
     case 'assistant.reset':
       return { streamId: makeStreamId('plan', cmd.planId), command: cmd };
@@ -262,6 +272,7 @@ export interface StudioClient {
   ): Promise<CommandResult<PlanCanvasSidecarState>>;
   getTranscript?(turnId: TurnId): Promise<CommandResult<Transcript>>;
   getInbox?(): Promise<CommandResult<readonly InboxItem[]>>;
+  getSubscriptionQuota?(engine: 'agy' | 'codex'): Promise<CommandResult<readonly SubscriptionQuota[]>>;
   getUsageStats?(query?: UsageStatsQuery): Promise<CommandResult<UsageStatsResult>>;
   getStreamEvents?(streamId: StreamId, afterSeq: number): Promise<CommandResult<readonly EventEnvelope[]>>;
 
@@ -282,6 +293,13 @@ export interface StudioClient {
   ): Unsubscribe;
   subscribeInbox?(listener: (items: readonly InboxItem[]) => void): Unsubscribe;
   subscribeLocks?(listener: (snapshot: LockSnapshot) => void): Unsubscribe;
+  getLocks?(): Promise<CommandResult<LockSnapshot>>;
+  acquireExternalLock?(req: ExternalLockAcquireRequest): Promise<CommandResult<ExternalLockAcquireResult>>;
+  heartbeatExternalLock?(
+    req: ExternalLockHeartbeatRequest,
+  ): Promise<CommandResult<{ readonly ok: true; readonly expiresAtMs: number }>>;
+  releaseExternalLock?(req: ExternalLockReleaseRequest): Promise<CommandResult<{ readonly ok: true }>>;
+  forceReleaseLock?(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>>;
   subscribeConfig?(listener: (change: ConfigChangeNotification) => void): Unsubscribe;
   subscribeFederation?(listener: (status: FederationStatus) => void): Unsubscribe;
   onSystem?(listener: (kind: SystemPushKind, data?: JsonValue) => void): Unsubscribe;

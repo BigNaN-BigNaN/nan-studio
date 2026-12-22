@@ -31,6 +31,7 @@ import type {
   PlanProposal,
   PromptContributionNode,
   RequestId,
+  ResourceLockRule,
   Result,
   RunId,
   RunNodeInput,
@@ -164,6 +165,7 @@ export interface CompileEnvReader {
   getAgent(agentId: string): AgentConfig | undefined;
   getWorkspace(workspaceId: WorkspaceId): WorkspaceConfig | undefined;
   getDefaultWorkspaceId(): WorkspaceId | undefined;
+  getGlobalResourceLocks?(): readonly ResourceLockRule[];
   resolveModel?(engine: EngineId, explicitModel?: string): Result<string, StudioError>;
 }
 
@@ -433,4 +435,6 @@ export interface StudioEnginePorts {
   readonly leaseConflictResolver?: LeaseConflictResolver;
   readonly assistantPlanner?: AssistantPlanner;
   readonly federationRouter?: FederationRouter;
+  /** Optional host OS probe to detect dead external lock holder PIDs (never import `node:*` in engine). */
+  readonly isPidAlive?: (pid: number) => boolean;
 }

@@ -369,3 +369,10 @@ export function aggregateUsageStats(
     byEngineModel,
   };
 }
+
+export interface SubscriptionQuota {
+  readonly group: string;
+  readonly windowMinutes: number | null;
+  readonly remainingPercent: number;
+  readonly resetsAtMs: number | null;
+}

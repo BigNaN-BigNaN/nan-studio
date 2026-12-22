@@ -53,6 +53,10 @@ const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
   'spawn_work',
   'arm_wait',
   'propose_branch',
+  'propose_branch_fork',
+  'propose_branch_merge',
+  'propose_lock_acquire',
+  'propose_lock_release',
   'propose_join',
   'propose_patch_node',
   'propose_remove_node',
@@ -63,6 +67,10 @@ const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
 
 const PLAN_NODE_ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
   'propose_branch',
+  'propose_branch_fork',
+  'propose_branch_merge',
+  'propose_lock_acquire',
+  'propose_lock_release',
   'propose_join',
   'arm_wait',
   'reply',
@@ -101,6 +109,39 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
       return (
         typeof step['title'] === 'string' &&
         typeof step['goal'] === 'string' &&
+        (step['nodeKind'] === undefined || step['nodeKind'] === 'work' || step['nodeKind'] === 'run') &&
+        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
+        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
+      );
+    case 'propose_branch_fork':
+      return (
+        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
+        (step['title'] === undefined || typeof step['title'] === 'string') &&
+        (step['branchName'] === undefined || typeof step['branchName'] === 'string') &&
+        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
+      );
+    case 'propose_branch_merge':
+      return (
+        Array.isArray(step['dependsOn']) &&
+        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
+        (step['title'] === undefined || typeof step['title'] === 'string') &&
+        (step['targetBranch'] === undefined || typeof step['targetBranch'] === 'string')
+      );
+    case 'propose_lock_acquire':
+      return (
+        typeof step['title'] === 'string' &&
+        Array.isArray(step['lockIds']) &&
+        step['lockIds'].every((id) => typeof id === 'string') &&
+        (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
+        (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
+      );
+    case 'propose_lock_release':
+      return (
+        typeof step['title'] === 'string' &&
+        (step['lockIds'] === undefined ||
+          (Array.isArray(step['lockIds']) && step['lockIds'].every((id) => typeof id === 'string'))) &&
+        (step['dependsOn'] === undefined ||
+          (Array.isArray(step['dependsOn']) && step['dependsOn'].every((id) => typeof id === 'string'))) &&
         (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
         (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
       );
@@ -203,10 +244,18 @@ export function parsePlanProposal(
         if (isPlanNode && !PLAN_NODE_ALLOWED_STEP_KINDS.has(step.kind)) {
           continue;
         }
-        if (opts?.branchAssist === 'off' && (step.kind === 'propose_branch' || step.kind === 'spawn_work')) {
+        if (
+          opts?.branchAssist === 'off' &&
+          (step.kind === 'propose_branch' ||
+            step.kind === 'propose_branch_fork' ||
+            step.kind === 'spawn_work')
+        ) {
           continue;
         }
-        if (opts?.joinAssist === 'off' && step.kind === 'propose_join') {
+        if (
+          opts?.joinAssist === 'off' &&
+          (step.kind === 'propose_join' || step.kind === 'propose_branch_merge')
+        ) {
           continue;
         }
         if (
@@ -221,12 +270,16 @@ export function parsePlanProposal(
         if (isPlanNode) {
           if (
             !anchorId &&
-            (step.kind === 'propose_branch' || step.kind === 'propose_join' || step.kind === 'arm_wait')
+            (step.kind === 'propose_branch' ||
+              step.kind === 'propose_branch_fork' ||
+              step.kind === 'propose_branch_merge' ||
+              step.kind === 'propose_join' ||
+              step.kind === 'arm_wait')
           ) {
             continue;
           }
           if (anchorId) {
-            if (step.kind === 'propose_branch') {
+            if (step.kind === 'propose_branch' || step.kind === 'propose_branch_fork') {
               const rawParent = step.parentNodeId?.trim();
               if (rawParent && rawParent !== anchorId && !downstreamTempIds.has(rawParent)) {
                 continue;
@@ -248,10 +301,16 @@ export function parsePlanProposal(
                 const { parentNodeId: _drop, ...rest } = step;
                 step = rest;
               }
-            } else if (step.kind === 'propose_join') {
+            } else if (step.kind === 'propose_join' || step.kind === 'propose_branch_merge') {
               const deps = step.dependsOn.map((d) => d.trim()).filter(Boolean);
               if (deps.length === 0 || deps.some((d) => d !== anchorId && !downstreamTempIds.has(d))) {
                 continue;
+              }
+              if (step.kind === 'propose_branch_merge') {
+                const trimmedTemp = step.tempId?.trim();
+                if (trimmedTemp && trimmedTemp !== anchorId) {
+                  downstreamTempIds.add(trimmedTemp);
+                }
               }
             }
           }

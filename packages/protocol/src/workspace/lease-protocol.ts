@@ -210,7 +210,7 @@ export function evolveLease(
         ...(parentBranch !== undefined ? { parentBranch } : {}),
         targetBranchLocked,
         ...(p.parent !== undefined ? { parent: p.parent } : {}),
-        status: p.parent ? 'mounting' : 'waiting_slot',
+        status: 'waiting_slot',
         lastSeq: envelope.seq,
         createdAtMs: now,
         updatedAtMs: now,

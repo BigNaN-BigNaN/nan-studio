@@ -456,13 +456,14 @@ describe('StudioEngine (T1)', () => {
     });
     await engine.client.dispatch({ type: 'plan.branch_confirm', planId: cid });
 
-    // Wait for both simulated works + serial auto-merge queue to settle
+    // GIT-M07: Child works no longer auto-mount separate worktrees; wait for both works to complete
+    // while sharing the parent planning branch.
     for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 10));
       const c = await engine.client.getPlan(cid);
       if (c.ok) {
         const workNodes = c.value.nodes.filter((n) => n.kind === 'work');
-        if (workNodes.length === 2 && workNodes.every((n) => n.mergeStatus === 'merged')) {
+        if (workNodes.length === 2 && workNodes.every((n) => n.status === 'completed')) {
           break;
         }
       }
@@ -474,13 +475,11 @@ describe('StudioEngine (T1)', () => {
       const workNodes = finalPlan.value.nodes.filter((n) => n.kind === 'work');
       expect(workNodes).toHaveLength(2);
       expect(workNodes.every((n) => n.status === 'completed')).toBe(true);
-      expect(workNodes.every((n) => n.mergeStatus === 'merged')).toBe(true);
+      expect(landedCalls).toHaveLength(0);
     }
 
-    // Strictly serial landing into parent planning branch, NEVER into main
-    expect(maxConcurrentLands).toBe(1);
-    expect(landedCalls).toHaveLength(2);
-    expect(landedCalls.every((c) => c.targetBranch === 'plan/ui-opt')).toBe(true);
+    // No automatic child landings or landings into main occurred
+    expect(maxConcurrentLands).toBe(0);
 
     // Parent planning lease remains mounted (human must land plan/ui-opt -> main explicitly)
     const leasesRes = await engine.client.listLeases?.();
@@ -989,15 +988,11 @@ describe('StudioEngine (T1)', () => {
     const workNodes = finalPlan.value.nodes.filter((n) => n.kind === 'work');
     const joinNode = finalPlan.value.nodes.find((n) => n.kind === 'join');
     expect(workNodes).toHaveLength(10);
-    expect(workNodes.every((n) => n.status === 'completed' && n.mergeStatus === 'merged')).toBe(true);
+    expect(workNodes.every((n) => n.status === 'completed')).toBe(true);
 
-    // Parent planning branch was auto-mounted exactly ONCE despite 10 concurrent branch spawns
+    // Parent planning branch was auto-mounted once; GIT-M07: child works inherit & share it without auto-forking
     expect(mountedOwners.filter((k) => k === 'plan')).toHaveLength(1);
-
-    // All 10 child worktrees landed strictly serially into plan/opt-x (never touching main)
-    expect(maxConcurrentLands).toBe(1);
-    expect(landedCalls).toHaveLength(10);
-    expect(landedCalls.every((c) => c.targetBranch === 'plan/opt-x')).toBe(true);
+    expect(mountedOwners.filter((k) => k === 'work')).toHaveLength(0);
 
     // Join node acted as a pure sync barrier: completed with aggregated summary and did NOT spawn an extra CLI!
     expect(joinNode?.status).toBe('completed');
@@ -1449,17 +1444,13 @@ describe('StudioEngine (T1)', () => {
     expect(donePlan.value.nodes.find((n) => n.id === landId)?.status).toBe('completed');
     const relNode = donePlan.value.nodes.find((n) => n.title === '发布 v0.1.6');
     expect(relNode?.status).toBe('completed');
-    // Only 1 plan mount + 2 feature work mounts; release work MUST NOT mount a worktree!
-    expect(mountedOwners).toHaveLength(3);
+    // GIT-M07: Only 1 plan mount; child feature works share it and release work MUST NOT mount a worktree!
+    expect(mountedOwners).toEqual(['plan']);
     const planLandCall = landCalls.find((c) => c.targetBranch === 'main');
     expect(planLandCall).toBeDefined();
     expect(planLandCall?.style).toBe('squash');
     expect(planLandCall?.commitContext?.title).toBe('v0.1.6 发布链路');
     expect(planLandCall?.commitContext?.items).toEqual(['改动 A', '改动 B']);
-    const childLandCalls = landCalls.filter((c) => c.targetBranch === 'plan/c_chain_rel');
-    expect(childLandCalls).toHaveLength(2);
-    expect(childLandCalls.every((c) => c.style === 'squash')).toBe(true);
-    expect(childLandCalls.map((c) => c.commitContext?.title).sort()).toEqual(['改动 A', '改动 B']);
     if (relNode?.kind === 'work' && relNode.workId) {
       const relWork = await engine.client.getWork(relNode.workId);
       expect(relWork.ok).toBe(true);
@@ -3206,10 +3197,55 @@ describe('StudioEngine (T1)', () => {
       goal: '修复登录态',
       agentId: asAgentId('coder'),
       includeGate: false,
-      draft: false,
+      draft: true,
     });
+    await flushMicrotasks(6);
 
-    // Wait for child work to finish and auto-merge to hit conflict
+    // Mount child work lease before confirming draft? No — confirm creates workId, so pause?
+    // Actually create the work node with draft: false and let driver finish after explicit lease.mount,
+    // OR wait for work creation then explicitly mount + trigger lease.land if already completed.
+    await engine.client.dispatch({ type: 'plan.branch_confirm', planId: cid });
+    await flushMicrotasks(12);
+
+    const beforePlan = await engine.client.getPlan(cid);
+    const createdWorkNode = beforePlan.ok ? beforePlan.value.nodes.find((n) => n.kind === 'work') : undefined;
+    const planLeaseList = await engine.client.listLeases();
+    const parentPlanLease = planLeaseList.ok
+      ? planLeaseList.value.find((l) => l.owner.kind === 'plan' && l.owner.planId === cid)
+      : undefined;
+    if (createdWorkNode?.kind === 'work' && createdWorkNode.workId && parentPlanLease) {
+      const mountAck = await engine.client.dispatch({
+        type: 'lease.mount',
+        owner: { kind: 'work', workId: createdWorkNode.workId },
+        workspaceId: wsId,
+        strategy: 'worktree',
+        parent: {
+          leaseId: parentPlanLease.id,
+          forkId: 'fork' as never,
+          branch: 'plan/v019',
+        },
+        targetBranch: 'plan/v019',
+        parentBranch: 'plan/v019',
+        targetBranchLocked: true,
+      });
+      await flushMicrotasks(12);
+      if (mountAck.ok) {
+        const lid = mountAck.value.streamId.slice('lease:'.length) as never;
+        const mountedLease = await engine.client.getLease(lid);
+        if (mountedLease.ok && mountedLease.value.status === 'mounted') {
+          await engine.client.dispatch({
+            type: 'lease.land',
+            leaseId: mountedLease.value.id,
+            seenSeq: mountedLease.value.lastSeq,
+            targetBranch: 'plan/v019',
+            style: 'squash',
+            releaseAfter: true,
+          });
+        }
+      }
+    }
+
+    // Wait for child work lease land to hit conflict
     for (let i = 0; i < 40; i++) {
       await flushMicrotasks(10);
       const p = await engine.client.getPlan(cid);

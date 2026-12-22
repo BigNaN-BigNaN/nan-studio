@@ -12,6 +12,7 @@ import type {
   RunConfig,
   RunEvent,
   RunId,
+  RunLockWaitInfo,
   RunOrigin,
   RunRedirectReason,
   RunState,
@@ -139,6 +140,10 @@ export type RunSignal =
     }
   | {
       readonly type: 'host.recovered';
+    }
+  | {
+      readonly type: 'run.lock_wait_updated';
+      readonly lockWait: RunLockWaitInfo | null;
     }
   | {
       readonly type: 'run.close';
@@ -661,6 +666,18 @@ export const runDecider: Decider<
             state.id,
             state.lastSeq + 1,
             { type: 'turn.interrupted', payload: { turnId: state.activeTurnId } },
+            ctx,
+          ),
+        ]);
+      }
+
+      case 'run.lock_wait_updated': {
+        if (state.lastSeq === 0 || state.status === 'closed') return ok([]);
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            { type: 'run.lock_wait_updated', payload: { lockWait: sig.lockWait } },
             ctx,
           ),
         ]);

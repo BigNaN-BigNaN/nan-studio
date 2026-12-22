@@ -25,6 +25,46 @@ interface CatalogResponse {
 }
 
 export function listCodexModels(launch: LaunchSpec): Promise<CodexModelCatalog | null> {
+  const options = new Map<string, EngineModelOption>();
+  const cursors = new Set<string>();
+  let defaultModel: string | undefined;
+  return queryCodex<CatalogResponse['result'], CodexModelCatalog>(
+    launch,
+    'model/list',
+    { includeHidden: false },
+    (result, finish, next) => {
+      if (!Array.isArray(result?.data)) {
+        finish(null);
+        return;
+      }
+      for (const model of result.data) {
+        if (typeof model?.model !== 'string' || !model.model.trim() || model.hidden === true) continue;
+        const id = model.model;
+        const label = typeof model.displayName === 'string' ? model.displayName.trim() || id : id;
+        options.set(id, { id, label });
+        if (model.isDefault === true) defaultModel = id;
+      }
+      const cursor = result.nextCursor;
+      if (typeof cursor === 'string' && cursor) {
+        if (cursors.has(cursor)) {
+          finish(null);
+          return;
+        }
+        cursors.add(cursor);
+        next({ includeHidden: false, cursor });
+        return;
+      }
+      finish({ options: [...options.values()], ...(defaultModel ? { defaultModel } : {}) });
+    },
+  );
+}
+
+export function queryCodex<R, T>(
+  launch: LaunchSpec,
+  method: string,
+  params: object,
+  consume: (result: R, finish: (value: T | null) => void, next: (params: object) => void) => void,
+): Promise<T | null> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
@@ -44,9 +84,6 @@ export function listCodexModels(launch: LaunchSpec): Promise<CodexModelCatalog |
       return;
     }
     const lines = createInterface({ input: stdout, crlfDelay: Infinity });
-    const options = new Map<string, EngineModelOption>();
-    const cursors = new Set<string>();
-    let defaultModel: string | undefined;
     let requestId = 1;
     let finished = false;
     const timer = setTimeout(() => {
@@ -55,7 +92,7 @@ export function listCodexModels(launch: LaunchSpec): Promise<CodexModelCatalog |
     }, 15_000);
     timer.unref();
 
-    function finish(catalog: CodexModelCatalog | null): void {
+    function finish(catalog: T | null): void {
       if (finished) return;
       finished = true;
       lines.close();
@@ -67,14 +104,14 @@ export function listCodexModels(launch: LaunchSpec): Promise<CodexModelCatalog |
       stdin?.write(`${JSON.stringify(message)}\n`);
     }
 
-    function requestPage(cursor?: string): void {
+    function next(params: object) {
       requestId += 1;
-      send({ id: requestId, method: 'model/list', params: { includeHidden: false, cursor } });
+      send({ id: requestId, method, params });
     }
 
     lines.on('line', (line) => {
       if (finished) return;
-      let response: CatalogResponse | null;
+      let response: { id?: number; result?: R; error?: unknown } | null;
       try {
         response = JSON.parse(line);
       } catch {
@@ -88,31 +125,10 @@ export function listCodexModels(launch: LaunchSpec): Promise<CodexModelCatalog |
       }
       if (requestId === 1) {
         send({ method: 'initialized' });
-        requestPage();
+        next(params);
         return;
       }
-      if (!Array.isArray(result.data)) {
-        finish(null);
-        return;
-      }
-      for (const model of result.data) {
-        if (typeof model?.model !== 'string' || !model.model.trim() || model.hidden === true) continue;
-        const id = model.model;
-        const label = typeof model.displayName === 'string' ? model.displayName.trim() || id : id;
-        options.set(id, { id, label });
-        if (model.isDefault === true) defaultModel = id;
-      }
-      const cursor = result.nextCursor;
-      if (typeof cursor === 'string' && cursor) {
-        if (cursors.has(cursor)) {
-          finish(null);
-          return;
-        }
-        cursors.add(cursor);
-        requestPage(cursor);
-        return;
-      }
-      finish({ options: [...options.values()], ...(defaultModel ? { defaultModel } : {}) });
+      consume(result, finish, next);
     });
     lines.on('error', () => finish(null));
     stdin.on('error', () => finish(null));

@@ -1,5 +1,5 @@
 import type { Attachment } from '../kernel/blob.js';
-import type { AgentId, RequestId, RunId, WorkspaceId } from '../kernel/brand.js';
+import type { AgentId, LeaseId, RequestId, RunId, WorkspaceId } from '../kernel/brand.js';
 import type { EngineId, PermissionPolicy } from './state.js';
 
 export type RunCommand =
@@ -12,6 +12,8 @@ export type RunCommand =
       readonly engine?: EngineId;
       readonly model?: string;
       readonly permission?: PermissionPolicy;
+      readonly cwd?: string;
+      readonly leaseId?: LeaseId;
     }
   | {
       readonly type: 'run.send';

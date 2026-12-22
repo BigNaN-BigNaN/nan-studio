@@ -11,7 +11,7 @@ import type {
   WorkspaceId,
 } from '../kernel/brand.js';
 import type { CanvasIsolation } from '../workspace/config.js';
-import type { PlanNodeExecutionMode } from './state.js';
+import type { PlanNodeExecutionMode, PlanNodeSourceRefs } from './state.js';
 
 export type PlanCommand =
   | {
@@ -35,7 +35,18 @@ export type PlanCommand =
       readonly type: 'plan.branch_add';
       readonly planId: PlanId;
       readonly parentNodeId?: PlanNodeId;
-      readonly kind: 'work' | 'run' | 'wait' | 'land';
+      readonly parentNodeIds?: readonly PlanNodeId[];
+      readonly detached?: boolean;
+      readonly kind:
+        | 'work'
+        | 'run'
+        | 'planner'
+        | 'branch_fork'
+        | 'branch_merge'
+        | 'lock_acquire'
+        | 'lock_release'
+        | 'wait'
+        | 'land';
       readonly title: string;
       readonly goal?: string;
       readonly draft?: boolean;
@@ -45,6 +56,12 @@ export type PlanCommand =
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;
       readonly workspaceId?: WorkspaceId;
+      readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly images?: readonly Attachment[];
+      readonly branchName?: string;
+      readonly baseBranch?: string;
+      readonly requiresApproval?: boolean;
+      readonly lockIds?: readonly string[];
       readonly waitReason?: string;
       readonly wakeAtMs?: number;
       readonly blocks?: readonly PlanNodeId[];
@@ -68,9 +85,24 @@ export type PlanCommand =
       readonly folded?: boolean;
       readonly blocks?: readonly PlanNodeId[];
       readonly parentNodeId?: PlanNodeId;
+      readonly branchName?: string;
+      readonly baseBranch?: string;
       readonly targetBranch?: string;
       readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
       readonly releaseAfter?: boolean;
+      readonly lockIds?: readonly string[];
+    }
+  | {
+      readonly type: 'plan.edge_add';
+      readonly planId: PlanId;
+      readonly fromNodeId: PlanNodeId;
+      readonly toNodeId: PlanNodeId;
+      readonly kind?: 'input' | 'branch' | 'sys';
+    }
+  | {
+      readonly type: 'plan.edge_remove';
+      readonly planId: PlanId;
+      readonly edgeId: import('../kernel/brand.js').PlanEdgeId;
     }
   | {
       readonly type: 'plan.branch_confirm';
@@ -223,6 +255,11 @@ export type PlanCommand =
       readonly title?: string;
       readonly pinned?: boolean;
       readonly tags?: readonly string[];
+    }
+  | {
+      readonly type: 'plan.lock_release_manual';
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
     }
   | {
       readonly type: 'assistant.chat';

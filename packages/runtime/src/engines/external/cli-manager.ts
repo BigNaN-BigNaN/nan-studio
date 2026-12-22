@@ -11,6 +11,7 @@ import type {
   ExternalCliEngineId,
   Result,
   StudioError,
+  SubscriptionQuota,
 } from '@nan-studio/protocol';
 import { EXTERNAL_CLI_ENGINES, err, makeError, ok } from '@nan-studio/protocol';
 import {
@@ -21,6 +22,9 @@ import {
   type LaunchSpec,
 } from './adapters.js';
 import { type CliJobCommand, CliJobManager, makeNpmCommand, makeShellCommand } from './cli-jobs.js';
+
+import { queryCodex } from './codex-models.js';
+import { parseAgyQuota, parseCodexQuota } from './quota.js';
 
 const AUTH_CACHE_TTL_MS = 5 * 60 * 1000;
 const CODEBUDDY_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -468,6 +472,35 @@ export class CliManager {
         this.onEngineChange?.(engine);
       },
     });
+  }
+
+  private readonly pendingQuota = new Map<string, Promise<SubscriptionQuota[]>>();
+
+  getSubscriptionQuota(engine: 'agy' | 'codex'): Promise<SubscriptionQuota[]> {
+    const pending = this.pendingQuota.get(engine);
+    if (pending) return pending;
+    const request = this.readQuota(engine)
+      .catch(() => [])
+      .finally(() => this.pendingQuota.delete(engine));
+    this.pendingQuota.set(engine, request);
+    return request;
+  }
+
+  private async readQuota(engine: 'agy' | 'codex'): Promise<SubscriptionQuota[]> {
+    if (engine === 'agy') {
+      const { code, out } = await this.execCli(engine, ['usage', '--json'], { timeoutMs: 15000 });
+      return code === 0 ? parseAgyQuota(JSON.parse(out)) : [];
+    }
+    const launch = this.resolveLaunchFn(engine);
+    if (!launch) return [];
+    return (
+      (await queryCodex<unknown, SubscriptionQuota[]>(
+        launch,
+        'account/rateLimits/read',
+        {},
+        (result, finish) => finish(parseCodexQuota(result)),
+      )) ?? []
+    );
   }
 
   async getAuthStatus(engineRaw: string, refresh = false): Promise<Result<EngineAuthStatus, StudioError>> {

@@ -21,11 +21,14 @@ import type {
 } from '@nan-studio/core';
 import {
   compile,
+  detectLockWaitCycle,
   initialLockSnapshot,
   leaseDecider,
   lockSchedulerDecider,
+  ownerKeyOf,
   planDecider,
   runDecider,
+  sortLockSpecsDeterministically,
   workDecider,
 } from '@nan-studio/core';
 import type {
@@ -42,8 +45,14 @@ import type {
   EngineId,
   EventEnvelope,
   ExecutorSpec,
+  ExternalLockAcquireRequest,
+  ExternalLockAcquireResult,
+  ExternalLockHeartbeatRequest,
+  ExternalLockReleaseRequest,
   FederatedNodeId,
   FlowDocument,
+  FlowNode,
+  ForceReleaseLockRequest,
   FrozenAgent,
   InboxItem,
   LandPreflightReport,
@@ -53,6 +62,8 @@ import type {
   LeaseState,
   LeaseSummary,
   LinearSource,
+  LockBucketId,
+  LockOwner,
   LockSnapshot,
   PermissionPolicy,
   PlanCommand,
@@ -62,6 +73,7 @@ import type {
   PlanState,
   PlanSummary,
   RequestId,
+  ResolvedResourceLockSpec,
   Result,
   RunConfig,
   RunId,
@@ -91,22 +103,38 @@ import {
   aggregateTurnsTokenUsage,
   aggregateUsageStats,
   asAgentId,
+  asLockBucketId,
   asNodeId,
   asRequestId,
   asRunId,
   computeWorkStepProgress,
   err,
+  formatWorkspaceBranchName,
   initialActiveTiming,
+  isWorkspaceResourceLocksEnabled,
   makeAssistantNodeRunId,
   makeError,
   makeStreamId,
   ok,
   parseStreamId,
   resolveActiveTimingMs,
+  resolveResourceLockSpec,
+  resolveResourceLockSpecStrict,
   routeCommand,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { Mailbox } from './mailbox.js';
+import {
+  buildStructuredUpstreamContext,
+  collectUpstreamActiveLockAcquireNodes,
+  collectUpstreamBranchLeasesForMerge,
+  collectUpstreamHeldLockBuckets,
+  findUpstreamActiveLockAcquireIds,
+  hasOtherActiveDownstreamPaths,
+  resolveInheritedBranchLease,
+  resolveInheritedBranchLeaseDetailed,
+  resolvePlanSerialGroupKey,
+} from './plan-branch-scope.js';
 import type {
   AssistantFormalTurnSpec,
   LandingCommitContext,
@@ -159,11 +187,19 @@ export class AggregateHost {
     WorkId,
     { readonly planId: PlanId; readonly planNodeId: PlanNodeId }
   >();
+  private readonly planRunLinks = new Map<
+    RunId,
+    { readonly planId: PlanId; readonly planNodeId: PlanNodeId }
+  >();
+  private readonly planNodeLeaseLinks = new Map<
+    LeaseId,
+    { readonly planId: PlanId; readonly planNodeId: PlanNodeId }
+  >();
   private readonly wakeCancels = new Map<string, () => void>();
   private readonly assistantTurnWaiters = new Map<TurnId, (outcome: TurnOutcome) => void>();
   private readonly assistantPlannerAbortControllers = new Map<RunId, AbortController>();
   private readonly assistantResetPromises = new Map<PlanId, Promise<void>>();
-  private readonly planMergeQueues = new Map<PlanId, Promise<void>>();
+  private readonly targetBranchMergeQueues = new Map<string, Promise<void>>();
   private readonly planLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
   private readonly queuedAutoMergeLeaseIds = new Set<LeaseId>();
   private readonly leaseLandWaiters = new Map<LeaseId, (state: LeaseState) => void>();
@@ -179,6 +215,32 @@ export class AggregateHost {
     }
   >();
   private readonly leaseConflictRunInitPromises = new Map<RunId, Promise<void>>();
+  private readonly planLockAcquireAborts = new Map<string, AbortController>();
+  private readonly planLockUsage = new Map<
+    string,
+    {
+      readonly planId: PlanId;
+      readonly acquireNodeId: PlanNodeId;
+      readonly buckets: LockBucketId[];
+      readonly generationByBucket: Map<LockBucketId, number>;
+      readonly activeUsers: Set<PlanNodeId>;
+      pendingRelease: boolean;
+      revoked: boolean;
+    }
+  >();
+  private readonly serialGroupRefs = new Map<
+    string,
+    { readonly bucket: LockBucketId; readonly owner: LockOwner; count: number }
+  >();
+  private readonly lockGrantWaiters = new Map<string, Set<() => void>>();
+  private readonly externalLockMeta = new Map<
+    string,
+    {
+      readonly bucket: LockBucketId;
+      readonly owner: Extract<LockOwner, { kind: 'external' }>;
+      expiresAtMs: number;
+    }
+  >();
 
   private readonly streamListeners = new Map<StreamId, Set<(env: AnyEnvelope) => void>>();
   private readonly listListeners = new Map<
@@ -251,6 +313,7 @@ export class AggregateHost {
                 this.notifyList('plans', 'upsert', [this.toPlanSummary(ps)]);
               }
             }
+            this.syncLinkedPlanFromRun(rs);
             this.notifyInbox();
             for (const env of envs) {
               if (env.type === 'run.handoff_requested') {
@@ -526,9 +589,26 @@ export class AggregateHost {
     if (cmd.type === 'lease.mount') {
       const requestedTarget = cmd.targetBranch?.trim() || undefined;
       if (cmd.owner.kind === 'plan') {
-        const existing = this.findActivePlanLease(cmd.owner.planId, cmd.workspaceId);
-        if (existing) {
-          return err(makeError('LEASE_ALREADY_EXISTS', '该规划图已拉取工作分支，请勿重复拉取'));
+        const isExplicitForkLease = Boolean(cmd.leaseId && this.planNodeLeaseLinks.has(cmd.leaseId));
+        if (cmd.parent) {
+          const parentLease = this.leaseMailboxes.get(cmd.parent.leaseId)?.getState();
+          if (parentLease?.status !== 'mounted') {
+            return err(makeError('INVALID_STATE_TRANSITION', '父分支尚未准备就绪，请稍后再试'));
+          }
+          const parentBranch =
+            parentLease.branchName ?? parentLease.mount?.repos[0]?.branch ?? cmd.parent.branch;
+          return ok({
+            ...cmd,
+            parentBranch,
+            targetBranch: parentBranch,
+            targetBranchLocked: true,
+          });
+        }
+        if (!isExplicitForkLease) {
+          const existing = this.findActivePlanLease(cmd.owner.planId, cmd.workspaceId);
+          if (existing) {
+            return err(makeError('LEASE_ALREADY_EXISTS', '该规划图已拉取工作分支，请勿重复拉取'));
+          }
         }
         if (requestedTarget) {
           const v = await this.validateTargetBranchExists(cmd.workspaceId, requestedTarget);
@@ -632,9 +712,17 @@ export class AggregateHost {
         const planId = state.owner.planId;
         for (const lmb of this.leaseMailboxes.values()) {
           const lst = lmb.getState();
+          if (lst.lastSeq === 0 || lst.status === 'released') continue;
+          if (lst.parent?.leaseId === state.id) {
+            return err(
+              makeError(
+                'ISOLATION_SWITCH_BLOCKED',
+                '当前分支下仍有未合回或未释放的子分支，请先处理子分支后再合回',
+              ),
+            );
+          }
           if (
-            lst.lastSeq > 0 &&
-            lst.status !== 'released' &&
+            !this.planNodeLeaseLinks.has(state.id) &&
             lst.owner.kind === 'work' &&
             this.findPlanIdForWork(lst.owner.workId) === planId
           ) {
@@ -1254,24 +1342,58 @@ export class AggregateHost {
       nodeExecMode === 'target_direct'
         ? 'target_direct'
         : (templateDoc?.executionMode ?? nodeExecMode ?? 'inherit');
-    const finalPlan =
-      parentPlanId !== undefined
-        ? {
-            ...compiled.value,
-            nodes: compiled.value.nodes.map((n) => {
-              if (n.kind !== 'task') return n;
-              if (effectiveExecMode === 'target_direct' || parentPlanIsolation === 'direct') {
-                return n.autoMount ? { ...n, autoMount: false } : n;
-              }
-              const nodeWs = n.workspace ?? resolvedWsId;
-              const parentPlanLease = nodeWs ? this.findActivePlanLease(parentPlanId, nodeWs) : undefined;
-              if (parentPlanLease && nodeWs) {
-                return { ...n, workspace: nodeWs, autoMount: true };
-              }
-              return n;
-            }),
+    const nextNodes: FlowNode[] = [];
+    for (const n of compiled.value.nodes) {
+      if (n.kind !== 'task') {
+        nextNodes.push(n);
+        continue;
+      }
+      let updated = n;
+      if (parentPlanId !== undefined) {
+        // GIT-M07: Child works no longer auto-mount their own worktree; they inherit the parent branch
+        // until an explicit `branch_fork` node creates an isolated worktree.
+        if (updated.autoMount) {
+          updated = { ...updated, autoMount: false };
+        }
+        if (effectiveExecMode === 'target_direct' || parentPlanIsolation === 'direct') {
+          updated = updated.autoMount ? { ...updated, autoMount: false } : updated;
+        }
+      }
+      const nodeWsId = updated.workspace ?? resolvedWsId;
+      const wsCfg = nodeWsId ? this.ports.compileEnv.getWorkspace(nodeWsId) : undefined;
+      if (wsCfg && isWorkspaceResourceLocksEnabled(wsCfg)) {
+        const globalLocks = this.ports.compileEnv.getGlobalResourceLocks?.() ?? [];
+        const upstreamHeld = new Set<string>(
+          parentPlanState && linkedPlanNodeId
+            ? collectUpstreamHeldLockBuckets(parentPlanState, linkedPlanNodeId)
+            : [],
+        );
+        const rawIds = new Set<string>(updated.locks ?? []);
+        if (updated.executor?.kind === 'agent') {
+          const ag = this.ports.compileEnv.getAgent(updated.executor.agentRef);
+          for (const id of ag?.requiredLocks ?? []) rawIds.add(id);
+        }
+        for (const id of parentPlanState?.settings.requiredLocks ?? []) rawIds.add(id);
+        const resolvedBuckets: string[] = [];
+        for (const rawId of rawIds) {
+          const specRes = resolveResourceLockSpecStrict(rawId, wsCfg, globalLocks);
+          if (!specRes.ok) {
+            return err(specRes.error);
           }
-        : compiled.value;
+          if (!upstreamHeld.has(specRes.value.bucket)) {
+            resolvedBuckets.push(specRes.value.bucket);
+          }
+        }
+        if (resolvedBuckets.length > 0) {
+          updated = { ...updated, locks: [...new Set(resolvedBuckets)].sort() };
+        }
+      }
+      nextNodes.push(updated);
+    }
+    const finalPlan = {
+      ...compiled.value,
+      nodes: nextNodes,
+    };
 
     return ok({
       ...cmd,
@@ -1314,10 +1436,11 @@ export class AggregateHost {
         ...cmd,
         openConfig: {
           engine: cfg.engine,
-          cwd: ws?.rootPath ?? '.',
+          cwd: cmd.cwd?.trim() || ws?.rootPath || '.',
           capabilities: caps,
           systemPrompt: { sha256: 'assistant-tree', size: 0, mime: 'text/markdown' },
           workspaceId: cmd.workspaceId,
+          ...(cmd.leaseId !== undefined ? { leaseId: cmd.leaseId } : {}),
           model: cfg.model,
           permission: { mode: 'read_only' },
         },
@@ -1384,10 +1507,11 @@ export class AggregateHost {
       ...cmd,
       openConfig: {
         engine,
-        cwd: ws?.rootPath ?? '.',
+        cwd: cmd.cwd?.trim() || ws?.rootPath || '.',
         capabilities: caps,
         systemPrompt: ag.personaRef,
         workspaceId: cmd.workspaceId,
+        ...(cmd.leaseId !== undefined ? { leaseId: cmd.leaseId } : {}),
         model: resolvedModel,
         permission,
       },
@@ -1699,16 +1823,81 @@ export class AggregateHost {
       }
 
       case 'lock_request': {
+        this.sweepStaleExternalLocks();
+        // WS-E03: Parallel lite-flow siblings forked from the same parent node share one serial permit
+        if (eff.bucket.startsWith('serial:') && eff.owner.kind === 'work') {
+          const link = this.planWorkLinks.get(eff.owner.workId);
+          const planState = link ? this.planMailboxes.get(link.planId)?.getState() : undefined;
+          if (link && planState) {
+            const groupKey = resolvePlanSerialGroupKey(planState, link.planNodeId);
+            if (groupKey.startsWith('plan_fork:')) {
+              const okPermit = await this.acquireSerialPermit(groupKey, eff.bucket);
+              if (okPermit) {
+                void this.getOrCreateWorkMailbox(eff.owner.workId).enqueueSignal({
+                  type: 'lock.granted',
+                  bucket: eff.bucket,
+                });
+              }
+              return;
+            }
+          }
+        }
+        // PLAN-C08 / PLAN-C09: Register active usage on upstream explicit lock_acquire nodes for linked works
+        if (eff.owner.kind === 'work') {
+          const link = this.planWorkLinks.get(eff.owner.workId);
+          const planState = link ? this.planMailboxes.get(link.planId)?.getState() : undefined;
+          if (link && planState) {
+            for (const acqId of findUpstreamActiveLockAcquireIds(planState, link.planNodeId)) {
+              const usage = this.planLockUsage.get(`${planState.id}:${acqId}`);
+              if (usage?.revoked) {
+                return;
+              }
+              if (usage) {
+                usage.activeUsers.add(link.planNodeId);
+                this.syncPlanLockHolderMeta(usage, planState);
+              }
+            }
+          }
+        }
+        const resolvedCap = eff.bucket.startsWith('res:')
+          ? this.resolveBucketCapacity(eff.bucket)
+          : eff.capacity;
         this.dispatchLockSignal({
           type: 'lock.request',
           bucket: eff.bucket,
           owner: eff.owner,
-          capacity: eff.capacity,
+          capacity: resolvedCap,
         });
+        if (eff.owner.kind === 'work') {
+          const link = this.planWorkLinks.get(eff.owner.workId);
+          if (link) {
+            const waitInfo = this.getLockWaitInfo(eff.bucket, ownerKeyOf(eff.owner));
+            if (waitInfo) {
+              void this.getOrCreatePlanMailbox(link.planId).enqueueSignal({
+                type: 'node.lock_wait',
+                planNodeId: link.planNodeId,
+                lockWaitBucket: eff.bucket,
+                lockQueuePosition: waitInfo.queuePosition,
+                lockHolderSummary: waitInfo.holderSummary,
+              });
+            }
+          }
+        }
         return;
       }
 
       case 'lock_release': {
+        if (eff.bucket.startsWith('serial:') && eff.owner.kind === 'work') {
+          const link = this.planWorkLinks.get(eff.owner.workId);
+          const planState = link ? this.planMailboxes.get(link.planId)?.getState() : undefined;
+          if (link && planState) {
+            const groupKey = resolvePlanSerialGroupKey(planState, link.planNodeId);
+            if (groupKey.startsWith('plan_fork:')) {
+              this.releaseSerialPermit(groupKey);
+              return;
+            }
+          }
+        }
         this.dispatchLockSignal({
           type: 'lock.release',
           bucket: eff.bucket,
@@ -1813,7 +2002,175 @@ export class AggregateHost {
         });
 
         const agentCfg = spec.agentId ? this.ports.compileEnv.getAgent(spec.agentId) : undefined;
+        let runLockOwner: LockOwner | undefined;
+        let runLocksAcquired = false;
+        let serialGroupKey: string | undefined;
+        let serialPermitAcquired = false;
+        const enteredPlanAcquireKeys: string[] = [];
+        let planLinkForLock: { readonly planId: PlanId; readonly planNodeId: PlanNodeId } | undefined;
         try {
+          const runWsId =
+            runState.config.workspaceId ??
+            (spec.origin.kind === 'chat' ? spec.origin.workspaceId : undefined);
+          const runWsCfg = runWsId ? this.ports.compileEnv.getWorkspace(runWsId) : undefined;
+          const globalLocks = this.ports.compileEnv.getGlobalResourceLocks?.() ?? [];
+          const planLink = this.planRunLinks.get(eff.runId);
+          planLinkForLock = planLink;
+          const linkedPlan = planLink ? this.planMailboxes.get(planLink.planId)?.getState() : undefined;
+
+          // PLAN-C08 / PLAN-C09: Register usage on upstream explicit lock_acquire nodes & block if revoked
+          if (linkedPlan && planLink) {
+            const upstreamAcqIds = findUpstreamActiveLockAcquireIds(linkedPlan, planLink.planNodeId);
+            for (const acqId of upstreamAcqIds) {
+              const uKey = `${linkedPlan.id}:${acqId}`;
+              const usage = this.planLockUsage.get(uKey);
+              if (usage?.revoked) {
+                const revokedErr = makeError(
+                  'INVALID_STATE_TRANSITION',
+                  `上游资源锁（节点 ${acqId}）已被强行释放，已阻止无锁续跑`,
+                );
+                await this.streamHub.close(eff.turnId).catch(() => {});
+                resolveAssistantWaiter({ kind: 'failed', error: revokedErr });
+                await runMb.enqueueSignal({
+                  type: 'turn.outcome',
+                  turnId: eff.turnId,
+                  outcome: { kind: 'failed', error: revokedErr },
+                });
+                return;
+              }
+              if (usage) {
+                usage.activeUsers.add(planLink.planNodeId);
+                enteredPlanAcquireKeys.push(uKey);
+                this.syncPlanLockHolderMeta(usage, linkedPlan);
+              }
+            }
+          }
+
+          // WS-E03: Task-level serial scheduling with explicit parallel-branch exemption
+          if (
+            runWsCfg &&
+            runWsCfg.isolation === 'serial' &&
+            spec.origin.kind !== 'assistant' &&
+            spec.origin.kind !== 'work' &&
+            !this.findActiveLeaseByCwd(spec.cwd)
+          ) {
+            const groupKey =
+              linkedPlan && planLink
+                ? resolvePlanSerialGroupKey(linkedPlan, planLink.planNodeId)
+                : `run:${eff.runId}`;
+            const serialBucket = asLockBucketId(`serial:${runWsCfg.id}`);
+            const acquiredSerial = await this.acquireSerialPermit(groupKey, serialBucket, {
+              signal: ac.signal,
+            });
+            if (!acquiredSerial) {
+              await this.streamHub.close(eff.turnId).catch(() => {});
+              resolveAssistantWaiter({ kind: 'aborted' });
+              if (!ac.signal.aborted) {
+                await runMb.enqueueSignal({
+                  type: 'turn.outcome',
+                  turnId: eff.turnId,
+                  outcome: { kind: 'aborted' },
+                });
+              }
+              return;
+            }
+            serialGroupKey = groupKey;
+            serialPermitAcquired = true;
+          }
+
+          if (runWsCfg && isWorkspaceResourceLocksEnabled(runWsCfg) && spec.origin.kind !== 'assistant') {
+            const upstreamHeld = new Set<LockBucketId>(
+              linkedPlan && planLink ? collectUpstreamHeldLockBuckets(linkedPlan, planLink.planNodeId) : [],
+            );
+            const rawLockIds = new Set<string>(agentCfg?.requiredLocks ?? []);
+            for (const id of linkedPlan?.settings.requiredLocks ?? []) rawLockIds.add(id);
+            const specs: ResolvedResourceLockSpec[] = [];
+            for (const rawId of rawLockIds) {
+              const specRes = resolveResourceLockSpecStrict(rawId, runWsCfg, globalLocks);
+              if (!specRes.ok) {
+                await this.streamHub.close(eff.turnId).catch(() => {});
+                resolveAssistantWaiter({ kind: 'failed', error: specRes.error });
+                await runMb.enqueueSignal({
+                  type: 'turn.outcome',
+                  turnId: eff.turnId,
+                  outcome: { kind: 'failed', error: specRes.error },
+                });
+                return;
+              }
+              if (!upstreamHeld.has(specRes.value.bucket)) {
+                specs.push(specRes.value);
+              }
+            }
+            if (specs.length > 0) {
+              runLockOwner = { kind: 'run', runId: eff.turnId.startsWith('turn_') ? eff.runId : eff.runId };
+              let notifiedRunWait = false;
+              const chainOwnerKeys =
+                linkedPlan && planLink
+                  ? findUpstreamActiveLockAcquireIds(linkedPlan, planLink.planNodeId).map((id) =>
+                      ownerKeyOf({ kind: 'plan_node', planId: linkedPlan.id, planNodeId: id }),
+                    )
+                  : [];
+              const acqRes = await this.acquireLocksSequentially(runLockOwner, specs, {
+                signal: ac.signal,
+                heldBuckets: [...upstreamHeld],
+                chainOwnerKeys,
+                onWait: (bucket, queuePosition, holderSummary) => {
+                  notifiedRunWait = true;
+                  const lockId = bucket.split(':').slice(2).join(':') || bucket;
+                  void runMb.enqueueSignal({
+                    type: 'run.lock_wait_updated',
+                    lockWait: { bucket, lockId, queuePosition, holderSummary },
+                  });
+                  if (planLink) {
+                    void this.getOrCreatePlanMailbox(planLink.planId).enqueueSignal({
+                      type: 'node.lock_wait',
+                      planNodeId: planLink.planNodeId,
+                      lockWaitBucket: bucket,
+                      lockQueuePosition: queuePosition,
+                      lockHolderSummary: holderSummary,
+                    });
+                  }
+                },
+              });
+              if (notifiedRunWait) {
+                void runMb.enqueueSignal({ type: 'run.lock_wait_updated', lockWait: null });
+                if (planLink) {
+                  void this.getOrCreatePlanMailbox(planLink.planId).enqueueSignal({
+                    type: 'node.lock_wait',
+                    planNodeId: planLink.planNodeId,
+                    lockWaitBucket: null,
+                  });
+                }
+              }
+              if (!acqRes.ok) {
+                await this.streamHub.close(eff.turnId).catch(() => {});
+                if (acqRes.reason === 'deadlock') {
+                  const dlErr = makeError(
+                    'INVALID_STATE_TRANSITION',
+                    `检测到资源锁循环等待：${acqRes.cycleChain.join(' -> ')}`,
+                  );
+                  resolveAssistantWaiter({ kind: 'failed', error: dlErr });
+                  await runMb.enqueueSignal({
+                    type: 'turn.outcome',
+                    turnId: eff.turnId,
+                    outcome: { kind: 'failed', error: dlErr },
+                  });
+                  return;
+                }
+                resolveAssistantWaiter({ kind: 'aborted' });
+                if (!ac.signal.aborted) {
+                  await runMb.enqueueSignal({
+                    type: 'turn.outcome',
+                    turnId: eff.turnId,
+                    outcome: { kind: 'aborted' },
+                  });
+                }
+                return;
+              }
+              runLocksAcquired = true;
+            }
+          }
+
           const outcome = await driver.runTurn(
             {
               runId: eff.runId,
@@ -1918,6 +2275,21 @@ export class AggregateHost {
             },
           });
         } finally {
+          if (runLockOwner && runLocksAcquired) {
+            this.dispatchLockSignal({ type: 'lock.cancel', owner: runLockOwner });
+          }
+          if (serialGroupKey && serialPermitAcquired) {
+            this.releaseSerialPermit(serialGroupKey);
+          }
+          if (enteredPlanAcquireKeys.length > 0 && planLinkForLock) {
+            for (const uKey of enteredPlanAcquireKeys) {
+              const usage = this.planLockUsage.get(uKey);
+              if (usage) {
+                usage.activeUsers.delete(planLinkForLock.planNodeId);
+                await this.maybeFinalizeDeferredRelease(usage, planLinkForLock.planNodeId);
+              }
+            }
+          }
           this.ports.credentials.revoke(eff.turnId);
           this.abortControllers.delete(eff.turnId);
         }
@@ -2019,12 +2391,31 @@ export class AggregateHost {
   private async executeLeaseEffect(eff: LeaseEffect): Promise<void> {
     switch (eff.kind) {
       case 'lock_request': {
+        const wsCfg = eff.bucket.startsWith('slot:')
+          ? this.ports.compileEnv.getWorkspace(eff.bucket.slice('slot:'.length) as WorkspaceId)
+          : undefined;
+        const maxSlots = wsCfg?.worktree?.maxSlots;
+        const capacity =
+          eff.bucket.startsWith('slot:') && typeof maxSlots === 'number' && maxSlots > 0
+            ? Math.floor(maxSlots)
+            : eff.capacity;
+        let reclaim = eff.reclaim;
+        if (eff.bucket.startsWith('slot:') && eff.owner.kind === 'lease' && !reclaim) {
+          const leaseState = this.leaseMailboxes.get(eff.owner.leaseId)?.getState();
+          if (leaseState?.parent) {
+            const bucketState = this.lockState.buckets[eff.bucket];
+            const holders = bucketState?.holders ?? [];
+            if (holders.length > 0 && this.allHoldersAreAncestors(holders, leaseState)) {
+              reclaim = true;
+            }
+          }
+        }
         this.dispatchLockSignal({
           type: 'lock.request',
           bucket: eff.bucket,
           owner: eff.owner,
-          capacity: eff.capacity,
-          ...(eff.reclaim !== undefined ? { reclaim: eff.reclaim } : {}),
+          capacity,
+          ...(reclaim !== undefined ? { reclaim } : {}),
         });
         return;
       }
@@ -2474,6 +2865,422 @@ export class AggregateHost {
         return;
       }
 
+      case 'spawn_run': {
+        const planMb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = planMb.getState();
+        const resolvedWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        if (!resolvedWsId) {
+          await planMb.enqueueSignal({
+            type: 'run.linked_status',
+            planNodeId: eff.planNodeId,
+            runId: asRunId(`missing_ws_${eff.planNodeId}`),
+            nodeStatus: 'failed',
+            deliverySummary: '未配置工作区，无法启动对话节点',
+          });
+          return;
+        }
+        const cEnv = this.ports.compileEnv.getCompileEnv(resolvedWsId);
+        const firstValidWorkerAgent = Object.values(cEnv.agents).find(
+          (a) => a.status === 'valid' && (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
+        )?.id;
+        const resolvedAgentId =
+          eff.agentId && eff.agentId !== ASSISTANT_AGENT_ID && cEnv.agents[eff.agentId]?.status === 'valid'
+            ? eff.agentId
+            : (firstValidWorkerAgent ?? eff.agentId);
+        if (!resolvedAgentId) {
+          await planMb.enqueueSignal({
+            type: 'run.linked_status',
+            planNodeId: eff.planNodeId,
+            runId: asRunId(`missing_agent_${eff.planNodeId}`),
+            nodeStatus: 'failed',
+            deliverySummary: '未找到可用的执行智能体',
+          });
+          return;
+        }
+
+        const activeLeases = this.getActiveLeasesMap();
+        const inherited = resolveInheritedBranchLease(planState, eff.planNodeId, activeLeases);
+        const wsCfg = this.ports.compileEnv.getWorkspace(resolvedWsId);
+        const effectiveCwd = inherited?.effectiveCwd ?? wsCfg?.rootPath ?? '.';
+
+        const worksRecord: Record<string, WorkState | undefined> = {};
+        for (const [wid, wmb] of this.workMailboxes.entries()) {
+          worksRecord[wid] = wmb.getState();
+        }
+        const upstreamCtx = buildStructuredUpstreamContext(planState, eff.planNodeId, worksRecord);
+        const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${eff.goal}` : eff.goal;
+
+        const runId = this.ports.ids.next('run');
+        this.planRunLinks.set(runId, { planId: eff.planId, planNodeId: eff.planNodeId });
+
+        const createRes = await this.dispatch({
+          type: 'run.create',
+          runId,
+          agentId: asAgentId(resolvedAgentId),
+          workspaceId: resolvedWsId,
+          title: eff.title,
+          cwd: effectiveCwd,
+          ...(inherited ? { leaseId: inherited.leaseId } : {}),
+        });
+        if (!createRes.ok) {
+          this.planRunLinks.delete(runId);
+          await planMb.enqueueSignal({
+            type: 'run.linked_status',
+            planNodeId: eff.planNodeId,
+            runId,
+            nodeStatus: 'failed',
+            deliverySummary: createRes.error.message,
+          });
+          return;
+        }
+
+        await planMb.enqueueSignal({
+          type: 'run.linked_status',
+          planNodeId: eff.planNodeId,
+          runId,
+          nodeStatus: 'running',
+          ...(inherited ? { leaseId: inherited.leaseId } : {}),
+        });
+
+        await this.dispatch({
+          type: 'run.send',
+          runId,
+          text: finalPrompt,
+          ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
+        });
+        return;
+      }
+
+      case 'execute_branch_fork': {
+        const planMb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = planMb.getState();
+        const wsId =
+          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        if (!wsId) {
+          await planMb.enqueueSignal({
+            type: 'branch_fork.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'failed',
+            errorMessage: '未配置工作区，无法拉出分支',
+          });
+          return;
+        }
+        const wsCfg = this.ports.compileEnv.getWorkspace(wsId);
+        // GIT-M11 / PLAN-C05: Hard block branch_fork when workspace does not enable Git worktree
+        if (wsCfg?.isolation !== 'worktree') {
+          await planMb.enqueueSignal({
+            type: 'branch_fork.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'failed',
+            errorMessage: '当前工作区未开启 Git 独立工作树，无法拉出分支。请前往工作区设置开启后重试。',
+          });
+          return;
+        }
+        const defaultBaseBranch = wsCfg?.worktree?.defaultBaseBranch ?? 'main';
+        const activeLeases = this.getActiveLeasesMap();
+        const inheritedRes = resolveInheritedBranchLeaseDetailed(planState, eff.planNodeId, activeLeases);
+        const explicitBase = eff.baseBranch?.trim() || undefined;
+        // GIT-M03: Ambiguous upstream branch sources must block instead of guessing a parent branch
+        if (!explicitBase && inheritedRes.kind === 'ambiguous') {
+          const names = inheritedRes.branches.map((b) => b.branchName ?? b.leaseId).join('、');
+          await planMb.enqueueSignal({
+            type: 'branch_fork.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'failed',
+            errorMessage: `上游存在多个活跃分支（${names}），无法自动判断切出父分支，请显式指定目标基准分支。`,
+          });
+          return;
+        }
+        const parentInfo = inheritedRes.kind === 'single' ? inheritedRes.info : undefined;
+        const baseBranch = explicitBase || parentInfo?.branchName || defaultBaseBranch;
+        let matchedParent = explicitBase ? undefined : parentInfo;
+        if (explicitBase) {
+          if (parentInfo && parentInfo.branchName === explicitBase) {
+            matchedParent = parentInfo;
+          } else {
+            for (const lease of activeLeases.values()) {
+              if (lease.workspaceId !== wsId || lease.status !== 'mounted') continue;
+              const b = lease.branchName ?? lease.mount?.repos[0]?.branch;
+              if (b === explicitBase) {
+                matchedParent = {
+                  leaseId: lease.id,
+                  lease,
+                  branchName: b,
+                  ...(lease.targetBranch ? { targetBranch: lease.targetBranch } : {}),
+                  ...(lease.mount?.effectiveCwd ? { effectiveCwd: lease.mount.effectiveCwd } : {}),
+                };
+                break;
+              }
+            }
+          }
+        }
+        // GIT-M06: Apply workspace branchPrefix when generating default branch name
+        const branchName =
+          eff.branchName?.trim() ||
+          formatWorkspaceBranchName(wsCfg, `${eff.planId.slice(-6)}-${eff.planNodeId.slice(-4)}`);
+
+        const leaseId = this.ports.ids.next('lease');
+        this.planNodeLeaseLinks.set(leaseId, { planId: eff.planId, planNodeId: eff.planNodeId });
+
+        await planMb.enqueueSignal({
+          type: 'branch_fork.synced',
+          planNodeId: eff.planNodeId,
+          nodeStatus: 'running',
+          leaseId,
+          branchName,
+          baseBranch,
+          targetBranch: baseBranch,
+          errorMessage: null,
+        });
+
+        const settled = new Promise<LeaseState>((resolve) => {
+          this.leaseLandWaiters.set(leaseId, resolve);
+        });
+        const mountRes = await this.dispatch({
+          type: 'lease.mount',
+          leaseId,
+          owner: { kind: 'plan', planId: eff.planId },
+          workspaceId: wsId,
+          strategy: 'worktree',
+          branchName,
+          targetBranch: baseBranch,
+          ...(matchedParent
+            ? {
+                parent: {
+                  leaseId: matchedParent.leaseId,
+                  forkId: asNodeId(eff.planNodeId),
+                  branch: matchedParent.branchName ?? baseBranch,
+                },
+                parentBranch: matchedParent.branchName ?? baseBranch,
+                targetBranchLocked: true,
+              }
+            : {}),
+        });
+        if (!mountRes.ok) {
+          this.leaseLandWaiters.delete(leaseId);
+          this.planNodeLeaseLinks.delete(leaseId);
+          await planMb.enqueueSignal({
+            type: 'branch_fork.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'failed',
+            branchName,
+            baseBranch,
+            targetBranch: baseBranch,
+            errorMessage: mountRes.error.message,
+          });
+          return;
+        }
+        const afterImmediate = this.leaseMailboxes.get(leaseId)?.getState();
+        let finalLease: LeaseState;
+        if (
+          afterImmediate &&
+          afterImmediate.status !== 'waiting_slot' &&
+          afterImmediate.status !== 'mounting'
+        ) {
+          this.leaseLandWaiters.delete(leaseId);
+          finalLease = afterImmediate;
+        } else {
+          finalLease = await settled;
+        }
+
+        if (finalLease.status === 'mounted') {
+          await planMb.enqueueSignal({
+            type: 'branch_fork.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'completed',
+            leaseId: finalLease.id,
+            branchName: finalLease.branchName ?? branchName,
+            baseBranch,
+            targetBranch: finalLease.targetBranch ?? baseBranch,
+            ...(finalLease.mount?.effectiveCwd ? { effectiveCwd: finalLease.mount.effectiveCwd } : {}),
+            errorMessage: null,
+          });
+        } else {
+          await planMb.enqueueSignal({
+            type: 'branch_fork.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'failed',
+            leaseId: finalLease.id,
+            branchName,
+            baseBranch,
+            targetBranch: baseBranch,
+            errorMessage: finalLease.error?.message ?? '拉出分支失败',
+          });
+        }
+        return;
+      }
+
+      case 'preflight_branch_merge': {
+        const mb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = mb.getState();
+        const wsId =
+          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
+        const defaultBaseBranch = wsCfg?.worktree?.defaultBaseBranch ?? 'main';
+        const scope = collectUpstreamBranchLeasesForMerge(
+          planState,
+          eff.planNodeId,
+          this.getActiveLeasesMap(),
+          defaultBaseBranch,
+        );
+        const firstLease = scope.leases[0];
+        let report: LandPreflightReport;
+        if (this.ports.workspaceOps?.preflightLand && wsId && firstLease) {
+          report = await this.ports.workspaceOps.preflightLand({
+            workspaceId: wsId,
+            leaseId: firstLease.leaseId,
+            ...(firstLease.branchName ? { branchName: firstLease.branchName } : {}),
+            targetBranch: scope.targetBranch,
+            ...(firstLease.effectiveCwd ? { worktreePath: firstLease.effectiveCwd } : {}),
+          });
+        } else {
+          report = {
+            checkedAtMs: this.ports.clock.nowMs(),
+            ...(firstLease?.branchName ? { sourceBranch: firstLease.branchName } : {}),
+            targetBranch: scope.targetBranch,
+            ready: true,
+            alreadyLanded: scope.leases.length === 0,
+            ahead: 0,
+            behind: 0,
+            targetDirty: false,
+          };
+        }
+        await mb.enqueueSignal({
+          type: 'branch_merge.synced',
+          planNodeId: eff.planNodeId,
+          nodeStatus: 'awaiting_approval',
+          targetBranch: scope.targetBranch,
+          sourceLeaseIds: scope.leases.map((l) => l.leaseId),
+          preflight: report,
+        });
+        return;
+      }
+
+      case 'execute_branch_merge': {
+        const mb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = mb.getState();
+        const wsId =
+          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
+        const defaultBaseBranch = wsCfg?.worktree?.defaultBaseBranch ?? 'main';
+        const scope = collectUpstreamBranchLeasesForMerge(
+          planState,
+          eff.planNodeId,
+          this.getActiveLeasesMap(),
+          defaultBaseBranch,
+        );
+
+        // Safety invariant: NEVER silently land into the default main/base branch
+        if (scope.isMainTarget && !eff.approved) {
+          await this.executePlanEffect({
+            kind: 'preflight_branch_merge',
+            planId: eff.planId,
+            planNodeId: eff.planNodeId,
+            ...(wsId ? { workspaceId: wsId } : {}),
+            targetBranch: scope.targetBranch,
+          });
+          return;
+        }
+
+        if (scope.leases.length === 0) {
+          await mb.enqueueSignal({
+            type: 'branch_merge.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'completed',
+            mergeStatus: 'merged',
+            targetBranch: scope.targetBranch,
+            sourceLeaseIds: [],
+            deliverySummary: `无待合回的活跃分支（目标：${scope.targetBranch}）`,
+            mergedAtMs: this.ports.clock.nowMs(),
+          });
+          return;
+        }
+
+        const queueKey = `${wsId ?? 'global'}:${scope.targetBranch}`;
+        await mb.enqueueSignal({
+          type: 'branch_merge.synced',
+          planNodeId: eff.planNodeId,
+          nodeStatus: 'running',
+          mergeStatus: 'queued',
+          targetBranch: scope.targetBranch,
+          sourceLeaseIds: scope.leases.map((l) => l.leaseId),
+          mergeErrorMessage: null,
+        });
+
+        await this.enqueueOnTargetBranchQueue(queueKey, async () => {
+          await mb.enqueueSignal({
+            type: 'branch_merge.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'running',
+            mergeStatus: 'merging',
+            targetBranch: scope.targetBranch,
+            sourceLeaseIds: scope.leases.map((l) => l.leaseId),
+            mergeErrorMessage: null,
+          });
+
+          const mergedNames: string[] = [];
+          for (const item of scope.leases) {
+            const latestLease = this.leaseMailboxes.get(item.leaseId)?.getState();
+            if (!latestLease || latestLease.status === 'released') continue;
+            const settled = new Promise<LeaseState>((resolve) => {
+              this.leaseLandWaiters.set(item.leaseId, resolve);
+            });
+            const landRes = await this.dispatch({
+              type: 'lease.land',
+              leaseId: item.leaseId,
+              seenSeq: latestLease.lastSeq,
+              style: eff.style,
+              releaseAfter: eff.releaseAfter,
+              targetBranch: scope.targetBranch,
+            });
+            if (!landRes.ok) {
+              this.leaseLandWaiters.delete(item.leaseId);
+              await mb.enqueueSignal({
+                type: 'branch_merge.synced',
+                planNodeId: eff.planNodeId,
+                nodeStatus: scope.isMainTarget ? 'awaiting_approval' : 'failed',
+                mergeStatus: 'conflict',
+                targetBranch: scope.targetBranch,
+                mergeErrorMessage: landRes.error.message,
+              });
+              return;
+            }
+            const finalLease = await settled;
+            if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
+              await mb.enqueueSignal({
+                type: 'branch_merge.synced',
+                planNodeId: eff.planNodeId,
+                nodeStatus: scope.isMainTarget ? 'awaiting_approval' : 'failed',
+                mergeStatus: 'conflict',
+                targetBranch: scope.targetBranch,
+                ...(finalLease.landing?.conflictFiles
+                  ? { mergeConflictFiles: finalLease.landing.conflictFiles }
+                  : {}),
+                mergeErrorMessage:
+                  finalLease.landing?.blockedError?.message ??
+                  finalLease.error?.message ??
+                  `合回 ${scope.targetBranch} 存在冲突或被阻塞`,
+              });
+              return;
+            }
+            mergedNames.push(item.branchName ?? item.leaseId);
+          }
+
+          await mb.enqueueSignal({
+            type: 'branch_merge.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'completed',
+            mergeStatus: 'merged',
+            targetBranch: scope.targetBranch,
+            sourceLeaseIds: scope.leases.map((l) => l.leaseId),
+            mergedAtMs: this.ports.clock.nowMs(),
+            deliverySummary: `已合回 ${mergedNames.join('、')} → ${scope.targetBranch}`,
+            mergeErrorMessage: null,
+          });
+        });
+        return;
+      }
+
       case 'preflight_land': {
         const mb = this.getOrCreatePlanMailbox(eff.planId);
         const planState = mb.getState();
@@ -2851,6 +3658,313 @@ export class AggregateHost {
         }
         return;
       }
+
+      case 'execute_lock_acquire': {
+        const planMb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = planMb.getState();
+        const wsId =
+          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
+        const globalLocks = this.ports.compileEnv.getGlobalResourceLocks?.() ?? [];
+        if (wsCfg && !isWorkspaceResourceLocksEnabled(wsCfg)) {
+          await planMb.enqueueSignal({
+            type: 'lock_acquire.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'completed',
+            acquiredBuckets: [],
+            waitingBucket: null,
+            queuePosition: null,
+            holderSummary: null,
+            released: false,
+            pendingRelease: false,
+            errorMessage: null,
+          });
+          return;
+        }
+        const upstreamHeld = new Set<LockBucketId>(collectUpstreamHeldLockBuckets(planState, eff.planNodeId));
+        const specs: ResolvedResourceLockSpec[] = [];
+        for (const rawId of eff.lockIds) {
+          if (!rawId.trim()) continue;
+          const resolvedRes = resolveResourceLockSpecStrict(rawId, wsCfg, globalLocks);
+          if (!resolvedRes.ok) {
+            await planMb.enqueueSignal({
+              type: 'lock_acquire.synced',
+              planNodeId: eff.planNodeId,
+              nodeStatus: 'failed',
+              waitingBucket: null,
+              queuePosition: null,
+              holderSummary: null,
+              released: true,
+              errorMessage: resolvedRes.error.message,
+            });
+            return;
+          }
+          if (!upstreamHeld.has(resolvedRes.value.bucket)) {
+            specs.push(resolvedRes.value);
+          }
+        }
+        if (specs.length === 0) {
+          await planMb.enqueueSignal({
+            type: 'lock_acquire.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'completed',
+            acquiredBuckets: [],
+            waitingBucket: null,
+            queuePosition: null,
+            holderSummary: null,
+            released: false,
+            pendingRelease: false,
+            errorMessage: null,
+          });
+          return;
+        }
+        const owner: LockOwner = {
+          kind: 'plan_node',
+          planId: eff.planId,
+          planNodeId: eff.planNodeId,
+        };
+        const abortKey = `${eff.planId}:${eff.planNodeId}`;
+        this.planLockAcquireAborts.get(abortKey)?.abort();
+        const ac = new AbortController();
+        this.planLockAcquireAborts.set(abortKey, ac);
+        const chainOwnerKeys = findUpstreamActiveLockAcquireIds(planState, eff.planNodeId).map((id) =>
+          ownerKeyOf({ kind: 'plan_node', planId: eff.planId, planNodeId: id }),
+        );
+        let acqRes:
+          | { readonly ok: true; readonly buckets: readonly LockBucketId[] }
+          | { readonly ok: false; readonly reason: 'aborted' | 'timeout' }
+          | { readonly ok: false; readonly reason: 'deadlock'; readonly cycleChain: readonly string[] };
+        try {
+          acqRes = await this.acquireLocksSequentially(owner, specs, {
+            signal: ac.signal,
+            heldBuckets: [...upstreamHeld],
+            chainOwnerKeys,
+            onWait: (bucket, queuePosition, holderSummary) => {
+              void planMb.enqueueSignal({
+                type: 'lock_acquire.synced',
+                planNodeId: eff.planNodeId,
+                nodeStatus: 'waiting',
+                waitingBucket: bucket,
+                queuePosition,
+                holderSummary,
+              });
+            },
+          });
+        } finally {
+          if (this.planLockAcquireAborts.get(abortKey) === ac) {
+            this.planLockAcquireAborts.delete(abortKey);
+          }
+        }
+        if (!acqRes.ok) {
+          await planMb.enqueueSignal({
+            type: 'lock_acquire.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: acqRes.reason === 'deadlock' ? 'failed' : 'cancelled',
+            waitingBucket: null,
+            queuePosition: null,
+            holderSummary: null,
+            released: true,
+            pendingRelease: false,
+            errorMessage:
+              acqRes.reason === 'deadlock'
+                ? `检测到资源锁循环等待：${acqRes.cycleChain.join(' -> ')}`
+                : acqRes.reason,
+          });
+          return;
+        }
+        const genMap = new Map<LockBucketId, number>();
+        const ownerKey = ownerKeyOf(owner);
+        let firstGen: number | undefined;
+        for (const b of acqRes.buckets) {
+          const holder = this.lockState.buckets[b]?.holders.find((h) => h.ownerKey === ownerKey);
+          if (holder?.generation !== undefined) {
+            genMap.set(b, holder.generation);
+            if (firstGen === undefined) firstGen = holder.generation;
+          }
+        }
+        this.planLockUsage.set(abortKey, {
+          planId: eff.planId,
+          acquireNodeId: eff.planNodeId,
+          buckets: [...acqRes.buckets],
+          generationByBucket: genMap,
+          activeUsers: new Set(),
+          pendingRelease: false,
+          revoked: false,
+        });
+        await planMb.enqueueSignal({
+          type: 'lock_acquire.synced',
+          planNodeId: eff.planNodeId,
+          nodeStatus: 'completed',
+          acquiredBuckets: acqRes.buckets,
+          ...(firstGen !== undefined ? { lockGeneration: firstGen } : {}),
+          waitingBucket: null,
+          queuePosition: null,
+          holderSummary: null,
+          released: false,
+          pendingRelease: false,
+          revokedByForceRelease: false,
+          activeUserPaths: [],
+          errorMessage: null,
+        });
+        return;
+      }
+
+      case 'execute_lock_release': {
+        const planMb = this.getOrCreatePlanMailbox(eff.planId);
+        const planState = planMb.getState();
+        const wsId =
+          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
+        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
+        const globalLocks = this.ports.compileEnv.getGlobalResourceLocks?.() ?? [];
+        const explicitTargetBuckets =
+          eff.lockIds && eff.lockIds.length > 0
+            ? new Set<LockBucketId>(
+                eff.lockIds.map((id) => resolveResourceLockSpec(id, wsCfg, globalLocks).bucket),
+              )
+            : null;
+        const upstreamAcquires = collectUpstreamActiveLockAcquireNodes(planState, eff.planNodeId);
+        const releasedBuckets: LockBucketId[] = [];
+        const deferredBuckets: LockBucketId[] = [];
+        for (const acqNode of upstreamAcquires) {
+          const buckets = acqNode.acquiredBuckets ?? [];
+          const toRelease = explicitTargetBuckets
+            ? buckets.filter((b) => explicitTargetBuckets.has(b))
+            : buckets;
+          if (toRelease.length === 0) continue;
+          const uKey = `${eff.planId}:${acqNode.id}`;
+          const usage = this.planLockUsage.get(uKey);
+          const hasOtherPaths = hasOtherActiveDownstreamPaths(
+            planState,
+            acqNode.id,
+            eff.planNodeId,
+            usage?.activeUsers ?? new Set(),
+          );
+          if (usage && hasOtherPaths) {
+            usage.pendingRelease = true;
+            this.syncPlanLockHolderMeta(usage, planState);
+            deferredBuckets.push(...toRelease);
+            await planMb.enqueueSignal({
+              type: 'lock_acquire.synced',
+              planNodeId: acqNode.id,
+              nodeStatus: acqNode.status,
+              pendingRelease: true,
+              activeUserPaths: [...usage.activeUsers],
+              released: false,
+            });
+            continue;
+          }
+          const owner: LockOwner = {
+            kind: 'plan_node',
+            planId: eff.planId,
+            planNodeId: acqNode.id,
+          };
+          for (const bucket of toRelease) {
+            const expectedGen = usage?.generationByBucket.get(bucket);
+            this.dispatchLockSignal({
+              type: 'lock.release',
+              bucket,
+              owner,
+              ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
+            });
+            releasedBuckets.push(bucket);
+          }
+          const remaining = buckets.filter((b) => !toRelease.includes(b));
+          if (usage) {
+            usage.buckets.splice(0, usage.buckets.length, ...remaining);
+            if (remaining.length === 0) {
+              this.planLockUsage.delete(uKey);
+            }
+          }
+          await planMb.enqueueSignal({
+            type: 'lock_acquire.synced',
+            planNodeId: acqNode.id,
+            nodeStatus: acqNode.status,
+            acquiredBuckets: remaining,
+            released: remaining.length === 0,
+            pendingRelease: false,
+            activeUserPaths: [],
+            waitingBucket: null,
+            queuePosition: null,
+            holderSummary: null,
+          });
+        }
+        await planMb.enqueueSignal({
+          type: 'lock_release.synced',
+          planNodeId: eff.planNodeId,
+          nodeStatus: 'completed',
+          releasedBuckets: [...new Set(releasedBuckets)],
+          errorMessage:
+            deferredBuckets.length > 0
+              ? '尚有其他活跃路径使用该锁，已登记待释放并在最后路径退出后归还'
+              : null,
+        });
+        return;
+      }
+
+      case 'release_plan_locks': {
+        if (eff.planNodeId) {
+          const uKey = `${eff.planId}:${eff.planNodeId}`;
+          this.planLockAcquireAborts.get(uKey)?.abort();
+          const usage = this.planLockUsage.get(uKey);
+          const planMb = this.getOrCreatePlanMailbox(eff.planId);
+          const planState = planMb.getState();
+          if (
+            usage &&
+            usage.activeUsers.size > 0 &&
+            hasOtherActiveDownstreamPaths(planState, eff.planNodeId, undefined, usage.activeUsers)
+          ) {
+            usage.pendingRelease = true;
+            this.syncPlanLockHolderMeta(usage, planState);
+            await planMb.enqueueSignal({
+              type: 'lock_acquire.synced',
+              planNodeId: eff.planNodeId,
+              nodeStatus: planState.nodes.find((n) => n.id === eff.planNodeId)?.status ?? 'completed',
+              pendingRelease: true,
+              activeUserPaths: [...usage.activeUsers],
+              released: false,
+            });
+            return;
+          }
+          this.planLockUsage.delete(uKey);
+          this.dispatchLockSignal({
+            type: 'lock.cancel',
+            owner: { kind: 'plan_node', planId: eff.planId, planNodeId: eff.planNodeId },
+          });
+          return;
+        }
+        const prefix = `${eff.planId}:`;
+        for (const [k, ac] of [...this.planLockAcquireAborts.entries()]) {
+          if (k.startsWith(prefix)) ac.abort();
+        }
+        const planState = this.planMailboxes.get(eff.planId)?.getState();
+        if (planState) {
+          for (const n of planState.nodes) {
+            if (n.kind === 'lock_acquire') {
+              const uKey = `${eff.planId}:${n.id}`;
+              const usage = this.planLockUsage.get(uKey);
+              if (usage && usage.activeUsers.size > 0) {
+                usage.pendingRelease = true;
+                this.syncPlanLockHolderMeta(usage, planState);
+                void this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
+                  type: 'lock_acquire.synced',
+                  planNodeId: n.id,
+                  nodeStatus: n.status,
+                  pendingRelease: true,
+                  activeUserPaths: [...usage.activeUsers],
+                  released: false,
+                });
+              } else {
+                this.planLockUsage.delete(uKey);
+                this.dispatchLockSignal({
+                  type: 'lock.cancel',
+                  owner: { kind: 'plan_node', planId: eff.planId, planNodeId: n.id },
+                });
+              }
+            }
+          }
+        }
+        return;
+      }
     }
   }
 
@@ -2988,7 +4102,157 @@ export class AggregateHost {
     return undefined;
   }
 
+  private getActiveLeasesMap(): ReadonlyMap<LeaseId, LeaseState> {
+    const map = new Map<LeaseId, LeaseState>();
+    for (const [lid, mb] of this.leaseMailboxes.entries()) {
+      const st = mb.getState();
+      if (st.lastSeq > 0 && st.status !== 'released') {
+        map.set(lid, st);
+      }
+    }
+    return map;
+  }
+
+  private enqueueOnTargetBranchQueue(queueKey: string, task: () => Promise<void>): Promise<void> {
+    const prev = this.targetBranchMergeQueues.get(queueKey) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        await task();
+      })
+      .finally(() => {
+        if (this.targetBranchMergeQueues.get(queueKey) === next) {
+          this.targetBranchMergeQueues.delete(queueKey);
+        }
+      });
+    this.targetBranchMergeQueues.set(queueKey, next);
+    return next;
+  }
+
+  private syncLinkedPlanFromRun(rs: RunState): void {
+    const link = this.planRunLinks.get(rs.id);
+    if (!link) return;
+    const planMb = this.planMailboxes.get(link.planId);
+    if (!planMb || planMb.getState().lastSeq === 0) return;
+    let latestSummary: string | undefined;
+    for (let i = rs.turns.length - 1; i >= 0; i--) {
+      const t = rs.turns[i];
+      if (t?.status === 'completed' && t.summary?.trim()) {
+        latestSummary = t.summary.trim();
+        break;
+      }
+    }
+    const lastTurn = rs.turns[rs.turns.length - 1];
+    const nodeStatus =
+      rs.status === 'running'
+        ? 'running'
+        : rs.status === 'awaiting_permission'
+          ? 'awaiting_approval'
+          : rs.status === 'closed'
+            ? 'completed'
+            : lastTurn?.status === 'failed'
+              ? 'failed'
+              : lastTurn?.status === 'completed'
+                ? 'completed'
+                : 'pending';
+    void planMb.enqueueSignal({
+      type: 'run.linked_status',
+      planNodeId: link.planNodeId,
+      runId: rs.id,
+      nodeStatus,
+      turnCount: rs.turns.length,
+      ...(latestSummary !== undefined ? { deliverySummary: latestSummary } : {}),
+      ...(rs.config.leaseId ? { leaseId: rs.config.leaseId } : {}),
+    });
+  }
+
   private syncLinkedPlanFromLease(leaseAfter: LeaseState, envs: readonly AnyEnvelope[]): void {
+    const nodeLink = this.planNodeLeaseLinks.get(leaseAfter.id);
+    if (nodeLink) {
+      const planMb = this.planMailboxes.get(nodeLink.planId);
+      if (planMb && planMb.getState().lastSeq > 0) {
+        const planState = planMb.getState();
+        const forkNode = planState.nodes.find((n) => n.id === nodeLink.planNodeId);
+        if (forkNode?.kind === 'branch_fork') {
+          if (envs.some((e) => e.type === 'lease.mounted')) {
+            void planMb.enqueueSignal({
+              type: 'branch_fork.synced',
+              planNodeId: forkNode.id,
+              nodeStatus: 'completed',
+              leaseId: leaseAfter.id,
+              ...(leaseAfter.branchName ? { branchName: leaseAfter.branchName } : {}),
+              ...(leaseAfter.targetBranch ? { targetBranch: leaseAfter.targetBranch } : {}),
+              ...(leaseAfter.mount?.effectiveCwd ? { effectiveCwd: leaseAfter.mount.effectiveCwd } : {}),
+              errorMessage: null,
+            });
+          } else if (envs.some((e) => e.type === 'lease.mount_failed')) {
+            void planMb.enqueueSignal({
+              type: 'branch_fork.synced',
+              planNodeId: forkNode.id,
+              nodeStatus: 'failed',
+              leaseId: leaseAfter.id,
+              errorMessage: leaseAfter.error?.message ?? '拉出分支失败',
+            });
+          }
+        }
+        // Also refresh any branch_merge node tracking this leaseId
+        for (const mn of planState.nodes) {
+          if (mn.kind !== 'branch_merge' || !mn.sourceLeaseIds?.includes(leaseAfter.id)) continue;
+          if (envs.some((e) => e.type === 'landing.completed')) {
+            void planMb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: mn.id,
+              nodeStatus: 'completed',
+              mergeStatus: 'merged',
+              mergedAtMs: this.ports.clock.nowMs(),
+              mergeConflictFiles: [],
+              mergeResolveRunId: null,
+              mergeErrorMessage: null,
+            });
+          } else if (envs.some((e) => e.type === 'lease.conflict_resolve_started')) {
+            void planMb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: mn.id,
+              nodeStatus: mn.status,
+              mergeStatus: 'resolving',
+              mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
+              mergeErrorMessage: null,
+            });
+          } else if (envs.some((e) => e.type === 'lease.conflict_resolved')) {
+            void planMb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: mn.id,
+              nodeStatus: mn.status,
+              mergeStatus: 'resolved',
+              mergeConflictFiles: [],
+              mergeErrorMessage: null,
+            });
+          } else if (envs.some((e) => e.type === 'landing.conflict' || e.type === 'lease.sync_conflict')) {
+            void planMb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: mn.id,
+              nodeStatus: mn.requiresApproval !== false ? 'awaiting_approval' : 'failed',
+              mergeStatus: 'conflict',
+              ...(leaseAfter.landing?.conflictFiles
+                ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
+                : {}),
+              mergeErrorMessage: leaseAfter.error?.message ?? '合回冲突',
+            });
+          } else if (envs.some((e) => e.type === 'landing.aborted')) {
+            void planMb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: mn.id,
+              nodeStatus: mn.requiresApproval !== false ? 'awaiting_approval' : 'pending',
+              mergeStatus: 'idle',
+              mergeConflictFiles: [],
+              mergeResolveRunId: null,
+              mergeErrorMessage: null,
+            });
+          }
+        }
+      }
+    }
+
     if (leaseAfter.owner.kind !== 'work' || !leaseAfter.targetBranchLocked) return;
     const link = this.planWorkLinks.get(leaseAfter.owner.workId);
     if (!link) return;
@@ -3232,76 +4496,73 @@ export class AggregateHost {
       targetBranch: parentBranch,
     });
 
-    const prev = this.planMergeQueues.get(planId) ?? Promise.resolve();
-    const next = prev
-      .catch(() => {})
-      .then(async () => {
-        try {
-          const latestLease = this.leaseMailboxes.get(workLease.id)?.getState();
-          if (latestLease?.status !== 'mounted') return;
-          if (!latestLease.targetBranchLocked || latestLease.targetBranch !== parentBranch) return;
+    const queueKey = `${workLease.workspaceId}:${parentBranch}`;
+    void this.enqueueOnTargetBranchQueue(queueKey, async () => {
+      try {
+        const latestLease = this.leaseMailboxes.get(workLease.id)?.getState();
+        if (latestLease?.status !== 'mounted') return;
+        if (!latestLease.targetBranchLocked || latestLease.targetBranch !== parentBranch) return;
 
+        await planMb.enqueueSignal({
+          type: 'work.merge_status',
+          planNodeId,
+          workId,
+          mergeStatus: 'merging',
+          targetBranch: parentBranch,
+        });
+
+        const settled = new Promise<LeaseState>((resolve) => {
+          this.leaseLandWaiters.set(workLease.id, resolve);
+        });
+
+        const landRes = await this.dispatch({
+          type: 'lease.land',
+          leaseId: workLease.id,
+          seenSeq: latestLease.lastSeq,
+          style: 'squash',
+          releaseAfter: true,
+          targetBranch: parentBranch,
+        });
+
+        if (!landRes.ok) {
+          this.leaseLandWaiters.delete(workLease.id);
           await planMb.enqueueSignal({
             type: 'work.merge_status',
             planNodeId,
             workId,
-            mergeStatus: 'merging',
+            mergeStatus: 'conflict',
+            mergeErrorSummary: landRes.error.message,
             targetBranch: parentBranch,
           });
-
-          const settled = new Promise<LeaseState>((resolve) => {
-            this.leaseLandWaiters.set(workLease.id, resolve);
-          });
-
-          const landRes = await this.dispatch({
-            type: 'lease.land',
-            leaseId: workLease.id,
-            seenSeq: latestLease.lastSeq,
-            style: 'squash',
-            releaseAfter: true,
-            targetBranch: parentBranch,
-          });
-
-          if (!landRes.ok) {
-            this.leaseLandWaiters.delete(workLease.id);
-            await planMb.enqueueSignal({
-              type: 'work.merge_status',
-              planNodeId,
-              workId,
-              mergeStatus: 'conflict',
-              mergeErrorSummary: landRes.error.message,
-              targetBranch: parentBranch,
-            });
-            return;
-          }
-
-          const finalLease = await settled;
-          if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
-            await planMb.enqueueSignal({
-              type: 'work.merge_status',
-              planNodeId,
-              workId,
-              mergeStatus: 'conflict',
-              ...(finalLease.landing?.conflictFiles
-                ? { mergeConflictFiles: finalLease.landing.conflictFiles }
-                : {}),
-              targetBranch: parentBranch,
-            });
-          } else {
-            await planMb.enqueueSignal({
-              type: 'work.merge_status',
-              planNodeId,
-              workId,
-              mergeStatus: 'merged',
-              mergedAtMs: this.ports.clock.nowMs(),
-              targetBranch: parentBranch,
-            });
-          }
-        } finally {
-          this.queuedAutoMergeLeaseIds.delete(workLease.id);
+          return;
         }
-      });
-    this.planMergeQueues.set(planId, next);
+
+        const finalLease = await settled;
+        if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
+          await planMb.enqueueSignal({
+            type: 'work.merge_status',
+            planNodeId,
+            workId,
+            mergeStatus: 'conflict',
+            ...(finalLease.landing?.conflictFiles
+              ? { mergeConflictFiles: finalLease.landing.conflictFiles }
+              : {}),
+            targetBranch: parentBranch,
+          });
+        } else {
+          await planMb.enqueueSignal({
+            type: 'work.merge_status',
+            planNodeId,
+            workId,
+            mergeStatus: 'merged',
+            mergedAtMs: this.ports.clock.nowMs(),
+            targetBranch: parentBranch,
+          });
+        }
+      } finally {
+        this.queuedAutoMergeLeaseIds.delete(workLease.id);
+      }
+    });
   }
 
   private canAutoMergeWorkToParentBranch(planId: PlanId, workId: WorkId): boolean {
@@ -3344,6 +4605,13 @@ export class AggregateHost {
     if (ws.status === 'completed') {
       this.maybeEnqueueAutoMergeToParentBranch(link.planId, link.planNodeId, ws.id);
     }
+    if (ws.status === 'completed' || ws.status === 'failed' || ws.status === 'cancelled') {
+      for (const usage of this.planLockUsage.values()) {
+        if (usage.planId === link.planId && usage.activeUsers.delete(link.planNodeId)) {
+          void this.maybeFinalizeDeferredRelease(usage, link.planNodeId);
+        }
+      }
+    }
   }
 
   private dispatchLockSignal(sig: LockSignal): void {
@@ -3363,7 +4631,27 @@ export class AggregateHost {
 
     for (const eff of effects) {
       if (eff.kind === 'notify_lock_granted') {
+        const key = `${eff.bucket}|${ownerKeyOf(eff.owner)}`;
+        const waiters = this.lockGrantWaiters.get(key);
+        if (waiters) {
+          this.lockGrantWaiters.delete(key);
+          for (const wake of waiters) wake();
+        }
         if (eff.owner.kind === 'work') {
+          const link = this.planWorkLinks.get(eff.owner.workId);
+          if (link) {
+            const existingNode = this.planMailboxes
+              .get(link.planId)
+              ?.getState()
+              .nodes.find((n) => n.id === link.planNodeId);
+            if (existingNode?.lockWaitBucket) {
+              void this.getOrCreatePlanMailbox(link.planId).enqueueSignal({
+                type: 'node.lock_wait',
+                planNodeId: link.planNodeId,
+                lockWaitBucket: null,
+              });
+            }
+          }
           void this.getOrCreateWorkMailbox(eff.owner.workId).enqueueSignal({
             type: 'lock.granted',
             bucket: eff.bucket,
@@ -3376,6 +4664,512 @@ export class AggregateHost {
         }
       }
     }
+  }
+
+  private resolveBucketCapacity(bucket: LockBucketId): number {
+    if (!bucket.startsWith('res:')) return 1;
+    const parts = bucket.split(':');
+    const scopePart = parts[1];
+    const lockId = parts.slice(2).join(':');
+    const globalLocks = this.ports.compileEnv.getGlobalResourceLocks?.() ?? [];
+    if (scopePart === 'global') {
+      const g = globalLocks.find((r) => r.id.trim() === lockId);
+      return Math.max(1, Math.floor(g?.capacity ?? 1));
+    }
+    const wsCfg = scopePart ? this.ports.compileEnv.getWorkspace(scopePart as WorkspaceId) : undefined;
+    if (wsCfg) {
+      const resolved = resolveResourceLockSpec(`workspace:${lockId}`, wsCfg, globalLocks);
+      return resolved.capacity;
+    }
+    return 1;
+  }
+
+  /**
+   * Synchronize live lock bucket capacities after global settings or workspace configs change (WS-R04).
+   * Scale-down preserves existing holders; scale-up wakes queued waiters in FIFO order.
+   */
+  syncLockCapacities(): void {
+    for (const [bKey, bucketState] of Object.entries(this.lockState.buckets)) {
+      const bucket = bKey as LockBucketId;
+      if (bucket.startsWith('res:')) {
+        const nextCap = this.resolveBucketCapacity(bucket);
+        if (bucketState.capacity !== nextCap) {
+          this.dispatchLockSignal({ type: 'lock.set_capacity', bucket, capacity: nextCap });
+        }
+      } else if (bucket.startsWith('slot:')) {
+        const wsId = bucket.slice('slot:'.length) as WorkspaceId;
+        const wsCfg = this.ports.compileEnv.getWorkspace(wsId);
+        const maxSlots = wsCfg?.worktree?.maxSlots;
+        const nextCap = typeof maxSlots === 'number' && maxSlots > 0 ? Math.floor(maxSlots) : 0;
+        if (bucketState.capacity !== nextCap) {
+          this.dispatchLockSignal({ type: 'lock.set_capacity', bucket, capacity: nextCap });
+        }
+      }
+    }
+  }
+
+  private findActiveLeaseByCwd(cwd: string): LeaseState | undefined {
+    const norm = cwd.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    for (const mb of this.leaseMailboxes.values()) {
+      const st = mb.getState();
+      if (st.lastSeq === 0 || st.status === 'released') continue;
+      const eff = st.mount?.effectiveCwd;
+      if (eff && eff.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === norm) {
+        return st;
+      }
+    }
+    return undefined;
+  }
+
+  private allHoldersAreAncestors(
+    holders: readonly { readonly owner: LockOwner }[],
+    leaseState: LeaseState,
+  ): boolean {
+    const ancestors = new Set<LeaseId>();
+    let cur: LeaseState | undefined = leaseState;
+    const seen = new Set<LeaseId>();
+    while (cur?.parent && !seen.has(cur.parent.leaseId)) {
+      seen.add(cur.parent.leaseId);
+      ancestors.add(cur.parent.leaseId);
+      cur = this.leaseMailboxes.get(cur.parent.leaseId)?.getState();
+    }
+    if (ancestors.size === 0) return false;
+    return holders.every((h) => h.owner.kind === 'lease' && ancestors.has(h.owner.leaseId));
+  }
+
+  private async acquireSerialPermit(
+    groupKey: string,
+    serialBucket: LockBucketId,
+    opts?: { readonly signal?: AbortSignal },
+  ): Promise<boolean> {
+    const existing = this.serialGroupRefs.get(groupKey);
+    if (existing && this.isLockHeldBy(existing.bucket, ownerKeyOf(existing.owner))) {
+      existing.count++;
+      return true;
+    }
+    const owner: LockOwner = {
+      kind: 'external',
+      leaseToken: `serial_${groupKey}`,
+      label: `串行组 ${groupKey}`,
+    };
+    const ownerKey = ownerKeyOf(owner);
+    this.dispatchLockSignal({
+      type: 'lock.request',
+      bucket: serialBucket,
+      owner,
+      capacity: 1,
+      scope: 'workspace',
+    });
+    if (!this.isLockHeldBy(serialBucket, ownerKey)) {
+      const waitRes = await this.waitForLockGrant(serialBucket, ownerKey, {
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      });
+      if (!waitRes.ok) {
+        this.dispatchLockSignal({ type: 'lock.cancel', owner });
+        return false;
+      }
+    }
+    const cur = this.serialGroupRefs.get(groupKey);
+    if (cur) {
+      cur.count++;
+    } else {
+      this.serialGroupRefs.set(groupKey, { bucket: serialBucket, owner, count: 1 });
+    }
+    return true;
+  }
+
+  private releaseSerialPermit(groupKey: string): void {
+    const entry = this.serialGroupRefs.get(groupKey);
+    if (!entry) return;
+    entry.count--;
+    if (entry.count <= 0) {
+      this.serialGroupRefs.delete(groupKey);
+      this.dispatchLockSignal({ type: 'lock.release', bucket: entry.bucket, owner: entry.owner });
+    }
+  }
+
+  private syncPlanLockHolderMeta(
+    usage: {
+      readonly planId: PlanId;
+      readonly acquireNodeId: PlanNodeId;
+      readonly buckets: readonly LockBucketId[];
+      readonly activeUsers: ReadonlySet<PlanNodeId>;
+      pendingRelease: boolean;
+    },
+    planState?: PlanState,
+  ): void {
+    const ownerKey = ownerKeyOf({
+      kind: 'plan_node',
+      planId: usage.planId,
+      planNodeId: usage.acquireNodeId,
+    });
+    const activeUsers = [...usage.activeUsers].map((uid) => {
+      const node = planState?.nodes.find((n) => n.id === uid);
+      return {
+        kind: node?.kind ?? 'plan_node',
+        id: uid,
+        label: node?.title ?? uid,
+      };
+    });
+    for (const bucket of usage.buckets) {
+      this.dispatchLockSignal({
+        type: 'lock.update_holder_meta',
+        bucket,
+        ownerKey,
+        activeUsers,
+        pendingRelease: usage.pendingRelease,
+      });
+    }
+  }
+
+  private async maybeFinalizeDeferredRelease(
+    usage: {
+      readonly planId: PlanId;
+      readonly acquireNodeId: PlanNodeId;
+      readonly buckets: LockBucketId[];
+      readonly generationByBucket: Map<LockBucketId, number>;
+      readonly activeUsers: Set<PlanNodeId>;
+      pendingRelease: boolean;
+      revoked: boolean;
+    },
+    exitingNodeId?: PlanNodeId,
+  ): Promise<void> {
+    const planMb = this.planMailboxes.get(usage.planId);
+    const planState = planMb?.getState();
+    this.syncPlanLockHolderMeta(usage, planState);
+    if (!usage.pendingRelease || usage.revoked) return;
+    const stillActive =
+      planState &&
+      hasOtherActiveDownstreamPaths(planState, usage.acquireNodeId, exitingNodeId, usage.activeUsers);
+    if (stillActive) return;
+
+    const uKey = `${usage.planId}:${usage.acquireNodeId}`;
+    this.planLockUsage.delete(uKey);
+    const owner: LockOwner = {
+      kind: 'plan_node',
+      planId: usage.planId,
+      planNodeId: usage.acquireNodeId,
+    };
+    for (const bucket of usage.buckets) {
+      const expectedGen = usage.generationByBucket.get(bucket);
+      this.dispatchLockSignal({
+        type: 'lock.release',
+        bucket,
+        owner,
+        ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
+      });
+    }
+    if (planMb && planState) {
+      const acqNode = planState.nodes.find((n) => n.id === usage.acquireNodeId);
+      if (acqNode && acqNode.kind === 'lock_acquire') {
+        await planMb.enqueueSignal({
+          type: 'lock_acquire.synced',
+          planNodeId: usage.acquireNodeId,
+          nodeStatus: acqNode.status,
+          acquiredBuckets: [],
+          released: true,
+          pendingRelease: false,
+          activeUserPaths: [],
+          waitingBucket: null,
+          queuePosition: null,
+          holderSummary: null,
+        });
+      }
+    }
+  }
+
+  private describeLockOwner(owner: LockOwner): string {
+    switch (owner.kind) {
+      case 'external':
+        return owner.label?.trim() || (owner.pid ? `外部进程 (PID ${owner.pid})` : owner.leaseToken);
+      case 'plan_node':
+        return `规划节点 ${owner.planNodeId}`;
+      case 'run': {
+        const rs = this.runMailboxes.get(owner.runId)?.getState();
+        return rs?.title?.trim() || `对话 ${owner.runId}`;
+      }
+      case 'work': {
+        const ws = this.workMailboxes.get(owner.workId)?.getState();
+        return ws?.title?.trim() || `工作 ${owner.workId}`;
+      }
+      case 'lease':
+        return `分支租约 ${owner.leaseId}`;
+    }
+  }
+
+  private getLockWaitInfo(
+    bucket: LockBucketId,
+    ownerKey: string,
+  ): { readonly queuePosition: number; readonly holderSummary: string } | null {
+    const b = this.lockState.buckets[bucket];
+    if (!b) return null;
+    const idx = b.waiters.findIndex((w) => w.ownerKey === ownerKey);
+    if (idx < 0) return null;
+    const holderSummary = b.holders.map((h) => this.describeLockOwner(h.owner)).join('、') || '其他任务';
+    return { queuePosition: idx + 1, holderSummary };
+  }
+
+  private isLockHeldBy(bucket: LockBucketId, ownerKey: string): boolean {
+    const b = this.lockState.buckets[bucket];
+    return Boolean(b?.holders.some((h) => h.ownerKey === ownerKey));
+  }
+
+  private waitForLockGrant(
+    bucket: LockBucketId,
+    ownerKey: string,
+    opts?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: 'aborted' | 'timeout' }> {
+    if (this.isLockHeldBy(bucket, ownerKey)) return Promise.resolve({ ok: true });
+    if (opts?.signal?.aborted) return Promise.resolve({ ok: false, reason: 'aborted' });
+
+    const waitKey = `${bucket}|${ownerKey}`;
+    return new Promise((resolve) => {
+      let settled = false;
+      let cancelTimer: (() => void) | undefined;
+      const cleanup = () => {
+        const set = this.lockGrantWaiters.get(waitKey);
+        if (set) {
+          set.delete(onGrant);
+          if (set.size === 0) this.lockGrantWaiters.delete(waitKey);
+        }
+        opts?.signal?.removeEventListener('abort', onAbort);
+        cancelTimer?.();
+      };
+      const onGrant = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({ ok: true });
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({ ok: false, reason: 'aborted' });
+      };
+      let set = this.lockGrantWaiters.get(waitKey);
+      if (!set) {
+        set = new Set();
+        this.lockGrantWaiters.set(waitKey, set);
+      }
+      set.add(onGrant);
+      opts?.signal?.addEventListener('abort', onAbort, { once: true });
+      if (opts?.timeoutMs !== undefined && opts.timeoutMs >= 0) {
+        cancelTimer = this.ports.timer.schedule(opts.timeoutMs, () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve({ ok: false, reason: 'timeout' });
+        });
+      }
+    });
+  }
+
+  private async acquireLocksSequentially(
+    owner: LockOwner,
+    specs: readonly ResolvedResourceLockSpec[],
+    opts?: {
+      readonly signal?: AbortSignal;
+      readonly timeoutMs?: number;
+      readonly heldBuckets?: readonly LockBucketId[];
+      readonly chainOwnerKeys?: readonly string[];
+      readonly onWait?: (bucket: LockBucketId, queuePosition: number, holderSummary: string) => void;
+    },
+  ): Promise<
+    | { readonly ok: true; readonly buckets: readonly LockBucketId[] }
+    | { readonly ok: false; readonly reason: 'aborted' | 'timeout' }
+    | { readonly ok: false; readonly reason: 'deadlock'; readonly cycleChain: readonly string[] }
+  > {
+    this.sweepStaleExternalLocks();
+    const sorted = sortLockSpecsDeterministically(specs);
+    const ownerKey = ownerKeyOf(owner);
+    const acquired: LockBucketId[] = [];
+    for (const spec of sorted) {
+      if (opts?.signal?.aborted) {
+        if (acquired.length > 0) this.dispatchLockSignal({ type: 'lock.cancel', owner });
+        return { ok: false, reason: 'aborted' };
+      }
+      // GIT-Q05: Cross-node cycle wait detection before entering wait queue
+      const heldSoFar = [...(opts?.heldBuckets ?? []), ...acquired];
+      const cycle = detectLockWaitCycle(
+        this.lockState,
+        ownerKey,
+        spec.bucket,
+        heldSoFar,
+        opts?.chainOwnerKeys ?? [],
+      );
+      if (cycle) {
+        if (acquired.length > 0) this.dispatchLockSignal({ type: 'lock.cancel', owner });
+        return { ok: false, reason: 'deadlock', cycleChain: cycle };
+      }
+      this.dispatchLockSignal({
+        type: 'lock.request',
+        bucket: spec.bucket,
+        owner,
+        capacity: spec.capacity,
+        scope: spec.scope,
+      });
+      if (!this.isLockHeldBy(spec.bucket, ownerKey)) {
+        const waitInfo = this.getLockWaitInfo(spec.bucket, ownerKey);
+        if (waitInfo && opts?.onWait) {
+          opts.onWait(spec.bucket, waitInfo.queuePosition, waitInfo.holderSummary);
+        }
+        const waitRes = await this.waitForLockGrant(spec.bucket, ownerKey, {
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+          ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+        });
+        if (!waitRes.ok) {
+          this.dispatchLockSignal({ type: 'lock.cancel', owner });
+          return waitRes;
+        }
+      }
+      acquired.push(spec.bucket);
+    }
+    return { ok: true, buckets: acquired };
+  }
+
+  private sweepStaleExternalLocks(): void {
+    const now = this.ports.clock.nowMs();
+    const toRelease: { bucket: LockBucketId; owner: LockOwner; metaKey: string }[] = [];
+    for (const [metaKey, entry] of this.externalLockMeta.entries()) {
+      const expired = entry.expiresAtMs <= now;
+      const deadPid =
+        entry.owner.pid !== undefined &&
+        this.ports.isPidAlive !== undefined &&
+        !this.ports.isPidAlive(entry.owner.pid);
+      if (expired || deadPid) {
+        toRelease.push({ bucket: entry.bucket, owner: entry.owner, metaKey });
+      }
+    }
+    for (const item of toRelease) {
+      this.externalLockMeta.delete(item.metaKey);
+      this.dispatchLockSignal({ type: 'lock.release', bucket: item.bucket, owner: item.owner });
+    }
+  }
+
+  async acquireExternalLock(req: ExternalLockAcquireRequest): Promise<ExternalLockAcquireResult> {
+    this.sweepStaleExternalLocks();
+    const wsCfg = req.workspaceId ? this.ports.compileEnv.getWorkspace(req.workspaceId) : undefined;
+    const globalLocks = this.ports.compileEnv.getGlobalResourceLocks?.() ?? [];
+    const spec = resolveResourceLockSpec(req.lockId, wsCfg, globalLocks);
+    const leaseToken = req.leaseToken?.trim() || `ext_${this.ports.ids.next('event')}`;
+    const ttlMs = Math.max(1000, req.ttlMs ?? 5 * 60 * 1000);
+    const owner: Extract<LockOwner, { kind: 'external' }> = {
+      kind: 'external',
+      leaseToken,
+      ...(req.label ? { label: req.label } : {}),
+      ...(req.pid !== undefined ? { pid: req.pid } : {}),
+    };
+    const ownerKey = ownerKeyOf(owner);
+    const metaKey = `${spec.bucket}|${leaseToken}`;
+
+    this.dispatchLockSignal({
+      type: 'lock.request',
+      bucket: spec.bucket,
+      owner,
+      capacity: spec.capacity,
+    });
+
+    let granted = this.isLockHeldBy(spec.bucket, ownerKey);
+    if (!granted && req.wait) {
+      const waitRes = await this.waitForLockGrant(spec.bucket, ownerKey, {
+        timeoutMs: Math.max(0, req.waitTimeoutMs ?? 30_000),
+      });
+      granted = waitRes.ok;
+      if (!granted) {
+        this.dispatchLockSignal({ type: 'lock.cancel', owner });
+      }
+    }
+
+    const expiresAtMs = this.ports.clock.nowMs() + ttlMs;
+    if (granted) {
+      this.externalLockMeta.set(metaKey, { bucket: spec.bucket, owner, expiresAtMs });
+    }
+    const bucketState = this.lockState.buckets[spec.bucket];
+    const qIdx = bucketState?.waiters.findIndex((w) => w.ownerKey === ownerKey) ?? -1;
+    return {
+      granted,
+      leaseToken,
+      bucket: spec.bucket,
+      capacity: spec.capacity,
+      ...(qIdx >= 0 ? { queuePosition: qIdx + 1 } : {}),
+      holders: bucketState?.holders ?? [],
+      ...(granted ? { expiresAtMs } : {}),
+    };
+  }
+
+  heartbeatExternalLock(
+    req: ExternalLockHeartbeatRequest,
+  ): { readonly ok: true; readonly expiresAtMs: number } | { readonly ok: false } {
+    this.sweepStaleExternalLocks();
+    const metaKey = `${req.bucket}|${req.leaseToken}`;
+    const entry = this.externalLockMeta.get(metaKey);
+    if (!entry) return { ok: false };
+    const ttlMs = Math.max(1000, req.ttlMs ?? 5 * 60 * 1000);
+    entry.expiresAtMs = this.ports.clock.nowMs() + ttlMs;
+    return { ok: true, expiresAtMs: entry.expiresAtMs };
+  }
+
+  releaseExternalLock(req: ExternalLockReleaseRequest): { readonly ok: true } {
+    if (req.bucket) {
+      const metaKey = `${req.bucket}|${req.leaseToken}`;
+      const entry = this.externalLockMeta.get(metaKey);
+      this.externalLockMeta.delete(metaKey);
+      const owner: LockOwner = entry?.owner ?? { kind: 'external', leaseToken: req.leaseToken };
+      this.dispatchLockSignal({ type: 'lock.release', bucket: req.bucket, owner });
+    } else {
+      for (const [k, entry] of [...this.externalLockMeta.entries()]) {
+        if (entry.owner.leaseToken === req.leaseToken) {
+          this.externalLockMeta.delete(k);
+          this.dispatchLockSignal({ type: 'lock.release', bucket: entry.bucket, owner: entry.owner });
+        }
+      }
+      this.dispatchLockSignal({
+        type: 'lock.cancel',
+        owner: { kind: 'external', leaseToken: req.leaseToken },
+      });
+    }
+    return { ok: true };
+  }
+
+  forceReleaseLock(req: ForceReleaseLockRequest): { readonly ok: true } {
+    const bucket = this.lockState.buckets[req.bucket];
+    const target =
+      bucket?.holders.find((h) => h.ownerKey === req.ownerKey)?.owner ??
+      bucket?.waiters.find((w) => w.ownerKey === req.ownerKey)?.owner;
+    if (target?.kind === 'external') {
+      this.externalLockMeta.delete(`${req.bucket}|${target.leaseToken}`);
+    }
+    if (target?.kind === 'plan_node') {
+      const uKey = `${target.planId}:${target.planNodeId}`;
+      this.planLockAcquireAborts.get(uKey)?.abort();
+      const usage = this.planLockUsage.get(uKey);
+      if (usage) {
+        usage.revoked = true;
+        usage.pendingRelease = false;
+      }
+    }
+    this.dispatchLockSignal({
+      type: 'lock.force_release',
+      bucket: req.bucket,
+      ownerKey: req.ownerKey,
+    });
+    if (target?.kind === 'plan_node') {
+      void this.getOrCreatePlanMailbox(target.planId).enqueueSignal({
+        type: 'lock_acquire.synced',
+        planNodeId: target.planNodeId,
+        nodeStatus: 'cancelled',
+        released: true,
+        pendingRelease: false,
+        revokedByForceRelease: true,
+        activeUserPaths: [],
+        waitingBucket: null,
+        queuePosition: null,
+        holderSummary: null,
+        errorMessage: '已由管理员强行释放（使用权已撤销，阻止无锁续跑）',
+      });
+    }
+    return { ok: true };
   }
 
   async recoverAll(): Promise<void> {
@@ -3423,10 +5217,63 @@ export class AggregateHost {
           for (const n of st.nodes) {
             if (n.kind === 'work' && n.workId) {
               this.planWorkLinks.set(n.workId, { planId: st.id, planNodeId: n.id });
+            } else if (n.kind === 'run' && n.runId) {
+              this.planRunLinks.set(n.runId, { planId: st.id, planNodeId: n.id });
+            } else if (n.kind === 'branch_fork' && n.leaseId) {
+              this.planNodeLeaseLinks.set(n.leaseId, { planId: st.id, planNodeId: n.id });
             }
           }
           if (st.status !== 'done' && st.status !== 'cancelled') {
             await mb.enqueueSignalFront({ type: 'host.recovered' });
+            const recoveredPlan = mb.getState();
+            // PLAN-C09: Reconcile explicit lock_acquire nodes against surviving downstream paths on restart
+            for (const n of recoveredPlan.nodes) {
+              if (n.kind !== 'lock_acquire' || n.released || (n.acquiredBuckets?.length ?? 0) === 0) {
+                continue;
+              }
+              const stillInUse = hasOtherActiveDownstreamPaths(recoveredPlan, n.id, undefined, new Set());
+              const uKey = `${recoveredPlan.id}:${n.id}`;
+              if (stillInUse) {
+                const owner: LockOwner = { kind: 'plan_node', planId: recoveredPlan.id, planNodeId: n.id };
+                const genMap = new Map<LockBucketId, number>();
+                for (const bucket of n.acquiredBuckets ?? []) {
+                  const cap = bucket.startsWith('res:') ? this.resolveBucketCapacity(bucket) : 1;
+                  this.dispatchLockSignal({
+                    type: 'lock.request',
+                    bucket,
+                    owner,
+                    capacity: cap,
+                    reclaim: true,
+                  });
+                  const h = this.lockState.buckets[bucket]?.holders.find(
+                    (x) => x.ownerKey === ownerKeyOf(owner),
+                  );
+                  if (h?.generation !== undefined) genMap.set(bucket, h.generation);
+                }
+                this.planLockUsage.set(uKey, {
+                  planId: recoveredPlan.id,
+                  acquireNodeId: n.id,
+                  buckets: [...(n.acquiredBuckets ?? [])],
+                  generationByBucket: genMap,
+                  activeUsers: new Set(),
+                  pendingRelease: Boolean(n.pendingRelease),
+                  revoked: Boolean(n.revokedByForceRelease),
+                });
+              } else {
+                await mb.enqueueSignal({
+                  type: 'lock_acquire.synced',
+                  planNodeId: n.id,
+                  nodeStatus: n.status,
+                  acquiredBuckets: [],
+                  released: true,
+                  pendingRelease: false,
+                  activeUserPaths: [],
+                  waitingBucket: null,
+                  queuePosition: null,
+                  holderSummary: null,
+                });
+              }
+            }
             const rehydrateEffects = planDecider.rehydrate?.(mb.getState()) ?? [];
             for (const eff of rehydrateEffects) {
               void this.executePlanEffect(eff);
@@ -3736,6 +5583,7 @@ export class AggregateHost {
   }
 
   getLocks(): LockSnapshot {
+    this.sweepStaleExternalLocks();
     return this.lockState;
   }
 

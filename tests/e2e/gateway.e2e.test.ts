@@ -263,7 +263,8 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
       ).ok,
     ).toBe(true);
 
-    // 2. Add child Work branch under this branched Plan -> auto-mounts child branch from plan/tree-1 and locks targetBranch
+    // 2. Add child Work under this branched Plan (GIT-M07: child work shares parent branch by default),
+    // then explicitly mount a child Work branch from plan/tree-1 and verify targetBranch locks to parent.
     expect(
       (
         await client.dispatch({
@@ -274,6 +275,41 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
           goal: 'Implement feature',
           workspaceId: wsId,
           draft: false,
+        })
+      ).ok,
+    ).toBe(true);
+
+    let childWorkId: string | undefined;
+    for (let i = 0; i < 60; i++) {
+      const pRes = await client.getPlan(planId);
+      if (pRes.ok) {
+        const wNode = pRes.value.nodes.find((n) => n.kind === 'work' && n.workId);
+        if (wNode && wNode.kind === 'work' && wNode.workId) {
+          childWorkId = wNode.workId;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(childWorkId).toBeDefined();
+    if (!childWorkId) return;
+
+    expect(
+      (
+        await client.dispatch({
+          type: 'lease.mount',
+          owner: { kind: 'work', workId: childWorkId as never },
+          workspaceId: wsId,
+          strategy: 'worktree',
+          parent: {
+            leaseId: planLeaseId,
+            forkId: 'fork' as never,
+            branch: 'plan/tree-1',
+          },
+          branchName: 'work/child-tree-1',
+          targetBranch: 'plan/tree-1',
+          parentBranch: 'plan/tree-1',
+          targetBranchLocked: true,
         })
       ).ok,
     ).toBe(true);

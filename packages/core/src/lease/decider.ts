@@ -644,22 +644,12 @@ export const leaseDecider: Decider<
     const slotBucket = asLockBucketId(`slot:${stateAfter.workspaceId}`);
 
     if (ev.type === 'lease.requested') {
-      if (ev.payload.parent) {
-        effects.push({
-          kind: 'ws_op',
-          op: 'mount',
-          leaseId: stateAfter.id,
-          workspaceId: stateAfter.workspaceId,
-          strategy: stateAfter.strategy,
-        });
-      } else {
-        effects.push({
-          kind: 'lock_request',
-          bucket: slotBucket,
-          owner: { kind: 'lease', leaseId: stateAfter.id },
-          capacity: 0,
-        });
-      }
+      effects.push({
+        kind: 'lock_request',
+        bucket: slotBucket,
+        owner: { kind: 'lease', leaseId: stateAfter.id },
+        capacity: 0,
+      });
     } else if (ev.type === 'lease.slot_granted') {
       effects.push({
         kind: 'ws_op',
@@ -677,13 +667,11 @@ export const leaseDecider: Decider<
         cwd: ev.payload.mount.effectiveCwd,
       });
     } else if (ev.type === 'lease.mount_failed' || ev.type === 'lease.released') {
-      if (!stateAfter.parent) {
-        effects.push({
-          kind: 'lock_release',
-          bucket: slotBucket,
-          owner: { kind: 'lease', leaseId: stateAfter.id },
-        });
-      }
+      effects.push({
+        kind: 'lock_release',
+        bucket: slotBucket,
+        owner: { kind: 'lease', leaseId: stateAfter.id },
+      });
       effects.push({
         kind: 'notify_owner_bound',
         leaseId: stateAfter.id,
@@ -757,15 +745,13 @@ export const leaseDecider: Decider<
       state.status === 'landing' ||
       state.status === 'syncing'
     ) {
-      if (!state.parent) {
-        effects.push({
-          kind: 'lock_request',
-          bucket: asLockBucketId(`slot:${state.workspaceId}`),
-          owner: { kind: 'lease', leaseId: state.id },
-          capacity: 0,
-          reclaim: true,
-        });
-      }
+      effects.push({
+        kind: 'lock_request',
+        bucket: asLockBucketId(`slot:${state.workspaceId}`),
+        owner: { kind: 'lease', leaseId: state.id },
+        capacity: 0,
+        reclaim: true,
+      });
       effects.push({
         kind: 'ws_op',
         op: 'verify',

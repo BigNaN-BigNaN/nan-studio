@@ -324,9 +324,20 @@ function getRequiredLocksForNode(
     }
   }
   for (const l of node.locks ?? []) {
-    out.push({ bucket: asLockBucketId(`res:${node.workspace ?? 'global'}:${l}`), capacity: 1 });
+    const trimmed = l.trim();
+    if (!trimmed) continue;
+    const bucket = trimmed.startsWith('res:')
+      ? asLockBucketId(trimmed)
+      : asLockBucketId(`res:${node.workspace ?? 'global'}:${trimmed}`);
+    out.push({ bucket, capacity: 1 });
   }
-  return out;
+  const dedup = new Map<string, { bucket: LockBucketId; capacity: number }>();
+  for (const item of out) {
+    if (!dedup.has(item.bucket)) {
+      dedup.set(item.bucket, item);
+    }
+  }
+  return [...dedup.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
 }
 
 function isNodeReady(state: WorkState, node: FlowNode): boolean {

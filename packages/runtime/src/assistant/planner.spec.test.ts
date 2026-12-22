@@ -1064,4 +1064,82 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       expect(res.value.steps[0]?.kind === 'propose_branch' ? res.value.steps[0].title : '').toBe('子任务 A');
     }
   });
+
+  it('[PLAN-C02] [PLAN-C05] parses propose_branch_fork, propose_branch_merge, and propose_branch.nodeKind and respects assist toggles', () => {
+    const raw = JSON.stringify({
+      summary: 'Fork, run, merge plan',
+      steps: [
+        {
+          kind: 'propose_branch_fork',
+          tempId: 'f1',
+          title: '拉出 feat/auth',
+          branchName: 'feat/auth',
+          baseBranch: 'main',
+        },
+        {
+          kind: 'propose_branch',
+          tempId: 'b1',
+          title: '对话实现登录',
+          goal: '完成登录逻辑',
+          nodeKind: 'run',
+          parentNodeId: 'f1',
+        },
+        {
+          kind: 'propose_branch',
+          tempId: 'b2',
+          title: '轻度流验证',
+          goal: '运行验证流程',
+          nodeKind: 'work',
+          parentNodeId: 'f1',
+        },
+        {
+          kind: 'propose_branch_merge',
+          tempId: 'm1',
+          title: '合回 main',
+          dependsOn: ['b1', 'b2'],
+          targetBranch: 'main',
+          requiresApproval: true,
+        },
+      ],
+    });
+
+    const parsed = parsePlanProposal(raw, {
+      branchAssist: 'propose',
+      joinAssist: 'propose',
+    });
+    expect(parsed.steps.map((s) => s.kind)).toEqual([
+      'propose_branch_fork',
+      'propose_branch',
+      'propose_branch',
+      'propose_branch_merge',
+    ]);
+    const runStep = parsed.steps[1];
+    const workStep = parsed.steps[2];
+    expect(runStep?.kind === 'propose_branch' ? runStep.nodeKind : undefined).toBe('run');
+    expect(workStep?.kind === 'propose_branch' ? workStep.nodeKind : undefined).toBe('work');
+
+    const noBranch = parsePlanProposal(raw, {
+      branchAssist: 'off',
+      joinAssist: 'propose',
+    });
+    expect(noBranch.steps.map((s) => s.kind)).toEqual(['propose_branch_merge']);
+
+    const noJoin = parsePlanProposal(raw, {
+      branchAssist: 'propose',
+      joinAssist: 'off',
+    });
+    expect(noJoin.steps.map((s) => s.kind)).toEqual([
+      'propose_branch_fork',
+      'propose_branch',
+      'propose_branch',
+    ]);
+  });
+
+  it('[PLAN-C05] embeds merge-before-fork cross-branch planning rule in default assistant prompts', async () => {
+    const { EMBEDDED_BUILTIN_ASSETS } = await import('../config/builtin-defaults.js');
+    const combined = Object.values(EMBEDDED_BUILTIN_ASSETS.prompts).join('\n');
+    expect(combined).toContain('propose_branch_merge');
+    expect(combined).toContain('propose_branch_fork');
+    expect(combined).toContain('必须先');
+  });
 });

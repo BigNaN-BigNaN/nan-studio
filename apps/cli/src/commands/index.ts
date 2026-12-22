@@ -8,6 +8,7 @@ import { runDemoCommand } from './demo.js';
 import { runDogfoodCommand } from './dogfood.js';
 import { runEngineCommand } from './engine.js';
 import { runHubCommand } from './hub.js';
+import { runLocksCommand } from './locks.js';
 import { runPlanCommand } from './plan.js';
 import { runRunCommand } from './run.js';
 import { runServerCommand } from './server.js';
@@ -30,6 +31,7 @@ Domains:
   plan         create|list|show|claim-handoff|chat|branch-add|branch-confirm|join-add|wait-feed|isolation|assist|ask-next|close
   config       snapshot|show|validate|reload|put|delete
   workspace    register|topology|orphans|gc|lease list|mount|sync|land|release
+  locks        list|acquire|release|force-release
   engine       list|probe|models|default|alias|auth|install|update|login|logout|codebuddy-key
   server       start|run|status|stop|restart|restart-cancel|logs
   hub          init|join|status|members|workspaces|sync|dispatch|diff
@@ -82,6 +84,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return runConfigCommand(args, action, target, json);
     case 'workspace':
       return runWorkspaceCommand(args, action, target, json);
+    case 'locks':
+      return runLocksCommand(args, action, target, json);
     case 'engine':
       return runEngineCommand(args, action, target, json);
     case 'server':

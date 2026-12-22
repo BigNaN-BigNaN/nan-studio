@@ -98,9 +98,9 @@ export const DEFAULT_LIGHT_THEME_ID = 'paper-amber';
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   mode: 'preset',
-  activeId: DEFAULT_DARK_THEME_ID,
-  lightId: DEFAULT_LIGHT_THEME_ID,
-  darkId: DEFAULT_DARK_THEME_ID,
+  activeId: 'studio-indigo-light',
+  lightId: 'studio-indigo-light',
+  darkId: 'studio-indigo-dark',
 };
 
 const DEFAULT_TYPOGRAPHY: ThemeTypography = {
@@ -117,12 +117,12 @@ const DEFAULT_RADIUS: ThemeRadius = {
   lg: '6px',
 };
 
-export const BUILTIN_THEMES: readonly ThemeConfig[] = [
+const legacyThemes: readonly ThemeConfig[] = [
   {
     schemaVersion: 1,
     id: 'graphite-amber',
-    name: '石墨琥珀（默认深色）',
-    description: '默认深色仪表盘配色与等宽工程字体',
+    name: '石墨琥珀',
+    description: '深色仪表盘配色与等宽工程字体',
     colorScheme: 'dark',
     colors: {
       bg: '#12141a',
@@ -250,6 +250,51 @@ export const BUILTIN_THEMES: readonly ThemeConfig[] = [
     typography: DEFAULT_TYPOGRAPHY,
     radius: DEFAULT_RADIUS,
   },
+];
+
+const studioAccents = [
+  ['indigo', '星云蓝', '#4655ce', '#3947b6', '#a4afff', '#bbc4ff'],
+  ['amber', '暖琥珀', '#a75408', '#904600', '#ffbf70', '#ffcf95'],
+  ['teal', '青瓷绿', '#08766e', '#00625b', '#63dacc', '#86e5db'],
+  ['mono', '极简墨', '#232530', '#11131a', '#eef0ff', '#ffffff'],
+] as const;
+
+function studioThemes(dark: boolean): ThemeConfig[] {
+  const base = legacyThemes[dark ? 0 : 1]!;
+  return studioAccents.map(([id, name, light, lightHover, night, nightHover]) => ({
+    ...base,
+    id: `studio-${id}-${base.colorScheme}`,
+    name: name + (dark ? ' · 深色' : ' · 浅色'),
+    description: `工作台 · ${name}`,
+    colors: {
+      ...base.colors,
+      bg: dark ? '#11131b' : '#fafbfd',
+      surface: dark ? '#1c202d' : '#ffffff',
+      surface2: dark ? '#171a25' : '#f1f3f8',
+      surfaceInset: dark ? '#121521' : '#f6f7fb',
+      surfaceHover: dark ? '#272c3b' : '#e9edf6',
+      topbar: dark ? '#1c202d' : '#ffffff',
+      canvasBg: dark ? '#11131b' : '#fafbfd',
+      text: dark ? '#eff1ff' : '#192039',
+      textSecondary: dark ? '#c1cbe0' : '#44516b',
+      muted: dark ? '#adb6ce' : '#606b81',
+      border: dark ? '#32394b' : '#e1e5ef',
+      borderStrong: dark ? '#47506a' : '#cbd2e3',
+      accent: dark ? night : light,
+      accentHover: dark ? nightHover : lightHover,
+      accentContrast: dark ? '#111322' : '#ffffff',
+      ok: dark ? '#54d5b7' : '#087963',
+      wait: dark ? '#ffc074' : '#ab5a09',
+    },
+    typography: { ...DEFAULT_TYPOGRAPHY, baseSizePx: 14, lineHeight: 1.55 },
+    radius: { sm: '6px', md: '9px', lg: '14px' },
+  }));
+}
+
+export const BUILTIN_THEMES: readonly ThemeConfig[] = [
+  ...legacyThemes,
+  ...studioThemes(false),
+  ...studioThemes(true),
 ];
 
 const FORBIDDEN_CSS_SUBSTRINGS = [';', '{', '}', 'url(', 'expression(', '@import', '\\', '/*'];
@@ -760,7 +805,7 @@ export function resolveActiveTheme(opts: {
     };
   }
 
-  const activeId = opts.settings?.activeId ?? DEFAULT_DARK_THEME_ID;
+  const activeId = opts.settings?.activeId ?? DEFAULT_THEME_SETTINGS.activeId ?? DEFAULT_DARK_THEME_ID;
   const hit = findValid(activeId);
   if (hit?.config) {
     return { theme: hit.config, source: hit.layer };

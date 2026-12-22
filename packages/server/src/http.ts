@@ -25,11 +25,13 @@ import type {
   UsageStatsQuery,
   WorkExecutionSettings,
   WorkId,
+  WorkspaceConfig,
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
   asAgentId,
   asLeaseId,
+  asLockBucketId,
   asPlanId,
   asRunId,
   asStreamId,
@@ -42,6 +44,7 @@ import {
   makeError,
   normalizeContributionNode,
   type PromptContributionNode,
+  validateWorkspaceLocksConfig,
 } from '@nan-studio/protocol';
 import {
   applyCliAssetSync,
@@ -84,7 +87,11 @@ import {
   commandEnvelopeSchema,
   configKindSchema,
   dispatchCommandSchema,
+  externalLockAcquireBodySchema,
+  externalLockHeartbeatBodySchema,
+  externalLockReleaseBodySchema,
   federatedCommandSchema,
+  forceReleaseLockBodySchema,
   hubJoinSchema,
   orphanGcBodySchema,
   planCanvasSidecarStateSchema,
@@ -879,6 +886,113 @@ export class StudioHttpServer {
       return;
     }
 
+    if (method === 'POST' && path === '/api/locks/acquire') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = externalLockAcquireBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', parsed.error.issues[0]?.message ?? 'Invalid payload'),
+        );
+        return;
+      }
+      const result = await this.deps.engine.host.acquireExternalLock({
+        lockId: parsed.data.lockId,
+        ...(parsed.data.workspaceId ? { workspaceId: asWorkspaceId(parsed.data.workspaceId) } : {}),
+        ...(parsed.data.label !== undefined ? { label: parsed.data.label } : {}),
+        ...(parsed.data.pid !== undefined ? { pid: parsed.data.pid } : {}),
+        ...(parsed.data.ttlMs !== undefined ? { ttlMs: parsed.data.ttlMs } : {}),
+        ...(parsed.data.wait !== undefined ? { wait: parsed.data.wait } : {}),
+        ...(parsed.data.waitTimeoutMs !== undefined ? { waitTimeoutMs: parsed.data.waitTimeoutMs } : {}),
+        ...(parsed.data.leaseToken !== undefined ? { leaseToken: parsed.data.leaseToken } : {}),
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/locks/heartbeat') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = externalLockHeartbeatBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', parsed.error.issues[0]?.message ?? 'Invalid payload'),
+        );
+        return;
+      }
+      const hb = this.deps.engine.host.heartbeatExternalLock({
+        bucket: asLockBucketId(parsed.data.bucket),
+        leaseToken: parsed.data.leaseToken,
+        ...(parsed.data.ttlMs !== undefined ? { ttlMs: parsed.data.ttlMs } : {}),
+      });
+      if (!hb.ok) {
+        sendError(res, 404, makeError('INVALID_STATE_TRANSITION', 'Lock lease not found or expired'));
+        return;
+      }
+      sendJson(res, 200, hb);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/locks/release') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = externalLockReleaseBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', parsed.error.issues[0]?.message ?? 'Invalid payload'),
+        );
+        return;
+      }
+      const rel = this.deps.engine.host.releaseExternalLock({
+        ...(parsed.data.bucket ? { bucket: asLockBucketId(parsed.data.bucket) } : {}),
+        leaseToken: parsed.data.leaseToken,
+      });
+      sendJson(res, 200, rel);
+      return;
+    }
+
+    if (method === 'POST' && path === '/api/locks/force-release') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = forceReleaseLockBodySchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', parsed.error.issues[0]?.message ?? 'Invalid payload'),
+        );
+        return;
+      }
+      const rel = this.deps.engine.host.forceReleaseLock({
+        bucket: asLockBucketId(parsed.data.bucket),
+        ownerKey: parsed.data.ownerKey,
+      });
+      this.deps.onAuditLog({
+        kind: 'locks.force_release',
+        bucket: parsed.data.bucket,
+        ownerKey: parsed.data.ownerKey,
+        by: subject.subjectId,
+      });
+      sendJson(res, 200, rel);
+      return;
+    }
+
+    if (method === 'GET' && (path === '/api/usage/quota/agy' || path === '/api/usage/quota/codex')) {
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(
+        res,
+        200,
+        await this.deps.cliManager.getSubscriptionQuota(path.endsWith('/agy') ? 'agy' : 'codex'),
+      );
+      return;
+    }
+
     if (method === 'GET' && path === '/api/usage/stats') {
       const VALID_ENGINES = new Set<EngineId>(['agy', 'cursor', 'codebuddy', 'codex', 'native']);
       const VALID_ORIGINS = new Set<RunOrigin['kind']>(['chat', 'work', 'lease', 'assistant']);
@@ -1123,6 +1237,65 @@ export class StudioHttpServer {
           sendError(res, 400, makeError('CONFIG_INVALID', 'Invalid config body'));
           return;
         }
+        if (kind === 'workspaces') {
+          let nextDoc: { workspaces?: readonly WorkspaceConfig[] } | undefined;
+          try {
+            nextDoc = JSON.parse(parsed.data.content) as { workspaces?: readonly WorkspaceConfig[] };
+          } catch {
+            sendError(res, 400, makeError('CONFIG_INVALID', '工作区配置 JSON 格式无效'));
+            return;
+          }
+          const snap = this.deps.configManager.getSnapshot();
+          const globalLocks = snap.settings.globalResourceLocks ?? [];
+          const prevById = new Map(snap.workspaces.map((w) => [w.id, w]));
+          const allLeases = this.deps.engine.host.listLeases();
+          for (const ws of nextDoc.workspaces ?? []) {
+            if (!ws || typeof ws !== 'object' || !ws.id) continue;
+            const lockErrors = validateWorkspaceLocksConfig(ws, globalLocks);
+            if (lockErrors.length > 0) {
+              sendError(res, 400, makeError('CONFIG_INVALID', lockErrors.join('；')));
+              return;
+            }
+            const prevWs = prevById.get(ws.id);
+            if (prevWs?.isolation === 'worktree' && ws.isolation !== 'worktree') {
+              const activeForWs = allLeases.filter((l) => l.workspaceId === ws.id && l.status !== 'released');
+              if (activeForWs.length > 0) {
+                const detail = activeForWs.map((l) => `${l.branchName ?? l.id} (${l.status})`).join('、');
+                sendError(
+                  res,
+                  409,
+                  makeError(
+                    'ISOLATION_SWITCH_BLOCKED',
+                    `工作区「${ws.id}」仍有 ${activeForWs.length} 个未释放的工作树租约，请先合回或放弃后再关闭 Git 独立工作树：${detail}`,
+                    {
+                      blockingLeases: activeForWs.map((l) => ({
+                        leaseId: l.id,
+                        branchName: l.branchName ?? null,
+                        status: l.status,
+                        ownerKind: l.owner.kind,
+                      })),
+                    },
+                  ),
+                );
+                return;
+              }
+            }
+            if (prevWs?.isolation !== 'worktree' && ws.isolation === 'worktree') {
+              const topoRes = await this.deps.workspaceOps.probeTopology(ws.id);
+              if (topoRes.ok && topoRes.value.kind === 'non_git') {
+                sendError(
+                  res,
+                  400,
+                  makeError(
+                    'ISOLATION_SWITCH_BLOCKED',
+                    `工作区「${ws.id}」不是有效 Git 仓库，无法开启 Git 独立工作树`,
+                  ),
+                );
+                return;
+              }
+            }
+          }
+        }
         const putRes = this.deps.configManager.putConfig({
           kind,
           id,
@@ -1131,6 +1304,9 @@ export class StudioHttpServer {
           ...(parsed.data.layer ? { layer: parsed.data.layer } : {}),
           by: subject.subjectId,
         });
+        if (putRes.ok && (kind === 'settings' || kind === 'workspaces')) {
+          this.deps.engine.host.syncLockCapacities();
+        }
         sendResult(res, putRes);
         return;
       }

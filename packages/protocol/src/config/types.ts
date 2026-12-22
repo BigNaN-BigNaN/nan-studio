@@ -3,7 +3,7 @@ import type { AgentId, WorkspaceId } from '../kernel/brand.js';
 import { asAgentId } from '../kernel/brand.js';
 import type { PlanNodeExecutionMode } from '../plan/state.js';
 import type { EngineId, ExternalCliEngineId, PermissionMode, PermissionPolicy } from '../run/state.js';
-import type { WorkspaceConfig } from '../workspace/config.js';
+import type { ResourceLockRule, WorkspaceConfig } from '../workspace/config.js';
 import type { ThemeCatalogEntry, ThemeSettings } from './theme.js';
 import type { PromptTreeCatalogEntry, WorkTypeCatalogEntry } from './work-types.js';
 
@@ -85,6 +85,7 @@ export interface SettingsConfig {
   };
   readonly channels: readonly unknown[];
   readonly theme?: ThemeSettings;
+  readonly globalResourceLocks?: readonly ResourceLockRule[];
 }
 
 export interface AssetsRef {

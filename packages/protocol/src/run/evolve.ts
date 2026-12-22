@@ -114,6 +114,7 @@ export function evolveRun(
         status: state.status === 'closed' ? 'closed' : 'idle',
         activeTurnId: state.activeTurnId === p.turnId ? null : state.activeTurnId,
         pendingPermission: null,
+        lockWait: null,
         turns: state.turns.map((t) =>
           t.turnId === p.turnId
             ? {
@@ -141,6 +142,7 @@ export function evolveRun(
         status: state.status === 'closed' ? 'closed' : 'idle',
         activeTurnId: state.activeTurnId === p.turnId ? null : state.activeTurnId,
         pendingPermission: null,
+        lockWait: null,
         turns: state.turns.map((t) =>
           t.turnId === p.turnId
             ? {
@@ -168,6 +170,7 @@ export function evolveRun(
         status: state.status === 'closed' ? 'closed' : 'idle',
         activeTurnId: state.activeTurnId === p.turnId ? null : state.activeTurnId,
         pendingPermission: null,
+        lockWait: null,
         turns: state.turns.map((t) =>
           t.turnId === p.turnId
             ? {
@@ -192,6 +195,7 @@ export function evolveRun(
         status: state.status === 'closed' ? 'closed' : 'idle',
         activeTurnId: state.activeTurnId === p.turnId ? null : state.activeTurnId,
         pendingPermission: null,
+        lockWait: null,
         turns: state.turns.map((t) =>
           t.turnId === p.turnId
             ? {
@@ -286,12 +290,22 @@ export function evolveRun(
       };
     }
 
+    case 'run.lock_wait_updated': {
+      return {
+        ...state,
+        lockWait: ev.payload.lockWait,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
     case 'run.closed': {
       return {
         ...state,
         status: 'closed',
         activeTurnId: null,
         pendingPermission: null,
+        lockWait: null,
         turns: state.turns.map((t) =>
           t.status === 'running' ? { ...t, timing: pauseTimingSegment(t.timing, now) } : t,
         ),
