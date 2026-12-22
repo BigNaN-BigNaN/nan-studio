@@ -463,6 +463,15 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           await page.getByTestId('plan-fit-view-btn').click();
           await page.waitForTimeout(300);
           await page.getByTestId(`plan-node-${waitNode.id}`).click();
+          // [PLAN-B11] Selecting a node must not lift edge hit areas above other work cards.
+          const workLayer = await page
+            .getByTestId(`plan-node-${w1.id}`)
+            .evaluate((card) => Number(getComputedStyle(card.closest('.react-flow__node')!).zIndex));
+          const edgeLayers = await page
+            .locator('.react-flow__edges > svg:has(.react-flow__edge-interaction)')
+            .evaluateAll((edges) => edges.map((edge) => Number(getComputedStyle(edge).zIndex)));
+          expect(edgeLayers.length).toBeGreaterThan(0);
+          expect(Math.max(...edgeLayers)).toBeLessThan(workLayer);
           expect(await page.getByTestId('plan-wait-modal').count()).toBe(0);
           await page.getByTestId(`plan-node-${waitNode.id}`).dblclick();
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'visible' });

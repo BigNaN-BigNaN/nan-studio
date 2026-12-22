@@ -3858,6 +3858,7 @@ export function PlanTopologyCanvas({
           </div>
         )}
         <ReactFlow<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>>
+          elevateEdgesOnSelect={false}
           nodes={rfNodes}
           edges={rfEdges}
           nodeTypes={PLAN_NODE_TYPES}
