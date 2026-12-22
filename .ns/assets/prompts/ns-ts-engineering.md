@@ -6,7 +6,7 @@ description: 独立版 NaN-Studio 的 TS(strict) 编码品味、纯核薄壳原�
 ---
 # NaN-Studio TS 工程品味与质量门禁
 
-> 7+3 包依赖矩阵、通道路径与里程碑范围以仓库根 `AGENTS.md` 为唯一真相源，本文件不重复抄写，开工前必读 `AGENTS.md` 及目标模块对应的 `docs/design/` 专题。
+> 7+3 包依赖矩阵、通道路径与里程碑范围以仓库根 `AGENTS.md` 为唯一真相源，本文件不重复抄写，开工前必读 `AGENTS.md` 及目标模块对应的 `docs/specs/` 契约和 `docs/engineering/architecture/` 架构说明。
 
 ## 一、核心工程品味
 1. **纯核薄壳（Pure Core, Thin Shell）**：领域规则、状态转移与校验一律落在 `packages/core` 零 I/O 纯函数（无 `async` / `Promise` / `Date` / `Math.random` / `setTimeout` / `node:*`）；`engine` 只用端口不碰 `node:*`；`server` / `cli` / `web` 只做薄壳转发与投影。

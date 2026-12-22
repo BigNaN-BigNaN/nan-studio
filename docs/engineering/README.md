@@ -1,6 +1,6 @@
 # NaN-Studio 工程手册
 
-[文档总索引](../README.md) · [仓库约定](../../AGENTS.md) · [需求契约](../specs/)
+[文档总索引](../README.md) · [Web 使用指南](../web.md) · [仓库约定](../../AGENTS.md) · [需求契约](../specs/)
 
 从需求编号找到可观察行为，再沿本页定位实现与验证入口。架构章节记录仓库现状，章节编号独立于需求编号。文中源码路径默认从仓库根开始，局部相对路径在相应章节说明。
 
@@ -14,7 +14,7 @@
 | 接入模型、工具与会话 | [04 引擎适配](architecture/04-engine-adapters.md) | [智能体与单聊](../specs/02-agents-and-chat.md) |
 | 调整阶段、退回或规划派发 | [05 工作流编排](architecture/05-workflow-orchestration.md) | [蓝图与工作](../specs/03-flow-and-work.md) |
 | 调整工作树、合入或清理 | [06 Git 隔离](architecture/06-git-isolation.md) | [隔离与合入](../specs/05-git-isolation-and-landing.md) |
-| 修改画布布局、标注或任务列表 | [07 Web 数据流与画布](architecture/07-web-architecture.md) | [规划与画布](../specs/04-plan-and-canvas.md) |
+| 调整任务侧栏、引擎用量、画布或标注 | [07 Web 数据流与画布](architecture/07-web-architecture.md) | [规划与画布](../specs/04-plan-and-canvas.md) |
 | 排查登录、断线或节点通信 | [08 传输与鉴权](architecture/08-communication-and-auth.md) | [Web](../specs/06-web-shell-and-auth.md) · [联邦](../specs/08-federation-and-remote.md) |
 | 维护项目配置与工具同步 | [09 配置与资产](architecture/09-configuration-and-assets.md) | [工作区与资产](../specs/01-workspace-and-assets.md) |
 

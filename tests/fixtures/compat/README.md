@@ -1,6 +1,6 @@
 # 兼容与回归样本目录约定（`tests/fixtures/compat/`）
 
-> 权威规格：[docs/design/23-reliability-and-iteration.md §6](../../../docs/design/23-reliability-and-iteration.md)、[03-persistence-and-recovery.md §8](../../../docs/design/03-persistence-and-recovery.md)。
+> 权威规格：[docs/engineering/23-reliability-and-iteration.md §6](../../../docs/engineering/23-reliability-and-iteration.md)、[03-persistence-and-recovery.md §1–3](../../../docs/engineering/architecture/03-persistence-and-recovery.md)。
 
 ## 目录结构
 

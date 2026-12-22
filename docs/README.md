@@ -1,18 +1,21 @@
 # NaN-Studio 文档索引与契约规范
 
-本目录纳入 Git 版本管理，是产品需求契约与工程纪律的唯一事实源（SSOT）。
-历史设计草稿与阶段报告已归档至本机 `docs_old/`（不入 Git）。
+第一次使用请看 [Web 使用指南](./web.md)。开发时从下表找到对应的行为契约，再查[工程手册](./engineering/README.md)中的实现与测试入口。
 
-## 一、目录结构
+## 一、按任务查找
 
-- `docs/specs/` — **产品需求与全场景行为契约**（8 个正交模块，纯需求原始形态，**零代码**，与代码现状强绑定）
-- `docs/engineering/` — **工程纪律与运维手册**（7+3 边界、验收 DoD、本地自举手册、协议变更登记）
+| 我想做什么 | 从哪里开始 |
+| --- | --- |
+| 运行本地开发版、登记工作区 | [本地自举](./engineering/runbooks/dogfood-self-host.md) · [工作区与资产](./specs/01-workspace-and-assets.md) |
+| 使用主页、任务列表、引擎和统计 | [Web 使用指南](./web.md) · [界面与鉴权](./specs/06-web-shell-and-auth.md) |
+| 调整规划画布、分支继承或资源锁 | [画布契约](./specs/04-plan-and-canvas.md) · [隔离与合入](./specs/05-git-isolation-and-landing.md) · [Web 数据流](./engineering/architecture/07-web-architecture.md) |
+| 评审变更、选择测试、定位故障 | [测试指南](./engineering/14-testing.md) · [交付标准](./engineering/23-reliability-and-iteration.md) · [排障](./engineering/runbooks/troubleshooting.md) |
 
----
+使用指南说明当前入口。产品行为以 `specs/` 的场景表和偏差账本为准，工程实现、验证步骤及运维流程由 `engineering/` 维护。
 
 ## 二、需求规格文档（`docs/specs/`）五段标准结构与铁律
 
-为确保文档既保持**纯需求无代码腐烂**，又能**100% 诚实匹配代码现状**并直接驱动 `.ns/` 自举迭代，所有 `docs/specs/NN-*.md` 必须严格遵循以下规则（由 `pnpm check:specs` 在 `pnpm check` 中自动强制校验）：
+每份规格按以下结构维护。`pnpm check:specs` 检查格式、编号、测试引用和偏差账本。行为是否符合预期仍需结合实现和测试结果判断。
 
 1. **纯需求原始形态，严禁带代码**：
    - 正文与表格严禁出现代码块（仅允许 `mermaid` 状态图/流程图）、源码路径、源码文件名、类名、函数名、接口类型语法或内部模块名；
@@ -39,12 +42,12 @@
 
 | 序号 | Case 前缀 | 模块名称 | 文档路径 | 状态 | 覆盖范围 |
 | --- | --- | --- | --- | --- | --- |
-| 01 | `WS-*` | 工作区与资产管理 | [01-workspace-and-assets.md](./specs/01-workspace-and-assets.md) | 生效 | 工作区初始化（`.ns`）、单仓/多仓/非 Git 识别、配置层级、三层资产（内置/全局/工作区）覆盖与外部 CLI 同步 |
+| 01 | `WS-*` | 工作区与资产管理 | [01-workspace-and-assets.md](./specs/01-workspace-and-assets.md) | 生效 | 工作区初始化（`.ns`）、单仓/多仓/非 Git 识别、任务间串行、不限制与 Git 独立工作树、通道全局锁和工作区私有锁、配置层级、三层资产覆盖与外部 CLI 同步 |
 | 02 | `CHAT-*` | 智能体中心与单聊 | [02-agents-and-chat.md](./specs/02-agents-and-chat.md) | 生效 | 智能体名册、四引擎接入与模型切换、单聊全生命周期（流式、图片附件、工具审批、中断/重试/重启恢复） |
 | 03 | `WORK-*` | 蓝图与工作流编排 | [03-flow-and-work.md](./specs/03-flow-and-work.md) | 生效 | 蓝图/轻度流编排、工作生命周期、多阶段 `cowork/auto` 往返与裁决路由、审批门禁排版、节点重跑与交付物 |
-| 04 | `PLAN-*` | 规划与黑板画布交互 | [04-plan-and-canvas.md](./specs/04-plan-and-canvas.md) | 生效 | 规划生命周期、规划助理会话归属、AI 提议审批、黑板工作台交互（`Q/W/E`、涂鸦撤回、便签、多选交助理、双击进工位、零遮挡） |
-| 05 | `GIT-*` | 规划 × 工作 × Git 隔离与合入 | [05-git-isolation-and-landing.md](./specs/05-git-isolation-and-landing.md) | 生效 | 4 种工作区隔离策略、3×2 规划隔离矩阵、脏工作区处理、同步、串行合入队列、冲突态 vs 阻塞态分界、AI 一键解冲突、语义化提交、中止与孤儿清理 |
-| 06 | `WEB-*` | Web 驾驶舱与访问鉴权 | [06-web-shell-and-auth.md](./specs/06-web-shell-and-auth.md) | 生效 | 简体中文驾驶舱与全局导航、本机免登、远端/隧道令牌鉴权（24 小时多设备复用）、断线重连与多端实时同步 |
+| 04 | `PLAN-*` | 规划与黑板画布交互 | [04-plan-and-canvas.md](./specs/04-plan-and-canvas.md) | 生效 | 规划生命周期、规划助理会话归属、AI 提议审批、黑板工作台交互（`Q/W/E`、涂鸦撤回、便签、多选交助理、规划抽屉、阶段预览、按基准分支连接父节点）、右上角「工程状态」双页签面板与工作区开关联动 |
+| 05 | `GIT-*` | 规划 × 工作 × Git 隔离与合入 | [05-git-isolation-and-landing.md](./specs/05-git-isolation-and-landing.md) | 生效 | 初期 3 种工作策略（任务间串行含并行豁免、不限制、Git 工作树，软链延后）、画布显式拉出与合回分支、工作区控制隔离与排队、脏工作区处理、同步、串行合入队列、冲突态 vs 阻塞态分界、AI 一键解冲突、语义化提交、中止与孤儿清理 |
+| 06 | `WEB-*` | Web 驾驶舱与访问鉴权 | [06-web-shell-and-auth.md](./specs/06-web-shell-and-auth.md) | 生效 | 主页与任务侧栏、引擎与用量、主题与快捷键、本机免登、远端/隧道令牌鉴权（24 小时多设备复用）、断线重连与多端实时同步 |
 | 07 | `REL-*` | 通道隔离、发布与自更新 | [07-channels-and-release.md](./specs/07-channels-and-release.md) | 生效 | `prod`/`dev`/`test` 三通道严格隔离、服务启停与健康检查、单包构建、生产自更新检测与发布流水线边界 |
 | 08 | `FED-*` | 联邦与远程工作区 | [08-federation-and-remote.md](./specs/08-federation-and-remote.md) | 生效 | 默认单机零联邦壳红线、远端节点接入与认证、跨机工作区挂载与产物回传 |
 

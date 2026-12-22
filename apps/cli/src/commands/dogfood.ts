@@ -95,7 +95,7 @@ export const DOGFOOD_TEMPLATES: readonly DogfoodTemplateSpec[] = [
         key: 'design',
         kind: 'work',
         title: 'Design Slice & Contract Audit',
-        goal: 'Check docs/design/* and protocol/core/runtime boundaries before coding',
+        goal: '编码前查阅 docs/specs/ 对应契约与 docs/engineering/ 工程手册，核对 protocol、core、runtime 依赖边界',
         agentId: 'researcher',
         includeGate: false,
         draft: true,
