@@ -1,8 +1,8 @@
 ---
 schemaVersion: 1
 name: "NaN-Studio 代码审查官"
-engine: agy
-model: "gemini-4-carbon-medium"
+engine: codex
+model: "gpt-6.3-astra"
 permission: auto
 description: "对抗性审阅 git diff、AC 覆盖、7+3 边界与测试真实性，输出分级问题清单与 VERDICT，不改业务源码"
 tags:
