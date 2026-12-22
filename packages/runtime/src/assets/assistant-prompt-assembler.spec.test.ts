@@ -27,6 +27,59 @@ afterEach(() => {
 });
 
 describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Safe Expansion)', () => {
+  it('[WS-A01] respects the planning policy asset, workspace overrides and disabled blocks', () => {
+    const homeDir = makeTempHome();
+    const ws = mkdtempSync(join(tmpdir(), 'nan-policy-'));
+    temps.push(ws);
+    writeFileSync(
+      join(homeDir, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'w',
+        workspaces: [{ id: 'w', title: 'test', rootPath: ws, configMode: 'repo', isolation: 'worktree' }],
+      }),
+    );
+    const dir = join(ws, '.ns', 'assets', 'prompts');
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(ws, '.ns', 'agents'), { recursive: true });
+    writeFileSync(
+      join(ws, '.ns', 'agents', 'dev.md'),
+      '---\nschemaVersion: 1\nname: 开发\nengine: native\nmodel: fake\npermission: ask\n---\n开发',
+    );
+    const snapshot = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'w' },
+      interactionMode: 'plan_root',
+      workTypeId: 'code-feature',
+      settings: { branchAssist: 'propose' },
+    });
+    const load = () => loadConfigSnapshot({ homeDir, channel: 'dev', generation: 1, nowMs: 1000 });
+    const opts = { workTypeId: 'code-feature', snapshot, configSnapshot: load() };
+    const initial = assembleAssistantPrompt(opts);
+    expect(initial.systemPrompt).toContain('四引擎与界面联调');
+    expect(initial.trace.find((t) => t.id === 'plan.flow-policy')?.status).toBe('hit');
+    writeFileSync(
+      join(dir, 'orchestrator-plan-flow.md'),
+      '---\nschemaVersion: 1\nname: 规划粒度\nkind: prompt\n---\n自定义交付规则',
+    );
+    const updated = { ...opts, configSnapshot: load() };
+    const applied = assembleAssistantPrompt(updated);
+    expect(applied.systemPrompt).toContain('自定义交付规则');
+    expect(applied.systemPrompt).not.toContain('四引擎与界面联调');
+    const disabled = assembleAssistantPrompt({
+      ...updated,
+      treeOverride: [
+        {
+          id: 'plan.flow-policy',
+          kind: 'asset',
+          assetKey: 'orchestrator-plan-flow',
+          title: '规划',
+          enabled: false,
+        },
+      ],
+    });
+    expect(disabled.systemPrompt).not.toContain('自定义交付规则');
+    expect(disabled.systemPrompt).not.toContain('deriveFlow');
+  });
   it('strictly isolates plan_root, plan_node, and chat modes with lean budgets and branchAssist=off pruning', () => {
     const home = makeTempHome();
     const wsRoot = mkdtempSync(join(tmpdir(), 'nan-prompt-v3-ws-'));

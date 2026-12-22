@@ -171,7 +171,13 @@ function buildCompactPlanRoster(configSnapshot: ConfigSnapshot): string {
       let name = f.id;
       if (f.rawJson) {
         try {
-          const parsed = JSON.parse(f.rawJson) as { name?: string };
+          const parsed = JSON.parse(f.rawJson) as import('@nan-studio/protocol').FlowDocument;
+          if (parsed.nodes?.length && parsed.edges) {
+            const steps = parsed.nodes.map(
+              (n) => `${n.id}(${n.name}${n.executor?.kind === 'agent' ? ` · ${n.executor.agentRef}` : ''})`,
+            );
+            return `${f.id} (${parsed.name})：${steps.join('、')}；${parsed.edges.map((e) => `${e.from}→${e.to}`).join('、')}`;
+          }
           if (typeof parsed.name === 'string' && parsed.name.trim()) name = parsed.name.trim();
         } catch {
           // ignore
@@ -785,7 +791,13 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
       return [];
     }
 
-    const whenCheck = evaluatePromptWhen(node.when, opts.snapshot);
+    const whenCheck =
+      node.kind === 'asset' &&
+      node.assetKey === 'orchestrator-plan-flow' &&
+      !opts.configSnapshot.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID) &&
+      !opts.configSnapshot.flows.some((f) => f.status === 'valid')
+        ? { matched: false, reason: '暂无可用执行资源' }
+        : evaluatePromptWhen(node.when, opts.snapshot);
     if (!whenCheck.matched) {
       trace.push({
         id: node.id,
@@ -998,37 +1010,6 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
     sections.push(...visit(rootChild, 0));
   }
 
-  if (
-    (interactionMode === 'plan_root' || interactionMode === 'plan_node') &&
-    opts.snapshot.facets['branchAssist'] !== 'off' &&
-    (opts.configSnapshot.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID) ||
-      opts.configSnapshot.flows.some((f) => f.status === 'valid'))
-  ) {
-    const catalog = opts.configSnapshot.flows.flatMap((f) => {
-      if (f.status !== 'valid' || !f.rawJson) return [];
-      try {
-        const doc = JSON.parse(f.rawJson) as import('@nan-studio/protocol').FlowDocument;
-        return [
-          f.id +
-            '：' +
-            doc.nodes.map((n) => `${n.id}(${n.name})`).join('、') +
-            '；' +
-            doc.edges.map((e) => `${e.from}→${e.to}`).join('、'),
-        ];
-      } catch {
-        return [];
-      }
-    });
-    sections.push(`## 规划粒度与任务级临时轻度流
-尊重用户指定的拆分。默认按独立交付物、分支隔离、外部等待和人工决策拆画布。一个交付目标只建一个工作节点，开发、审查、修复、测试、验收在内部编排，不按角色拆画布。共享目录写操作串行。
-优先单智能体 agentId → 原样复用 flowId → 派生 deriveFlow → 从零创建 inlineFlow，四选一。临时流程仅用于本地 work 草稿，无需创建资产。流程内部使用名册内业务智能体，禁止新增系统命令、切换工作区或绕过确认。
-仅明确要求规划时输出单个 JSON 块，步骤判别用 kind，不能用 action。示例（替换示例编号）：
-{"summary":"交付目标","steps":[{"kind":"propose_branch","nodeKind":"work","tempId":"w","title":"交付","goal":"验收标准","deriveFlow":{"base":"已有流程编号","append":[{"kind":"task","id":"qa","name":"验收","executor":{"kind":"agent","agentRef":"业务智能体编号","prompt":{"template":"验收 {{work.goal}}"}}}]}}]}
-派生保留模板，append 在唯一结束入口前顺序追加任务。也可提供完整 nodes 或 edges 替换对应集合进行增删改。新建时用 inlineFlow 代替 deriveFlow，结构为 {"schemaVersion":1,"profile":"lite","id":"local","name":"任务流程","nodes":[{"id":"s","kind":"start","name":"开始"},{"id":"qa","kind":"task","name":"验收","executor":{"kind":"agent","agentRef":"业务智能体编号","prompt":{"template":"验收 {{work.goal}}"}}},{"id":"e","kind":"end","name":"完成"}],"edges":[{"from":"s","to":"qa"},{"from":"qa","to":"e"}]}。支持 gate、fork、join；条件分支和有界回退用 blueprint。任务可用 contextFrom 引用上游。
-仅需合回时在 steps 末尾追加 {"kind":"propose_branch_merge","dependsOn":["w"],"targetBranch":"用户指定的目标"}，不使用 sourceNodeId。下游任务用 parentNodeId 引用本批上游 tempId，遵守锚点权限。
-可派生流程结构：
-${catalog.join('\n')}`);
-  }
   const systemPrompt = sections.join('\n\n');
   const treeWarnings = validateContributionTree(
     baseNodes,

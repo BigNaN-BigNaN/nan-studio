@@ -17,6 +17,7 @@ import {
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
+import { EMBEDDED_BUILTIN_ASSETS } from '../config/builtin-defaults.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
 import { checkProposal, DefaultAssistantPlanner, parsePlanProposal } from './planner.js';
@@ -73,7 +74,23 @@ function makeSnapshot(): ConfigSnapshot {
     themes: [],
     themesById: new Map(),
     assets: [],
-    assetsByKind: { rules: new Map(), skills: new Map(), prompts: new Map(), mcp: new Map() },
+    assetsByKind: {
+      rules: new Map(),
+      skills: new Map(),
+      prompts: new Map([
+        [
+          'orchestrator-plan-flow',
+          {
+            id: 'orchestrator-plan-flow',
+            kind: 'prompts',
+            layer: 'builtin',
+            sha256: 'test',
+            content: EMBEDDED_BUILTIN_ASSETS.prompts['orchestrator-plan-flow']!,
+          },
+        ],
+      ]),
+      mcp: new Map(),
+    },
     diagnostics: [],
   };
 }
@@ -1090,6 +1107,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       value: { validationError: '步骤为空', steps: [{ kind: 'reply' }] },
     });
     expect(capturedSystemPrompts[0]).toContain('deriveFlow');
+    expect(capturedSystemPrompts[0]?.match(/## 规划粒度与任务级临时轻度流/g)).toHaveLength(1);
     if (res.ok) {
       expect(res.value.steps.map((s) => s.kind)).toEqual(['propose_branch', 'reply']);
       expect(res.value.steps[0]?.kind === 'propose_branch' ? res.value.steps[0].title : '').toBe('子任务 A');
@@ -1167,7 +1185,6 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
   });
 
   it('[PLAN-C05] embeds merge-before-fork cross-branch planning rule in default assistant prompts', async () => {
-    const { EMBEDDED_BUILTIN_ASSETS } = await import('../config/builtin-defaults.js');
     const combined = Object.values(EMBEDDED_BUILTIN_ASSETS.prompts).join('\n');
     expect(combined).toContain('propose_branch_merge');
     expect(combined).toContain('propose_branch_fork');
