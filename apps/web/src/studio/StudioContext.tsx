@@ -8,10 +8,12 @@ import type {
   EngineModelsResult,
   EngineStatus,
   FederationStatus,
+  ForceReleaseLockRequest,
   HelloResponse,
   InboxItem,
   LeaseId,
   LeaseSummary,
+  LockSnapshot,
   PlanId,
   PlanState,
   PlanSummary,
@@ -49,11 +51,12 @@ import {
   subscribeSystemColorScheme,
 } from './themeRuntime.js';
 
-export type StudioViewId = 'home' | 'work' | 'agents' | 'stats' | 'settings' | 'federation';
+export type StudioViewId = 'home' | 'work' | 'agents' | 'settings' | 'federation';
 
-export type StudioNavTarget = StudioViewId | 'workspaces' | 'assistant' | 'chat' | 'overview' | 'canvas';
+export type StudioNavTarget =
+  StudioViewId | 'stats' | 'engines' | 'workspaces' | 'assistant' | 'chat' | 'overview' | 'canvas';
 
-export type SettingsSubTab = 'workspaces' | 'engines' | 'appearance' | 'advanced';
+export type SettingsSubTab = 'workspaces' | 'engines' | 'appearance' | 'keymap' | 'stats' | 'quota';
 export type AgentsSubTab = 'agents' | 'assets' | 'flows' | 'assistant';
 
 export type ActiveTaskSelection =
@@ -112,9 +115,9 @@ function parseInitialRoute(): {
     view = 'settings';
     settingsSubTab = 'workspaces';
     hasExplicitView = true;
-  } else if (rawView === 'settings') {
+  } else if (rawView === 'settings' || rawView === 'engines') {
     view = 'settings';
-    settingsSubTab = 'engines';
+    settingsSubTab = rawView === 'engines' ? 'engines' : 'appearance';
     hasExplicitView = true;
   } else if (rawView === 'agents') {
     view = 'agents';
@@ -125,7 +128,8 @@ function parseInitialRoute(): {
     agentsSubTab = 'assistant';
     hasExplicitView = true;
   } else if (rawView === 'stats' || rawView === 'usage') {
-    view = 'stats';
+    view = 'settings';
+    settingsSubTab = 'stats';
     hasExplicitView = true;
   } else if (rawView === 'federation') {
     view = 'federation';
@@ -180,6 +184,7 @@ export interface StudioContextValue {
   readonly leases: readonly LeaseSummary[];
   readonly plans: readonly PlanSummary[];
   readonly inbox: readonly InboxItem[];
+  readonly locks: LockSnapshot | null;
   readonly config: ConfigSnapshotPublic | null;
   readonly engines: readonly EngineStatus[];
   readonly enginesLoading: boolean;
@@ -197,6 +202,9 @@ export interface StudioContextValue {
   readonly fromPlanId: PlanId | null;
   readonly settingsSubTab: SettingsSubTab;
   readonly agentsSubTab: AgentsSubTab;
+  readonly focusWorkspaceSettingsId: WorkspaceId | null;
+  openWorkspaceSettings(wsId: WorkspaceId): void;
+  clearFocusWorkspaceSettings(): void;
   readonly activeTheme: ThemeConfig;
   readonly activeThemeSource: ThemeLayer;
   readonly activeThemeFallbackReason?: string;
@@ -224,6 +232,7 @@ export interface StudioContextValue {
   deleteRun(runId: RunId): Promise<CommandResult<void>>;
   deleteWork(workId: WorkId): Promise<CommandResult<void>>;
   deletePlan(planId: PlanId): Promise<CommandResult<void>>;
+  forceReleaseLock(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>>;
   probeEngines(force?: boolean): Promise<readonly EngineStatus[]>;
   refreshEngineModels(engineId: EngineId): Promise<EngineModelsResult | null>;
   reloadConfig(): Promise<void>;
@@ -255,6 +264,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [leases, setLeases] = useState<readonly LeaseSummary[]>([]);
   const [plans, setPlans] = useState<readonly PlanSummary[]>([]);
   const [inbox, setInbox] = useState<readonly InboxItem[]>([]);
+  const [locks, setLocks] = useState<LockSnapshot | null>(null);
   const [config, setConfig] = useState<ConfigSnapshotPublic | null>(null);
   const [engines, setEngines] = useState<readonly EngineStatus[]>([]);
   const [enginesLoading, setEnginesLoading] = useState(false);
@@ -262,6 +272,16 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
   const [viewState, setViewState] = useState<StudioViewId>(initialRoute.view);
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(initialRoute.settingsSubTab);
+  const [focusWorkspaceSettingsId, setFocusWorkspaceSettingsId] = useState<WorkspaceId | null>(null);
+  const openWorkspaceSettings = useCallback((wsId: WorkspaceId) => {
+    explicitRouteRef.current = true;
+    setFocusWorkspaceSettingsId(wsId);
+    setSettingsSubTab('workspaces');
+    setViewState('settings');
+  }, []);
+  const clearFocusWorkspaceSettings = useCallback(() => {
+    setFocusWorkspaceSettingsId(null);
+  }, []);
   const [agentsSubTab, setAgentsSubTab] = useState<AgentsSubTab>(initialRoute.agentsSubTab);
   const [activeTask, setActiveTask] = useState<ActiveTaskSelection>(initialRoute.activeTask);
   const [fromPlanId, setFromPlanId] = useState<PlanId | null>(null);
@@ -351,12 +371,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         setViewState('home');
         return;
       }
-      if (target === 'workspaces') {
-        setSettingsSubTab('workspaces');
-        setViewState('settings');
-        return;
-      }
-      if (target === 'settings') {
+      if (target === 'workspaces' || target === 'engines' || target === 'stats' || target === 'settings') {
+        setSettingsSubTab(target === 'settings' ? 'appearance' : target);
         setViewState('settings');
         return;
       }
@@ -673,6 +689,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           if (!cancelled) setInbox(items);
         }),
       );
+      void c.getLocks().then((r) => {
+        if (!cancelled && r.ok) setLocks(r.value);
+      });
+      unsubs.push(
+        c.subscribeLocks((snap) => {
+          if (!cancelled) setLocks(snap);
+        }),
+      );
       unsubs.push(
         c.subscribeConfig(() => {
           void c.getConfigSnapshot().then((r) => {
@@ -920,6 +944,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         leases,
         plans,
         inbox,
+        locks,
         config,
         engines,
         enginesLoading,
@@ -937,6 +962,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         fromPlanId,
         settingsSubTab,
         agentsSubTab,
+        focusWorkspaceSettingsId,
+        openWorkspaceSettings,
+        clearFocusWorkspaceSettings,
         activeTheme: resolvedTheme.theme,
         activeThemeSource: resolvedTheme.source,
         ...(resolvedTheme.fallbackReason !== undefined
@@ -962,6 +990,19 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         deleteRun,
         deleteWork,
         deletePlan,
+        forceReleaseLock: async (req) => {
+          const c = clientRef.current;
+          if (!c) {
+            return {
+              ok: false,
+              error: { code: 'STORE_UNAVAILABLE', message: '客户端未就绪', retryable: true },
+            };
+          }
+          const res = await c.forceReleaseLock(req);
+          const snapRes = await c.getLocks();
+          if (snapRes.ok) setLocks(snapRes.value);
+          return res;
+        },
         probeEngines,
         refreshEngineModels,
         reloadConfig,

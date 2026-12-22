@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import {
+  buildPlanRunIdSet,
   buildPlanWorkLinkMap,
   buildStatusGroupedSidebar,
   buildUnifiedTaskItems,
@@ -15,7 +16,8 @@ import {
   type UnifiedTaskItem,
 } from '../../studio/taskSidebarModel.js';
 import { formatUsageSummaryBadge, resolveEffectiveActiveDurationMs } from '../../studio/usageFormatters.js';
-import { InlineTagList, InlineTitleEditor, PinToggleButton } from './WorkMetaControls.js';
+import { StudioIcon } from '../StudioVisuals.js';
+import { InlineTitleEditor, PinToggleButton, TagPickerPopover } from './WorkMetaControls.js';
 
 export interface UnifiedTaskSidebarProps {
   readonly activeTask: { readonly kind: 'plan' | 'work' | 'chat'; readonly id: string } | null;
@@ -25,14 +27,7 @@ export interface UnifiedTaskSidebarProps {
     readonly workspaceId?: WorkspaceId;
   }) => void;
   readonly onOpenWorkspaceSettings: () => void;
-  readonly onCollapse?: () => void;
 }
-
-const KIND_ICON: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  plan: '🗺',
-  work: '⚡',
-  chat: '💬',
-};
 
 const KIND_TITLE: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
   plan: '规划图',
@@ -56,9 +51,10 @@ export function UnifiedTaskSidebar({
   onSelectTask,
   onOpenLaunchModal,
   onOpenWorkspaceSettings,
-  onCollapse,
 }: UnifiedTaskSidebarProps) {
   const {
+    view,
+    settingsSubTab,
     activePlan,
     plans,
     works,
@@ -76,6 +72,7 @@ export function UnifiedTaskSidebar({
   const [prefs, setPrefs] = useState<SidebarPrefs>(loadSidebarPrefs);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedTag, setSelectedTag] = useState('');
+  const [dismissedActionsKey, setDismissedActionsKey] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [tagPickerKey, setTagPickerKey] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -116,10 +113,11 @@ export function UnifiedTaskSidebar({
   };
 
   const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
+  const extraPlanRunIds = useMemo(() => buildPlanRunIdSet(activePlan), [activePlan]);
 
   const allItems = useMemo(
-    () => buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap }),
-    [plans, works, runs, inbox, leases, extraPlanWorkMap],
+    () => buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds }),
+    [plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds],
   );
 
   const allTags = useMemo(() => collectUnifiedTags(allItems), [allItems]);
@@ -304,18 +302,35 @@ export function UnifiedTaskSidebar({
         data-cm-id={item.id}
         data-active={isActive ? 'true' : 'false'}
         data-bucket={item.bucket}
+        data-actions-dismissed={dismissedActionsKey === item.key || undefined}
+        onPointerLeave={dismissedActionsKey === item.key ? () => setDismissedActionsKey(null) : undefined}
         className={`ns-task-row ${isActive ? 'active' : ''}`}
       >
         <button
           type="button"
           className="ns-task-hitarea"
+          aria-current={isActive ? 'page' : undefined}
           aria-label={`打开任务 ${item.title}`}
-          onClick={() => onSelectTask(item)}
+          title={[
+            item.title,
+            wsLabel,
+            item.statusLabel,
+            ...item.tags.map((t) => `#${t}`),
+            item.attentionText,
+            timeLabel,
+            usageBadge.visible ? usageBadge.tooltip : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          onClick={(event) => {
+            if (event.detail > 0) setDismissedActionsKey(item.key);
+            onSelectTask(item);
+          }}
         />
         {/* Line 1: Kind icon + inline title + status badge */}
         <div className="ns-task-row-line1">
           <span className="ns-task-kind-icon" title={KIND_TITLE[item.kind]}>
-            {KIND_ICON[item.kind]}
+            <StudioIcon name={item.kind === 'chat' ? 'chat' : item.kind === 'plan' ? 'work' : 'engines'} />
           </span>
           <InlineTitleEditor
             title={item.title}
@@ -325,12 +340,14 @@ export function UnifiedTaskSidebar({
             testIdPrefix={`task-title-${item.kind}-${item.id}`}
             className="ns-task-title-editor"
           />
-          <span
-            className={`ns-task-status-pill bucket-${item.bucket}`}
-            title={item.attentionText ?? item.statusLabel}
-          >
-            {item.statusLabel}
-          </span>
+          {item.attentionCount === 0 && (prefs.groupBy === 'workspace' || item.pinned) && (
+            <span
+              className={`ns-task-status-pill bucket-${item.bucket}`}
+              title={item.attentionText ?? item.statusLabel}
+            >
+              {item.statusLabel}
+            </span>
+          )}
           {item.attentionCount > 0 && (
             <span
               className="ns-task-attn-badge"
@@ -380,15 +397,14 @@ export function UnifiedTaskSidebar({
               testId={`task-pin-${item.kind}-${item.id}`}
               onToggle={() => void handleTogglePin(item)}
             />
-            <InlineTagList
+            <TagPickerPopover
               tags={item.tags}
-              maxVisible={2}
-              activeTag={selectedTag}
-              onTagClick={(t) => setSelectedTag((prev) => (prev.toLowerCase() === t.toLowerCase() ? '' : t))}
+              triggerLabel="#"
+              triggerTitle={item.tags.length ? item.tags.map((t) => `#${t}`).join(' ') : '添加标签'}
               allTags={allTags}
               onChangeTags={(nextTags) => dispatchMeta(item, { tags: nextTags })}
-              pickerOpen={tagPickerKey === item.key}
-              onPickerOpenChange={(open) => setTagPickerKey(open ? item.key : null)}
+              open={tagPickerKey === item.key}
+              onOpenChange={(open) => setTagPickerKey(open ? item.key : null)}
               testId={`task-tags-${item.kind}-${item.id}`}
             />
           </div>
@@ -410,11 +426,10 @@ export function UnifiedTaskSidebar({
         <button
           type="button"
           className="ns-sidebar-section-head"
+          aria-expanded={!collapsed}
           onClick={() => toggleGroupCollapsed(sectionId)}
         >
-          <span>
-            {collapsed ? '▶' : '▼'} {title}
-          </span>
+          <span className="ns-group-name">{title}</span>
           <span className="mono ns-sidebar-count">{items.length}</span>
         </button>
         {!collapsed && <div className="ns-sidebar-section-list">{items.map((it) => renderTaskRow(it))}</div>}
@@ -424,80 +439,6 @@ export function UnifiedTaskSidebar({
 
   return (
     <aside className="ns-task-sidebar" data-testid="unified-task-sidebar">
-      <div className="ns-sidebar-header">
-        <button
-          type="button"
-          className="btn-amber-solid ns-sidebar-new-btn"
-          data-testid="sidebar-new-task-btn"
-          onClick={() => onOpenLaunchModal()}
-        >
-          + 新建
-        </button>
-        <div className="row" style={{ gap: 4 }}>
-          <div className="ns-sidebar-settings-anchor" ref={settingsAnchorRef}>
-            <button
-              type="button"
-              className={`ns-icon-btn ${settingsOpen ? 'active' : ''}`}
-              data-testid="sidebar-settings-btn"
-              title="列表分组与展示设置"
-              aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen((prev) => !prev)}
-            >
-              ⚙
-            </button>
-            {settingsOpen && (
-              <div className="ns-sidebar-settings-popover" data-testid="sidebar-settings-popover">
-                <div className="ns-sidebar-pop-title">列表显示方式</div>
-                <label className="ns-sidebar-radio-row">
-                  <input
-                    type="radio"
-                    name="sidebar-group-by"
-                    data-testid="sidebar-groupby-status"
-                    checked={prefs.groupBy === 'status'}
-                    onChange={() => updatePrefs({ groupBy: 'status' })}
-                  />
-                  <span>按状态分组（默认）</span>
-                </label>
-                <label className="ns-sidebar-radio-row">
-                  <input
-                    type="radio"
-                    name="sidebar-group-by"
-                    data-testid="sidebar-groupby-workspace"
-                    checked={prefs.groupBy === 'workspace'}
-                    onChange={() => updatePrefs({ groupBy: 'workspace' })}
-                  />
-                  <span>按工作区分组</span>
-                </label>
-                <div className="ns-sidebar-pop-sep" />
-                <label className="ns-sidebar-check-row">
-                  <input
-                    type="checkbox"
-                    data-testid="sidebar-show-completed"
-                    checked={prefs.showCompleted}
-                    onChange={(e) => updatePrefs({ showCompleted: e.target.checked })}
-                  />
-                  <span>展示已完成工作</span>
-                </label>
-                <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-                  持续关注的已完成任务会始终保留在列表中。
-                </div>
-              </div>
-            )}
-          </div>
-          {onCollapse && (
-            <button
-              type="button"
-              className="ns-icon-btn"
-              data-testid="sidebar-collapse-btn"
-              title="收起任务栏"
-              onClick={onCollapse}
-            >
-              ◧
-            </button>
-          )}
-        </div>
-      </div>
-
       {allTags.length > 0 && (
         <div className="ns-sidebar-tags-bar" data-testid="sidebar-tag-filter-bar">
           {selectedTag && (
@@ -536,13 +477,13 @@ export function UnifiedTaskSidebar({
           </div>
         ) : prefs.groupBy === 'status' ? (
           <>
-            {renderSection('pinned', '📌 持续关注', statusGroups.pinned, 'tone-pinned')}
-            {renderSection('waiting', '⚡ 待处理', statusGroups.waiting, 'tone-waiting')}
-            {renderSection('active', '🔵 进行中', statusGroups.active, 'tone-active')}
-            {renderSection('waitingRule', '⏳ 等待中', statusGroups.waitingRule)}
+            {renderSection('pinned', '持续关注', statusGroups.pinned, 'tone-pinned')}
+            {renderSection('waiting', '待处理', statusGroups.waiting, 'tone-waiting')}
+            {renderSection('active', '进行中', statusGroups.active, 'tone-active')}
+            {renderSection('waitingRule', '等待中', statusGroups.waitingRule)}
             {prefs.showCompleted
               ? statusGroups.historyGroups.map((hg) =>
-                  renderSection(`history-${hg.key}`, `✅ 已完成 · ${hg.label}`, hg.items, 'tone-history'),
+                  renderSection(`history-${hg.key}`, `已完成 · ${hg.label}`, hg.items, 'tone-history'),
                 )
               : hiddenHistoryCount > 0 && (
                   <div
@@ -556,7 +497,7 @@ export function UnifiedTaskSidebar({
                       title="展开查看历史规划与已完成工作"
                       onClick={() => updatePrefs({ showCompleted: true })}
                     >
-                      <span>▶ ✅ 历史与已完成</span>
+                      <span className="ns-group-name">历史与已完成</span>
                       <span className="mono ns-sidebar-count">{hiddenHistoryCount}</span>
                     </button>
                   </div>
@@ -576,7 +517,7 @@ export function UnifiedTaskSidebar({
           </>
         ) : (
           <>
-            {renderSection('ws-waiting-all', '⚡ 待处理（跨工作区）', wsGroups.waitingAll, 'tone-waiting')}
+            {renderSection('ws-waiting-all', '待处理（跨工作区）', wsGroups.waitingAll, 'tone-waiting')}
             {wsGroups.groups.map((grp) => {
               const gid = `ws:${grp.workspaceId}`;
               const collapsed = Boolean(collapsedGroups[gid]);
@@ -590,11 +531,10 @@ export function UnifiedTaskSidebar({
                     <button
                       type="button"
                       className="ns-ws-group-toggle"
+                      aria-expanded={!collapsed}
                       onClick={() => toggleGroupCollapsed(gid)}
                     >
-                      <span>
-                        {collapsed ? '▶' : '▼'} {grp.displayName}
-                      </span>
+                      <span className="ns-group-name">{grp.displayName}</span>
                       {grp.waitingCount > 0 && <span className="pill ask">{grp.waitingCount} 待处理</span>}
                     </button>
                     {grp.workspace && (
@@ -648,7 +588,7 @@ export function UnifiedTaskSidebar({
                   title="展开查看历史规划与已完成工作"
                   onClick={() => updatePrefs({ showCompleted: true })}
                 >
-                  <span>▶ ✅ 历史与已完成</span>
+                  <span className="ns-group-name">历史与已完成</span>
                   <span className="mono ns-sidebar-count">{hiddenHistoryCount}</span>
                 </button>
               </div>
@@ -662,10 +602,64 @@ export function UnifiedTaskSidebar({
           type="button"
           className="ns-sidebar-footer-btn"
           data-testid="sidebar-manage-workspaces-btn"
+          aria-current={view === 'settings' && settingsSubTab === 'workspaces' ? 'page' : undefined}
           onClick={onOpenWorkspaceSettings}
+          title="工作区管理与别名"
         >
-          工作区管理与别名 ({workspaces.length})
+          <StudioIcon name="workspaces" />
+          工作区管理<span className="ns-sidebar-count">{workspaces.length}</span>
         </button>
+        <div className="ns-sidebar-settings-anchor" ref={settingsAnchorRef}>
+          <button
+            type="button"
+            className={`ns-icon-btn ${settingsOpen ? 'active' : ''}`}
+            data-testid="sidebar-settings-btn"
+            title="任务列表显示设置"
+            aria-label="任务列表显示设置"
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen((prev) => !prev)}
+          >
+            <StudioIcon name="listFilter" />
+          </button>
+          {settingsOpen && (
+            <div className="ns-sidebar-settings-popover" data-testid="sidebar-settings-popover">
+              <div className="ns-sidebar-pop-title">列表显示方式</div>
+              <label className="ns-sidebar-radio-row">
+                <input
+                  type="radio"
+                  name="sidebar-group-by"
+                  data-testid="sidebar-groupby-status"
+                  checked={prefs.groupBy === 'status'}
+                  onChange={() => updatePrefs({ groupBy: 'status' })}
+                />
+                <span>按状态分组（默认）</span>
+              </label>
+              <label className="ns-sidebar-radio-row">
+                <input
+                  type="radio"
+                  name="sidebar-group-by"
+                  data-testid="sidebar-groupby-workspace"
+                  checked={prefs.groupBy === 'workspace'}
+                  onChange={() => updatePrefs({ groupBy: 'workspace' })}
+                />
+                <span>按工作区分组</span>
+              </label>
+              <div className="ns-sidebar-pop-sep" />
+              <label className="ns-sidebar-check-row">
+                <input
+                  type="checkbox"
+                  data-testid="sidebar-show-completed"
+                  checked={prefs.showCompleted}
+                  onChange={(e) => updatePrefs({ showCompleted: e.target.checked })}
+                />
+                <span>展示已完成工作</span>
+              </label>
+              <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+                持续关注的已完成任务会始终保留在列表中。
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {pendingDeleteItem && (

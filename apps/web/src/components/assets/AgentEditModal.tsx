@@ -8,7 +8,11 @@ import type {
   ResolvedEngineDefaults,
   SettingsConfig,
 } from '@nan-studio/protocol';
-import { findDynamicPromptRefs } from '@nan-studio/protocol';
+import {
+  findDynamicPromptRefs,
+  getEffectiveWorkspaceResourceLocks,
+  isWorkspaceResourceLocksEnabled,
+} from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { ModelSelect } from '../ModelSelect.js';
@@ -59,8 +63,14 @@ export function AgentEditModal({
   onClose,
   onSaved,
 }: AgentEditModalProps) {
-  const { client, reloadConfig } = useStudio();
+  const { client, config, activeWorkspaceId, reloadConfig } = useStudio();
   const isNew = agent === null;
+  const activeWs = config?.workspaces.find((w) => w.id === activeWorkspaceId);
+  const availableLockRules = useMemo(
+    () => getEffectiveWorkspaceResourceLocks(activeWs, { includeDisabled: true }),
+    [activeWs],
+  );
+  const locksEnabled = isWorkspaceResourceLocksEnabled(activeWs);
 
   const [mode, setMode] = useState<'preview' | 'edit'>(initialMode);
   const [layer, setLayer] = useState<'global' | 'workspace'>('global');
@@ -71,6 +81,8 @@ export function AgentEditModal({
   const [perm, setPerm] = useState<PermissionMode>('read_only');
   const [desc, setDesc] = useState('');
   const [persona, setPersona] = useState('');
+  const [requiredLocks, setRequiredLocks] = useState<string[]>([]);
+  const [customLockInput, setCustomLockInput] = useState('');
   const [mounted, setMounted] = useState<{
     rules: string[];
     skills: string[];
@@ -110,6 +122,8 @@ export function AgentEditModal({
       setPerm(agent.config?.permission.mode ?? 'read_only');
       setDesc(agent.config?.description ?? '');
       setPersona(agent.config?.persona ?? '');
+      setRequiredLocks([...(agent.config?.requiredLocks ?? [])]);
+      setCustomLockInput('');
       setMounted({
         rules: [...(agent.config?.assets?.rules ?? [])],
         skills: [...(agent.config?.assets?.skills ?? [])],
@@ -125,6 +139,8 @@ export function AgentEditModal({
       setPerm('read_only');
       setDesc('');
       setPersona('请基于工作区 {{workspace.path}} 协助我完成以下任务：\n\n{{input}}');
+      setRequiredLocks([]);
+      setCustomLockInput('');
       setMounted({ rules: [], skills: [], mcp: [], prompts: [] });
     }
   }, [open, agent, isNew, initialMode, hasActiveWorkspace]);
@@ -166,7 +182,7 @@ export function AgentEditModal({
         permission: perm,
         ...(desc.trim() ? { description: desc.trim() } : {}),
         ...(agent?.config?.studioAccess ? { studioAccess: agent.config.studioAccess } : {}),
-        ...(agent?.config?.requiredLocks ? { requiredLocks: agent.config.requiredLocks } : {}),
+        ...(requiredLocks.length > 0 ? { requiredLocks } : {}),
         assets: mounted,
         ...(agent?.config?.tags ? { tags: agent.config.tags } : {}),
         persona,
@@ -424,6 +440,76 @@ export function AgentEditModal({
                 {renderAssetPickerGroup('mcp', 'MCP 清单')}
                 {renderAssetPickerGroup('prompts', 'Prompts 片段')}
               </div>
+            </div>
+
+            <div className="col" style={{ gap: 6 }} data-testid="agent-required-locks-section">
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <span className="muted">执行前所需资源锁（写入 frontmatter.requiredLocks）</span>
+                <span className={`pill ${locksEnabled ? 'green' : ''}`}>
+                  {locksEnabled ? '工作区已开启锁' : '工作区未开启锁'}
+                </span>
+              </div>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                {availableLockRules.map((rule) => {
+                  const checked = requiredLocks.includes(rule.id);
+                  return (
+                    <label key={rule.id} className="row" style={{ gap: 4, fontSize: 12, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        disabled={mode !== 'edit'}
+                        data-testid={`agent-lock-check-${rule.id}`}
+                        checked={checked}
+                        onChange={() =>
+                          setRequiredLocks((prev) =>
+                            checked ? prev.filter((x) => x !== rule.id) : [...prev, rule.id],
+                          )
+                        }
+                      />
+                      <span>{rule.label ?? rule.id}</span>
+                      <span className="pill mono">{rule.id}</span>
+                    </label>
+                  );
+                })}
+                {requiredLocks
+                  .filter((rid) => !availableLockRules.some((r) => r.id === rid))
+                  .map((rid) => (
+                    <span key={rid} className="pill mono">
+                      {rid}
+                      {mode === 'edit' && (
+                        <button
+                          type="button"
+                          style={{ marginLeft: 4, padding: '0 4px', fontSize: 10 }}
+                          onClick={() => setRequiredLocks((prev) => prev.filter((x) => x !== rid))}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
+              </div>
+              {mode === 'edit' && (
+                <div className="row" style={{ gap: 6 }}>
+                  <input
+                    data-testid="agent-custom-lock-input"
+                    placeholder="添加自定义锁标识（如 db-migrate）"
+                    value={customLockInput}
+                    onChange={(e) => setCustomLockInput(e.target.value)}
+                    style={{ maxWidth: 240 }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="agent-custom-lock-add-btn"
+                    onClick={() => {
+                      const clean = customLockInput.trim();
+                      if (!clean) return;
+                      setRequiredLocks((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+                      setCustomLockInput('');
+                    }}
+                  >
+                    添加
+                  </button>
+                </div>
+              )}
             </div>
 
             {errMsg && <div className="notice-banner error">{errMsg}</div>}

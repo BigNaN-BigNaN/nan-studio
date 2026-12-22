@@ -8,6 +8,7 @@ import '@fontsource/syne/700.css';
 import '@fontsource/syne/800.css';
 import '@xyflow/react/dist/style.css';
 import './styles.css';
+import './studioDesign.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.js';

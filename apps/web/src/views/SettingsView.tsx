@@ -17,7 +17,7 @@ import { KeymapSettingsPanel } from '../components/interaction/KeymapSettingsPan
 import { ThemeSettingsPanel } from '../components/ThemeSettingsPanel.js';
 import { useInteraction, useRegisterActionHandlers } from '../interaction/InteractionContext.js';
 import { type SettingsSubTab, useStudio } from '../studio/StudioContext.js';
-import { WorkspacesView } from './WorkspacesView.js';
+import { UsageStatsView } from './UsageStatsView.js';
 
 const ENGINE_TITLES: Record<EngineId, string> = {
   agy: 'AGY CLI',
@@ -87,18 +87,14 @@ export function SettingsView() {
     setSettingsSubTab,
   } = useStudio();
 
-  const [settingsText, setSettingsText] = useState('');
-  const [workspacesText, setWorkspacesText] = useState('');
   const [globalDefaultModel, setGlobalDefaultModel] = useState('');
   const [savingGlobalDefault, setSavingGlobalDefault] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [showRawJson, setShowRawJson] = useState(false);
   const { focusKeymapCounter, showToast } = useInteraction();
   const [keymapHighlight, setKeymapHighlight] = useState(false);
 
   useEffect(() => {
     if (focusKeymapCounter === 0) return;
-    setSettingsSubTab('appearance');
     setKeymapHighlight(true);
     window.requestAnimationFrame(() => {
       document
@@ -107,7 +103,7 @@ export function SettingsView() {
     });
     const timer = window.setTimeout(() => setKeymapHighlight(false), 1800);
     return () => window.clearTimeout(timer);
-  }, [focusKeymapCounter, setSettingsSubTab]);
+  }, [focusKeymapCounter]);
 
   const [authMap, setAuthMap] = useState<Partial<Record<ExternalCliEngineId, AuthSlotState>>>({});
   const [jobMap, setJobMap] = useState<Partial<Record<ExternalCliEngineId, JobSlotState>>>({});
@@ -138,18 +134,6 @@ export function SettingsView() {
   useEffect(() => {
     if (!config) return;
     setGlobalDefaultModel(config.settings.defaultModel ?? '');
-    setSettingsText(JSON.stringify(config.settings, null, 2));
-    setWorkspacesText(
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          ...(config.activeWorkspaceId ? { activeWorkspaceId: config.activeWorkspaceId } : {}),
-          workspaces: config.workspaces,
-        },
-        null,
-        2,
-      ),
-    );
   }, [config]);
 
   const fetchAuth = useCallback(
@@ -199,6 +183,7 @@ export function SettingsView() {
 
   const fetchedEnginesRef = useRef(new Set<string>());
   useEffect(() => {
+    if (settingsSubTab !== 'engines') return;
     for (const eng of engines) {
       if (!isExternalEngine(eng.id)) continue;
       if (eng.activeJobId) {
@@ -214,7 +199,7 @@ export function SettingsView() {
         void fetchAuth(eng.id, false);
       }
     }
-  }, [engines, fetchAuth]);
+  }, [engines, fetchAuth, settingsSubTab]);
 
   const handleProbeAll = async () => {
     const next = await probeEngines(true);
@@ -418,29 +403,10 @@ export function SettingsView() {
     }
   };
 
-  const saveSettings = async () => {
-    if (!config) return;
-    const r = await client.putConfig('settings', 'settings', settingsText, config.settingsEtag);
-    setStatusMsg(r.ok ? `设置已保存（etag ${r.value.etag.slice(0, 8)}）` : `保存失败：${r.error.message}`);
-    await refresh();
-  };
-
-  const saveWorkspaces = async () => {
-    if (!config) return;
-    const r = await client.putConfig('workspaces', 'workspaces', workspacesText, config.workspacesEtag);
-    setStatusMsg(
-      r.ok ? `工作区配置已保存（etag ${r.value.etag.slice(0, 8)}）` : `保存失败：${r.error.message}`,
-    );
-    await refresh();
-  };
-
   useRegisterActionHandlers({
     'settings.saveActive': async () => {
       if (!config) return;
-      if (showRawJson) {
-        await saveSettings();
-        showToast('已保存 settings.json');
-      } else if (globalDefaultModel !== (config.settings.defaultModel ?? '')) {
+      if (settingsSubTab === 'engines' && globalDefaultModel !== (config.settings.defaultModel ?? '')) {
         await saveGlobalDefaultModel(globalDefaultModel);
         showToast('已保存全局默认模型');
       } else {
@@ -449,33 +415,41 @@ export function SettingsView() {
     },
   });
 
-  const SETTINGS_SUBTABS: readonly { readonly id: SettingsSubTab; readonly label: string }[] = [
-    { id: 'workspaces', label: '工作区' },
-    { id: 'engines', label: '引擎与模型' },
-    { id: 'appearance', label: '外观与快捷键' },
-    { id: 'advanced', label: '高级配置' },
-  ];
-
+  const enginePage = ['engines', 'stats', 'quota'].includes(settingsSubTab);
+  const tabs: readonly { id: SettingsSubTab; label: string }[] = enginePage
+    ? [
+        { id: 'engines', label: 'CLI 引擎' },
+        { id: 'stats', label: 'Token 用量' },
+        { id: 'quota', label: '订阅额度' },
+      ]
+    : [
+        { id: 'appearance', label: '外观' },
+        { id: 'keymap', label: '快捷键' },
+      ];
   return (
     <div className="col" data-testid="settings-view" style={{ gap: 14 }}>
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div className="col" style={{ gap: 2 }}>
-          <span className="section-title" style={{ fontSize: 16 }}>
-            设置中心
-          </span>
-          <span className="muted">管理本地工作区、外部 CLI 引擎与模型、主题快捷键以及底层配置文件。</span>
+          <h1 className="studio-page-title">{enginePage ? '引擎与用量' : '设置'}</h1>
         </div>
         <div className="row">
           {statusMsg && <span className="pill accent">{statusMsg}</span>}
-          <button type="button" data-testid="settings-reload-btn" onClick={() => void reloadConfig()}>
-            <IconRefresh />
-            <span>重载配置</span>
-          </button>
+          {settingsSubTab === 'engines' && (
+            <button type="button" data-testid="settings-reload-btn" onClick={() => void reloadConfig()}>
+              <IconRefresh />
+              <span>重载配置</span>
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="nan-seg" role="tablist" aria-label="设置分区" data-testid="settings-subtabs">
-        {SETTINGS_SUBTABS.map((t) => (
+      <div
+        className="nan-seg"
+        role="tablist"
+        aria-label={enginePage ? '引擎与用量' : '设置分区'}
+        data-testid="settings-subtabs"
+      >
+        {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -483,14 +457,19 @@ export function SettingsView() {
             aria-selected={settingsSubTab === t.id}
             data-testid={`settings-tab-${t.id}`}
             className={`nan-seg-btn ${settingsSubTab === t.id ? 'active' : ''}`}
-            onClick={() => setSettingsSubTab(t.id)}
+            onClick={() => {
+              setStatusMsg(null);
+              setSettingsSubTab(t.id);
+            }}
           >
             {t.label}
           </button>
         ))}
       </div>
 
-      {settingsSubTab === 'workspaces' && <WorkspacesView />}
+      {(settingsSubTab === 'stats' || settingsSubTab === 'quota') && (
+        <UsageStatsView quota={settingsSubTab === 'quota'} />
+      )}
 
       {settingsSubTab === 'appearance' && (
         <>
@@ -507,10 +486,10 @@ export function SettingsView() {
               onSaved={refresh}
             />
           )}
-
-          {/* Keymap & Right-click Takeover Settings */}
-          <KeymapSettingsPanel onStatus={setStatusMsg} highlighted={keymapHighlight} />
         </>
+      )}
+      {settingsSubTab === 'keymap' && (
+        <KeymapSettingsPanel onStatus={setStatusMsg} highlighted={keymapHighlight} />
       )}
 
       {settingsSubTab === 'engines' && (
@@ -1090,83 +1069,6 @@ export function SettingsView() {
                 );
               })}
             </div>
-          </section>
-        </>
-      )}
-
-      {settingsSubTab === 'advanced' && (
-        <>
-          {/* Asset Paths */}
-          <section className="card col" style={{ gap: 6 }}>
-            <span className="section-title">资产目录与热更新说明</span>
-            <div className="muted">
-              1. 内置层（builtin）：随安装包提供（4 个默认智能体 + 内置 prompts / rules / skills）。
-            </div>
-            <div className="muted">
-              2. 全局用户层（global）：
-              <span className="mono">{config?.paths?.globalConfigDir ?? '~/.ns-dev/config'}</span>
-              （子目录 <span className="mono">agents/</span>、<span className="mono">themes/</span>、
-              <span className="mono">assets/prompts|rules|skills|mcp/</span>）。
-            </div>
-            <div className="muted">
-              3. 当前工作区层（workspace）：
-              <span className="mono">{config?.paths?.activeWorkspaceConfigDir ?? '<工作区>/.ns'}</span>
-              （同名文件优先覆写上层，修改后自动监听热更新）。
-            </div>
-          </section>
-
-          {/* Doc 21 IM Channels placeholder notice */}
-          <div className="card-subtle" data-testid="im-placeholder-notice">
-            <strong>IM 通道集成（后续规划占位）</strong>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              当前阶段聚焦本机 Web 与单聊主流程，飞书 / 企微 / Slack 通道暂不启用（
-              <span className="mono">settings.channels</span> 保持为空数组 <span className="mono">[]</span>
-              ）。
-            </p>
-          </div>
-
-          {/* Collapsible Advanced JSON Editors */}
-          <section className="card col" style={{ gap: 10 }}>
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="section-title">高级配置文件编辑（ETag 乐观锁保护）</span>
-              <button type="button" onClick={() => setShowRawJson((p) => !p)}>
-                {showRawJson ? '收起 JSON 编辑器' : '展开 JSON 编辑器'}
-              </button>
-            </div>
-
-            {showRawJson && (
-              <div className="grid-2">
-                <div className="card-subtle col">
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <span className="mono">settings.json</span>
-                    <button type="button" className="primary" onClick={() => void saveSettings()}>
-                      保存设置
-                    </button>
-                  </div>
-                  <textarea
-                    className="mono"
-                    rows={14}
-                    value={settingsText}
-                    onChange={(e) => setSettingsText(e.target.value)}
-                  />
-                </div>
-
-                <div className="card-subtle col">
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <span className="mono">workspaces.json</span>
-                    <button type="button" className="primary" onClick={() => void saveWorkspaces()}>
-                      保存工作区
-                    </button>
-                  </div>
-                  <textarea
-                    className="mono"
-                    rows={14}
-                    value={workspacesText}
-                    onChange={(e) => setWorkspacesText(e.target.value)}
-                  />
-                </div>
-              </div>
-            )}
           </section>
         </>
       )}

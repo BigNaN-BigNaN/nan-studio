@@ -1,10 +1,17 @@
 import {
   type AssistMode,
+  type DirtyCarryMode,
   getWorkspaceDisplayName,
   type IsolationStrategy,
+  isWorkspaceResourceLocksEnabled,
+  type LandingMode,
+  type LandingStyle,
+  type ResourceLockRule,
   type WorkspaceBrowseResult,
   type WorkspaceCanvasConfig,
   type WorkspaceInspectResult,
+  type WorkspaceLandingConfig,
+  type WorkspaceWorktreeConfig,
 } from '@nan-studio/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { IconCheck, IconDocument, IconRefresh } from '../components/Icons.js';
@@ -14,6 +21,7 @@ import {
   useRegisterContextMenuProvider,
 } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
+import { ISOLATION_LABELS } from '../studio/workspaceLabels.js';
 
 const TOPOLOGY_LABELS: Record<string, string> = {
   single_git: '单 Git 仓库',
@@ -22,15 +30,20 @@ const TOPOLOGY_LABELS: Record<string, string> = {
   non_git: '普通目录（非 Git）',
 };
 
-const ISOLATION_LABELS: Record<string, string> = {
-  worktree: 'Worktree 隔离',
-  serial: 'Serial 串行',
-  direct: 'Direct 直写',
-  shadow: 'Shadow 影子目录',
-};
-
 export function WorkspacesView() {
-  const { client, config, activeWorkspaceId, selectWorkspace, setView, refresh, reloadConfig } = useStudio();
+  const {
+    client,
+    config,
+    locks,
+    forceReleaseLock,
+    activeWorkspaceId,
+    selectWorkspace,
+    setView,
+    refresh,
+    reloadConfig,
+    focusWorkspaceSettingsId,
+    clearFocusWorkspaceSettings,
+  } = useStudio();
   const { copyToClipboard } = useInteraction();
   const cardTitleRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -54,8 +67,226 @@ export function WorkspacesView() {
     readonly text: string;
   } | null>(null);
   const [topoMap, setTopoMap] = useState<Record<string, string>>({});
+  const [newLockDrafts, setNewLockDrafts] = useState<
+    Record<string, { id: string; label: string; capacity: number; description: string }>
+  >({});
+  const [newGlobalLockDraft, setNewGlobalLockDraft] = useState<{
+    id: string;
+    label: string;
+    capacity: number;
+    description: string;
+  }>({ id: '', label: '', capacity: 1, description: '' });
+  const [expandedEngWs, setExpandedEngWs] = useState<Record<string, boolean>>({});
+  const [expandedAdvWtWs, setExpandedAdvWtWs] = useState<Record<string, boolean>>({});
+  const [highlightedWsId, setHighlightedWsId] = useState<string | null>(null);
+  const [blockingLeasesByWs, setBlockingLeasesByWs] = useState<
+    Record<string, readonly { leaseId: string; branchName?: string; status: string }[]>
+  >({});
 
   const workspaces = config?.workspaces ?? [];
+  const globalLocks = config?.settings.globalResourceLocks ?? [];
+
+  useEffect(() => {
+    if (!focusWorkspaceSettingsId) return;
+    setExpandedEngWs((prev) => ({ ...prev, [focusWorkspaceSettingsId]: true }));
+    setHighlightedWsId(focusWorkspaceSettingsId);
+    const raf = window.requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-testid="workspace-card-${focusWorkspaceSettingsId}"]`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    const timer = window.setTimeout(() => {
+      setHighlightedWsId((cur) => (cur === focusWorkspaceSettingsId ? null : cur));
+    }, 2400);
+    clearFocusWorkspaceSettings();
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [focusWorkspaceSettingsId, clearFocusWorkspaceSettings]);
+
+  const saveGlobalLocks = async (nextGlobalLocks: readonly ResourceLockRule[], okMsg?: string) => {
+    if (!config) return;
+    const nextSettings = {
+      ...config.settings,
+      globalResourceLocks: nextGlobalLocks,
+    };
+    const res = await client.putConfig(
+      'settings',
+      'settings',
+      JSON.stringify(nextSettings, null, 2),
+      config.settingsEtag,
+    );
+    if (!res.ok) {
+      setFeedback({ kind: 'err', text: `保存通道全局锁失败：${res.error.message}` });
+      return;
+    }
+    if (okMsg) setFeedback({ kind: 'ok', text: okMsg });
+    await reloadConfig();
+    await refresh();
+  };
+
+  const handleUpsertGlobalLock = async (rule: ResourceLockRule) => {
+    const cleanId = rule.id.trim();
+    if (!cleanId) return;
+    const normalized: ResourceLockRule = {
+      ...rule,
+      id: cleanId,
+      scope: 'global',
+      capacity: Math.max(1, Math.floor(rule.capacity ?? 1)),
+      enabled: rule.enabled !== false,
+    };
+    const exists = globalLocks.some((g) => g.id === cleanId);
+    const nextList = exists
+      ? globalLocks.map((g) => (g.id === cleanId ? { ...g, ...normalized } : g))
+      : [...globalLocks, normalized];
+    await saveGlobalLocks(nextList, `已保存通道全局锁 ${cleanId}`);
+  };
+
+  const handleDeleteGlobalLock = async (lockId: string) => {
+    const nextList = globalLocks.filter((g) => g.id !== lockId);
+    await saveGlobalLocks(nextList, `已移除通道全局锁 ${lockId}`);
+  };
+
+  const saveWorkspacesList = async (
+    nextList: readonly (typeof workspaces)[number][],
+    okMsg?: string,
+    targetWsIdForErr?: string,
+  ) => {
+    if (!config) return;
+    const res = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          ...(config.activeWorkspaceId ? { activeWorkspaceId: config.activeWorkspaceId } : {}),
+          workspaces: nextList,
+        },
+        null,
+        2,
+      ),
+      config.workspacesEtag,
+    );
+    if (!res.ok) {
+      const details = res.error.details as
+        | { blockingLeases?: readonly { leaseId: string; branchName?: string; status: string }[] }
+        | undefined;
+      if (targetWsIdForErr && details?.blockingLeases) {
+        setBlockingLeasesByWs((prev) => ({ ...prev, [targetWsIdForErr]: details.blockingLeases! }));
+      }
+      setFeedback({ kind: 'err', text: `保存工作区配置失败：${res.error.message}` });
+      return;
+    }
+    if (targetWsIdForErr) {
+      setBlockingLeasesByWs((prev) => {
+        const next = { ...prev };
+        delete next[targetWsIdForErr];
+        return next;
+      });
+    }
+    if (okMsg) setFeedback({ kind: 'ok', text: okMsg });
+    await reloadConfig();
+    await refresh();
+  };
+
+  const handleChangeWorkspaceIsolation = async (wsId: string, nextIso: IsolationStrategy) => {
+    if (!config) return;
+    const nextList = config.workspaces.map((w) => (w.id === wsId ? { ...w, isolation: nextIso } : w));
+    await saveWorkspacesList(
+      nextList,
+      `已将 ${wsId} 工作策略切换为「${ISOLATION_LABELS[nextIso] ?? nextIso}」`,
+      wsId,
+    );
+  };
+
+  const handleUpdateWorkspaceWorktree = async (
+    wsId: string,
+    patch: { [K in keyof WorkspaceWorktreeConfig]?: WorkspaceWorktreeConfig[K] | undefined },
+  ) => {
+    if (!config) return;
+    const nextList = config.workspaces.map((w) => {
+      if (w.id !== wsId) return w;
+      const merged: Record<string, unknown> = { ...(w.worktree ?? {}) };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === undefined) delete merged[k];
+        else merged[k] = v;
+      }
+      return { ...w, worktree: merged as WorkspaceWorktreeConfig };
+    });
+    await saveWorkspacesList(nextList, `已更新 ${wsId} 工作树设置`);
+  };
+
+  const handleUpdateWorkspaceLanding = async (
+    wsId: string,
+    patch: { [K in keyof WorkspaceLandingConfig]?: WorkspaceLandingConfig[K] | undefined },
+  ) => {
+    if (!config) return;
+    const nextList = config.workspaces.map((w) => {
+      if (w.id !== wsId) return w;
+      const merged: Record<string, unknown> = { ...(w.landing ?? {}) };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === undefined) delete merged[k];
+        else merged[k] = v;
+      }
+      return { ...w, landing: merged as WorkspaceLandingConfig };
+    });
+    await saveWorkspacesList(nextList, `已更新 ${wsId} 默认合入设置`);
+  };
+
+  const handleToggleGlobalLockRef = async (wsId: string, lockId: string, checked: boolean) => {
+    if (!config) return;
+    const nextList = config.workspaces.map((w) => {
+      if (w.id !== wsId) return w;
+      const cur = new Set(w.globalLockRefs ?? []);
+      if (checked) cur.add(lockId);
+      else cur.delete(lockId);
+      return { ...w, globalLockRefs: [...cur] };
+    });
+    await saveWorkspacesList(nextList, checked ? `已引用全局锁 ${lockId}` : `已移除全局锁引用 ${lockId}`);
+  };
+
+  const handleToggleResourceLocks = async (wsId: string, enabled: boolean) => {
+    if (!config) return;
+    const nextList = config.workspaces.map((w) =>
+      w.id === wsId ? { ...w, resourceLocksEnabled: enabled } : w,
+    );
+    await saveWorkspacesList(
+      nextList,
+      enabled ? `已开启 ${wsId} 资源锁调度` : `已关闭 ${wsId} 资源锁调度（已保留规则）`,
+    );
+  };
+
+  const handleUpsertLockRule = async (wsId: string, rule: ResourceLockRule) => {
+    if (!config) return;
+    const cleanId = rule.id.trim();
+    if (!cleanId) return;
+    const normalized: ResourceLockRule = {
+      ...rule,
+      id: cleanId,
+      scope: 'workspace',
+      capacity: Math.max(1, Math.floor(rule.capacity ?? 1)),
+      enabled: rule.enabled !== false,
+    };
+    const nextList = config.workspaces.map((w) => {
+      if (w.id !== wsId) return w;
+      const prev = w.resourceLocks ?? [];
+      const exists = prev.some((r) => r.id === cleanId);
+      const nextRules = exists
+        ? prev.map((r) => (r.id === cleanId ? { ...r, ...normalized } : r))
+        : [...prev, normalized];
+      return { ...w, resourceLocks: nextRules };
+    });
+    await saveWorkspacesList(nextList, `已保存私有锁 ${cleanId}`);
+  };
+
+  const handleDeleteLockRule = async (wsId: string, lockId: string) => {
+    if (!config) return;
+    const nextList = config.workspaces.map((w) =>
+      w.id === wsId ? { ...w, resourceLocks: (w.resourceLocks ?? []).filter((r) => r.id !== lockId) } : w,
+    );
+    await saveWorkspacesList(nextList, `已移除私有锁 ${lockId}`);
+  };
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -446,11 +677,10 @@ export function WorkspacesView() {
                 value={isolation}
                 onChange={(e) => setIsolation(e.target.value as IsolationStrategy | '')}
               >
-                <option value="">自动（Git 用 worktree，非 Git 用 serial）</option>
-                <option value="serial">serial（串行独占，兼容非 Git）</option>
-                <option value="direct">direct（直写工作目录）</option>
-                <option value="worktree">worktree（Git 独立分支工作树）</option>
-                <option value="shadow">shadow（多仓影子工作树）</option>
+                <option value="">自动（Git 用独立工作树，非 Git 用任务间串行）</option>
+                <option value="serial">任务间串行（兼容非 Git）</option>
+                <option value="direct">不限制（主目录直接并发）</option>
+                <option value="worktree">Git 独立工作树</option>
               </select>
             </label>
             <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
@@ -617,6 +847,476 @@ export function WorkspacesView() {
                   </label>
                 </div>
                 {topoMap[w.id] && <div className="muted">拓扑：{topoMap[w.id]}</div>}
+                {(() => {
+                  const engOpen = Boolean(expandedEngWs[w.id]);
+                  const isHighlighted = highlightedWsId === w.id;
+                  const locksEnabled = isWorkspaceResourceLocksEnabled(w);
+                  const advWtOpen = Boolean(expandedAdvWtWs[w.id]);
+                  const blockingLeases = blockingLeasesByWs[w.id] ?? [];
+                  const privateRules = (w.resourceLocks ?? []).filter((r) => r.scope !== 'global');
+                  const refSet = new Set(w.globalLockRefs ?? []);
+                  const draft = newLockDrafts[w.id] ?? {
+                    id: '',
+                    label: '',
+                    capacity: 1,
+                    description: '',
+                  };
+                  const isNonGit = Boolean(
+                    topoMap[w.id]?.includes('non_git') || topoMap[w.id]?.includes('普通目录'),
+                  );
+                  return (
+                    <div
+                      className="col"
+                      data-testid={`workspace-engineering-section-${w.id}`}
+                      style={{
+                        gap: 8,
+                        paddingTop: 6,
+                        borderTop: '1px solid var(--border)',
+                        fontSize: 12,
+                        ...(isHighlighted
+                          ? { outline: '2px solid var(--accent)', borderRadius: 6, padding: 8 }
+                          : {}),
+                      }}
+                    >
+                      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          data-testid={`workspace-engineering-toggle-${w.id}`}
+                          onClick={() => setExpandedEngWs((prev) => ({ ...prev, [w.id]: !prev[w.id] }))}
+                        >
+                          {engOpen ? '▾ 收起工程设置' : '▸ 工程设置（工作策略 / 工作树 / 资源锁）'}
+                        </button>
+                        <div className="row" style={{ gap: 6 }}>
+                          <span className="pill">{ISOLATION_LABELS[w.isolation] ?? w.isolation}</span>
+                          <span className={`pill ${locksEnabled ? 'green' : ''}`}>
+                            {locksEnabled ? '资源锁已开' : '资源锁已关'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {engOpen && (
+                        <div className="col" style={{ gap: 10 }}>
+                          {/* 1. 工作策略（初期 3 选 1） */}
+                          <div className="col" style={{ gap: 6 }}>
+                            <strong>工作策略</strong>
+                            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                              {(
+                                [
+                                  { id: 'serial', label: '任务间串行' },
+                                  { id: 'direct', label: '不限制' },
+                                  { id: 'worktree', label: 'Git 独立工作树' },
+                                ] as const
+                              ).map((opt) => {
+                                const active = w.isolation === opt.id;
+                                const disabled = opt.id === 'worktree' && isNonGit;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    className={active ? 'btn-amber-solid' : ''}
+                                    disabled={disabled}
+                                    title={disabled ? '非 Git 目录无法开启 Git 独立工作树' : undefined}
+                                    data-testid={`workspace-strategy-${w.id}-${opt.id}`}
+                                    onClick={() => {
+                                      if (!active) void handleChangeWorkspaceIsolation(w.id, opt.id);
+                                    }}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {isNonGit && (
+                              <div className="muted">当前工作区为非 Git 目录，无法开启 Git 独立工作树。</div>
+                            )}
+                            {w.isolation === 'serial' && (
+                              <div className="notice-banner warn">
+                                并行步骤共享目录，可能互相覆盖。请自行处理冲突。
+                              </div>
+                            )}
+                            {blockingLeases.length > 0 && (
+                              <div className="notice-banner error col" style={{ gap: 4 }}>
+                                <strong>请先处理以下未释放的工作树租约后再关闭工作树：</strong>
+                                {blockingLeases.map((bl) => (
+                                  <span key={bl.leaseId} className="mono">
+                                    {bl.branchName ?? bl.leaseId}（{bl.status}）
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 2. Git 独立工作树渐进配置 */}
+                          {w.isolation === 'worktree' && (
+                            <div
+                              className="card-subtle col"
+                              data-testid={`workspace-worktree-settings-${w.id}`}
+                              style={{ gap: 8 }}
+                            >
+                              <div className="row" style={{ justifyContent: 'space-between' }}>
+                                <strong>Git 独立工作树配置</strong>
+                                <button
+                                  type="button"
+                                  data-testid={`workspace-worktree-adv-toggle-${w.id}`}
+                                  onClick={() =>
+                                    setExpandedAdvWtWs((prev) => ({ ...prev, [w.id]: !prev[w.id] }))
+                                  }
+                                >
+                                  {advWtOpen ? '▾ 收起高级项' : '▸ 高级工程项'}
+                                </button>
+                              </div>
+                              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                                <label className="col" style={{ gap: 2 }}>
+                                  <span className="muted">默认基线分支</span>
+                                  <input
+                                    style={{ width: 130 }}
+                                    placeholder="main"
+                                    defaultValue={w.worktree?.defaultBaseBranch ?? ''}
+                                    onBlur={(e) =>
+                                      void handleUpdateWorkspaceWorktree(w.id, {
+                                        defaultBaseBranch: e.target.value.trim() || undefined,
+                                      })
+                                    }
+                                  />
+                                </label>
+                                <label className="col" style={{ gap: 2 }}>
+                                  <span className="muted">分支前缀</span>
+                                  <input
+                                    style={{ width: 130 }}
+                                    placeholder="plan/"
+                                    data-testid={`workspace-branch-prefix-${w.id}`}
+                                    defaultValue={w.worktree?.branchPrefix ?? ''}
+                                    onBlur={(e) =>
+                                      void handleUpdateWorkspaceWorktree(w.id, {
+                                        branchPrefix: e.target.value.trim() || undefined,
+                                      })
+                                    }
+                                  />
+                                </label>
+                                <label className="col" style={{ gap: 2 }}>
+                                  <span className="muted">最大并发槽位（0 为不限）</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={32}
+                                    style={{ width: 90 }}
+                                    data-testid={`workspace-max-slots-${w.id}`}
+                                    defaultValue={w.worktree?.maxSlots ?? 0}
+                                    onBlur={(e) =>
+                                      void handleUpdateWorkspaceWorktree(w.id, {
+                                        maxSlots: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                      })
+                                    }
+                                  />
+                                </label>
+                              </div>
+
+                              {advWtOpen && (
+                                <div
+                                  className="col"
+                                  style={{ gap: 8, paddingTop: 6, borderTop: '1px solid var(--border)' }}
+                                >
+                                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                                    <label className="col" style={{ gap: 2, flex: 1, minWidth: 160 }}>
+                                      <span className="muted">工作树根目录</span>
+                                      <input
+                                        placeholder="留空使用通道默认目录"
+                                        defaultValue={w.worktree?.baseDir ?? ''}
+                                        onBlur={(e) =>
+                                          void handleUpdateWorkspaceWorktree(w.id, {
+                                            baseDir: e.target.value.trim() || undefined,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    <label className="col" style={{ gap: 2 }}>
+                                      <span className="muted">脏改动携带策略</span>
+                                      <select
+                                        value={w.worktree?.carry ?? 'move'}
+                                        onChange={(e) =>
+                                          void handleUpdateWorkspaceWorktree(w.id, {
+                                            carry: e.target.value as DirtyCarryMode,
+                                          })
+                                        }
+                                      >
+                                        <option value="move">搬迁（move）</option>
+                                        <option value="copy">复制（copy）</option>
+                                        <option value="none">不携带（none）</option>
+                                      </select>
+                                    </label>
+                                  </div>
+                                  <label className="col" style={{ gap: 2 }}>
+                                    <span className="muted">初始化拷贝路径（逗号分隔）</span>
+                                    <input
+                                      placeholder="例如：.env, .npmrc"
+                                      defaultValue={(w.worktree?.copyPaths ?? []).join(', ')}
+                                      onBlur={(e) => {
+                                        const arr = e.target.value
+                                          .split(',')
+                                          .map((s) => s.trim())
+                                          .filter(Boolean);
+                                        void handleUpdateWorkspaceWorktree(w.id, { copyPaths: arr });
+                                      }}
+                                    />
+                                  </label>
+                                  <label className="col" style={{ gap: 2 }}>
+                                    <span className="muted">初始化命令</span>
+                                    <input
+                                      placeholder="例如：pnpm install --frozen-lockfile"
+                                      defaultValue={w.worktree?.initCommand ?? ''}
+                                      onBlur={(e) =>
+                                        void handleUpdateWorkspaceWorktree(w.id, {
+                                          initCommand: e.target.value.trim() || undefined,
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                                    <label className="col" style={{ gap: 2 }}>
+                                      <span className="muted">默认合入方式</span>
+                                      <select
+                                        value={w.landing?.mode ?? 'merge_local'}
+                                        onChange={(e) =>
+                                          void handleUpdateWorkspaceLanding(w.id, {
+                                            mode: e.target.value as LandingMode,
+                                          })
+                                        }
+                                      >
+                                        <option value="merge_local">合入本地目标分支</option>
+                                        <option value="push_branch">仅推送分支</option>
+                                        <option value="keep_branch">保留分支</option>
+                                      </select>
+                                    </label>
+                                    <label className="col" style={{ gap: 2 }}>
+                                      <span className="muted">默认合并风格</span>
+                                      <select
+                                        value={w.landing?.style ?? 'squash'}
+                                        onChange={(e) =>
+                                          void handleUpdateWorkspaceLanding(w.id, {
+                                            style: e.target.value as LandingStyle,
+                                          })
+                                        }
+                                      >
+                                        <option value="squash">压缩合并（squash）</option>
+                                        <option value="merge">普通合并（merge）</option>
+                                        <option value="no_ff">保留历史（no_ff）</option>
+                                        <option value="ff_only">仅快进（ff_only）</option>
+                                      </select>
+                                    </label>
+                                    <label
+                                      className="row"
+                                      style={{ gap: 4, cursor: 'pointer', marginTop: 14 }}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={w.landing?.deleteBranchAfterMerge !== false}
+                                        onChange={(e) =>
+                                          void handleUpdateWorkspaceLanding(w.id, {
+                                            deleteBranchAfterMerge: e.target.checked,
+                                          })
+                                        }
+                                      />
+                                      <span>合入后删临时分支</span>
+                                    </label>
+                                  </div>
+                                  <label className="col" style={{ gap: 2 }}>
+                                    <span className="muted">合入前校验命令</span>
+                                    <input
+                                      placeholder="例如：pnpm check"
+                                      defaultValue={w.landing?.verifyCommand ?? ''}
+                                      onBlur={(e) =>
+                                        void handleUpdateWorkspaceLanding(w.id, {
+                                          verifyCommand: e.target.value.trim() || undefined,
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* 3. 资源锁渐进配置（关闭时收起保留草稿） */}
+                          <div
+                            className="col"
+                            data-testid={`workspace-locks-section-${w.id}`}
+                            style={{ gap: 6, paddingTop: 6, borderTop: '1px solid var(--border)' }}
+                          >
+                            <div
+                              className="row"
+                              style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}
+                            >
+                              <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  data-testid={`workspace-locks-toggle-${w.id}`}
+                                  checked={locksEnabled}
+                                  onChange={(e) => void handleToggleResourceLocks(w.id, e.target.checked)}
+                                />
+                                <strong>启用资源锁调度</strong>
+                              </label>
+                              <span className={`pill ${locksEnabled ? 'green' : ''}`}>
+                                {locksEnabled ? '已启用（执行前排队）' : '已关闭（保留草稿）'}
+                              </span>
+                            </div>
+
+                            {locksEnabled && (
+                              <div className="col" style={{ gap: 8 }}>
+                                {/* 通道全局锁引用（只读查看容量） */}
+                                <div className="col" style={{ gap: 4 }}>
+                                  <span className="muted">
+                                    引用通道全局锁（容量由下方通道全局设置统一管理，此处只读）
+                                  </span>
+                                  {globalLocks.length === 0 ? (
+                                    <span className="muted">当前通道尚未定义全局锁。</span>
+                                  ) : (
+                                    globalLocks.map((g) => (
+                                      <label
+                                        key={g.id}
+                                        className="row"
+                                        style={{ justifyContent: 'space-between', cursor: 'pointer' }}
+                                      >
+                                        <span className="row" style={{ gap: 6 }}>
+                                          <input
+                                            type="checkbox"
+                                            checked={refSet.has(g.id)}
+                                            onChange={(e) =>
+                                              void handleToggleGlobalLockRef(w.id, g.id, e.target.checked)
+                                            }
+                                          />
+                                          <span className="pill mono">{g.id}</span>
+                                          <span>{g.label ?? g.id}</span>
+                                        </span>
+                                        <span className="pill mono">全局上限 {g.capacity ?? 1}</span>
+                                      </label>
+                                    ))
+                                  )}
+                                </div>
+
+                                {/* 工作区私有锁 */}
+                                <div className="col" style={{ gap: 4 }}>
+                                  <span className="muted">工作区私有锁（仅本工作区内计数）</span>
+                                  {privateRules.length === 0 && <span className="muted">暂无私有锁。</span>}
+                                  {privateRules.map((rule) => (
+                                    <div
+                                      key={rule.id}
+                                      className="row"
+                                      style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
+                                    >
+                                      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                                        <input
+                                          type="checkbox"
+                                          checked={rule.enabled !== false}
+                                          aria-label={`启用私有锁 ${rule.id}`}
+                                          onChange={(e) =>
+                                            void handleUpsertLockRule(w.id, {
+                                              ...rule,
+                                              enabled: e.target.checked,
+                                            })
+                                          }
+                                        />
+                                        <span className="pill mono">{rule.id}</span>
+                                        <span>{rule.label ?? rule.id}</span>
+                                        <span className="pill mono">上限 {rule.capacity ?? 1}</span>
+                                      </div>
+                                      <div className="row" style={{ gap: 6 }}>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={32}
+                                          style={{ width: 64 }}
+                                          defaultValue={rule.capacity ?? 1}
+                                          aria-label={`${rule.id} 申请上限`}
+                                          onBlur={(e) => {
+                                            const nextCap = Math.max(1, Number(e.target.value) || 1);
+                                            if (nextCap !== (rule.capacity ?? 1)) {
+                                              void handleUpsertLockRule(w.id, { ...rule, capacity: nextCap });
+                                            }
+                                          }}
+                                        />
+                                        <button
+                                          type="button"
+                                          className="danger"
+                                          onClick={() => void handleDeleteLockRule(w.id, rule.id)}
+                                        >
+                                          删
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                                    <input
+                                      placeholder="私有锁标识（如 db-migrate）"
+                                      style={{ width: 160 }}
+                                      data-testid={`workspace-lock-new-id-${w.id}`}
+                                      value={draft.id}
+                                      onChange={(e) =>
+                                        setNewLockDrafts((p) => ({
+                                          ...p,
+                                          [w.id]: { ...draft, id: e.target.value },
+                                        }))
+                                      }
+                                    />
+                                    <input
+                                      placeholder="显示名称"
+                                      style={{ width: 120 }}
+                                      value={draft.label}
+                                      onChange={(e) =>
+                                        setNewLockDrafts((p) => ({
+                                          ...p,
+                                          [w.id]: { ...draft, label: e.target.value },
+                                        }))
+                                      }
+                                    />
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={32}
+                                      style={{ width: 60 }}
+                                      value={draft.capacity}
+                                      onChange={(e) =>
+                                        setNewLockDrafts((p) => ({
+                                          ...p,
+                                          [w.id]: {
+                                            ...draft,
+                                            capacity: Math.max(1, Number(e.target.value) || 1),
+                                          },
+                                        }))
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      data-testid={`workspace-lock-new-add-${w.id}`}
+                                      disabled={!draft.id.trim()}
+                                      onClick={() => {
+                                        void handleUpsertLockRule(w.id, {
+                                          ...draft,
+                                          scope: 'workspace',
+                                        }).then(() => {
+                                          setNewLockDrafts((p) => ({
+                                            ...p,
+                                            [w.id]: {
+                                              id: '',
+                                              label: '',
+                                              capacity: 1,
+                                              description: '',
+                                            },
+                                          }));
+                                        });
+                                      }}
+                                    >
+                                      添加私有锁
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div className="row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                   <button type="button" onClick={() => void handleProbeTopo(w.id)}>
                     探测拓扑
@@ -653,6 +1353,174 @@ export function WorkspacesView() {
           })}
         </section>
       </div>
+
+      <section
+        className="card col"
+        style={{ gap: 8, marginTop: 12 }}
+        data-testid="channel-global-locks-panel"
+      >
+        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <span className="section-title">通道全局资源锁</span>
+          <span className="muted" style={{ fontSize: 12 }}>
+            跨工作区共享上限与队列；调低上限保留已有占用，低于新上限后继续发放
+          </span>
+        </div>
+        {globalLocks.length === 0 ? (
+          <div className="muted" style={{ fontSize: 12 }}>
+            当前通道尚未定义全局资源锁。
+          </div>
+        ) : (
+          <div className="col" style={{ gap: 6 }}>
+            {globalLocks.map((rule) => (
+              <div
+                key={rule.id}
+                className="row"
+                style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 12 }}
+              >
+                <div className="row" style={{ gap: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={rule.enabled !== false}
+                    onChange={(e) => void handleUpsertGlobalLock({ ...rule, enabled: e.target.checked })}
+                  />
+                  <span className="pill mono">{rule.id}</span>
+                  <span>{rule.label ?? rule.id}</span>
+                  <span className="pill mono">上限 {rule.capacity ?? 1}</span>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  <input
+                    type="number"
+                    min={1}
+                    max={64}
+                    style={{ width: 64 }}
+                    defaultValue={rule.capacity ?? 1}
+                    onBlur={(e) => {
+                      const nextCap = Math.max(1, Number(e.target.value) || 1);
+                      if (nextCap !== (rule.capacity ?? 1)) {
+                        void handleUpsertGlobalLock({ ...rule, capacity: nextCap });
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => void handleDeleteGlobalLock(rule.id)}
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <input
+            placeholder="全局锁标识（如 browser-pool）"
+            style={{ width: 170 }}
+            data-testid="global-lock-new-id"
+            value={newGlobalLockDraft.id}
+            onChange={(e) => setNewGlobalLockDraft((p) => ({ ...p, id: e.target.value }))}
+          />
+          <input
+            placeholder="显示名称"
+            style={{ width: 140 }}
+            value={newGlobalLockDraft.label}
+            onChange={(e) => setNewGlobalLockDraft((p) => ({ ...p, label: e.target.value }))}
+          />
+          <input
+            type="number"
+            min={1}
+            max={64}
+            style={{ width: 70 }}
+            value={newGlobalLockDraft.capacity}
+            onChange={(e) =>
+              setNewGlobalLockDraft((p) => ({
+                ...p,
+                capacity: Math.max(1, Number(e.target.value) || 1),
+              }))
+            }
+          />
+          <button
+            type="button"
+            data-testid="global-lock-new-add"
+            disabled={!newGlobalLockDraft.id.trim()}
+            onClick={() => {
+              void handleUpsertGlobalLock({
+                ...newGlobalLockDraft,
+                scope: 'global',
+              }).then(() => setNewGlobalLockDraft({ id: '', label: '', capacity: 1, description: '' }));
+            }}
+          >
+            添加全局锁
+          </button>
+        </div>
+      </section>
+
+      <section className="card col" style={{ gap: 8, marginTop: 12 }} data-testid="live-locks-panel">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span className="section-title">实时资源锁监控</span>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {locks ? Object.keys(locks.buckets).length : 0} 个活跃锁桶
+          </span>
+        </div>
+        {!locks ||
+        Object.values(locks.buckets).filter((b) => b.holders.length > 0 || b.waiters.length > 0).length ===
+          0 ? (
+          <div className="muted" style={{ fontSize: 12 }}>
+            当前无资源锁被占用或排队。
+          </div>
+        ) : (
+          <div className="col" style={{ gap: 6 }}>
+            {Object.values(locks.buckets)
+              .filter((b) => b.holders.length > 0 || b.waiters.length > 0)
+              .map((bucket) => (
+                <div key={bucket.bucket} className="card-subtle col" style={{ gap: 4, fontSize: 12 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                    <span className="mono">
+                      <strong>{bucket.bucket}</strong>
+                    </span>
+                    <span className="pill mono">
+                      {bucket.holders.length}/{bucket.capacity} · 排队 {bucket.waiters.length}
+                    </span>
+                  </div>
+                  {bucket.holders.map((h) => (
+                    <div key={h.ownerKey} className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                      <span className="mono">
+                        持有：{h.owner.kind === 'external' ? (h.owner.label ?? h.ownerKey) : h.ownerKey}
+                      </span>
+                      <button
+                        type="button"
+                        className="danger"
+                        data-testid={`lock-force-release-${bucket.bucket}-${h.ownerKey}`}
+                        onClick={() => {
+                          if (
+                            !window.confirm(`确认强行释放锁「${bucket.bucket}」的持有者「${h.ownerKey}」？`)
+                          ) {
+                            return;
+                          }
+                          void forceReleaseLock({ bucket: bucket.bucket, ownerKey: h.ownerKey }).then((r) => {
+                            if (r.ok) {
+                              setFeedback({ kind: 'ok', text: `已强行释放 ${h.ownerKey}` });
+                            } else {
+                              setFeedback({ kind: 'err', text: `强行释放失败：${r.error.message}` });
+                            }
+                          });
+                        }}
+                      >
+                        强行释放
+                      </button>
+                    </div>
+                  ))}
+                  {bucket.waiters.length > 0 && (
+                    <div className="muted mono">
+                      等待队列：{bucket.waiters.map((w, i) => `#${i + 1} ${w.ownerKey}`).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              ))}
+          </div>
+        )}
+      </section>
 
       {pickerOpen && (
         <div className="modal-backdrop">

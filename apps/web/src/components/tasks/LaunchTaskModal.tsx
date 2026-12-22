@@ -43,6 +43,8 @@ export type LaunchMode = 'chat' | 'work' | 'plan';
 export interface LaunchTaskModalProps {
   readonly open: boolean;
   readonly initialMode?: LaunchMode;
+  readonly initialGoal?: string;
+  readonly initialImages?: readonly Attachment[];
   readonly initialWorkspaceId?: WorkspaceId | null;
   readonly onClose: () => void;
   readonly onLaunched: (result: { readonly kind: LaunchMode; readonly id: RunId | WorkId | PlanId }) => void;
@@ -52,6 +54,8 @@ export interface LaunchTaskModalProps {
 export function LaunchTaskModal({
   open,
   initialMode = 'chat',
+  initialGoal,
+  initialImages,
   initialWorkspaceId,
   onClose,
   onLaunched,
@@ -96,8 +100,8 @@ export function LaunchTaskModal({
 
   // LiteFlow (Work) state
   const [selectedFlowId, setSelectedFlowId] = useState<string>('');
-  const [workGoal, setWorkGoal] = useState('');
-  const [workImages, setWorkImages] = useState<readonly Attachment[]>([]);
+  const [workGoal, setWorkGoal] = useState(initialGoal ?? '');
+  const [workImages, setWorkImages] = useState<readonly Attachment[]>(initialImages ?? []);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
 
   // Plan state
@@ -130,8 +134,8 @@ export function LaunchTaskModal({
     // Flow defaults
     const firstFlow = flows.find((f) => f.doc)?.entry.id ?? '';
     setSelectedFlowId(firstFlow);
-    setWorkGoal('');
-    setWorkImages([]);
+    setWorkGoal(initialGoal ?? '');
+    setWorkImages(initialImages ?? []);
 
     // Plan defaults
     const firstWt = workTypes.find((w) => w.id === 'code-feature') ?? workTypes[0];
@@ -146,7 +150,18 @@ export function LaunchTaskModal({
       manualDrag: ws?.canvas?.manualDrag ?? base.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? base.topologyEditAssist ?? 'off',
     });
-  }, [open, initialMode, initialWorkspaceId, activeWorkspaceId, workspaces, agents, flows, workTypes]);
+  }, [
+    open,
+    initialMode,
+    initialGoal,
+    initialImages,
+    initialWorkspaceId,
+    activeWorkspaceId,
+    workspaces,
+    agents,
+    flows,
+    workTypes,
+  ]);
 
   const selectedFlowDoc: FlowDocument | null = useMemo(() => {
     if (!selectedFlowId) return null;
@@ -403,9 +418,9 @@ export function LaunchTaskModal({
           <div className="ns-seg-bar" role="tablist" aria-label="任务类型">
             {(
               [
-                ['chat', '💬 对话'],
-                ['work', '⚡ 轻度流'],
-                ['plan', '🗺 规划图'],
+                ['chat', '单聊'],
+                ['work', '蓝图 / 轻度流'],
+                ['plan', '规划'],
               ] as const
             ).map(([k, lbl]) => (
               <button

@@ -3,6 +3,7 @@ import type {
   Attachment,
   EngineId,
   WorkExecutionSettings,
+  WorkId,
   WorkspaceId,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
@@ -16,6 +17,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { ModelSelect } from '../components/ModelSelect.js';
+import { Horizon, StudioIcon } from '../components/StudioVisuals.js';
+import { LaunchTaskModal } from '../components/tasks/LaunchTaskModal.js';
 import { PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
@@ -25,12 +28,6 @@ import {
   type UnifiedTaskItem,
 } from '../studio/taskSidebarModel.js';
 import { type HomeLaunchMode, partitionHomeTasks } from './overviewModel.js';
-
-const KIND_ICON: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
-  plan: '🗺',
-  work: '⚡',
-  chat: '💬',
-};
 
 const KIND_LABEL: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
   plan: '规划',
@@ -93,6 +90,7 @@ export function OverviewView() {
     [config],
   );
 
+  const [flowOpen, setFlowOpen] = useState(false);
   const [mode, setMode] = useState<HomeLaunchMode>('launch');
   const [promptText, setPromptText] = useState('');
   const [attachments, setAttachments] = useState<readonly Attachment[]>([]);
@@ -211,7 +209,7 @@ export function OverviewView() {
 
   const handleOpenPlanModal = () => {
     const preferred = workTypes.find((w) => w.id === selectedWorkTypeId) ?? workTypes[0];
-    setPlanTitle('');
+    setPlanTitle(promptText.trim());
     setPlanWorkTypeId(preferred?.id ?? 'code-feature');
     setPlanError(null);
     setPlanModalOpen(true);
@@ -257,7 +255,7 @@ export function OverviewView() {
     const cleanText = promptText.trim();
     if (!cleanText && attachments.length === 0) return;
     if (mode === 'chat' && !effectiveWsId) {
-      setErrorMsg('请先前往「设置 → 工作区」添加并初始化一个本地目录。');
+      setErrorMsg('请先前往「工作区」添加并初始化一个本地目录。');
       return;
     }
 
@@ -364,7 +362,9 @@ export function OverviewView() {
           onClick={() => openTaskItem(item)}
         >
           <span className="home-kind-badge">
-            <span aria-hidden="true">{KIND_ICON[item.kind]}</span>
+            <span aria-hidden="true">
+              <StudioIcon name={item.kind === 'chat' ? 'chat' : item.kind === 'plan' ? 'work' : 'engines'} />
+            </span>
             <span>{KIND_LABEL[item.kind]}</span>
           </span>
           <span className="home-task-row-main">
@@ -395,176 +395,25 @@ export function OverviewView() {
 
   const placeholderText =
     mode === 'launch'
-      ? '描述需求目标，直接发车由主理人/助理接手推进（支持粘贴或拖拽截图）...'
+      ? '描述目标，让规划助理为你拆解任务。支持粘贴或拖拽截图…'
       : '想让智能体做什么？支持粘贴或拖拽截图...';
 
-  const submitLabelText = busy ? '处理中...' : mode === 'launch' ? '立即发车' : '开始单聊';
+  const submitLabelText = busy ? '处理中...' : mode === 'launch' ? '发起规划' : '开始单聊';
 
   return (
     <div className="home-view" data-testid="desk-view">
       {/* Top Header */}
       <div className="home-header-wrap">
         <header className="home-header">
-          <h1 className="home-title">工作台</h1>
-
-          <div className="home-ws-block">
-            {workspaces.length > 0 ? (
-              <>
-                <label className="home-ws-picker">
-                  <span className="muted">工作区</span>
-                  <select
-                    aria-label="切换当前工作区"
-                    data-testid="home-workspace-select"
-                    value={effectiveWsId}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      void selectWorkspace((next || null) as WorkspaceId | null);
-                    }}
-                  >
-                    {workspaces.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {getWorkspaceDisplayName(w)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {activeWorkspace && (
-                  <div
-                    className="home-ws-path mono muted"
-                    data-testid="home-workspace-path"
-                    title={activeWorkspace.rootPath}
-                  >
-                    {activeWorkspace.rootPath}
-                  </div>
-                )}
-              </>
-            ) : initialLoading && config === null ? (
-              <div className="ns-loading-inline" data-testid="home-workspace-loading">
-                <span className="ns-loading-spinner" aria-hidden="true" />
-                <span className="muted">正在加载工作区…</span>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="btn-amber-outline"
-                data-testid="home-setup-workspace-btn"
-                onClick={() => setView('workspaces')}
-              >
-                前往配置工作区
-              </button>
-            )}
+          <div className="home-welcome">
+            <Horizon />
+            <h1 className="home-title">今天，想推进什么？</h1>
+            <p className="muted">从一个想法开始，或继续上次的工作。</p>
           </div>
         </header>
       </div>
 
       {/* Middle Scrollable Lists: 待办 & 关注 */}
-      <div className="home-scroll">
-        <div className="home-lists-wrap">
-          {tasksLoading && waitingItems.length === 0 && focusItems.length === 0 ? (
-            <div className="home-empty-card" data-testid="home-loading-state">
-              <div className="ns-loading-inline">
-                <span className="ns-loading-spinner" aria-hidden="true" />
-                <span className="muted">正在加载历史工作…</span>
-              </div>
-            </div>
-          ) : waitingItems.length === 0 && focusItems.length === 0 ? (
-            <div className="home-empty-card" data-testid="home-empty-state">
-              <span className="muted">
-                当前没有待办或关注的任务，可以在下方直接发车、发起单聊或新建规划。
-              </span>
-              <button
-                type="button"
-                className="home-view-all-btn"
-                data-testid="home-view-all-btn"
-                onClick={() => setView('work')}
-              >
-                全部任务 →
-              </button>
-            </div>
-          ) : (
-            <>
-              {waitingItems.length > 0 && (
-                <section className="home-list-section" data-testid="home-todo-section">
-                  <div className="home-list-head">
-                    <div className="home-list-title-row">
-                      <span className="home-attention-dot" aria-hidden="true" />
-                      <span className="section-title">待办</span>
-                      <span className="pill wait">{waitingItems.length}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="home-view-all-btn"
-                      data-testid="home-view-all-btn"
-                      onClick={() => setView('work')}
-                    >
-                      全部任务 →
-                    </button>
-                  </div>
-                  <div className="home-task-list">
-                    {waitingItems.map((item) => renderTaskRow(item, 'waiting'))}
-                  </div>
-                </section>
-              )}
-
-              <section className="home-list-section" data-testid="home-focus-section">
-                <div className="home-list-head">
-                  <div className="home-list-title-row">
-                    <span className="section-title">关注</span>
-                    <span className="home-count-badge">{focusItems.length}</span>
-                  </div>
-                  {waitingItems.length === 0 && (
-                    <button
-                      type="button"
-                      className="home-view-all-btn"
-                      data-testid="home-view-all-btn"
-                      onClick={() => setView('work')}
-                    >
-                      全部任务 →
-                    </button>
-                  )}
-                </div>
-                {focusItems.length === 0 ? (
-                  <div className="home-empty-card is-compact muted">
-                    <span>暂无关注或进行中的任务</span>
-                  </div>
-                ) : (
-                  <div className="home-task-list">
-                    {focusItems.map((item) => renderTaskRow(item, 'focus'))}
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-
-          {historyItems.length > 0 && (
-            <section className="home-list-section" data-testid="home-history-section">
-              <div className="home-list-head">
-                <button
-                  type="button"
-                  className="home-history-toggle-btn"
-                  data-testid="home-history-toggle-btn"
-                  aria-expanded={historyExpanded}
-                  onClick={() => setHistoryExpanded((prev) => !prev)}
-                >
-                  <span aria-hidden="true">{historyExpanded ? '▼' : '▶'}</span>
-                  <span className="section-title">历史记录</span>
-                  <span className="home-count-badge">{historyItems.length}</span>
-                </button>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  已完成与已归档
-                </span>
-              </div>
-              {historyExpanded && (
-                <div className="home-task-list" data-testid="home-history-list">
-                  {historyItems.map((item) => renderTaskRow(item, 'history'))}
-                </div>
-              )}
-            </section>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom-Docked Composer: 默认发车 / 单聊 + 独立新建规划按钮 */}
       <div className="home-composer-dock">
         <div className="home-composer-inner">
           <section className="home-composer-section" data-testid="quick-chat-card">
@@ -600,8 +449,8 @@ export function OverviewView() {
                   <div className="ns-seg-bar" role="tablist" aria-label="启动模式">
                     {(
                       [
-                        ['launch', '🚀 发车'],
-                        ['chat', '💬 单聊'],
+                        ['launch', '规划'],
+                        ['chat', '单聊'],
                       ] as const
                     ).map(([k, label]) => (
                       <button
@@ -619,8 +468,66 @@ export function OverviewView() {
                         {label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className="ns-seg-btn"
+                      role="tab"
+                      aria-selected={false}
+                      data-testid="home-mode-work"
+                      disabled={busy}
+                      onClick={() => setFlowOpen(true)}
+                    >
+                      蓝图
+                    </button>
                   </div>
 
+                  <div className="home-ws-block">
+                    {workspaces.length > 0 ? (
+                      <>
+                        <label className="home-ws-picker">
+                          <span className="muted">工作区</span>
+                          <select
+                            aria-label="切换当前工作区"
+                            data-testid="home-workspace-select"
+                            value={effectiveWsId}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              void selectWorkspace((next || null) as WorkspaceId | null);
+                            }}
+                          >
+                            {workspaces.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {getWorkspaceDisplayName(w)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {activeWorkspace && (
+                          <div
+                            className="home-ws-path mono muted"
+                            data-testid="home-workspace-path"
+                            title={activeWorkspace.rootPath}
+                          >
+                            {activeWorkspace.rootPath}
+                          </div>
+                        )}
+                      </>
+                    ) : initialLoading && config === null ? (
+                      <div className="ns-loading-inline" data-testid="home-workspace-loading">
+                        <span className="ns-loading-spinner" aria-hidden="true" />
+                        <span className="muted">正在加载工作区…</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-amber-outline"
+                        data-testid="home-setup-workspace-btn"
+                        onClick={() => setView('workspaces')}
+                      >
+                        前往配置工作区
+                      </button>
+                    )}
+                  </div>
                   <div className="home-composer-top-right">
                     <span className="muted home-shortcut-hint">{sendShortcutLabel} 发送 · Enter 换行</span>
                     <button
@@ -629,7 +536,7 @@ export function OverviewView() {
                       data-testid="home-new-plan-btn"
                       onClick={handleOpenPlanModal}
                     >
-                      🗺 + 新建规划
+                      仅建规划
                     </button>
                   </div>
                 </div>
@@ -659,6 +566,7 @@ export function OverviewView() {
                         value={resolvedAgentId}
                         onChange={(e) => {
                           setSelectedAgentId(e.target.value);
+                          setSelectedEngine('');
                           setSelectedModel('');
                         }}
                       >
@@ -720,7 +628,130 @@ export function OverviewView() {
         </div>
       </div>
 
-      {/* Lightweight "新建规划" Modal: 标题 + 工作类型 */}
+      <div className="home-scroll">
+        <div className="home-lists-wrap">
+          {tasksLoading && waitingItems.length === 0 && focusItems.length === 0 ? (
+            <div className="home-empty-card" data-testid="home-loading-state">
+              <div className="ns-loading-inline">
+                <span className="ns-loading-spinner" aria-hidden="true" />
+                <span className="muted">正在加载历史工作…</span>
+              </div>
+            </div>
+          ) : waitingItems.length === 0 && focusItems.length === 0 ? (
+            <div className="home-empty-card" data-testid="home-empty-state">
+              <span className="muted">暂无需要处理的任务。输入目标发起规划，或选择智能体开始单聊。</span>
+              <button
+                type="button"
+                className="home-view-all-btn"
+                data-testid="home-view-all-btn"
+                onClick={() => setView('work')}
+              >
+                全部任务 →
+              </button>
+            </div>
+          ) : (
+            <>
+              {waitingItems.length > 0 && (
+                <section className="home-list-section" data-testid="home-todo-section">
+                  <div className="home-list-head">
+                    <div className="home-list-title-row">
+                      <span className="home-attention-dot" aria-hidden="true" />
+                      <span className="section-title">需要我处理</span>
+                      <span className="pill wait">{waitingItems.length}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="home-view-all-btn"
+                      data-testid="home-view-all-btn"
+                      onClick={() => setView('work')}
+                    >
+                      全部任务 →
+                    </button>
+                  </div>
+                  <div className="home-task-list">
+                    {waitingItems.map((item) => renderTaskRow(item, 'waiting'))}
+                  </div>
+                </section>
+              )}
+
+              <section className="home-list-section" data-testid="home-focus-section">
+                <div className="home-list-head">
+                  <div className="home-list-title-row">
+                    <span className="section-title">最近工作</span>
+                    <span className="home-count-badge">{focusItems.length}</span>
+                  </div>
+                  {waitingItems.length === 0 && (
+                    <button
+                      type="button"
+                      className="home-view-all-btn"
+                      data-testid="home-view-all-btn"
+                      onClick={() => setView('work')}
+                    >
+                      全部任务 →
+                    </button>
+                  )}
+                </div>
+                {focusItems.length === 0 ? (
+                  <div className="home-empty-card is-compact muted">
+                    <span>暂无关注或进行中的任务</span>
+                  </div>
+                ) : (
+                  <div className="home-task-list home-focus-cards">
+                    {focusItems.map((item) => renderTaskRow(item, 'focus'))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {historyItems.length > 0 && (
+            <section className="home-list-section" data-testid="home-history-section">
+              <div className="home-list-head">
+                <button
+                  type="button"
+                  className="home-history-toggle-btn"
+                  data-testid="home-history-toggle-btn"
+                  aria-expanded={historyExpanded}
+                  onClick={() => setHistoryExpanded((prev) => !prev)}
+                >
+                  <span aria-hidden="true">{historyExpanded ? '▼' : '▶'}</span>
+                  <span className="section-title">历史记录</span>
+                  <span className="home-count-badge">{historyItems.length}</span>
+                </button>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  已完成与已归档
+                </span>
+              </div>
+              {historyExpanded && (
+                <div className="home-task-list" data-testid="home-history-list">
+                  {historyItems.map((item) => renderTaskRow(item, 'history'))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+
+      {flowOpen && (
+        <LaunchTaskModal
+          open
+          initialMode="work"
+          initialWorkspaceId={effectiveWsId || null}
+          initialGoal={promptText}
+          initialImages={attachments}
+          onGoWorkspaces={() => {
+            setFlowOpen(false);
+            setView('workspaces');
+          }}
+          onClose={() => setFlowOpen(false)}
+          onLaunched={({ kind, id }) => {
+            setFlowOpen(false);
+            if (kind === 'work') openWork(id as WorkId);
+            else if (kind === 'chat') openChatRun(asRunId(id));
+            else openPlan(asPlanId(id));
+          }}
+        />
+      )}
       {planModalOpen && (
         <div className="modal-backdrop" data-testid="home-new-plan-modal">
           <button

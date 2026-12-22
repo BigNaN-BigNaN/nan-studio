@@ -1,11 +1,14 @@
 import {
   BUILTIN_THEMES,
+  DEFAULT_THEME_SETTINGS,
   isSafeFontFaceUrl,
   resolveThemeCssVars,
   type ThemeConfig,
   validateThemeConfig,
 } from '@nan-studio/protocol';
 
+const defaultTheme =
+  BUILTIN_THEMES.find((t) => t.id === DEFAULT_THEME_SETTINGS.activeId) ?? BUILTIN_THEMES[0]!;
 export const THEME_CACHE_KEY = 'nan-studio:theme-cache:v1';
 
 const FONT_LINK_ATTR = 'data-nan-theme-font';
@@ -81,12 +84,12 @@ export function saveThemeCache(theme: ThemeConfig): void {
 export function applyCachedThemeEarly(): void {
   try {
     if (typeof localStorage === 'undefined') {
-      applyThemeToDocument(BUILTIN_THEMES[0]!);
+      applyThemeToDocument(defaultTheme);
       return;
     }
     const raw = localStorage.getItem(THEME_CACHE_KEY);
     if (!raw) {
-      applyThemeToDocument(BUILTIN_THEMES[0]!);
+      applyThemeToDocument(defaultTheme);
       return;
     }
     const parsed = JSON.parse(raw) as unknown;
@@ -98,5 +101,5 @@ export function applyCachedThemeEarly(): void {
   } catch {
     // ignore corrupted cache
   }
-  applyThemeToDocument(BUILTIN_THEMES[0]!);
+  applyThemeToDocument(defaultTheme);
 }

@@ -648,7 +648,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
           return;
         case 'nav.keymap':
           setView('settings');
-          setSettingsSubTab('appearance');
+          setSettingsSubTab('keymap');
           setFocusKeymapCounter((c) => c + 1);
           return;
         case 'app.refresh':

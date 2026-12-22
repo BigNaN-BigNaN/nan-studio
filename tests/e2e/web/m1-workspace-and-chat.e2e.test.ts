@@ -119,13 +119,14 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // 1. Open root URL -> Chinese UI, slim left rail, no Federation, lands on Settings -> Workspaces (not Canvas)
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
-    expect(await page.getByTestId('nav-work').textContent()).toContain('工作');
+    expect(await page.getByTestId('nav-work').count()).toBe(0);
+    expect(await page.getByTestId('nav-workspaces').count()).toBe(0);
     expect(await page.getByTestId('nav-agents').textContent()).toContain('智能体');
     expect(await page.getByTestId('nav-settings').textContent()).toContain('设置');
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
     expect(await page.getByTestId('runtime-canvas-shell').count()).toBe(0);
 
-    await page.getByTestId('settings-view').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('sidebar-manage-workspaces-btn').getAttribute('aria-current')).toBe('page');
     await page.getByTestId('workspaces-view').waitFor({ state: 'visible' });
     await page.getByTestId('workspaces-empty-state').waitFor({ state: 'visible' });
 
@@ -228,7 +229,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     );
 
     // 6. Settings -> Engines sub-tab -> Probe all engines, configure alias & star default, verify auth status, model list & refresh, and update modal + login job panel
-    await page.getByTestId('nav-settings').click();
+    await page.getByTestId('nav-engines').click();
     await page.getByTestId('settings-view').waitFor({ state: 'visible' });
     await page.getByTestId('settings-tab-engines').click();
     await page.getByTestId('engines-probe-btn').click();
@@ -290,7 +291,6 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     );
 
     // Verify LaunchTaskModal ModelSelect lists @fast (✦ fast → claude-sonnet-4-5) and detected CLI models, and persists @fast
-    await page.getByTestId('nav-work').click();
     await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
     await page.getByTestId('sidebar-new-task-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
@@ -381,7 +381,25 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-start-chat-btn').click();
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
     const activeChatRow = page.locator('[data-testid^="sidebar-task-chat-"][data-active="true"]');
+    expect(await activeChatRow.evaluate((row) => getComputedStyle(row).boxShadow)).toBe('none');
+    expect(await activeChatRow.evaluate((row) => getComputedStyle(row).borderLeftWidth)).toBe('0px');
     await activeChatRow.waitFor({ state: 'visible' });
+    const actionOpacity = () =>
+      activeChatRow
+        .locator('.ns-inline-edit-btn, .ns-task-row-line2')
+        .evaluateAll((nodes) => nodes.map((el) => getComputedStyle(el).opacity));
+    await activeChatRow.hover();
+    expect(await actionOpacity()).toEqual(['1', '1']);
+    await activeChatRow.click({ position: { x: 24, y: 14 } });
+    expect(await actionOpacity()).toEqual(['0', '0']);
+    await page.getByTestId('nav-home').hover();
+    expect(await actionOpacity()).toEqual(['0', '0']);
+    await activeChatRow.hover();
+    expect(await actionOpacity()).toEqual(['1', '1']);
+    await page.getByTestId('nav-home').hover();
+    expect(await actionOpacity()).toEqual(['0', '0']);
+    await page.keyboard.press('Tab');
+    expect(await actionOpacity()).toEqual(['1', '1']);
     await activeChatRow.click({ button: 'right', position: { x: 24, y: 14 } });
     await page.getByTestId('studio-context-menu').waitFor({ state: 'visible' });
     await page.getByTestId('cm-item-sidebar-task-delete').click();
@@ -470,7 +488,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // Reload page and confirm custom binding persists in localStorage
     await page.reload({ waitUntil: 'networkidle' });
     await page.keyboard.press('Alt+5');
-    await page.getByTestId('settings-tab-appearance').click();
+    await page.getByTestId('settings-tab-keymap').click();
     await page.getByTestId('settings-keymap-panel').waitFor({ state: 'visible' });
     expect(await page.getByTestId('keymap-row-app.refresh').textContent()).toContain('Alt+Shift+R');
 
@@ -583,7 +601,6 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     const page = await ctx.newPage();
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
-    await page.getByTestId('nav-work').click();
     await page.getByTestId('unified-task-sidebar').waitFor({ state: 'visible' });
 
     // Child work inside a Plan must NEVER appear in the sidebar (even though it exists in listWorks)
@@ -646,7 +663,6 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
-    await page.getByTestId('nav-work').click();
     await page.locator('[data-testid^="sidebar-task-chat-"]', { hasText: '已重命名对话' }).click();
     expect(await page.getByTestId('stage-chat-title-text').textContent()).toBe('已重命名对话');
     expect(await page.getByTestId('stage-chat-pin-btn').getAttribute('aria-pressed')).toBe('true');
@@ -684,3 +700,132 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await srv.kill();
   }, 60_000);
 });
+
+it('[WEB-N05] keeps drafts in the launcher, routes direct links and restores the saved theme', async () => {
+  const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const page = await (await getBrowser()).newPage({
+    viewport: { width: 1360, height: 850 },
+  });
+  page.setDefaultTimeout(4500);
+  const el = (id: string) => page.getByTestId(id);
+  try {
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await el('nav-home').click();
+    await el('quick-chat-input').waitFor();
+    // [WEB-N02] Navigation and task list stay mounted when entering and leaving work.
+    const sidebar = await el('unified-task-sidebar').elementHandle();
+    const nav = page.getByRole('navigation', { name: '主导航' });
+    expect(await nav.locator('.rail-search').count()).toBe(0);
+    const bounds = await nav.boundingBox();
+    expect(bounds?.width).toBe(240);
+    for (const id of ['nav-engines', 'nav-agents', 'nav-home']) {
+      await el(id).click();
+      expect(await nav.boundingBox()).toEqual(bounds);
+      expect(await sidebar?.evaluate((node) => node.isConnected)).toBe(true);
+    }
+    await el('toggle-task-sidebar-btn').click();
+    expect((await nav.boundingBox())?.width).toBe(56);
+    await page.reload({ waitUntil: 'networkidle' });
+    expect((await nav.boundingBox())?.width).toBe(56);
+    await el('toggle-task-sidebar-btn').click();
+    await el('nav-home').click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await el('unified-task-sidebar').waitFor({ state: 'hidden' });
+    await el('nav-work').click();
+    await el('unified-task-sidebar').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await el('unified-task-sidebar').waitFor({ state: 'hidden' });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await el('home-mode-work').isVisible()).toBe(true);
+    await page.setViewportSize({ width: 1360, height: 850 });
+    await el('home-mode-chat').click();
+    await el('home-chat-agent-select').waitFor();
+    await el('home-mode-launch').click();
+    await el('quick-chat-input').fill('保留蓝图目标');
+    await el('home-mode-work').click();
+    expect(await el('launch-work-goal-input').inputValue()).toBe('保留蓝图目标');
+    await page.keyboard.press('Escape');
+    expect(await el('quick-chat-input').inputValue()).toBe('保留蓝图目标');
+    await el('nav-assets').click();
+    expect(await el('hub-tab-assets').getAttribute('class')).toContain('active');
+    await el('nav-engines').click();
+    expect(await el('settings-tab-engines').getAttribute('aria-selected')).toBe('true');
+    await el('sidebar-manage-workspaces-btn').click();
+    await el('workspaces-view').waitFor();
+    await el('nav-settings').click();
+    expect(await el('settings-subtabs').getByRole('tab').allTextContents()).toEqual(['外观', '快捷键']);
+    await el('settings-tab-appearance').click();
+    await el('theme-select-btn-graphite-amber').click();
+    await page.locator('html[data-theme-id="graphite-amber"]').waitFor();
+    await el('theme-select-btn-studio-teal-dark').click();
+    await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor();
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor();
+  } finally {
+    await page.close();
+  }
+}, 30000);
+
+it('[WEB-N06] shows reported tokens and independent subscription quotas', async () => {
+  const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1360, height: 850 } });
+  page.setDefaultTimeout(5000);
+  const el = (id: string) => page.getByTestId(id);
+  try {
+    const totals = {
+      inputTokens: 120,
+      outputTokens: 42,
+      totalTokens: 162,
+      usageStatus: 'partial',
+      activeDurationMs: 9000,
+      turnCount: 2,
+    };
+    await page.route('**/api/usage/stats*', (route) =>
+      route.fulfill({
+        json: { totals, byEngine: [{ ...totals, engine: 'agy', models: [{ ...totals, model: 'Gemini' }] }] },
+      }),
+    );
+    let requests = 0;
+    await page.route('**/api/usage/quota/*', (route) => {
+      requests++;
+      const agy = route.request().url().endsWith('/agy');
+      return route.fulfill({
+        json:
+          !agy && requests <= 2
+            ? []
+            : [
+                {
+                  group: agy ? 'Gemini' : 'Codex',
+                  windowMinutes: agy ? 300 : 10080,
+                  remainingPercent: agy ? 0 : 72,
+                  resetsAtMs: 1798400000000,
+                },
+              ],
+      });
+    });
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await el('nav-engines').click();
+    await el('settings-tab-stats').click();
+    expect(await el('stats-filter-current-ws-btn').count()).toBe(0);
+    await el('stats-range-today').click();
+    await el('stats-summary-grid').waitFor();
+    expect(await el('stats-summary-grid').innerText()).toContain('162');
+    expect(await el('usage-stats-view').innerText()).not.toMatch(/上报|耗时|轮次/);
+    expect(requests).toBe(0);
+    await page.getByRole('tab', { name: '订阅额度' }).click();
+    await page.getByText('剩余 0%').waitFor();
+    await page.getByText(/暂时无法获取额度/).waitFor();
+    await el('stats-refresh-btn').click();
+    await page.getByText('剩余 72%').waitFor();
+    await page.getByRole('tab', { name: 'Token 用量' }).click();
+    expect(await el('stats-range-today').getAttribute('class')).toContain('active');
+  } finally {
+    await page.close();
+  }
+}, 30000);

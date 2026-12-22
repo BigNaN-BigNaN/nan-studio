@@ -190,7 +190,7 @@ export function ChatView() {
 
   const handleCreateChat = async (): Promise<ReturnType<typeof asRunId> | null> => {
     if (!effectiveWsId) {
-      setActionError('尚未配置工作区，请先到「设置 → 工作区」添加并初始化一个本地目录。');
+      setActionError('尚未配置工作区，请先到「工作区」添加并初始化一个本地目录。');
       return null;
     }
     const rid = asRunId(`chat-${Date.now().toString(36)}`);
@@ -690,6 +690,22 @@ export function ChatView() {
                 </button>
               </div>
             </header>
+
+            {runDetail.lockWait && (
+              <div className="notice-banner ask" data-testid="chat-lock-wait-banner">
+                <div className="row" style={{ justifyContent: 'space-between', width: '100%', gap: 8 }}>
+                  <span>
+                    等待资源锁「<span className="mono">{runDetail.lockWait.lockId}</span>」
+                    {runDetail.lockWait.queuePosition !== undefined
+                      ? ` · 排第 ${runDetail.lockWait.queuePosition} 位`
+                      : ''}
+                    {runDetail.lockWait.holderSummary
+                      ? `（当前持有：${runDetail.lockWait.holderSummary}）`
+                      : ''}
+                  </span>
+                </div>
+              </div>
+            )}
 
             {runDetail.pendingPermission && (
               <div className="notice-banner ask" data-testid="chat-permission-card">

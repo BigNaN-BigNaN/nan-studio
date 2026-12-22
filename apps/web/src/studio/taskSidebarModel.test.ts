@@ -19,6 +19,7 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  buildPlanRunIdSet,
   buildPlanWorkLinkMap,
   buildStatusGroupedSidebar,
   buildUnifiedTaskItems,
@@ -792,5 +793,71 @@ describe('taskSidebarModel', () => {
     expect(afterDone[0]?.bucket).toBe('waiting');
     expect(afterDone[0]?.attentionCount).toBe(1);
     expect(afterDone[0]?.attentionText).toBe('1 个分支待合并');
+  });
+
+  it('[PLAN-C01] hides canvas run nodes from top-level sidebar when extraPlanRunIds is passed', () => {
+    const canvasRunId = asRunId('run-canvas-1');
+    const standaloneRunId = asRunId('run-standalone-1');
+    const planWithRun = {
+      id: asPlanId('plan-runs'),
+      title: 'Canvas Chat Plan',
+      goal: 'goal',
+      scope: { kind: 'workspace' as const, workspaceId: ws1.id },
+      status: 'active' as const,
+      canvasIsolation: 'parallel' as const,
+      branchAssist: 'propose' as const,
+      joinAssist: 'propose' as const,
+      topologyEditAssist: 'off' as const,
+      switchLatch: 'idle' as const,
+      nodes: [
+        {
+          id: asPlanNodeId('n_run'),
+          kind: 'run' as const,
+          title: '画布对话',
+          draft: false,
+          status: 'running' as const,
+          runId: canvasRunId,
+        },
+      ],
+      edges: [],
+      lastSeq: 1,
+      updatedAtMs: 1000,
+    } as unknown as PlanState;
+
+    const extraPlanRunIds = buildPlanRunIdSet(planWithRun);
+    expect(extraPlanRunIds.has(canvasRunId)).toBe(true);
+
+    const runSummaries: readonly RunSummary[] = [
+      {
+        id: canvasRunId,
+        origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        engine: 'native',
+        title: '画布对话',
+        status: 'running',
+        turnCount: 1,
+        lastSeq: 2,
+        updatedAtMs: 2000,
+      },
+      {
+        id: standaloneRunId,
+        origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        engine: 'native',
+        title: '独立对话',
+        status: 'running',
+        turnCount: 1,
+        lastSeq: 2,
+        updatedAtMs: 2000,
+      },
+    ];
+
+    const items = buildUnifiedTaskItems({
+      plans: [],
+      works: [],
+      runs: runSummaries,
+      inbox: [],
+      leases: [],
+      extraPlanRunIds,
+    });
+    expect(items.map((i) => i.id)).toEqual([standaloneRunId]);
   });
 });

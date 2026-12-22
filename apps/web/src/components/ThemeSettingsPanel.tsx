@@ -301,7 +301,7 @@ export function ThemeSettingsPanel({
 
   const lightChoices = validThemes;
   const darkChoices = validThemes;
-  const selectedActiveId = themeSettings.activeId ?? DEFAULT_DARK_THEME_ID;
+  const selectedActiveId = themeSettings.activeId ?? activeTheme.id;
 
   return (
     <section className="card col" style={{ gap: 10 }} data-testid="settings-theme-panel">
@@ -506,7 +506,7 @@ export function ThemeSettingsPanel({
                 <span className="theme-swatch" style={{ background: t.colors.accent }} title="强调色" />
                 <span className="theme-swatch" style={{ background: t.colors.text }} title="文字" />
                 <span className="muted mono" style={{ marginLeft: 'auto', fontSize: 'var(--font-size-xs)' }}>
-                  {t.colorScheme === 'dark' ? 'DARK' : 'LIGHT'} · {t.typography.baseSizePx ?? 13}px
+                  {t.colorScheme === 'dark' ? '深色' : '浅色'} · {t.typography.baseSizePx ?? 13}px
                 </span>
               </div>
 

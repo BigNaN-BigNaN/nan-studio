@@ -174,6 +174,17 @@ function compareWorkspaceGroupTasks(a: UnifiedTaskItem, b: UnifiedTaskItem): num
   return compareUnifiedTasks(a, b);
 }
 
+export function buildPlanRunIdSet(activePlan: PlanState | null | undefined): ReadonlySet<string> {
+  const set = new Set<string>();
+  if (!activePlan) return set;
+  for (const node of activePlan.nodes) {
+    if (node.kind === 'run' && node.runId) {
+      set.add(node.runId);
+    }
+  }
+  return set;
+}
+
 export function buildPlanWorkLinkMap(activePlan: PlanState | null | undefined): ReadonlyMap<string, string> {
   const map = new Map<string, string>();
   if (!activePlan) return map;
@@ -214,8 +225,9 @@ export function buildUnifiedTaskItems(params: {
   readonly inbox: readonly InboxItem[];
   readonly leases: readonly LeaseSummary[];
   readonly extraPlanWorkMap?: ReadonlyMap<string, string>;
+  readonly extraPlanRunIds?: ReadonlySet<string>;
 }): readonly UnifiedTaskItem[] {
-  const { plans, works, runs, inbox, leases, extraPlanWorkMap } = params;
+  const { plans, works, runs, inbox, leases, extraPlanWorkMap, extraPlanRunIds } = params;
 
   const workToPlanId = new Map<string, string>();
   for (const w of works) {
@@ -469,6 +481,7 @@ export function buildUnifiedTaskItems(params: {
 
   for (const r of runs) {
     if (r.origin.kind !== 'chat') continue;
+    if (extraPlanRunIds?.has(r.id)) continue;
     const isTerminal = r.status === 'closed';
     const permCount = isTerminal
       ? 0

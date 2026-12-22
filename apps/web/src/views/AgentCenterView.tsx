@@ -169,10 +169,17 @@ export function AgentCenterView() {
   };
 
   const selectedAgent: AgentCatalogEntry | null =
-    scopedAgents.find((a) => a.id === selectedAgentId) ??
-    mergedAgents.find((a) => a.id === selectedAgentId) ??
-    scopedAgents[0] ??
-    null;
+    filteredAgents.find((a) => a.id === selectedAgentId) ?? filteredAgents[0] ?? null;
+
+  const selection = selectedAgent ? `${selectedAgent.layer}:${selectedAgent.id}` : null;
+  const previousSelection = useRef(selection);
+  useEffect(() => {
+    if (previousSelection.current === selection) return;
+    previousSelection.current = selection;
+    setOverrideEngine('');
+    setOverrideModel('');
+    setSelectedAssetKey(null);
+  }, [selection]);
 
   const effectiveEngine = (overrideEngine || selectedAgent?.config?.engine || 'codex') as EngineId;
   const effectiveEngineMeta = engines.find((e) => e.id === effectiveEngine);
@@ -202,9 +209,9 @@ export function AgentCenterView() {
   }, [selectedAgent, mergedAssets]);
 
   const activeAsset = useMemo(() => {
-    if (!selectedAssetKey) return agentAssets[0] ?? mergedAssets[0] ?? null;
-    return mergedAssets.find((a) => `${a.kind}:${a.id}` === selectedAssetKey) ?? null;
-  }, [selectedAssetKey, agentAssets, mergedAssets]);
+    if (!selectedAssetKey) return agentAssets[0] ?? null;
+    return agentAssets.find((a) => `${a.kind}:${a.id}` === selectedAssetKey) ?? agentAssets[0] ?? null;
+  }, [selectedAssetKey, agentAssets]);
 
   const handleStartChat = async () => {
     if (!selectedAgent) return;
@@ -279,6 +286,9 @@ export function AgentCenterView() {
   return (
     <div className="col" data-testid="agent-center-view" style={{ gap: 12 }}>
       {/* Unified Assets Center Header */}
+      <h1 className="studio-page-title">
+        {{ agents: '智能体', assets: '资产库', flows: '轻度流', assistant: '助理配置' }[mainTab]}
+      </h1>
       <div className="card nan-hub-header">
         <div className="row" style={{ gap: 10 }}>
           <div className="nan-seg" role="tablist" aria-label="资产大类">
@@ -333,11 +343,11 @@ export function AgentCenterView() {
           </div>
           <span className="muted">
             {mainTab === 'agents'
-              ? '管理三层智能体人设、引用胶囊（{{prompt:<id>}}）、模型假名与一键单聊'
+              ? '查看智能体的执行配置、提示词和挂载资产。'
               : mainTab === 'flows'
-                ? '可视化编排多智能体串并行轻度流（Lite Flow），支持 Gate 打回、校验与一键运行进画布'
+                ? '编排并行与串行步骤，校验后在画布运行。'
                 : mainTab === 'assets'
-                  ? '扁平 2 级文件库：Rules / Skills / MCP / Prompts 独立文件管理与 4 端 CLI Diff 同步'
+                  ? '查看生效来源，管理规则、技能、MCP 和提示词。'
                   : '配置工作区与全局统筹助理模型、策略提示词与默认行为'}
           </span>
         </div>
@@ -455,314 +465,322 @@ export function AgentCenterView() {
             </button>
           </div>
 
-          <div className="card nan-table-card">
-            {filteredAgents.length === 0 ? (
-              <div className="empty-state-box" data-testid="agents-empty-state">
-                <strong>该作用域下暂无智能体</strong>
-                <p className="muted" style={{ margin: '6px 0 10px' }}>
-                  可切换至「实际生效 / 内置」使用内置的「Studio
-                  配置与答疑（studio-guide）」自动为当前工作区规划并创建专属智能体与轻度流，或点击右上角「+
-                  新建智能体」。
-                </p>
-                {scopeMode !== 'effective' && (
-                  <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
-                    <button
-                      type="button"
-                      className="btn-amber-outline"
-                      onClick={() => setScopeMode('effective')}
-                    >
-                      查看内置配置智能体
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <table className="nan-data-table">
-                <thead>
-                  <tr>
-                    <th>名称 & ID / 作用域与引用胶囊</th>
-                    <th>引擎 & 解析模型</th>
-                    <th>权限</th>
-                    <th>挂载资产</th>
-                    <th style={{ textAlign: 'right' }}>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredAgents.map((a) => {
-                    const isSel = selectedAgent?.id === a.id && selectedAgent.layer === a.layer;
-                    const refs = a.config ? findDynamicPromptRefs(a.config.persona) : [];
-                    const brokenRefs = refs.filter((r) => {
-                      if (r.parseError) return true;
-                      const found = resolvePromptAssetById(r.ref, promptOptions);
-                      if (!found) return true;
-                      return !validatePromptFormatArgs(found.content, r.args).ok;
-                    });
-                    const canReset = a.layer !== 'builtin' && (a.overridesLayers?.length ?? 0) > 0;
-                    return (
-                      <tr
-                        key={`${a.layer}:${a.id}`}
-                        data-testid={`agent-item-${a.id}`}
-                        className={`${isSel ? 'selected' : ''} ${a.status === 'invalid' || brokenRefs.length > 0 ? 'row-invalid' : ''}`}
-                        onClick={(e) => {
-                          if ((e.target as HTMLElement).closest('button')) return;
-                          setSelectedAgentId(a.id);
-                          setSelectedAssetKey(null);
-                          setOverrideModel('');
-                          setErrMsg(null);
-                        }}
+          <div className="agent-browser">
+            <div className="card nan-table-card">
+              {filteredAgents.length === 0 ? (
+                <div className="empty-state-box" data-testid="agents-empty-state">
+                  <strong>该作用域下暂无智能体</strong>
+                  <p className="muted" style={{ margin: '6px 0 10px' }}>
+                    可切换至「实际生效 / 内置」使用内置的「Studio
+                    配置与答疑（studio-guide）」自动为当前工作区规划并创建专属智能体与轻度流，或点击右上角「+
+                    新建智能体」。
+                  </p>
+                  {scopeMode !== 'effective' && (
+                    <div className="row" style={{ gap: 8, justifyContent: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn-amber-outline"
+                        onClick={() => setScopeMode('effective')}
                       >
-                        <td>
-                          <div className="col" style={{ gap: 3 }}>
-                            <div className="row" style={{ gap: 6 }}>
-                              <strong>{a.config?.name ?? a.id}</strong>
-                              <span className="pill mono">{a.id}</span>
-                              {renderLayerBadges(a.layer, a.overridesLayers)}
-                              {refs.length > 0 && (
-                                <span className={`pill ${brokenRefs.length > 0 ? 'red' : 'green'}`}>
-                                  {refs.length} 引用胶囊
-                                  {brokenRefs.length > 0 ? ` (${brokenRefs.length} 异常)` : ''}
+                        查看内置配置智能体
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <table className="nan-data-table">
+                  <thead>
+                    <tr>
+                      <th>名称 & ID / 作用域与引用胶囊</th>
+                      <th>引擎 & 解析模型</th>
+                      <th>权限</th>
+                      <th>挂载资产</th>
+                      <th style={{ textAlign: 'right' }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredAgents.map((a) => {
+                      const isSel = selectedAgent?.id === a.id && selectedAgent.layer === a.layer;
+                      const refs = a.config ? findDynamicPromptRefs(a.config.persona) : [];
+                      const brokenRefs = refs.filter((r) => {
+                        if (r.parseError) return true;
+                        const found = resolvePromptAssetById(r.ref, promptOptions);
+                        if (!found) return true;
+                        return !validatePromptFormatArgs(found.content, r.args).ok;
+                      });
+                      const canReset = a.layer !== 'builtin' && (a.overridesLayers?.length ?? 0) > 0;
+                      return (
+                        <tr
+                          key={`${a.layer}:${a.id}`}
+                          data-testid={`agent-item-${a.id}`}
+                          className={`${isSel ? 'selected' : ''} ${a.status === 'invalid' || brokenRefs.length > 0 ? 'row-invalid' : ''}`}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            setSelectedAgentId(a.id);
+                            setSelectedAssetKey(null);
+                            setOverrideModel('');
+                            setErrMsg(null);
+                          }}
+                        >
+                          <td>
+                            <div className="col" style={{ gap: 3 }}>
+                              <div className="row" style={{ gap: 6 }}>
+                                <button
+                                  type="button"
+                                  className="agent-pick"
+                                  onClick={() => setSelectedAgentId(a.id)}
+                                >
+                                  {a.config?.name ?? a.id}
+                                </button>
+                                <span className="pill mono">{a.id}</span>
+                                {renderLayerBadges(a.layer, a.overridesLayers)}
+                                {refs.length > 0 && (
+                                  <span className={`pill ${brokenRefs.length > 0 ? 'red' : 'green'}`}>
+                                    {refs.length} 引用胶囊
+                                    {brokenRefs.length > 0 ? ` (${brokenRefs.length} 异常)` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              {a.config?.description && <span className="muted">{a.config.description}</span>}
+                              {a.status === 'invalid' && (
+                                <span className="pill red">
+                                  {a.diagnostics.map((d) => d.message).join('；')}
                                 </span>
                               )}
                             </div>
-                            {a.config?.description && <span className="muted">{a.config.description}</span>}
-                            {a.status === 'invalid' && (
-                              <span className="pill red">
-                                {a.diagnostics.map((d) => d.message).join('；')}
+                          </td>
+                          <td>
+                            <div className="col" style={{ gap: 4 }}>
+                              <span className="pill">{a.config?.engine ?? '-'}</span>
+                              <span
+                                className={`pill ${
+                                  a.config?.modelSource === 'fallback_default' ? 'accent' : ''
+                                }`}
+                              >
+                                {a.config?.modelAlias
+                                  ? `✦ ${a.config.modelAlias} → ${a.config.model}`
+                                  : a.config?.modelSource === 'fallback_default'
+                                    ? '引擎默认'
+                                    : (a.config?.model ?? 'default')}
                               </span>
-                            )}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="col" style={{ gap: 4 }}>
-                            <span className="pill">{a.config?.engine ?? '-'}</span>
-                            <span
-                              className={`pill ${
-                                a.config?.modelSource === 'fallback_default' ? 'accent' : ''
-                              }`}
-                            >
-                              {a.config?.modelAlias
-                                ? `✦ ${a.config.modelAlias} → ${a.config.model}`
-                                : a.config?.modelSource === 'fallback_default'
-                                  ? '未配置默认（兜底 default）'
-                                  : (a.config?.model ?? 'default')}
+                            </div>
+                          </td>
+                          <td>
+                            <span className={`pill ${a.config?.permission.mode === 'auto' ? 'accent' : ''}`}>
+                              {PERM_LABELS[a.config?.permission.mode ?? 'read_only'] ?? '-'}
                             </span>
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`pill ${a.config?.permission.mode === 'auto' ? 'accent' : ''}`}>
-                            {PERM_LABELS[a.config?.permission.mode ?? 'read_only'] ?? '-'}
-                          </span>
-                        </td>
-                        <td>
-                          <div className="row" style={{ gap: 4 }}>
-                            <span className="pill">{a.config?.assets?.rules?.length ?? 0} 规则</span>
-                            <span className="pill">{a.config?.assets?.skills?.length ?? 0} 技能</span>
-                            <span className="pill">
-                              {(a.config?.assets?.mcp?.length ?? 0) +
-                                (a.config?.assets?.prompts?.length ?? 0)}{' '}
-                              MCP/提示
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                            <button
-                              type="button"
-                              className="btn-amber-outline"
-                              data-testid={`agent-edit-btn-${a.id}`}
-                              onClick={() => setAgentModal({ agent: a, mode: 'edit' })}
-                            >
-                              {a.layer === 'builtin' ? '派生覆盖' : '编辑'}
-                            </button>
-                            {canReset && (
-                              <button type="button" onClick={() => void handleResetAgent(a)}>
-                                恢复默认
+                          </td>
+                          <td>
+                            <div className="row" style={{ gap: 4 }}>
+                              <span className="pill">{a.config?.assets?.rules?.length ?? 0} 规则</span>
+                              <span className="pill">{a.config?.assets?.skills?.length ?? 0} 技能</span>
+                              <span className="pill">
+                                {(a.config?.assets?.mcp?.length ?? 0) +
+                                  (a.config?.assets?.prompts?.length ?? 0)}{' '}
+                                MCP/提示
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn-amber-outline"
+                                data-testid={`agent-edit-btn-${a.id}`}
+                                onClick={() => setAgentModal({ agent: a, mode: 'edit' })}
+                              >
+                                {a.layer === 'builtin' ? '派生覆盖' : '编辑'}
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
+                              {canReset && (
+                                <button type="button" onClick={() => void handleResetAgent(a)}>
+                                  恢复默认
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
 
-          {/* Selected Agent Quick Launcher & Expanded Persona / Asset Inspector */}
-          {selectedAgent && (
-            <div className="card col" style={{ gap: 10 }} data-testid="agent-detail-card">
-              <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                <div className="row">
-                  <strong className="section-title">
-                    选中智能体：{selectedAgent.config?.name ?? selectedAgent.id}
-                  </strong>
-                  <span className="pill mono">{selectedAgent.id}</span>
-                  {renderLayerBadges(selectedAgent.layer, selectedAgent.overridesLayers)}
-                </div>
-                <button
-                  type="button"
-                  data-testid="agent-edit-toggle-btn"
-                  onClick={() => setAgentModal({ agent: selectedAgent, mode: 'edit' })}
-                >
-                  打开胶囊编辑器 / 挂载资产
-                </button>
-              </div>
-
-              {effectiveEngineDefaults?.error ? (
-                <div
-                  className="notice-banner error row"
-                  style={{ justifyContent: 'space-between' }}
-                  data-testid="agent-engine-default-warning"
-                >
-                  <span>
-                    引擎 <span className="mono">{effectiveEngine}</span> 默认模型解析异常（
-                    {effectiveEngineDefaults.error.code}）：{effectiveEngineDefaults.error.message}
-                  </span>
-                  <button type="button" onClick={() => setView('settings')}>
-                    前往引擎设置
+            {/* Selected Agent Quick Launcher & Expanded Persona / Asset Inspector */}
+            {selectedAgent && (
+              <div className="card col" style={{ gap: 10 }} data-testid="agent-detail-card">
+                <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                  <div className="row">
+                    <strong className="section-title">
+                      {selectedAgent.config?.name ?? selectedAgent.id}
+                    </strong>
+                    <span className="pill mono">{selectedAgent.id}</span>
+                    {renderLayerBadges(selectedAgent.layer, selectedAgent.overridesLayers)}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="agent-edit-toggle-btn"
+                    onClick={() => setAgentModal({ agent: selectedAgent, mode: 'edit' })}
+                  >
+                    编辑与挂载
                   </button>
                 </div>
-              ) : (
-                effectiveEngineDefaults?.source === 'fallback_default' &&
-                !overrideModel.trim() &&
-                !(selectedAgent.config?.rawModel && !overrideEngine) && (
+
+                {effectiveEngineDefaults?.error ? (
                   <div
-                    className="notice-banner warn row"
+                    className="notice-banner error row"
                     style={{ justifyContent: 'space-between' }}
                     data-testid="agent-engine-default-warning"
                   >
                     <span>
-                      请到设置为 <span className="mono">{effectiveEngine}</span> 配置默认模型（当前将按字面量{' '}
-                      <span className="mono">default</span> 兜底）。
+                      引擎 <span className="mono">{effectiveEngine}</span> 默认模型解析异常（
+                      {effectiveEngineDefaults.error.code}）：{effectiveEngineDefaults.error.message}
                     </span>
-                    <button type="button" className="btn-amber-outline" onClick={() => setView('settings')}>
-                      前往引擎设置
+                    <button type="button" onClick={() => setView('engines')}>
+                      前往引擎与用量
                     </button>
                   </div>
-                )
-              )}
-
-              {/* Quick Chat Launch Bar */}
-              <div className="card-subtle col" style={{ gap: 8 }}>
-                <strong style={{ fontSize: 12.5 }}>快速发起单聊（支持当次覆写工作区、引擎或模型）</strong>
-                <div className="row" style={{ flexWrap: 'wrap' }}>
-                  <select
-                    data-testid="agent-chat-workspace-select"
-                    value={resolvedWsId}
-                    onChange={(e) => setTargetWorkspaceId(e.target.value)}
-                  >
-                    {workspaces.length === 0 && <option value="">尚未配置工作区</option>}
-                    {workspaces.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        工作区：{getWorkspaceDisplayName(w)} ({w.id})
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    data-testid="agent-chat-engine-select"
-                    value={overrideEngine}
-                    onChange={(e) => {
-                      setOverrideEngine(e.target.value as EngineId | '');
-                      setOverrideModel('');
-                    }}
-                  >
-                    <option value="">默认引擎（{selectedAgent.config?.engine ?? 'codex'}）</option>
-                    {engines.map((eng) => (
-                      <option key={eng.id} value={eng.id}>
-                        {eng.id} {eng.available ? '（已安装）' : '（未就绪）'}
-                      </option>
-                    ))}
-                  </select>
-
-                  <ModelSelect
-                    testId="agent-chat-model-input"
-                    style={{ minWidth: 220 }}
-                    {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
-                    {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
-                    {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
-                    value={overrideModel}
-                    onChange={setOverrideModel}
-                    refreshing={refreshingModels}
-                    onRefreshModels={() => {
-                      setRefreshingModels(true);
-                      void refreshEngineModels(effectiveEngine).finally(() => setRefreshingModels(false));
-                    }}
-                  />
-
-                  <button
-                    type="button"
-                    className="btn-amber-solid"
-                    data-testid="agent-start-chat-btn"
-                    disabled={busy || selectedAgent.status !== 'valid'}
-                    onClick={() => void handleStartChat()}
-                  >
-                    {busy ? '创建中...' : '新对话'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid-2" style={{ gap: 12 }}>
-                <div className="col" style={{ gap: 6 }}>
-                  <strong>人设展开预览（含引用胶囊实时展开）</strong>
-                  {selectedAgent.config?.persona ? (
-                    <AgentPromptPreview
-                      template={selectedAgent.config.persona}
-                      promptOptions={promptOptions}
-                      {...(activeWsObj?.rootPath ? { workspacePath: activeWsObj.rootPath } : {})}
-                      {...(activeWsObj ? { workspaceTitle: getWorkspaceDisplayName(activeWsObj) } : {})}
-                    />
-                  ) : (
-                    <div className="muted">（无有效人设正文）</div>
-                  )}
-                </div>
-
-                <div className="col" style={{ gap: 6 }} data-testid="asset-content-viewer">
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <strong>挂载资产快速预览（{agentAssets.length}）</strong>
-                    {activeAsset && (
-                      <button
-                        type="button"
-                        onClick={() => setAssetModal({ asset: activeAsset, mode: 'preview' })}
-                      >
-                        详情 / 编辑
+                ) : (
+                  effectiveEngineDefaults?.source === 'fallback_default' &&
+                  !overrideModel.trim() &&
+                  !(selectedAgent.config?.rawModel && !overrideEngine) && (
+                    <div
+                      className="notice-banner warn row"
+                      style={{ justifyContent: 'space-between' }}
+                      data-testid="agent-engine-default-warning"
+                    >
+                      <span>
+                        请到「引擎与用量」为 <span className="mono">{effectiveEngine}</span>{' '}
+                        配置默认模型（当前将按字面量 <span className="mono">default</span> 兜底）。
+                      </span>
+                      <button type="button" className="btn-amber-outline" onClick={() => setView('engines')}>
+                        前往引擎与用量
                       </button>
+                    </div>
+                  )
+                )}
+
+                {/* Quick Chat Launch Bar */}
+                <div className="card-subtle col" style={{ gap: 8 }}>
+                  <strong style={{ fontSize: 12.5 }}>快速发起单聊（支持当次覆写工作区、引擎或模型）</strong>
+                  <div className="row" style={{ flexWrap: 'wrap' }}>
+                    <select
+                      data-testid="agent-chat-workspace-select"
+                      value={resolvedWsId}
+                      onChange={(e) => setTargetWorkspaceId(e.target.value)}
+                    >
+                      {workspaces.length === 0 && <option value="">尚未配置工作区</option>}
+                      {workspaces.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          工作区：{getWorkspaceDisplayName(w)} ({w.id})
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      data-testid="agent-chat-engine-select"
+                      value={overrideEngine}
+                      onChange={(e) => {
+                        setOverrideEngine(e.target.value as EngineId | '');
+                        setOverrideModel('');
+                      }}
+                    >
+                      <option value="">默认引擎（{selectedAgent.config?.engine ?? 'codex'}）</option>
+                      {engines.map((eng) => (
+                        <option key={eng.id} value={eng.id}>
+                          {eng.id} {eng.available ? '（已安装）' : '（未就绪）'}
+                        </option>
+                      ))}
+                    </select>
+
+                    <ModelSelect
+                      testId="agent-chat-model-input"
+                      style={{ minWidth: 220 }}
+                      {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
+                      {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
+                      {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
+                      value={overrideModel}
+                      onChange={setOverrideModel}
+                      refreshing={refreshingModels}
+                      onRefreshModels={() => {
+                        setRefreshingModels(true);
+                        void refreshEngineModels(effectiveEngine).finally(() => setRefreshingModels(false));
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      className="btn-amber-solid"
+                      data-testid="agent-start-chat-btn"
+                      disabled={busy || selectedAgent.status !== 'valid'}
+                      onClick={() => void handleStartChat()}
+                    >
+                      {busy ? '创建中...' : '新对话'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid-2" style={{ gap: 12 }}>
+                  <div className="col" style={{ gap: 6 }}>
+                    <strong>系统提示词预览</strong>
+                    {selectedAgent.config?.persona ? (
+                      <AgentPromptPreview
+                        template={selectedAgent.config.persona}
+                        promptOptions={promptOptions}
+                        {...(activeWsObj?.rootPath ? { workspacePath: activeWsObj.rootPath } : {})}
+                        {...(activeWsObj ? { workspaceTitle: getWorkspaceDisplayName(activeWsObj) } : {})}
+                      />
+                    ) : (
+                      <div className="muted">（无有效人设正文）</div>
                     )}
                   </div>
-                  {agentAssets.length > 0 && (
-                    <div className="row" style={{ flexWrap: 'wrap' }}>
-                      {agentAssets.map((item) => {
-                        const key = `${item.kind}:${item.id}`;
-                        const active = activeAsset && `${activeAsset.kind}:${activeAsset.id}` === key;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            className={active ? 'btn-amber-outline' : ''}
-                            onClick={() => setSelectedAssetKey(key)}
-                          >
-                            {item.kind} / {item.id}
-                          </button>
-                        );
-                      })}
+
+                  <div className="col" style={{ gap: 6 }} data-testid="asset-content-viewer">
+                    <div className="row" style={{ justifyContent: 'space-between' }}>
+                      <strong>挂载资产（{agentAssets.length}）</strong>
+                      {activeAsset && (
+                        <button
+                          type="button"
+                          onClick={() => setAssetModal({ asset: activeAsset, mode: 'preview' })}
+                        >
+                          详情 / 编辑
+                        </button>
+                      )}
                     </div>
-                  )}
-                  {activeAsset ? (
-                    activeAsset.kind === 'mcp' ? (
-                      <pre className="asset-pre">{activeAsset.rawContent ?? activeAsset.content}</pre>
-                    ) : (
-                      <div className="asset-md-box" style={{ maxHeight: 220, overflow: 'auto' }}>
-                        <MarkdownView text={activeAsset.content} />
+                    {agentAssets.length > 0 && (
+                      <div className="row" style={{ flexWrap: 'wrap' }}>
+                        {agentAssets.map((item) => {
+                          const key = `${item.kind}:${item.id}`;
+                          const active = activeAsset && `${activeAsset.kind}:${activeAsset.id}` === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              className={active ? 'btn-amber-outline' : ''}
+                              onClick={() => setSelectedAssetKey(key)}
+                            >
+                              {item.kind} / {item.id}
+                            </button>
+                          );
+                        })}
                       </div>
-                    )
-                  ) : (
-                    <div className="muted">暂无可预览的挂载资产。</div>
-                  )}
+                    )}
+                    {activeAsset ? (
+                      activeAsset.kind === 'mcp' ? (
+                        <pre className="asset-pre">{activeAsset.rawContent ?? activeAsset.content}</pre>
+                      ) : (
+                        <div className="asset-md-box" style={{ maxHeight: 220, overflow: 'auto' }}>
+                          <MarkdownView text={activeAsset.content} />
+                        </div>
+                      )
+                    ) : (
+                      <div className="muted">暂无可预览的挂载资产。</div>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 

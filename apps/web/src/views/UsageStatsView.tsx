@@ -2,6 +2,7 @@ import {
   type EngineId,
   getWorkspaceDisplayName,
   type RunOrigin,
+  type SubscriptionQuota,
   type UsageStatsQuery,
   type UsageStatsResult,
   type WorkspaceId,
@@ -9,13 +10,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { IconRefresh } from '../components/Icons.js';
 import { useStudio } from '../studio/StudioContext.js';
-import {
-  formatActiveDuration,
-  formatCompactTokens,
-  formatCompletenessLabel,
-  formatEngineLabel,
-  formatExactTokens,
-} from '../studio/usageFormatters.js';
+import { formatCompactTokens, formatEngineLabel, formatExactTokens } from '../studio/usageFormatters.js';
 
 type TimeRangeKey = 'all' | 'today' | '7d' | '30d';
 
@@ -54,10 +49,11 @@ function resolveSinceMs(range: TimeRangeKey): number | undefined {
   return Date.now() - days * 24 * 60 * 60 * 1000;
 }
 
-export function UsageStatsView() {
-  const { client, config, activeWorkspaceId } = useStudio();
+export function UsageStatsView({ quota }: { quota: boolean }) {
+  const { client, config } = useStudio();
   const workspaces = config?.workspaces ?? [];
 
+  const [refresh, setRefresh] = useState(0);
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<string>('all');
   const [engineFilter, setEngineFilter] = useState<EngineId | 'all'>('all');
@@ -95,355 +91,260 @@ export function UsageStatsView() {
   }, [client, query]);
 
   useEffect(() => {
-    void loadStats();
-  }, [loadStats]);
-
-  const maxEngineTokens = useMemo(() => {
-    if (!stats || stats.byEngine.length === 0) return 0;
-    return stats.byEngine.reduce((max, item) => Math.max(max, item.totalTokens), 0);
-  }, [stats]);
+    if (!quota) void loadStats();
+  }, [loadStats, quota]);
 
   const totals = stats?.totals;
 
   return (
     <div className="ns-stats-view" data-testid="usage-stats-view">
-      <header className="ns-stats-header">
-        <div className="ns-stats-title-group">
-          <h1 className="ns-stats-title">用量统计</h1>
-          <p className="ns-stats-subtitle">
-            按 CLI 引擎与模型维度统计 Token 消耗与有效执行耗时（仅计入实际执行时间，不含排队与等待审批）
-          </p>
-        </div>
-        <div className="ns-stats-header-actions">
-          {activeWorkspaceId && workspaceFilter !== activeWorkspaceId && (
-            <button
-              type="button"
-              className="btn-amber-outline"
-              data-testid="stats-filter-current-ws-btn"
-              onClick={() => setWorkspaceFilter(activeWorkspaceId)}
-            >
-              仅看当前工作区
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="stats-refresh-btn"
-            disabled={loading}
-            onClick={() => void loadStats()}
-          >
-            <IconRefresh />
-            <span>{loading ? '统计中…' : '刷新'}</span>
-          </button>
-        </div>
-      </header>
-
-      <section className="ns-stats-filters" aria-label="统计筛选条件">
-        <div className="ns-seg-bar">
-          {TIME_RANGE_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              data-testid={`stats-range-${opt.id}`}
-              className={`ns-seg-btn ${timeRange === opt.id ? 'active' : ''}`}
-              onClick={() => setTimeRange(opt.id)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="ns-stats-select-group">
-          <label className="ns-stats-select-label">
-            <span>工作区</span>
-            <select
-              aria-label="按工作区筛选"
-              data-testid="stats-workspace-select"
-              value={workspaceFilter}
-              onChange={(e) => setWorkspaceFilter(e.target.value)}
-            >
-              <option value="all">全部工作区</option>
-              {workspaces.map((ws) => (
-                <option key={ws.id} value={ws.id}>
-                  {getWorkspaceDisplayName(ws)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="ns-stats-select-label">
-            <span>引擎</span>
-            <select
-              aria-label="按引擎筛选"
-              data-testid="stats-engine-select"
-              value={engineFilter}
-              onChange={(e) => setEngineFilter(e.target.value as EngineId | 'all')}
-            >
-              {ENGINE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
+      <div className="ns-stats-toolbar">
+        {quota && <span className="muted">当前账号剩余额度</span>}
+        {!quota && (
+          <section className="ns-stats-filters" aria-label="统计筛选条件">
+            <div className="ns-seg-bar">
+              {TIME_RANGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`stats-range-${opt.id}`}
+                  className={`ns-seg-btn ${timeRange === opt.id ? 'active' : ''}`}
+                  onClick={() => setTimeRange(opt.id)}
+                >
                   {opt.label}
-                </option>
+                </button>
               ))}
-            </select>
-          </label>
+            </div>
 
-          <label className="ns-stats-select-label">
-            <span>来源</span>
-            <select
-              aria-label="按来源筛选"
-              data-testid="stats-origin-select"
-              value={originFilter}
-              onChange={(e) => setOriginFilter(e.target.value as RunOrigin['kind'] | 'all')}
-            >
-              {ORIGIN_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </section>
+            <div className="ns-stats-select-group">
+              <label className="ns-stats-select-label">
+                <select
+                  aria-label="按工作区筛选"
+                  data-testid="stats-workspace-select"
+                  value={workspaceFilter}
+                  onChange={(e) => setWorkspaceFilter(e.target.value)}
+                >
+                  <option value="all">全部工作区</option>
+                  {workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.id}>
+                      {getWorkspaceDisplayName(ws)}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-      {error && (
-        <div className="ns-stats-error" role="alert" data-testid="stats-error-banner">
-          <span>{error}</span>
-          <button type="button" onClick={() => void loadStats()}>
-            重试
-          </button>
-        </div>
-      )}
+              <label className="ns-stats-select-label">
+                <select
+                  aria-label="按引擎筛选"
+                  data-testid="stats-engine-select"
+                  value={engineFilter}
+                  onChange={(e) => setEngineFilter(e.target.value as EngineId | 'all')}
+                >
+                  {ENGINE_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-      {loading && !stats ? (
-        <div className="empty-state-box col" data-testid="stats-loading-state">
-          <div className="ns-loading-inline">
-            <span className="ns-loading-spinner" aria-hidden="true" />
-            <span className="muted">正在聚合全流程用量数据…</span>
-          </div>
-        </div>
-      ) : !totals || totals.turnCount === 0 ? (
-        <div className="empty-state-box col" data-testid="stats-empty-state">
-          <span className="section-title">暂无统计数据</span>
-          <span className="muted">当前筛选条件下尚未产生执行轮次。</span>
+              <label className="ns-stats-select-label">
+                <select
+                  aria-label="按来源筛选"
+                  data-testid="stats-origin-select"
+                  value={originFilter}
+                  onChange={(e) => setOriginFilter(e.target.value as RunOrigin['kind'] | 'all')}
+                >
+                  {ORIGIN_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </section>
+        )}{' '}
+        <button
+          type="button"
+          data-testid="stats-refresh-btn"
+          disabled={!quota && loading}
+          onClick={() => (quota ? setRefresh((n) => n + 1) : void loadStats())}
+        >
+          <IconRefresh />
+          <span>{!quota && loading ? '统计中…' : '刷新'}</span>
+        </button>
+      </div>
+      {quota ? (
+        <div className="ns-quota-grid" key={refresh}>
+          <QuotaCard engine="agy" />
+          <QuotaCard engine="codex" />
         </div>
       ) : (
         <>
-          <section className="ns-stats-summary-grid" aria-label="总览指标" data-testid="stats-summary-grid">
-            <div className="ns-stats-kpi">
-              <span className="ns-stats-kpi-label">总 Token 消耗</span>
-              <span className="ns-stats-kpi-value mono">
-                {totals.usageStatus === 'unreported' ? '未上报' : formatCompactTokens(totals.totalTokens)}
-              </span>
-              <span className="ns-stats-kpi-sub mono">
-                {totals.usageStatus === 'unreported'
-                  ? '所选轮次均未返回用量'
-                  : `输入 ${formatExactTokens(totals.inputTokens)} · 输出 ${formatExactTokens(totals.outputTokens)}`}
-              </span>
-              {(totals.cacheReadTokens > 0 || totals.cacheWriteTokens > 0) && (
-                <span className="ns-stats-kpi-sub mono">
-                  缓存读 {formatCompactTokens(totals.cacheReadTokens)} · 缓存写{' '}
-                  {formatCompactTokens(totals.cacheWriteTokens)}
-                </span>
-              )}
+          {error && (
+            <div className="ns-stats-error" role="alert" data-testid="stats-error-banner">
+              <span>{error}</span>
+              <button type="button" onClick={() => void loadStats()}>
+                重试
+              </button>
             </div>
+          )}
 
-            <div className="ns-stats-kpi">
-              <span className="ns-stats-kpi-label">有效执行耗时</span>
-              <span className="ns-stats-kpi-value mono">{formatActiveDuration(totals.activeDurationMs)}</span>
-              <span className="ns-stats-kpi-sub">仅统计实际执行片段</span>
-            </div>
-
-            <div className="ns-stats-kpi">
-              <span className="ns-stats-kpi-label">运行与轮次</span>
-              <span className="ns-stats-kpi-value mono">
-                {totals.runCount} / {totals.turnCount}
-              </span>
-              <span className="ns-stats-kpi-sub">
-                完成 {totals.completedTurnCount} · 失败 {totals.failedTurnCount} · 中止{' '}
-                {totals.abortedTurnCount + totals.interruptedTurnCount}
-              </span>
-            </div>
-
-            <div className="ns-stats-kpi">
-              <span className="ns-stats-kpi-label">上报完整度</span>
-              <div className="ns-stats-kpi-value-row">
-                <span
-                  className={`pill ${
-                    totals.usageStatus === 'complete'
-                      ? 'green'
-                      : totals.usageStatus === 'partial'
-                        ? 'ask'
-                        : 'ns-pill-degraded'
-                  }`}
-                >
-                  {formatCompletenessLabel(totals.usageStatus)}
-                </span>
+          {loading && !stats ? (
+            <div className="empty-state-box col" data-testid="stats-loading-state">
+              <div className="ns-loading-inline">
+                <span className="ns-loading-spinner" aria-hidden="true" />
+                <span className="muted">正在加载 Token 用量…</span>
               </div>
-              <span className="ns-stats-kpi-sub mono">
-                已上报 {totals.reportedTurnCount}/{totals.turnCount} 轮
-              </span>
             </div>
-          </section>
-
-          <section className="ns-stats-section" aria-label="按 CLI 引擎统计" data-testid="stats-by-engine">
-            <div className="ns-stats-section-head">
-              <h2 className="ns-stats-section-title">按 CLI 引擎汇总</h2>
-              <span className="muted mono" style={{ fontSize: 12 }}>
-                {stats.byEngine.length} 个引擎
-              </span>
+          ) : !totals || !stats || !totals.totalTokens ? (
+            <div className="empty-state-box col" data-testid="stats-empty-state">
+              暂无 Token 用量
             </div>
-
-            <div className="ns-stats-engine-list">
-              {stats.byEngine.map((eng) => {
-                const ratio =
-                  maxEngineTokens > 0 ? Math.min(100, (eng.totalTokens / maxEngineTokens) * 100) : 0;
-                const isUnreported = eng.usageStatus === 'unreported';
-                return (
-                  <div
-                    key={eng.engine}
-                    className="ns-stats-engine-row"
-                    data-testid={`stats-engine-${eng.engine}`}
-                  >
-                    <div className="ns-stats-engine-main">
-                      <div className="ns-stats-engine-head">
-                        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                          <span className="pill accent mono">{formatEngineLabel(eng.engine)}</span>
-                          <span
-                            className={`pill ${
-                              eng.usageStatus === 'complete'
-                                ? 'green'
-                                : eng.usageStatus === 'partial'
-                                  ? 'ask'
-                                  : 'ns-pill-degraded'
-                            }`}
-                          >
-                            {formatCompletenessLabel(eng.usageStatus)}
-                          </span>
-                          <span className="muted mono" style={{ fontSize: 11.5 }}>
-                            {eng.runCount} 次运行 · {eng.turnCount} 轮
-                          </span>
-                        </div>
-                        <div className="ns-stats-engine-figures mono">
-                          <strong className={isUnreported ? 'muted' : ''}>
-                            {isUnreported ? '未上报' : `${formatExactTokens(eng.totalTokens)} tok`}
-                          </strong>
-                          <span className="muted">有效耗时 {formatActiveDuration(eng.activeDurationMs)}</span>
-                        </div>
-                      </div>
-
-                      <div className="ns-stats-bar-track" aria-hidden="true">
-                        <div
-                          className={`ns-stats-bar-fill ${isUnreported ? 'is-unreported' : ''}`}
-                          style={{
-                            width: `${isUnreported ? 0 : Math.max(ratio, eng.totalTokens > 0 ? 2 : 0)}%`,
-                          }}
-                        />
-                      </div>
-
-                      <div className="ns-stats-engine-breakdown mono muted">
-                        <span>输入 {formatExactTokens(eng.inputTokens)}</span>
-                        <span>输出 {formatExactTokens(eng.outputTokens)}</span>
-                        <span>缓存读 {formatExactTokens(eng.cacheReadTokens)}</span>
-                        <span>缓存写 {formatExactTokens(eng.cacheWriteTokens)}</span>
-                        <span>
-                          已上报 {eng.reportedTurnCount}/{eng.turnCount} 轮
-                        </span>
-                      </div>
-                    </div>
-
-                    {eng.models.length > 0 && (
-                      <div className="ns-stats-submodels">
-                        {eng.models.map((m) => (
-                          <div key={`${m.engine}:${m.model}`} className="ns-stats-submodel-item">
-                            <span className="mono ns-stats-model-name" title={m.model}>
-                              {m.model}
-                            </span>
-                            <span className="mono muted">
-                              {m.usageStatus === 'unreported'
-                                ? '未上报'
-                                : `${formatCompactTokens(m.totalTokens)} tok`}
-                            </span>
-                            <span className="mono muted">{formatActiveDuration(m.activeDurationMs)}</span>
-                            <span className="mono muted">{m.turnCount} 轮</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+          ) : (
+            <>
+              <section
+                className="ns-stats-summary-grid"
+                aria-label="Token 总览"
+                data-testid="stats-summary-grid"
+              >
+                {(
+                  [
+                    ['总 Token', totals.totalTokens],
+                    ['输入', totals.inputTokens],
+                    ['输出', totals.outputTokens],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div className="ns-stats-kpi" key={label}>
+                    <span className="ns-stats-kpi-label">{label}</span>
+                    <strong className="ns-stats-kpi-value mono" title={formatExactTokens(value)}>
+                      {formatCompactTokens(value)}
+                    </strong>
                   </div>
-                );
-              })}
-            </div>
-          </section>
-
-          <section className="ns-stats-section" aria-label="按模型明细" data-testid="stats-by-model">
-            <div className="ns-stats-section-head">
-              <h2 className="ns-stats-section-title">按模型明细</h2>
-              <span className="muted mono" style={{ fontSize: 12 }}>
-                {stats.byEngineModel.length} 个模型组合
-              </span>
-            </div>
-
-            <div className="ns-stats-model-list">
-              <div className="ns-stats-model-head mono muted" aria-hidden="true">
-                <span>引擎 / 模型</span>
-                <span>总 Token</span>
-                <span>输入 / 输出</span>
-                <span>缓存读 / 写</span>
-                <span>有效耗时</span>
-                <span>轮次 / 状态</span>
+                ))}
+              </section>
+              <div className="ns-token-table">
+                <table aria-label="引擎与模型">
+                  <thead>
+                    <tr>
+                      <th>引擎与模型</th>
+                      <th>输入</th>
+                      <th>输出</th>
+                      <th>总 Token</th>
+                    </tr>
+                  </thead>
+                  {stats.byEngine
+                    .filter((row) => row.totalTokens > 0)
+                    .map((row) => (
+                      <tbody key={row.engine}>
+                        <tr className="ns-token-engine">
+                          <th scope="row">{formatEngineLabel(row.engine)}</th>
+                          <td>{formatExactTokens(row.inputTokens)}</td>
+                          <td>{formatExactTokens(row.outputTokens)}</td>
+                          <td>{formatExactTokens(row.totalTokens)}</td>
+                        </tr>
+                        {row.models
+                          .filter((m) => m.totalTokens > 0)
+                          .map((m) => (
+                            <tr key={m.model}>
+                              <th scope="row">{m.model}</th>
+                              <td>{formatExactTokens(m.inputTokens)}</td>
+                              <td>{formatExactTokens(m.outputTokens)}</td>
+                              <td>{formatExactTokens(m.totalTokens)}</td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    ))}
+                </table>
               </div>
-              {stats.byEngineModel.map((row) => {
-                const isUnreported = row.usageStatus === 'unreported';
-                return (
-                  <div
-                    key={`${row.engine}:${row.model}`}
-                    className="ns-stats-model-row"
-                    data-testid={`stats-model-${row.engine}-${row.model}`}
-                  >
-                    <div className="ns-stats-model-cell-primary">
-                      <span className="pill accent mono">{formatEngineLabel(row.engine)}</span>
-                      <span className="mono ns-stats-model-name" title={row.model}>
-                        {row.model}
-                      </span>
-                    </div>
-                    <div className="ns-stats-model-cell mono" data-label="总 Token">
-                      <span className={isUnreported ? 'muted' : ''}>
-                        {isUnreported ? '未上报' : formatExactTokens(row.totalTokens)}
-                      </span>
-                    </div>
-                    <div className="ns-stats-model-cell mono muted" data-label="输入 / 输出">
-                      {isUnreported
-                        ? '—'
-                        : `${formatCompactTokens(row.inputTokens)} / ${formatCompactTokens(row.outputTokens)}`}
-                    </div>
-                    <div className="ns-stats-model-cell mono muted" data-label="缓存读 / 写">
-                      {isUnreported
-                        ? '—'
-                        : `${formatCompactTokens(row.cacheReadTokens)} / ${formatCompactTokens(row.cacheWriteTokens)}`}
-                    </div>
-                    <div className="ns-stats-model-cell mono" data-label="有效耗时">
-                      {formatActiveDuration(row.activeDurationMs)}
-                    </div>
-                    <div className="ns-stats-model-cell" data-label="轮次 / 状态">
-                      <span className="mono muted">{row.turnCount} 轮</span>
-                      <span
-                        className={`pill ${
-                          row.usageStatus === 'complete'
-                            ? 'green'
-                            : row.usageStatus === 'partial'
-                              ? 'ask'
-                              : 'ns-pill-degraded'
-                        }`}
-                      >
-                        {formatCompletenessLabel(row.usageStatus)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+            </>
+          )}
         </>
       )}
     </div>
+  );
+}
+
+function windowLabel(minutes: number | null) {
+  if (!minutes) return '额度';
+  if (minutes === 10080) return '每周';
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天`;
+  return minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+}
+
+function QuotaCard({ engine }: { engine: 'agy' | 'codex' }) {
+  const { client } = useStudio();
+  const [rows, setRows] = useState<readonly SubscriptionQuota[]>([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let current = true;
+    async function load() {
+      setLoading(true);
+      try {
+        const res = await client.getSubscriptionQuota?.(engine);
+        if (current) setRows(res?.ok ? res.value : []);
+      } catch {
+        if (current) setRows([]);
+      } finally {
+        if (current) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      current = false;
+    };
+  }, [client, engine]);
+  return (
+    <section className="ns-stats-section" aria-busy={loading}>
+      <div className="ns-stats-engine-head">
+        <h2 className="ns-stats-section-title">{formatEngineLabel(engine)}</h2>
+        {loading && <span className="muted">查询中…</span>}
+      </div>
+      {!loading && !rows.length && (
+        <span className="muted">暂时无法获取额度，请检查 CLI 登录状态或稍后刷新。</span>
+      )}
+      {Array.from(new Set(rows.map((row) => row.group))).map((group) => (
+        <div className="ns-quota-group" key={group}>
+          {group.toLowerCase() !== engine && (
+            <strong>{group.replace(/ models$/i, ' 模型').replace(' and ', ' 和 ')}</strong>
+          )}
+          <div className="ns-quota-periods">
+            {rows
+              .filter((row) => row.group === group)
+              .map((row) => (
+                <div
+                  className="ns-quota-window"
+                  data-low={row.remainingPercent < 10}
+                  key={`${row.windowMinutes}-${row.resetsAtMs}`}
+                >
+                  <span>{windowLabel(row.windowMinutes)}</span>
+                  <strong>
+                    剩余{' '}
+                    {row.remainingPercent > 0 && row.remainingPercent < 1
+                      ? '<1'
+                      : Math.round(row.remainingPercent)}
+                    %
+                  </strong>
+                  <div className="ns-stats-bar-track">
+                    <div className="ns-stats-bar-fill" style={{ width: `${row.remainingPercent}%` }} />
+                  </div>
+                  {row.resetsAtMs && (
+                    <small className="muted">
+                      {new Date(row.resetsAtMs).toLocaleString('zh-CN', {
+                        month: 'numeric',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}{' '}
+                      重置
+                    </small>
+                  )}
+                </div>
+              ))}
+          </div>
+        </div>
+      ))}
+    </section>
   );
 }

@@ -11,6 +11,7 @@ import { CommandPalette } from './components/interaction/CommandPalette.js';
 import { ContextMenuOverlay } from './components/interaction/ContextMenuOverlay.js';
 import { SelfUpdateModal } from './components/interaction/SelfUpdateModal.js';
 import { StatusBar } from './components/interaction/StatusBar.js';
+import { StudioIcon } from './components/StudioVisuals.js';
 import { type LaunchMode, LaunchTaskModal } from './components/tasks/LaunchTaskModal.js';
 import { UnifiedTaskSidebar } from './components/tasks/UnifiedTaskSidebar.js';
 import { useInteraction } from './interaction/InteractionContext.js';
@@ -31,8 +32,8 @@ import { FederationView } from './views/FederationView.js';
 import { OverviewView } from './views/OverviewView.js';
 import { RuntimeCanvasShell } from './views/RuntimeCanvasShell.js';
 import { SettingsView } from './views/SettingsView.js';
-import { UsageStatsView } from './views/UsageStatsView.js';
 import { WorkStageView } from './views/WorkStageView.js';
+import { WorkspacesView } from './views/WorkspacesView.js';
 
 export function App() {
   const {
@@ -48,6 +49,9 @@ export function App() {
     runs,
     inbox,
     leases,
+    agentsSubTab,
+    settingsSubTab,
+    setAgentsSubTab,
     activeWorkspaceId,
     activeTask,
     view,
@@ -58,12 +62,42 @@ export function App() {
     refresh,
     loginWithToken,
   } = useStudio();
+  const [compact, setCompact] = useState(() => localStorage.getItem('studio.nav.compact') === '1');
+  const [width, setWidth] = useState(() =>
+    Math.max(220, Math.min(360, Number(localStorage.getItem('studio.nav.width')) || 240)),
+  );
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 960);
+  const [drawer, setDrawer] = useState(false);
+  const slim = compact || narrow;
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 959px)');
+    const resize = () => {
+      setNarrow(mq.matches);
+      setDrawer(false);
+    };
+    mq.addEventListener('change', resize);
+    return () => mq.removeEventListener('change', resize);
+  }, []);
+  useEffect(() => {
+    if (!drawer) return;
+    const dismiss = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setDrawer(false);
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [drawer]);
+  const toggleNav = () => {
+    if (narrow) {
+      setDrawer(!drawer);
+      return;
+    }
+    setDrawer(false);
+    localStorage.setItem('studio.nav.compact', compact ? '0' : '1');
+    setCompact(!compact);
+  };
   const { prefs, isMac, showToast } = useInteraction();
 
   const [tokenInput, setTokenInput] = useState('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth <= 640 : false,
-  );
   const [launchModalOpen, setLaunchModalOpen] = useState(false);
   const [launchInitialMode, setLaunchInitialMode] = useState<LaunchMode>('chat');
   const [launchInitialWsId, setLaunchInitialWsId] = useState<WorkspaceId | null>(null);
@@ -103,14 +137,15 @@ export function App() {
 
   const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
 
-  const waitingCount = useMemo(
-    () =>
-      buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap }).reduce(
+  const { waitingCount } = useMemo(() => {
+    const items = buildUnifiedTaskItems({ plans, works, runs, inbox, leases, extraPlanWorkMap });
+    return {
+      waitingCount: items.reduce(
         (sum, item) => (item.bucket === 'waiting' ? sum + Math.max(1, item.attentionCount) : sum),
         0,
       ),
-    [plans, works, runs, inbox, leases, extraPlanWorkMap],
-  );
+    };
+  }, [plans, works, runs, inbox, leases, extraPlanWorkMap]);
 
   const handleLoginSubmit = async () => {
     const ok = await loginWithToken(tokenInput);
@@ -185,42 +220,23 @@ export function App() {
   const activeWs = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
 
   const railItems: readonly {
-    readonly id: StudioViewId;
-    readonly icon: string;
+    readonly id: StudioViewId | 'assets' | 'engines';
+
     readonly label: string;
     readonly tooltip: string;
-    readonly badge?: number;
   }[] = [
     {
-      id: 'work',
-      icon: '❖',
-      label: '工作',
-      tooltip: '任务列表与工作区主舞台（规划图 / 轻度流 / 对话）',
-      ...(waitingCount > 0 ? { badge: waitingCount } : {}),
-    },
-    {
       id: 'agents',
-      icon: '◈',
       label: '智能体',
       tooltip: '智能体、轻度流定义、资产库与助理配置',
     },
-    {
-      id: 'stats',
-      icon: '◔',
-      label: '统计',
-      tooltip: '按 CLI 引擎与模型维度统计 Token 消耗与有效执行耗时',
-    },
-    {
-      id: 'settings',
-      icon: '⚙',
-      label: '设置',
-      tooltip: '工作区、引擎与模型、外观主题与快捷键、高级配置',
-    },
+    { id: 'assets', label: '资产', tooltip: '资产库与覆盖关系' },
+    { id: 'engines', label: '引擎与用量', tooltip: 'CLI 引擎、Token 用量与订阅额度' },
+    { id: 'settings', label: '设置', tooltip: '外观与快捷键' },
     ...(federationEnabled
       ? [
           {
             id: 'federation' as const,
-            icon: '☍',
             label: '联邦',
             tooltip: `Hub 联邦状态${hello?.nodeId ? ` (${hello.nodeId})` : ''}`,
           },
@@ -228,6 +244,16 @@ export function App() {
       : []),
   ];
 
+  const activeRail =
+    view === 'agents' && agentsSubTab === 'assets'
+      ? 'assets'
+      : view === 'settings'
+        ? settingsSubTab === 'workspaces'
+          ? 'workspaces'
+          : ['engines', 'stats', 'quota'].includes(settingsSubTab)
+            ? 'engines'
+            : 'settings'
+        : view;
   const openLaunchWith = (opts?: { readonly mode?: LaunchMode; readonly workspaceId?: WorkspaceId }) => {
     setLaunchInitialMode(opts?.mode ?? 'chat');
     setLaunchInitialWsId(opts?.workspaceId ?? activeWorkspaceId ?? null);
@@ -235,7 +261,10 @@ export function App() {
   };
 
   return (
-    <div className="studio-root" data-testid="studio-app">
+    <div
+      className={`studio-root ${slim ? 'rail-compact' : ''} ${drawer ? 'rail-drawer' : ''}`}
+      data-testid="studio-app"
+    >
       <header className="topbar">
         <div className="topbar-left">
           <button
@@ -243,22 +272,23 @@ export function App() {
             className="brand-home-btn"
             data-testid="brand-home-btn"
             title="返回工作台主页"
-            onClick={() => setView('home')}
+            onClick={() => {
+              setDrawer(false);
+              setView('home');
+            }}
           >
             <NaNBrandMark size="sm" />
           </button>
-          {view === 'work' && (
-            <button
-              type="button"
-              className="topbar-icon-btn"
-              data-testid="toggle-task-sidebar-btn"
-              title={sidebarCollapsed ? '展开左侧任务栏' : '收起左侧任务栏'}
-              aria-pressed={!sidebarCollapsed}
-              onClick={() => setSidebarCollapsed((c) => !c)}
-            >
-              ◧
-            </button>
-          )}
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            data-testid="toggle-task-sidebar-btn"
+            title={slim && !drawer ? '展开导航' : '收起导航'}
+            aria-expanded={!slim || drawer}
+            onClick={toggleNav}
+          >
+            <StudioIcon name="panel" />
+          </button>
           {hello && (
             <>
               <span className="pill mono topbar-meta-pill" title={`运行通道：${hello.build.channel}`}>
@@ -292,6 +322,16 @@ export function App() {
         <div className="topbar-right">
           <button
             type="button"
+            title="外观与主题"
+            aria-label="外观与主题"
+            onClick={() => {
+              setView('settings');
+            }}
+          >
+            <StudioIcon name="appearance" />
+          </button>
+          <button
+            type="button"
             className="topbar-ws-btn"
             data-testid="topbar-workspace-btn"
             title={activeWs ? `当前工作区：${activeWs.rootPath}（点击管理工作区）` : '尚未配置工作区'}
@@ -314,20 +354,47 @@ export function App() {
       </header>
 
       <div className="studio-body">
-        <nav className="studio-rail" aria-label="主导航">
+        {drawer && (
+          <button
+            className="rail-backdrop"
+            type="button"
+            aria-label="收起工作列表"
+            onClick={() => setDrawer(false)}
+          />
+        )}
+        <nav className="studio-rail" style={{ width: slim ? 56 : width }} aria-label="主导航">
+          <button
+            className="btn-amber-solid rail-new"
+            type="button"
+            data-testid="sidebar-new-task-btn"
+            aria-label="新建任务"
+            title="新建任务"
+            onClick={() => {
+              setDrawer(false);
+              openLaunchWith();
+            }}
+          >
+            <span aria-hidden="true">＋</span>
+            <span className="studio-rail-label">新建任务</span>
+          </button>
           <button
             type="button"
             data-testid="nav-home"
+            aria-label="主页"
+            aria-current={view === 'home' ? 'page' : undefined}
             data-cm-type="nav-tab"
             data-cm-id="home"
             title="工作台主页（Alt+0）"
             className={`studio-rail-btn studio-rail-home ${view === 'home' ? 'active' : ''}`}
-            onClick={() => setView('home')}
+            onClick={() => {
+              setDrawer(false);
+              setView('home');
+            }}
           >
             <span className="studio-rail-icon" aria-hidden="true">
-              ⌂
+              <StudioIcon name="home" />
             </span>
-            <span className="studio-rail-label">工作台</span>
+            <span className="studio-rail-label">主页</span>
           </button>
           <div className="studio-rail-divider" aria-hidden="true" />
           {railItems.map((item) => (
@@ -335,23 +402,86 @@ export function App() {
               key={item.id}
               type="button"
               data-testid={`nav-${item.id}`}
-              data-cm-type="nav-tab"
+              aria-label={item.label}
+              aria-current={activeRail === item.id ? 'page' : undefined}
+              data-cm-type={item.id === 'assets' || item.id === 'engines' ? undefined : 'nav-tab'}
               data-cm-id={item.id}
               title={item.tooltip}
-              className={`studio-rail-btn ${view === item.id ? 'active' : ''}`}
-              onClick={() => setView(item.id)}
+              className={`studio-rail-btn ${activeRail === item.id ? 'active' : ''}`}
+              onClick={() => {
+                setDrawer(false);
+                if (item.id === 'assets' || item.id === 'agents') {
+                  setAgentsSubTab(item.id);
+                  setView('agents');
+                } else {
+                  setView(item.id);
+                }
+              }}
             >
               <span className="studio-rail-icon" aria-hidden="true">
-                {item.icon}
+                <StudioIcon name={item.id} />
               </span>
               <span className="studio-rail-label">{item.label}</span>
-              {item.badge !== undefined && item.badge > 0 && (
-                <span className="studio-rail-badge" data-testid="nav-work-waiting-badge">
-                  {item.badge}
-                </span>
-              )}
             </button>
           ))}
+          {slim && (
+            <button
+              type="button"
+              title="任务列表"
+              aria-label="任务列表"
+              aria-expanded={drawer}
+              data-testid="nav-work"
+              className="studio-rail-btn"
+              onClick={() => setDrawer(!drawer)}
+            >
+              <StudioIcon name="work" />
+              {waitingCount > 0 && <span className="studio-rail-badge">{waitingCount}</span>}
+            </button>
+          )}
+          <UnifiedTaskSidebar
+            activeTask={view === 'work' ? activeTask : null}
+            onSelectTask={(item) => {
+              setDrawer(false);
+              if (item.kind === 'plan') openPlan(item.id);
+              else if (item.kind === 'work') openWork(item.id);
+              else openChatRun(item.id);
+            }}
+            onOpenLaunchModal={(opts) => {
+              setDrawer(false);
+              openLaunchWith(opts);
+            }}
+            onOpenWorkspaceSettings={() => {
+              setDrawer(false);
+              setView('workspaces');
+            }}
+          />
+          {!slim && (
+            <button
+              type="button"
+              aria-label="调整导航宽度"
+              className="rail-resizer"
+              title="拖动调整宽度，双击还原"
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId))
+                  setWidth(Math.max(220, Math.min(360, e.clientX)));
+              }}
+              onLostPointerCapture={() => localStorage.setItem('studio.nav.width', String(width))}
+              onDoubleClick={() => {
+                setWidth(240);
+                localStorage.removeItem('studio.nav.width');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                  const next = Math.min(360, Math.max(220, width + (e.key === 'ArrowLeft' ? -10 : 10)));
+                  setWidth(next);
+                  localStorage.setItem('studio.nav.width', String(next));
+                }
+              }}
+            />
+          )}
         </nav>
 
         <main className={`main-area ${view === 'work' ? 'is-work' : view === 'home' ? 'is-home' : ''}`}>
@@ -361,20 +491,6 @@ export function App() {
             </div>
           ) : view === 'work' ? (
             <div className="work-shell" data-testid="work-shell">
-              {!sidebarCollapsed && (
-                <UnifiedTaskSidebar
-                  activeTask={activeTask}
-                  onSelectTask={(item) => {
-                    if (item.kind === 'plan') openPlan(item.id);
-                    else if (item.kind === 'work') openWork(item.id);
-                    else openChatRun(item.id);
-                  }}
-                  onOpenLaunchModal={openLaunchWith}
-                  onOpenWorkspaceSettings={() => setView('workspaces')}
-                  onCollapse={() => setSidebarCollapsed(true)}
-                />
-              )}
-
               <div className="work-stage-host">
                 {activeTask?.kind === 'plan' && <RuntimeCanvasShell />}
                 {activeTask?.kind === 'work' && <WorkStageView />}
@@ -392,7 +508,7 @@ export function App() {
                       <span className="section-title">开始一个新任务</span>
                       <span className="muted">
                         {workspaces.length === 0
-                          ? '请先前往「设置 → 工作区」注册至少一个本地项目目录，然后新建对话、轻度流或规划图。'
+                          ? '请先前往「工作区」注册至少一个本地项目目录，然后新建对话、轻度流或规划图。'
                           : '从左侧任务列表选择一个任务，或点击下方按钮快速启动对话、轻度流或规划图。'}
                       </span>
                       <div className="row" style={{ gap: 8, marginTop: 8 }}>
@@ -423,8 +539,8 @@ export function App() {
           ) : (
             <div key={view} className="view-enter">
               {view === 'agents' && <AgentCenterView />}
-              {view === 'stats' && <UsageStatsView />}
-              {view === 'settings' && <SettingsView />}
+              {view === 'settings' &&
+                (settingsSubTab === 'workspaces' ? <WorkspacesView /> : <SettingsView />)}
               {view === 'federation' && federationEnabled && <FederationView />}
             </div>
           )}
