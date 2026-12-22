@@ -1,15 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import type {
+  CanvasAnnotationRegion,
   CanvasInkStroke,
-  CanvasStickyNote,
+  CanvasMaterialNode,
   CanvasWorkBoxOverride,
   PlanCanvasSidecarState,
   PlanId,
   Result,
   StudioError,
 } from '@nan-studio/protocol';
-import { err, makeError, ok } from '@nan-studio/protocol';
+import {
+  err,
+  isCanvasAnnotationRegionValid,
+  isCanvasMaterialNodeValid,
+  makeError,
+  ok,
+} from '@nan-studio/protocol';
 
 function encodeSidecarFileName(planId: string): string {
   const encoded = encodeURIComponent(planId).replace(/\./g, '%2E').replace(/\*/g, '%2A');
@@ -22,12 +29,42 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function isValidSidecarSnapshot(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) return false;
-  return (
-    value['schemaVersion'] === 1 &&
-    Array.isArray(value['stickies']) &&
-    Array.isArray(value['strokes']) &&
-    isPlainRecord(value['workOverrides'])
-  );
+  if (
+    value['schemaVersion'] !== 1 ||
+    !Array.isArray(value['materials']) ||
+    !Array.isArray(value['strokes']) ||
+    !isPlainRecord(value['workOverrides'])
+  ) {
+    return false;
+  }
+  if (value['annotations'] !== undefined && !Array.isArray(value['annotations'])) {
+    return false;
+  }
+  return true;
+}
+
+function isMaterialCandidate(value: unknown): value is CanvasMaterialNode {
+  if (!isPlainRecord(value)) return false;
+  if (!isPlainRecord(value['source']) || !isPlainRecord(value['snapshot'])) return false;
+  return isCanvasMaterialNodeValid(value as unknown as CanvasMaterialNode);
+}
+
+function isAnnotationRegionCandidate(value: unknown): value is CanvasAnnotationRegion {
+  if (!isPlainRecord(value)) return false;
+  if (
+    typeof value['id'] !== 'string' ||
+    typeof value['color'] !== 'string' ||
+    typeof value['x'] !== 'number' ||
+    typeof value['y'] !== 'number' ||
+    typeof value['width'] !== 'number' ||
+    typeof value['height'] !== 'number'
+  ) {
+    return false;
+  }
+  if (value['label'] !== undefined && typeof value['label'] !== 'string') {
+    return false;
+  }
+  return isCanvasAnnotationRegionValid(value as unknown as CanvasAnnotationRegion);
 }
 
 /**
@@ -35,11 +72,8 @@ function isValidSidecarSnapshot(value: unknown): value is Record<string, unknown
  * fields and downgrading legacy `area`-owned strokes to `global` for backward compatibility.
  */
 function normalizeSidecarSnapshot(raw: Record<string, unknown>): PlanCanvasSidecarState {
-  const rawStickies = raw['stickies'] as readonly unknown[];
-  const stickies: CanvasStickyNote[] = rawStickies.filter(isPlainRecord).map((s) => {
-    const { areaId: _legacyAreaId, ...rest } = s;
-    return rest as unknown as CanvasStickyNote;
-  });
+  const rawMaterials = raw['materials'] as readonly unknown[];
+  const materials: CanvasMaterialNode[] = rawMaterials.filter(isMaterialCandidate);
 
   const rawStrokes = raw['strokes'] as readonly unknown[];
   const strokes: CanvasInkStroke[] = rawStrokes.filter(isPlainRecord).map((st) => {
@@ -63,16 +97,30 @@ function normalizeSidecarSnapshot(raw: Record<string, unknown>): PlanCanvasSidec
     workOverrides[workId] = rest as unknown as CanvasWorkBoxOverride;
   }
 
+  const rawAnnotations = raw['annotations'];
+  const annotations: CanvasAnnotationRegion[] | undefined = Array.isArray(rawAnnotations)
+    ? rawAnnotations.filter(isAnnotationRegionCandidate).map((ann) => ({
+        id: ann.id,
+        x: ann.x,
+        y: ann.y,
+        width: ann.width,
+        height: ann.height,
+        color: ann.color,
+        ...(ann.label !== undefined ? { label: ann.label } : {}),
+      }))
+    : undefined;
+
   return {
     schemaVersion: 1,
-    stickies,
+    materials,
     strokes,
     workOverrides,
+    ...(annotations !== undefined ? { annotations } : {}),
   };
 }
 
 /**
- * File-backed atomic store for Plan Canvas sidecar state (`StickyNote`,
+ * File-backed atomic store for Plan Canvas sidecar state (`MaterialNode`,
  * `ScopedInkStroke`, `WorkOverrides`) under `<runtimeDir>/plan-canvas-sidecars/`.
  * Kept outside SQLite event streams and FlowIR to avoid polluting execution history.
  */
@@ -112,6 +160,28 @@ export class FsPlanCanvasSidecarStore {
   }
 
   write(planId: PlanId, state: PlanCanvasSidecarState): Result<PlanCanvasSidecarState, StudioError> {
+    for (const material of state.materials) {
+      if (!isCanvasMaterialNodeValid(material)) {
+        return err(
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            `Invalid material node "${material.id || '(empty)'}" in plan canvas sidecar`,
+          ),
+        );
+      }
+    }
+    if (state.annotations !== undefined) {
+      for (const annotation of state.annotations) {
+        if (!isCanvasAnnotationRegionValid(annotation)) {
+          return err(
+            makeError(
+              'INVALID_COMMAND_PAYLOAD',
+              `Invalid annotation region "${annotation.id || '(empty)'}" in plan canvas sidecar`,
+            ),
+          );
+        }
+      }
+    }
     const pathRes = this.resolveSidecarPath(planId);
     if (!pathRes.ok) return pathRes;
     const filePath = pathRes.value;

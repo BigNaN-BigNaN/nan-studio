@@ -19,6 +19,7 @@ export interface ConversationTranscriptProps {
   readonly getBlobUrl?: (sha256: string) => string;
   readonly fetchBlob?: FetchBlobFn;
   readonly onQuickReply?: (text: string) => void | Promise<void>;
+  readonly onExtractTurnMaterial?: (turn: TurnRecord) => Promise<boolean> | boolean;
 }
 
 const PIN_RELEASE_THRESHOLD_PX = 48;
@@ -37,6 +38,7 @@ export function ConversationTranscript({
   getBlobUrl,
   fetchBlob,
   onQuickReply,
+  onExtractTurnMaterial,
 }: ConversationTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
@@ -122,6 +124,7 @@ export function ConversationTranscript({
                 isLatestTurn={isLatestTurn}
                 {...(nextUserReply !== undefined ? { nextUserReply } : {})}
                 {...(onQuickReply ? { onQuickReply } : {})}
+                {...(onExtractTurnMaterial ? { onExtractTurnMaterial } : {})}
                 {...(aliases ? { aliases } : {})}
                 {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
               />
@@ -137,7 +140,7 @@ export function ConversationTranscript({
           data-testid="conv-scroll-bottom-btn"
           onClick={scrollToBottom}
         >
-          ↓ 回到底部
+          回到底部
         </button>
       )}
     </div>

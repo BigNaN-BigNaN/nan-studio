@@ -1,11 +1,13 @@
 import {
+  type CanvasAnnotationRegion,
   type CanvasInkStroke,
-  type CanvasStickyColor,
-  type CanvasStickyNote,
+  type CanvasMaterialNode,
   type CanvasWorkBoxOverride,
   type CommandResult,
   createEmptyCanvasSidecar,
-  getStickyDisplayTitle,
+  type ExtractedMaterialDraft,
+  isCanvasAnnotationRegionValid,
+  isCanvasMaterialNodeValid,
   type PlanCanvasSidecarState,
   type PlanId,
   type PlanNode,
@@ -23,20 +25,10 @@ export interface PlanCanvasSidecarClient {
 
 interface RawSidecarRecord {
   schemaVersion?: unknown;
-  stickies?: unknown;
+  materials?: unknown;
   strokes?: unknown;
   workOverrides?: unknown;
-}
-
-interface RawStickyRecord {
-  id?: unknown;
-  x?: unknown;
-  y?: unknown;
-  width?: unknown;
-  height?: unknown;
-  color?: unknown;
-  tag?: unknown;
-  text?: unknown;
+  annotations?: unknown;
 }
 
 interface RawStrokeRecord {
@@ -58,22 +50,11 @@ function normalizeSidecarState(parsed: unknown): PlanCanvasSidecarState {
   const record = parsed as RawSidecarRecord;
   if (record.schemaVersion !== 1) return createEmptyCanvasSidecar();
 
-  const stickies: CanvasStickyNote[] = Array.isArray(record.stickies)
-    ? record.stickies
-        .filter((item): item is RawStickyRecord => Boolean(item && typeof item === 'object'))
-        .map((s) => ({
-          id: typeof s.id === 'string' ? s.id : '',
-          x: typeof s.x === 'number' ? s.x : 0,
-          y: typeof s.y === 'number' ? s.y : 0,
-          width: typeof s.width === 'number' ? s.width : 210,
-          height: typeof s.height === 'number' ? s.height : 88,
-          color: (s.color === 'yellow' || s.color === 'mint' || s.color === 'coral'
-            ? s.color
-            : 'yellow') as CanvasStickyColor,
-          tag: typeof s.tag === 'string' ? s.tag : '',
-          text: typeof s.text === 'string' ? s.text : '',
-        }))
-        .filter((s) => s.id.length > 0)
+  const materials: CanvasMaterialNode[] = Array.isArray(record.materials)
+    ? record.materials.filter(
+        (item): item is CanvasMaterialNode =>
+          Boolean(item && typeof item === 'object') && isCanvasMaterialNodeValid(item as CanvasMaterialNode),
+      )
     : [];
 
   const strokes: CanvasInkStroke[] = Array.isArray(record.strokes)
@@ -116,17 +97,29 @@ function normalizeSidecarState(parsed: unknown): PlanCanvasSidecarState {
     }
   }
 
+  const annotations: CanvasAnnotationRegion[] = Array.isArray(record.annotations)
+    ? record.annotations.filter(
+        (item): item is CanvasAnnotationRegion =>
+          Boolean(item && typeof item === 'object') &&
+          isCanvasAnnotationRegionValid(item as CanvasAnnotationRegion),
+      )
+    : [];
+
   return {
     schemaVersion: 1,
-    stickies,
+    materials,
     strokes,
     workOverrides,
+    annotations,
   };
 }
 
 function isSidecarEmpty(state: PlanCanvasSidecarState): boolean {
   return (
-    state.stickies.length === 0 && state.strokes.length === 0 && Object.keys(state.workOverrides).length === 0
+    state.materials.length === 0 &&
+    state.strokes.length === 0 &&
+    Object.keys(state.workOverrides).length === 0 &&
+    (state.annotations?.length ?? 0) === 0
   );
 }
 
@@ -187,32 +180,45 @@ export async function savePlanCanvasSidecarToServer(
   }
 }
 
-const STICKY_COLORS: readonly CanvasStickyColor[] = ['yellow', 'mint', 'coral'];
+export const MATERIAL_DEFAULT_WIDTH = 256;
+export const MATERIAL_DEFAULT_HEIGHT = 136;
 
-export function addStickyInSidecar(
+export function addMaterialInSidecar(
   state: PlanCanvasSidecarState,
   input: {
     readonly id: string;
     readonly x: number;
     readonly y: number;
-    readonly text?: string;
-    readonly tag?: string;
-    readonly color?: CanvasStickyColor;
+    readonly draft: ExtractedMaterialDraft;
+    readonly width?: number;
+    readonly height?: number;
   },
 ): PlanCanvasSidecarState {
-  const width = 210;
-  const height = 88;
-  const sticky: CanvasStickyNote = {
+  const material: CanvasMaterialNode = {
     id: input.id,
     x: Math.round(input.x),
     y: Math.round(input.y),
-    width,
-    height,
-    color: input.color ?? STICKY_COLORS[state.stickies.length % STICKY_COLORS.length]!,
-    tag: input.tag ?? '',
-    text: input.text ?? '',
+    width: input.width ?? MATERIAL_DEFAULT_WIDTH,
+    height: input.height ?? MATERIAL_DEFAULT_HEIGHT,
+    title: input.draft.title.trim() || '未命名素材',
+    createdAtMs: input.draft.createdAtMs,
+    source: input.draft.source,
+    snapshot: input.draft.snapshot,
   };
-  return { ...state, stickies: [...state.stickies, sticky] };
+  return { ...state, materials: [...state.materials, material] };
+}
+
+export function updateMaterialTitleInSidecar(
+  state: PlanCanvasSidecarState,
+  materialId: string,
+  title: string,
+): PlanCanvasSidecarState {
+  const trimmed = title.trim();
+  if (!trimmed) return state;
+  return {
+    ...state,
+    materials: state.materials.map((m) => (m.id === materialId ? { ...m, title: trimmed } : m)),
+  };
 }
 
 export function addStrokeInSidecar(
@@ -222,27 +228,122 @@ export function addStrokeInSidecar(
   return { ...state, strokes: [...state.strokes, stroke] };
 }
 
+export function addAnnotationInSidecar(
+  state: PlanCanvasSidecarState,
+  annotation: CanvasAnnotationRegion,
+): PlanCanvasSidecarState {
+  return { ...state, annotations: [...(state.annotations ?? []), annotation] };
+}
+
+export interface AnnotationPatch {
+  readonly x?: number | undefined;
+  readonly y?: number | undefined;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly color?: string | undefined;
+  readonly label?: string | undefined;
+}
+
+export function updateAnnotationInSidecar(
+  state: PlanCanvasSidecarState,
+  annotationId: string,
+  patch: AnnotationPatch,
+): PlanCanvasSidecarState {
+  const list = state.annotations ?? [];
+  let changed = false;
+  const next = list.map((item) => {
+    if (item.id !== annotationId) return item;
+    changed = true;
+    const updated: CanvasAnnotationRegion = {
+      id: item.id,
+      x: patch.x !== undefined ? Math.round(patch.x) : item.x,
+      y: patch.y !== undefined ? Math.round(patch.y) : item.y,
+      width: patch.width !== undefined ? Math.max(1, Math.round(patch.width)) : item.width,
+      height: patch.height !== undefined ? Math.max(1, Math.round(patch.height)) : item.height,
+      color: patch.color?.trim() ? patch.color : item.color,
+      ...('label' in patch
+        ? patch.label !== undefined
+          ? { label: patch.label }
+          : {}
+        : item.label !== undefined
+          ? { label: item.label }
+          : {}),
+    };
+    return updated;
+  });
+  return changed ? { ...state, annotations: next } : state;
+}
+
 export function deleteSidecarItems(
   state: PlanCanvasSidecarState,
   ids: readonly string[],
 ): PlanCanvasSidecarState {
   const idSet = new Set(ids);
-  const stickies = state.stickies.filter((s) => !idSet.has(s.id));
+  const materials = state.materials.filter((m) => !idSet.has(m.id));
   const strokes = state.strokes.filter((st) => !idSet.has(st.id));
-  return { ...state, stickies, strokes };
+  const annotations = state.annotations?.filter((a) => !idSet.has(a.id));
+  return {
+    ...state,
+    materials,
+    strokes,
+    ...(annotations !== undefined ? { annotations } : {}),
+  };
+}
+
+export function getMaterialKindLabel(kind: CanvasMaterialNode['source']['kind']): string {
+  if (kind === 'turn') return '轮次结论';
+  if (kind === 'artifact') return '产物文件';
+  return '代码改动';
+}
+
+export function formatMaterialSnapshotSummary(material: CanvasMaterialNode, maxChars = 240): string {
+  const clip = (raw: string): string => {
+    const s = raw.trim();
+    if (s.length <= maxChars) return s;
+    return `${s.slice(0, maxChars)}…`;
+  };
+
+  if (material.snapshot.kind === 'turn') {
+    const reply = material.snapshot.assistantText.trim();
+    if (reply) return clip(reply);
+    const prompt = material.snapshot.userPrompt.trim();
+    return prompt ? clip(`提问：${prompt}`) : '（空轮次快照）';
+  }
+
+  if (material.snapshot.kind === 'artifact') {
+    if (material.snapshot.binary) {
+      const mime = material.source.kind === 'artifact' ? material.source.mime : 'application/octet-stream';
+      const size = material.source.kind === 'artifact' ? material.source.size : 0;
+      return `二进制产物（${mime}，${size} B）`;
+    }
+    return material.snapshot.text?.trim() ? clip(material.snapshot.text) : '（空文件快照）';
+  }
+
+  // diff
+  const { files, totalInsertions, totalDeletions, patch } = material.snapshot;
+  const header = `${files.length} 个文件（+${totalInsertions} / -${totalDeletions}）`;
+  if (patch?.trim()) {
+    return `${header}\n${clip(patch)}`;
+  }
+  const fileList = files
+    .slice(0, 4)
+    .map((f) => f.path)
+    .join('、');
+  return fileList ? `${header}：${fileList}` : header;
 }
 
 export function buildAssistantBriefFromSelection(input: {
-  readonly selectedStickies: readonly CanvasStickyNote[];
+  readonly selectedMaterials: readonly CanvasMaterialNode[];
   readonly selectedNodes: readonly PlanNode[];
 }): string {
   const lines: string[] = ['请基于以下我在规划黑板上多选的内容，帮我拆解为待拍板的草稿预览分支：'];
-  if (input.selectedStickies.length > 0) {
-    lines.push('\n### 黑板便签与想法');
-    for (const s of input.selectedStickies) {
-      const title = getStickyDisplayTitle(s);
-      const prefix = title ? `[${title}] ` : '';
-      lines.push(`- ${prefix}${s.text.replace(/\n+/g, ' ')}`);
+  if (input.selectedMaterials.length > 0) {
+    lines.push('\n### 固定版本素材');
+    for (const m of input.selectedMaterials) {
+      const kindLabel = getMaterialKindLabel(m.source.kind);
+      const summary = formatMaterialSnapshotSummary(m, 320).replace(/\n+/g, ' ');
+      const hashTag = m.source.snapshotHash.slice(0, 8);
+      lines.push(`- [${kindLabel} · ${m.title} #${hashTag}] ${summary}`);
     }
   }
   if (input.selectedNodes.length > 0) {

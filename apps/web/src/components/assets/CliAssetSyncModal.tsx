@@ -275,7 +275,7 @@ export function CliAssetSyncModal({
         <div className="modal-footer">
           {step === 'diff' ? (
             <button type="button" disabled={busy} onClick={() => setStep('config')}>
-              ← 返回调整
+              返回调整
             </button>
           ) : (
             <span className="muted">按各引擎真实路径生成 Unified Diff</span>
@@ -292,7 +292,7 @@ export function CliAssetSyncModal({
                 disabled={busy || engines.length === 0 || pickedKeys.length === 0}
                 onClick={() => void handlePreview()}
               >
-                {busy ? '生成 Diff…' : '下一步：预览 Diff →'}
+                {busy ? '生成 Diff…' : '下一步：预览 Diff'}
               </button>
             ) : (
               <button

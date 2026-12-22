@@ -744,7 +744,17 @@ it('[WEB-N05] keeps drafts in the launcher, routes direct links and restores the
     await el('home-mode-chat').click();
     await el('home-chat-agent-select').waitFor();
     await el('home-mode-launch').click();
+    expect(await el('home-launch-worktype-select').count()).toBe(0);
     await el('quick-chat-input').fill('保留蓝图目标');
+    await el('home-new-plan-btn').click();
+    await el('home-new-plan-modal').waitFor();
+    expect(await el('home-new-plan-title-input').inputValue()).toBe('保留蓝图目标');
+    expect(await el('home-new-plan-worktype-select').count()).toBe(0);
+    await el('home-new-plan-modal').getByRole('button', { name: '取消' }).click();
+    await el('home-new-plan-modal').waitFor({ state: 'hidden' });
+    if ((await el('home-view-all-btn').count()) > 0) {
+      expect(await el('home-view-all-btn').first().textContent()).not.toContain('→');
+    }
     await el('home-mode-work').click();
     expect(await el('launch-work-goal-input').inputValue()).toBe('保留蓝图目标');
     await page.keyboard.press('Escape');

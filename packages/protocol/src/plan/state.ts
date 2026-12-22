@@ -91,7 +91,7 @@ export type PlanNodeKind =
 
 export interface PlanNodeSourceRefs {
   readonly nodeIds: readonly PlanNodeId[];
-  readonly stickyIds: readonly string[];
+  readonly materialIds: readonly string[];
 }
 
 export type PlanNodeExecutionMode = 'inherit' | 'target_direct';

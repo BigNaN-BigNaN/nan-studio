@@ -1,11 +1,23 @@
-import type {
-  AnyCommand,
-  CanvasInkStroke,
-  CanvasWorkBoxOverride,
-  ConfigKind,
-  FederatedCommand,
-  PlanCanvasSidecarState,
-  WsClientFrame,
+import {
+  type AnyCommand,
+  asLeaseId,
+  asPlanNodeId,
+  asRunId,
+  asTurnId,
+  asWorkId,
+  asWorkspaceId,
+  type CanvasAnnotationRegion,
+  type CanvasInkStroke,
+  type CanvasMaterialSnapshot,
+  type CanvasMaterialSource,
+  type CanvasWorkBoxOverride,
+  type ConfigKind,
+  type DiffSide,
+  type DiffSummaryFile,
+  type ExtractMaterialRequest,
+  type FederatedCommand,
+  type PlanCanvasSidecarState,
+  type WsClientFrame,
 } from '@nan-studio/protocol';
 import { z } from 'zod';
 
@@ -343,18 +355,283 @@ export const cliAssetImportBodySchema = z
   })
   .readonly();
 
-export const canvasStickyNoteSchema = z
+const diffSideSchema: z.ZodType<DiffSide> = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('commit'), sha: z.string().min(1) }),
+  z.object({ kind: z.literal('tree'), sha: z.string().min(1) }),
+  z.object({ kind: z.literal('worktree'), cwd: z.string().min(1) }),
+]);
+
+const diffSummaryFileSchema = z
   .object({
-    id: z.string().min(1),
+    path: z.string().min(1),
+    status: z.enum(['added', 'modified', 'deleted', 'renamed', 'copied', 'unknown']),
+    oldPath: z.string().min(1).optional(),
+    insertions: z.number().int().nonnegative(),
+    deletions: z.number().int().nonnegative(),
+    binary: z.boolean(),
+  })
+  .readonly()
+  .transform(
+    (v): DiffSummaryFile => ({
+      path: v.path,
+      status: v.status,
+      ...(v.oldPath !== undefined ? { oldPath: v.oldPath } : {}),
+      insertions: v.insertions,
+      deletions: v.deletions,
+      binary: v.binary,
+    }),
+  );
+
+const snapshotHashSchema = z.string().regex(/^[a-f0-9]{16,128}$/i, 'Invalid snapshotHash');
+
+export const canvasMaterialSourceSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('turn'),
+      runId: z.string().min(1),
+      turnId: z.string().min(1),
+      turnIndex: z.number().int().nonnegative(),
+      planNodeId: z.string().min(1).optional(),
+      model: z.string().min(1).optional(),
+      snapshotHash: snapshotHashSchema,
+    }),
+    z.object({
+      kind: z.literal('artifact'),
+      sha256: z.string().min(1),
+      size: z.number().int().nonnegative(),
+      mime: z.string().min(1),
+      path: z.string().min(1).optional(),
+      workspaceId: z.string().min(1).optional(),
+      workId: z.string().min(1).optional(),
+      leaseId: z.string().min(1).optional(),
+      planNodeId: z.string().min(1).optional(),
+      blobRef: blobRefSchema.optional(),
+      snapshotHash: snapshotHashSchema,
+    }),
+    z.object({
+      kind: z.literal('diff'),
+      relPath: z.string().min(1),
+      leftLabel: z.string().min(1),
+      rightLabel: z.string().min(1),
+      filePath: z.string().min(1).optional(),
+      workspaceId: z.string().min(1).optional(),
+      workId: z.string().min(1).optional(),
+      leaseId: z.string().min(1).optional(),
+      planNodeId: z.string().min(1).optional(),
+      snapshotHash: snapshotHashSchema,
+    }),
+  ])
+  .transform((v): CanvasMaterialSource => {
+    switch (v.kind) {
+      case 'turn':
+        return {
+          kind: 'turn',
+          runId: asRunId(v.runId),
+          turnId: asTurnId(v.turnId),
+          turnIndex: v.turnIndex,
+          ...(v.planNodeId !== undefined ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+          ...(v.model !== undefined ? { model: v.model } : {}),
+          snapshotHash: v.snapshotHash,
+        };
+      case 'artifact':
+        return {
+          kind: 'artifact',
+          sha256: v.sha256,
+          size: v.size,
+          mime: v.mime,
+          ...(v.path !== undefined ? { path: v.path } : {}),
+          ...(v.workspaceId !== undefined ? { workspaceId: asWorkspaceId(v.workspaceId) } : {}),
+          ...(v.workId !== undefined ? { workId: asWorkId(v.workId) } : {}),
+          ...(v.leaseId !== undefined ? { leaseId: asLeaseId(v.leaseId) } : {}),
+          ...(v.planNodeId !== undefined ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+          ...(v.blobRef !== undefined ? { blobRef: v.blobRef } : {}),
+          snapshotHash: v.snapshotHash,
+        };
+      case 'diff':
+        return {
+          kind: 'diff',
+          relPath: v.relPath,
+          leftLabel: v.leftLabel,
+          rightLabel: v.rightLabel,
+          ...(v.filePath !== undefined ? { filePath: v.filePath } : {}),
+          ...(v.workspaceId !== undefined ? { workspaceId: asWorkspaceId(v.workspaceId) } : {}),
+          ...(v.workId !== undefined ? { workId: asWorkId(v.workId) } : {}),
+          ...(v.leaseId !== undefined ? { leaseId: asLeaseId(v.leaseId) } : {}),
+          ...(v.planNodeId !== undefined ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+          snapshotHash: v.snapshotHash,
+        };
+    }
+  });
+
+export const canvasMaterialSnapshotSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('turn'),
+      userPrompt: z.string(),
+      assistantText: z.string(),
+      partCount: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+    }),
+    z.object({
+      kind: z.literal('artifact'),
+      text: z.string().optional(),
+      binary: z.boolean(),
+      truncated: z.boolean(),
+    }),
+    z.object({
+      kind: z.literal('diff'),
+      files: z.array(diffSummaryFileSchema).readonly(),
+      patch: z.string().optional(),
+      totalInsertions: z.number().int().nonnegative(),
+      totalDeletions: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+    }),
+  ])
+  .transform((v): CanvasMaterialSnapshot => {
+    switch (v.kind) {
+      case 'turn':
+        return v;
+      case 'artifact':
+        return {
+          kind: 'artifact',
+          ...(v.text !== undefined ? { text: v.text } : {}),
+          binary: v.binary,
+          truncated: v.truncated,
+        };
+      case 'diff':
+        return {
+          kind: 'diff',
+          files: v.files,
+          ...(v.patch !== undefined ? { patch: v.patch } : {}),
+          totalInsertions: v.totalInsertions,
+          totalDeletions: v.totalDeletions,
+          truncated: v.truncated,
+        };
+    }
+  });
+
+export const canvasMaterialNodeSchema = z
+  .object({
+    id: z.string().trim().min(1),
     x: z.number().finite(),
     y: z.number().finite(),
     width: z.number().finite().nonnegative(),
     height: z.number().finite().nonnegative(),
-    color: z.enum(['yellow', 'mint', 'coral']),
-    tag: z.string(),
-    text: z.string(),
+    title: z.string().trim().min(1),
+    createdAtMs: z.number().finite().nonnegative(),
+    source: canvasMaterialSourceSchema,
+    snapshot: canvasMaterialSnapshotSchema,
   })
-  .readonly();
+  .readonly()
+  .superRefine((node, ctx) => {
+    if (node.source.kind !== node.snapshot.kind) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Material source.kind "${node.source.kind}" must match snapshot.kind "${node.snapshot.kind}"`,
+        path: ['snapshot', 'kind'],
+      });
+    }
+  });
+
+export const extractMaterialRequestSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('turn'),
+      runId: z.string().min(1),
+      turnId: z.string().min(1),
+      planNodeId: z.string().min(1).optional(),
+      title: z.string().optional(),
+      maxChars: z.number().int().positive().optional(),
+    }),
+    z.object({
+      kind: z.literal('artifact'),
+      sha256: z.string().min(1).optional(),
+      workspaceId: z.string().min(1).optional(),
+      workId: z.string().min(1).optional(),
+      leaseId: z.string().min(1).optional(),
+      path: z.string().min(1).optional(),
+      planNodeId: z.string().min(1).optional(),
+      title: z.string().optional(),
+      maxBytes: z.number().int().positive().optional(),
+    }),
+    z.object({
+      kind: z.literal('diff'),
+      workId: z.string().min(1).optional(),
+      leaseId: z.string().min(1).optional(),
+      workspaceId: z.string().min(1).optional(),
+      path: z.string().min(1).optional(),
+      relPath: z.string().min(1).optional(),
+      left: diffSideSchema.optional(),
+      right: diffSideSchema.optional(),
+      planNodeId: z.string().min(1).optional(),
+      title: z.string().optional(),
+      maxBytes: z.number().int().positive().optional(),
+    }),
+  ])
+  .superRefine((req, ctx) => {
+    if (req.kind === 'artifact') {
+      const hasSha = req.sha256 !== undefined;
+      const hasFile =
+        req.path !== undefined &&
+        (req.leaseId !== undefined || req.workId !== undefined || req.workspaceId !== undefined);
+      if (!hasSha && !hasFile) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Artifact extraction requires sha256 or (path with leaseId/workId/workspaceId)',
+        });
+      }
+    } else if (req.kind === 'diff') {
+      const hasTarget =
+        req.leaseId !== undefined ||
+        req.workId !== undefined ||
+        (req.workspaceId !== undefined && req.left !== undefined && req.right !== undefined);
+      if (!hasTarget) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Diff extraction requires leaseId, workId, or (workspaceId + left + right)',
+        });
+      }
+    }
+  })
+  .transform((v): ExtractMaterialRequest => {
+    switch (v.kind) {
+      case 'turn':
+        return {
+          kind: 'turn',
+          runId: asRunId(v.runId),
+          turnId: asTurnId(v.turnId),
+          ...(v.planNodeId !== undefined ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+          ...(v.title !== undefined ? { title: v.title } : {}),
+          ...(v.maxChars !== undefined ? { maxChars: v.maxChars } : {}),
+        };
+      case 'artifact':
+        return {
+          kind: 'artifact',
+          ...(v.sha256 !== undefined ? { sha256: v.sha256 } : {}),
+          ...(v.workspaceId !== undefined ? { workspaceId: asWorkspaceId(v.workspaceId) } : {}),
+          ...(v.workId !== undefined ? { workId: asWorkId(v.workId) } : {}),
+          ...(v.leaseId !== undefined ? { leaseId: asLeaseId(v.leaseId) } : {}),
+          ...(v.path !== undefined ? { path: v.path } : {}),
+          ...(v.planNodeId !== undefined ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+          ...(v.title !== undefined ? { title: v.title } : {}),
+          ...(v.maxBytes !== undefined ? { maxBytes: v.maxBytes } : {}),
+        };
+      case 'diff':
+        return {
+          kind: 'diff',
+          ...(v.workId !== undefined ? { workId: asWorkId(v.workId) } : {}),
+          ...(v.leaseId !== undefined ? { leaseId: asLeaseId(v.leaseId) } : {}),
+          ...(v.workspaceId !== undefined ? { workspaceId: asWorkspaceId(v.workspaceId) } : {}),
+          ...(v.path !== undefined ? { path: v.path } : {}),
+          ...(v.relPath !== undefined ? { relPath: v.relPath } : {}),
+          ...(v.left !== undefined ? { left: v.left } : {}),
+          ...(v.right !== undefined ? { right: v.right } : {}),
+          ...(v.planNodeId !== undefined ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+          ...(v.title !== undefined ? { title: v.title } : {}),
+          ...(v.maxBytes !== undefined ? { maxBytes: v.maxBytes } : {}),
+        };
+    }
+  });
 
 export const canvasInkStrokeSchema = z
   .discriminatedUnion('ownerType', [
@@ -408,14 +685,47 @@ export const canvasWorkBoxOverrideSchema = z
     }),
   );
 
+export const canvasAnnotationRegionSchema = z
+  .object({
+    id: z.string().trim().min(1),
+    x: z.number().finite(),
+    y: z.number().finite(),
+    width: z.number().finite().positive(),
+    height: z.number().finite().positive(),
+    color: z.string().trim().min(1),
+    label: z.string().optional(),
+  })
+  .readonly()
+  .transform(
+    (v): CanvasAnnotationRegion => ({
+      id: v.id,
+      x: v.x,
+      y: v.y,
+      width: v.width,
+      height: v.height,
+      color: v.color,
+      ...(v.label !== undefined ? { label: v.label } : {}),
+    }),
+  );
+
 export const planCanvasSidecarStateSchema = z
   .object({
     schemaVersion: z.literal(1),
-    stickies: z.array(canvasStickyNoteSchema).readonly(),
+    materials: z.array(canvasMaterialNodeSchema).readonly(),
     strokes: z.array(canvasInkStrokeSchema).readonly(),
     workOverrides: z.record(z.string().min(1), canvasWorkBoxOverrideSchema).readonly(),
+    annotations: z.array(canvasAnnotationRegionSchema).readonly().optional(),
   })
-  .readonly();
+  .readonly()
+  .transform(
+    (v): PlanCanvasSidecarState => ({
+      schemaVersion: v.schemaVersion,
+      materials: v.materials,
+      strokes: v.strokes,
+      workOverrides: v.workOverrides,
+      ...(v.annotations !== undefined ? { annotations: v.annotations } : {}),
+    }),
+  );
 
 export const externalLockAcquireBodySchema = z
   .object({
@@ -457,3 +767,4 @@ assertTypeEqual<Equal<z.infer<typeof configKindSchema>, ConfigKind>>();
 assertTypeEqual<Equal<z.infer<typeof blobRefSchema>, import('@nan-studio/protocol').BlobRef>>();
 assertTypeEqual<Equal<z.infer<typeof jsonValueSchema>, import('@nan-studio/protocol').JsonValue>>();
 assertTypeEqual<Equal<z.infer<typeof planCanvasSidecarStateSchema>, PlanCanvasSidecarState>>();
+assertTypeEqual<Equal<z.infer<typeof extractMaterialRequestSchema>, ExtractMaterialRequest>>();

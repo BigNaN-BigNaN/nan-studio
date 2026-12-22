@@ -1,0 +1,124 @@
+import { createEmptyCanvasSidecar } from '@nan-studio/protocol';
+import { describe, expect, it } from 'vitest';
+import {
+  ANNOTATION_PALETTE,
+  computeAnnotationWrapRect,
+  createAnnotationRegion,
+  DEFAULT_ANNOTATION_COLOR,
+  formatAnnotationLabel,
+  MIN_ANNOTATION_HEIGHT,
+  MIN_ANNOTATION_WIDTH,
+  parseAnnotationLabel,
+  resizeAnnotationRect,
+} from './canvasAnnotationModel.js';
+import {
+  addAnnotationInSidecar,
+  addMaterialInSidecar,
+  deleteSidecarItems,
+  updateAnnotationInSidecar,
+} from './canvasSidecarStore.js';
+
+describe('canvasAnnotationModel [PLAN-B13]', () => {
+  it('encodes and decodes title + optional description in protocol label cleanly', () => {
+    expect(parseAnnotationLabel(undefined)).toEqual({ title: '', description: '' });
+    expect(parseAnnotationLabel('核心模块')).toEqual({ title: '核心模块', description: '' });
+    expect(parseAnnotationLabel('核心模块\n第一行说明\n第二行说明')).toEqual({
+      title: '核心模块',
+      description: '第一行说明\n第二行说明',
+    });
+
+    expect(formatAnnotationLabel('  ', '  ')).toBeUndefined();
+    expect(formatAnnotationLabel('核心模块', '   ')).toBe('核心模块');
+    expect(formatAnnotationLabel('核心模块\n换行', '补充说明')).toBe('核心模块 换行\n补充说明');
+    expect(formatAnnotationLabel('', '仅有描述')).toBe('\n仅有描述');
+  });
+
+  it('computes enclosing wrap rect with padding and minimum size guarantees', () => {
+    const wrapped = computeAnnotationWrapRect([
+      { x: 100, y: 120, width: 280, height: 140 },
+      { x: 440, y: 200, width: 260, height: 160 },
+    ]);
+    expect(wrapped).toEqual({
+      x: 72,
+      y: 68,
+      width: 656,
+      height: 320,
+    });
+
+    const tinyWrapped = computeAnnotationWrapRect([{ x: 0, y: 0, width: 40, height: 20 }]);
+    expect(tinyWrapped.width).toBeGreaterThanOrEqual(MIN_ANNOTATION_WIDTH);
+    expect(tinyWrapped.height).toBeGreaterThanOrEqual(MIN_ANNOTATION_HEIGHT);
+  });
+
+  it('resizes from all handles while clamping to minimum dimensions without drifting opposite edge', () => {
+    const initial = { x: 100, y: 100, width: 300, height: 200 };
+
+    // Dragging NW inward past minimum stops at right/bottom anchor
+    const nwClamped = resizeAnnotationRect(initial, 'nw', 250, 180);
+    expect(nwClamped).toEqual({
+      x: 100 + 300 - MIN_ANNOTATION_WIDTH,
+      y: 100 + 200 - MIN_ANNOTATION_HEIGHT,
+      width: MIN_ANNOTATION_WIDTH,
+      height: MIN_ANNOTATION_HEIGHT,
+    });
+
+    // Dragging SE outward expands width/height while keeping x/y
+    const seExpanded = resizeAnnotationRect(initial, 'se', 50, 40);
+    expect(seExpanded).toEqual({ x: 100, y: 100, width: 350, height: 240 });
+  });
+
+  it('adds, updates, recolors, and deletes only annotation region in sidecar without touching other items', () => {
+    let state = createEmptyCanvasSidecar();
+    state = addMaterialInSidecar(state, {
+      id: 'mat-1',
+      x: 120,
+      y: 140,
+      draft: {
+        title: '保留素材',
+        createdAtMs: 1700000000000,
+        source: {
+          kind: 'artifact',
+          sha256: 'a'.repeat(64),
+          size: 12,
+          mime: 'text/plain',
+          snapshotHash: '0123456789abcdef',
+        },
+        snapshot: { kind: 'artifact', text: 'hello', binary: false, truncated: false },
+      },
+    });
+
+    const region = createAnnotationRegion({
+      id: 'anno-1',
+      x: 80,
+      y: 80,
+      label: formatAnnotationLabel('分组标题', '分组说明'),
+    });
+    expect(region.color).toBe(DEFAULT_ANNOTATION_COLOR);
+
+    state = addAnnotationInSidecar(state, region);
+    expect(state.annotations).toHaveLength(1);
+
+    const nextColor = ANNOTATION_PALETTE[2]!.value;
+    state = updateAnnotationInSidecar(state, 'anno-1', {
+      x: 110,
+      width: 420,
+      color: nextColor,
+      label: formatAnnotationLabel('新标题', ''),
+    });
+    expect(state.annotations?.[0]).toEqual({
+      id: 'anno-1',
+      x: 110,
+      y: 80,
+      width: 420,
+      height: 240,
+      color: nextColor,
+      label: '新标题',
+    });
+
+    // Deleting only the annotation box leaves materials untouched
+    const afterDelete = deleteSidecarItems(state, ['anno-1']);
+    expect(afterDelete.annotations).toHaveLength(0);
+    expect(afterDelete.materials).toHaveLength(1);
+    expect(afterDelete.materials[0]?.id).toBe('mat-1');
+  });
+});

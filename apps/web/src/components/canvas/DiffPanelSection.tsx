@@ -1,5 +1,6 @@
 import type {
   DecisionChainItem,
+  ExtractMaterialRequest,
   LeaseId,
   LeaseSummary,
   WorkId,
@@ -30,6 +31,7 @@ export interface DiffPanelSectionProps {
   readonly decisionChain: readonly DecisionChainItem[];
   readonly onDecisionMade?: () => void;
   readonly onLeaseMounted?: (leaseId: LeaseId) => void;
+  readonly onExtractDiffMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
 }
 
 export function DiffPanelSection({
@@ -40,6 +42,7 @@ export function DiffPanelSection({
   decisionChain,
   onDecisionMade,
   onLeaseMounted,
+  onExtractDiffMaterial,
 }: DiffPanelSectionProps) {
   const { dispatch } = useStudio();
   const [rejectReason, setRejectReason] = useState('');
@@ -63,7 +66,11 @@ export function DiffPanelSection({
         />
       )}
 
-      <BranchDiffView work={work} lease={lease} />
+      <BranchDiffView
+        work={work}
+        lease={lease}
+        {...(onExtractDiffMaterial ? { onExtractDiffMaterial } : {})}
+      />
 
       <div className="card-subtle col" data-testid="decision-chain">
         <strong>决策链 ({decisionChain.length})</strong>

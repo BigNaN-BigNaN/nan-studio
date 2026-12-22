@@ -295,7 +295,7 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
                     data-testid="plan-settings-goto-ws-settings"
                     onClick={() => openWorkspaceSettings(boundWs.id)}
                   >
-                    前往工作区设置 →
+                    前往工作区设置
                   </button>
                 )}
               </div>

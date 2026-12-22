@@ -35,6 +35,8 @@ import type {
   ExternalLockAcquireResult,
   ExternalLockHeartbeatRequest,
   ExternalLockReleaseRequest,
+  ExtractedMaterialDraft,
+  ExtractMaterialRequest,
   FederatedCommand,
   FederatedNode,
   FederatedNodeId,
@@ -504,6 +506,15 @@ export class RemoteStudioClient implements ExtendedStudioClient {
   ): Promise<CommandResult<PlanCanvasSidecarState>> {
     return this.requestJson('PUT', `/api/plans/${encodeURIComponent(planId)}/canvas-sidecar`, {
       json: state,
+    });
+  }
+
+  extractPlanMaterial(
+    planId: PlanId,
+    req: ExtractMaterialRequest,
+  ): Promise<CommandResult<ExtractedMaterialDraft>> {
+    return this.requestJson('POST', `/api/plans/${encodeURIComponent(planId)}/materials/extract`, {
+      json: req,
     });
   }
 

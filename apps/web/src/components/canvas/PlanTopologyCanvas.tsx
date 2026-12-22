@@ -1,6 +1,10 @@
 import type {
+  ActiveTimingState,
   AgentCatalogEntry,
+  CanvasAnnotationRegion,
+  CanvasMaterialNode,
   CanvasRect,
+  ExtractedMaterialDraft,
   FlowCatalogEntry,
   FlowEdge,
   FlowNode,
@@ -50,11 +54,16 @@ import {
   useRef,
   useState,
 } from 'react';
+import { formatActiveDuration, resolveEffectiveActiveDurationMs } from '../../studio/usageFormatters.js';
 import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
+import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
+import { computeAnnotationWrapRect, createAnnotationRegion } from './canvasAnnotationModel.js';
 import {
-  addStickyInSidecar,
+  type AnnotationPatch,
+  addAnnotationInSidecar,
+  addMaterialInSidecar,
   buildAssistantBriefFromSelection,
   deleteSidecarItems,
   loadCanvasSidecar,
@@ -62,15 +71,18 @@ import {
   type PlanCanvasSidecarClient,
   saveCanvasSidecar,
   savePlanCanvasSidecarToServer,
+  updateAnnotationInSidecar,
+  updateMaterialTitleInSidecar,
 } from './canvasSidecarStore.js';
 import {
+  buildNodeSecondLineMeta,
   canvasContent,
-  canvasUsage,
   computePlanEdgeFlowState,
   estimatePlanNodeDefaultSize,
   findNonOverlapPositionForNewItem,
   isCanvasNodeDraggable,
   isValidMeasuredNodeBox,
+  type NodeSecondLineMeta,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
   resolvePlanNodeRectSize,
@@ -90,7 +102,7 @@ import {
   SUBFLOW_ELK_OPTIONS,
   translateEdgeRoute,
 } from './elkOrthogonalLayout.js';
-import { PlanStickyRfNode, type StickyRfNodeData } from './PlanBlackboardNodes.js';
+import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import {
   buildCompactStageFlow,
@@ -156,7 +168,7 @@ export interface PlanTopologyCanvasProps {
   ) => void;
   readonly onDeriveFromSelection?: (
     selectedNodes: readonly PlanNode[],
-    selectedStickies: readonly PlanCanvasSidecarState['stickies'][number][],
+    selectedMaterials: readonly CanvasMaterialNode[],
     anchorClient: { readonly x: number; readonly y: number },
   ) => void;
   readonly onMergeSelectedBranches?: (
@@ -167,16 +179,21 @@ export interface PlanTopologyCanvasProps {
   readonly canvasActionsRef?: MutableRefObject<{
     readonly layout: () => void;
     readonly fitView: () => void;
-    readonly addStickyAtClient?: (clientX?: number, clientY?: number) => void;
+    readonly addExtractedMaterial?: (
+      draft: ExtractedMaterialDraft,
+      anchorClient?: { readonly x: number; readonly y: number },
+    ) => CanvasMaterialNode | null;
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
+    readonly createAnnotationAt?: (clientPos: { readonly x: number; readonly y: number }) => void;
+    readonly updateAnnotationById?: (annotationId: string, patch: AnnotationPatch) => void;
     readonly flowPositionFromClient?: (
       clientX: number,
       clientY: number,
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
-    readonly getStickyById?: (stickyId: string) => PlanCanvasSidecarState['stickies'][number] | undefined;
+    readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
       readonly x: number;
       readonly y: number;
@@ -451,7 +468,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly onSubflowHeaderHeightChange?: (nodeId: string, height: number) => void;
   readonly subflowNodeCount: number;
   readonly isBlueprintPreview: boolean;
-  readonly usageLabel: string;
+  readonly secondLineMeta?: NodeSecondLineMeta;
   readonly isChecked: boolean;
   readonly isMultiSelectActive?: boolean;
   readonly compactStageFlow?: CompactStageFlowModel | null;
@@ -490,7 +507,7 @@ interface SubflowRfNodeData extends Record<string, unknown> {
   readonly attempt?: number;
   readonly hasMergeTail?: boolean;
   readonly agentLabel: string;
-  readonly usageLabel: string;
+  readonly secondLineMeta?: NodeSecondLineMeta;
   readonly rejectTargets: readonly SubflowNodeLike[];
   readonly onApproveSubGate?: (workId: WorkId, nodeId: string, attempt: number) => void | Promise<void>;
   readonly onRejectSubGate?: (
@@ -520,7 +537,7 @@ interface SubflowMergeRfNodeData extends Record<string, unknown> {
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
 
-type AnyPlanCanvasNodeData = PlanRfNodeData | SubflowRfNodeData | SubflowMergeRfNodeData | StickyRfNodeData;
+type AnyPlanCanvasNodeData = PlanRfNodeData | SubflowRfNodeData | SubflowMergeRfNodeData | MaterialRfNodeData;
 
 interface PlanRfEdgeData extends Record<string, unknown> {
   readonly route?: EdgeRoute | undefined;
@@ -564,6 +581,56 @@ function CanvasPreview({ text }: { text: string }) {
           {expanded ? '收起' : '展开全文'}
         </button>
       )}
+    </div>
+  );
+}
+
+function CanvasNodeSecondLine({ meta }: { readonly meta: NodeSecondLineMeta }) {
+  const isActivelyRunning = Boolean(meta.timing && meta.timing.activeSegmentStartedAtMs !== null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isActivelyRunning) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => window.clearInterval(id);
+  }, [isActivelyRunning]);
+
+  const durationMs = meta.hasDurationData
+    ? resolveEffectiveActiveDurationMs(
+        {
+          ...(meta.activeDurationMs !== undefined ? { activeDurationMs: meta.activeDurationMs } : {}),
+          ...(meta.timing !== undefined ? { timing: meta.timing } : {}),
+        },
+        isActivelyRunning ? nowMs : Date.now(),
+      )
+    : undefined;
+
+  const durationText =
+    durationMs !== undefined && meta.hasDurationData ? formatActiveDuration(durationMs) : '—';
+
+  return (
+    <div className="canvas-usage mono" data-testid="canvas-node-second-line">
+      <span className="canvas-usage-agent" title={meta.modelTooltip}>
+        {meta.agentAlias}
+      </span>
+      <span className="canvas-usage-sep" aria-hidden="true">
+        {' · '}
+      </span>
+      <span className="canvas-usage-tokens" title={meta.tokenTooltip}>
+        {meta.tokenText}
+      </span>
+      <span className="canvas-usage-sep" aria-hidden="true">
+        {' · '}
+      </span>
+      <span
+        className="canvas-usage-duration"
+        title={meta.hasDurationData ? `有效执行时长 ${durationText}` : '尚无执行时长记录'}
+      >
+        {durationText}
+      </span>
     </div>
   );
 }
@@ -1277,10 +1344,8 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         )}
         {!isCardCollapsed && !isExpanded && (
           <>
-            {(node.kind === 'run' || node.kind === 'work') && (
-              <div className="canvas-usage mono" title={data.usageLabel}>
-                {data.usageLabel}
-              </div>
+            {(node.kind === 'run' || node.kind === 'work') && data.secondLineMeta && (
+              <CanvasNodeSecondLine meta={data.secondLineMeta} />
             )}
             {customBranchTitle && <strong className="plan-planner-goal">{node.title}</strong>}
             {node.kind === 'branch_fork' ? (
@@ -1420,9 +1485,7 @@ function PlanSubflowRfNode({ data, selected }: NodeProps<Node<SubflowRfNodeData>
           <CanvasPreview text={`${innerNode.executor.op} ${JSON.stringify(innerNode.executor.args)}`} />
         ) : (
           <>
-            <div className="canvas-usage mono" title={agentLabel}>
-              {data.usageLabel}
-            </div>
+            {data.secondLineMeta && <CanvasNodeSecondLine meta={data.secondLineMeta} />}
             {nodeState?.status === 'completed' && nodeState.output?.summary && (
               <CanvasPreview text={nodeState.output.summary} />
             )}
@@ -1904,7 +1967,7 @@ const PLAN_NODE_TYPES = {
   planNode: PlanTopologyRfNode,
   subflowNode: PlanSubflowRfNode,
   subflowMergeNode: PlanSubflowMergeRfNode,
-  bbSticky: PlanStickyRfNode,
+  bbMaterial: PlanMaterialRfNode,
 };
 const PLAN_EDGE_TYPES = { orthogonal: PlanOrthogonalEdge };
 
@@ -2047,6 +2110,8 @@ export function PlanTopologyCanvas({
   const [spacePanning, setSpacePanning] = useState(false);
   const [penColor, setPenColor] = useState<string>('#f85149');
   const [selectedSidecarIds, setSelectedSidecarIds] = useState<readonly string[]>([]);
+  const [draftAnnotation, setDraftAnnotation] = useState<CanvasAnnotationRegion | null>(null);
+  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
   const [selectionAnchor, setSelectionAnchor] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -2079,6 +2144,8 @@ export function PlanTopologyCanvas({
     setSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
     sidecarUndoRef.current = [];
     setSelectedSidecarIds([]);
+    setDraftAnnotation(null);
+    setEditingAnnotationId(null);
     if (!planId || !sidecarClient) return undefined;
     let cancelled = false;
     void loadPlanCanvasSidecarFromServer(sidecarClient, planId).then((loaded) => {
@@ -2262,7 +2329,7 @@ export function PlanTopologyCanvas({
     [nodes, showArchived],
   );
   const visibleIds = useMemo(() => new Set<string>(visibleNodes.map((n) => n.id)), [visibleNodes]);
-  const stickyIdSet = useMemo(() => new Set(sidecar.stickies.map((s) => s.id)), [sidecar.stickies]);
+  const materialIdSet = useMemo(() => new Set(sidecar.materials.map((m) => m.id)), [sidecar.materials]);
 
   const execEdges = useMemo(
     () =>
@@ -2274,13 +2341,13 @@ export function PlanTopologyCanvas({
   const renderEdges = useMemo(
     () =>
       buildPlanRenderEdges(visibleNodes, edges, {
-        stickyIds: stickyIdSet,
+        materialIds: materialIdSet,
       }).filter((e) =>
         e.kind === 'source_ref'
-          ? (e.sourceIsSticky ? stickyIdSet.has(e.from) : visibleIds.has(e.from)) && visibleIds.has(e.to)
+          ? (e.sourceIsMaterial ? materialIdSet.has(e.from) : visibleIds.has(e.from)) && visibleIds.has(e.to)
           : visibleIds.has(e.from) && visibleIds.has(e.to),
       ),
-    [visibleNodes, edges, visibleIds, stickyIdSet],
+    [visibleNodes, edges, visibleIds, materialIdSet],
   );
   const outgoingNodeIdSet = useMemo(() => new Set(renderEdges.map((e) => e.from)), [renderEdges]);
 
@@ -2452,28 +2519,9 @@ export function PlanTopologyCanvas({
     [updateSidecar],
   );
 
-  const handleUpdateStickyTitle = useCallback(
-    (stickyId: string, tag: string) => {
-      updateSidecar(
-        (prev) => ({
-          ...prev,
-          stickies: prev.stickies.map((s) => (s.id === stickyId ? { ...s, tag } : s)),
-        }),
-        true,
-      );
-    },
-    [updateSidecar],
-  );
-
-  const handleUpdateStickyText = useCallback(
-    (stickyId: string, text: string) => {
-      updateSidecar(
-        (prev) => ({
-          ...prev,
-          stickies: prev.stickies.map((s) => (s.id === stickyId ? { ...s, text } : s)),
-        }),
-        false,
-      );
+  const handleUpdateMaterialTitle = useCallback(
+    (materialId: string, title: string) => {
+      updateSidecar((prev) => updateMaterialTitleInSidecar(prev, materialId, title), true);
     },
     [updateSidecar],
   );
@@ -2516,36 +2564,35 @@ export function PlanTopologyCanvas({
         }
       }
 
-      const stickyNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
+      const materialNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const planNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const subNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const containerPosById = new Map<string, { readonly x: number; readonly y: number }>();
       const visibleRectsById = new Map<string, CanvasRect>();
       const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
 
-      for (const sticky of sidecar.stickies) {
-        stickyNodesOut.push({
-          id: sticky.id,
-          type: 'bbSticky',
-          position: { x: sticky.x, y: sticky.y },
-          selected: selectedSidecarIds.includes(sticky.id),
+      for (const material of sidecar.materials) {
+        materialNodesOut.push({
+          id: material.id,
+          type: 'bbMaterial',
+          position: { x: material.x, y: material.y },
+          selected: selectedSidecarIds.includes(material.id),
           draggable: isCanvasNodeDraggable(effectiveBbTool),
           zIndex: 5,
           data: {
-            kindTag: 'bbSticky',
-            sticky,
-            isChecked: selectedSidecarIds.includes(sticky.id),
+            kindTag: 'bbMaterial',
+            material,
+            isChecked: selectedSidecarIds.includes(material.id),
             isMultiSelectActive,
-            isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(sticky.id)),
-            onUpdateStickyTitle: handleUpdateStickyTitle,
-            onUpdateStickyText: handleUpdateStickyText,
+            isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(material.id)),
+            onUpdateMaterialTitle: handleUpdateMaterialTitle,
           },
         });
-        visibleRectsById.set(sticky.id, {
-          x: sticky.x,
-          y: sticky.y,
-          width: measuredById.get(sticky.id)?.measured?.width ?? sticky.width,
-          height: measuredById.get(sticky.id)?.measured?.height ?? sticky.height,
+        visibleRectsById.set(material.id, {
+          x: material.x,
+          y: material.y,
+          width: measuredById.get(material.id)?.measured?.width ?? material.width,
+          height: measuredById.get(material.id)?.measured?.height ?? material.height,
         });
       }
 
@@ -2599,6 +2646,52 @@ export function PlanTopologyCanvas({
         }
 
         const linkedRun = node.kind === 'run' && node.runId ? runIndex.byId.get(node.runId) : undefined;
+        let secondLineMeta: NodeSecondLineMeta | undefined;
+        const isNodeTerminal =
+          node.status === 'completed' || node.status === 'failed' || node.status === 'cancelled';
+        if (node.kind === 'run') {
+          const runAgentId =
+            node.agentId ?? (linkedRun?.origin.kind === 'chat' ? linkedRun.origin.agentId : undefined);
+          const runAgent = runAgentId ? agentById.get(runAgentId) : undefined;
+          secondLineMeta = buildNodeSecondLineMeta({
+            agentNames: [runAgent?.config?.name ?? runAgentId],
+            models: [runAgent?.config?.model ?? runAgent?.config?.rawModel ?? runAgent?.config?.modelAlias],
+            runs: linkedRun ? [linkedRun] : [],
+            ...(linkedRun?.timing !== undefined ? { timing: linkedRun.timing } : {}),
+            ...(linkedRun?.activeDurationMs !== undefined
+              ? { activeDurationMs: linkedRun.activeDurationMs }
+              : {}),
+            isTerminal: isNodeTerminal,
+          });
+        } else if (node.kind === 'work') {
+          const workRuns = node.workId ? (runIndex.byWork.get(node.workId) ?? []) : [];
+          const flowEntry = node.flowId
+            ? flows.find((f) => f.id === node.flowId && f.status === 'valid')
+            : undefined;
+          const flowDoc = !workStateForNode && flowEntry ? parseFlowDocumentSafe(flowEntry.rawJson) : null;
+          const flowTaskNodes = workStateForNode ? workStateForNode.plan.nodes : (flowDoc?.nodes ?? []);
+          const workAgentRefs = node.agentId
+            ? [node.agentId]
+            : flowTaskNodes
+                .filter((n) => n.kind === 'task' && n.executor?.kind === 'agent')
+                .map((n) => (n.executor?.kind === 'agent' ? n.executor.agentRef : undefined));
+          const workAgentNames = workAgentRefs.map((ref) =>
+            ref ? (agentById.get(ref)?.config?.name ?? ref) : undefined,
+          );
+          const workModels = workAgentRefs.map((ref) => {
+            if (!ref) return undefined;
+            const frozen = workStateForNode?.definitions.agents[ref];
+            const catalog = agentById.get(ref)?.config;
+            return frozen?.model ?? catalog?.model ?? catalog?.rawModel ?? catalog?.modelAlias;
+          });
+          secondLineMeta = buildNodeSecondLineMeta({
+            agentNames: workAgentNames,
+            models: workModels,
+            runs: workRuns,
+            ...(workStateForNode?.timing !== undefined ? { timing: workStateForNode.timing } : {}),
+            isTerminal: isNodeTerminal,
+          });
+        }
         planNodesOut.push({
           id: node.id,
           type: 'planNode',
@@ -2619,13 +2712,7 @@ export function PlanTopologyCanvas({
             onSubflowHeaderHeightChange: handleSubflowHeaderHeightChange,
             subflowNodeCount: isExpanded && subGraph ? subGraph.nodes.length : 0,
             isBlueprintPreview: isExpanded && Boolean(subGraph?.isBlueprintPreview),
-            usageLabel: canvasUsage(
-              linkedRun
-                ? [linkedRun]
-                : node.kind === 'work' && node.workId
-                  ? (runIndex.byWork.get(node.workId) ?? [])
-                  : [],
-            ),
+            ...(secondLineMeta !== undefined ? { secondLineMeta } : {}),
             isChecked: multiSelectedIds.includes(node.id),
             isMultiSelectActive,
             compactStageFlow,
@@ -2714,7 +2801,7 @@ export function PlanTopologyCanvas({
         nextEdges.push({
           id: isRerouted ? `${re.id}::${mappedSource}->${mappedTarget}` : re.id,
           source: mappedSource,
-          sourceHandle: isSourceRef && re.sourceIsSticky ? 'ref-out' : 'out',
+          sourceHandle: isSourceRef && re.sourceIsMaterial ? 'ref-out' : 'out',
           target: mappedTarget,
           targetHandle: 'in',
           type: 'orthogonal',
@@ -2793,6 +2880,48 @@ export function PlanTopologyCanvas({
           const isSubSelected =
             selectedSubNode?.planNodeId === expandedNode.id && selectedSubNode.nodeId === innerNode.id;
 
+          const subRuns =
+            innerNode.kind === 'task' && innerNode.executor?.kind !== 'sys_op'
+              ? (runIndex.byWork.get(subGraph.workState?.id ?? '') ?? []).filter(
+                  (r) => r.origin.kind === 'work' && r.origin.nodeId === innerNode.id,
+                )
+              : [];
+          let subFallbackTiming: ActiveTimingState | undefined;
+          if (subRuns.length === 0 && rt) {
+            const historyMs = rt.history.reduce(
+              (acc, h) => acc + Math.max(0, h.endedAtMs - h.startedAtMs),
+              0,
+            );
+            if (rt.status === 'running' && !rt.awaitingPermission) {
+              subFallbackTiming = {
+                accumulatedActiveMs: historyMs,
+                activeSegmentStartedAtMs: rt.startedAtMs,
+              };
+            } else if (historyMs > 0) {
+              subFallbackTiming = {
+                accumulatedActiveMs: historyMs,
+                activeSegmentStartedAtMs: null,
+              };
+            }
+          }
+          const subSecondLineMeta =
+            innerNode.kind === 'task' && innerNode.executor?.kind !== 'sys_op'
+              ? buildNodeSecondLineMeta({
+                  agentNames: [agentLabel],
+                  models: [
+                    agentRef
+                      ? (ws?.definitions.agents[agentRef]?.model ??
+                        agentEntry?.config?.model ??
+                        agentEntry?.config?.rawModel ??
+                        agentEntry?.config?.modelAlias)
+                      : undefined,
+                  ],
+                  runs: subRuns,
+                  ...(subFallbackTiming !== undefined ? { timing: subFallbackTiming } : {}),
+                  isTerminal: status === 'completed' || status === 'failed' || status === 'cancelled',
+                })
+              : undefined;
+
           subNodesOut.push({
             id: subNodeRfId(expandedNode.id, innerNode.id),
             type: 'subflowNode',
@@ -2814,11 +2943,7 @@ export function PlanTopologyCanvas({
               ...(rt && rt.attempt > 0 ? { attempt: rt.attempt } : {}),
               ...(includeMergeNode && innerNode.kind === 'end' ? { hasMergeTail: true } : {}),
               agentLabel,
-              usageLabel: canvasUsage(
-                (runIndex.byWork.get(subGraph.workState?.id ?? '') ?? []).filter(
-                  (r) => r.origin.kind === 'work' && r.origin.nodeId === innerNode.id,
-                ),
-              ),
+              ...(subSecondLineMeta !== undefined ? { secondLineMeta: subSecondLineMeta } : {}),
               rejectTargets,
               onApproveSubGate: stableApproveSubGate,
               onRejectSubGate: stableRejectSubGate,
@@ -2926,7 +3051,7 @@ export function PlanTopologyCanvas({
         }
       }
 
-      return { nextNodes: [...planNodesOut, ...stickyNodesOut, ...subNodesOut], nextEdges };
+      return { nextNodes: [...planNodesOut, ...materialNodesOut, ...subNodesOut], nextEdges };
     },
     [
       buildOuterInputs,
@@ -2952,8 +3077,7 @@ export function PlanTopologyCanvas({
       effectiveBbTool,
       handleToggleCardCollapsed,
       handleResizeCard,
-      handleUpdateStickyTitle,
-      handleUpdateStickyText,
+      handleUpdateMaterialTitle,
       mountedWorkIds,
       branchByWorkId,
       allChildWorksCompleted,
@@ -3055,13 +3179,13 @@ export function PlanTopologyCanvas({
             height: Math.max(m?.height ?? 0, gn.defaultHeight ?? 148),
           };
         }
-        const stickyRects: CanvasRect[] = sidecarRef.current.stickies.map((s) => {
-          const m = measuredById.get(s.id);
+        const materialRects: CanvasRect[] = sidecarRef.current.materials.map((m) => {
+          const measured = measuredById.get(m.id);
           return {
-            x: s.x,
-            y: s.y,
-            width: m?.measured?.width ?? s.width,
-            height: m?.measured?.height ?? s.height,
+            x: m.x,
+            y: m.y,
+            width: measured?.measured?.width ?? m.width,
+            height: measured?.measured?.height ?? m.height,
           };
         });
         const finalPositions = reconcilePlanNodePositions({
@@ -3070,7 +3194,7 @@ export function PlanTopologyCanvas({
           prevPositions: positionsRef.current,
           manualPositions: manualPositionsRef.current,
           nodeSizes,
-          stickyRects,
+          materialRects,
           forceReset,
           gap: 48,
         });
@@ -3143,17 +3267,25 @@ export function PlanTopologyCanvas({
       fitView: () => {
         rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 });
       },
-      addStickyAtClient: (clientX?: number, clientY?: number) => {
-        const cx = clientX ?? window.innerWidth * 0.42;
-        const cy = clientY ?? window.innerHeight * 0.42;
+      addExtractedMaterial: (
+        draft: ExtractedMaterialDraft,
+        anchorClient?: { readonly x: number; readonly y: number },
+      ) => {
+        const cx = anchorClient?.x ?? window.innerWidth * 0.42;
+        const cy = anchorClient?.y ?? window.innerHeight * 0.42;
         const pt = rfRef.current?.screenToFlowPosition({ x: cx, y: cy }) ?? { x: 120, y: 120 };
-        const stickyId = `sticky-${Date.now()}`;
+        const materialId = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const prevSidecar = sidecarRef.current;
-        const added = addStickyInSidecar(prevSidecar, { id: stickyId, x: pt.x, y: pt.y });
-        const createdSticky = added.stickies.find((s) => s.id === stickyId);
-        if (!createdSticky) {
+        const added = addMaterialInSidecar(prevSidecar, {
+          id: materialId,
+          x: pt.x,
+          y: pt.y,
+          draft,
+        });
+        const createdMaterial = added.materials.find((m) => m.id === materialId);
+        if (!createdMaterial) {
           updateSidecar(() => added, true);
-          return;
+          return null;
         }
         const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
         const curPos = { ...positionsRef.current, ...manualPositions };
@@ -3181,33 +3313,60 @@ export function PlanTopologyCanvas({
             height: sz.height,
           });
         }
-        for (const s of prevSidecar.stickies) {
-          const m = measuredById.get(s.id);
+        for (const mat of prevSidecar.materials) {
+          const m = measuredById.get(mat.id);
           existingObstacles.push({
-            x: s.x,
-            y: s.y,
-            width: m?.measured?.width ?? s.width,
-            height: m?.measured?.height ?? s.height,
+            x: mat.x,
+            y: mat.y,
+            width: m?.measured?.width ?? mat.width,
+            height: m?.measured?.height ?? mat.height,
           });
         }
         const placed = findNonOverlapPositionForNewItem({
-          id: stickyId,
+          id: materialId,
           desired: {
-            x: createdSticky.x,
-            y: createdSticky.y,
-            width: createdSticky.width,
-            height: createdSticky.height,
+            x: createdMaterial.x,
+            y: createdMaterial.y,
+            width: createdMaterial.width,
+            height: createdMaterial.height,
           },
           existingObstacles,
         });
+        const finalMaterial: CanvasMaterialNode = {
+          ...createdMaterial,
+          x: placed.x,
+          y: placed.y,
+        };
         const nextSidecar: PlanCanvasSidecarState = {
           ...added,
-          stickies: added.stickies.map((s) => (s.id === stickyId ? { ...s, x: placed.x, y: placed.y } : s)),
+          materials: added.materials.map((m) => (m.id === materialId ? finalMaterial : m)),
         };
         updateSidecar(() => nextSidecar, true);
+        return finalMaterial;
       },
       undoBlackboard: handleUndoBlackboard,
       deleteSidecarByIds: (ids: readonly string[]) => handleDeleteSelectedSidecar(ids),
+      createAnnotationAt: (clientPos) => {
+        const flowPos = rfRef.current?.screenToFlowPosition({ x: clientPos.x, y: clientPos.y }) ?? {
+          x: 160,
+          y: 160,
+        };
+        const annoId = `anno-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const region = createAnnotationRegion({
+          id: annoId,
+          x: flowPos.x,
+          y: flowPos.y,
+        });
+        updateSidecar((prev) => addAnnotationInSidecar(prev, region), true);
+        onClearMultiSelection?.();
+        onSelectSubNode?.(null);
+        onSelectNode(null);
+        setSelectedSidecarIds([annoId]);
+        setEditingAnnotationId(annoId);
+      },
+      updateAnnotationById: (annotationId, patch) => {
+        updateSidecar((prev) => updateAnnotationInSidecar(prev, annotationId, patch), true);
+      },
       flowPositionFromClient: (clientX: number, clientY: number) =>
         rfRef.current?.screenToFlowPosition({ x: clientX, y: clientY }) ?? { x: 160, y: 160 },
       screenPosForNodeRight: (nodeId: string) => {
@@ -3220,7 +3379,7 @@ export function PlanTopologyCanvas({
         const screen = rfRef.current?.flowToScreenPosition({ x: pos.x + 280, y: pos.y });
         return screen ?? { x: window.innerWidth * 0.45, y: window.innerHeight * 0.38 };
       },
-      getStickyById: (stickyId: string) => sidecarRef.current.stickies.find((s) => s.id === stickyId),
+      getMaterialById: (materialId: string) => sidecarRef.current.materials.find((m) => m.id === materialId),
       findFreePositionNear: (desired) => {
         const prevSidecar = sidecarRef.current;
         const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
@@ -3244,13 +3403,13 @@ export function PlanTopologyCanvas({
           });
           existingObstacles.push({ x: pos.x, y: pos.y, width: sz.width, height: sz.height });
         }
-        for (const s of prevSidecar.stickies) {
-          const m = measuredById.get(s.id);
+        for (const mat of prevSidecar.materials) {
+          const m = measuredById.get(mat.id);
           existingObstacles.push({
-            x: s.x,
-            y: s.y,
-            width: m?.measured?.width ?? s.width,
-            height: m?.measured?.height ?? s.height,
+            x: mat.x,
+            y: mat.y,
+            width: m?.measured?.width ?? mat.width,
+            height: m?.measured?.height ?? mat.height,
           });
         }
         return findNonOverlapPositionForNewItem({
@@ -3264,7 +3423,7 @@ export function PlanTopologyCanvas({
         const sc = sidecarRef.current;
         const idSet = new Set(ids);
         const brief = buildAssistantBriefFromSelection({
-          selectedStickies: sc.stickies.filter((s) => idSet.has(s.id)),
+          selectedMaterials: sc.materials.filter((m) => idSet.has(m.id)),
           selectedNodes: nodes.filter((n) => idSet.has(n.id)),
         });
         onSendSelectionToAssistant(brief);
@@ -3280,6 +3439,9 @@ export function PlanTopologyCanvas({
     updateSidecar,
     handleUndoBlackboard,
     handleDeleteSelectedSidecar,
+    onClearMultiSelection,
+    onSelectSubNode,
+    onSelectNode,
     onSendSelectionToAssistant,
     nodes,
     visibleNodes,
@@ -3358,7 +3520,7 @@ export function PlanTopologyCanvas({
       const topLevelTargets = targets.filter((n) => !n.id.includes('::sub::'));
       if (topLevelTargets.length === 0) return;
 
-      const stickyUpdates = new Map<string, { x: number; y: number }>();
+      const materialUpdates = new Map<string, { x: number; y: number }>();
       const planPosUpdates: Record<string, { x: number; y: number }> = {};
       let hasPlanUpdates = false;
 
@@ -3367,21 +3529,21 @@ export function PlanTopologyCanvas({
           x: Math.round(target.position.x),
           y: Math.round(target.position.y),
         };
-        if (target.data.kindTag === 'bbSticky') {
-          stickyUpdates.set(target.id, pos);
+        if (target.data.kindTag === 'bbMaterial') {
+          materialUpdates.set(target.id, pos);
         } else {
           planPosUpdates[target.id] = pos;
           hasPlanUpdates = true;
         }
       }
 
-      if (stickyUpdates.size > 0) {
+      if (materialUpdates.size > 0) {
         updateSidecar(
           (sc) => ({
             ...sc,
-            stickies: sc.stickies.map((s) => {
-              const next = stickyUpdates.get(s.id);
-              return next ? { ...s, x: next.x, y: next.y } : s;
+            materials: sc.materials.map((m) => {
+              const next = materialUpdates.get(m.id);
+              return next ? { ...m, x: next.x, y: next.y } : m;
             }),
           }),
           true,
@@ -3529,11 +3691,13 @@ export function PlanTopologyCanvas({
                 onClick={(ev) => {
                   const selSet = new Set<string>(multiSelectedIds);
                   const selectedNodes = nodes.filter((n) => selSet.has(n.id));
-                  const selectedStickies = sidecar.stickies.filter((s) => selectedSidecarIds.includes(s.id));
+                  const selectedMaterials = sidecar.materials.filter((m) =>
+                    selectedSidecarIds.includes(m.id),
+                  );
                   const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
                   onDeriveFromSelection(
                     selectedNodes,
-                    selectedStickies,
+                    selectedMaterials,
                     selectionAnchor ?? {
                       x: Math.round(rect.left),
                       y: Math.round(rect.bottom + 8),
@@ -3585,6 +3749,58 @@ export function PlanTopologyCanvas({
             )}
             <button
               type="button"
+              data-testid="multiselect-wrap-annotation-btn"
+              onClick={() => {
+                const rects: CanvasRect[] = [];
+                const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
+                const curPos = { ...positionsRef.current, ...manualPositions };
+                for (const id of multiSelectedIds) {
+                  const pos = curPos[id];
+                  const planNode = visibleNodes.find((n) => n.id === id);
+                  if (!pos || !planNode) continue;
+                  const m = measuredById.get(id);
+                  const ov = sidecar.workOverrides[id];
+                  const isExp = planNode.kind === 'work' && expandedIdSet.has(id);
+                  const subSnap = isExp ? (activeSubLayoutsById.get(id) ?? null) : null;
+                  const sz = resolvePlanNodeRectSize(planNode, {
+                    isExpanded: isExp,
+                    isCollapsed: Boolean(ov?.collapsed),
+                    subflowSize: subSnap
+                      ? { width: subSnap.containerWidth, height: subSnap.containerHeight }
+                      : null,
+                    overrideWidth: ov?.width,
+                    overrideHeight: ov?.height,
+                    measuredWidth: m?.measured?.width,
+                    measuredHeight: m?.measured?.height,
+                  });
+                  rects.push({ x: pos.x, y: pos.y, width: sz.width, height: sz.height });
+                }
+                for (const id of selectedSidecarIds) {
+                  const mat = sidecar.materials.find((m) => m.id === id);
+                  if (!mat) continue;
+                  const m = measuredById.get(id);
+                  rects.push({
+                    x: mat.x,
+                    y: mat.y,
+                    width: m?.measured?.width ?? mat.width,
+                    height: m?.measured?.height ?? mat.height,
+                  });
+                }
+                if (rects.length === 0) return;
+                const wrapped = computeAnnotationWrapRect(rects);
+                const annoId = `anno-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                const region = createAnnotationRegion({ id: annoId, ...wrapped });
+                updateSidecar((prev) => addAnnotationInSidecar(prev, region), true);
+                onClearMultiSelection?.();
+                onSelectSubNode?.(null);
+                onSelectNode(null);
+                setSelectedSidecarIds([annoId]);
+              }}
+            >
+              用注释区域包裹
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 onClearMultiSelection?.();
                 setSelectedSidecarIds([]);
@@ -3623,7 +3839,7 @@ export function PlanTopologyCanvas({
               const mergeData = node.data;
               onSelectSubNode?.(null);
               onSelectNode(mergeData.planNodeId);
-            } else if (node.data.kindTag === 'bbSticky') {
+            } else if (node.data.kindTag === 'bbMaterial') {
               const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
               if (!additive) {
                 onClearMultiSelection?.();
@@ -3645,7 +3861,7 @@ export function PlanTopologyCanvas({
             if ((ev.target as HTMLElement | null)?.closest('button, input, select, textarea, label')) {
               return;
             }
-            if (node.data.kindTag === 'bbSticky') {
+            if (node.data.kindTag === 'bbMaterial') {
               return;
             }
             if (node.data.kindTag === 'subflowNode') {
@@ -3680,6 +3896,7 @@ export function PlanTopologyCanvas({
             onSelectSubNode?.(null);
             onSelectNode(null);
             setSelectedSidecarIds([]);
+            setEditingAnnotationId(null);
           }}
           nodesDraggable={effectiveBbTool !== 'pen'}
           panOnDrag={effectiveBbTool === 'hand' ? true : [1, 2]}
@@ -3694,7 +3911,28 @@ export function PlanTopologyCanvas({
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={24} size={1.25} color="var(--bg-dot)" />
+          <CanvasAnnotationBackdrop
+            annotations={sidecar.annotations ?? []}
+            draftAnnotation={draftAnnotation}
+            selectedSidecarIds={selectedSidecarIds}
+          />
           <PlanZoomBar />
+          <CanvasAnnotationControls
+            annotations={sidecar.annotations ?? []}
+            draftAnnotation={draftAnnotation}
+            onDraftAnnotationChange={setDraftAnnotation}
+            selectedSidecarIds={selectedSidecarIds}
+            editingAnnotationId={editingAnnotationId}
+            passthrough={effectiveBbTool !== 'select'}
+            onSelectAnnotation={(annotationId) => {
+              onClearMultiSelection?.();
+              onSelectSubNode?.(null);
+              onSelectNode(null);
+              setSelectedSidecarIds([annotationId]);
+            }}
+            onStartEdit={setEditingAnnotationId}
+            onUpdateSidecar={updateSidecar}
+          />
           <PlanBlackboardOverlay
             planNodes={nodes}
             nodePositions={positionsRef.current}

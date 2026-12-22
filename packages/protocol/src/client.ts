@@ -35,7 +35,11 @@ import type { JsonValue } from './kernel/json.js';
 import type { Result } from './kernel/result.js';
 import { assertNever } from './kernel/result.js';
 import type { StreamFrame } from './kernel/stream.js';
-import type { PlanCanvasSidecarState } from './plan/canvas-sidecar.js';
+import type {
+  ExtractedMaterialDraft,
+  ExtractMaterialRequest,
+  PlanCanvasSidecarState,
+} from './plan/canvas-sidecar.js';
 import type { PlanCommand } from './plan/commands.js';
 import type { PlanEvent } from './plan/events.js';
 import type { PlanState, PlanSummary } from './plan/state.js';
@@ -270,6 +274,10 @@ export interface StudioClient {
     planId: PlanId,
     state: PlanCanvasSidecarState,
   ): Promise<CommandResult<PlanCanvasSidecarState>>;
+  extractPlanMaterial?(
+    planId: PlanId,
+    req: ExtractMaterialRequest,
+  ): Promise<CommandResult<ExtractedMaterialDraft>>;
   getTranscript?(turnId: TurnId): Promise<CommandResult<Transcript>>;
   getInbox?(): Promise<CommandResult<readonly InboxItem[]>>;
   getSubscriptionQuota?(engine: 'agy' | 'codex'): Promise<CommandResult<readonly SubscriptionQuota[]>>;

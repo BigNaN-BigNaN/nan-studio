@@ -267,7 +267,7 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                     onClose();
                   }}
                 >
-                  前往工作区设置 →
+                  前往工作区设置
                 </button>
               </div>
             );

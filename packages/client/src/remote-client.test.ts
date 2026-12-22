@@ -875,19 +875,32 @@ describe('RemoteStudioClient', () => {
     expect(calls[2]?.url).toBe('http://127.0.0.1:47220/api/auth/logout');
   });
 
-  it('getPlanCanvasSidecar and savePlanCanvasSidecar call sidecar endpoints and propagate errors', async () => {
+  it('getPlanCanvasSidecar, savePlanCanvasSidecar, and extractPlanMaterial call endpoints and propagate errors', async () => {
     const sidecar: PlanCanvasSidecarState = {
       schemaVersion: 1,
-      stickies: [
+      materials: [
         {
-          id: 'sticky-1',
+          id: 'mat-1',
           x: 100,
           y: 120,
-          width: 180,
-          height: 120,
-          color: 'mint',
-          tag: 'todo',
-          text: 'Check persistence',
+          width: 280,
+          height: 160,
+          title: 'Pinned turn',
+          createdAtMs: 1700000000000,
+          source: {
+            kind: 'turn',
+            runId: 'run-1' as never,
+            turnId: 'turn-1' as never,
+            turnIndex: 0,
+            snapshotHash: '0123456789abcdef0123456789abcdef',
+          },
+          snapshot: {
+            kind: 'turn',
+            userPrompt: 'Check persistence',
+            assistantText: 'OK',
+            partCount: 1,
+            truncated: false,
+          },
         },
       ],
       strokes: [

@@ -1,11 +1,13 @@
 import type {
   AnyCommand,
   Attachment,
+  CanvasMaterialNode,
   DecisionChainItem,
+  ExtractedMaterialDraft,
+  ExtractMaterialRequest,
   FlowDocument,
   LeaseSummary,
   NodeId,
-  PlanCanvasSidecarState,
   PlanNode,
   PlanNodeExecutionMode,
   PlanNodeId,
@@ -34,6 +36,7 @@ import {
   type QuickCreateSubmitPayload,
 } from '../components/canvas/CanvasQuickCreatePopover.js';
 import { CreatePlanModal } from '../components/canvas/CreatePlanModal.js';
+import { ANNOTATION_PALETTE } from '../components/canvas/canvasAnnotationModel.js';
 import {
   buildDerivedNodeContextPrompt,
   buildSelectableBranchOptions,
@@ -41,6 +44,7 @@ import {
   combineContextAndPrompt,
   resolveQuickCreateBranchDefaults,
 } from '../components/canvas/canvasQuickCreateModel.js';
+import type { AnnotationPatch } from '../components/canvas/canvasSidecarStore.js';
 import { estimatePlanNodeDefaultSize } from '../components/canvas/canvasViewModel.js';
 import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
@@ -51,7 +55,6 @@ import { BlobImage } from '../components/common/BlobImage.js';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
-import { IconChevronRight } from '../components/Icons.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import type { ContextMenuItem } from '../interaction/contextMenuModel.js';
 import { useRegisterContextMenuProvider } from '../interaction/InteractionContext.js';
@@ -80,7 +83,7 @@ interface QuickCreateState {
   readonly sourceNodeId?: PlanNodeId;
   readonly flowPos?: { readonly x: number; readonly y: number };
   readonly selectedNodes?: readonly PlanNode[];
-  readonly selectedStickies?: readonly PlanCanvasSidecarState['stickies'][number][];
+  readonly selectedMaterials?: readonly CanvasMaterialNode[];
   readonly contextSummaryLabel?: string;
   readonly contextPreviewText?: string;
   readonly initialItemType?: 'assistant' | 'branch_fork' | 'branch_merge' | 'lock_acquire' | 'lock_release';
@@ -221,16 +224,21 @@ export function RuntimeCanvasShell() {
   const canvasActionsRef = useRef<{
     readonly layout: () => void;
     readonly fitView: () => void;
-    readonly addStickyAtClient?: (clientX?: number, clientY?: number) => void;
+    readonly addExtractedMaterial?: (
+      draft: ExtractedMaterialDraft,
+      anchorClient?: { readonly x: number; readonly y: number },
+    ) => CanvasMaterialNode | null;
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
+    readonly createAnnotationAt?: (clientPos: { readonly x: number; readonly y: number }) => void;
+    readonly updateAnnotationById?: (annotationId: string, patch: AnnotationPatch) => void;
     readonly flowPositionFromClient?: (
       clientX: number,
       clientY: number,
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
-    readonly getStickyById?: (stickyId: string) => PlanCanvasSidecarState['stickies'][number] | undefined;
+    readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
       readonly x: number;
       readonly y: number;
@@ -1072,20 +1080,38 @@ export function RuntimeCanvasShell() {
     });
   }, []);
 
+  const handleExtractMaterial = useCallback(
+    async (req: ExtractMaterialRequest): Promise<boolean> => {
+      if (!activePlan) return false;
+      const res = await client.extractPlanMaterial(activePlan.id, req);
+      if (!res.ok) {
+        setCanvasOpError({ message: res.error.message || '摘取素材失败', code: res.error.code });
+        return false;
+      }
+      const created = canvasActionsRef.current?.addExtractedMaterial?.(res.value);
+      if (!created) {
+        setCanvasOpError({ message: '画布尚未就绪，无法放置素材节点' });
+        return false;
+      }
+      return true;
+    },
+    [activePlan, client],
+  );
+
   const openQuickCreateMultiselect = useCallback(
     (
       selectedNodes: readonly PlanNode[],
-      selectedStickies: readonly PlanCanvasSidecarState['stickies'][number][],
+      selectedMaterials: readonly CanvasMaterialNode[],
       anchorClient: { readonly x: number; readonly y: number },
     ) => {
       const preview = buildDerivedNodeContextPrompt({
         selectedNodes,
-        selectedStickies,
+        selectedMaterials,
         workStatesById: mergedWorkStatesById,
       });
       const labelParts: string[] = [];
       if (selectedNodes.length > 0) labelParts.push(`${selectedNodes.length} 个节点`);
-      if (selectedStickies.length > 0) labelParts.push(`${selectedStickies.length} 张便签`);
+      if (selectedMaterials.length > 0) labelParts.push(`${selectedMaterials.length} 份素材`);
       setQuickCreate({
         open: true,
         mode: 'multiselect',
@@ -1095,7 +1121,7 @@ export function RuntimeCanvasShell() {
         },
         anchorClient,
         selectedNodes,
-        selectedStickies,
+        selectedMaterials,
         contextSummaryLabel: `引用 ${labelParts.join(' · ')}（无父独立派生）`,
         contextPreviewText: preview,
       });
@@ -1187,12 +1213,12 @@ export function RuntimeCanvasShell() {
       const isTab = quickCreate.mode === 'tab' && quickCreate.sourceNodeId;
       const isMultiselect = quickCreate.mode === 'multiselect';
       const srcNodes = quickCreate.selectedNodes ?? [];
-      const srcStickies = quickCreate.selectedStickies ?? [];
+      const srcMaterials = quickCreate.selectedMaterials ?? [];
       const sourceRefs =
-        isMultiselect && (srcNodes.length > 0 || srcStickies.length > 0)
+        isMultiselect && (srcNodes.length > 0 || srcMaterials.length > 0)
           ? {
               nodeIds: srcNodes.map((n) => n.id),
-              stickyIds: srcStickies.map((s) => s.id),
+              materialIds: srcMaterials.map((m) => m.id),
             }
           : undefined;
 
@@ -1241,7 +1267,11 @@ export function RuntimeCanvasShell() {
       }
 
       if (payload.kind === 'agent') {
-        const cleanTitle = payload.prompt.replace(/\s+/g, ' ').trim().slice(0, 22) || payload.agentLabel;
+        const fallbackTitle =
+          quickCreate.selectedMaterials?.[0]?.title ??
+          quickCreate.selectedNodes?.[0]?.title ??
+          payload.agentLabel;
+        const cleanTitle = payload.prompt.replace(/\s+/g, ' ').trim().slice(0, 22) || fallbackTitle;
         const mergedGoal = isMultiselect
           ? combineContextAndPrompt(quickCreate.contextPreviewText ?? '', payload.prompt)
           : payload.prompt;
@@ -1504,12 +1534,6 @@ export function RuntimeCanvasShell() {
           onSelect: () => openQuickCreateDetached(cx, cy),
         },
         {
-          kind: 'item',
-          id: 'plan-pane-add-sticky',
-          label: '在此处新建便签',
-          onSelect: () => canvasActionsRef.current?.addStickyAtClient?.(req.clientX, req.clientY),
-        },
-        {
           kind: 'submenu',
           id: 'plan-pane-sys-cmds',
           label: '系统指令',
@@ -1591,6 +1615,12 @@ export function RuntimeCanvasShell() {
           ],
         },
         { kind: 'separator', id: 'plan-pane-sep-bb' },
+        {
+          kind: 'item',
+          id: 'plan-pane-new-annotation',
+          label: '新建注释区域',
+          onSelect: () => canvasActionsRef.current?.createAnnotationAt?.({ x: cx, y: cy }),
+        },
         {
           kind: 'item',
           id: 'plan-pane-undo-bb',
@@ -1810,29 +1840,55 @@ export function RuntimeCanvasShell() {
       return items;
     }
 
-    if (req.target.kind === 'bb-sticky') {
-      const { stickyId } = req.target;
+    if (req.target.kind === 'bb-material') {
+      const { materialId } = req.target;
       return [
         {
           kind: 'item',
-          id: 'bb-sticky-derive-node',
-          label: '基于此便签创建节点',
+          id: 'bb-material-derive-node',
+          label: '基于此素材创建节点',
           onSelect: () => {
-            const sticky = canvasActionsRef.current?.getStickyById?.(stickyId);
-            if (!sticky) return;
-            openQuickCreateMultiselect([], [sticky], {
+            const material = canvasActionsRef.current?.getMaterialById?.(materialId);
+            if (!material) return;
+            openQuickCreateMultiselect([], [material], {
               x: req.clientX ?? window.innerWidth * 0.45,
               y: req.clientY ?? window.innerHeight * 0.4,
             });
           },
         },
-        { kind: 'separator', id: 'bb-sticky-sep-del' },
+        { kind: 'separator', id: 'bb-material-sep-del' },
         {
           kind: 'item',
-          id: 'bb-sticky-delete',
-          label: '删除便签',
+          id: 'bb-material-delete',
+          label: '删除素材',
           danger: true,
-          onSelect: () => canvasActionsRef.current?.deleteSidecarByIds?.([stickyId]),
+          onSelect: () => canvasActionsRef.current?.deleteSidecarByIds?.([materialId]),
+        },
+      ];
+    }
+
+    if (req.target.kind === 'bb-annotation') {
+      const { annotationId } = req.target;
+      return [
+        {
+          kind: 'submenu',
+          id: 'bb-annotation-color',
+          label: '切换颜色',
+          children: ANNOTATION_PALETTE.map((c) => ({
+            kind: 'item' as const,
+            id: `bb-annotation-color-${c.value}`,
+            label: c.label,
+            onSelect: () =>
+              canvasActionsRef.current?.updateAnnotationById?.(annotationId, { color: c.value }),
+          })),
+        },
+        { kind: 'separator', id: 'bb-annotation-sep-del' },
+        {
+          kind: 'item',
+          id: 'bb-annotation-delete',
+          label: '删除注释区域',
+          danger: true,
+          onSelect: () => canvasActionsRef.current?.deleteSidecarByIds?.([annotationId]),
         },
       ];
     }
@@ -2161,7 +2217,7 @@ export function RuntimeCanvasShell() {
                 const defaultBase = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
                 const preview = buildDerivedNodeContextPrompt({
                   selectedNodes,
-                  selectedStickies: [],
+                  selectedMaterials: [],
                   workStatesById: mergedWorkStatesById,
                 });
                 setQuickCreate({
@@ -2169,7 +2225,7 @@ export function RuntimeCanvasShell() {
                   mode: 'multiselect',
                   anchorClient,
                   selectedNodes,
-                  selectedStickies: [],
+                  selectedMaterials: [],
                   contextSummaryLabel: `合回所选 ${selectedNodes.length} 个分支`,
                   contextPreviewText: preview,
                   initialItemType: 'branch_merge',
@@ -2201,6 +2257,24 @@ export function RuntimeCanvasShell() {
                 {...(quickCreate.contextPreviewText
                   ? { contextPreviewText: quickCreate.contextPreviewText }
                   : {})}
+                contextItems={[
+                  ...(quickCreate.selectedMaterials ?? []).map((m) => ({
+                    id: m.id,
+                    kindLabel:
+                      m.source.kind === 'turn'
+                        ? '轮次结论'
+                        : m.source.kind === 'artifact'
+                          ? '产物文件'
+                          : '代码改动',
+                    title: m.title,
+                    detail: `#${m.source.snapshotHash.slice(0, 7)}`,
+                  })),
+                  ...(quickCreate.selectedNodes ?? []).map((n) => ({
+                    id: n.id,
+                    kindLabel: n.kind === 'work' ? '轻度流' : n.kind === 'run' ? '对话节点' : '节点',
+                    title: n.title,
+                  })),
+                ]}
                 forkSources={forkSources}
                 defaultForkBaseBranch={quickCreateBranchDefaults.forkBaseBranch}
                 defaultTargetBranch={quickCreateBranchDefaults.mergeTargetBranch}
@@ -2260,6 +2334,7 @@ export function RuntimeCanvasShell() {
                     onOpenSettings={() => setPlanModal('settings')}
                     anchorNode={plannerDrawerNode}
                     onClearAnchor={() => setPlannerDrawerNodeId(null)}
+                    onExtractMaterial={handleExtractMaterial}
                   />
                 </div>
               </aside>
@@ -2343,7 +2418,6 @@ export function RuntimeCanvasShell() {
                       onClick={() => void handleConfirmAllDrafts()}
                     >
                       <span>确认并开跑</span>
-                      <IconChevronRight />
                     </button>
                   )}
                 </div>
@@ -2375,7 +2449,6 @@ export function RuntimeCanvasShell() {
                       onClick={() => void handleConfirmAllDrafts()}
                     >
                       <span>确认并开跑</span>
-                      <IconChevronRight />
                     </button>
                   )}
                   {draftNodes.length === 0 && allChildWorksCompleted && planMountedLeases.length > 0 && (
@@ -2440,6 +2513,7 @@ export function RuntimeCanvasShell() {
         parentBranch={planLease?.branchName ?? null}
         decisionChain={decisionChain}
         initialTab={convModalState.initialTab ?? 'conversation'}
+        onExtractMaterial={handleExtractMaterial}
         {...(convModalPlanNode && convModalPlanNode.kind !== 'root' && convModalPlanNode.kind !== 'join'
           ? {
               planNodeActions: {
@@ -3568,6 +3642,7 @@ export function RuntimeCanvasShell() {
         title={`分支对比与合并 · ${activePlan.brief.title}`}
         items={branchModalItems}
         initialLeaseId={selectedLease?.id ?? planLease?.id ?? planMountedLeases[0]?.id ?? null}
+        onExtractDiffMaterial={handleExtractMaterial}
         onClose={() => setPlanModal(null)}
       />
 

@@ -844,7 +844,7 @@ export function AgentCenterView() {
                 onChange={(e) => setQuery(e.target.value)}
               />
               <button type="button" data-testid="assets-cli-import-btn" onClick={() => setImportOpen(true)}>
-                ↓ 从 CLI 导入
+                从 CLI 导入
               </button>
               <button
                 type="button"

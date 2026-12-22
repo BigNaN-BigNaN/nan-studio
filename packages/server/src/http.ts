@@ -59,6 +59,7 @@ import {
   inspectCliAssetSync,
   isExternalCliEngine,
   type JsonlStreamStore,
+  MaterialExtractionService,
   normalizeWorkExecutionSettings,
   type ProcessRegistry,
   previewCliAssetSync,
@@ -90,6 +91,7 @@ import {
   externalLockAcquireBodySchema,
   externalLockHeartbeatBodySchema,
   externalLockReleaseBodySchema,
+  extractMaterialRequestSchema,
   federatedCommandSchema,
   forceReleaseLockBodySchema,
   hubJoinSchema,
@@ -268,9 +270,19 @@ export class StudioHttpServer {
   private readonly webAssets: Map<string, { readonly body: Buffer; readonly mime: string }>;
   private readonly idempotency = new Map<string, IdempotencyEntry>();
   private readonly cleanupTimer: ReturnType<typeof setInterval>;
+  private readonly materialExtractor: MaterialExtractionService;
 
   constructor(private readonly deps: StudioHttpDeps) {
     this.webAssets = loadWebBundleIntoMemory(deps.webDistDir);
+    this.materialExtractor = new MaterialExtractionService({
+      engine: deps.engine,
+      blobs: deps.blobs,
+      streamStore: deps.streamStore,
+      review: deps.review,
+      workspaceOps: deps.workspaceOps,
+      getWorkspaceRoot: (wsId) =>
+        deps.configManager.getSnapshot().workspaces.find((w) => w.id === wsId)?.rootPath,
+    });
     this.server = createServer((req, res) => {
       void this.handleRequest(req, res).catch((cause) => {
         if (!res.headersSent) {
@@ -873,6 +885,56 @@ export class StudioHttpServer {
         by: subject.subjectId,
       });
       sendResult(res, writeRes);
+      return;
+    }
+
+    const extractMaterialMatch = /^\/api\/plans\/([^/]+)\/materials\/extract$/.exec(path);
+    if (extractMaterialMatch && method === 'POST') {
+      let rawPlanId: string;
+      try {
+        rawPlanId = decodeURIComponent(extractMaterialMatch[1]!);
+      } catch {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Invalid planId encoding'));
+        return;
+      }
+      if (!rawPlanId) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId'));
+        return;
+      }
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权摘取画布素材'));
+        return;
+      }
+      const pid = asPlanId(rawPlanId);
+      const planRes = await this.deps.engine.client.getPlan(pid);
+      if (!planRes.ok) {
+        sendResult(res, planRes);
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = extractMaterialRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            'Invalid material extraction payload',
+            parsed.error.issues as never,
+          ),
+        );
+        return;
+      }
+      const extractRes = await this.materialExtractor.extract(parsed.data);
+      this.deps.onAuditLog({
+        kind: 'plan.material.extract',
+        planId: pid,
+        sourceKind: parsed.data.kind,
+        ok: extractRes.ok,
+        by: subject.subjectId,
+      });
+      sendResult(res, extractRes);
       return;
     }
 

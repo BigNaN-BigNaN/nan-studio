@@ -43,7 +43,8 @@ export type ContextTargetInfo =
   | { readonly kind: 'flow-pane'; readonly editable: boolean }
   | { readonly kind: 'flow-node'; readonly nodeId: string; readonly editable: boolean }
   | { readonly kind: 'flow-edge'; readonly edgeId: string; readonly editable: boolean }
-  | { readonly kind: 'bb-sticky'; readonly stickyId: string }
+  | { readonly kind: 'bb-material'; readonly materialId: string }
+  | { readonly kind: 'bb-annotation'; readonly annotationId: string }
   | { readonly kind: 'global' };
 
 export interface ContextMenuRequest {
@@ -181,9 +182,13 @@ export function resolveContextTarget(el: ContextTargetElement | null): ContextTa
     const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;
     if (nodeId) return { kind: 'plan-node', nodeId };
   }
-  if (cmType === 'bb-sticky') {
-    const stickyId = marker.getAttribute('data-sticky-id') ?? cmId;
-    if (stickyId) return { kind: 'bb-sticky', stickyId };
+  if (cmType === 'bb-material') {
+    const materialId = marker.getAttribute('data-material-id') ?? cmId;
+    if (materialId) return { kind: 'bb-material', materialId };
+  }
+  if (cmType === 'bb-annotation') {
+    const annotationId = marker.getAttribute('data-annotation-id') ?? cmId;
+    if (annotationId) return { kind: 'bb-annotation', annotationId };
   }
   if (cmType === 'plan-pane') return { kind: 'plan-pane' };
   if (cmType === 'flow-node') {

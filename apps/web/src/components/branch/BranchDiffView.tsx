@@ -2,6 +2,7 @@ import type {
   DiffFileResult,
   DiffSummaryFile,
   DiffSummaryResult,
+  ExtractMaterialRequest,
   LeaseId,
   LeaseSummary,
   WorkState,
@@ -129,9 +130,10 @@ function splitFilePath(fullPath: string): { readonly dir: string; readonly name:
 export interface BranchDiffViewProps {
   readonly work?: WorkState | null;
   readonly lease?: LeaseSummary | null;
+  readonly onExtractDiffMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
 }
 
-export function BranchDiffView({ work = null, lease = null }: BranchDiffViewProps) {
+export function BranchDiffView({ work = null, lease = null, onExtractDiffMaterial }: BranchDiffViewProps) {
   const { client } = useStudio();
   const [diffSummary, setDiffSummary] = useState<DiffSummaryResult | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -139,10 +141,34 @@ export function BranchDiffView({ work = null, lease = null }: BranchDiffViewProp
   const [loadingSummary, setLoadingSummary] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
+  const [extractingKey, setExtractingKey] = useState<string | null>(null);
+  const [extractedKeys, setExtractedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const reqIdRef = useRef(0);
   const fileReqIdRef = useRef(0);
 
   const leaseId = lease && lease.status !== 'released' ? lease.id : null;
+
+  const handleExtractDiff = async (path?: string) => {
+    if (!onExtractDiffMaterial || !diffSummary || diffSummary.files.length === 0) return;
+    const key = path ? `file:${path}` : 'all';
+    if (extractingKey === key) return;
+    setExtractingKey(key);
+    try {
+      const ok = await onExtractDiffMaterial({
+        kind: 'diff',
+        ...(work?.id ? { workId: work.id } : {}),
+        ...(leaseId ? { leaseId } : {}),
+        ...(path
+          ? { path, relPath: path, title: `改动：${path}` }
+          : { title: `分支改动（${diffSummary.files.length} 个文件）` }),
+      });
+      if (ok) {
+        setExtractedKeys((prev) => new Set([...prev, key]));
+      }
+    } finally {
+      setExtractingKey(null);
+    }
+  };
   const leaseStatus = lease?.status ?? null;
   const workId = work?.id ?? null;
 
@@ -231,10 +257,26 @@ export function BranchDiffView({ work = null, lease = null }: BranchDiffViewProp
             </span>
           )}
         </div>
-        <button type="button" disabled={loadingSummary} onClick={() => void loadSummary()}>
-          <IconRefresh />
-          <span>{loadingSummary ? '刷新中...' : '刷新对比'}</span>
-        </button>
+        <div className="row" style={{ gap: 6 }}>
+          {onExtractDiffMaterial && diffSummary && diffSummary.files.length > 0 && (
+            <button
+              type="button"
+              data-testid="extract-diff-all-btn"
+              disabled={extractingKey === 'all' || extractedKeys.has('all')}
+              onClick={() => void handleExtractDiff()}
+            >
+              {extractedKeys.has('all')
+                ? '已摘取全部改动'
+                : extractingKey === 'all'
+                  ? '摘取中…'
+                  : '摘取改动为素材'}
+            </button>
+          )}
+          <button type="button" disabled={loadingSummary} onClick={() => void loadSummary()}>
+            <IconRefresh />
+            <span>{loadingSummary ? '刷新中...' : '刷新对比'}</span>
+          </button>
+        </div>
       </div>
 
       {diffError && <div className="notice-banner error">{diffError}</div>}
@@ -290,9 +332,28 @@ export function BranchDiffView({ work = null, lease = null }: BranchDiffViewProp
                 <span className="mono" style={{ fontWeight: 600 }}>
                   {diffFile.path}
                 </span>
-                <span className="muted mono" style={{ fontSize: 11.5 }}>
-                  {(diffFile.byteSize / 1024).toFixed(1)} KB
-                </span>
+                <div className="row" style={{ gap: 8 }}>
+                  {onExtractDiffMaterial && (
+                    <button
+                      type="button"
+                      data-testid="extract-diff-file-btn"
+                      disabled={
+                        extractingKey === `file:${diffFile.path}` ||
+                        extractedKeys.has(`file:${diffFile.path}`)
+                      }
+                      onClick={() => void handleExtractDiff(diffFile.path)}
+                    >
+                      {extractedKeys.has(`file:${diffFile.path}`)
+                        ? '已摘取'
+                        : extractingKey === `file:${diffFile.path}`
+                          ? '摘取中…'
+                          : '摘取此文件改动'}
+                    </button>
+                  )}
+                  <span className="muted mono" style={{ fontSize: 11.5 }}>
+                    {(diffFile.byteSize / 1024).toFixed(1)} KB
+                  </span>
+                </div>
               </div>
               <div className="branch-diff-table-wrap" data-testid="diff-patch">
                 {parsedRows.length > 0 ? (
@@ -334,6 +395,7 @@ export interface BranchDiffModalProps {
   readonly title: string;
   readonly items: readonly BranchDiffModalItem[];
   readonly initialLeaseId?: LeaseId | null;
+  readonly onExtractDiffMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
   readonly onClose: () => void;
 }
 
@@ -342,6 +404,7 @@ export function BranchDiffModal({
   title,
   items,
   initialLeaseId = null,
+  onExtractDiffMaterial,
   onClose,
 }: BranchDiffModalProps) {
   const [selectedLeaseId, setSelectedLeaseId] = useState<LeaseId | null>(initialLeaseId);
@@ -447,7 +510,11 @@ export function BranchDiffModal({
                   if (items.length <= 1) onClose();
                 }}
               />
-              <BranchDiffView lease={activeItem.lease} work={activeItem.work ?? null} />
+              <BranchDiffView
+                lease={activeItem.lease}
+                work={activeItem.work ?? null}
+                {...(onExtractDiffMaterial ? { onExtractDiffMaterial } : {})}
+              />
             </>
           ) : (
             <div className="empty-state-box" style={{ margin: 'auto' }}>

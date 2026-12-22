@@ -21,6 +21,7 @@ export * from './engines/native-adapter.js';
 export * from './engines/node-runner.js';
 export * from './engines/registry.js';
 export * from './engines/stream-parser.js';
+export * from './plan/material-extractor.js';
 export * from './review/service.js';
 export * from './sqlite/driver.js';
 export * from './store/blob-store.js';

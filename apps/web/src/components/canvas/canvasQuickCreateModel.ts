@@ -1,8 +1,7 @@
 import {
   type AgentCatalogEntry,
-  type CanvasStickyNote,
+  type CanvasMaterialNode,
   formatWorkspaceBranchName,
-  getStickyDisplayTitle,
   type LeaseSummary,
   type PlanNode,
   type PlanNodeId,
@@ -12,6 +11,7 @@ import {
   type WorkspaceBranchInfo,
   type WorkspaceConfig,
 } from '@nan-studio/protocol';
+import { formatMaterialSnapshotSummary, getMaterialKindLabel } from './canvasSidecarStore.js';
 
 export type QuickCreateMenuEntry =
   | {
@@ -164,13 +164,13 @@ function clipBlock(text: string, maxChars: number): string {
 
 export interface DerivedContextInput {
   readonly selectedNodes: readonly PlanNode[];
-  readonly selectedStickies: readonly CanvasStickyNote[];
+  readonly selectedMaterials: readonly CanvasMaterialNode[];
   readonly workStatesById?: Readonly<Record<string, WorkState | undefined>>;
 }
 
 /**
  * Deterministic structured prompt assembly for derived multi-select nodes:
- * - Stickies: header title (if any) + full original text
+ * - Pinned materials: kind label, title, short snapshot hash, and frozen snapshot summary
  * - Chat (`run`) nodes: title + latest reply (`deliverySummary`)
  * - Lite-flow (`work`) nodes: title + status + stepProgress + completed step summaries
  * - Other nodes: title + status + summary/goal/fedNote
@@ -178,13 +178,14 @@ export interface DerivedContextInput {
 export function buildDerivedNodeContextPrompt(input: DerivedContextInput): string {
   const sections: string[] = [];
 
-  if (input.selectedStickies.length > 0) {
-    const stickyLines = input.selectedStickies.map((s) => {
-      const title = getStickyDisplayTitle(s);
-      const body = s.text.trim() || '（空便签）';
-      return title ? `- [${title}] ${body}` : `- ${body}`;
+  if (input.selectedMaterials.length > 0) {
+    const materialLines = input.selectedMaterials.map((m) => {
+      const kindLabel = getMaterialKindLabel(m.source.kind);
+      const hashTag = m.source.snapshotHash.slice(0, 8);
+      const summary = formatMaterialSnapshotSummary(m, 600);
+      return `- 【${kindLabel} · ${m.title} #${hashTag}】\n  ${summary.replace(/\n/g, '\n  ')}`;
     });
-    sections.push(`### 引用便签（${input.selectedStickies.length}）\n${stickyLines.join('\n')}`);
+    sections.push(`### 引用固定素材（${input.selectedMaterials.length}）\n${materialLines.join('\n')}`);
   }
 
   if (input.selectedNodes.length > 0) {

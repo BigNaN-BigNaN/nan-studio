@@ -127,7 +127,8 @@
         "packages/protocol/src/plan/**",
         "packages/protocol/src/channels/**",
         "packages/core/src/plan/**",
-        "packages/runtime/src/assistant/**"
+        "packages/runtime/src/assistant/**",
+        "packages/runtime/src/plan/**"
       ],
       "tests": ["tests/e2e/chat-and-plan.e2e.test.ts"],
       "specs": ["docs/specs/04-plan-and-canvas.md"]

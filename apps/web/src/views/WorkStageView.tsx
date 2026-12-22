@@ -197,7 +197,7 @@ export function WorkStageView() {
               data-testid="work-back-to-plan-btn"
               onClick={() => openPlan(fromPlanId)}
             >
-              ← 返回所属规划图
+              返回所属规划图
             </button>
           )}
           <span className="pill accent">轻度流</span>

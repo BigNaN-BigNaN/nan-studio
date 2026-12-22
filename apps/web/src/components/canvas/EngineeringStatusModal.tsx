@@ -151,7 +151,7 @@ export function EngineeringStatusModal({
                 data-testid="engineering-goto-ws-settings"
                 onClick={handleGotoSettings}
               >
-                前往工作区设置 →
+                前往工作区设置
               </button>
             )}
             <button type="button" onClick={onClose}>

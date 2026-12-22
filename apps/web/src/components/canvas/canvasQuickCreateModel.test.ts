@@ -1,8 +1,10 @@
 import type {
   AgentCatalogEntry,
-  CanvasStickyNote,
+  CanvasMaterialNode,
   PlanNode,
   PlanState,
+  RunId,
+  TurnId,
   WorkState,
 } from '@nan-studio/protocol';
 import {
@@ -92,16 +94,29 @@ describe('canvasQuickCreateModel', () => {
     expect(moveQuickCreateSelection(entries, 0, -1)).toBe(7);
   });
 
-  it('[PLAN-C03] deterministically formats stickies, run output, and lite-flow step summaries', () => {
-    const sticky: CanvasStickyNote = {
-      id: 'st_1',
+  it('[PLAN-C03] deterministically formats pinned materials, run output, and lite-flow step summaries', () => {
+    const material: CanvasMaterialNode = {
+      id: 'mat_1',
       x: 10,
       y: 20,
-      width: 200,
-      height: 120,
-      color: 'yellow',
-      tag: '设计约束',
-      text: '必须兼容离线场景与单机默认模式',
+      width: 256,
+      height: 136,
+      title: '设计约束',
+      createdAtMs: 1700000000000,
+      source: {
+        kind: 'turn',
+        runId: 'run_1' as RunId,
+        turnId: 'turn_1' as TurnId,
+        turnIndex: 1,
+        snapshotHash: 'abcdef0123456789abcdef0123456789',
+      },
+      snapshot: {
+        kind: 'turn',
+        userPrompt: '确认约束',
+        assistantText: '必须兼容离线场景与单机默认模式',
+        partCount: 1,
+        truncated: false,
+      },
     };
     const runNode: PlanNode = {
       id: asPlanNodeId('n_run'),
@@ -130,11 +145,12 @@ describe('canvasQuickCreateModel', () => {
 
     const ctx = buildDerivedNodeContextPrompt({
       selectedNodes: [runNode, workNode],
-      selectedStickies: [sticky],
+      selectedMaterials: [material],
       workStatesById: { [workId]: ws },
     });
-    expect(ctx).toContain('### 引用便签（1）');
-    expect(ctx).toContain('[设计约束] 必须兼容离线场景与单机默认模式');
+    expect(ctx).toContain('### 引用固定素材（1）');
+    expect(ctx).toContain('【轮次结论 · 设计约束 #abcdef01】');
+    expect(ctx).toContain('必须兼容离线场景与单机默认模式');
     expect(ctx).toContain('### 引用节点（2）');
     expect(ctx).toContain('已确定 REST 接口字段');
     expect(ctx).toContain('步骤「执行修复」：修复了空指针异常');

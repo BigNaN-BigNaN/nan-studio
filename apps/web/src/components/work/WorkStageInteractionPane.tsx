@@ -650,7 +650,7 @@ export function WorkStageInteractionPane({
               data-testid="work-cowork-signoff-btn"
               onClick={() => void handleCoworkSignoff()}
             >
-              {busy ? '定稿中…' : '定稿 → 推进'}
+              {busy ? '定稿中…' : '定稿并推进'}
             </button>
           </div>
         </footer>

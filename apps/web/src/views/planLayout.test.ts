@@ -42,7 +42,7 @@ describe('layoutPlanGraph', () => {
     expect(layout.height).toBeGreaterThanOrEqual(700 + 200);
   });
 
-  it('[PLAN-B06] [PLAN-C03] always renders source_ref dashed edges and skips deleted stickies', () => {
+  it('[PLAN-B06] [PLAN-C03] always renders source_ref dashed edges and skips deleted materials', () => {
     const derivedId = asPlanNodeId('node_derived');
     const nodes: readonly PlanNode[] = [
       { id: rootId, kind: 'root', title: 'Root', draft: false, status: 'completed' },
@@ -55,7 +55,7 @@ describe('layoutPlanGraph', () => {
         status: 'running',
         sourceRefs: {
           nodeIds: [aId],
-          stickyIds: ['sticky_live', 'sticky_deleted'],
+          materialIds: ['mat_live', 'mat_deleted'],
         },
       },
     ];
@@ -63,25 +63,25 @@ describe('layoutPlanGraph', () => {
 
     const unselected = buildPlanRenderEdges(nodes, edges, {
       selectedNodeId: null,
-      stickyIds: new Set(['sticky_live']),
+      materialIds: new Set(['mat_live']),
     });
     expect(unselected.filter((e) => e.kind === 'source_ref')).toHaveLength(2);
 
     const otherSelected = buildPlanRenderEdges(nodes, edges, {
       selectedNodeId: aId,
-      stickyIds: new Set(['sticky_live']),
+      materialIds: new Set(['mat_live']),
     });
     expect(otherSelected.filter((e) => e.kind === 'source_ref')).toHaveLength(2);
 
     const selected = buildPlanRenderEdges(nodes, edges, {
       selectedNodeId: derivedId,
-      stickyIds: new Set(['sticky_live']),
+      materialIds: new Set(['mat_live']),
     });
     const refEdges = selected.filter((e) => e.kind === 'source_ref');
     expect(refEdges).toHaveLength(2);
-    expect(refEdges.map((e) => ({ from: e.from, to: e.to, sourceIsSticky: e.sourceIsSticky }))).toEqual([
-      { from: aId, to: derivedId, sourceIsSticky: false },
-      { from: 'sticky_live', to: derivedId, sourceIsSticky: true },
+    expect(refEdges.map((e) => ({ from: e.from, to: e.to, sourceIsMaterial: e.sourceIsMaterial }))).toEqual([
+      { from: aId, to: derivedId, sourceIsMaterial: false },
+      { from: 'mat_live', to: derivedId, sourceIsMaterial: true },
     ]);
   });
 });

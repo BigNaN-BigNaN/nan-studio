@@ -1,29 +1,19 @@
-import {
-  asPlanNodeId,
-  asRunId,
-  type CanvasStickyNote,
-  getStickyDisplayTitle,
-  normalizeStickyTitle,
-  type PlanNodeId,
-} from '@nan-studio/protocol';
+import { asPlanNodeId, asRunId, type PlanNodeId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  buildNodeSecondLineMeta,
   canvasContent,
   canvasUsage,
   computePlanEdgeFlowState,
-  computeStickyTextareaHeightPx,
   estimatePlanNodeDefaultSize,
   findNonOverlapPositionForNewItem,
   isCanvasNodeDraggable,
-  isStickyBodyOverLimit,
+  isMaterialBodyOverLimit,
   isValidMeasuredNodeBox,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
   resolvePlanNodeRectSize,
-  shouldClampStickyBody,
-  shouldEnterStickyBodyEdit,
   shouldRenderPlanOutHandle,
-  shouldShowStickyExpandToggle,
 } from './canvasViewModel.js';
 
 describe('reconcileCanvasSelection (AC-1)', () => {
@@ -31,10 +21,10 @@ describe('reconcileCanvasSelection (AC-1)', () => {
     const res = reconcileCanvasSelection(
       [
         { id: 'w-1', kindTag: 'planNode', nodeKind: 'work' },
-        { id: 'sticky-1', kindTag: 'bbSticky' },
+        { id: 'mat-1', kindTag: 'bbMaterial' },
       ],
       ['w-1' as PlanNodeId],
-      ['sticky-1'],
+      ['mat-1'],
     );
     expect(res.changed).toBe(false);
     expect(res.sidecarChanged).toBe(false);
@@ -43,13 +33,13 @@ describe('reconcileCanvasSelection (AC-1)', () => {
     expect(res.removedPlanIds).toEqual([]);
   });
 
-  it('isolates bbSticky from planNode and excludes root node', () => {
+  it('isolates bbMaterial from planNode and excludes root node', () => {
     const res = reconcileCanvasSelection(
       [
         { id: 'root', kindTag: 'planNode', nodeKind: 'root' },
         { id: 'w-1', kindTag: 'planNode', nodeKind: 'work' },
         { id: 'w-2', kindTag: 'planNode', nodeKind: 'work' },
-        { id: 'sticky-1', kindTag: 'bbSticky' },
+        { id: 'mat-1', kindTag: 'bbMaterial' },
       ],
       ['w-1' as PlanNodeId],
       [],
@@ -57,7 +47,7 @@ describe('reconcileCanvasSelection (AC-1)', () => {
     expect(res.changed).toBe(true);
     expect(res.sidecarChanged).toBe(true);
     expect(res.planChanged).toBe(true);
-    expect(res.nextSidecarIds).toEqual(['sticky-1']);
+    expect(res.nextSidecarIds).toEqual(['mat-1']);
     expect(res.addedPlanIds).toEqual(['w-2']);
     expect(res.removedPlanIds).toEqual([]);
   });
@@ -66,7 +56,7 @@ describe('reconcileCanvasSelection (AC-1)', () => {
     const res = reconcileCanvasSelection(
       [{ id: 'w-1', kindTag: 'planNode', nodeKind: 'work' }],
       ['w-1' as PlanNodeId, 'w-2' as PlanNodeId],
-      ['sticky-1'],
+      ['mat-1'],
     );
     expect(res.removedPlanIds).toEqual(['w-2']);
     expect(res.nextSidecarIds).toEqual([]);
@@ -117,52 +107,11 @@ describe('computePlanEdgeFlowState (AC-2)', () => {
   });
 });
 
-describe('Sticky note untitled & 6-line collapse (AC-4.3)', () => {
-  it('treats blank or legacy default title as untitled', () => {
-    const blankSticky: CanvasStickyNote = {
-      id: 's-1',
-      x: 0,
-      y: 0,
-      width: 210,
-      height: 88,
-      color: 'yellow',
-      tag: '',
-      text: 'hello',
-    };
-    expect(getStickyDisplayTitle(blankSticky)).toBeNull();
-    expect(normalizeStickyTitle('   ')).toBe('');
-    expect(normalizeStickyTitle('  接口规范  ')).toBe('接口规范');
-  });
-
-  it('clamps >6 lines only when not editing and not expanded', () => {
-    const sevenLines = '1\n2\n3\n4\n5\n6\n7';
-    expect(isStickyBodyOverLimit(sevenLines, 140)).toBe(true);
-    expect(isStickyBodyOverLimit('1\n2\n3', 57)).toBe(false);
-    expect(shouldClampStickyBody({ isEditingBody: false, isLongContent: true, expandedLong: false })).toBe(
-      true,
-    );
-    expect(shouldClampStickyBody({ isEditingBody: true, isLongContent: true, expandedLong: false })).toBe(
-      false,
-    );
-    expect(shouldClampStickyBody({ isEditingBody: false, isLongContent: true, expandedLong: true })).toBe(
-      false,
-    );
-    expect(shouldShowStickyExpandToggle({ isEditingBody: false, isLongContent: true })).toBe(true);
-    expect(shouldShowStickyExpandToggle({ isEditingBody: true, isLongContent: true })).toBe(false);
-    expect(shouldShowStickyExpandToggle({ isEditingBody: false, isLongContent: false })).toBe(false);
-    expect(computeStickyTextareaHeightPx(24)).toBe(44);
-    expect(computeStickyTextareaHeightPx(160)).toBe(160);
-  });
-
-  it('enters body edit mode only on non-modifier clicks without drag [PLAN-B03]', () => {
-    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, dragDistancePx: 0 })).toBe(true);
-    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, dragDistancePx: 4 })).toBe(true);
-    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, dragDistancePx: 5 })).toBe(false);
-    expect(shouldEnterStickyBodyEdit({ ctrlKey: true, metaKey: false, dragDistancePx: 0 })).toBe(false);
-    expect(shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: true, dragDistancePx: 0 })).toBe(false);
-    expect(
-      shouldEnterStickyBodyEdit({ ctrlKey: false, metaKey: false, shiftKey: true, dragDistancePx: 0 }),
-    ).toBe(false);
+describe('Material snapshot 5-line collapse [PLAN-B03]', () => {
+  it('detects when material snapshot summary exceeds 5 lines', () => {
+    const sixLines = '1\n2\n3\n4\n5\n6';
+    expect(isMaterialBodyOverLimit(sixLines, 120)).toBe(true);
+    expect(isMaterialBodyOverLimit('1\n2\n3', 54)).toBe(false);
   });
 });
 
@@ -173,7 +122,7 @@ describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]
     expect(isCanvasNodeDraggable('pen')).toBe(false);
   });
 
-  it('places a newly added sticky or node at a non-overlapping free spot without moving existing items [PLAN-B10]', () => {
+  it('places a newly added material or node at a non-overlapping free spot without moving existing items [PLAN-B10]', () => {
     const existing = [
       { x: 100, y: 100, width: 328, height: 148 },
       { x: 460, y: 100, width: 210, height: 88 },
@@ -230,7 +179,7 @@ describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]
         'join-3': { width: 328, height: 148 },
         'new-work-4': { width: 328, height: 148 },
       },
-      stickyRects: [{ x: 500, y: 480, width: 210, height: 88 }],
+      materialRects: [{ x: 500, y: 480, width: 210, height: 88 }],
     });
 
     // Persisted manual & existing positions are never overwritten by ELK
@@ -260,7 +209,7 @@ describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]
         'work-1': { x: 800, y: 500 },
       },
       nodeSizes: {},
-      stickyRects: [],
+      materialRects: [],
       forceReset: true,
     });
     expect(result).toEqual({
@@ -366,4 +315,97 @@ it('[PLAN-B11] limits conversation content to a linked reply and distinguishes m
   expect(canvasUsage([{ model: 'A', usage }, { model: 'A', usage }, { model: 'B' }])).toBe(
     'A / B · 24 Token（部分）',
   );
+});
+
+it('[PLAN-B11] buildNodeSecondLineMeta formats agent alias, model tooltip, tokens, and timing states', () => {
+  const empty = buildNodeSecondLineMeta({
+    agentNames: [],
+    models: [],
+    runs: [],
+  });
+  expect(empty).toEqual({
+    agentAlias: '—',
+    modelTooltip: '模型：—',
+    tokenText: '—',
+    tokenTooltip: '尚无 Token 用量记录',
+    hasDurationData: false,
+  });
+
+  const draftWithAgent = buildNodeSecondLineMeta({
+    agentNames: ['前端开发'],
+    models: ['gpt-6.3-astra'],
+    runs: [],
+  });
+  expect(draftWithAgent.agentAlias).toBe('前端开发');
+  expect(draftWithAgent.modelTooltip).toBe('模型：gpt-6.3-astra');
+  expect(draftWithAgent.tokenText).toBe('—');
+  expect(draftWithAgent.hasDurationData).toBe(false);
+
+  const running = buildNodeSecondLineMeta({
+    agentNames: ['前端开发'],
+    models: ['fallback-model'],
+    runs: [
+      {
+        model: 'gpt-6.3-astra',
+        timing: { accumulatedActiveMs: 5_000, activeSegmentStartedAtMs: 10_000 },
+        usage: {
+          status: 'complete',
+          totalTokens: 1_500,
+          inputTokens: 1_000,
+          outputTokens: 500,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          turnCount: 1,
+          reportedTurnCount: 1,
+          unreportedTurnCount: 0,
+        },
+      },
+    ],
+  });
+  expect(running.agentAlias).toBe('前端开发');
+  expect(running.modelTooltip).toBe('模型：gpt-6.3-astra');
+  expect(running.tokenText).toBe('1.5k Token');
+  expect(running.timing).toEqual({ accumulatedActiveMs: 5_000, activeSegmentStartedAtMs: 10_000 });
+  expect(running.hasDurationData).toBe(true);
+
+  const paused = buildNodeSecondLineMeta({
+    agentNames: ['架构师'],
+    models: ['gpt-6.3-astra'],
+    runs: [
+      {
+        model: 'gpt-6.3-astra',
+        timing: { accumulatedActiveMs: 12_000, activeSegmentStartedAtMs: null },
+      },
+    ],
+  });
+  expect(paused.timing?.activeSegmentStartedAtMs).toBeNull();
+  expect(paused.timing?.accumulatedActiveMs).toBe(12_000);
+  expect(paused.hasDurationData).toBe(true);
+  expect(paused.tokenText).toBe('—');
+
+  const unreported = buildNodeSecondLineMeta({
+    agentNames: ['测试'],
+    models: [],
+    runs: [
+      {
+        model: 'gpt-6.3-astra',
+        activeDurationMs: 3_200,
+        usage: {
+          status: 'unreported',
+          totalTokens: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          turnCount: 1,
+          reportedTurnCount: 0,
+          unreportedTurnCount: 1,
+        },
+      },
+    ],
+    isTerminal: true,
+  });
+  expect(unreported.tokenText).toBe('Token 未上报');
+  expect(unreported.timing?.accumulatedActiveMs).toBe(3_200);
+  expect(unreported.hasDurationData).toBe(true);
 });

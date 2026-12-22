@@ -1,6 +1,7 @@
 import type {
   Attachment,
   DecisionChainItem,
+  ExtractMaterialRequest,
   LeaseId,
   LeaseSummary,
   NodeId,
@@ -42,6 +43,7 @@ export interface NodeConversationModalProps {
   readonly onDecisionMade?: () => void;
   readonly onLeaseMounted?: (leaseId: LeaseId) => void;
   readonly onTabContinueNext?: () => void;
+  readonly onExtractMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
   readonly onClose: () => void;
 }
 
@@ -72,6 +74,7 @@ export function NodeConversationModal({
   onDecisionMade,
   onLeaseMounted,
   onTabContinueNext,
+  onExtractMaterial,
   onClose,
 }: NodeConversationModalProps) {
   const { client, config, dispatchResult, refresh } = useStudio();
@@ -92,6 +95,8 @@ export function NodeConversationModal({
   const [opError, setOpError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
+  const [extractingArtifactSha, setExtractingArtifactSha] = useState<string | null>(null);
+  const [extractedArtifactShas, setExtractedArtifactShas] = useState<ReadonlySet<string>>(() => new Set());
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -548,6 +553,16 @@ export function NodeConversationModal({
                       inputTexts={inputTexts}
                       engine={runDetail.config.engine}
                       {...(engineAliases ? { aliases: engineAliases } : {})}
+                      {...(onExtractMaterial
+                        ? {
+                            onExtractTurnMaterial: (turn) =>
+                              onExtractMaterial({
+                                kind: 'turn',
+                                runId: linkedRunId,
+                                turnId: turn.turnId,
+                              }),
+                          }
+                        : {})}
                       emptyHint="上游步骤暂无对话消息记录。"
                     />
                   ) : linkedRunId ? (
@@ -597,9 +612,47 @@ export function NodeConversationModal({
                       {gateReview.primarySourceNode?.artifacts.map((art) => (
                         <div key={art.sha256} className="gate-meta-item mono">
                           <span>blob:{art.sha256.slice(0, 12)}</span>
-                          <span className="muted">
-                            {art.mime} · {Math.max(1, Math.round(art.size / 1024))} KB
-                          </span>
+                          <div className="row" style={{ gap: 8 }}>
+                            <span className="muted">
+                              {art.mime} · {Math.max(1, Math.round(art.size / 1024))} KB
+                            </span>
+                            {onExtractMaterial && (
+                              <button
+                                type="button"
+                                className="ns-conv-compact-action-btn"
+                                data-testid={`extract-artifact-material-${art.sha256.slice(0, 8)}`}
+                                disabled={
+                                  extractingArtifactSha === art.sha256 ||
+                                  extractedArtifactShas.has(art.sha256)
+                                }
+                                onClick={async () => {
+                                  setExtractingArtifactSha(art.sha256);
+                                  try {
+                                    const ok = await onExtractMaterial({
+                                      kind: 'artifact',
+                                      sha256: art.sha256,
+                                      ...(work?.id ? { workId: work.id } : {}),
+                                      ...(lease?.id ? { leaseId: lease.id } : {}),
+                                      ...(gateReview.primarySourceNode?.nodeName
+                                        ? { title: `${gateReview.primarySourceNode.nodeName} 产物` }
+                                        : {}),
+                                    });
+                                    if (ok) {
+                                      setExtractedArtifactShas((prev) => new Set([...prev, art.sha256]));
+                                    }
+                                  } finally {
+                                    setExtractingArtifactSha(null);
+                                  }
+                                }}
+                              >
+                                {extractedArtifactShas.has(art.sha256)
+                                  ? '已摘取'
+                                  : extractingArtifactSha === art.sha256
+                                    ? '摘取中…'
+                                    : '摘取'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                       {gateReview.blackboardWrites.map((w) => {
@@ -929,6 +982,16 @@ export function NodeConversationModal({
                     inputTexts={inputTexts}
                     engine={runDetail.config.engine}
                     {...(engineAliases ? { aliases: engineAliases } : {})}
+                    {...(onExtractMaterial
+                      ? {
+                          onExtractTurnMaterial: (turn) =>
+                            onExtractMaterial({
+                              kind: 'turn',
+                              runId: linkedRunId,
+                              turnId: turn.turnId,
+                            }),
+                        }
+                      : {})}
                     emptyHint="该节点会话已就绪，等待执行或可在下方继续发送消息。"
                   />
                 ) : nodeOutputSummary ? (
@@ -1011,6 +1074,7 @@ export function NodeConversationModal({
               decisionChain={decisionChain}
               onDecisionMade={() => onDecisionMade?.()}
               onLeaseMounted={(lid) => onLeaseMounted?.(lid)}
+              {...(onExtractMaterial ? { onExtractDiffMaterial: onExtractMaterial } : {})}
             />
           </div>
         )}

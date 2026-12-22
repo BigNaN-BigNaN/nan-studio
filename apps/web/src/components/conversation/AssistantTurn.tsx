@@ -32,6 +32,7 @@ export interface AssistantTurnProps {
   readonly isLatestTurn?: boolean;
   readonly nextUserReply?: string;
   readonly onQuickReply?: (text: string) => void | Promise<void>;
+  readonly onExtractTurnMaterial?: (turn: TurnRecord) => Promise<boolean> | boolean;
 }
 
 function OrchestratorPlanView({
@@ -48,6 +49,7 @@ function OrchestratorPlanView({
   readonly isActiveDecision?: boolean;
   readonly nextUserReply?: string;
   readonly onQuickReply?: (text: string) => void | Promise<void>;
+  readonly onExtractTurnMaterial?: (turn: TurnRecord) => Promise<boolean> | boolean;
 }) {
   const showSummaryBanner = Boolean(
     plan.summary && (plan.actions.length > 0 || plan.replies.length === 0 || plan.streaming),
@@ -185,8 +187,10 @@ export function AssistantTurn({
   isLatestTurn = true,
   nextUserReply,
   onQuickReply,
+  onExtractTurnMaterial,
 }: AssistantTurnProps) {
   const [copied, setCopied] = useState(false);
+  const [extractStatus, setExtractStatus] = useState<'idle' | 'extracting' | 'extracted'>('idle');
   const [detailOpen, setDetailOpen] = useState(false);
   const isStreaming = turn.status === 'running';
   const isActiveDecision =
@@ -251,6 +255,17 @@ export function AssistantTurn({
     }
   };
 
+  const handleExtractTurn = async () => {
+    if (!onExtractTurnMaterial || extractStatus === 'extracting' || isStreaming) return;
+    setExtractStatus('extracting');
+    try {
+      const ok = await onExtractTurnMaterial(turn);
+      setExtractStatus(ok ? 'extracted' : 'idle');
+    } catch {
+      setExtractStatus('idle');
+    }
+  };
+
   return (
     <div
       className={`ns-conv-bubble ns-conv-assistant${compact ? ' is-compact' : ''}`}
@@ -290,6 +305,21 @@ export function AssistantTurn({
             >
               {copied ? '已复制' : '复制回复'}
             </button>
+            {onExtractTurnMaterial && !isStreaming && (
+              <button
+                type="button"
+                className="ns-conv-copy-btn"
+                data-testid={`extract-turn-material-${turn.turnId}`}
+                disabled={extractStatus === 'extracting' || extractStatus === 'extracted'}
+                onClick={() => void handleExtractTurn()}
+              >
+                {extractStatus === 'extracted'
+                  ? '已摘取'
+                  : extractStatus === 'extracting'
+                    ? '摘取中…'
+                    : '摘取为素材'}
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -304,6 +334,21 @@ export function AssistantTurn({
             >
               {copied ? '已复制' : '复制'}
             </button>
+            {onExtractTurnMaterial && !isStreaming && (
+              <button
+                type="button"
+                className="ns-conv-compact-action-btn"
+                data-testid={`extract-turn-material-${turn.turnId}`}
+                disabled={extractStatus === 'extracting' || extractStatus === 'extracted'}
+                onClick={() => void handleExtractTurn()}
+              >
+                {extractStatus === 'extracted'
+                  ? '已摘取'
+                  : extractStatus === 'extracting'
+                    ? '摘取中…'
+                    : '摘取'}
+              </button>
+            )}
             <button
               type="button"
               className="ns-conv-compact-action-btn"

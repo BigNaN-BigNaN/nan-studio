@@ -224,9 +224,9 @@ describe('planDecider Canvas v2 interactions', () => {
           detached: true,
           kind: 'run',
           title: '独立汇总节点',
-          goal: '汇总多节点与便签',
+          goal: '汇总多节点与素材',
           agentId: asAgentId('developer'),
-          sourceRefs: { nodeIds: [rootId], stickyIds: ['sticky_1'] },
+          sourceRefs: { nodeIds: [rootId], materialIds: ['mat_1'] },
           draft: false,
         },
       },
@@ -234,7 +234,7 @@ describe('planDecider Canvas v2 interactions', () => {
     );
     const detached = addDetached.state.nodes.find((n) => n.kind === 'run')!;
     expect(detached.status).toBe('pending');
-    expect(detached.sourceRefs).toEqual({ nodeIds: [rootId], stickyIds: ['sticky_1'] });
+    expect(detached.sourceRefs).toEqual({ nodeIds: [rootId], materialIds: ['mat_1'] });
     expect(addDetached.state.edges.filter((e) => e.to === detached.id)).toHaveLength(0);
     expect(addDetached.effects).toEqual([
       expect.objectContaining({

@@ -1796,7 +1796,7 @@ permission: read_only
       },
       body: JSON.stringify({
         schemaVersion: 2,
-        stickies: [],
+        materials: [],
         strokes: [],
         workOverrides: {},
       }),
@@ -1826,17 +1826,28 @@ permission: read_only
             collapsed: false,
           },
         ],
-        stickies: [
+        materials: [
           {
-            id: 'sticky-legacy',
-            areaId: 'area-legacy',
+            id: 'mat-legacy',
             x: 40,
             y: 50,
-            width: 200,
-            height: 120,
-            color: 'yellow',
-            tag: 'legacy',
-            text: 'Preserved',
+            width: 280,
+            height: 160,
+            title: 'Preserved material',
+            createdAtMs: 1700000000000,
+            source: {
+              kind: 'artifact',
+              sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+              size: 9,
+              mime: 'text/plain',
+              snapshotHash: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            },
+            snapshot: {
+              kind: 'artifact',
+              text: 'Preserved',
+              binary: false,
+              truncated: false,
+            },
           },
         ],
         strokes: [
@@ -1856,16 +1867,28 @@ permission: read_only
     expect(legacyPut.status).toBe(200);
     expect(await legacyPut.json()).toEqual({
       schemaVersion: 1,
-      stickies: [
+      materials: [
         {
-          id: 'sticky-legacy',
+          id: 'mat-legacy',
           x: 40,
           y: 50,
-          width: 200,
-          height: 120,
-          color: 'yellow',
-          tag: 'legacy',
-          text: 'Preserved',
+          width: 280,
+          height: 160,
+          title: 'Preserved material',
+          createdAtMs: 1700000000000,
+          source: {
+            kind: 'artifact',
+            sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            size: 9,
+            mime: 'text/plain',
+            snapshotHash: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          },
+          snapshot: {
+            kind: 'artifact',
+            text: 'Preserved',
+            binary: false,
+            truncated: false,
+          },
         },
       ],
       strokes: [
@@ -1901,19 +1924,57 @@ permission: read_only
     const agentBody = (await agentPut.json()) as { error: { code: string } };
     expect(agentBody.error.code).toBe('FORBIDDEN');
 
+    // Extract artifact material via /api/plans/:planId/materials/extract
+    const blobRes = await fetch(`${started1.value.baseUrl}/api/blobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${started1.value.info.token}`,
+        'Content-Type': 'text/markdown',
+      },
+      body: '# 固定版本产物\n\n不可变内容',
+    });
+    expect(blobRes.status).toBe(201);
+    const uploadedBlob = (await blobRes.json()) as { sha256: string };
+
+    const badExtract = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/materials/extract`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${started1.value.info.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ kind: 'artifact' }),
+    });
+    expect(badExtract.status).toBe(400);
+
+    const extracted = await client1.extractPlanMaterial(planId, {
+      kind: 'artifact',
+      sha256: uploadedBlob.sha256,
+      path: 'report.md',
+    });
+    expect(extracted.ok).toBe(true);
+    if (!extracted.ok) throw new Error(extracted.error.message);
+    expect(extracted.value.title).toBe('report.md');
+    expect(extracted.value.snapshot).toEqual({
+      kind: 'artifact',
+      text: '# 固定版本产物\n\n不可变内容',
+      binary: false,
+      truncated: false,
+    });
+
     // Valid PUT persists full PlanCanvasSidecarState
     const savedState: PlanCanvasSidecarState = {
       schemaVersion: 1,
-      stickies: [
+      materials: [
         {
-          id: 'sticky-main',
+          id: 'mat-main',
           x: 150,
           y: 140,
-          width: 240,
-          height: 150,
-          color: 'coral',
-          tag: 'risk',
-          text: 'Must survive restart',
+          width: 280,
+          height: 180,
+          title: extracted.value.title,
+          createdAtMs: extracted.value.createdAtMs,
+          source: extracted.value.source,
+          snapshot: extracted.value.snapshot,
         },
       ],
       strokes: [
@@ -1972,6 +2033,143 @@ permission: read_only
     const afterDelete = await client2.getPlanCanvasSidecar(planId);
     expect(afterDelete.ok).toBe(false);
     if (!afterDelete.ok) expect(afterDelete.error.code).toBe('PLAN_NOT_FOUND');
+
+    client2.dispose();
+  });
+
+  it('[PLAN-B13] persists annotation regions via canvas-sidecar API across restarts without affecting PlanState, leases, or locks', async () => {
+    const home = makeTempHome('nan-srv-canvas-annotations-');
+
+    const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+
+    const client1 = new RemoteStudioClient({
+      baseUrl: started1.value.baseUrl,
+      token: started1.value.info.token,
+    });
+
+    const planId = asPlanId('plan_annotations_1');
+    const createRes = await client1.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: 'Annotation Sidecar Plan',
+      goal: 'Verify annotation region persistence',
+    });
+    expect(createRes.ok).toBe(true);
+
+    // Invalid annotation region is rejected with 400 INVALID_COMMAND_PAYLOAD
+    const invalidPut = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${started1.value.info.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        materials: [],
+        strokes: [],
+        workOverrides: {},
+        annotations: [{ id: 'ann-bad', x: 0, y: 0, width: 0, height: 100, color: '#fef08a' }],
+      }),
+    });
+    expect(invalidPut.status).toBe(400);
+    const invalidBody = (await invalidPut.json()) as { error: { code: string } };
+    expect(invalidBody.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+
+    // Payload with both deprecated areas and new annotations strips areas and preserves annotations
+    const mixedPut = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${started1.value.info.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        areas: [{ id: 'legacy-area', title: 'Legacy', color: 'blue', x: 0, y: 0, width: 100, height: 100 }],
+        materials: [],
+        strokes: [],
+        workOverrides: {},
+        annotations: [
+          {
+            id: 'ann-1',
+            x: 120,
+            y: 80,
+            width: 340,
+            height: 220,
+            color: '#fef08a',
+            label: '背景区',
+          },
+          {
+            id: 'ann-2',
+            x: 500,
+            y: 100,
+            width: 240,
+            height: 160,
+            color: 'rgba(16, 185, 129, 0.14)',
+          },
+        ],
+      }),
+    });
+    expect(mixedPut.status).toBe(200);
+    const expectedSidecar: PlanCanvasSidecarState = {
+      schemaVersion: 1,
+      materials: [],
+      strokes: [],
+      workOverrides: {},
+      annotations: [
+        {
+          id: 'ann-1',
+          x: 120,
+          y: 80,
+          width: 340,
+          height: 220,
+          color: '#fef08a',
+          label: '背景区',
+        },
+        {
+          id: 'ann-2',
+          x: 500,
+          y: 100,
+          width: 240,
+          height: 160,
+          color: 'rgba(16, 185, 129, 0.14)',
+        },
+      ],
+    };
+    expect(await mixedPut.json()).toEqual(expectedSidecar);
+
+    const planEventsBefore = await client1.getStreamEvents(`plan:${planId}` as never, 0);
+    const planBefore = await client1.getPlan(planId);
+    const locksBefore = await client1.getLocks();
+    const leasesBefore = await client1.listLeases();
+
+    const putRes = await client1.savePlanCanvasSidecar(planId, expectedSidecar);
+    expect(putRes).toEqual({ ok: true, value: expectedSidecar });
+
+    // PlanState, event stream, locks, and leases are completely untouched
+    expect(await client1.getStreamEvents(`plan:${planId}` as never, 0)).toEqual(planEventsBefore);
+    expect(await client1.getPlan(planId)).toEqual(planBefore);
+    expect(await client1.getLocks()).toEqual(locksBefore);
+    expect(await client1.listLeases()).toEqual(leasesBefore);
+
+    // Restart server and verify restoration
+    client1.dispose();
+    await started1.value.stop();
+    handles.pop();
+
+    const started2 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+
+    const client2 = new RemoteStudioClient({
+      baseUrl: started2.value.baseUrl,
+      token: started2.value.info.token,
+    });
+    expect(await client2.getPlanCanvasSidecar(planId)).toEqual({ ok: true, value: expectedSidecar });
 
     client2.dispose();
   });

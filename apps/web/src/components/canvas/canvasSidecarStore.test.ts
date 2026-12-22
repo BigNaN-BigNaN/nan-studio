@@ -1,21 +1,57 @@
-import { createEmptyCanvasSidecar, ok, type PlanCanvasSidecarState, type PlanId } from '@nan-studio/protocol';
+import {
+  type CanvasMaterialNode,
+  createEmptyCanvasSidecar,
+  type ExtractedMaterialDraft,
+  ok,
+  type PlanCanvasSidecarState,
+  type PlanId,
+  type RunId,
+  type TurnId,
+} from '@nan-studio/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  addStickyInSidecar,
+  addMaterialInSidecar,
   addStrokeInSidecar,
   buildAssistantBriefFromSelection,
   deleteSidecarItems,
+  formatMaterialSnapshotSummary,
+  getMaterialKindLabel,
   loadPlanCanvasSidecarFromServer,
   type PlanCanvasSidecarClient,
   savePlanCanvasSidecarToServer,
+  updateMaterialTitleInSidecar,
 } from './canvasSidecarStore.js';
 
+function makeTurnDraft(title = '方案结论'): ExtractedMaterialDraft {
+  return {
+    title,
+    createdAtMs: 1700000000000,
+    source: {
+      kind: 'turn',
+      runId: 'run_1' as RunId,
+      turnId: 'turn_1' as TurnId,
+      turnIndex: 1,
+      snapshotHash: 'abcdef0123456789abcdef0123456789',
+    },
+    snapshot: {
+      kind: 'turn',
+      userPrompt: '请整理统计方案',
+      assistantText: '建议先做 Token 统计并固定版本。',
+      partCount: 1,
+      truncated: false,
+    },
+  };
+}
+
 describe('canvasSidecarStore', () => {
-  it('adds and deletes stickies and ink strokes without area dependencies', () => {
+  it('adds, renames, and deletes pinned materials and ink strokes without area dependencies', () => {
     let s = createEmptyCanvasSidecar();
-    s = addStickyInSidecar(s, { id: 's1', x: 40, y: 40, text: '先和策划对齐' });
-    expect(s.stickies).toHaveLength(1);
-    expect(s.stickies[0]?.tag).toBe('');
+    s = addMaterialInSidecar(s, { id: 'm1', x: 40, y: 40, draft: makeTurnDraft() });
+    expect(s.materials).toHaveLength(1);
+    expect(s.materials[0]?.title).toBe('方案结论');
+
+    s = updateMaterialTitleInSidecar(s, 'm1', '修订后结论');
+    expect(s.materials[0]?.title).toBe('修订后结论');
 
     s = addStrokeInSidecar(s, {
       id: 'st1',
@@ -29,12 +65,24 @@ describe('canvasSidecarStore', () => {
     });
     expect(s.strokes).toHaveLength(1);
 
-    const afterDelete = deleteSidecarItems(s, ['s1', 'st1']);
-    expect(afterDelete.stickies).toHaveLength(0);
+    const afterDelete = deleteSidecarItems(s, ['m1', 'st1']);
+    expect(afterDelete.materials).toHaveLength(0);
     expect(afterDelete.strokes).toHaveLength(0);
   });
 
-  it('silently ignores legacy areas/areaId and downgrades area strokes to global on load', async () => {
+  it('silently ignores legacy areas/stickies and downgrades area strokes to global on load', async () => {
+    const validMaterial: CanvasMaterialNode = {
+      id: 'm1',
+      x: 10,
+      y: 10,
+      width: 256,
+      height: 136,
+      title: '保留素材',
+      createdAtMs: 1700000000000,
+      source: makeTurnDraft().source,
+      snapshot: makeTurnDraft().snapshot,
+    };
+
     const legacyPayload = {
       schemaVersion: 1,
       areas: [
@@ -50,9 +98,10 @@ describe('canvasSidecarStore', () => {
           height: 88,
           color: 'yellow',
           tag: '',
-          text: '保留便签',
+          text: '旧便签',
         },
       ],
+      materials: [validMaterial],
       strokes: [
         {
           id: 'st-area',
@@ -85,9 +134,9 @@ describe('canvasSidecarStore', () => {
 
     const loaded = await loadPlanCanvasSidecarFromServer(mockClient, 'plan_legacy');
     expect('areas' in loaded).toBe(false);
-    expect(loaded.stickies).toHaveLength(1);
-    expect(loaded.stickies[0]).not.toHaveProperty('areaId');
-    expect(loaded.stickies[0]?.text).toBe('保留便签');
+    expect('stickies' in loaded).toBe(false);
+    expect(loaded.materials).toHaveLength(1);
+    expect(loaded.materials[0]?.title).toBe('保留素材');
     expect(loaded.strokes).toEqual([
       {
         id: 'st-area',
@@ -114,11 +163,11 @@ describe('canvasSidecarStore', () => {
   });
 
   it('loads and saves sidecar via server client with safe fallback', async () => {
-    const remoteState = addStickyInSidecar(createEmptyCanvasSidecar(), {
-      id: 'remote-s1',
+    const remoteState = addMaterialInSidecar(createEmptyCanvasSidecar(), {
+      id: 'remote-m1',
       x: 20,
       y: 20,
-      text: '服务端便签',
+      draft: makeTurnDraft('服务端素材'),
     });
     const mockClient: PlanCanvasSidecarClient = {
       getPlanCanvasSidecar: vi.fn(async () => ok(remoteState)),
@@ -126,30 +175,94 @@ describe('canvasSidecarStore', () => {
     };
 
     const loaded = await loadPlanCanvasSidecarFromServer(mockClient, 'plan_1');
-    expect(loaded.stickies).toHaveLength(1);
-    expect(loaded.stickies[0]?.id).toBe('remote-s1');
+    expect(loaded.materials).toHaveLength(1);
+    expect(loaded.materials[0]?.id).toBe('remote-m1');
 
     await savePlanCanvasSidecarToServer(mockClient, 'plan_1', loaded);
     expect(mockClient.savePlanCanvasSidecar).toHaveBeenCalledTimes(1);
   });
 
-  it('builds a structured assistant brief from selected stickies and nodes', () => {
+  it('builds a structured assistant brief from selected materials and nodes', () => {
+    const state = addMaterialInSidecar(createEmptyCanvasSidecar(), {
+      id: 'm1',
+      x: 10,
+      y: 10,
+      draft: makeTurnDraft('Token 统计方案'),
+    });
     const brief = buildAssistantBriefFromSelection({
-      selectedStickies: [
-        {
-          id: 's1',
-          x: 10,
-          y: 10,
-          width: 200,
-          height: 100,
-          color: 'yellow',
-          tag: '',
-          text: '先做 Token 统计',
-        },
-      ],
+      selectedMaterials: state.materials,
       selectedNodes: [],
     });
-    expect(brief).toContain('先做 Token 统计');
+    expect(brief).toContain('Token 统计方案');
+    expect(brief).toContain('建议先做 Token 统计并固定版本');
     expect(brief).toContain('propose_branch');
+  });
+
+  it('[PLAN-B03] formats turn, artifact, and diff material snapshots deterministically', () => {
+    const turnMat: CanvasMaterialNode = {
+      id: 'm_turn',
+      x: 0,
+      y: 0,
+      width: 256,
+      height: 136,
+      title: '轮次',
+      createdAtMs: 1,
+      source: makeTurnDraft().source,
+      snapshot: makeTurnDraft().snapshot,
+    };
+    expect(getMaterialKindLabel('turn')).toBe('轮次结论');
+    expect(formatMaterialSnapshotSummary(turnMat)).toContain('建议先做 Token 统计并固定版本');
+
+    const artMat: CanvasMaterialNode = {
+      id: 'm_art',
+      x: 0,
+      y: 0,
+      width: 256,
+      height: 136,
+      title: '设计文档',
+      createdAtMs: 1,
+      source: {
+        kind: 'artifact',
+        sha256: 'deadbeef01234567deadbeef01234567',
+        size: 128,
+        mime: 'text/markdown',
+        path: 'docs/design.md',
+        snapshotHash: 'deadbeef01234567deadbeef01234567',
+      },
+      snapshot: {
+        kind: 'artifact',
+        text: '# 设计\n正文内容',
+        binary: false,
+        truncated: false,
+      },
+    };
+    expect(getMaterialKindLabel('artifact')).toBe('产物文件');
+    expect(formatMaterialSnapshotSummary(artMat)).toContain('# 设计');
+
+    const diffMat: CanvasMaterialNode = {
+      id: 'm_diff',
+      x: 0,
+      y: 0,
+      width: 256,
+      height: 136,
+      title: '改动',
+      createdAtMs: 1,
+      source: {
+        kind: 'diff',
+        relPath: 'src/index.ts',
+        leftLabel: 'main',
+        rightLabel: 'feat',
+        snapshotHash: 'cafebabe01234567cafebabe01234567',
+      },
+      snapshot: {
+        kind: 'diff',
+        files: [{ path: 'src/index.ts', status: 'modified', insertions: 10, deletions: 2, binary: false }],
+        totalInsertions: 10,
+        totalDeletions: 2,
+        truncated: false,
+      },
+    };
+    expect(getMaterialKindLabel('diff')).toBe('代码改动');
+    expect(formatMaterialSnapshotSummary(diffMat)).toContain('1 个文件（+10 / -2）：src/index.ts');
   });
 });

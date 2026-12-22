@@ -418,16 +418,29 @@ describe('runtime persistence & recovery (T2)', () => {
 
     const sample: PlanCanvasSidecarState = {
       schemaVersion: 1,
-      stickies: [
+      materials: [
         {
-          id: 'sticky-1',
+          id: 'mat-1',
           x: 80,
           y: 120,
-          width: 220,
-          height: 140,
-          color: 'yellow',
-          tag: 'note',
-          text: 'Keep sidecar separate from FlowIR',
+          width: 280,
+          height: 160,
+          title: 'Pinned turn note',
+          createdAtMs: 1700000000000,
+          source: {
+            kind: 'turn',
+            runId: 'run-1' as never,
+            turnId: 'turn-1' as never,
+            turnIndex: 0,
+            snapshotHash: '0123456789abcdef0123456789abcdef',
+          },
+          snapshot: {
+            kind: 'turn',
+            userPrompt: 'Prompt',
+            assistantText: 'Keep sidecar separate from FlowIR',
+            partCount: 1,
+            truncated: false,
+          },
         },
       ],
       strokes: [
@@ -481,17 +494,28 @@ describe('runtime persistence & recovery (T2)', () => {
             collapsed: false,
           },
         ],
-        stickies: [
+        materials: [
           {
-            id: 'sticky-legacy',
-            areaId: 'area-1',
+            id: 'mat-legacy',
             x: 80,
             y: 120,
-            width: 220,
-            height: 140,
-            color: 'yellow',
-            tag: 'note',
-            text: 'Preserved sticky',
+            width: 280,
+            height: 160,
+            title: 'Preserved material',
+            createdAtMs: 1700000000000,
+            source: {
+              kind: 'artifact',
+              sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+              size: 12,
+              mime: 'text/plain',
+              snapshotHash: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            },
+            snapshot: {
+              kind: 'artifact',
+              text: 'hello world!',
+              binary: false,
+              truncated: false,
+            },
           },
         ],
         strokes: [
@@ -523,16 +547,28 @@ describe('runtime persistence & recovery (T2)', () => {
       ok: true,
       value: {
         schemaVersion: 1,
-        stickies: [
+        materials: [
           {
-            id: 'sticky-legacy',
+            id: 'mat-legacy',
             x: 80,
             y: 120,
-            width: 220,
-            height: 140,
-            color: 'yellow',
-            tag: 'note',
-            text: 'Preserved sticky',
+            width: 280,
+            height: 160,
+            title: 'Preserved material',
+            createdAtMs: 1700000000000,
+            source: {
+              kind: 'artifact',
+              sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+              size: 12,
+              mime: 'text/plain',
+              snapshotHash: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            },
+            snapshot: {
+              kind: 'artifact',
+              text: 'hello world!',
+              binary: false,
+              truncated: false,
+            },
           },
         ],
         strokes: [
@@ -566,6 +602,21 @@ describe('runtime persistence & recovery (T2)', () => {
     expect(existsSync(join(dir, 'escape', 'attempt.json'))).toBe(false);
     expect(store.read(traversalId)).toEqual({ ok: true, value: sample });
 
+    // Invalid material node (mismatched source/snapshot kind) is rejected on write
+    const invalidMaterialRes = store.write(planId, {
+      ...sample,
+      materials: [
+        {
+          ...sample.materials[0]!,
+          snapshot: { kind: 'artifact', text: 'mismatch', binary: false, truncated: false },
+        },
+      ],
+    });
+    expect(invalidMaterialRes.ok).toBe(false);
+    if (!invalidMaterialRes.ok) {
+      expect(invalidMaterialRes.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+    }
+
     // Empty planId is rejected
     expect(store.read(asPlanId('')).ok).toBe(false);
     expect(store.write(asPlanId(''), sample).ok).toBe(false);
@@ -582,5 +633,124 @@ describe('runtime persistence & recovery (T2)', () => {
     expect(store.delete(planId)).toEqual({ ok: true, value: undefined });
     expect(store.read(planId)).toEqual({ ok: true, value: null });
     expect(store.delete(planId)).toEqual({ ok: true, value: undefined });
+  });
+
+  it('[PLAN-B13] persists, validates, and normalizes annotation regions in FsPlanCanvasSidecarStore without areas collision', () => {
+    const dir = makeTempDir();
+    const store = new FsPlanCanvasSidecarStore(dir);
+    const planId = asPlanId('plan-sidecar-annotations');
+
+    const withAnnotations: PlanCanvasSidecarState = {
+      schemaVersion: 1,
+      materials: [],
+      strokes: [],
+      workOverrides: {},
+      annotations: [
+        {
+          id: 'ann-1',
+          x: 40,
+          y: 80,
+          width: 360,
+          height: 240,
+          color: '#fef08a',
+          label: '核心流程说明',
+        },
+        {
+          id: 'ann-2',
+          x: 440,
+          y: 80,
+          width: 220,
+          height: 160,
+          color: 'rgba(59, 130, 246, 0.14)',
+        },
+      ],
+    };
+
+    expect(store.write(planId, withAnnotations)).toEqual({ ok: true, value: withAnnotations });
+    expect(store.read(planId)).toEqual({ ok: true, value: withAnnotations });
+
+    // Invalid annotation region (non-positive dimension or empty color) is rejected on write
+    const badSizeRes = store.write(planId, {
+      ...withAnnotations,
+      annotations: [{ id: 'ann-bad', x: 0, y: 0, width: 0, height: 100, color: '#fff' }],
+    });
+    expect(badSizeRes.ok).toBe(false);
+    if (!badSizeRes.ok) expect(badSizeRes.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+
+    const badColorRes = store.write(planId, {
+      ...withAnnotations,
+      annotations: [{ id: 'ann-bad-color', x: 0, y: 0, width: 100, height: 100, color: '   ' }],
+    });
+    expect(badColorRes.ok).toBe(false);
+    if (!badColorRes.ok) expect(badColorRes.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+
+    // Mixed snapshot containing both deprecated areas and new annotations strips areas & keeps valid annotations
+    const sidecarsDir = join(dir, 'plan-canvas-sidecars');
+    const mixedPlanId = asPlanId('plan-sidecar-mixed-ann');
+    writeFileSync(
+      join(sidecarsDir, `${mixedPlanId}.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        areas: [{ id: 'old-area', title: 'Old', color: 'red', x: 0, y: 0, width: 100, height: 100 }],
+        materials: [],
+        strokes: [],
+        workOverrides: {},
+        annotations: [
+          {
+            id: 'ann-valid',
+            x: 10,
+            y: 20,
+            width: 200,
+            height: 150,
+            color: '#dcfce7',
+            extraIgnoredField: 'strip-me',
+          },
+          {
+            id: 'ann-corrupt-filtered',
+            x: 0,
+            y: 0,
+            width: -5,
+            height: 100,
+            color: '#fff',
+          },
+        ],
+      }),
+      'utf8',
+    );
+    expect(store.read(mixedPlanId)).toEqual({
+      ok: true,
+      value: {
+        schemaVersion: 1,
+        materials: [],
+        strokes: [],
+        workOverrides: {},
+        annotations: [
+          {
+            id: 'ann-valid',
+            x: 10,
+            y: 20,
+            width: 200,
+            height: 150,
+            color: '#dcfce7',
+          },
+        ],
+      },
+    });
+
+    // Non-array annotations field on disk is treated as corrupted snapshot
+    writeFileSync(
+      join(sidecarsDir, `${mixedPlanId}.json`),
+      JSON.stringify({
+        schemaVersion: 1,
+        materials: [],
+        strokes: [],
+        workOverrides: {},
+        annotations: 'not-an-array',
+      }),
+      'utf8',
+    );
+    const nonArrayRes = store.read(mixedPlanId);
+    expect(nonArrayRes.ok).toBe(false);
+    if (!nonArrayRes.ok) expect(nonArrayRes.error.code).toBe('STORE_UNAVAILABLE');
   });
 });

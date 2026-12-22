@@ -1,4 +1,7 @@
-export type CanvasStickyColor = 'yellow' | 'mint' | 'coral';
+import type { BlobRef } from '../kernel/blob.js';
+import type { LeaseId, PlanNodeId, RunId, TurnId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import type { DiffSide, DiffSummaryFile } from '../review/diff.js';
+
 export type CanvasInkOwnerType = 'global' | 'work';
 
 export type InkOwnerMatch =
@@ -17,19 +20,118 @@ export interface CanvasPoint {
   readonly y: number;
 }
 
-export interface CanvasStickyNote {
+export type CanvasMaterialSourceKind = 'turn' | 'artifact' | 'diff';
+
+export type CanvasMaterialSource =
+  | {
+      readonly kind: 'turn';
+      readonly runId: RunId;
+      readonly turnId: TurnId;
+      readonly turnIndex: number;
+      readonly planNodeId?: PlanNodeId;
+      readonly model?: string;
+      readonly snapshotHash: string;
+    }
+  | {
+      readonly kind: 'artifact';
+      readonly sha256: string;
+      readonly size: number;
+      readonly mime: string;
+      readonly path?: string;
+      readonly workspaceId?: WorkspaceId;
+      readonly workId?: WorkId;
+      readonly leaseId?: LeaseId;
+      readonly planNodeId?: PlanNodeId;
+      readonly blobRef?: BlobRef;
+      readonly snapshotHash: string;
+    }
+  | {
+      readonly kind: 'diff';
+      readonly relPath: string;
+      readonly leftLabel: string;
+      readonly rightLabel: string;
+      readonly filePath?: string;
+      readonly workspaceId?: WorkspaceId;
+      readonly workId?: WorkId;
+      readonly leaseId?: LeaseId;
+      readonly planNodeId?: PlanNodeId;
+      readonly snapshotHash: string;
+    };
+
+export type CanvasMaterialSnapshot =
+  | {
+      readonly kind: 'turn';
+      readonly userPrompt: string;
+      readonly assistantText: string;
+      readonly partCount: number;
+      readonly truncated: boolean;
+    }
+  | {
+      readonly kind: 'artifact';
+      readonly text?: string;
+      readonly binary: boolean;
+      readonly truncated: boolean;
+    }
+  | {
+      readonly kind: 'diff';
+      readonly files: readonly DiffSummaryFile[];
+      readonly patch?: string;
+      readonly totalInsertions: number;
+      readonly totalDeletions: number;
+      readonly truncated: boolean;
+    };
+
+export interface CanvasMaterialNode {
   readonly id: string;
   readonly x: number;
   readonly y: number;
   readonly width: number;
   readonly height: number;
-  readonly color: CanvasStickyColor;
-  /**
-   * Optional sticky header title (`''` / whitespace means untitled state).
-   * Preserves wire compatibility with server Zod `canvasStickyNoteSchema`.
-   */
-  readonly tag: string;
-  readonly text: string;
+  readonly title: string;
+  readonly createdAtMs: number;
+  readonly source: CanvasMaterialSource;
+  readonly snapshot: CanvasMaterialSnapshot;
+}
+
+export type ExtractMaterialRequest =
+  | {
+      readonly kind: 'turn';
+      readonly runId: RunId;
+      readonly turnId: TurnId;
+      readonly planNodeId?: PlanNodeId;
+      readonly title?: string;
+      readonly maxChars?: number;
+    }
+  | {
+      readonly kind: 'artifact';
+      readonly sha256?: string;
+      readonly workspaceId?: WorkspaceId;
+      readonly workId?: WorkId;
+      readonly leaseId?: LeaseId;
+      readonly path?: string;
+      readonly planNodeId?: PlanNodeId;
+      readonly title?: string;
+      readonly maxBytes?: number;
+    }
+  | {
+      readonly kind: 'diff';
+      readonly workId?: WorkId;
+      readonly leaseId?: LeaseId;
+      readonly workspaceId?: WorkspaceId;
+      readonly path?: string;
+      readonly relPath?: string;
+      readonly left?: DiffSide;
+      readonly right?: DiffSide;
+      readonly planNodeId?: PlanNodeId;
+      readonly title?: string;
+      readonly maxBytes?: number;
+    };
+
+export interface ExtractedMaterialDraft {
+  readonly title: string;
+  readonly createdAtMs: number;
+  readonly source: CanvasMaterialSource;
+  readonly snapshot: CanvasMaterialSnapshot;
 }
 
 export type CanvasInkStroke = InkOwnerMatch & {
@@ -44,11 +146,22 @@ export interface CanvasWorkBoxOverride {
   readonly collapsed?: boolean;
 }
 
+export interface CanvasAnnotationRegion {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly color: string;
+  readonly label?: string;
+}
+
 export interface PlanCanvasSidecarState {
   readonly schemaVersion: 1;
-  readonly stickies: readonly CanvasStickyNote[];
+  readonly materials: readonly CanvasMaterialNode[];
   readonly strokes: readonly CanvasInkStroke[];
   readonly workOverrides: Readonly<Record<string, CanvasWorkBoxOverride>>;
+  readonly annotations?: readonly CanvasAnnotationRegion[];
 }
 
 export const DEFAULT_NODE_GAP = 20;
@@ -59,26 +172,33 @@ export type CanvasEdgeSide = 'left' | 'right' | 'top' | 'bottom';
 export function createEmptyCanvasSidecar(): PlanCanvasSidecarState {
   return {
     schemaVersion: 1,
-    stickies: [],
+    materials: [],
     strokes: [],
     workOverrides: {},
+    annotations: [],
   };
 }
 
-/** Whether a sticky note currently has a non-empty optional header title. */
-export function hasStickyTitle(sticky: Pick<CanvasStickyNote, 'tag'>): boolean {
-  return sticky.tag.trim().length > 0;
+/** Validate structural invariants of a pure color-block annotation region. */
+export function isCanvasAnnotationRegionValid(region: CanvasAnnotationRegion): boolean {
+  if (!region.id.trim() || !region.color.trim()) return false;
+  if (!Number.isFinite(region.x) || !Number.isFinite(region.y)) return false;
+  if (!Number.isFinite(region.width) || region.width <= 0) return false;
+  if (!Number.isFinite(region.height) || region.height <= 0) return false;
+  if (region.label !== undefined && typeof region.label !== 'string') return false;
+  return true;
 }
 
-/** Normalize user-edited sticky title; clearing returns `''` (untitled state). */
-export function normalizeStickyTitle(raw: string): string {
-  return raw.trim();
-}
-
-/** Return the trimmed header title or `null` when untitled. */
-export function getStickyDisplayTitle(sticky: Pick<CanvasStickyNote, 'tag'>): string | null {
-  const trimmed = sticky.tag.trim();
-  return trimmed.length > 0 ? trimmed : null;
+/** Validate structural invariants of a pinned material node. */
+export function isCanvasMaterialNodeValid(node: CanvasMaterialNode): boolean {
+  if (!node.id.trim() || !node.title.trim()) return false;
+  if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) return false;
+  if (!Number.isFinite(node.width) || node.width < 0) return false;
+  if (!Number.isFinite(node.height) || node.height < 0) return false;
+  if (!Number.isFinite(node.createdAtMs) || node.createdAtMs < 0) return false;
+  if (node.source.kind !== node.snapshot.kind) return false;
+  if (!/^[a-f0-9]{16,128}$/i.test(node.source.snapshotHash)) return false;
+  return true;
 }
 
 export function pointInRect(point: CanvasPoint, rect: CanvasRect): boolean {

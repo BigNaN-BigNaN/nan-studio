@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  ExtractMaterialRequest,
   PlanNode,
   PlanState,
   RunState,
@@ -23,6 +24,7 @@ export interface AssistantChatPanelProps {
   readonly onClearAnchor?: () => void;
   readonly autoFocusSignal?: number;
   readonly prefillDraft?: { readonly text: string; readonly seq: number } | null;
+  readonly onExtractMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
 }
 
 export function AssistantChatPanel({
@@ -30,6 +32,7 @@ export function AssistantChatPanel({
   anchorNode,
   autoFocusSignal,
   prefillDraft,
+  onExtractMaterial,
 }: AssistantChatPanelProps) {
   const { client, runs, dispatchResult } = useStudio();
   const rootNodeId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
@@ -238,6 +241,17 @@ export function AssistantChatPanel({
             getBlobUrl={(sha) => client.getBlobUrl(sha)}
             {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
             onQuickReply={(reply) => handleSend(reply)}
+            {...(onExtractMaterial
+              ? {
+                  onExtractTurnMaterial: (turn) =>
+                    onExtractMaterial({
+                      kind: 'turn',
+                      runId: assistantRunId,
+                      turnId: turn.turnId,
+                      ...(anchorNode?.id ? { planNodeId: anchorNode.id } : {}),
+                    }),
+                }
+              : {})}
             emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或草稿预览分支。"
           />
         ) : (

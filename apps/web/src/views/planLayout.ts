@@ -14,7 +14,7 @@ export interface PlanRenderEdge {
   readonly to: PlanNodeId;
   readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks' | 'land' | 'input' | 'sys' | 'source_ref';
   readonly dashed: boolean;
-  readonly sourceIsSticky?: boolean;
+  readonly sourceIsMaterial?: boolean;
 }
 
 export interface PlanGraphLayout {
@@ -29,7 +29,7 @@ export function buildPlanRenderEdges(
   edges: readonly PlanEdge[],
   opts?: {
     readonly selectedNodeId?: string | null;
-    readonly stickyIds?: ReadonlySet<string>;
+    readonly materialIds?: ReadonlySet<string>;
   },
 ): readonly PlanRenderEdge[] {
   const result: PlanRenderEdge[] = [];
@@ -93,21 +93,21 @@ export function buildPlanRenderEdges(
           to: selected.id,
           kind: 'source_ref',
           dashed: true,
-          sourceIsSticky: false,
+          sourceIsMaterial: false,
         });
       }
-      for (const srcStickyId of selected.sourceRefs.stickyIds) {
-        if (opts?.stickyIds && !opts.stickyIds.has(srcStickyId)) continue;
-        const key = `${srcStickyId}->${selected.id}:source_ref`;
+      for (const srcMaterialId of selected.sourceRefs.materialIds) {
+        if (opts?.materialIds && !opts.materialIds.has(srcMaterialId)) continue;
+        const key = `${srcMaterialId}->${selected.id}:source_ref`;
         if (seen.has(key)) continue;
         seen.add(key);
         result.push({
-          id: `sref-s-${srcStickyId}-${selected.id}`,
-          from: srcStickyId,
+          id: `sref-m-${srcMaterialId}-${selected.id}`,
+          from: srcMaterialId,
           to: selected.id,
           kind: 'source_ref',
           dashed: true,
-          sourceIsSticky: true,
+          sourceIsMaterial: true,
         });
       }
     }

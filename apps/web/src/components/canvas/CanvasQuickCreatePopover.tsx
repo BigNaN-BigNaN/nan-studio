@@ -47,6 +47,13 @@ export type QuickCreateSubmitPayload =
       readonly lockIds: readonly string[];
     };
 
+export interface QuickCreateContextItem {
+  readonly id: string;
+  readonly kindLabel: string;
+  readonly title: string;
+  readonly detail?: string;
+}
+
 export interface CanvasQuickCreatePopoverProps {
   readonly open: boolean;
   readonly mode: QuickCreateMode;
@@ -54,6 +61,7 @@ export interface CanvasQuickCreatePopoverProps {
   readonly agents: readonly AgentCatalogEntry[];
   readonly contextSummaryLabel?: string;
   readonly contextPreviewText?: string;
+  readonly contextItems?: readonly QuickCreateContextItem[];
   readonly forkSources: readonly CanvasForkSource[];
   readonly defaultForkBaseBranch?: string;
   readonly defaultTargetBranch?: string;
@@ -75,6 +83,7 @@ export function CanvasQuickCreatePopover({
   agents,
   contextSummaryLabel,
   contextPreviewText,
+  contextItems = [],
   forkSources,
   defaultForkBaseBranch,
   defaultTargetBranch = 'main',
@@ -204,7 +213,10 @@ export function CanvasQuickCreatePopover({
   if (!open) return null;
 
   const estSize = chosen
-    ? { width: 360, height: showContextPreview ? 340 : 260 }
+    ? {
+        width: mode === 'multiselect' ? 380 : 360,
+        height: showContextPreview ? 390 : mode === 'multiselect' ? 320 : 260,
+      }
     : { width: 280, height: Math.min(380, entries.length * 40 + 44) };
   const pos = computePopoverPosition(anchorClient, estSize, {
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -220,17 +232,22 @@ export function CanvasQuickCreatePopover({
     if (!chosen || submitting) return;
     if (chosen.itemType !== 'assistant' && chosen.itemType !== 'agent') return;
     const trimmed = prompt.trim();
-    if (!trimmed && images.length === 0) return;
+    const hasAttachedContext = mode === 'multiselect' && Boolean(contextPreviewText?.trim());
+    if (!trimmed && images.length === 0 && !hasAttachedContext) return;
     setSubmitting(true);
     try {
       if (chosen.itemType === 'assistant') {
-        await onSubmit({ kind: 'assistant', prompt: trimmed || '请结合附带图片进行规划', images });
+        await onSubmit({
+          kind: 'assistant',
+          prompt: trimmed || (hasAttachedContext ? '' : '请结合附带图片进行规划'),
+          images,
+        });
       } else {
         await onSubmit({
           kind: 'agent',
           agentId: chosen.agentId!,
           agentLabel: chosen.label,
-          prompt: trimmed || '请查看附带图片',
+          prompt: trimmed || (hasAttachedContext ? '' : '请查看附带图片'),
           images,
         });
       }
@@ -323,7 +340,7 @@ export function CanvasQuickCreatePopover({
             onClick={() => setChosen(null)}
             title="返回选单 (Esc)"
           >
-            ← 返回
+            返回
           </button>
         ) : (
           <span className="qc-title">{modeTitle}</span>
@@ -386,22 +403,64 @@ export function CanvasQuickCreatePopover({
         </div>
       ) : chosen.itemType === 'assistant' || chosen.itemType === 'agent' ? (
         <div className="qc-composer-step">
-          {contextSummaryLabel && (
-            <div className="qc-ctx-bar">
-              <span>{contextSummaryLabel}</span>
-              {contextPreviewText && (
-                <button
-                  type="button"
-                  className="qc-ctx-toggle"
-                  onClick={() => setShowContextPreview((v) => !v)}
-                >
-                  {showContextPreview ? '收起' : '预览'}
-                </button>
+          {mode === 'multiselect' && (contextSummaryLabel || contextItems.length > 0) ? (
+            <div className="qc-review-box" data-testid="qc-send-review">
+              <div className="qc-review-head">
+                <span className="qc-review-title">发送前核对</span>
+                {contextPreviewText && (
+                  <button
+                    type="button"
+                    className="qc-ctx-toggle"
+                    data-testid="qc-review-preview-toggle"
+                    onClick={() => setShowContextPreview((v) => !v)}
+                  >
+                    {showContextPreview ? '收起上下文' : '查看组装上下文'}
+                  </button>
+                )}
+              </div>
+              <div className="qc-review-meta">
+                <span>接收方：{chosen.itemType === 'assistant' ? '助理（仅规划草稿）' : chosen.label}</span>
+                <span>方式：无父独立派生</span>
+              </div>
+              {contextItems.length > 0 && (
+                <div className="qc-review-chips" data-testid="qc-review-chips">
+                  {contextItems.map((item) => (
+                    <span
+                      key={item.id}
+                      className="qc-review-chip"
+                      title={
+                        item.detail
+                          ? `${item.kindLabel} · ${item.title} (${item.detail})`
+                          : `${item.kindLabel} · ${item.title}`
+                      }
+                    >
+                      <span className="qc-review-chip-kind">{item.kindLabel}</span>
+                      <span className="qc-review-chip-title">{item.title}</span>
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
+          ) : (
+            contextSummaryLabel && (
+              <div className="qc-ctx-bar">
+                <span>{contextSummaryLabel}</span>
+                {contextPreviewText && (
+                  <button
+                    type="button"
+                    className="qc-ctx-toggle"
+                    onClick={() => setShowContextPreview((v) => !v)}
+                  >
+                    {showContextPreview ? '收起' : '预览'}
+                  </button>
+                )}
+              </div>
+            )
           )}
           {showContextPreview && contextPreviewText && (
-            <pre className="qc-ctx-preview mono">{contextPreviewText}</pre>
+            <pre className="qc-ctx-preview mono" data-testid="qc-ctx-preview">
+              {contextPreviewText}
+            </pre>
           )}
           <PromptComposer
             variant="compact"
@@ -413,13 +472,26 @@ export function CanvasQuickCreatePopover({
             onSubmit={handleSubmitPrompt}
             rows={2}
             submitting={submitting}
+            allowEmptySubmit={mode === 'multiselect' && Boolean(contextPreviewText?.trim())}
             testId="qc-prompt-input"
             submitTestId="qc-prompt-submit-btn"
-            submitLabel={submitting ? '创建中…' : chosen.itemType === 'assistant' ? '规划草稿' : '发送执行'}
+            submitLabel={
+              submitting
+                ? '创建中…'
+                : mode === 'multiselect'
+                  ? chosen.itemType === 'assistant'
+                    ? '确认规划草稿'
+                    : '确认发送'
+                  : chosen.itemType === 'assistant'
+                    ? '规划草稿'
+                    : '发送执行'
+            }
             placeholder={
-              chosen.itemType === 'assistant'
-                ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
-                : '输入提示词开始对话（支持粘贴/上传图片）…'
+              mode === 'multiselect'
+                ? '可选：补充额外指令或约束（留空则直接发送已选素材/节点）…'
+                : chosen.itemType === 'assistant'
+                  ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
+                  : '输入提示词开始对话（支持粘贴/上传图片）…'
             }
           />
         </div>

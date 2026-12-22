@@ -1,0 +1,151 @@
+import type { CanvasAnnotationRegion, CanvasRect } from '@nan-studio/protocol';
+
+export interface AnnotationPaletteColor {
+  readonly value: string;
+  readonly label: string;
+}
+
+export const ANNOTATION_PALETTE: readonly AnnotationPaletteColor[] = [
+  { value: '#58a6ff', label: '雾蓝' },
+  { value: '#3fb950', label: '青绿' },
+  { value: '#d29922', label: '暖琥珀' },
+  { value: '#f85149', label: '珊瑚红' },
+  { value: '#a371f7', label: '薰衣紫' },
+  { value: '#8b949e', label: '中性灰' },
+];
+
+export const DEFAULT_ANNOTATION_COLOR = '#58a6ff';
+export const DEFAULT_ANNOTATION_WIDTH = 360;
+export const DEFAULT_ANNOTATION_HEIGHT = 240;
+export const MIN_ANNOTATION_WIDTH = 160;
+export const MIN_ANNOTATION_HEIGHT = 100;
+
+export type AnnotationResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+export interface ParsedAnnotationLabel {
+  readonly title: string;
+  readonly description: string;
+}
+
+/**
+ * Split protocol `label` into a single-line title and optional multi-line description.
+ * Kept in `label` so it remains 100% compatible with `CanvasAnnotationRegion` schema.
+ */
+export function parseAnnotationLabel(label?: string): ParsedAnnotationLabel {
+  if (!label) return { title: '', description: '' };
+  const idx = label.indexOf('\n');
+  if (idx === -1) {
+    return { title: label, description: '' };
+  }
+  return {
+    title: label.slice(0, idx),
+    description: label.slice(idx + 1),
+  };
+}
+
+/**
+ * Encode title and optional description back into protocol `label`.
+ */
+export function formatAnnotationLabel(title: string, description: string): string | undefined {
+  const cleanTitle = title.replace(/\r?\n/g, ' ').trim();
+  const cleanDesc = description.trim();
+  if (!cleanTitle && !cleanDesc) return undefined;
+  if (!cleanDesc) return cleanTitle;
+  return `${cleanTitle}\n${cleanDesc}`;
+}
+
+/**
+ * Compute an enclosing annotation rectangle around a non-empty list of target rects.
+ */
+export function computeAnnotationWrapRect(rects: readonly CanvasRect[]): CanvasRect {
+  if (rects.length === 0) {
+    return {
+      x: 0,
+      y: 0,
+      width: DEFAULT_ANNOTATION_WIDTH,
+      height: DEFAULT_ANNOTATION_HEIGHT,
+    };
+  }
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const r of rects) {
+    if (r.x < minX) minX = r.x;
+    if (r.y < minY) minY = r.y;
+    if (r.x + r.width > maxX) maxX = r.x + r.width;
+    if (r.y + r.height > maxY) maxY = r.y + r.height;
+  }
+  const padX = 28;
+  const padTop = 52;
+  const padBottom = 28;
+  const rawWidth = maxX - minX + padX * 2;
+  const rawHeight = maxY - minY + padTop + padBottom;
+  return {
+    x: Math.round(minX - padX),
+    y: Math.round(minY - padTop),
+    width: Math.max(MIN_ANNOTATION_WIDTH, Math.round(rawWidth)),
+    height: Math.max(MIN_ANNOTATION_HEIGHT, Math.round(rawHeight)),
+  };
+}
+
+/**
+ * Compute resized annotation bounds while enforcing minimum dimensions without drifting opposite edges.
+ */
+export function resizeAnnotationRect(
+  initial: CanvasRect,
+  handle: AnnotationResizeHandle,
+  dx: number,
+  dy: number,
+  minWidth = MIN_ANNOTATION_WIDTH,
+  minHeight = MIN_ANNOTATION_HEIGHT,
+): CanvasRect {
+  let x = initial.x;
+  let y = initial.y;
+  let width = initial.width;
+  let height = initial.height;
+
+  if (handle.includes('e')) {
+    width = Math.max(minWidth, initial.width + dx);
+  }
+  if (handle.includes('s')) {
+    height = Math.max(minHeight, initial.height + dy);
+  }
+  if (handle.includes('w')) {
+    const nextWidth = Math.max(minWidth, initial.width - dx);
+    x = initial.x + (initial.width - nextWidth);
+    width = nextWidth;
+  }
+  if (handle.includes('n')) {
+    const nextHeight = Math.max(minHeight, initial.height - dy);
+    y = initial.y + (initial.height - nextHeight);
+    height = nextHeight;
+  }
+
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+export function createAnnotationRegion(input: {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly color?: string | undefined;
+  readonly label?: string | undefined;
+}): CanvasAnnotationRegion {
+  return {
+    id: input.id,
+    x: Math.round(input.x),
+    y: Math.round(input.y),
+    width: Math.max(MIN_ANNOTATION_WIDTH, Math.round(input.width ?? DEFAULT_ANNOTATION_WIDTH)),
+    height: Math.max(MIN_ANNOTATION_HEIGHT, Math.round(input.height ?? DEFAULT_ANNOTATION_HEIGHT)),
+    color: input.color ?? DEFAULT_ANNOTATION_COLOR,
+    ...(input.label !== undefined ? { label: input.label } : {}),
+  };
+}

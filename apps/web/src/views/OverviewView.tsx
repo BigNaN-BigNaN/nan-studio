@@ -98,7 +98,6 @@ export function OverviewView() {
   const [selectedEngine, setSelectedEngine] = useState<EngineId | ''>('');
   const [selectedModel, setSelectedModel] = useState('');
   const [refreshingModels, setRefreshingModels] = useState(false);
-  const [selectedWorkTypeId, setSelectedWorkTypeId] = useState<string>('code-feature');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pinningKeys, setPinningKeys] = useState<Record<string, boolean>>({});
@@ -107,7 +106,6 @@ export function OverviewView() {
   // Lightweight "新建规划" modal state
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [planTitle, setPlanTitle] = useState('');
-  const [planWorkTypeId, setPlanWorkTypeId] = useState<string>('code-feature');
   const [planSubmitting, setPlanSubmitting] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
 
@@ -122,13 +120,6 @@ export function OverviewView() {
       setSelectedAgentId(agents[0]!.id);
     }
   }, [agents, selectedAgentId]);
-
-  useEffect(() => {
-    if (workTypes.length > 0 && !workTypes.some((w) => w.id === selectedWorkTypeId)) {
-      const preferred = workTypes.find((w) => w.id === 'code-feature') ?? workTypes[0];
-      if (preferred) setSelectedWorkTypeId(preferred.id);
-    }
-  }, [workTypes, selectedWorkTypeId]);
 
   useEffect(() => {
     if (!planModalOpen) return;
@@ -196,21 +187,22 @@ export function OverviewView() {
     }
   };
 
-  const buildPlanSettings = (workTypeId: string): WorkExecutionSettings => {
-    const wt = workTypes.find((w) => w.id === workTypeId) ?? workTypes[0];
+  const resolveDefaultPlanConfig = (): { workTypeId: string; settings: WorkExecutionSettings } => {
+    const wt = workTypes.find((w) => w.id === 'code-feature') ?? workTypes[0];
     const baseSettings = wt?.defaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
     return {
-      ...baseSettings,
-      manualDrag: activeWorkspace?.canvas?.manualDrag ?? baseSettings.manualDrag ?? false,
-      topologyEditAssist:
-        activeWorkspace?.canvas?.topologyEditAssist ?? baseSettings.topologyEditAssist ?? 'off',
+      workTypeId: wt?.id ?? 'code-feature',
+      settings: {
+        ...baseSettings,
+        manualDrag: activeWorkspace?.canvas?.manualDrag ?? baseSettings.manualDrag ?? false,
+        topologyEditAssist:
+          activeWorkspace?.canvas?.topologyEditAssist ?? baseSettings.topologyEditAssist ?? 'off',
+      },
     };
   };
 
   const handleOpenPlanModal = () => {
-    const preferred = workTypes.find((w) => w.id === selectedWorkTypeId) ?? workTypes[0];
     setPlanTitle(promptText.trim());
-    setPlanWorkTypeId(preferred?.id ?? 'code-feature');
     setPlanError(null);
     setPlanModalOpen(true);
   };
@@ -218,8 +210,7 @@ export function OverviewView() {
   const handleCreatePlan = async () => {
     if (planSubmitting) return;
     const cleanTitle = planTitle.trim() || `工作规划 ${plans.length + 1}`;
-    const wt = workTypes.find((w) => w.id === planWorkTypeId) ?? workTypes[0];
-    const settings = buildPlanSettings(wt?.id ?? planWorkTypeId);
+    const { workTypeId, settings } = resolveDefaultPlanConfig();
     const cid = asPlanId(`plan-${Date.now().toString(36)}`);
 
     setPlanSubmitting(true);
@@ -233,7 +224,7 @@ export function OverviewView() {
           : { kind: 'global' },
         title: cleanTitle.slice(0, 48),
         goal: cleanTitle,
-        workTypeId: wt?.id ?? planWorkTypeId,
+        workTypeId,
         settings,
         canvasIsolation: settings.isolation,
         branchAssist: settings.branchAssist,
@@ -296,8 +287,7 @@ export function OverviewView() {
       }
 
       // 发车：对标老插件走 Plan（创建 Plan 并立即发消息给主理人/助理）
-      const wt = workTypes.find((w) => w.id === selectedWorkTypeId) ?? workTypes[0];
-      const settings = buildPlanSettings(wt?.id ?? selectedWorkTypeId);
+      const { workTypeId, settings } = resolveDefaultPlanConfig();
       const cid = asPlanId(`plan-${Date.now().toString(36)}`);
       const cleanTitle = (cleanText || `发车任务 ${plans.length + 1}`).slice(0, 48);
       const cleanGoal = cleanText || cleanTitle;
@@ -310,7 +300,7 @@ export function OverviewView() {
           : { kind: 'global' },
         title: cleanTitle,
         goal: cleanGoal,
-        workTypeId: wt?.id ?? selectedWorkTypeId,
+        workTypeId,
         settings,
         canvasIsolation: settings.isolation,
         branchAssist: settings.branchAssist,
@@ -542,80 +532,61 @@ export function OverviewView() {
                 </div>
               }
               leftSlot={
-                <div className="home-composer-controls">
-                  {mode === 'launch' && (
+                mode === 'chat' ? (
+                  <div className="home-composer-controls">
                     <select
-                      aria-label="选择工作类型"
-                      data-testid="home-launch-worktype-select"
-                      value={selectedWorkTypeId}
-                      onChange={(e) => setSelectedWorkTypeId(e.target.value)}
+                      aria-label="选择智能体"
+                      data-testid="home-chat-agent-select"
+                      value={resolvedAgentId}
+                      onChange={(e) => {
+                        setSelectedAgentId(e.target.value);
+                        setSelectedEngine('');
+                        setSelectedModel('');
+                      }}
                     >
-                      {workTypes.map((wt) => (
-                        <option key={wt.id} value={wt.id}>
-                          {wt.name}
+                      {agents.length === 0 && (
+                        <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑（内置）</option>
+                      )}
+                      {agents.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.config?.name ?? a.id}
                         </option>
                       ))}
                     </select>
-                  )}
-
-                  {mode === 'chat' && (
-                    <>
-                      <select
-                        aria-label="选择智能体"
-                        data-testid="home-chat-agent-select"
-                        value={resolvedAgentId}
-                        onChange={(e) => {
-                          setSelectedAgentId(e.target.value);
-                          setSelectedEngine('');
-                          setSelectedModel('');
+                    <select
+                      aria-label="选择引擎"
+                      data-testid="home-chat-engine-select"
+                      value={selectedEngine}
+                      onChange={(e) => {
+                        setSelectedEngine(e.target.value as EngineId | '');
+                        setSelectedModel('');
+                      }}
+                    >
+                      <option value="">默认引擎（{defaultEngineForAgent}）</option>
+                      {engines.map((eng) => (
+                        <option key={eng.id} value={eng.id}>
+                          {eng.id}（{eng.available ? '已就绪' : '未就绪'}）
+                        </option>
+                      ))}
+                    </select>
+                    <div className="home-model-select-wrap">
+                      <ModelSelect
+                        testId="home-chat-model-select"
+                        {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
+                        {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
+                        {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
+                        value={selectedModel}
+                        onChange={setSelectedModel}
+                        disabled={busy}
+                        refreshing={refreshingModels}
+                        onRefreshModels={() => {
+                          setRefreshingModels(true);
+                          void refreshEngineModels(effectiveEngine).finally(() => setRefreshingModels(false));
                         }}
-                      >
-                        {agents.length === 0 && (
-                          <option value={STUDIO_GUIDE_AGENT_ID}>Studio 配置与答疑（内置）</option>
-                        )}
-                        {agents.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.config?.name ?? a.id}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label="选择引擎"
-                        data-testid="home-chat-engine-select"
-                        value={selectedEngine}
-                        onChange={(e) => {
-                          setSelectedEngine(e.target.value as EngineId | '');
-                          setSelectedModel('');
-                        }}
-                      >
-                        <option value="">默认引擎（{defaultEngineForAgent}）</option>
-                        {engines.map((eng) => (
-                          <option key={eng.id} value={eng.id}>
-                            {eng.id}（{eng.available ? '已就绪' : '未就绪'}）
-                          </option>
-                        ))}
-                      </select>
-                      <div className="home-model-select-wrap">
-                        <ModelSelect
-                          testId="home-chat-model-select"
-                          {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
-                          {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
-                          {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
-                          value={selectedModel}
-                          onChange={setSelectedModel}
-                          disabled={busy}
-                          refreshing={refreshingModels}
-                          onRefreshModels={() => {
-                            setRefreshingModels(true);
-                            void refreshEngineModels(effectiveEngine).finally(() =>
-                              setRefreshingModels(false),
-                            );
-                          }}
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
+                      />
+                    </div>
+                  </div>
+                ) : undefined
               }
             />
 
@@ -646,7 +617,7 @@ export function OverviewView() {
                 data-testid="home-view-all-btn"
                 onClick={() => setView('work')}
               >
-                全部任务 →
+                全部任务
               </button>
             </div>
           ) : (
@@ -665,7 +636,7 @@ export function OverviewView() {
                       data-testid="home-view-all-btn"
                       onClick={() => setView('work')}
                     >
-                      全部任务 →
+                      全部任务
                     </button>
                   </div>
                   <div className="home-task-list">
@@ -687,7 +658,7 @@ export function OverviewView() {
                       data-testid="home-view-all-btn"
                       onClick={() => setView('work')}
                     >
-                      全部任务 →
+                      全部任务
                     </button>
                   )}
                 </div>
@@ -788,24 +759,6 @@ export function OverviewView() {
                   }
                 }}
               />
-            </label>
-
-            <label className="col" style={{ gap: 5 }}>
-              <span className="muted" style={{ fontSize: 12 }}>
-                工作类型
-              </span>
-              <select
-                data-testid="home-new-plan-worktype-select"
-                value={planWorkTypeId}
-                disabled={planSubmitting}
-                onChange={(e) => setPlanWorkTypeId(e.target.value)}
-              >
-                {workTypes.map((wt) => (
-                  <option key={wt.id} value={wt.id}>
-                    {wt.name}
-                  </option>
-                ))}
-              </select>
             </label>
 
             {planError && <span className="pill red">{planError}</span>}

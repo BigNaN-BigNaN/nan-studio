@@ -1,4 +1,5 @@
 import {
+  type ActiveTimingState,
   type CanvasRect,
   DEFAULT_NODE_GAP,
   type PlanNode,
@@ -6,6 +7,7 @@ import {
   type RunSummary,
   resolveNodesNonOverlap,
 } from '@nan-studio/protocol';
+import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
 
 export interface SelectableCanvasNodeSummary {
   readonly id: string;
@@ -34,7 +36,7 @@ function areIdSetsEqual(a: readonly string[], b: readonly string[]): boolean {
 
 /**
  * Reconcile ReactFlow `onSelectionChange` output against current `multiSelectedIds` (PlanNode)
- * and `selectedSidecarIds` (bbSticky) without triggering redundant state updates.
+ * and `selectedSidecarIds` (bbMaterial) without triggering redundant state updates.
  */
 export function reconcileCanvasSelection(
   selectedNodes: readonly SelectableCanvasNodeSummary[],
@@ -56,7 +58,7 @@ export function reconcileCanvasSelection(
   const nextPlanSet = new Set<PlanNodeId>();
 
   for (const sn of selectedNodes) {
-    if (sn.kindTag === 'bbSticky') {
+    if (sn.kindTag === 'bbMaterial') {
       nextSidecarSet.add(sn.id);
     } else if (sn.kindTag === 'planNode' && sn.nodeKind !== 'root') {
       nextPlanSet.add(sn.id as PlanNodeId);
@@ -122,44 +124,13 @@ export function computePlanEdgeFlowState(input: {
   };
 }
 
-export const STICKY_LINE_HEIGHT_PX = 19;
-export const STICKY_MAX_COLLAPSED_LINES = 6;
-export const STICKY_BODY_MIN_HEIGHT_PX = 44;
-export const STICKY_CLICK_DRAG_THRESHOLD_PX = 4;
+export const MATERIAL_LINE_HEIGHT_PX = 18;
+export const MATERIAL_MAX_COLLAPSED_LINES = 5;
 
-export function isStickyBodyOverLimit(text: string, scrollHeightPx: number): boolean {
-  const maxCollapsedH = STICKY_LINE_HEIGHT_PX * STICKY_MAX_COLLAPSED_LINES;
+export function isMaterialBodyOverLimit(text: string, scrollHeightPx: number): boolean {
+  const maxCollapsedH = MATERIAL_LINE_HEIGHT_PX * MATERIAL_MAX_COLLAPSED_LINES;
   const lineCount = text.split('\n').length;
-  return lineCount > STICKY_MAX_COLLAPSED_LINES || scrollHeightPx > maxCollapsedH + 6;
-}
-
-export function shouldClampStickyBody(input: {
-  readonly isEditingBody: boolean;
-  readonly isLongContent: boolean;
-  readonly expandedLong: boolean;
-}): boolean {
-  return !input.isEditingBody && input.isLongContent && !input.expandedLong;
-}
-
-export function shouldShowStickyExpandToggle(input: {
-  readonly isEditingBody: boolean;
-  readonly isLongContent: boolean;
-}): boolean {
-  return !input.isEditingBody && input.isLongContent;
-}
-
-export function computeStickyTextareaHeightPx(scrollHeightPx: number): number {
-  return Math.max(STICKY_BODY_MIN_HEIGHT_PX, scrollHeightPx);
-}
-
-export function shouldEnterStickyBodyEdit(input: {
-  readonly ctrlKey: boolean;
-  readonly metaKey: boolean;
-  readonly shiftKey?: boolean;
-  readonly dragDistancePx: number;
-}): boolean {
-  if (input.ctrlKey || input.metaKey || input.shiftKey) return false;
-  return input.dragDistancePx <= STICKY_CLICK_DRAG_THRESHOLD_PX;
+  return lineCount > MATERIAL_MAX_COLLAPSED_LINES || scrollHeightPx > maxCollapsedH + 6;
 }
 
 export interface CanvasPoint {
@@ -177,7 +148,7 @@ export function isCanvasNodeDraggable(tool: 'select' | 'hand' | 'pen'): boolean 
 }
 
 /**
- * Find a non-overlapping position for a newly created node or sticky note
+ * Find a non-overlapping position for a newly created node or material card
  * against all existing obstacles, without moving any existing items.
  */
 export function findNonOverlapPositionForNewItem(input: {
@@ -311,7 +282,7 @@ export function shouldRenderPlanOutHandle(kind: PlanNode['kind'], hasOutgoingEdg
  * - Persisted `manualPositions` and existing `prevPositions` are preserved verbatim.
  * - Only newly added nodes (absent from both `manualPositions` and `prevPositions`)
  *   are placed at ELK's suggested coordinates and resolved to avoid overlapping
- *   existing nodes or sticky notes.
+ *   existing nodes or material cards.
  */
 export function reconcilePlanNodePositions(input: {
   readonly nodeIds: readonly string[];
@@ -319,7 +290,7 @@ export function reconcilePlanNodePositions(input: {
   readonly prevPositions: Readonly<Record<string, CanvasPoint>>;
   readonly manualPositions: Readonly<Record<string, CanvasPoint>>;
   readonly nodeSizes: Readonly<Record<string, CanvasSize>>;
-  readonly stickyRects: readonly CanvasRect[];
+  readonly materialRects: readonly CanvasRect[];
   readonly forceReset?: boolean;
   readonly gap?: number;
 }): Record<string, CanvasPoint> {
@@ -351,7 +322,7 @@ export function reconcilePlanNodePositions(input: {
     return initialOut;
   }
 
-  const obstacles: CanvasRect[] = [...input.stickyRects];
+  const obstacles: CanvasRect[] = [...input.materialRects];
   for (const [id, pos] of Object.entries(fixedPositions)) {
     const size = input.nodeSizes[id] ?? { width: 328, height: 148 };
     obstacles.push({
@@ -387,6 +358,141 @@ export function reconcilePlanNodePositions(input: {
   }
 
   return out;
+}
+
+export interface NodeSecondLineMeta {
+  readonly agentAlias: string;
+  readonly modelTooltip: string;
+  readonly tokenText: string;
+  readonly tokenTooltip: string;
+  readonly timing?: ActiveTimingState | undefined;
+  readonly activeDurationMs?: number | undefined;
+  readonly hasDurationData: boolean;
+}
+
+export interface BuildNodeSecondLineInput {
+  readonly agentNames: readonly (string | undefined)[];
+  readonly models: readonly (string | undefined)[];
+  readonly runs: readonly Pick<RunSummary, 'model' | 'usage' | 'timing' | 'activeDurationMs'>[];
+  readonly timing?: ActiveTimingState | undefined;
+  readonly activeDurationMs?: number | undefined;
+  readonly isTerminal?: boolean;
+}
+
+function dedupeStrings(values: readonly (string | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const v of values) {
+    const trimmed = v?.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function aggregateRunsTiming(
+  runs: readonly Pick<RunSummary, 'timing' | 'activeDurationMs'>[],
+): ActiveTimingState | undefined {
+  if (runs.length === 0) return undefined;
+  if (runs.length === 1) {
+    const only = runs[0];
+    if (only?.timing) return only.timing;
+    if (typeof only?.activeDurationMs === 'number' && Number.isFinite(only.activeDurationMs)) {
+      return {
+        accumulatedActiveMs: Math.max(0, only.activeDurationMs),
+        activeSegmentStartedAtMs: null,
+      };
+    }
+    return undefined;
+  }
+  let accumulatedActiveMs = 0;
+  let activeSegmentStartedAtMs: number | null = null;
+  let hasAnyTiming = false;
+  for (const r of runs) {
+    if (r.timing) {
+      hasAnyTiming = true;
+      accumulatedActiveMs += r.timing.accumulatedActiveMs;
+      if (r.timing.activeSegmentStartedAtMs !== null) {
+        activeSegmentStartedAtMs = r.timing.activeSegmentStartedAtMs;
+      }
+    } else if (typeof r.activeDurationMs === 'number' && Number.isFinite(r.activeDurationMs)) {
+      hasAnyTiming = true;
+      accumulatedActiveMs += Math.max(0, r.activeDurationMs);
+    }
+  }
+  return hasAnyTiming ? { accumulatedActiveMs, activeSegmentStartedAtMs } : undefined;
+}
+
+export function buildNodeSecondLineMeta(input: BuildNodeSecondLineInput): NodeSecondLineMeta {
+  const uniqueNames = dedupeStrings(input.agentNames);
+  const agentAlias = uniqueNames.length > 0 ? uniqueNames.join(' / ') : '—';
+
+  const uniqueRunModels = dedupeStrings(input.runs.map((r) => r.model));
+  const uniqueModels = uniqueRunModels.length > 0 ? uniqueRunModels : dedupeStrings(input.models);
+  const modelTooltip = uniqueModels.length > 0 ? `模型：${uniqueModels.join(' / ')}` : '模型：—';
+
+  const runsWithUsage = input.runs.filter((r) => r.usage && r.usage.turnCount > 0);
+  let tokenText = '—';
+  let tokenTooltip = '尚无 Token 用量记录';
+  if (runsWithUsage.length > 0) {
+    let totalTokens = 0;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let reported = false;
+    let partial = input.runs.length > runsWithUsage.length;
+    for (const { usage } of runsWithUsage) {
+      if (!usage) continue;
+      if (usage.status !== 'complete') partial = true;
+      if (usage.status === 'unreported') continue;
+      reported = true;
+      totalTokens += usage.totalTokens;
+      inputTokens += usage.inputTokens;
+      outputTokens += usage.outputTokens;
+    }
+    if (!reported) {
+      tokenText = 'Token 未上报';
+      tokenTooltip = 'Token 未上报';
+    } else {
+      tokenText = `${formatCompactTokens(totalTokens)} Token${partial ? '*' : ''}`;
+      tokenTooltip = `总计 ${formatExactTokens(totalTokens)} Token（输入 ${formatExactTokens(inputTokens)} / 输出 ${formatExactTokens(outputTokens)}）${partial ? '（部分上报）' : ''}`;
+    }
+  }
+
+  let timing: ActiveTimingState | undefined = input.timing;
+  const activeDurationMs: number | undefined = input.activeDurationMs;
+  let hasDurationData = false;
+
+  if (timing) {
+    const isActivelyRunning = timing.activeSegmentStartedAtMs !== null;
+    hasDurationData =
+      isActivelyRunning ||
+      timing.accumulatedActiveMs > 0 ||
+      (Boolean(input.isTerminal) && input.runs.length > 0);
+  } else if (
+    typeof activeDurationMs === 'number' &&
+    Number.isFinite(activeDurationMs) &&
+    activeDurationMs > 0
+  ) {
+    hasDurationData = true;
+  } else {
+    const aggregated = aggregateRunsTiming(input.runs);
+    if (aggregated) {
+      timing = aggregated;
+      const isActivelyRunning = aggregated.activeSegmentStartedAtMs !== null;
+      hasDurationData = isActivelyRunning || aggregated.accumulatedActiveMs > 0 || Boolean(input.isTerminal);
+    }
+  }
+
+  return {
+    agentAlias,
+    modelTooltip,
+    tokenText,
+    tokenTooltip,
+    ...(timing !== undefined ? { timing } : {}),
+    ...(activeDurationMs !== undefined ? { activeDurationMs } : {}),
+    hasDurationData,
+  };
 }
 
 export function canvasUsage(runs: readonly Pick<RunSummary, 'model' | 'usage'>[]) {

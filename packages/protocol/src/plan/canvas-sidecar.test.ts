@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { asRunId, asTurnId } from '../kernel/brand.js';
 import {
+  type CanvasAnnotationRegion,
+  type CanvasMaterialNode,
   computeObstacleAvoidanceOrthogonalPath,
   createEmptyCanvasSidecar,
-  getStickyDisplayTitle,
-  hasStickyTitle,
   hitTestInkOwner,
-  normalizeStickyTitle,
+  isCanvasAnnotationRegionValid,
+  isCanvasMaterialNodeValid,
   polylineIntersectsRects,
   rectsOverlap,
   resolveNodesNonOverlap,
@@ -14,13 +16,42 @@ import {
 } from './canvas-sidecar.js';
 
 describe('canvas-sidecar geometry & ownership', () => {
-  it('creates an empty sidecar without areas', () => {
+  it('creates an empty sidecar with materials and annotations and without areas or stickies', () => {
     expect(createEmptyCanvasSidecar()).toEqual({
       schemaVersion: 1,
-      stickies: [],
+      materials: [],
       strokes: [],
       workOverrides: {},
+      annotations: [],
     });
+  });
+
+  it('[PLAN-B13] validates pure color-block annotation region invariants', () => {
+    const valid: CanvasAnnotationRegion = {
+      id: 'ann-1',
+      x: -40,
+      y: 120,
+      width: 320,
+      height: 200,
+      color: '#fef08a',
+      label: '背景上下文',
+    };
+    expect(isCanvasAnnotationRegionValid(valid)).toBe(true);
+    expect(
+      isCanvasAnnotationRegionValid({
+        id: 'ann-2',
+        x: 0,
+        y: 0,
+        width: 180,
+        height: 90,
+        color: 'rgba(59, 130, 246, 0.16)',
+      }),
+    ).toBe(true);
+    expect(isCanvasAnnotationRegionValid({ ...valid, id: '   ' })).toBe(false);
+    expect(isCanvasAnnotationRegionValid({ ...valid, color: '' })).toBe(false);
+    expect(isCanvasAnnotationRegionValid({ ...valid, width: 0 })).toBe(false);
+    expect(isCanvasAnnotationRegionValid({ ...valid, height: -10 })).toBe(false);
+    expect(isCanvasAnnotationRegionValid({ ...valid, x: Number.NaN })).toBe(false);
   });
 
   it('avoids oscillation between two adjacent obstacles and handles fractional rects', () => {
@@ -82,14 +113,44 @@ describe('canvas-sidecar geometry & ownership', () => {
     });
   });
 
-  it('supports optional sticky title normalization and display helpers', () => {
-    expect(hasStickyTitle({ tag: '' })).toBe(false);
-    expect(hasStickyTitle({ tag: '   ' })).toBe(false);
-    expect(hasStickyTitle({ tag: '风险提示' })).toBe(true);
-    expect(normalizeStickyTitle('  待确认  ')).toBe('待确认');
-    expect(normalizeStickyTitle('   ')).toBe('');
-    expect(getStickyDisplayTitle({ tag: '' })).toBeNull();
-    expect(getStickyDisplayTitle({ tag: ' 架构备注 ' })).toBe('架构备注');
+  it('validates pinned material node invariants (source.kind === snapshot.kind, snapshotHash, geometry)', () => {
+    const valid: CanvasMaterialNode = {
+      id: 'mat-1',
+      x: 100,
+      y: 120,
+      width: 280,
+      height: 180,
+      title: '第 1 轮对话摘要',
+      createdAtMs: 1700000000000,
+      source: {
+        kind: 'turn',
+        runId: asRunId('run-1'),
+        turnId: asTurnId('turn-1'),
+        turnIndex: 0,
+        snapshotHash: '0123456789abcdef0123456789abcdef',
+      },
+      snapshot: {
+        kind: 'turn',
+        userPrompt: '请分析方案',
+        assistantText: '已完成分析',
+        partCount: 1,
+        truncated: false,
+      },
+    };
+    expect(isCanvasMaterialNodeValid(valid)).toBe(true);
+    expect(isCanvasMaterialNodeValid({ ...valid, title: '   ' })).toBe(false);
+    expect(
+      isCanvasMaterialNodeValid({
+        ...valid,
+        snapshot: { kind: 'artifact', text: 'x', binary: false, truncated: false },
+      }),
+    ).toBe(false);
+    expect(
+      isCanvasMaterialNodeValid({
+        ...valid,
+        source: { ...valid.source, snapshotHash: 'not-a-hex-hash' },
+      }),
+    ).toBe(false);
   });
 
   it('computes obstacle-avoiding orthogonal paths for forward and back edges', () => {
