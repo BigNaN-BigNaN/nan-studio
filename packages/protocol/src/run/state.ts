@@ -157,6 +157,7 @@ export type Part =
   | { readonly kind: 'log'; readonly stream: 'stderr'; readonly text: string };
 
 export interface Transcript {
+  readonly finalText?: string;
   readonly turnId: TurnId;
   readonly parts: readonly Part[];
 }

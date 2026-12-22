@@ -807,6 +807,7 @@ export class UnifiedStreamParser {
       ...(this.lastSessionId !== undefined ? { sessionId: this.lastSessionId } : {}),
       usage,
       transcript: {
+        ...(this.streamTextChunks.length && finalText ? { finalText } : {}),
         turnId: this.turnId,
         parts,
       },

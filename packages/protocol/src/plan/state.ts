@@ -156,6 +156,7 @@ export type PlanNode =
       readonly kind: 'work';
       readonly workId?: WorkId;
       readonly flowId?: string;
+      readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly executionMode?: PlanNodeExecutionMode;
       readonly folded: boolean;
       readonly workStatus?: WorkStatus;
@@ -245,6 +246,7 @@ export interface PlanEdge {
 export type TimelineEntry =
   | {
       readonly kind: 'note';
+      readonly validationError?: string;
       readonly at: number;
       readonly text: string;
       readonly by: 'human' | 'assistant';
@@ -355,6 +357,7 @@ export type AssistantStep =
       readonly parentNodeId?: PlanNodeId;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;
       readonly workspaceId?: WorkspaceId;
@@ -434,6 +437,7 @@ export type AssistantStep =
   | { readonly kind: 'close_plan'; readonly reason: string };
 
 export interface PlanProposal {
+  readonly validationError?: string;
   readonly summary: string;
   readonly steps: readonly AssistantStep[];
 }

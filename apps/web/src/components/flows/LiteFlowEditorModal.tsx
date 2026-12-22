@@ -31,6 +31,7 @@ export interface LiteFlowEditorModalProps {
   readonly entry?: FlowCatalogEntry | null;
   readonly initialDraftDoc?: FlowDocument | null;
   readonly initialLayer?: 'workspace' | 'global';
+  readonly onSaveLocal?: (doc: FlowDocument) => Promise<boolean>;
   readonly onClose: () => void;
   readonly onSaved?: (flowId: string, doc: FlowDocument) => void;
   readonly onRunFlow?: (flowId: string, doc: FlowDocument) => void;
@@ -48,6 +49,7 @@ export function LiteFlowEditorModal({
   entry,
   initialDraftDoc,
   initialLayer,
+  onSaveLocal,
   onClose,
   onSaved,
   onRunFlow,
@@ -409,6 +411,11 @@ export function LiteFlowEditorModal({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
+      if (onSaveLocal) {
+        if (await onSaveLocal(targetDoc)) onClose();
+        else setErrorMsg('流程未保存，请检查节点、执行资源及连线。');
+        return;
+      }
       const content = JSON.stringify(targetDoc, null, 2);
       const existing = config?.flows.find((f) => f.id === targetDoc.id && f.layer === layer);
       const putRes = await client.putConfig('flows', targetDoc.id, content, existing?.etag ?? '*', layer);
@@ -536,7 +543,9 @@ export function LiteFlowEditorModal({
               placeholder="轻度流名称…"
               onChange={(e) => updateDoc((p) => ({ ...p, name: e.target.value }))}
             />
-            <span className="pill accent">轻度流 · lite</span>
+            <span className="pill accent">
+              {onSaveLocal ? '临时流程' : '轻度流'} · {doc.profile}
+            </span>
             <span className="pill mono">{doc.id}</span>
             <span className="pill">{layer === 'workspace' ? '工作区' : '全局'}</span>
           </div>
@@ -606,7 +615,7 @@ export function LiteFlowEditorModal({
               disabled={saving}
               onClick={() => void handleSave(false)}
             >
-              {saving ? '保存中...' : '保存'}
+              {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存'}
             </button>
             {onRunFlow && (
               <button

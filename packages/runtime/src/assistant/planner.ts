@@ -1,3 +1,4 @@
+import { validateTaskFlow } from '@nan-studio/core';
 import type {
   AssistantContext,
   AssistantPlanner,
@@ -14,8 +15,10 @@ import type {
   AssistantPromptPreview,
   AssistantStep,
   AssistMode,
+  CompileEnv,
   EngineId,
   EngineStatus,
+  FlowDocument,
   PermissionPolicy,
   PlanProposal,
   Result,
@@ -39,7 +42,7 @@ import {
   normalizeWorkExecutionSettings,
 } from '../assets/assistant-prompt-assembler.js';
 import type { ConfigSnapshot } from '../config/loader.js';
-import { resolveModelForEngine, VALID_ENGINE_IDS } from '../config/loader.js';
+import { resolveModelForEngine, snapshotToCompileEnv, VALID_ENGINE_IDS } from '../config/loader.js';
 
 export interface AssistantPlannerPorts {
   readonly clock: Clock;
@@ -123,6 +126,7 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
     case 'propose_branch_merge':
       return (
         Array.isArray(step['dependsOn']) &&
+        step['dependsOn'].every((d) => typeof d === 'string' && d.trim()) &&
         (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
         (step['title'] === undefined || typeof step['title'] === 'string') &&
         (step['targetBranch'] === undefined || typeof step['targetBranch'] === 'string')
@@ -141,7 +145,9 @@ function isValidAssistantStep(step: unknown): step is AssistantStep {
         (step['lockIds'] === undefined ||
           (Array.isArray(step['lockIds']) && step['lockIds'].every((id) => typeof id === 'string'))) &&
         (step['dependsOn'] === undefined ||
-          (Array.isArray(step['dependsOn']) && step['dependsOn'].every((id) => typeof id === 'string'))) &&
+          (Array.isArray(step['dependsOn']) &&
+            step['dependsOn'].every((d) => typeof d === 'string' && d.trim()) &&
+            step['dependsOn'].every((id) => typeof id === 'string'))) &&
         (step['tempId'] === undefined || typeof step['tempId'] === 'string') &&
         (step['parentNodeId'] === undefined || typeof step['parentNodeId'] === 'string')
       );
@@ -215,6 +221,27 @@ function extractJsonCandidates(rawText: string): readonly string[] {
   return candidates;
 }
 
+// Only repair unambiguous legacy aliases. Never infer a merge from a parent alone.
+function normalizeStep(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const { action, ...step } = raw;
+  if (action !== undefined && step['kind'] !== undefined && action !== step['kind']) return null;
+  step['kind'] ??= action;
+  if (step['kind'] === 'propose_branch_merge' && step['sourceNodeId'] !== undefined) {
+    if (
+      typeof step['sourceNodeId'] !== 'string' ||
+      !step['sourceNodeId'].trim() ||
+      step['dependsOn'] !== undefined ||
+      (step['parentNodeId'] !== undefined && step['parentNodeId'] !== step['sourceNodeId'])
+    )
+      return null;
+    step['dependsOn'] = [step['sourceNodeId']];
+    const { sourceNodeId: _s, parentNodeId: _p, ...merge } = step;
+    return merge;
+  }
+  return step;
+}
+
 export function parsePlanProposal(
   rawText: string,
   opts?: {
@@ -223,6 +250,7 @@ export function parsePlanProposal(
     readonly topologyEditAssist?: AssistMode;
     readonly interactionMode?: AssistantInteractionMode;
     readonly anchorNodeId?: string;
+    readonly templates?: CompileEnv['templates'];
   },
 ): PlanProposal {
   const anchorId = opts?.anchorNodeId?.trim() || undefined;
@@ -237,7 +265,47 @@ export function parsePlanProposal(
       }
       const downstreamTempIds = new Set<string>();
       const filteredSteps: AssistantStep[] = [];
-      for (const rawStep of parsed['steps']) {
+      for (const item of parsed['steps']) {
+        let rawStep = normalizeStep(item);
+        if (
+          isRecord(rawStep) &&
+          rawStep['kind'] === 'propose_branch' &&
+          rawStep['deriveFlow'] !== undefined
+        ) {
+          const { deriveFlow, ...rest } = rawStep;
+          if (
+            rest['inlineFlow'] !== undefined ||
+            !isRecord(deriveFlow) ||
+            typeof deriveFlow['base'] !== 'string'
+          )
+            continue;
+          const base = opts?.templates?.[deriveFlow['base']] as FlowDocument | undefined;
+          if (!base) continue;
+          const nodes = deriveFlow['nodes'] ?? base.nodes;
+          const edges = deriveFlow['edges'] ?? base.edges;
+          if (!Array.isArray(nodes) || !Array.isArray(edges)) continue;
+          const flow = {
+            ...base,
+            id: `${base.id}-local`,
+            name: rest['title'],
+            nodes: [...nodes],
+            edges: [...edges],
+          };
+          if (deriveFlow['append'] !== undefined) {
+            if (!Array.isArray(deriveFlow['append'])) continue;
+            const end = flow.nodes.filter((n) => n.kind === 'end');
+            const incoming = flow.edges.filter((e) => e.to === end[0]?.id);
+            if (end.length !== 1 || incoming.length !== 1) continue;
+            for (const task of deriveFlow['append']) {
+              if (!isRecord(task) || task['kind'] !== 'task') throw new Error('仅支持追加任务');
+              const edge = flow.edges.find((e) => e.to === end[0].id);
+              flow.nodes.splice(flow.nodes.indexOf(end[0]), 0, task);
+              flow.edges[flow.edges.indexOf(edge)] = { ...edge, to: task['id'] };
+              flow.edges.push({ from: task['id'], to: end[0].id });
+            }
+          }
+          rawStep = { ...rest, inlineFlow: flow };
+        }
         if (!isValidAssistantStep(rawStep)) continue;
         let step: AssistantStep = rawStep;
 
@@ -627,7 +695,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const systemPrompt = preview.systemPrompt;
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
-    const prompt = this.buildDrivePromptForTurn(ctx, interactionMode, workTypeId, mergedSettings);
+    const originalPrompt = this.buildDrivePromptForTurn(ctx, interactionMode, workTypeId, mergedSettings);
     const timeouts = {
       idleMs: cfg.timeouts.idleSec * 1000,
       hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
@@ -637,98 +705,211 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     // code modifications must ONLY execute inside confirmed Work branches, never directly from the chat bubble.
     const planReadOnlyPermission: PermissionPolicy = { mode: 'read_only' };
 
-    let outcome: TurnOutcome;
-    if (ctx.executeFormalTurn) {
-      outcome = await ctx.executeFormalTurn(
-        {
-          cwd,
-          engine: cfg.engine,
-          model: cfg.model,
-          prompt,
-          displayPrompt: ctx.prompt,
-          systemPrompt,
-          ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
-          permission: planReadOnlyPermission,
-          timeouts,
-          studioAccess: [],
-        },
-        signal,
-      );
-    } else {
-      outcome = await driver.runTurn(
-        {
-          runId: this.ports.ids.next('run'),
-          turnId: this.ports.ids.next('turn'),
-          cwd,
-          model: cfg.model,
-          prompt,
-          systemPrompt,
-          ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
-          session: { mode: 'new' },
-          permission: planReadOnlyPermission,
-          timeouts,
-          ...(customOrch ? { agent: customOrch } : {}),
-        },
-        signal,
-        { write: () => {} },
-        { onSession: () => {} },
-      );
-    }
-
-    if (outcome.kind === 'failed') {
-      return ok({
-        summary: outcome.error.message,
-        steps: [{ kind: 'request_human', prompt: outcome.error.message }],
-      });
-    }
-    if (outcome.kind === 'aborted') {
-      return ok({ summary: 'Aborted', steps: [] });
-    }
-
-    const isPlanNode = interactionMode === 'plan_node';
-    const parsed = parsePlanProposal(outcome.finalText, {
-      branchAssist: mergedSettings.branchAssist,
-      joinAssist: mergedSettings.joinAssist,
-      topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
-      interactionMode,
-      ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
-    });
-
-    if (parsed.steps.some((s) => s.kind === 'propose_branch')) {
-      const hasWorkerAgent = snap.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID);
-      const hasValidFlow = snap.flows.some((f) => f.status === 'valid');
-      if (!hasWorkerAgent && !hasValidFlow) {
-        const keptReplies = parsed.steps
-          .filter((s): s is Extract<AssistantStep, { readonly kind: 'reply' }> => s.kind === 'reply')
-          .map((s) => s.markdown.trim())
-          .filter(Boolean);
-        const guideNotice =
-          '⚠️ 当前工作区尚未配置业务执行智能体或轻度流（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先从「新建任务」进入「单聊」，选择内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
-        return ok({
-          summary: '需先创建工作区执行智能体后再拆分支派活',
-          steps: [
-            {
-              kind: 'reply',
-              markdown:
-                keptReplies.length > 0 ? `${guideNotice}\n\n---\n${keptReplies.join('\n\n')}` : guideNotice,
-            },
-          ],
-        });
+    let prompt = originalPrompt;
+    for (let attempt = 0; ; attempt++) {
+      let outcome: TurnOutcome;
+      if (ctx.executeFormalTurn) {
+        outcome = await ctx.executeFormalTurn(
+          {
+            cwd,
+            engine: cfg.engine,
+            model: cfg.model,
+            prompt,
+            displayPrompt: attempt ? `正在纠正规划（第${attempt}次）` : ctx.prompt,
+            systemPrompt,
+            ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
+            permission: planReadOnlyPermission,
+            timeouts,
+            studioAccess: [],
+          },
+          signal,
+        );
+      } else {
+        outcome = await driver.runTurn(
+          {
+            runId: this.ports.ids.next('run'),
+            turnId: this.ports.ids.next('turn'),
+            cwd,
+            model: cfg.model,
+            prompt,
+            systemPrompt,
+            ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),
+            session: { mode: 'new' },
+            permission: planReadOnlyPermission,
+            timeouts,
+            ...(customOrch ? { agent: customOrch } : {}),
+          },
+          signal,
+          { write: () => {} },
+          { onSession: () => {} },
+        );
       }
 
-      const sanitizedSteps = parsed.steps.map((s) => {
-        if (
-          s.kind === 'propose_branch' &&
-          (s.agentId === ASSISTANT_AGENT_ID || s.agentId === STUDIO_GUIDE_AGENT_ID)
-        ) {
-          const { agentId: _dropped, ...rest } = s;
-          return rest;
-        }
-        return s;
-      });
-      return ok({ ...parsed, steps: sanitizedSteps });
-    }
+      if (outcome.kind === 'failed') {
+        return ok({
+          summary: outcome.error.message,
+          steps: [{ kind: 'request_human', prompt: outcome.error.message }],
+        });
+      }
+      if (outcome.kind === 'aborted') {
+        return ok({ summary: 'Aborted', steps: [] });
+      }
 
-    return ok(parsed);
+      const isPlanNode = interactionMode === 'plan_node';
+      const env = snapshotToCompileEnv(
+        snap,
+        ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined,
+      );
+      const parsed = parsePlanProposal(outcome.finalText, {
+        templates: env.templates,
+        branchAssist: mergedSettings.branchAssist,
+        joinAssist: mergedSettings.joinAssist,
+        topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
+        interactionMode,
+        ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
+      });
+
+      if (interactionMode !== 'chat') {
+        const issue =
+          checkProposal(outcome.finalText, parsed, () => env, ctx) ??
+          (attempt > 0 && !/"steps"\s*:/.test(outcome.finalText) ? '纠正回复缺少完整提案' : undefined);
+        if (issue) {
+          if (attempt >= 2 || signal.aborted)
+            return ok({
+              summary: '规划生成失败',
+              validationError: issue,
+              steps: [
+                {
+                  kind: 'reply',
+                  markdown:
+                    '规划生成失败，未创建任何节点。' +
+                    issue +
+                    '。请在本会话重新生成。\n\n原始回复\n\n' +
+                    outcome.finalText,
+                },
+              ],
+            });
+          prompt =
+            originalPrompt +
+            '\n上次规划校验失败：' +
+            issue +
+            '。请重新生成完整的单个 JSON 提案，步骤用 kind，合回用 dependsOn。上次输出：' +
+            outcome.finalText.slice(0, 12000);
+          continue;
+        }
+      }
+      if (parsed.steps.some((s) => s.kind === 'propose_branch')) {
+        const hasWorkerAgent = snap.agents.some(
+          (a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID,
+        );
+        const hasValidFlow = snap.flows.some((f) => f.status === 'valid');
+        if (!hasWorkerAgent && !hasValidFlow) {
+          const keptReplies = parsed.steps
+            .filter((s): s is Extract<AssistantStep, { readonly kind: 'reply' }> => s.kind === 'reply')
+            .map((s) => s.markdown.trim())
+            .filter(Boolean);
+          const guideNotice =
+            '⚠️ 当前工作区尚未配置业务执行智能体或轻度流（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先从「新建任务」进入「单聊」，选择内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
+          return ok({
+            summary: '需先创建工作区执行智能体后再拆分支派活',
+            steps: [
+              {
+                kind: 'reply',
+                markdown:
+                  keptReplies.length > 0 ? `${guideNotice}\n\n---\n${keptReplies.join('\n\n')}` : guideNotice,
+              },
+            ],
+          });
+        }
+
+        const sanitizedSteps = parsed.steps.map((s) => {
+          if (
+            s.kind === 'propose_branch' &&
+            (s.agentId === ASSISTANT_AGENT_ID || s.agentId === STUDIO_GUIDE_AGENT_ID)
+          ) {
+            const { agentId: _dropped, ...rest } = s;
+            return rest;
+          }
+          return s;
+        });
+        return ok({ ...parsed, steps: sanitizedSteps });
+      }
+
+      return ok(parsed);
+    }
   }
+}
+
+export function checkProposal(
+  text: string,
+  proposal: PlanProposal,
+  env: () => CompileEnv,
+  ctx?: AssistantContext,
+): string | undefined {
+  if (
+    !/"steps"\s*:/.test(text) ||
+    (!/"summary"\s*:/.test(text) && !/"(?:kind|action)"\s*:\s*"propose_/.test(text))
+  )
+    return;
+  for (const candidate of extractJsonCandidates(text)) {
+    let data: unknown;
+    try {
+      data = JSON.parse(candidate);
+    } catch {
+      continue;
+    }
+    if (!isRecord(data) || !Array.isArray(data['steps']) || typeof data['summary'] !== 'string') continue;
+    if (!data['steps'].length) return '步骤为空';
+    const ids = new Set<string>();
+    const known = new Set(ctx?.nodesSummary?.map((n) => n.id) ?? []);
+    if (ctx?.rootNodeId) known.add(ctx.rootNodeId);
+    if (ctx?.anchorNode) known.add(ctx.anchorNode.id);
+    for (const [i, item] of data['steps'].entries()) {
+      const s = normalizeStep(item);
+      const prefix = `第${i + 1}步：`;
+      if (isRecord(s) && s['deriveFlow'] !== undefined && proposal.steps[i]?.kind === 'reply')
+        return `${prefix}无法派生临时流程`;
+      if (!isValidAssistantStep(s)) return `${prefix}请检查 kind、必填字段和合回依赖`;
+      if (
+        s.kind === 'propose_branch' &&
+        s.workspaceId &&
+        ctx?.scope.kind === 'workspace' &&
+        s.workspaceId !== ctx.scope.workspaceId
+      )
+        return `${prefix}工作区超出当前范围`;
+      if (
+        s.kind === 'propose_branch' &&
+        s.flowId &&
+        (!Object.hasOwn(env().templates ?? {}, s.flowId) || s.nodeKind === 'run')
+      )
+        return `${prefix}轻度流不可用，请核对名册`;
+      const deps =
+        s.kind === 'propose_branch_merge' || s.kind === 'propose_join'
+          ? s.dependsOn
+          : 'parentNodeId' in s && s.parentNodeId
+            ? [s.parentNodeId]
+            : [];
+      if ((s.kind === 'propose_branch_merge' || s.kind === 'propose_join') && !deps.length)
+        return `${prefix}缺少依赖`;
+      if (ctx?.nodesSummary && deps.some((id) => typeof id !== 'string' || (!known.has(id) && !ids.has(id))))
+        return `${prefix}依赖不存在或尚未创建`;
+      if ('tempId' in s && s.tempId !== undefined) {
+        if (!s.tempId.trim() || s.tempId !== s.tempId.trim() || known.has(s.tempId))
+          return `${prefix}无效的临时编号`;
+        if (ids.has(s.tempId.trim())) return `${prefix}临时编号重复`;
+        ids.add(s.tempId.trim());
+      }
+      const applied = proposal.steps[i];
+      if (applied?.kind === 'propose_branch' && applied.inlineFlow !== undefined) {
+        const s = applied;
+        if (s.nodeKind === 'run' || s.agentId || s.flowId || s.workspaceId || s.nodeId)
+          return `${prefix}临时流程只能单独绑定本地工作节点`;
+        const reason = validateTaskFlow(applied.inlineFlow, env());
+        if (reason) return prefix + reason;
+      }
+    }
+    if (proposal.steps.length !== data['steps'].length) return '包含越界依赖、被禁用或无法识别的步骤';
+    return;
+  }
+  return '提案 JSON 格式不完整';
 }

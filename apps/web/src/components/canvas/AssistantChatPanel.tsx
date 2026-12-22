@@ -156,9 +156,9 @@ export function AssistantChatPanel({
     }
   }, [anchorNode?.id]);
 
-  const handleSend = async (overrideText?: string) => {
+  const handleSend = async (overrideText?: string, retryImages?: readonly Attachment[]) => {
     const content = (overrideText ?? text).trim();
-    const attached = overrideText ? [] : images;
+    const attached = retryImages ?? (overrideText ? [] : images);
     if (!content && attached.length === 0) return;
     setSending(true);
     setSendError(null);
@@ -215,6 +215,11 @@ export function AssistantChatPanel({
     if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
     return !entry.anchorNodeId || entry.anchorNodeId === rootNodeId;
   });
+  const recent = [...scopedTimeline].reverse();
+  const lastNote = recent.find((entry) => entry.kind === 'note');
+  const request = recent.find((entry) => entry.kind === 'note' && entry.by === 'human');
+  const retryText = request?.kind === 'note' ? request.text : anchorNode?.goal;
+  const currentTurn = runDetail?.turns.at(-1);
   const hasHistory =
     hasAssistantRun ||
     (runDetail?.turns.length ?? 0) > 0 ||
@@ -320,6 +325,30 @@ export function AssistantChatPanel({
         )}
       </div>
 
+      {currentTurn?.status === 'running' ? (
+        <span role="status">
+          {inputTexts[currentTurn.inputRef.sha256]?.startsWith('正在纠正规划')
+            ? '正在纠正规划…'
+            : '正在规划…'}
+        </span>
+      ) : (
+        lastNote?.validationError && (
+          <div role="alert" className="col" style={{ gap: 4 }}>
+            <span>规划失败，未创建节点。{lastNote.validationError}</span>
+            {retryText && (
+              <button
+                type="button"
+                disabled={sending || resetting}
+                onClick={() =>
+                  void handleSend(retryText, request?.kind === 'note' ? request.images : undefined)
+                }
+              >
+                重新生成规划
+              </button>
+            )}
+          </div>
+        )
+      )}
       {sendError && <span className="pill red">{sendError}</span>}
 
       {/* Composer */}

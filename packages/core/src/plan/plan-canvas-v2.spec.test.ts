@@ -1,5 +1,13 @@
 import type { Attachment, IdKind, IdOf, PlanNode, PlanState } from '@nan-studio/protocol';
-import { asAgentId, asLeaseId, asPlanId, asPlanNodeId, asRunId, asWorkspaceId } from '@nan-studio/protocol';
+import {
+  asAgentId,
+  asAgentRef,
+  asLeaseId,
+  asPlanId,
+  asPlanNodeId,
+  asRunId,
+  asWorkspaceId,
+} from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
 import { type PlanInput, planDecider } from './decider.js';
@@ -547,4 +555,65 @@ describe('planDecider Canvas v2 interactions', () => {
       }),
     ]);
   });
+});
+
+it('[PLAN-C02] retains a temporary flow across edits, dispatches only on confirmation and freezes it', () => {
+  const ctx = makeCtx();
+  const base = createBasePlan(ctx);
+  const inlineFlow = {
+    schemaVersion: 1,
+    id: 'local',
+    name: '测试',
+    profile: 'lite',
+    nodes: [
+      { id: 's', name: '开始', kind: 'start' },
+      {
+        id: 't',
+        name: '测试',
+        kind: 'task',
+        executor: { kind: 'agent', agentRef: asAgentRef('dev'), prompt: { template: '测试' } },
+      },
+      { id: 'e', name: '结束', kind: 'end' },
+    ],
+    edges: [
+      { from: 's', to: 't' },
+      { from: 't', to: 'e' },
+    ],
+  } as const;
+  const draft = step(
+    base,
+    {
+      source: 'signal',
+      signal: {
+        type: 'planner.proposed',
+        proposal: {
+          summary: '测试',
+          steps: [{ kind: 'propose_branch', title: '测试', goal: '验收', inlineFlow }],
+        },
+      },
+    },
+    ctx,
+  );
+  const node = draft.state.nodes.find((n) => n.kind === 'work')!;
+  expect(node).toMatchObject({ draft: true, inlineFlow });
+  expect(draft.effects.some((e) => e.kind === 'spawn_work')).toBe(false);
+  const patch = {
+    source: 'command',
+    command: {
+      type: 'plan.branch_patch',
+      planId: base.id,
+      planNodeId: node.id,
+      inlineFlow: { ...inlineFlow, name: '更新' },
+    },
+  } as const;
+  const edited = step(draft.state, patch, ctx);
+  const confirmed = step(
+    edited.state,
+    { source: 'command', command: { type: 'plan.branch_confirm', planId: base.id, planNodeIds: [node.id] } },
+    ctx,
+  );
+  expect(confirmed.effects).toContainEqual(
+    expect.objectContaining({ kind: 'spawn_work', inlineFlow: patch.command.inlineFlow }),
+  );
+  expect(planDecider.decide(confirmed.state, patch, ctx).ok).toBe(false);
 });

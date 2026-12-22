@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { ServerInfo } from '@nan-studio/protocol';
-import { asLeaseId, asNodeId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
+import { asAgentRef, asLeaseId, asNodeId, asPlanId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { type Browser, chromium, type Page } from 'playwright';
 
@@ -1089,3 +1089,105 @@ it('[PLAN-C05] connects a right-click fork to the chosen canvas branch origin', 
     await srv.kill();
   }
 }, 30000);
+
+it('[PLAN-C02] edits a temporary flow on the draft without publishing an asset', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const repoDir = await sb.createGitRepo('inline-repo');
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    const ws = asWorkspaceId('ws-flow');
+    expect(
+      (
+        await client.putConfig(
+          'workspaces',
+          'workspaces',
+          JSON.stringify({
+            schemaVersion: 1,
+            workspaces: [{ id: ws, title: '流程测试', rootPath: repoDir, isolation: 'worktree' }],
+          }),
+          snap.value.workspacesEtag,
+        )
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.putConfig(
+          'agents',
+          'tester',
+          '---\nschemaVersion: 1\nname: 验收员\nengine: native\nmodel: gpt-m1\npermission: ask\n---\n验收交付。\n',
+          '*',
+        )
+      ).ok,
+    ).toBe(true);
+    const planId = asPlanId('inline-test');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          title: '临时流程测试',
+          goal: '验收',
+          scope: { kind: 'workspace', workspaceId: ws },
+        })
+      ).ok,
+    ).toBe(true);
+    const inlineFlow = {
+      id: 'temporary-qa',
+      profile: 'lite',
+      schemaVersion: 1,
+      name: '临时验收',
+      nodes: [
+        { kind: 'start', id: 's', name: '开始' },
+        {
+          id: 'verify',
+          kind: 'task',
+          name: '验收',
+          executor: {
+            kind: 'agent',
+            agentRef: asAgentRef('tester'),
+            prompt: { template: '验证 {{work.goal}}' },
+          },
+        },
+        { kind: 'end', id: 'e', name: '结束' },
+      ],
+      edges: [
+        { from: 's', to: 'verify' },
+        { from: 'verify', to: 'e' },
+      ],
+    } as const;
+    expect(
+      await client.dispatch({ type: 'plan.branch_add', planId, kind: 'work', title: '验收流程', inlineFlow }),
+    ).toMatchObject({ ok: true });
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.locator('[data-draft="true"]').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '编辑草稿' }).click();
+    await page.getByRole('button', { name: '编辑流程', exact: true }).click();
+    await page.getByTestId('lf-editor-name-input').fill('修改后验收');
+    await page.getByTestId('lf-editor-save-btn').click();
+    await page.getByTestId('lite-flow-editor-modal').waitFor({ state: 'hidden' });
+    await page.getByText('临时轻度流 · 修改后验收', { exact: false }).waitFor();
+    const saved = await client.getPlan(planId);
+    expect(saved.ok && saved.value.nodes.find((n) => n.kind === 'work')).toMatchObject({
+      draft: true,
+      inlineFlow: { name: '修改后验收' },
+    });
+    const assets = await client.getConfigSnapshot();
+    expect(assets.ok && assets.value.flows.some((f) => f.id === inlineFlow.id)).toBe(false);
+    await page.getByRole('button', { name: '另存为资产' }).click();
+    await page.getByTestId('lf-editor-save-btn').click();
+    await page.getByTestId('lf-editor-status').waitFor();
+    const copied = await client.getConfigSnapshot();
+    expect(copied.ok && copied.value.flows.some((f) => f.id === 'temporary-qa-copy')).toBe(true);
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 25000);

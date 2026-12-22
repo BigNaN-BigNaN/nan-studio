@@ -29,6 +29,7 @@ import {
   planDecider,
   runDecider,
   sortLockSpecsDeterministically,
+  validateTaskFlow,
   workDecider,
 } from '@nan-studio/core';
 import type {
@@ -459,6 +460,19 @@ export class AggregateHost {
       }
       case 'plan': {
         const mb = this.getOrCreatePlanMailbox(parsed.id as PlanId);
+        const command = routed.command;
+        if (
+          (command.type === 'plan.branch_patch' || command.type === 'plan.branch_add') &&
+          command.inlineFlow !== undefined
+        ) {
+          const scope = mb.getState()?.scope;
+          const env = this.ports.compileEnv.getCompileEnv(
+            scope?.kind === 'workspace' ? scope.workspaceId : this.ports.compileEnv.getDefaultWorkspaceId(),
+          );
+          const problem = validateTaskFlow(command.inlineFlow, env);
+          if (problem || command.flowId)
+            return err(makeError('INVALID_COMMAND_PAYLOAD', problem ?? '请只选择一种流程来源'));
+        }
         const ackRes = await mb.enqueueCommand(routed.command as never);
         if (ackRes.ok && routed.command.type === 'assistant.reset') {
           const pendingReset = this.assistantResetPromises.get(routed.command.planId);
@@ -2757,9 +2771,9 @@ export class AggregateHost {
             ? requestedAgent
             : firstValidWorkerAgent;
         const planState = this.planMailboxes.get(eff.planId)?.getState();
-        const templateDoc = eff.flowId
-          ? (cEnv.templates?.[eff.flowId] as FlowDocument | undefined)
-          : undefined;
+        const templateDoc =
+          eff.inlineFlow ??
+          (eff.flowId ? (cEnv.templates?.[eff.flowId] as FlowDocument | undefined) : undefined);
         const effectiveExecMode =
           eff.executionMode === 'target_direct'
             ? 'target_direct'
@@ -2861,8 +2875,12 @@ export class AggregateHost {
           title: eff.title,
           ...(resolvedSpawnWsId ? { workspaceId: resolvedSpawnWsId } : {}),
           goal: branchTaskPrompt,
-          source: useTemplate ? { kind: 'template', ref: eff.flowId! } : { kind: 'linear', steps },
-          ...(useTemplate ? { input: { goal: branchTaskPrompt } } : {}),
+          source: eff.inlineFlow
+            ? { kind: 'document', document: eff.inlineFlow }
+            : useTemplate
+              ? { kind: 'template', ref: eff.flowId! }
+              : { kind: 'linear', steps },
+          ...(useTemplate || eff.inlineFlow ? { input: { goal: branchTaskPrompt } } : {}),
         };
         if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
           this.planWorkLinks.set(workId, { planId: eff.planId, planNodeId: eff.planNodeId });
@@ -3626,11 +3644,13 @@ export class AggregateHost {
           wsCfg?.worktree?.defaultBaseBranch ??
           'main';
         const anchorTemplateDoc =
-          anchorNodeFound?.kind === 'work' && anchorNodeFound.flowId
-            ? (this.ports.compileEnv.getCompileEnv(scopeWsId).templates?.[anchorNodeFound.flowId] as
-                | FlowDocument
-                | undefined)
-            : undefined;
+          anchorNodeFound?.kind === 'work' && anchorNodeFound.inlineFlow
+            ? anchorNodeFound.inlineFlow
+            : anchorNodeFound?.kind === 'work' && anchorNodeFound.flowId
+              ? (this.ports.compileEnv.getCompileEnv(scopeWsId).templates?.[anchorNodeFound.flowId] as
+                  | FlowDocument
+                  | undefined)
+              : undefined;
         const anchorEffectiveExecMode =
           anchorNodeFound?.kind === 'work'
             ? anchorNodeFound.executionMode === 'target_direct'

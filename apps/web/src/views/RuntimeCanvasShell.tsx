@@ -58,6 +58,7 @@ import { keyAttachments } from '../components/common/attachmentKeys.js';
 import { BlobImage } from '../components/common/BlobImage.js';
 import { PromptComposer } from '../components/common/PromptComposer.js';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
+import { LiteFlowEditorModal } from '../components/flows/LiteFlowEditorModal.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import type { ContextMenuItem } from '../interaction/contextMenuModel.js';
@@ -213,6 +214,7 @@ export function RuntimeCanvasShell() {
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [draftGoalEdits, setDraftGoalEdits] = useState<Record<string, string>>({});
   const [draftAgentEdits, setDraftAgentEdits] = useState<Record<string, string>>({});
+  const [flowEditor, setFlowEditor] = useState<{ doc: FlowDocument; nodeId?: string } | null>(null);
   const [draftFlowEdits, setDraftFlowEdits] = useState<Record<string, string>>({});
   const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, PlanNodeExecutionMode>>({});
   const [draftGateEdits, setDraftGateEdits] = useState<Record<string, boolean>>({});
@@ -2920,6 +2922,59 @@ export function RuntimeCanvasShell() {
                       </div>
                     )}
 
+                    {selectedPlanNode.kind === 'work' && selectedPlanNode.inlineFlow && (
+                      <div className="col" style={{ gap: 6 }}>
+                        <strong>
+                          临时轻度流 · {selectedPlanNode.inlineFlow.name} ·{' '}
+                          {selectedPlanNode.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 个步骤
+                        </strong>
+                        <details>
+                          <summary>查看流程</summary>
+                          {selectedPlanNode.inlineFlow.nodes.map((n) => (
+                            <div key={n.id}>
+                              {n.name} {n.executor?.kind === 'agent' ? n.executor.agentRef : ''} →{' '}
+                              {selectedPlanNode.inlineFlow?.edges
+                                .filter((e) => e.from === n.id)
+                                .map(
+                                  (e) => selectedPlanNode.inlineFlow?.nodes.find((t) => t.id === e.to)?.name,
+                                )
+                                .join('、') || '结束'}
+                            </div>
+                          ))}
+                        </details>
+                        <div className="row">
+                          {selectedPlanNode.draft && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFlowEditor({
+                                  doc: selectedPlanNode.inlineFlow!,
+                                  nodeId: selectedPlanNode.id,
+                                })
+                              }
+                            >
+                              编辑流程
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFlowEditor({
+                                doc: {
+                                  ...selectedPlanNode.inlineFlow!,
+                                  id: unusedCopyId(
+                                    selectedPlanNode.inlineFlow!.id,
+                                    canvasConfig?.flows ?? [],
+                                  ),
+                                },
+                              })
+                            }
+                          >
+                            另存为资产
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {selectedPlanNode.draft && (
                       <>
                         <strong>编辑草稿预览: {selectedPlanNode.title}</strong>
@@ -3049,7 +3104,10 @@ export function RuntimeCanvasShell() {
                                     <select
                                       data-testid="drawer-draft-flow-select"
                                       value={
-                                        draftFlowEdits[selectedPlanNode.id] ?? selectedPlanNode.flowId ?? ''
+                                        draftFlowEdits[selectedPlanNode.id] ??
+                                        (selectedPlanNode.inlineFlow
+                                          ? '@local'
+                                          : (selectedPlanNode.flowId ?? ''))
                                       }
                                       onChange={(e) => {
                                         const nextFlowId = e.target.value;
@@ -3066,6 +3124,9 @@ export function RuntimeCanvasShell() {
                                         }
                                       }}
                                     >
+                                      {selectedPlanNode.inlineFlow && (
+                                        <option value="@local">当前临时流程</option>
+                                      )}
                                       <option value="">（默认单步任务 + 可选 Gate）</option>
                                       {validFlows.map((f) => (
                                         <option key={f.id} value={f.id}>
@@ -3150,7 +3211,10 @@ export function RuntimeCanvasShell() {
                             type="button"
                             onClick={() => {
                               const nextAgent = draftAgentEdits[selectedPlanNode.id];
-                              const nextFlow = draftFlowEdits[selectedPlanNode.id];
+                              const nextFlow =
+                                draftFlowEdits[selectedPlanNode.id] === '@local'
+                                  ? undefined
+                                  : draftFlowEdits[selectedPlanNode.id];
                               const nextExecMode = draftExecModeEdits[selectedPlanNode.id];
                               const nextGate = draftGateEdits[selectedPlanNode.id];
                               const curParent = getParentNodeIdOf(selectedPlanNode.id);
@@ -3189,7 +3253,10 @@ export function RuntimeCanvasShell() {
                               const nextTitle = draftEdits[selectedPlanNode.id];
                               const nextGoal = draftGoalEdits[selectedPlanNode.id];
                               const nextAgent = draftAgentEdits[selectedPlanNode.id];
-                              const nextFlow = draftFlowEdits[selectedPlanNode.id];
+                              const nextFlow =
+                                draftFlowEdits[selectedPlanNode.id] === '@local'
+                                  ? undefined
+                                  : draftFlowEdits[selectedPlanNode.id];
                               const nextExecMode = draftExecModeEdits[selectedPlanNode.id];
                               const nextGate = draftGateEdits[selectedPlanNode.id];
                               const curParent = getParentNodeIdOf(selectedPlanNode.id);
@@ -3894,6 +3961,28 @@ export function RuntimeCanvasShell() {
         }}
       />
 
+      {flowEditor && activePlan && (
+        <LiteFlowEditorModal
+          open
+          initialDraftDoc={flowEditor.doc}
+          {...(flowEditor.nodeId
+            ? {
+                onSaveLocal: async (doc: FlowDocument) => {
+                  const id = flowEditor.nodeId!;
+                  const ok = await runPlanCommand({
+                    type: 'plan.branch_patch',
+                    planId: activePlan.id,
+                    planNodeId: asPlanNodeId(id),
+                    inlineFlow: doc,
+                  });
+                  if (ok) setDraftFlowEdits((prev) => ({ ...prev, [id]: '@local' }));
+                  return ok;
+                },
+              }
+            : {})}
+          onClose={() => setFlowEditor(null)}
+        />
+      )}
       <LiteFlowRunModal
         open={runFlowModal.open}
         flowId={runFlowModal.flowId}
@@ -3924,4 +4013,11 @@ export function RuntimeCanvasShell() {
       setCanvasOpError({ message: err instanceof Error ? err.message : String(err) });
     }
   }
+}
+
+function unusedCopyId(id: string, flows: readonly { readonly id: string }[]): string {
+  const used = new Set(flows.map((f) => f.id));
+  let next = `${id}-copy`;
+  for (let i = 2; used.has(next); i++) next = `${id}-copy-${i}`;
+  return next;
 }

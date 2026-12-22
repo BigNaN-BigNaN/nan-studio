@@ -80,6 +80,7 @@ export type PlanEvent =
         readonly goal?: string;
         readonly agentId?: AgentId;
         readonly flowId?: string;
+        readonly inlineFlow?: import('../flow/source.js').FlowDocument;
         readonly executionMode?: PlanNodeExecutionMode;
         readonly includeGate?: boolean;
         readonly nodeId?: FederatedNodeId;

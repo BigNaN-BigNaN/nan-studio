@@ -337,6 +337,13 @@ function resolveSubflowGraph(
       isBlueprintPreview: false,
     };
   }
+  if (node.inlineFlow)
+    return {
+      workState: null,
+      nodes: node.inlineFlow.nodes,
+      edges: node.inlineFlow.edges,
+      isBlueprintPreview: true,
+    };
   if (node.flowId) {
     const flowEntry = flows.find((f) => f.id === node.flowId && f.status === 'valid');
     if (flowEntry) {
@@ -974,7 +981,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             {node.kind === 'work' && (
               <span className="plan-status-indicator">
                 <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
-                {!isCardCollapsed && <span className="plan-status-label">{statusText}</span>}
+                {!isCardCollapsed && (
+                  <span className="plan-status-label" title={node.inlineFlow?.name}>
+                    {node.inlineFlow && node.draft
+                      ? `临时流草稿 · ${node.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 步`
+                      : statusText}
+                  </span>
+                )}
               </span>
             )}
             {!isCardCollapsed && !branch && (
@@ -2662,6 +2675,8 @@ export function PlanTopologyCanvas({
         let compactStageFlow: CompactStageFlowModel | null = null;
         if (workStateForNode) {
           compactStageFlow = buildCompactStageFlow(workStateForNode);
+        } else if (node.kind === 'work' && node.inlineFlow) {
+          compactStageFlow = buildCompactStageFlowFromFlowDoc(node.inlineFlow);
         } else if (node.kind === 'work' && node.flowId) {
           const flowEntry = flows.find((f) => f.id === node.flowId && f.status === 'valid');
           const doc = flowEntry ? parseFlowDocumentSafe(flowEntry.rawJson) : null;
@@ -2693,7 +2708,9 @@ export function PlanTopologyCanvas({
           const flowEntry = node.flowId
             ? flows.find((f) => f.id === node.flowId && f.status === 'valid')
             : undefined;
-          const flowDoc = !workStateForNode && flowEntry ? parseFlowDocumentSafe(flowEntry.rawJson) : null;
+          const flowDoc =
+            node.inlineFlow ??
+            (!workStateForNode && flowEntry ? parseFlowDocumentSafe(flowEntry.rawJson) : null);
           const flowTaskNodes = workStateForNode ? workStateForNode.plan.nodes : (flowDoc?.nodes ?? []);
           const workAgentRefs = node.agentId
             ? [node.agentId]

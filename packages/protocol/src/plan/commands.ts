@@ -52,6 +52,7 @@ export type PlanCommand =
       readonly draft?: boolean;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly executionMode?: PlanNodeExecutionMode;
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;
@@ -78,6 +79,7 @@ export type PlanCommand =
       readonly goal?: string;
       readonly agentId?: AgentId;
       readonly flowId?: string;
+      readonly inlineFlow?: import('../flow/source.js').FlowDocument;
       readonly executionMode?: PlanNodeExecutionMode;
       readonly includeGate?: boolean;
       readonly nodeId?: FederatedNodeId;

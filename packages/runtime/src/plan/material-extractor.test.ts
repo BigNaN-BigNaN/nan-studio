@@ -27,137 +27,154 @@ afterEach(() => {
 });
 
 describe('MaterialExtractionService', () => {
-  it('extracts a fixed-version turn snapshot and rejects running turns', async () => {
-    const runtimeDir = makeTempDir('nan-mat-turn-');
-    const blobs = new FsBlobStore(runtimeDir);
-    const streamStore = { read: async () => [] } as unknown as JsonlStreamStore;
+  it.each(['paragraphs', 'stream', 'legacy'])(
+    '[PLAN-B03] fixed turn snapshot preserves original paragraphs (streaming %s)',
+    async (streaming) => {
+      const runtimeDir = makeTempDir('nan-mat-turn-');
+      const blobs = new FsBlobStore(runtimeDir);
+      const streamStore = {
+        read: async () =>
+          streaming === 'legacy'
+            ? [
+                { kind: 'text', data: '第一段分析' },
+                { kind: 'text', data: '第二段结论' },
+              ]
+            : [],
+      } as unknown as JsonlStreamStore;
 
-    const inputRef = await blobs.put(Buffer.from('请总结架构边界', 'utf8'), 'text/plain');
-    const transcript: Transcript = {
-      turnId: asTurnId('turn-done'),
-      parts: [
-        { kind: 'text', text: '第一段分析' },
-        { kind: 'text', text: '第二段结论' },
-      ],
-    };
-    const transcriptRef = await blobs.put(
-      Buffer.from(JSON.stringify(transcript), 'utf8'),
-      'application/json',
-    );
+      const inputRef = await blobs.put(Buffer.from('请总结架构边界', 'utf8'), 'text/plain');
+      const transcript: Transcript = {
+        turnId: asTurnId('turn-done'),
+        ...(streaming === 'stream' ? { finalText: '已核对协议字段应为 `kind`。\n\n第二段' } : {}),
+        parts: [
+          { kind: 'text', text: '第一段分析' },
+          { kind: 'text', text: '第二段结论' },
+        ],
+      };
+      const transcriptRef = await blobs.put(
+        Buffer.from(JSON.stringify(transcript), 'utf8'),
+        'application/json',
+      );
 
-    const run: RunState = {
-      id: asRunId('run-1'),
-      title: '架构讨论',
-      origin: { kind: 'chat', agentId: asAgentId('assistant'), workspaceId: asWorkspaceId('ws-1') },
-      config: {
-        engine: 'native',
-        model: 'test-model',
-        permission: { mode: 'read_only' },
-        workspaceId: asWorkspaceId('ws-1'),
-        cwd: runtimeDir,
-        capabilities: {
-          resume: false,
-          permissionModes: ['read_only'],
-          images: 'none',
-          toolFilter: 'none',
-          systemPrompt: 'native',
-          mcp: 'native',
-        },
-      },
-      sessionId: null,
-      status: 'idle',
-      turns: [
-        {
-          turnId: asTurnId('turn-done'),
-          index: 0,
-          origin: { kind: 'chat' },
-          status: 'completed',
-          session: 'new',
+      const run: RunState = {
+        id: asRunId('run-1'),
+        title: '架构讨论',
+        origin: { kind: 'chat', agentId: asAgentId('assistant'), workspaceId: asWorkspaceId('ws-1') },
+        config: {
+          engine: 'native',
           model: 'test-model',
           permission: { mode: 'read_only' },
-          inputRef,
-          startedAtMs: 1000,
-          endedAtMs: 2000,
-          transcriptRef,
+          workspaceId: asWorkspaceId('ws-1'),
+          cwd: runtimeDir,
+          capabilities: {
+            resume: false,
+            permissionModes: ['read_only'],
+            images: 'none',
+            toolFilter: 'none',
+            systemPrompt: 'native',
+            mcp: 'native',
+          },
         },
-        {
-          turnId: asTurnId('turn-running'),
-          index: 1,
-          origin: { kind: 'chat' },
-          status: 'running',
-          session: 'resumed',
-          model: 'test-model',
-          permission: { mode: 'read_only' },
-          inputRef,
-          startedAtMs: 3000,
+        sessionId: null,
+        status: 'idle',
+        turns: [
+          {
+            turnId: asTurnId('turn-done'),
+            index: 0,
+            origin: { kind: 'chat' },
+            status: 'completed',
+            session: 'new',
+            model: 'test-model',
+            permission: { mode: 'read_only' },
+            inputRef,
+            startedAtMs: 1000,
+            endedAtMs: 2000,
+            transcriptRef,
+          },
+          {
+            turnId: asTurnId('turn-running'),
+            index: 1,
+            origin: { kind: 'chat' },
+            status: 'running',
+            session: 'resumed',
+            model: 'test-model',
+            permission: { mode: 'read_only' },
+            inputRef,
+            startedAtMs: 3000,
+          },
+        ],
+        activeTurnId: asTurnId('turn-running'),
+        redirects: {},
+        pendingPermission: null,
+        lastSeq: 0,
+        createdAtMs: 1000,
+        updatedAtMs: 3000,
+      };
+
+      const engine = {
+        host: {
+          getRun: (id: RunId) => (id === run.id ? run : undefined),
+          getWork: () => undefined,
+          getLease: () => undefined,
         },
-      ],
-      activeTurnId: asTurnId('turn-running'),
-      redirects: {},
-      pendingPermission: null,
-      lastSeq: 0,
-      createdAtMs: 1000,
-      updatedAtMs: 3000,
-    };
+      } as unknown as StudioEngine;
 
-    const engine = {
-      host: {
-        getRun: (id: RunId) => (id === run.id ? run : undefined),
-        getWork: () => undefined,
-        getLease: () => undefined,
-      },
-    } as unknown as StudioEngine;
-
-    const svc = new MaterialExtractionService({
-      engine,
-      blobs,
-      streamStore,
-      review: {} as ReviewService,
-      workspaceOps: {} as DefaultWorkspaceOps,
-      getWorkspaceRoot: () => undefined,
-      nowMs: () => 5000,
-    });
-
-    const okRes = await svc.extract({
-      kind: 'turn',
-      runId: run.id,
-      turnId: asTurnId('turn-done'),
-    });
-    expect(okRes.ok).toBe(true);
-    if (okRes.ok) {
-      expect(okRes.value.title).toBe('对话轮次 #1');
-      expect(okRes.value.createdAtMs).toBe(5000);
-      expect(okRes.value.source.kind).toBe('turn');
-      expect(okRes.value.snapshot).toEqual({
-        kind: 'turn',
-        userPrompt: '请总结架构边界',
-        assistantText: '第一段分析\n\n第二段结论',
-        partCount: 2,
-        truncated: false,
+      const svc = new MaterialExtractionService({
+        engine,
+        blobs,
+        streamStore,
+        review: {} as ReviewService,
+        workspaceOps: {} as DefaultWorkspaceOps,
+        getWorkspaceRoot: () => undefined,
+        nowMs: () => 5000,
       });
-      expect(okRes.value.source.snapshotHash).toMatch(/^[a-f0-9]{64}$/);
-    }
 
-    const runningRes = await svc.extract({
-      kind: 'turn',
-      runId: run.id,
-      turnId: asTurnId('turn-running'),
-    });
-    expect(runningRes.ok).toBe(false);
-    if (!runningRes.ok) {
-      expect(runningRes.error.code).toBe('INVALID_STATE_TRANSITION');
-    }
+      const okRes = await svc.extract({
+        kind: 'turn',
+        runId: run.id,
+        turnId: asTurnId('turn-done'),
+      });
+      expect(okRes.ok).toBe(true);
+      if (okRes.ok) {
+        expect(okRes.value.title).toBe('对话轮次 #1');
+        expect(okRes.value.createdAtMs).toBe(5000);
+        expect(okRes.value.source.kind).toBe('turn');
+        expect(okRes.value.snapshot).toEqual({
+          kind: 'turn',
+          userPrompt: '请总结架构边界',
+          assistantText:
+            streaming === 'legacy'
+              ? '第一段分析第二段结论'
+              : streaming === 'stream'
+                ? '已核对协议字段应为 `kind`。\n\n第二段'
+                : '第一段分析\n\n第二段结论',
+          partCount: 2,
+          truncated: false,
+        });
+        expect(okRes.value.source.snapshotHash).toMatch(/^[a-f0-9]{64}$/);
+      }
 
-    const missingRun = await svc.extract({
-      kind: 'turn',
-      runId: asRunId('missing-run'),
-      turnId: asTurnId('turn-done'),
-    });
-    expect(missingRun.ok).toBe(false);
-    if (!missingRun.ok) {
-      expect(missingRun.error.code).toBe('RUN_NOT_FOUND');
-    }
-  });
+      const runningRes = await svc.extract({
+        kind: 'turn',
+        runId: run.id,
+        turnId: asTurnId('turn-running'),
+      });
+      expect(runningRes.ok).toBe(false);
+      if (!runningRes.ok) {
+        expect(runningRes.error.code).toBe('INVALID_STATE_TRANSITION');
+      }
+
+      const missingRun = await svc.extract({
+        kind: 'turn',
+        runId: asRunId('missing-run'),
+        turnId: asTurnId('turn-done'),
+      });
+      expect(missingRun.ok).toBe(false);
+      if (!missingRun.ok) {
+        expect(missingRun.error.code).toBe('RUN_NOT_FOUND');
+      }
+    },
+  );
 
   it('extracts artifact files safely, blocks path traversal, and pins immutable blob versions', async () => {
     const runtimeDir = makeTempDir('nan-mat-art-rt-');

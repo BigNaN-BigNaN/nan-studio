@@ -19,7 +19,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
-import { DefaultAssistantPlanner, parsePlanProposal } from './planner.js';
+import { checkProposal, DefaultAssistantPlanner, parsePlanProposal } from './planner.js';
 
 function makeOrchestratorAgent(): AgentConfig {
   return {
@@ -1000,23 +1000,29 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
             '```json',
             JSON.stringify({
               summary: 'Sub-node downstream split',
-              steps: [
-                {
-                  kind: 'propose_branch',
-                  tempId: 'sub1',
-                  title: '子任务 A',
-                  goal: '在 anchor_1 下补充单测',
-                  agentId: 'core-dev',
-                },
-                {
-                  kind: 'propose_branch',
-                  title: '越权跨分支任务',
-                  goal: '不应该挂到 sibling_1',
-                  parentNodeId: 'sibling_1',
-                },
-                { kind: 'propose_remove_node', planNodeId: 'anchor_1' },
-                { kind: 'reply', markdown: '已挂载到当前节点下游' },
-              ],
+              steps:
+                capturedSystemPrompts.length > 1
+                  ? [
+                      { kind: 'propose_branch', title: '子任务 A', goal: '补充单测', agentId: 'core-dev' },
+                      { kind: 'reply', markdown: '已修正' },
+                    ]
+                  : [
+                      {
+                        kind: 'propose_branch',
+                        tempId: 'sub1',
+                        title: '子任务 A',
+                        goal: '在 anchor_1 下补充单测',
+                        agentId: 'core-dev',
+                      },
+                      {
+                        kind: 'propose_branch',
+                        title: '越权跨分支任务',
+                        goal: '不应该挂到 sibling_1',
+                        parentNodeId: 'sibling_1',
+                      },
+                      { kind: 'propose_remove_node', planNodeId: 'anchor_1' },
+                      { kind: 'reply', markdown: '已挂载到当前节点下游' },
+                    ],
             }),
             '```',
           ].join('\n'),
@@ -1059,6 +1065,31 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     expect(res.ok).toBe(true);
     expect(capturedSystemPrompts[0]).toContain('core-dev');
     expect(capturedSystemPrompts[0]).toContain('anchor_1');
+    expect(capturedSystemPrompts).toHaveLength(2);
+    let attempts = 0;
+    const failed = await planner.propose(
+      {
+        planId: 'retry',
+        prompt: '拆分',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_root',
+        executeFormalTurn: async () => {
+          attempts++;
+          return {
+            kind: 'completed',
+            finalText: '{"summary":"错误","steps":[]}',
+            transcript: { turnId: ids.next('turn'), parts: [] },
+          };
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(attempts).toBe(3);
+    expect(failed).toMatchObject({
+      ok: true,
+      value: { validationError: '步骤为空', steps: [{ kind: 'reply' }] },
+    });
+    expect(capturedSystemPrompts[0]).toContain('deriveFlow');
     if (res.ok) {
       expect(res.value.steps.map((s) => s.kind)).toEqual(['propose_branch', 'reply']);
       expect(res.value.steps[0]?.kind === 'propose_branch' ? res.value.steps[0].title : '').toBe('子任务 A');
@@ -1142,4 +1173,65 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     expect(combined).toContain('propose_branch_fork');
     expect(combined).toContain('必须先');
   });
+});
+
+it('[PLAN-C02] derives a task-local document without changing its template and normalizes aliases', () => {
+  const base = {
+    id: 'existing',
+    name: '已有流程',
+    schemaVersion: 1,
+    profile: 'lite',
+    nodes: [
+      { id: 's', kind: 'start', name: '开始' },
+      { id: 'e', kind: 'end', name: '完成' },
+    ],
+    edges: [{ from: 's', to: 'e' }],
+  };
+  const task = {
+    id: 'qa',
+    name: '验收',
+    kind: 'task',
+    executor: { kind: 'agent', agentRef: 'dev', prompt: { template: '验收' } },
+  };
+  const branch = {
+    action: 'propose_branch',
+    tempId: 'w',
+    title: '交付',
+    goal: '目标',
+    deriveFlow: { base: 'existing', append: [task] },
+  };
+  const text = JSON.stringify({
+    summary: '目标',
+    steps: [branch, { action: 'propose_branch_merge', sourceNodeId: 'w' }],
+  });
+  const result = parsePlanProposal(text, { anchorNodeId: 'a', templates: { existing: base } });
+  expect(result.steps).toMatchObject([
+    {
+      kind: 'propose_branch',
+      inlineFlow: {
+        edges: [
+          { from: 's', to: 'qa' },
+          { from: 'qa', to: 'e' },
+        ],
+      },
+    },
+    { kind: 'propose_branch_merge', dependsOn: ['w'] },
+  ]);
+  expect(base.nodes).toHaveLength(2);
+  expect(base.edges[0]?.to).toBe('e');
+  const env = () =>
+    ({
+      configGeneration: 1,
+      agents: { dev: { id: asAgentId('dev'), status: 'valid' } },
+      workspaces: {},
+      templates: { existing: base },
+    }) as unknown as import('@nan-studio/protocol').CompileEnv;
+  expect(checkProposal(text, result, env)).toBeUndefined();
+  const bad = JSON.stringify({
+    summary: '目标',
+    steps: [branch, { kind: 'propose_branch_merge', sourceNodeId: 'w', parentNodeId: 'other' }],
+  });
+  expect(checkProposal(bad, parsePlanProposal(bad, { templates: { existing: base } }), env)).toContain(
+    '第2步',
+  );
 });

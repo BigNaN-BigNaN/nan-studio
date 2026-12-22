@@ -217,10 +217,11 @@ export function evolvePlan(
           if (patched.kind === 'work') {
             const nextFlowId =
               p.flowId !== undefined ? (p.flowId.trim() ? p.flowId.trim() : undefined) : patched.flowId;
-            const { flowId: _oldFlow, ...restWork } = patched;
+            const inlineFlow = p.inlineFlow ?? (p.flowId === undefined ? patched.inlineFlow : undefined);
+            const { inlineFlow: _oldInline, flowId: _oldFlow, ...restWork } = patched;
             return {
               ...restWork,
-              ...(nextFlowId !== undefined ? { flowId: nextFlowId } : {}),
+              ...(inlineFlow ? { inlineFlow } : nextFlowId !== undefined ? { flowId: nextFlowId } : {}),
               ...(p.executionMode !== undefined ? { executionMode: p.executionMode } : {}),
               ...(p.folded !== undefined ? { folded: p.folded } : {}),
             };

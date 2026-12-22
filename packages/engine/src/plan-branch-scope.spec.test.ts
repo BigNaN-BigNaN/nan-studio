@@ -1,5 +1,6 @@
 import {
   asAgentId,
+  asAgentRef,
   asLeaseId,
   asNodeId,
   asPlanEdgeId,
@@ -350,7 +351,12 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     };
 
     const compileEnv = {
-      getCompileEnv: () => ({ configGeneration: 1, agents: {}, workspaces: {} }),
+      getCompileEnv: () => ({
+        configGeneration: 1,
+        defaultWorkspaceId: wsId,
+        agents: { developer: { id: asAgentRef('developer'), status: 'valid' } },
+        workspaces: { [wsId]: { id: wsId } },
+      }),
       getAgent: (id: string) => (id === 'developer' ? fakeAgent : undefined),
       getWorkspace: (id: string) =>
         id === wsId
@@ -431,6 +437,57 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     };
   }
 
+  it('[PLAN-C02] compiles a local flow into a real Work without a catalog entry', async () => {
+    const { wsId, engine } = setupEngine();
+    const planId = asPlanId('inline-plan');
+    await engine.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: '测试',
+      goal: '任务',
+    });
+    const task = {
+      id: 'verify',
+      kind: 'task',
+      name: '验收',
+      executor: {
+        kind: 'agent',
+        agentRef: asAgentRef('developer'),
+        prompt: { template: '验证 {{work.goal}}' },
+      },
+    } as const;
+    const inlineFlow = {
+      id: 'inline',
+      profile: 'lite',
+      schemaVersion: 1,
+      name: '临时',
+      nodes: [{ kind: 'start', id: 's', name: '开始' }, task, { kind: 'end', id: 'e', name: '结束' }],
+      edges: [
+        { from: 's', to: 'verify' },
+        { from: 'verify', to: 'e' },
+      ],
+    } as const;
+    const add = { type: 'plan.branch_add', planId, kind: 'work', title: '验收', inlineFlow } as const;
+    expect((await engine.client.dispatch({ ...add, inlineFlow: { ...inlineFlow, edges: [] } })).ok).toBe(
+      false,
+    );
+    expect(await engine.client.dispatch(add)).toMatchObject({ ok: true });
+    const plan = await engine.client.getPlan(planId);
+    if (!plan.ok) throw new Error('plan missing');
+    const draft = plan.value.nodes.find((n) => n.kind === 'work');
+    expect(draft).toMatchObject({ inlineFlow, draft: true });
+    expect(
+      (await engine.client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [draft!.id] })).ok,
+    ).toBe(true);
+    await waitUntil(async () => {
+      const state = await engine.client.getPlan(planId);
+      const node = state.ok ? state.value.nodes.find((n) => n.kind === 'work') : undefined;
+      if (node?.kind !== 'work' || !node.workId) return false;
+      const work = await engine.client.getWork(node.workId);
+      return work.ok && work.value.plan.nodes.some((n) => n.id === 'verify');
+    });
+  });
   it('[PLAN-C01] spawns run node, syncs multi-turn deliverySummary, and passes upstream context to chained run', async () => {
     const { wsId, engine, turnRequests } = setupEngine();
     const planId = asPlanId('plan_run_chain');

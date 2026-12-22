@@ -903,3 +903,46 @@ export function validateCanvasSidecar(flow: FlowDocument, canvas: CanvasDocument
   }
   return diags;
 }
+
+/** Task-local documents cannot widen the workspace or introduce a new system operation. */
+export function validateTaskFlow(doc: FlowDocument, env: CompileEnv): string | undefined {
+  try {
+    if (
+      !doc?.id?.trim() ||
+      !doc.name?.trim() ||
+      doc.schemaVersion !== 1 ||
+      !['lite', 'blueprint'].includes(doc.profile) ||
+      !Array.isArray(doc.nodes) ||
+      !Array.isArray(doc.edges) ||
+      doc.executionMode === 'target_direct'
+    )
+      return '临时流程需要有效的名称、版本、节点和连线，且须继承工作节点的执行模式';
+    if (!doc.nodes.some((n) => n.kind === 'task')) return '临时流程缺少任务';
+    for (const n of doc.nodes) {
+      if (n.workspace || n.branchWorkspaces?.length || n.autoMount) return '临时流程不能切换工作区';
+      if (n.kind !== 'task') continue;
+      const e = n.executor;
+      if (e?.kind === 'agent') {
+        if (
+          e.overrides ||
+          !e.prompt?.template?.trim() ||
+          ['studio-guide', '__assistant__'].includes(e.agentRef) ||
+          env.agents[e.agentRef]?.status !== 'valid'
+        )
+          return '请使用可用业务智能体和非空提示词';
+      } else if (
+        e?.kind !== 'sys_op' ||
+        !Object.values(env.templates ?? {}).some((t) =>
+          (t as FlowDocument)?.nodes?.some(
+            (node) => node.kind === 'task' && JSON.stringify(node.executor) === JSON.stringify(e),
+          ),
+        )
+      )
+        return '仅能复用已有流程的系统操作';
+    }
+    const result = compile({ kind: 'document', document: doc }, doc.profile, env);
+    return result.ok ? undefined : result.error.map((d) => d.message).join('；');
+  } catch {
+    return '临时流程格式错误，请检查节点和连线';
+  }
+}

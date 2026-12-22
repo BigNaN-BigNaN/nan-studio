@@ -147,7 +147,15 @@ export class MaterialExtractionService {
           const texts = (transcript.parts ?? [])
             .filter((p): p is { readonly kind: 'text'; readonly text: string } => p.kind === 'text')
             .map((p) => p.text);
-          rawAssistant = texts.join('\n\n');
+          rawAssistant = transcript.finalText || texts.join('\n\n');
+          if (!transcript.finalText && texts.length > 1) {
+            const frames = await this.deps.streamStore.read(turn.turnId, 0).catch(() => []);
+            const streamed = frames
+              .filter((f) => f.kind === 'text')
+              .map((f) => f.data)
+              .join('');
+            if (streamed && streamed === texts.join('')) rawAssistant = streamed;
+          }
         } catch {
           rawAssistant = turn.summary ?? '';
         }

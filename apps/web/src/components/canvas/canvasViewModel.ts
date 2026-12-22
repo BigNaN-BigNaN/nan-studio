@@ -212,6 +212,7 @@ export function findNonOverlapPositionForNewItem(input: {
 export interface PlanNodeSizeInput {
   readonly kind: PlanNode['kind'];
   readonly workId?: string | undefined;
+  readonly inlineFlow?: unknown;
   readonly flowId?: string | undefined;
 }
 
@@ -247,7 +248,7 @@ export function estimatePlanNodeDefaultSize(
     case 'land':
       return { width: 280, height: 114 };
     case 'work':
-      return { width: 328, height: node.workId || node.flowId ? 148 : 114 };
+      return { width: 328, height: node.workId || node.flowId || node.inlineFlow ? 148 : 114 };
     case 'run':
       return { width: 300, height: 118 };
     case 'wait':

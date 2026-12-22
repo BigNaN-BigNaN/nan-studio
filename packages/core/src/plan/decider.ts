@@ -175,6 +175,7 @@ export type PlanEffect =
       readonly goal: string;
       readonly source: PlanSource;
       readonly flowId?: string;
+      readonly inlineFlow?: import('@nan-studio/protocol').FlowDocument;
       readonly executionMode?: PlanNodeExecutionMode;
       readonly agentId?: string;
       readonly includeGate?: boolean;
@@ -1185,6 +1186,8 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_add': {
+          if (cmd.inlineFlow && (cmd.kind !== 'work' || cmd.flowId || cmd.draft === false))
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '临时流程只能单独绑定工作草稿'));
           const by = cmd.by ?? 'human';
           if (by === 'assistant' && state.branchAssist === 'off') {
             return err(makeError('FORBIDDEN', 'Assistant branchAssist is off'));
@@ -1206,8 +1209,9 @@ export const planDecider: Decider<
             cmd.kind === 'branch_merge' ||
             cmd.kind === 'lock_acquire' ||
             cmd.kind === 'lock_release';
-          const isDraft =
-            cmd.draft !== undefined
+          const isDraft = cmd.inlineFlow
+            ? true
+            : cmd.draft !== undefined
               ? cmd.draft
               : by === 'assistant'
                 ? state.branchAssist !== 'auto'
@@ -1363,6 +1367,7 @@ export const planDecider: Decider<
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
+              ...(cmd.inlineFlow ? { inlineFlow: cmd.inlineFlow } : {}),
               ...(cmd.flowId?.trim() ? { flowId: cmd.flowId.trim() } : {}),
               ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
               includeGate,
@@ -1497,6 +1502,12 @@ export const planDecider: Decider<
           if (!target) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Plan node "${cmd.planNodeId}" not found`));
           }
+          if (
+            (cmd.inlineFlow !== undefined ||
+              (target.kind === 'work' && target.inlineFlow && cmd.flowId !== undefined)) &&
+            (target.kind !== 'work' || !target.draft || target.workId || (cmd.inlineFlow && cmd.flowId))
+          )
+            return err(makeError('INVALID_STATE_TRANSITION', '只能在未启动的工作草稿中修改临时流程'));
           let newParentEdgeId: PlanEdge['id'] | undefined;
           if (cmd.parentNodeId !== undefined) {
             if (target.kind === 'root' || target.kind === 'join') {
@@ -1533,6 +1544,7 @@ export const planDecider: Decider<
                 ...(cmd.title !== undefined ? { title: cmd.title } : {}),
                 ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
                 ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
+                ...(cmd.inlineFlow ? { inlineFlow: cmd.inlineFlow } : {}),
                 ...(cmd.flowId !== undefined ? { flowId: cmd.flowId } : {}),
                 ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
                 ...(cmd.includeGate !== undefined ? { includeGate: cmd.includeGate } : {}),
@@ -2724,7 +2736,7 @@ export const planDecider: Decider<
                     ? sig.anchorNodeId
                     : (root?.id ?? cnId);
             }
-            const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = isPlannerAnchor || step.inlineFlow ? true : cur.branchAssist !== 'auto';
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
             const node: PlanNode =
@@ -2757,6 +2769,7 @@ export const planDecider: Decider<
                     status: isDraft ? 'draft' : 'pending',
                     folded: true,
                     ...(step.agentId ? { agentId: step.agentId } : {}),
+                    ...(step.inlineFlow ? { inlineFlow: step.inlineFlow } : {}),
                     ...(step.flowId ? { flowId: step.flowId } : {}),
                     includeGate,
                     ...(step.nodeId
@@ -3365,7 +3378,18 @@ export const planDecider: Decider<
               seq++,
               {
                 type: 'plan.timeline_appended',
-                payload: { entry: { kind: 'note', at: ctx.nowMs, text: step.markdown, by: 'assistant' } },
+                payload: {
+                  entry: {
+                    kind: 'note',
+                    at: ctx.nowMs,
+                    text: step.markdown,
+                    by: 'assistant',
+                    ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
+                    ...(sig.proposal.validationError
+                      ? { validationError: sig.proposal.validationError }
+                      : {}),
+                  },
+                },
               },
               ctx,
             );
@@ -3411,8 +3435,8 @@ export const planDecider: Decider<
               type: 'plan.node_synced',
               payload: {
                 planNodeId: anchorNode.id,
-                nodeStatus: 'completed',
-                deliverySummary: sig.proposal.summary,
+                nodeStatus: sig.proposal.validationError ? 'failed' : 'completed',
+                deliverySummary: sig.proposal.validationError ?? sig.proposal.summary,
               },
             },
             ctx,
@@ -3465,9 +3489,12 @@ export const planDecider: Decider<
         planNodeId: node.id,
         title: node.title,
         goal: node.goal ?? node.title,
-        source: node.flowId
-          ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
-          : { kind: 'inline', profile: 'linear' },
+        source: node.inlineFlow
+          ? { kind: 'inline', profile: node.inlineFlow.profile }
+          : node.flowId
+            ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
+            : { kind: 'inline', profile: 'linear' },
+        ...(node.inlineFlow ? { inlineFlow: node.inlineFlow } : {}),
         ...(node.flowId !== undefined ? { flowId: node.flowId } : {}),
         ...(node.executionMode !== undefined ? { executionMode: node.executionMode } : {}),
         agentId: node.agentId ?? asAgentId('developer'),
