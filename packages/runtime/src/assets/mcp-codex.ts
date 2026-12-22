@@ -33,7 +33,7 @@ export function applyCodexStatus(rows: WorkspaceMcpRow[], statuses: Status[]) {
 }
 
 // One short-lived native status session, no thread or model request.
-export async function codexStatus(bin: string, cwd: string): Promise<Status[]> {
+export async function codexStatus(bin: string, cwd: string, serverName?: string): Promise<Status[]> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, ['app-server'], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     const lines = createInterface({ input: child.stdout });
@@ -74,7 +74,7 @@ export async function codexStatus(bin: string, cwd: string): Promise<Status[]> {
           if (!message.result.nextCursor) return finish(true);
         }
         const cursor = id === 1 ? null : message.result.nextCursor;
-        send({ method: 'mcpServerStatus/list', id: ++id, params: { cursor, limit: 50 } });
+        send({ method: 'mcpServerStatus/list', id: ++id, params: { cursor, limit: 50, serverName } });
       } catch {
         finish();
       }

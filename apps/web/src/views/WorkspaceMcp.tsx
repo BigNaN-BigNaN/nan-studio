@@ -8,11 +8,17 @@ import { useEffect, useRef, useState } from 'react';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 
+const loginTasks = new Map<
+  string,
+  { name: string; promise: ReturnType<import('@nan-studio/client').RemoteStudioClient['workspaceMcp']> }
+>();
+const refreshAfterMs = 5 * 60 * 1000;
 const engines = { codex: 'Codex', cursor: 'Cursor', codebuddy: 'CodeBuddy', agy: 'AGY' };
 const layers = { effective: '生效配置', workspace: '工作区配置', user: '用户配置' };
 type Props = { workspaceId: string; onSummary: (text: string, problems: number) => void };
 export function WorkspaceMcp(props: Props) {
   const key = `ns.workspace.mcp.${props.workspaceId}`;
+  const [switched, setSwitched] = useState(false);
   const [engine, select] = useState<ExternalCliEngineId>(() => {
     const saved = localStorage.getItem(key);
     return saved && Object.hasOwn(engines, saved) ? (saved as ExternalCliEngineId) : 'codex';
@@ -27,6 +33,7 @@ export function WorkspaceMcp(props: Props) {
             aria-pressed={engine === id}
             onClick={() => {
               localStorage.setItem(key, id);
+              if (id !== engine) setSwitched(true);
               select(id);
             }}
           >
@@ -34,7 +41,7 @@ export function WorkspaceMcp(props: Props) {
           </button>
         ))}
       </div>
-      <EnginePanel key={engine} {...props} engine={engine} />
+      <EnginePanel switched={switched} key={engine} {...props} engine={engine} />
     </div>
   );
 }
@@ -46,12 +53,26 @@ type Snapshot = {
   time: number;
   rows: Pick<WorkspaceMcpRow, 'name' | 'connection' | 'auth' | 'tools'>[];
 };
-function restore(key: string, next: WorkspaceMcpResult) {
+function saveSnapshot(key: string, next: WorkspaceMcpResult, time: number) {
+  try {
+    const snapshot: Snapshot = {
+      revision: next.revision,
+      time,
+      rows: next.rows.map(({ name, connection, auth, tools }) => ({ name, connection, auth, tools })),
+    };
+    localStorage.setItem(key, JSON.stringify(snapshot));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function restore(key: string, next: WorkspaceMcpResult, skip?: string) {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as Snapshot | null;
     if (!saved || saved.revision !== next.revision || !Number.isFinite(saved.time)) return;
     const statuses = new Map(saved.rows.map((row) => [row.name, row]));
     next.rows = next.rows.map((row) => {
+      if (row.name === skip) return row;
       const last = statuses.get(row.name);
       return last &&
         row.effective.enabled &&
@@ -73,7 +94,12 @@ function source(r: WorkspaceMcpRow) {
   if (!r.workspace) return '用户继承';
   return r.user ? (r.effective.enabled ? '工作区覆盖' : '工作区禁用') : '工作区';
 }
-function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: ExternalCliEngineId }) {
+function EnginePanel({
+  workspaceId,
+  engine,
+  onSummary,
+  switched,
+}: Props & { engine: ExternalCliEngineId; switched: boolean }) {
   const { client } = useStudio();
   const { copyToClipboard } = useInteraction();
   const [data, setData] = useState<WorkspaceMcpResult>();
@@ -101,16 +127,33 @@ function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: Exter
     setPending(action);
     if (action === 'login') setLoginName(name);
     setNotice('');
-    const result = await client.workspaceMcp({
-      workspaceId,
-      engine,
-      action,
-      scope,
-      name,
-      enabled,
-      revision,
-      endpoint: draft?.endpoint,
-    });
+    const request = () =>
+      client.workspaceMcp({
+        workspaceId,
+        engine,
+        action,
+        scope,
+        name,
+        enabled,
+        revision,
+        endpoint: draft?.endpoint,
+      });
+    let task = action === 'login' ? loginTasks.get(key) : undefined;
+    if (action === 'login' && !task) {
+      const promise = request()
+        .then((result) => {
+          if (result.ok) {
+            const next = result.value;
+            const time = restore(key, next, name);
+            if (time) saveSnapshot(key, next, time);
+          }
+          return result;
+        })
+        .finally(() => loginTasks.delete(key));
+      task = { name, promise };
+      loginTasks.set(key, task);
+    }
+    const result = await (task?.promise ?? request());
     if (ticket !== sequence.current) return;
     setPending(undefined);
     setLoginName('');
@@ -128,17 +171,14 @@ function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: Exter
     let time: number | undefined;
     if (action === 'check') {
       time = Date.now();
-      try {
-        const snapshot: Snapshot = {
-          revision: next.revision,
-          time,
-          rows: next.rows.map(({ name, connection, auth, tools }) => ({ name, connection, auth, tools })),
-        };
-        localStorage.setItem(key, JSON.stringify(snapshot));
-      } catch {
-        setNotice('当前浏览器无法保存检测结果。');
-      }
-    } else if (action !== 'tools' && action !== 'login') time = restore(key, next);
+      if (!saveSnapshot(key, next, time)) setNotice('当前浏览器无法保存检测结果。');
+    } else if (action === 'login') {
+      time = restore(key, next, name);
+      if (data?.revision === next.revision)
+        next.rows = next.rows.map((row) =>
+          row.name === name ? row : (data.rows.find((prev) => prev.name === row.name) ?? row),
+        );
+    } else if (action !== 'tools') time = restore(key, next);
     if (action !== 'tools')
       setChecked(
         time
@@ -158,7 +198,9 @@ function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: Exter
       (row) => needsLogin(row) || ['与 CLI 不一致', '连接失败', '待批准'].includes(row.connection),
     ).length;
     onSummary(`${engines[engine]} · ${active} 个启用${count ? ` · ${count} 个需处理` : ''}`, count);
-    if ((auto || action === 'login') && next.installed && active)
+    const inFlight = loginTasks.get(key);
+    if (auto && inFlight) void run('login', inFlight.name, undefined, next.revision);
+    else if (auto && next.installed && active && (switched || !time || Date.now() - time >= refreshAfterMs))
       void run('check', '', undefined, next.revision);
     if (['toggle', 'save', 'remove'].includes(action)) {
       setDraft(undefined);
@@ -204,7 +246,7 @@ function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: Exter
           刷新配置
         </button>
       </div>
-      {loginName && <span role="status">请在本机浏览器完成 {loginName} 的授权，完成后自动复检。</span>}
+      {loginName && <span role="status">请在本机浏览器完成 {loginName} 的授权，完成后仅复检该服务。</span>}
       {notice && (
         <div role="status" className="notice-banner">
           {notice}
@@ -261,8 +303,7 @@ function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: Exter
             <div className="ws-line muted">
               <span>服务名称</span>
               <span>生效来源</span>
-              <span>连接状态</span>
-              <span>认证状态</span>
+              <span>状态</span>
               <span>启用</span>
             </div>
             {rows
@@ -296,9 +337,7 @@ function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: Exter
                       <small className="muted">{item.target}</small>
                     </button>
                     <span>{source(r)}</span>
-                    <span style={{ color: r.connection === '已连接' ? 'var(--ok)' : 'var(--muted)' }}>
-                      {layer === 'effective' ? r.connection : '—'}
-                    </span>
+
                     {layer === 'effective' && needsLogin(r) ? (
                       <button
                         type="button"
@@ -312,7 +351,15 @@ function EnginePanel({ workspaceId, engine, onSummary }: Props & { engine: Exter
                         {loginName === r.name ? '认证中…' : '去认证'}
                       </button>
                     ) : (
-                      <span>{layer === 'effective' ? r.auth : '—'}</span>
+                      <span title={layer === 'effective' ? r.auth : undefined}>
+                        {layer !== 'effective'
+                          ? item.enabled
+                            ? '已启用'
+                            : '已关闭'
+                          : r.connection === '未检测' && r.auth !== '未知'
+                            ? r.auth
+                            : r.connection}
+                      </span>
                     )}
                     <button
                       type="button"

@@ -102,7 +102,7 @@
 }
 .ws-line {
   display: grid;
-  grid-template-columns: minmax(155px, 2fr) 1.3fr 1fr 1fr 54px;
+  grid-template-columns: minmax(155px, 2.4fr) 1fr 1fr 54px;
   align-items: center;
   min-width: 560px;
   gap: 10px;

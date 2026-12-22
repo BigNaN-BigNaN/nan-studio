@@ -128,12 +128,24 @@ export async function workspaceMcp(
     } catch {
       fail('认证未完成或超时。可在服务详情复制登录命令，在工作区终端重试。');
     }
-    return workspaceMcp(ws, { ...q, action: 'read' }, home);
+    const current = await workspaceMcp(ws, { ...q, action: 'read' }, home);
+    return workspaceMcp(ws, { ...q, action: 'check', revision: current.revision }, home);
   }
   if (action === 'check' || action === 'tools') {
     if (!bin) fail('未找到 CLI 可执行文件');
     try {
-      if (action === 'check' && codex) {
+      if (action === 'check' && name) {
+        const row = rows.find((r) => r.name === name);
+        if (!row?.effective.enabled || (!codex && !cursor)) fail('无法单独检测该服务');
+        const id = serviceName(name);
+        if (codex) {
+          applyCodexStatus([row], await codexStatus(bin, ws, id));
+        } else {
+          const out = await runMcp(bin, ws, ['list-tools', id]);
+          row.tools = cursorToolNames(out);
+          if (row.tools.length || out.includes('Tools for ' + id + ' (0)')) row.connection = '已连接';
+        }
+      } else if (action === 'check' && codex) {
         try {
           applyCodexStatus(rows, await codexStatus(bin, ws));
         } catch {
@@ -145,9 +157,7 @@ export async function workspaceMcp(
         const row = rows.find((x) => x.name === name);
         if (!cursor || !row?.effective.enabled) fail('无法查询工具');
         const out = await runMcp(bin, ws, ['list-tools', serviceName(name)]);
-        row.tools = out
-          .split(/\r?\n/)
-          .flatMap((line) => line.match(/^\s*(?:[-•]\s*)?([\w.-]+)\s*\(/)?.[1] ?? []);
+        row.tools = cursorToolNames(out);
         if (row.tools.length) row.connection = '已连接';
         else warning = 'CLI 未返回可识别的工具列表';
       }
@@ -226,4 +236,8 @@ export async function workspaceMcp(
   decode(next, codex);
   commit(path, source, next);
   return workspaceMcp(ws, { ...q, action: 'read' }, home);
+}
+
+function cursorToolNames(out: string) {
+  return out.split(/\r?\n/).flatMap((line) => line.match(/^\s*(?:[-•]\s*)?([\w.-]+)\s*\(/)?.[1] ?? []);
 }

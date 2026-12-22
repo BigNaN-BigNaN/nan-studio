@@ -182,7 +182,10 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     let checks = 0;
     const mockMcp = async (route: import('playwright').Route) => {
       const { action } = route.request().postDataJSON();
-      if (action === 'login') authorized = true;
+      if (action === 'login') {
+        expect(route.request().postDataJSON().name).toBe('sample');
+        authorized = true;
+      }
       if (action === 'check' && ++checks === 2) {
         await route.fulfill({
           status: 500,
@@ -205,8 +208,17 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
               user: null,
               effective: layer,
               tools: [],
-              connection: action !== 'check' ? '未检测' : authorized ? '已连接' : '待认证',
-              auth: action !== 'check' ? '未知' : authorized ? '已授权' : '待认证',
+              connection: action === 'login' ? '已连接' : action === 'check' ? '待认证' : '未检测',
+              auth: action === 'login' ? '已授权' : action === 'check' ? '待认证' : '未知',
+            },
+            {
+              name: 'other',
+              workspace: layer,
+              user: null,
+              effective: layer,
+              tools: [],
+              connection: action === 'check' ? '连接失败' : '未检测',
+              auth: '未知',
             },
           ],
         },
@@ -220,11 +232,19 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
         .getByRole('button', { name: /MCP 连接/ })
         .click();
       await panel.locator('.ws-dot[data-state="auth"]').waitFor();
-      await expect.poll(() => checks).toBe(visit + 1);
+      expect(checks).toBe(1);
+      await panel.getByText('连接失败', { exact: true }).waitFor();
     }
     await panel.getByRole('button', { name: '去认证' }).click();
     await panel.locator('.ws-dot[data-state="ok"]').waitFor();
-    expect(checks).toBe(3);
+    expect(authorized).toBe(true);
+    expect(checks).toBe(1);
+    await panel.getByText('连接失败', { exact: true }).waitFor();
+    await panel.getByRole('button', { name: '重新检测' }).click();
+    await panel.getByText('模拟离线', { exact: false }).waitFor({ timeout: 4000 });
+    expect(checks).toBe(2);
+    await panel.locator('.ws-dot[data-state="ok"]').waitFor();
+
     await page.unroute('**/api/workspaces/mcp', mockMcp);
     await panel.getByRole('button', { name: '刷新配置' }).click();
     await panel.locator('.ws-dot[data-state="idle"]').waitFor();
