@@ -6,6 +6,7 @@ import type { AgentConfig } from '@nan-studio/protocol';
 import { asAgentId, asAgentRef, asNodeId, asTurnId, asWorkId } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfigSnapshot } from '../config/loader.js';
+import { FsBlobStore } from '../store/blob-store.js';
 import { DefaultPromptAssembler } from './prompt-assembler.js';
 
 const temps: string[] = [];
@@ -90,6 +91,37 @@ describe('DefaultPromptAssembler resumed session handling', () => {
     const resumedRes = await assembler.assemble(makeReq({ session: 'resumed', cause: 'initial' }));
     expect(resumedRes.prompt).not.toContain('PERSONA_MARKER_DO_NOT_REPEAT');
     expect(resumedRes.prompt).toContain('Review feedback:\nR-1: fix null check');
+  });
+
+  it('[WORK-G06] stores the exact long input and supplies a readable original when over budget', async () => {
+    const home = makeTempHome();
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const blobs = new FsBlobStore(home);
+    const assembler = new DefaultPromptAssembler(blobs, () => snap);
+    const req = makeReq({});
+    const full = `${'长'.repeat(30000)}末尾条件$&{{feedback}}`;
+    const assemble = (summary: string) =>
+      assembler.assemble({
+        ...req,
+        input: {
+          ...req.input,
+          inputs: {
+            code_review: { kind: 'output', nodeId: asNodeId('review'), summary },
+            previous: { kind: 'output', nodeId: asNodeId('previous'), summary: '隐式依赖末尾' },
+          },
+        },
+      });
+    const normal = await assemble(full);
+    expect(normal.prompt).toContain(full);
+    expect(normal.prompt).toContain('隐式依赖末尾');
+    expect(new TextDecoder().decode((await blobs.get(normal.inputRef.sha256))!)).toBe(normal.prompt);
+    const large = await assemble(full.repeat(3));
+    const ref = large.inputRef.deliveries[0]!;
+    expect(ref.excerpt).toBe(true);
+    expect(large.prompt).toContain(blobs.localTextPath(ref.original.sha256));
+    expect(new TextDecoder().decode((await new FsBlobStore(home).get(ref.original.sha256))!)).toBe(
+      full.repeat(3),
+    );
   });
 
   it('preserves reject and retry resumed prompt behavior', async () => {

@@ -21,6 +21,7 @@ import { createStudioEngine } from './factory.js';
 import {
   buildStructuredUpstreamContext,
   collectUpstreamBranchLeasesForMerge,
+  indirectUpstreamIds,
   resolveInheritedBranchLease,
 } from './plan-branch-scope.js';
 import type { EngineDriver, TurnRequest } from './ports/index.js';
@@ -224,7 +225,7 @@ describe('plan-branch-scope helpers', () => {
     expect(subRes.leases.map((l) => l.leaseId)).toEqual([leaseChild.id]);
   });
 
-  it('[PLAN-C03] builds structured upstream context including lite-flow step summaries and run output', () => {
+  it('[PLAN-P08] [PLAN-C03] builds structured upstream context including lite-flow step summaries and run output', () => {
     const workId = asWorkId('w_lite');
     const workNodeId = asPlanNodeId('n_work');
     const runNodeId = asPlanNodeId('n_run');
@@ -240,7 +241,7 @@ describe('plan-branch-scope helpers', () => {
       },
       nodes: {
         s1: { status: 'completed', output: { summary: '定位到状态竞态原因' } },
-        s2: { status: 'completed', output: { summary: '回归测试全部通过' } },
+        s2: { status: 'completed', output: { summary: `${'长'.repeat(30000)}回归测试全部通过` } },
       },
     } as unknown as WorkState;
 
@@ -262,9 +263,16 @@ describe('plan-branch-scope helpers', () => {
           title: '方案讨论',
           draft: false,
           status: 'completed',
-          deliverySummary: '采用串行队列合入方案',
+          deliverySummary: `${'长'.repeat(3000)}采用串行队列合入方案`,
         },
-        { id: targetId, kind: 'run', title: '汇总执行', draft: false, status: 'pending' },
+        {
+          id: targetId,
+          kind: 'run',
+          title: '汇总执行',
+          draft: false,
+          status: 'pending',
+          sourceRefs: { nodeIds: [workNodeId, runNodeId], materialIds: [] },
+        },
       ],
       [
         { id: asPlanEdgeId('e1'), from: workNodeId, to: targetId, kind: 'input', draft: false },
@@ -272,12 +280,30 @@ describe('plan-branch-scope helpers', () => {
       ],
     );
 
+    const ancestor = asPlanNodeId('ancestor');
+    expect([
+      ...indirectUpstreamIds(
+        {
+          ...plan,
+          edges: [
+            ...plan.edges,
+            { id: asPlanEdgeId('e3'), from: ancestor, to: workNodeId, kind: 'input', draft: false },
+            { id: asPlanEdgeId('e4'), from: ancestor, to: runNodeId, kind: 'input', draft: false },
+            { id: asPlanEdgeId('e5'), from: asPlanNodeId('draft'), to: ancestor, kind: 'input', draft: true },
+          ],
+        },
+        targetId,
+      ),
+    ]).toEqual([ancestor]);
     const ctx = buildStructuredUpstreamContext(plan, targetId, { [workId]: workState });
     expect(ctx).toContain('[上游上下文]');
     expect(ctx).toContain('【轻度流 · 轻度流修复】');
     expect(ctx).toContain('定位到状态竞态原因');
     expect(ctx).toContain('回归测试全部通过');
     expect(ctx).toContain('采用串行队列合入方案');
+    expect(buildStructuredUpstreamContext({ ...plan, edges: [] }, targetId, { [workId]: workState })).toBe(
+      ctx,
+    );
   });
 });
 

@@ -122,6 +122,36 @@ describe('runDecider (T0)', () => {
       },
       ctx,
     );
+    // [WORK-G06] A preview must never become the work deliverable.
+    const full = `${'交'.repeat(30000)}末尾验收条件`;
+    const result = runDecider.decide(
+      s1,
+      {
+        source: 'signal',
+        signal: {
+          type: 'turn.outcome',
+          turnId: asTurnId('t1'),
+          outcome: {
+            kind: 'completed',
+            finalText: full,
+            transcript: { turnId: asTurnId('t1'), parts: [] },
+            logRef: { turnId: asTurnId('t1'), runId: s1.id, frameCount: 1, byteSize: 5 },
+            transcriptRef: { sha256: 'tr1', size: 5, mime: 'application/json' },
+          },
+        },
+      },
+      ctx,
+    );
+    if (!result.ok) throw new Error(result.error.message);
+    const event = result.value.at(-1)!;
+    const after = runDecider.evolve(s1, event);
+    expect(after.turns[0]?.summary).toHaveLength(2000);
+    expect(runDecider.react(after, event)).toContainEqual(
+      expect.objectContaining({
+        kind: 'report_outcome',
+        outcome: expect.objectContaining({ finalText: full }),
+      }),
+    );
     const sDone = step(
       s1,
       {

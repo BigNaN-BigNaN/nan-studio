@@ -771,6 +771,36 @@ function collectNodeInputs(state: WorkState, node: FlowNode): Readonly<Record<st
     const val = resolveBindingValue(ref, ctx);
     inputs[k] = val !== undefined ? { kind: 'value', value: val } : { kind: 'missing' };
   }
+  // Follow control edges through approved gates. Explicit bindings take precedence.
+  const seen = new Set<NodeId>();
+  function inherit(id: NodeId) {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const edge of state.plan.edges) {
+      if (edge.back || edge.to !== id) continue;
+      const source = state.nodes[edge.from];
+      if (source?.status !== 'completed' || source.stale) continue;
+      if (state.plan.nodes.find((n) => n.id === edge.from)?.kind === 'gate') {
+        inherit(edge.from);
+      } else if (
+        source.output?.summary &&
+        !Object.values(inputs).some((i) => i.kind === 'output' && i.nodeId === source.id)
+      ) {
+        inputs[`upstream:${source.id}`] = {
+          kind: 'output',
+          nodeId: source.id,
+          summary: source.output.summary,
+        };
+      }
+    }
+  }
+  inherit(node.id);
+  const current = state.nodes[node.id];
+  if (current?.status === 'running' && current.cause === 'reject') {
+    const prior = [...current.history].reverse().find((h) => h.output?.summary);
+    if (prior?.output?.summary)
+      inputs['上轮产出'] = { kind: 'output', nodeId: node.id, summary: prior.output.summary };
+  }
   return inputs;
 }
 
@@ -785,6 +815,15 @@ function collectNodeFeedback(
         out.push({ reason: h.rejection.reason, atMs: h.endedAtMs });
       }
     }
+  }
+  for (const edge of state.plan.edges) {
+    if (edge.back || edge.to !== nodeId) continue;
+    const source = state.nodes[edge.from];
+    if (source?.status !== 'completed' || state.plan.nodes.find((n) => n.id === edge.from)?.kind !== 'gate')
+      continue;
+    const approval = source.history.at(-1);
+    if (approval?.comment?.trim())
+      out.push({ reason: `审批意见：${approval.comment}`, atMs: approval.endedAtMs });
   }
   out.sort((a, b) => a.atMs - b.atMs);
   return out;

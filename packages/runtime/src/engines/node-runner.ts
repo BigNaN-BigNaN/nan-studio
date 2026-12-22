@@ -68,7 +68,7 @@ export class DefaultNodeRunner implements NodeRunner {
         const out = res.data?.stdout ?? '';
         writeMissingOutput(sink, streamedStdout, out);
         writeMissingOutput(sink, streamedStderr, res.data?.stderr);
-        return { kind: 'completed', output: { summary: out.slice(0, 2000) } };
+        return { kind: 'completed', output: { summary: out } };
       }
       if (exec.op === 'git.status') {
         const res = await git.status({ repo: cwd, signal });

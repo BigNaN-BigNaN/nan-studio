@@ -208,10 +208,27 @@ export function collectUpstreamBranchLeasesForMerge(
   };
 }
 
-function clipText(text: string, maxLen: number): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxLen) return trimmed;
-  return `${trimmed.slice(0, maxLen)}…`;
+export function upstreamIds(plan: PlanState, target: PlanNodeId) {
+  return new Set([
+    ...plan.edges.filter((edge) => !edge.draft && edge.to === target).map((edge) => edge.from),
+    ...(plan.nodes.find((n) => n.id === target)?.sourceRefs?.nodeIds ?? []),
+  ]);
+}
+
+export function indirectUpstreamIds(plan: PlanState, target: PlanNodeId) {
+  const direct = upstreamIds(plan, target);
+  const visited = new Set([...direct, target]);
+  const result = new Set<PlanNodeId>();
+  const pending = [...direct];
+  for (const id of pending) {
+    for (const edge of plan.edges) {
+      if (edge.draft || edge.to !== id || visited.has(edge.from)) continue;
+      visited.add(edge.from);
+      result.add(edge.from);
+      pending.push(edge.from);
+    }
+  }
+  return result;
 }
 
 /**
@@ -221,17 +238,22 @@ export function buildStructuredUpstreamContext(
   planState: PlanState,
   nodeId: PlanNodeId,
   worksById: Readonly<Record<string, WorkState | undefined>> = {},
+  sources = upstreamIds(planState, nodeId),
 ): string {
   const byId = new Map<PlanNodeId, PlanNode>(planState.nodes.map((n) => [n.id, n]));
-  const incoming = planState.edges.filter((e) => e.to === nodeId);
-  const seen = new Set<PlanNodeId>();
   const sections: string[] = [];
-
-  for (const edge of incoming) {
-    if (seen.has(edge.from)) continue;
-    seen.add(edge.from);
-    const pNode = byId.get(edge.from);
-    if (!pNode || pNode.kind === 'root' || pNode.kind === 'planner') continue;
+  for (const id of sources) {
+    const pNode = byId.get(id);
+    if (!pNode || pNode.kind === 'root' || pNode.kind === 'planner') {
+      if (planState.nodes.find((n) => n.id === nodeId)?.sourceRefs?.nodeIds.includes(id)) {
+        sections.push(
+          pNode
+            ? ['- 【', pNode.title, '】', pNode.deliverySummary || pNode.goal || '（暂无输出）'].join('')
+            : '一个选中的来源已不可用',
+        );
+      }
+      continue;
+    }
 
     if (pNode.kind === 'work') {
       const ws = pNode.workId ? worksById[pNode.workId] : undefined;
@@ -241,31 +263,32 @@ export function buildStructuredUpstreamContext(
         const stepLines: string[] = [];
         for (const fn of ws.plan.nodes) {
           const ns = ws.nodes[fn.id];
-          if (ns?.status === 'completed' && ns.output?.summary?.trim()) {
-            stepLines.push(`  - 步骤「${fn.name}」：${clipText(ns.output.summary, 300)}`);
+          if (ns?.status === 'completed' && !ns.stale && ns.output?.summary?.trim()) {
+            stepLines.push(`  - 步骤「${fn.name}」：${ns.output.summary}`);
           }
         }
         if (stepLines.length > 0) {
           parts.push(...stepLines);
         }
       } else if (pNode.deliverySummary?.trim()) {
-        parts.push(`  摘要：${clipText(pNode.deliverySummary, 600)}`);
+        parts.push(`  仅有摘要，无法读取原始工作：${pNode.deliverySummary}`);
       }
+      if (!ws && !pNode.deliverySummary && pNode.goal) parts.push(pNode.goal);
       sections.push(parts.join('\n'));
       continue;
     }
 
     if (pNode.kind === 'run') {
       if (pNode.deliverySummary?.trim()) {
-        sections.push(`- 【对话节点 · ${pNode.title}】最新输出：\n${clipText(pNode.deliverySummary, 800)}`);
+        sections.push(`- 【对话节点 · ${pNode.title}】最新输出：\n${pNode.deliverySummary}`);
       } else if (pNode.goal?.trim()) {
-        sections.push(`- 【对话节点 · ${pNode.title}】目标：${clipText(pNode.goal, 400)}`);
+        sections.push(`- 【对话节点 · ${pNode.title}】目标：${pNode.goal}`);
       }
       continue;
     }
 
-    if (pNode.kind === 'wait' && pNode.waitArm.fedNote?.trim()) {
-      sections.push(`- 【等待节点 · ${pNode.title}】输入：${clipText(pNode.waitArm.fedNote, 600)}`);
+    if (pNode.kind === 'wait' && (pNode.waitArm.fedNote?.trim() || pNode.waitArm.reason)) {
+      sections.push(`- 【等待节点 · ${pNode.title}】输入：${pNode.waitArm.fedNote || pNode.waitArm.reason}`);
       continue;
     }
 
@@ -278,7 +301,7 @@ export function buildStructuredUpstreamContext(
 
     if (pNode.kind === 'branch_merge') {
       sections.push(
-        `- 【合回分支 · ${pNode.title}】目标=${pNode.targetBranch ?? '-'}（状态=${pNode.status}）${pNode.deliverySummary ? `：${clipText(pNode.deliverySummary, 400)}` : ''}`,
+        `- 【合回分支 · ${pNode.title}】目标=${pNode.targetBranch ?? '-'}（状态=${pNode.status}）${pNode.deliverySummary ? `：${pNode.deliverySummary}` : ''}`,
       );
       continue;
     }
@@ -298,7 +321,7 @@ export function buildStructuredUpstreamContext(
     }
 
     if (pNode.deliverySummary?.trim()) {
-      sections.push(`- 【${pNode.title}】：${clipText(pNode.deliverySummary, 600)}`);
+      sections.push(`- 【${pNode.title}】：${pNode.deliverySummary}`);
     }
   }
 

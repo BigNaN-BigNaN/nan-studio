@@ -1342,12 +1342,15 @@ export function RuntimeCanvasShell() {
       const srcNodes = quickCreate.selectedNodes ?? [];
       const srcMaterials = quickCreate.selectedMaterials ?? [];
       let context = quickCreate.contextPreviewText ?? '';
+      // Execution resolves selected nodes by id. Keep the clipped preview out of the task.
+      const resolveAtDispatch = isMultiselect && payload.kind === 'agent';
+      if (resolveAtDispatch) context = '';
       if (srcMaterials.length) {
         try {
           const materialRefs = await prepareMaterialContext(client, activePlan.id, srcMaterials);
           context = buildDerivedNodeContextPrompt({
             selectedMaterials: srcMaterials,
-            selectedNodes: srcNodes,
+            selectedNodes: resolveAtDispatch ? [] : srcNodes,
             workStatesById: mergedWorkStatesById,
             materialRefs,
           });

@@ -29,6 +29,11 @@ export class FsBlobStore implements BlobStore {
     return readFileSync(path);
   }
 
+  localTextPath(sha256: string): string {
+    if (!/^[a-f0-9]{64}$/i.test(sha256)) throw new Error('Invalid blob id');
+    return this.blobPath(sha256);
+  }
+
   private blobPath(sha256: string): string {
     return join(this.blobsDir, sha256.slice(0, 2), sha256);
   }

@@ -545,6 +545,10 @@ export const runDecider: Decider<
                 payload: {
                   turnId: sig.turnId,
                   summary: sig.outcome.finalText.slice(0, 2000),
+                  ...(sig.outcome.finalText.length > 2000 &&
+                  state.turns.find((t) => t.turnId === sig.turnId)?.origin.kind === 'work'
+                    ? { finalText: sig.outcome.finalText }
+                    : {}),
                   ...(sig.outcome.usage !== undefined ? { usage: sig.outcome.usage } : {}),
                   logRef: sig.outcome.logRef,
                   transcriptRef: sig.outcome.transcriptRef,
@@ -778,7 +782,7 @@ export const runDecider: Decider<
             runId: stateAfter.id,
             outcome: {
               kind: 'completed',
-              finalText: ev.payload.summary,
+              finalText: ev.payload.finalText ?? ev.payload.summary,
               ...(stateAfter.sessionId ? { sessionId: stateAfter.sessionId } : {}),
               ...(ev.payload.usage ? { usage: ev.payload.usage } : {}),
               transcript: { turnId: ev.payload.turnId, parts: [] },

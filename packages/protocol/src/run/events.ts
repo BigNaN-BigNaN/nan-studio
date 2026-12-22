@@ -59,6 +59,8 @@ export type RunEvent =
       readonly payload: {
         readonly turnId: TurnId;
         readonly summary: string;
+        /** Long work results only. Older events contain just the preview. */
+        readonly finalText?: string;
         readonly usage?: TokenUsage;
         readonly logRef: LogRef;
         readonly transcriptRef: BlobRef;

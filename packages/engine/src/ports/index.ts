@@ -157,6 +157,7 @@ export interface Timer {
 }
 
 export interface BlobStore {
+  localTextPath?(sha256: string): string;
   put(data: Uint8Array, mime: string): Promise<BlobRef>;
   get(sha256: string): Promise<Uint8Array | null>;
 }

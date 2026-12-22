@@ -162,6 +162,15 @@ export interface Transcript {
   readonly parts: readonly Part[];
 }
 
+/** Match the exact preview before trusting older records with text parts only. */
+export function recoverTurnText(preview: string, transcript?: Transcript): string | undefined {
+  if (!transcript || !preview) return undefined;
+  if (transcript.finalText !== undefined)
+    return transcript.finalText.startsWith(preview) ? transcript.finalText : undefined;
+  const texts = transcript.parts.flatMap((p) => (p.kind === 'text' ? [p.text] : []));
+  return [texts.join('\n'), texts.at(-1)].find((text) => text?.startsWith(preview));
+}
+
 export type TokenUsageSource = 'reported' | 'unreported';
 
 export interface TokenUsage {
@@ -201,7 +210,15 @@ export interface TurnRecord {
   readonly session: 'new' | 'resumed';
   readonly model: string;
   readonly permission: PermissionPolicy;
-  readonly inputRef: BlobRef;
+  readonly inputRef: BlobRef & {
+    readonly deliveries?: readonly {
+      readonly name: string;
+      readonly chars: number;
+      readonly original: BlobRef;
+      readonly excerpt: boolean;
+    }[];
+    readonly systemChars?: number;
+  };
   readonly images?: readonly Attachment[];
   readonly startedAtMs: number;
   readonly endedAtMs?: number;

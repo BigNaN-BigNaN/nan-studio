@@ -15,6 +15,7 @@ import {
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { ReviewBody } from '../canvas/DeliveryContext.js';
 import { buildGateReviewModel, extractNodeRunId } from '../canvas/gateReviewModel.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
@@ -457,7 +458,10 @@ export function WorkStageInteractionPane({
 
             {gateViewMode === 'summary' && gateReview.primarySummary ? (
               <div className="work-bb-card">
-                <MarkdownView text={gateReview.primarySummary} />
+                <ReviewBody
+                  summary={gateReview.primarySummary}
+                  transcript={transcripts[gateReview.primarySourceNode?.turnId ?? '']}
+                />
               </div>
             ) : runDetail ? (
               <ConversationTranscript

@@ -32,7 +32,7 @@ function applyAll(
 
 const emptyEnv: CompileEnv = { configGeneration: 1, agents: {}, workspaces: {} };
 
-function createSampleWork(ctx: DecideContext): WorkState {
+function createSampleWork(ctx: DecideContext, withFollowUp = false): WorkState {
   const ir = compile(
     {
       kind: 'linear',
@@ -40,6 +40,16 @@ function createSampleWork(ctx: DecideContext): WorkState {
         { kind: 'task', id: asNodeId('plan'), name: 'Plan', executor: { kind: 'simulated' } },
         { kind: 'task', id: asNodeId('impl'), name: 'Impl', executor: { kind: 'simulated' } },
         { kind: 'gate', id: asNodeId('gate'), name: 'Gate' },
+        ...(withFollowUp
+          ? [
+              {
+                kind: 'task' as const,
+                id: asNodeId('next'),
+                name: 'Next',
+                executor: { kind: 'simulated' as const },
+              },
+            ]
+          : []),
       ],
     },
     'linear',
@@ -123,6 +133,50 @@ describe('workDecider (T0)', () => {
     expect(s.status).toBe('completed');
   });
 
+  it('[WORK-G06] preserves the last requirement and approval comment across a gate', () => {
+    const ctx = makeCtx();
+    let s = createSampleWork(ctx, true);
+    s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;
+    const full = '文'.repeat(30000).concat('第三点');
+    for (const id of ['plan', 'impl']) {
+      const node = s.nodes[asNodeId(id)];
+      if (node?.status !== 'running') throw new Error('expected running task');
+      s = applyAll(
+        s,
+        {
+          source: 'signal',
+          signal: {
+            type: 'node.outcome_reported',
+            nodeId: node.id,
+            turnId: node.turnId,
+            runId: null,
+            outcome: { kind: 'completed', output: { summary: id === 'plan' ? '前序' : full } },
+          },
+        },
+        ctx,
+      ).state;
+    }
+    expect(s.nodes[asNodeId('gate')]).toMatchObject({ status: 'awaiting', context: { summary: full } });
+    const approved = applyAll(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'node.approve',
+          workId: s.id,
+          nodeId: asNodeId('gate'),
+          attempt: 1,
+          comment: '保留第三点',
+        },
+      },
+      ctx,
+    );
+    const effect = workDecider.react(approved.state, approved.events.at(-1)!)[0];
+    if (effect?.kind !== 'run_node') throw new Error('expected downstream run');
+    expect(Object.values(effect.input.inputs)).toContainEqual(expect.objectContaining({ summary: full }));
+    expect(effect.input.feedback).toContainEqual(expect.objectContaining({ reason: '审批意见：保留第三点' }));
+  });
+
   it('rejects to default and explicit target, increments attempt, records feedback (AC-5)', () => {
     const ctx = makeCtx();
     let s = createSampleWork(ctx);
@@ -154,7 +208,7 @@ describe('workDecider (T0)', () => {
           nodeId: asNodeId('impl'),
           turnId: i1.turnId,
           runId: null,
-          outcome: { kind: 'completed' },
+          outcome: { kind: 'completed', output: { summary: '上一轮交付' } },
         },
       },
       ctx,
@@ -186,6 +240,7 @@ describe('workDecider (T0)', () => {
     const effects = workDecider.react(s, startEv);
     expect(effects[0]?.kind).toBe('run_node');
     if (effects[0]?.kind === 'run_node') {
+      expect(effects[0].input.inputs['上轮产出']).toMatchObject({ summary: '上一轮交付' });
       expect(effects[0].input.feedback.map((f) => f.reason)).toEqual(['fix edge case']);
     }
   });

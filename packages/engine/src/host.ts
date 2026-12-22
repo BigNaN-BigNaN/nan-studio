@@ -118,12 +118,14 @@ import {
   makeStreamId,
   ok,
   parseStreamId,
+  recoverTurnText,
   resolveActiveTimingMs,
   resolveResourceLockSpec,
   resolveResourceLockSpecStrict,
   routeCommand,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
+import { deliveryBudget } from './delivery.js';
 import { Mailbox } from './mailbox.js';
 import {
   buildStructuredUpstreamContext,
@@ -132,9 +134,11 @@ import {
   collectUpstreamHeldLockBuckets,
   findUpstreamActiveLockAcquireIds,
   hasOtherActiveDownstreamPaths,
+  indirectUpstreamIds,
   resolveInheritedBranchLease,
   resolveInheritedBranchLeaseDetailed,
   resolvePlanSerialGroupKey,
+  upstreamIds,
 } from './plan-branch-scope.js';
 import type {
   AssistantFormalTurnSpec,
@@ -155,6 +159,72 @@ const DEFAULT_EXT_CAPS: EngineCapabilities = {
 };
 
 export class AggregateHost {
+  private async recoverDelivery(summary: string, runId?: RunId | null, turnId?: TurnId | null) {
+    if (summary.length !== 2000) return summary;
+    const run = runId && this.getRun(runId);
+    const turn = run?.turns.find((t) => t.turnId === turnId);
+    if (turn?.transcriptRef) {
+      const bytes = await this.ports.blobStore.get(turn.transcriptRef.sha256);
+      if (bytes) {
+        try {
+          const transcript = JSON.parse(new TextDecoder().decode(bytes));
+          const full = transcript.turnId === turnId && recoverTurnText(summary, transcript);
+          if (full) return full;
+        } catch {
+          // Older transcript formats may not contain a recoverable final response.
+        }
+      }
+    }
+    return `${summary}\n[历史记录仅有摘要，正文可能不完整]`;
+  }
+
+  private async planContext(plan: PlanState, target: PlanNodeId, goal: string) {
+    const works: Record<string, WorkState> = {};
+    const nodes = [...plan.nodes];
+    const direct = upstreamIds(plan, target);
+    const indirect = indirectUpstreamIds(plan, target);
+    for (const id of [...direct, ...indirect]) {
+      const index = nodes.findIndex((n) => n.id === id);
+      const node = nodes[index];
+      if (node?.kind === 'work' && node.workId) {
+        const work = this.workMailboxes.get(node.workId)?.getState();
+        if (work) {
+          const updated = { ...work.nodes };
+          for (const ns of Object.values(work.nodes)) {
+            if (ns.status !== 'completed' || ns.output?.summary?.length !== 2000) continue;
+            const last = ns.history.at(-1);
+            const summary = await this.recoverDelivery(ns.output.summary, last?.runId, last?.turnId);
+            updated[ns.id] = { ...ns, output: { ...ns.output, summary } };
+          }
+          works[node.workId] = { ...work, nodes: updated };
+        }
+      } else if (node?.kind === 'run' && node.runId && node.deliverySummary) {
+        const turn = [...(this.getRun(node.runId)?.turns ?? [])]
+          .reverse()
+          .find((t) => t.status === 'completed' && t.summary?.trim());
+        if (turn?.summary)
+          nodes[index] = {
+            ...node,
+            deliverySummary: await this.recoverDelivery(turn.summary, node.runId, turn.turnId),
+          };
+      }
+    }
+    const resolved = { ...plan, nodes };
+    const context = buildStructuredUpstreamContext(resolved, target, works, direct);
+    const history = buildStructuredUpstreamContext(resolved, target, works, indirect);
+    let note = '';
+    if (history) {
+      const ref = await this.ports.blobStore.put(new TextEncoder().encode(history), 'text/plain');
+      const path = this.ports.blobStore.localTextPath?.(ref.sha256);
+      note =
+        path && history.length > 600
+          ? `【间接依赖摘录，全文文件：${path}】\n${history.slice(0, 600)}…`
+          : `【间接依赖】\n${history}`;
+    }
+    const primary = await deliveryBudget(this.ports.blobStore, goal.length + note.length)(context);
+    return [primary, note].filter(Boolean).join('\n\n');
+  }
+
   readonly streamHub: StreamHub;
 
   private readonly workMailboxes = new Map<
@@ -1775,9 +1845,21 @@ export class AggregateHost {
           (workState ? Object.values(workState.workspaces)[0]?.cwd : undefined) ??
           '.';
         const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
+        const inputs = { ...eff.input.inputs };
+        for (const [key, value] of Object.entries(inputs)) {
+          if (value.kind !== 'output' || value.summary?.length !== 2000) continue;
+          const last = workState?.nodes[value.nodeId]?.history
+            .slice()
+            .reverse()
+            .find((h) => h.output?.summary === value.summary);
+          inputs[key] = {
+            ...value,
+            summary: await this.recoverDelivery(value.summary, last?.runId, last?.turnId),
+          };
+        }
         const assembled = await this.ports.promptAssembler.assemble({
           ...(wsId ? { workspaceId: wsId } : {}),
-          input: eff.input,
+          input: { ...eff.input, inputs },
           session: eff.target.mode === 'continue' ? 'resumed' : 'new',
           systemPromptMode: caps.systemPrompt,
           ...(ag ? { agent: ag } : {}),
@@ -2256,7 +2338,9 @@ export class AggregateHost {
             outcome.kind === 'aborted'
               ? { turnId: eff.turnId, parts: [] }
               : (outcome.transcript ?? { turnId: eff.turnId, parts: [] });
-          const transcriptBytes = new TextEncoder().encode(JSON.stringify(transcript));
+          const storedTranscript =
+            outcome.kind === 'completed' ? { ...transcript, finalText: outcome.finalText } : transcript;
+          const transcriptBytes = new TextEncoder().encode(JSON.stringify(storedTranscript));
           const transcriptRef = await this.ports.blobStore.put(transcriptBytes, 'application/json');
 
           resolveAssistantWaiter(outcome);
@@ -2807,18 +2891,8 @@ export class AggregateHost {
 
         const upstreamNotes: string[] = [];
         if (planState) {
-          const incomingEdges = planState.edges.filter((e) => e.to === eff.planNodeId && e.kind !== 'join');
-          for (const edge of incomingEdges) {
-            const pNode = planState.nodes.find((n) => n.id === edge.from);
-            if (!pNode || pNode.kind === 'root') continue;
-            if (pNode.deliverySummary?.trim()) {
-              const clipped =
-                pNode.deliverySummary.trim().length > 600
-                  ? `${pNode.deliverySummary.trim().slice(0, 600)}…`
-                  : pNode.deliverySummary.trim();
-              upstreamNotes.push(`- 上游节点【${pNode.title}】摘要：\n${clipped}`);
-            }
-          }
+          const context = await this.planContext(planState, eff.planNodeId, eff.goal);
+          if (context) upstreamNotes.push(context);
           const mergedChildren = planState.nodes.filter(
             (n) => n.kind === 'work' && n.mergeStatus === 'merged' && n.id !== eff.planNodeId,
           );
@@ -2857,7 +2931,7 @@ export class AggregateHost {
               ? {
                   kind: 'agent',
                   agentRef: asAgentId(resolvedAgentId) as never,
-                  prompt: { template: branchTaskPrompt },
+                  prompt: { template: '{{work.goal}}' },
                 }
               : { kind: 'simulated' },
             ...(resolvedSpawnWsId ? { workspace: resolvedSpawnWsId } : {}),
@@ -2967,11 +3041,7 @@ export class AggregateHost {
         const wsCfg = this.ports.compileEnv.getWorkspace(resolvedWsId);
         const effectiveCwd = inherited?.effectiveCwd ?? wsCfg?.rootPath ?? '.';
 
-        const worksRecord: Record<string, WorkState | undefined> = {};
-        for (const [wid, wmb] of this.workMailboxes.entries()) {
-          worksRecord[wid] = wmb.getState();
-        }
-        const upstreamCtx = buildStructuredUpstreamContext(planState, eff.planNodeId, worksRecord);
+        const upstreamCtx = await this.planContext(planState, eff.planNodeId, eff.goal);
         const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${eff.goal}` : eff.goal;
 
         const runId = this.ports.ids.next('run');
@@ -4151,7 +4221,7 @@ export class AggregateHost {
     note?: string,
   ): Promise<void> {
     const lastTurn = runState.turns[runState.turns.length - 1];
-    const summary = lastTurn?.summary ?? '';
+    const summary = await this.recoverDelivery(lastTurn?.summary ?? '', runState.id, lastTurn?.turnId);
     const goal = note ? `${note}\n\n${summary}`.trim() : summary || runState.title;
     const wsId = runState.origin.kind === 'chat' ? runState.origin.workspaceId : undefined;
     const cEnv = this.ports.compileEnv.getCompileEnv(wsId);
@@ -4691,7 +4761,7 @@ export class AggregateHost {
     for (const n of ws.plan.nodes) {
       const ns = ws.nodes[n.id];
       if (ns?.status === 'completed' && ns.output?.summary) {
-        deliverySummary = ns.output.summary;
+        deliverySummary = ns.output.summary.slice(0, 2000);
       }
     }
     const willAutoMerge =

@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BlobStore, PromptAssembleRequest, PromptAssembler } from '@nan-studio/engine';
+import { deliveryBudget } from '@nan-studio/engine';
 import type {
   EngineStatus,
   PromptAssetLike,
@@ -8,6 +9,7 @@ import type {
   ResolvedAssets,
   Result,
   StudioError,
+  TurnRecord,
   WorkspaceId,
 } from '@nan-studio/protocol';
 import { err, expandDynamicPromptRefs, makeError, ok } from '@nan-studio/protocol';
@@ -119,18 +121,18 @@ export function buildPromptTree(
 }
 
 function renderTemplate(tpl: string, req: PromptAssembleRequest): string {
-  let out = tpl.replace(/\{\{work\.goal\}\}/g, req.input.work.goal);
-  const fbText = req.input.feedback.map((f) => f.reason).join('\n');
-  out = out.replace(/\{\{feedback\}\}/g, fbText);
-
-  out = out.replace(/\{\{inputs\.([a-zA-Z0-9_-]+)\.(summary|text)\}\}/g, (_m, k: string) => {
-    const inp = req.input.inputs[k];
-    if (!inp) return '';
-    if (inp.kind === 'output') return inp.summary ?? '';
-    if (inp.kind === 'value') return typeof inp.value === 'string' ? inp.value : JSON.stringify(inp.value);
-    return '';
-  });
-  return out;
+  // Render once. Never interpret template syntax or replacement sequences in delivered text.
+  return tpl.replace(
+    /\{\{(work\.goal|feedback|inputs\.([a-zA-Z0-9_-]+)\.(?:summary|text))\}\}/g,
+    (_, token, key) => {
+      if (token === 'work.goal') return req.input.work.goal;
+      if (token === 'feedback') return req.input.feedback.map((f) => f.reason).join('\n');
+      const inp = req.input.inputs[key];
+      if (inp?.kind === 'output') return inp.summary ?? '';
+      if (inp?.kind === 'value') return typeof inp.value === 'string' ? inp.value : JSON.stringify(inp.value);
+      return '';
+    },
+  );
 }
 
 function flattenLeaves(
@@ -179,6 +181,40 @@ export class DefaultPromptAssembler implements PromptAssembler {
         throw new Error(expRes.error.message);
       }
     }
+    const template = req.input.executor.kind === 'agent' ? req.input.executor.prompt.template : '';
+    const inputs = { ...req.input.inputs };
+    const extra: string[] = [];
+    const deliveries: Array<NonNullable<TurnRecord['inputRef']['deliveries']>[number]> = [];
+    const empty = Object.fromEntries(Object.entries(inputs).filter(([, v]) => v.kind !== 'output'));
+    const base = flattenLeaves(
+      buildPromptTree({ ...req, input: { ...req.input, inputs: empty } }, assets, expandedPersona),
+    );
+    const fit = deliveryBudget(
+      this.blobs,
+      base.reduce((n, l) => n + l.text.length + 2, 0),
+    );
+    for (const [key, value] of Object.entries(inputs)) {
+      if (value.kind !== 'output' || !value.summary) continue;
+      const copies = [...template.matchAll(/\{\{inputs\.([\w-]+)\.(?:summary|text)\}\}/g)].filter(
+        (m) => m[1] === key,
+      ).length;
+      const summary = await fit(value.summary, Math.max(1, copies));
+      const original = await this.blobs.put(new TextEncoder().encode(value.summary), 'text/plain');
+      deliveries.push({
+        name: key === '上轮产出' ? key : value.nodeId,
+        chars: summary.length,
+        original,
+        excerpt: summary !== value.summary,
+      });
+      inputs[key] = { ...value, summary };
+      if (
+        !copies ||
+        (req.session === 'resumed' && req.input.node.cause === 'reject' && req.systemPromptMode !== 'native')
+      ) {
+        extra.push(`【${key === '上轮产出' ? key : `上游交付物 · ${value.nodeId}`}】\n${summary}`);
+      }
+    }
+    req = { ...req, input: { ...req.input, inputs } };
     const tree = buildPromptTree(req, assets, expandedPersona);
     const leaves = flattenLeaves(tree);
 
@@ -217,12 +253,13 @@ export class DefaultPromptAssembler implements PromptAssembler {
       }
     }
 
+    promptParts.push(...extra);
     const prompt = promptParts.join('\n\n').trim() || req.input.work.goal;
     const inputRef = await this.blobs.put(new TextEncoder().encode(prompt), 'text/plain');
     return {
       prompt,
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
-      inputRef,
+      inputRef: { ...inputRef, deliveries, systemChars: systemPrompt?.length ?? 0 },
     };
   }
 }

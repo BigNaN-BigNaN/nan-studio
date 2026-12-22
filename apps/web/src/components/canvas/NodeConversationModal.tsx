@@ -21,6 +21,7 @@ import { ConversationTranscript } from '../conversation/ConversationTranscript.j
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import { IconCheck } from '../Icons.js';
 import { CanvasPanel } from './CanvasPanel.js';
+import { DeliveryContext, ReviewBody } from './DeliveryContext.js';
 import { DiffPanelSection } from './DiffPanelSection.js';
 import { buildGateReviewModel, extractNodeRunId } from './gateReviewModel.js';
 
@@ -83,7 +84,7 @@ export function NodeConversationModal({
   onClose,
 }: NodeConversationModalProps) {
   const { client, config, dispatchResult, refresh } = useStudio();
-  const [activeTab, setActiveTab] = useState<'conversation' | 'diff' | 'details'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'conversation' | 'diff' | 'details' | 'context'>(initialTab);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(initialWorkNodeId);
   const [loadedRun, setRunDetail] = useState<RunState | null>(null);
   const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
@@ -448,6 +449,16 @@ export function NodeConversationModal({
               </button>
             </div>
           )}
+          {linkedRunId && (
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={activeTab === 'context'}
+              onClick={() => setActiveTab((v) => (v === 'context' ? 'conversation' : 'context'))}
+            >
+              {activeTab === 'context' ? '返回对话' : '输入上下文'}
+            </button>
+          )}
           {inCanvas && (
             <button
               type="button"
@@ -515,7 +526,9 @@ export function NodeConversationModal({
       )}
 
       {/* Body */}
-      {activeTab === 'details' ? (
+      {activeTab === 'context' ? (
+        <DeliveryContext run={runDetail} texts={inputTexts} />
+      ) : activeTab === 'details' ? (
         <div className="node-conv-modal-scroll">
           <strong>{title}</strong>
           <p style={{ whiteSpace: 'pre-wrap' }}>{goal || '暂无任务目标'}</p>
@@ -577,7 +590,10 @@ export function NodeConversationModal({
             <div className="gate-review-scroll">
               <div className="gate-review-markdown" data-testid="gate-review-content">
                 {gateViewMode === 'summary' && gateReview.primarySummary ? (
-                  <MarkdownView text={gateReview.primarySummary} />
+                  <ReviewBody
+                    summary={gateReview.primarySummary}
+                    transcript={transcripts[gateReview.primarySourceNode?.turnId ?? '']}
+                  />
                 ) : linkedRunId && runDetail ? (
                   <ConversationTranscript
                     turns={runDetail.turns}

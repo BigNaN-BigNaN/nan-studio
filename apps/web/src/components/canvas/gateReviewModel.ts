@@ -26,6 +26,7 @@ export interface UpstreamDeliverable {
   readonly status: NodeState['status'];
   readonly attempt: number;
   readonly summary?: string;
+  readonly turnId?: string | null;
   readonly runId: RunId | null;
   readonly artifacts: readonly BlobRef[];
 }
@@ -270,18 +271,24 @@ export function buildGateReviewModel(work: WorkState, gateNode: FlowNode): GateR
       status: ns?.status ?? 'pending',
       attempt: ns?.attempt ?? 0,
       ...(summary !== undefined ? { summary } : {}),
+      turnId:
+        ns?.history
+          .slice()
+          .reverse()
+          .find((h) => h.output?.summary === summary)?.turnId ?? null,
       runId: extractNodeRunId(ns),
       artifacts: extractNodeArtifacts(ns),
     };
   });
 
+  const contextSummary = gateContext?.summary?.trim() ? gateContext.summary : null;
   const primarySourceNode =
+    upstreamDeliverables.find((d) => d.summary === contextSummary) ??
     upstreamDeliverables.find((d) => Boolean(d.summary)) ??
     upstreamDeliverables.find((d) => Boolean(d.runId)) ??
     upstreamDeliverables[0] ??
     null;
 
-  const contextSummary = gateContext?.summary?.trim() ? gateContext.summary : null;
   const primarySummary = contextSummary ?? primarySourceNode?.summary ?? null;
   const quickOptions = extractGateQuickOptions(primarySummary);
   const nextStepName = findNextStepName(work, gateNode.id);
