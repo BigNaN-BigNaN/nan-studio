@@ -22,13 +22,18 @@ description: 对标 OFS 协议方法论的团队协作契约：角色边界、co
 
 ## 二、角色写权限与边界纪律
 所有智能体在引擎层为 `auto` 以支持只读命令、单测与本地截图，但必须严守逻辑写边界：
-- **只读决策与验收角色**（`ns-product` / `ns-architect` / `ns-code-reviewer` / `ns-visual-qa`）：**严禁修改任何业务源码、测试、需求规格或工程配置**（仅 `ns-product` / `ns-visual-qa` 允许通过 `pnpm ux:shot` 写入 `.ns/ux-shots/`）。
+- **只读决策与验收角色**（`ns-product` / `ns-architect` / `ns-code-reviewer` / `ns-visual-qa`）：**严禁修改任何业务源码、测试、需求规格或工程配置**（仅 `ns-product` / `ns-visual-qa` 允许通过 `pnpm ux:browser` 或 `pnpm ux:shot` 写入 `.ns/ux-shots/`）。
 - **核心逻辑开发**（`ns-core-dev`）：仅修改 `packages/*`、`apps/cli`、`scripts/*`、对应测试及 `docs/specs/*.md`（含 `docs/README.md`），严禁越界修改 `apps/web`。
-- **Web UI 开发**（`ns-web-dev`）：仅修改 `apps/web`、对应 Web 测试及 `docs/specs/*.md`（含 `docs/README.md`）；若需协议/后端变更，显式提出契约诉求，不在前端硬凑脏数据。
+- **Web UI 开发**（`ns-web-dev` / `ns-web-iter`，另可输出截图到 `.ns/ux-shots/`）：仅修改 `apps/web`、对应 Web 测试及 `docs/specs/*.md`（含 `docs/README.md`）；若需协议/后端变更，显式提出契约诉求，不在前端硬凑脏数据。
 - **需求契约同步铁律（`docs/specs/`）**：凡新增需求、修改用户可感知行为或修复偏差项，开发角色必须在同一分支同步更新对应 `docs/specs/NN-*.md` 的 Case 表与文末《现状偏差与待建账本》（如实维护 `✅ 已对齐` / `⚠️ 现状偏差` / `📋 规划待建` 并确保 `pnpm check:specs` 通过）；未同步文档或虚标 `✅ 已对齐` 的交付，`ns-code-reviewer` 必须直接 `VERDICT: REJECT`。
 
 ## 三、确定性基建与安全红线
-1. **通道隔离**：本地调试、预览与截图一律走 `dev` 通道（`~/.ns-dev`，端口 `47220`，命令 `pnpm nan <args>`），**严禁触碰 `prod`（`~/.ns`，47120）**。
+1. **通道隔离**：本地 CLI 使用 `pnpm nan`（dev，`~/.ns-dev`）。浏览器优先用当前工作树的随机端口沙箱，联调共享 dev 才用 `pnpm ux:browser start --dev --wait --session <唯一名>`。不得抢占 47220、终止他人服务或触碰 prod（47120、`~/.ns`）。
 2. **禁止静默合回与越权提交**：严禁静默执行 `lease.land`、严禁 `git push --force` / `reset --hard`；提交与发布预检统一走确定性脚本 `pnpm git:commit` / `pnpm release:preflight`。
 3. **单一真相源**：智能体与提示词资产统一维护在 `<root>/.ns/`，严禁在业务仓创建 `.agent/skills/`、`.cursor/skills/` 等侵入目录。
-4. **诚实验收**：未实跑的命令、未用 `read_file` 核验的截图一律标注「未验证」，禁止脑补通过。
+4. **诚实验收**：未实跑的命令、未实际查看的截图一律标注「未验证」，禁止脑补通过。
+
+## 四、工作区与交接
+- 开工核对实际执行目录、分支与已有改动，交接注明验证所在工作树。工作区统一选择策略。「任务间串行」允许流内显式并行和画布同父显式分叉共享目录，「不限制」也共用目录。重叠写入先串行协调，保留他人改动。
+- 「Git 独立工作树」下核对来源和合回目标。从 A 拉出 B 默认合回 A。画布引用只传上下文，汇合不合并代码。未合入的上游改动不可视为已在本地生效。
+- 在「工程状态」核实资源锁的作用域、容量与队列。全局锁在同一通道共享，私有锁仅限当前工作区。显式并行仍受启用的锁约束，禁止绕过排队。

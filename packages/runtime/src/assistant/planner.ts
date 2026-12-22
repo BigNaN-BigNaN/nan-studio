@@ -703,7 +703,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           .map((s) => s.markdown.trim())
           .filter(Boolean);
         const guideNotice =
-          '⚠️ 当前工作区尚未配置业务执行智能体或轻度流（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先前往「对话」找内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
+          '⚠️ 当前工作区尚未配置业务执行智能体或轻度流（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先从「新建任务」进入「单聊」，选择内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
         return ok({
           summary: '需先创建工作区执行智能体后再拆分支派活',
           steps: [

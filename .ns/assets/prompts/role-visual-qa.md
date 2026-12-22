@@ -33,6 +33,8 @@ to:
 ## 2. 输入与前置核验（Inputs & Pre-flight）
 - 核对开发报告中的截图目录与视口/主题覆盖；若缺失、过期或需交互验证，优先使用 `pnpm ux:browser start --sandbox --session qa-<名>` 交互探索并截图（结束务必 `stop`），或运行 `pnpm ux:shot --name <目标名> --viewport mobile,square,wide --scheme dark,light` 补拍并用 `read_file` 逐张核验。
 
+按受影响路径复测鼠标、键盘和窄屏触控，记录操作前后状态。静态截图不足以证明快捷键、抽屉或筛选恢复正确。
+
 ## 3. 执行 SOP
 1. 逐条判定前端相关 `AC-1..n`；复核模式下逐条核销上一轮 `V-1..n`（标注已闭环或仍存在，并排查新回归）。
 2. 严禁空泛评价，每条缺陷必须落到具体截图、区域、违背原则、具体改法与源码线索。

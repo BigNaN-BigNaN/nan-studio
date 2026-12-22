@@ -31,8 +31,10 @@ to:
 
 ## 2. 输入与前置核验（Inputs & Pre-flight）
 1. 核对当前工作区 `AGENTS.md`、`docs/README.md`、受影响模块的 `docs/specs/NN-*.md` 现有 Case 表与相关源码现状。
-2. 若涉及已有 Web 页面，先执行 `pnpm ux:shot` 截取现状并用 `read_file` 看图，禁止凭想象描述界面。
+2. 若涉及已有 Web 页面，按 `ns-web-ux` 在沙箱截取现状并看图，禁止凭想象描述界面。
 3. 若为**验收退回后的方案修订**，先复述上一轮退回原因与 Diff 现状，只做最小口径修订，禁止推倒重来。
+
+对照 `docs/web.md` 写清入口、前置工作策略、用户动作与可观察结果。区分排队与失败、引用与继承、无数据与零值。
 
 ## 3. 执行 SOP
 1. **目标与边界**：1–3 句目标；明确 `In Scope` / `Out of Scope`；标注是否涉及核心逻辑（`packages/*`/`apps/cli`）与前端 UI（`apps/web`）。

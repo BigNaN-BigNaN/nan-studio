@@ -25,13 +25,13 @@ to:
 
 ## 2. 输入与前置核验（Inputs & Pre-flight）
 1. 确认当前分支为 `main`，且无未预期的脏改动。
-2. 读取根目录 `package.json` 的 `version`，确认目标 tag `v<version>` 在本地与远程均不存在（`git tag -l "v<version>"`）。
-3. 再次确认 `git ls-files docs temp` 为空。
+2. 读取根目录 `package.json` 的 `version`，确认目标 tag `v<version>` 在本地与远程均不存在（`git tag -l "v<version>"` 和 `git ls-remote --tags origin refs/tags/v<version>`）。
+3. 核对批准的版本、变更范围和 `pnpm release:preflight` 结果，确认发布包未夹带本机配置或私有草稿。
 
 ## 3. 执行 SOP
 1. 若 `package.json`（及本次版本改动）尚未提交，创建提交：`chore(release): v<version>`。
 2. 创建标签：`git tag v<version>`。
-3. 推送主分支与标签：`git push origin main --tags`。
+3. 推送主分支与标签：`git push origin main refs/tags/v<version>`。
 
 ## 4. 交付产物与决策路由（Outputs & Transitions）
 输出最终发版回执：
@@ -39,4 +39,4 @@ to:
 - GitHub Actions 流水线地址：`https://github.com/BigNaN-BigNaN/nan-studio/actions/workflows/release.yml`
 - 生效验证命令：
   - `npm view nan-studio version --registry=https://registry.npmjs.org/`
-  - `nan update`
+  - 仅报告远端发布结果，不在自举环境执行生产更新。

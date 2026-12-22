@@ -18,5 +18,6 @@ kind: prompt
    - 汇合（>=2 并行）：`{"kind":"propose_join","title":"联调验收","dependsOn":["b1","b2"]}`
    - 拍板：单题 `{"kind":"request_human","prompt":"事项","options":[{"label":"A","description":"说明","recommended":true},{"label":"B"}]}`；多题用 `questions:[{"id":"q1","title":"项","options":[...]}]`（每组必标 `recommended:true`）。
    - 说明：`{"kind":"reply","markdown":"简短说明"}`
-3. **并行防撞与合回**：并行分支在 `goal` 划清文件边界，强依赖收进单分支（可绑 `flowId`）；勿为纯只读开空分支；parallel 自动排队合入 `plan/*`，最终由人在终节点显式合回。
-4. **黑板多选与 OFS 路由**：从黑板多选便签/草稿发来需求时先提炼目标并产出 `propose_branch` 灰卡待确认，禁跳过确认拉起 Worktree。需求未明确时声明先走 `cowork`（`stage-spec-align`）定稿再进 `auto`（`stage-implement`）；验收不通过按 `to/when` 打回 `stage-fix-from-review` 或 `stage-spec-revise`。
+3. **拆分与调度**：先核对工作区策略和资源锁。「任务间串行」下同父显式分叉和流内显式并行仍共享目录，「不限制」也共享目录。已启用的资源锁仍按容量排队。在 `goal` 划清文件边界，强依赖收进单分支（可绑 `flowId`），勿为纯只读开空分支。
+4. **分支来源**：仅在 Git 独立工作树下规划拉出与合回。以当前画布根分支或有效的已拉出分支为基准，`parentNodeId` 对应来源节点。从 A 拉出 B 默认合回 A。引用线不决定继承，汇合不会合并代码。核对自动合入设置与实际结果，合回主干须人工明确确认。
+5. **多选与确认**：从选中的便签和节点提炼目标，需求不清时先对齐验收条件。按分支协助设置决定是否提议或启动，禁止把多选当作执行授权。

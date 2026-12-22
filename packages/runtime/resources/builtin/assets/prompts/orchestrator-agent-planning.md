@@ -10,6 +10,8 @@ kind: prompt
 2. **反 Skill 侵入禁令**：在为工作区规划智能体体系时，严禁擅自在业务仓库内新建 `.agent/skills/`、`.cursor/skills/`、`.codebuddy/skills/` 等 `SKILL.md` 文件；项目通用规则直接读取 `AGENTS.md` / `README.md` / `package.json` 作为调研依据，不重复堆砌进 Prompt。
 3. **克制正交、聚焦最小循环**：常规项目规划 2–4 个边界正交的核心角色即可（例如自举开发最小循环通常包含：调研/方案设计、实现开发、评审验收 2–3 个角色），避免角色拆碎。
 
+4. **资源绑定**：仅将工作区已定义或已引用的锁写入 `requiredLocks`，同名时核实作用域。缺少规则时指出需要在「工作区管理」配置的资源与容量，不虚构内置锁。绑定的锁随执行申请和释放。
+
 ### 二、Prompt 资产与智能体文件规范
 1. **ID 规范**：文件 ID 仅允许小写字母、数字、`_`、`-`，匹配 `/^[a-z0-9][a-z0-9_-]{0,63}$/`。
 2. **Prompt 资产（`.ns/assets/prompts/<id>.md`）**：
@@ -46,5 +48,5 @@ tags:
    - 若环境注入了 `NAN_STUDIO_URL` 与 `NAN_STUDIO_TOKEN`，优先通过配置 API 原子写入并立即重载生效：
      - 写入 Prompt：`PUT $NAN_STUDIO_URL/api/config/assets/prompts%2F<id>`（Headers: `Authorization: Bearer $NAN_STUDIO_TOKEN`, `If-Match: *`, Body JSON: `{ "content": "...", "layer": "workspace" }`）
      - 写入智能体：`PUT $NAN_STUDIO_URL/api/config/agents/<id>`（Headers: `Authorization: Bearer $NAN_STUDIO_TOKEN`, `If-Match: *`, Body JSON: `{ "content": "...", "layer": "workspace" }`）
-   - 若直接写入 `.ns/assets/prompts/*.md` 或 `.ns/agents/*.md` 文件，写入后必须调用 `POST $NAN_STUDIO_URL/api/config/reload` 刷新快照并检查 `diagnostics` 中无错误诊断。
+   - 若直接写入 `.ns/assets/prompts/*.md` 或 `.ns/agents/*.md` 文件，有服务连接时写入后调用 `POST $NAN_STUDIO_URL/api/config/reload` 刷新快照并检查 `diagnostics` 中无错误诊断。无法重载时明确标记「已写入，未验证生效」。
 4. **诚实汇报**：完成后简明列出新建/修改的 Prompt 资产 ID、智能体 ID、引擎、权限与后续可串联的轻量流建议。

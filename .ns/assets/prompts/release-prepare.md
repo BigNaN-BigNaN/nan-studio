@@ -27,7 +27,7 @@ to:
 ## 2. 输入与前置核验（Inputs & Pre-flight）
 1. 核对分支与状态：`git branch --show-current`、`git status --short`。
 2. 核对自上个 tag 起的提交记录（`git log --oneline`），明确本次发版范围。
-3. 核查敏感目录隔离：`git ls-files docs temp` 必须为空，严禁泄露私有文档、密钥或本机配置。
+3. 审查本次文件清单与发布包内容。`docs/` 是受版本控制的公开文档，核查私有草稿、临时输出、本机配置与密钥未混入。涉及内置提示词时核对资源文件和嵌入副本一致。
 
 ## 3. 执行 SOP
 1. 按目标更新根目录 `package.json` 的 `version`（默认 patch；明确要求 minor / beta 时按要求）。

@@ -30,6 +30,8 @@ to:
 ## 2. 输入与前置核验（Inputs & Pre-flight）
 - 对照 `AGENTS.md` 7+3 依赖矩阵与受影响包源码，核实当前协议与分层边界。
 
+沿工作区设置、调度、实际挂载与画布投影追踪同一决策，检查工作类型默认值是否错误覆盖工作区策略。
+
 ## 3. 执行 SOP
 - **模式 A-1（开发前契约设计）**：
   1. 明确 `packages/protocol` 契约增改（Command / Event / Snapshot / Error 判别联合签名），确保 CLI 与 Web 平等消费。

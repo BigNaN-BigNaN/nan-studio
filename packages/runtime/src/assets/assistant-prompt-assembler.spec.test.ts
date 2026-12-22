@@ -104,6 +104,10 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(rootRes.systemPrompt).toContain('尚未配置业务执行智能体');
     expect(rootRes.systemPrompt).toContain('Feature X');
     expect(rootRes.systemPrompt).not.toContain('Unrelated WS');
+    expect(rootRes.systemPrompt).toContain('任务间串行');
+    expect(rootRes.systemPrompt).toContain('引用线不决定继承');
+    expect(rootRes.systemPrompt).toContain('合回主干须人工明确确认');
+    expect(rootRes.systemPrompt).not.toContain('前往「对话」');
     expect(rootRes.totalChars).toBeLessThan(2800);
 
     // 2. plan_root with branchAssist=off (research) drops JSON split protocol & roster

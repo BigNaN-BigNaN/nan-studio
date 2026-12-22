@@ -17,14 +17,8 @@ description: 独立版 NaN-Studio 的中文 UI 文案、极简克制工具风、
    - **宽屏 `wide (1440×900)`**：主任务视野聚焦，避免超宽行长与大面积无意义留白失衡。
 
 ## 二、实机截图验收流程（不看图不宣称视觉通过）
-1. 仅面向 `dev` 通道（端口 `47220`，`~/.ns-dev`）或本地 `dev:web` 执行截图脚本，**严禁触碰 `47120` / `~/.ns`**：
-   ```powershell
-   pnpm ux:shot --name <功能名> [--next "/"] [--click "<按钮文字>"] [--viewport mobile,square,wide] [--scheme dark,light]
-   ```
-2. 脚本会将 PNG 落盘至 `.ns/ux-shots/<timestamp>-<name>/`，并自动输出整页横向溢出、`console.error` 与 `pageerror` 检测结果。
-3. **必须使用 `read_file` 逐张查看生成的 PNG**，按以下清单核验：
-   - 无元素溢出、裁切、按钮折行错位或重叠遮挡；
-   - 深浅两色下无低对比度（黑底暗字 / 白底浅字）；
-   - 一屏主动作清晰、无重复入口、中文文案自然准确；
-   - `0 console error`、`0 pageerror`、`0 横向溢出`。
-4. 若 `dev` 服务未运行导致无法截图，先按需拉起或明确标注「视觉未验证」并说明原因，严禁脑补界面状态。
+1. 用 `pnpm ux:browser start --sandbox --session <唯一名>` 启动当前工作树。后续命令沿用同一会话，用 `snapshot` 定位，`viewport` 切换尺寸，在「设置 → 外观」切换主题，`screenshot` 留证，`console` 和 `network` 查错。成功或失败都执行 `pnpm ux:browser stop --session <唯一名>`。
+2. 仅在已确认共享 dev 归属与待测版本一致时，用 `pnpm ux:shot --name <功能名> --viewport mobile,square,wide --scheme dark,light` 批量补拍。逐张看图并记录视口、主题、溢出和报错，未覆盖项写明原因。
+3. 按改动核验「新建任务」、侧栏按状态或工作区分组、窄屏任务列表和键盘聚焦。组名数字表示任务数，行内数字表示待处理事项数。
+4. 画布检查单击规划任务卡、双击轻度流或对话卡、卡内阶段展开和编辑框快捷键隔离。「工程状态」应能跳到绑定工作区。按 `docs/web.md` 核对入口与用语，统一称「规划」。
+5. 「引擎与用量」分开呈现 Token 用量和订阅额度。切回用量保留筛选，AGY 与 Codex 独立显示查询结果，缺失与 0% 分开，低于 10% 突出显示。

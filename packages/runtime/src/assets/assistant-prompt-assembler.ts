@@ -161,7 +161,7 @@ function buildCompactPlanRoster(configSnapshot: ConfigSnapshot): string {
     compactRosterLines.push(`- 可派活智能体（Agents）：${items.join(' | ')}`);
   } else {
     compactRosterLines.push(
-      '- 可派活智能体（Agents）：⚠️ 当前工作区尚未配置业务执行智能体（内置 `studio-guide` 仅负责配置与答疑，不承接业务代码分支；请先提醒用户前往「对话」找『Studio 配置与答疑 (studio-guide)』创建工作区智能体后再拆分支派活）',
+      '- 可派活智能体（Agents）：⚠️ 当前工作区尚未配置业务执行智能体（内置 `studio-guide` 仅负责配置与答疑，不承接业务代码分支；请先提醒用户从「新建任务」进入「单聊」，选择『Studio 配置与答疑 (studio-guide)』创建工作区智能体后再拆分支派活）',
     );
   }
 
