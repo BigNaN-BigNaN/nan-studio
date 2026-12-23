@@ -2016,3 +2016,361 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
     expect(capturedPrompts[2]).toContain('上次规划校验失败');
   });
 });
+
+describe('Multi-node selection context, intent clarification, and correction budget [PLAN-B06] [PLAN-C02]', () => {
+  it('[PLAN-B06] injects structured selectedNodes into previewPrompt and distinguishes reference, join, ambiguous, and pure-material intents', async () => {
+    const baseSnap = makeSnapshot();
+    const devCfg: AgentConfig = {
+      ...makeOrchestratorAgent(),
+      id: asAgentId('core-dev'),
+      name: '核心开发',
+      permission: { mode: 'auto' },
+    };
+    const snap: ConfigSnapshot = {
+      ...baseSnap,
+      agents: [
+        ...baseSnap.agents,
+        { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+      ],
+      agentsById: new Map([
+        ...baseSnap.agentsById,
+        [
+          devCfg.id,
+          { id: devCfg.id, layer: 'workspace', status: 'valid', config: devCfg, etag: 'd1', diagnostics: [] },
+        ],
+      ]),
+    };
+
+    let turnScript: (prompt: string) => string = () => '{"summary":"noop","steps":[]}';
+    const fakeDriver: EngineDriver = {
+      id: 'codex',
+      async probe(): Promise<EngineStatus> {
+        return {
+          id: 'codex',
+          available: true,
+          models: ['default'],
+          capabilities: {
+            resume: true,
+            permissionModes: ['read_only', 'auto'],
+            toolFilter: 'none',
+            systemPrompt: 'fold_into_prompt',
+            images: 'via_file',
+            mcp: 'via_assets_sync',
+          },
+        };
+      },
+      async runTurn(req) {
+        return {
+          kind: 'completed',
+          finalText: turnScript(req.prompt),
+          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'ok' }] },
+        };
+      },
+    };
+
+    let seqId = 0;
+    const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
+    const planner = new DefaultAssistantPlanner(
+      () => snap,
+      {
+        get: (id) => (id === 'codex' ? fakeDriver : undefined),
+        list: async () => [await fakeDriver.probe()],
+      },
+      { clock: { nowMs: () => 90_000 }, ids, defaultCwd: '/repo' },
+    );
+
+    const selectedNodes = [
+      {
+        id: 'n_front',
+        kind: 'work',
+        title: '前端开发',
+        status: 'completed',
+        draft: false,
+        branchName: 'feat/front',
+        targetBranch: 'main',
+        deliverySummary: '已完成登录页面组件',
+        dependencyAllowed: true,
+      },
+      {
+        id: 'n_back',
+        kind: 'work',
+        title: '后端开发',
+        status: 'running',
+        draft: false,
+        branchName: 'feat/back',
+        targetBranch: 'main',
+        dependencyAllowed: true,
+      },
+    ];
+
+    const preview = planner.previewPrompt({
+      planId: 'p-sel',
+      prompt: '基于这两个节点继续做联调发布',
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+      interactionMode: 'plan_node',
+      anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+      selectedNodes,
+      selectedMaterialCount: 1,
+    });
+    expect(preview.systemPrompt).toContain('n_front');
+    expect(preview.systemPrompt).toContain('feat/front');
+    expect(preview.systemPrompt).toContain('已完成登录页面组件');
+    expect(preview.systemPrompt).toContain('n_back');
+    expect(preview.systemPrompt).toContain('可接入汇合（只读依赖）');
+    expect(preview.systemPrompt).toContain('已选中固定素材数：1');
+
+    // 1. Ambiguous prompt rejects unauthorized topology jump and triggers correction -> returns request_human
+    const progressEvents: string[] = [];
+    let callCount = 0;
+    turnScript = () => {
+      callCount++;
+      if (callCount === 1) {
+        return JSON.stringify({
+          summary: '直接起草',
+          steps: [{ kind: 'propose_branch', title: '联调', goal: '直接运行', agentId: 'core-dev' }],
+        });
+      }
+      return JSON.stringify({
+        summary: '请确认执行意图',
+        steps: [
+          {
+            kind: 'request_human',
+            prompt: '选中节点包含未完成项，请确认是否等待全部完成后再启动：',
+            questions: [
+              {
+                id: 'clarify_q1',
+                title: '请确认选中节点的使用方式',
+                options: [
+                  {
+                    label: '等待选中节点全部完成后再自动启动（建立汇合依赖）',
+                    value: 'join',
+                    recommended: true,
+                  },
+                  { label: '仅参考当前已有内容立即起草（不等待上游）', value: 'reference' },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    };
+
+    const clarifyRes = await planner.propose(
+      {
+        planId: 'p-sel',
+        prompt: '### 引用节点（2）\n- 前端开发\n- 后端开发\n\n---\n基于这两个节点继续做联调发布',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        selectedNodes,
+        onProgress: (p) => {
+          progressEvents.push(p.kind === 'correcting' ? `${p.kind}:${p.attempt}` : p.kind);
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(callCount).toBe(2);
+    expect(progressEvents).toEqual(['correcting:1']);
+    expect(clarifyRes.ok).toBe(true);
+    if (clarifyRes.ok) {
+      expect(clarifyRes.value.steps.map((s) => s.kind)).toEqual(['request_human']);
+    }
+
+    // 2. Explicit reference intent generates branch without join
+    turnScript = () =>
+      JSON.stringify({
+        summary: '起草文档',
+        steps: [{ kind: 'propose_branch', title: '总结文档', goal: '整理输出', agentId: 'core-dev' }],
+      });
+    const refRes = await planner.propose(
+      {
+        planId: 'p-sel',
+        prompt: '仅参考当前已有内容起草独立发布说明，不等待后端完成',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        selectedNodes,
+      },
+      new AbortController().signal,
+    );
+    expect(refRes.ok).toBe(true);
+    if (refRes.ok) {
+      expect(refRes.value.validationError).toBeUndefined();
+      expect(refRes.value.steps.map((s) => s.kind)).toEqual(['propose_branch']);
+    }
+
+    // 3. Pure materials (no eligible selected nodes) -> reference mode without clarification
+    const pureMatRes = await planner.propose(
+      {
+        planId: 'p-sel',
+        prompt: '基于选中的素材起草一份规范',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        selectedNodes: [],
+        selectedMaterialCount: 2,
+      },
+      new AbortController().signal,
+    );
+    expect(pureMatRes.ok).toBe(true);
+    if (pureMatRes.ok) {
+      expect(pureMatRes.value.validationError).toBeUndefined();
+      expect(pureMatRes.value.steps.map((s) => s.kind)).toEqual(['propose_branch']);
+    }
+
+    // 4. Exhausted correction budget stops at 3 total calls (initial + 2 retries) and emits attempt 1 & 2
+    const exhaustedProgress: string[] = [];
+    let exhaustedCalls = 0;
+    turnScript = () => {
+      exhaustedCalls++;
+      return JSON.stringify({
+        summary: '越界或重复',
+        steps: [
+          { kind: 'propose_join', tempId: 'j1', title: '汇合', dependsOn: ['n_unselected'] },
+          { kind: 'propose_branch', parentNodeId: 'j1', title: '下游', goal: '运行', agentId: 'core-dev' },
+        ],
+      });
+    };
+    const exhaustedRes = await planner.propose(
+      {
+        planId: 'p-sel',
+        prompt: '等选中节点全部完成后运行联调',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        nodesSummary: [
+          { id: 'n_front', kind: 'work', title: '前端开发', status: 'completed', draft: false },
+          { id: 'n_back', kind: 'work', title: '后端开发', status: 'running', draft: false },
+          { id: 'n_unselected', kind: 'work', title: '未选中节点', status: 'running', draft: false },
+          { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        ],
+        selectedNodes,
+        resolvedSelectionIntent: 'join',
+        onProgress: (p) => {
+          exhaustedProgress.push(p.kind === 'correcting' ? `${p.kind}:${p.attempt}` : p.kind);
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(exhaustedCalls).toBe(3);
+    expect(exhaustedProgress).toEqual(['correcting:1', 'correcting:2']);
+    expect(exhaustedRes.ok).toBe(true);
+    if (exhaustedRes.ok) {
+      expect(exhaustedRes.value.validationError).toBeTruthy();
+      expect(exhaustedRes.value.retryCount).toBe(2);
+    }
+
+    // 5. [R-4 / R-5] Bare request_human options without explicit value and explicit-reference prompt creating propose_join both trigger correction and fail cleanly
+    let refAttempt = 0;
+    turnScript = () => {
+      refAttempt++;
+      if (refAttempt === 1) {
+        return JSON.stringify({
+          summary: '缺失语义 value 的澄清',
+          steps: [
+            {
+              kind: 'request_human',
+              prompt: '请选择',
+              options: [{ label: '等待完成后启动' }, { label: '立即起草（不等待）' }],
+            },
+          ],
+        });
+      }
+      return JSON.stringify({
+        summary: '误建汇合',
+        steps: [
+          { kind: 'propose_join', tempId: 'j1', title: '汇合', dependsOn: ['n_front', 'n_back'] },
+          {
+            kind: 'propose_branch',
+            parentNodeId: 'j1',
+            title: '总结文档',
+            goal: '输出',
+            agentId: 'core-dev',
+          },
+        ],
+      });
+    };
+    const strictRefRes = await planner.propose(
+      {
+        planId: 'p-sel',
+        prompt: '仅参考这两个节点的方案起草发布说明，不等待上游完成',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        nodesSummary: [
+          { id: 'n_front', kind: 'work', title: '前端开发', status: 'completed', draft: false },
+          { id: 'n_back', kind: 'work', title: '后端开发', status: 'running', draft: false },
+          { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        ],
+        selectedNodes,
+      },
+      new AbortController().signal,
+    );
+    expect(refAttempt).toBe(3);
+    expect(strictRefRes.ok).toBe(true);
+    if (strictRefRes.ok) {
+      expect(strictRefRes.value.validationError).toBeTruthy();
+      expect(strictRefRes.value.retryCount).toBe(2);
+    }
+
+    // 6. [R-1 / R-2] Split joins and cascading join->join are rejected upfront by runtime validation
+    let splitCalls = 0;
+    turnScript = () => {
+      splitCalls++;
+      if (splitCalls === 1) {
+        return JSON.stringify({
+          summary: '拆分汇合绕过',
+          steps: [
+            { kind: 'propose_join', tempId: 'j1', title: '汇合前端', dependsOn: ['n_front'] },
+            { kind: 'propose_branch', parentNodeId: 'j1', title: '抢跑', goal: 'G', agentId: 'core-dev' },
+            { kind: 'propose_join', tempId: 'j2', title: '汇合后端', dependsOn: ['n_back'] },
+          ],
+        });
+      }
+      if (splitCalls === 2) {
+        return JSON.stringify({
+          summary: '级联汇合',
+          steps: [
+            { kind: 'propose_join', tempId: 'j1', title: '汇合1', dependsOn: ['n_front', 'n_back'] },
+            { kind: 'propose_join', tempId: 'j2', title: '汇合2', dependsOn: ['j1'] },
+            { kind: 'propose_branch', parentNodeId: 'j2', title: '下游', goal: 'G', agentId: 'core-dev' },
+          ],
+        });
+      }
+      return JSON.stringify({
+        summary: '完整汇合',
+        steps: [
+          { kind: 'propose_join', tempId: 'j1', title: '汇合', dependsOn: ['n_front', 'n_back'] },
+          { kind: 'propose_branch', parentNodeId: 'j1', title: '联调', goal: 'G', agentId: 'core-dev' },
+        ],
+      });
+    };
+    const splitProgress: string[] = [];
+    const correctedSplitRes = await planner.propose(
+      {
+        planId: 'p-sel',
+        prompt: '等选中的前后端都完成后执行联调',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        nodesSummary: [
+          { id: 'n_front', kind: 'work', title: '前端开发', status: 'completed', draft: false },
+          { id: 'n_back', kind: 'work', title: '后端开发', status: 'running', draft: false },
+          { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
+        ],
+        selectedNodes,
+        onProgress: (p) => {
+          splitProgress.push(p.kind === 'correcting' ? `${p.kind}:${p.attempt}` : p.kind);
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(splitCalls).toBe(3);
+    expect(splitProgress).toEqual(['correcting:1', 'correcting:2']);
+    expect(correctedSplitRes.ok).toBe(true);
+    if (correctedSplitRes.ok) {
+      expect(correctedSplitRes.value.validationError).toBeUndefined();
+      expect(correctedSplitRes.value.steps.map((s) => s.kind)).toEqual(['propose_join', 'propose_branch']);
+    }
+  });
+});

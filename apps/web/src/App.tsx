@@ -344,11 +344,12 @@ export function App() {
           <button
             type="button"
             data-testid="nav-refresh-btn"
+            aria-label="刷新"
             title={`刷新 (${getPrimaryDisplayShortcut('app.refresh', prefs, isMac) ?? 'Alt+R'})`}
             onClick={() => void refresh()}
           >
             <IconRefresh />
-            <span>刷新</span>
+            <span className="topbar-refresh-label">刷新</span>
           </button>
         </div>
       </header>

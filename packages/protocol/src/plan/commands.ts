@@ -14,7 +14,12 @@ import type {
 } from '../kernel/brand.js';
 import type { CanvasIsolation } from '../workspace/config.js';
 import type { CanvasRect } from './canvas-sidecar.js';
-import type { AssistantIntent, PlanNodeExecutionMode, PlanNodeSourceRefs } from './state.js';
+import type {
+  AssistantIntent,
+  PlanNodeExecutionMode,
+  PlanNodeSourceRefs,
+  SelectionDecision,
+} from './state.js';
 
 export type ResolveMaterialDraftCommand = {
   readonly type: 'plan.material_draft_resolve';
@@ -293,6 +298,7 @@ export type PlanCommand =
       readonly text: string;
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+      readonly selectionDecision?: SelectionDecision;
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';

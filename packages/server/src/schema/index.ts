@@ -79,6 +79,13 @@ export const commandEnvelopeSchema = z
   })
   .readonly();
 
+export const selectionDecisionSchema = z
+  .object({
+    questionId: z.string().trim().min(1),
+    intent: z.enum(['reference', 'join']),
+  })
+  .readonly();
+
 export const dispatchCommandSchema = z
   .object({
     type: z.enum([
@@ -141,6 +148,22 @@ export const dispatchCommandSchema = z
     ]),
   })
   .passthrough()
+  .superRefine((cmd, ctx) => {
+    if (
+      cmd.type === 'assistant.chat' &&
+      'selectionDecision' in cmd &&
+      cmd['selectionDecision'] !== undefined
+    ) {
+      const parsed = selectionDecisionSchema.safeParse(cmd['selectionDecision']);
+      if (!parsed.success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['selectionDecision'],
+          message: 'Invalid selectionDecision payload',
+        });
+      }
+    }
+  })
   .readonly();
 
 export const configKindSchema: z.ZodType<ConfigKind> = z.enum([

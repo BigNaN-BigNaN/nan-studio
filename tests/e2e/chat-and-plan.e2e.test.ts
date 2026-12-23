@@ -303,4 +303,257 @@ describe('T3 E2E: Single-card Chat C0 -> in-place Plan upgrade, topological bran
     client.dispose();
     await srv.kill();
   });
+
+  it('[PLAN-B06] [PLAN-P09] [PLAN-C02] injects selectedNodes in prompt preview, gates multi-node join until all upstream complete, and prevents duplicate dispatch across server restarts', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+
+    const repoDir = await sb.createGitRepo('plan-join-e2e');
+    const srv = sb.spawnServer();
+    const info = await waitForServer(sb.home);
+    let client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+
+    const snap = await client.getConfigSnapshot();
+    expect(snap.ok).toBe(true);
+    if (!snap.ok) return;
+
+    const wsId = asWorkspaceId('ws-join-e2e');
+    await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [{ id: wsId, title: 'Join E2E Repo', rootPath: repoDir, isolation: 'serial' }],
+      }),
+      snap.value.workspacesEtag,
+    );
+
+    const planId = asPlanId('plan-join-e2e-1');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'workspace', workspaceId: wsId },
+          title: 'Multi-Node Join E2E',
+          goal: 'Verify selectedNodes context, blocking, and restart recovery',
+          canvasIsolation: 'direct',
+        })
+      ).ok,
+    ).toBe(true);
+
+    // 1. Add upstream nodes A (with gate) and B (with gate)
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          title: 'Upstream A',
+          goal: 'Build module A',
+          draft: false,
+          includeGate: true,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          title: 'Upstream B',
+          goal: 'Build module B',
+          draft: false,
+          includeGate: true,
+        })
+      ).ok,
+    ).toBe(true);
+
+    // Wait for A & B to reach awaiting_approval (after their fake task completes)
+    let st0 = await client.getPlan(planId);
+    for (let i = 0; i < 60; i++) {
+      st0 = await client.getPlan(planId);
+      if (
+        st0.ok &&
+        st0.value.nodes.filter((n) => n.kind === 'work' && n.status === 'awaiting_approval').length === 2
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(st0.ok).toBe(true);
+    if (!st0.ok) return;
+    const nodeA = st0.value.nodes.find((n) => n.title === 'Upstream A')!;
+    const nodeB = st0.value.nodes.find((n) => n.title === 'Upstream B')!;
+    expect(nodeA.status).toBe('awaiting_approval');
+    expect(nodeB.status).toBe('awaiting_approval');
+
+    // 2. Create multi-select planner node referencing A & B and verify prompt preview injection
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          detached: true,
+          kind: 'planner',
+          title: '多选规划',
+          goal: '等 Upstream A 和 Upstream B 全部完成后运行集成验证',
+          draft: true,
+          sourceRefs: { nodeIds: [nodeA.id, nodeB.id], materialIds: [] },
+        })
+      ).ok,
+    ).toBe(true);
+    const stWithPlanner = await client.getPlan(planId);
+    expect(stWithPlanner.ok).toBe(true);
+    if (!stWithPlanner.ok) return;
+    const plannerNode = stWithPlanner.value.nodes.find((n) => n.kind === 'planner')!;
+
+    const preview = await client.previewAssistantPrompt({
+      planId,
+      interactionMode: 'plan_node',
+      anchorNodeId: plannerNode.id,
+      prompt: '等 Upstream A 和 Upstream B 全部完成后运行集成验证',
+    });
+    expect(preview.ok).toBe(true);
+    if (preview.ok) {
+      expect(preview.value.systemPrompt).toContain(nodeA.id);
+      expect(preview.value.systemPrompt).toContain(nodeB.id);
+      expect(preview.value.systemPrompt).toContain('可接入汇合（只读依赖）');
+    }
+
+    // 3. Create Join -> Downstream Work (draft) and confirm
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.join_add',
+          planId,
+          title: '汇合 AB',
+          dependsOn: [nodeA.id, nodeB.id],
+          draft: true,
+        })
+      ).ok,
+    ).toBe(true);
+    const stWithJoin = await client.getPlan(planId);
+    expect(stWithJoin.ok).toBe(true);
+    if (!stWithJoin.ok) return;
+    const joinNode = stWithJoin.value.nodes.find((n) => n.kind === 'join')!;
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          parentNodeId: joinNode.id,
+          kind: 'work',
+          title: '集成验证',
+          goal: '验证 AB 汇合结果',
+          draft: true,
+          includeGate: false,
+        })
+      ).ok,
+    ).toBe(true);
+
+    const stDrafts = await client.getPlan(planId);
+    expect(stDrafts.ok).toBe(true);
+    if (!stDrafts.ok) return;
+    const downstream = stDrafts.value.nodes.find((n) => n.title === '集成验证')!;
+
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_confirm',
+          planId,
+          planNodeIds: [joinNode.id, downstream.id],
+        })
+      ).ok,
+    ).toBe(true);
+
+    // Approve A only -> B is still awaiting_approval, so join & downstream MUST stay blocked
+    if (nodeA.kind === 'work' && nodeA.workId) {
+      expect(
+        (
+          await client.dispatch({
+            type: 'node.approve',
+            workId: nodeA.workId,
+            nodeId: 'g1' as never,
+            attempt: 1,
+          })
+        ).ok,
+      ).toBe(true);
+    }
+    for (let i = 0; i < 40; i++) {
+      const p = await client.getPlan(planId);
+      if (p.ok && p.value.nodes.find((n) => n.id === nodeA.id)?.status === 'completed') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const stMid = await client.getPlan(planId);
+    expect(stMid.ok).toBe(true);
+    if (stMid.ok) {
+      expect(stMid.value.nodes.find((n) => n.id === joinNode.id)?.status).toBe('waiting');
+      expect(stMid.value.nodes.find((n) => n.id === downstream.id)?.status).toBe('pending');
+      expect(stMid.value.workIds).toHaveLength(2);
+    }
+
+    // 4. Restart server while Join is waiting for B
+    client.dispose();
+    await srv.kill();
+    const srv2 = sb.spawnServer();
+    const info2 = await waitForServer(sb.home);
+    client = new RemoteStudioClient({ baseUrl: `http://${info2.host}:${info2.port}`, token: info2.token });
+
+    const stAfterRestart1 = await client.getPlan(planId);
+    expect(stAfterRestart1.ok).toBe(true);
+    if (stAfterRestart1.ok) {
+      expect(stAfterRestart1.value.nodes.find((n) => n.id === joinNode.id)?.status).toBe('waiting');
+      expect(stAfterRestart1.value.workIds).toHaveLength(2);
+    }
+
+    // Approve B -> Join completes and downstream executes ONCE
+    if (nodeB.kind === 'work' && nodeB.workId) {
+      expect(
+        (
+          await client.dispatch({
+            type: 'node.approve',
+            workId: nodeB.workId,
+            nodeId: 'g1' as never,
+            attempt: 1,
+          })
+        ).ok,
+      ).toBe(true);
+    }
+    let stCompleted = await client.getPlan(planId);
+    for (let i = 0; i < 60; i++) {
+      stCompleted = await client.getPlan(planId);
+      if (
+        stCompleted.ok &&
+        stCompleted.value.nodes.find((n) => n.id === joinNode.id)?.status === 'completed' &&
+        stCompleted.value.nodes.find((n) => n.id === downstream.id)?.status === 'completed'
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(stCompleted.ok).toBe(true);
+    if (stCompleted.ok) {
+      expect(stCompleted.value.nodes.find((n) => n.id === joinNode.id)?.status).toBe('completed');
+      expect(stCompleted.value.nodes.find((n) => n.id === downstream.id)?.status).toBe('completed');
+      expect(stCompleted.value.workIds).toHaveLength(3);
+    }
+
+    // 5. Second restart after completion -> no duplicate downstream work dispatched
+    client.dispose();
+    await srv2.kill();
+    const srv3 = sb.spawnServer();
+    const info3 = await waitForServer(sb.home);
+    client = new RemoteStudioClient({ baseUrl: `http://${info3.host}:${info3.port}`, token: info3.token });
+    await new Promise((r) => setTimeout(r, 300));
+    const stAfterRestart2 = await client.getPlan(planId);
+    expect(stAfterRestart2.ok).toBe(true);
+    if (stAfterRestart2.ok) {
+      expect(stAfterRestart2.value.workIds).toHaveLength(3);
+    }
+
+    client.dispose();
+    await srv3.kill();
+  });
 });

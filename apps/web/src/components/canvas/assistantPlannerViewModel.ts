@@ -1,13 +1,22 @@
 import type {
+  AssistantDecisionQuestion,
   Attachment,
   PlanNode,
+  PlannerProgress,
   ProposalValidationIssue,
+  SelectionIntent,
   TimelineEntry,
   TurnRecord,
 } from '@nan-studio/protocol';
+
+export function resolveClarificationOptionIntent(value?: string): SelectionIntent | null {
+  return value === 'join' || value === 'reference' ? value : null;
+}
+
 import type { OrchestratorTurnOutcome } from '../conversation/AssistantTurn.js';
 
-export type AssistantPlannerPhase = 'idle' | 'planning' | 'correcting' | 'succeeded' | 'failed';
+export type AssistantPlannerPhase =
+  'idle' | 'planning' | 'correcting' | 'clarifying' | 'succeeded' | 'failed';
 
 export interface AssistantPlannerFailure {
   readonly error: string;
@@ -20,6 +29,8 @@ export interface AssistantPlannerFailure {
 export interface AssistantPlannerViewState {
   readonly phase: AssistantPlannerPhase;
   readonly correctionLabel?: string;
+  readonly clarification?: AssistantDecisionQuestion;
+  readonly clarificationRetryText?: string;
   readonly failure?: AssistantPlannerFailure;
   readonly orchestratorTurnOutcomes: Readonly<Record<string, OrchestratorTurnOutcome>>;
 }
@@ -98,9 +109,10 @@ export function deriveAssistantPlannerViewState(opts: {
   readonly turns: readonly TurnRecord[];
   readonly inputTexts: Readonly<Record<string, string>>;
   readonly anchorNode?: PlanNode | null | undefined;
+  readonly plannerProgress?: PlannerProgress | undefined;
   readonly sending: boolean;
 }): AssistantPlannerViewState {
-  const { scopedTimeline, turns, inputTexts, anchorNode, sending } = opts;
+  const { scopedTimeline, turns, inputTexts, anchorNode, plannerProgress, sending } = opts;
 
   let lastHumanIndex = -1;
   for (let i = scopedTimeline.length - 1; i >= 0; i--) {
@@ -127,15 +139,24 @@ export function deriveAssistantPlannerViewState(opts: {
 
   const failureNote = lastOutcome?.kind === 'note' && lastOutcome.validationError ? lastOutcome : undefined;
 
+  const effectiveProgress =
+    plannerProgress ?? (anchorNode?.kind === 'planner' ? anchorNode.plannerProgress : undefined);
   const isPlannerNodeFailed = anchorNode?.kind === 'planner' && anchorNode.status === 'failed';
-  const hasActiveFailure = Boolean(failureNote || (isPlannerNodeFailed && lastOutcome?.kind !== 'decision'));
+  const hasActiveFailure = Boolean(
+    failureNote ||
+      (effectiveProgress?.kind === 'failed' && lastOutcome?.kind !== 'decision') ||
+      (isPlannerNodeFailed && lastOutcome?.kind !== 'decision'),
+  );
 
   const retryText = lastHumanNote?.text ?? anchorNode?.goal;
   const retryImages = lastHumanNote?.images;
 
   const failure: AssistantPlannerFailure | undefined = hasActiveFailure
     ? {
-        error: failureNote?.validationError ?? (anchorNode?.deliverySummary || '规划生成失败，请重试'),
+        error:
+          failureNote?.validationError ??
+          (effectiveProgress?.kind === 'failed' ? effectiveProgress.message : undefined) ??
+          (anchorNode?.deliverySummary || '规划生成失败，请重试'),
         issues: failureNote?.validationIssues ?? [],
         ...(failureNote?.rawResponse ? { rawResponse: failureNote.rawResponse } : {}),
         ...(retryText ? { retryText } : {}),
@@ -146,24 +167,33 @@ export function deriveAssistantPlannerViewState(opts: {
   const currentTurn = turns.at(-1);
   const currentInput = currentTurn ? inputTexts[currentTurn.inputRef.sha256] : undefined;
   const isPlannerNodeRunning = anchorNode?.kind === 'planner' && anchorNode.status === 'running';
-  const isRunning = sending || currentTurn?.status === 'running' || isPlannerNodeRunning;
+  const isProgressActive = effectiveProgress?.kind === 'planning' || effectiveProgress?.kind === 'correcting';
+  const isRunning = sending || currentTurn?.status === 'running' || isPlannerNodeRunning || isProgressActive;
 
   // V-1: Ordinary natural-language assistant notes must stay neutral ('idle'),
   // never showing the green "规划成功" banner unless a structured proposal succeeded.
   const hasProposalSuccess =
     lastOutcome?.kind === 'decision' ||
+    effectiveProgress?.kind === 'succeeded' ||
     (anchorNode?.kind === 'planner' && anchorNode.status === 'completed' && !hasActiveFailure);
 
   let phase: AssistantPlannerPhase;
   let correctionLabel: string | undefined;
+  let clarification: AssistantDecisionQuestion | undefined;
 
   if (isRunning) {
-    if (currentTurn?.status === 'running' && currentInput?.startsWith('正在纠正规划')) {
+    if (effectiveProgress?.kind === 'correcting') {
+      phase = 'correcting';
+      correctionLabel = `纠错中（第 ${effectiveProgress.attempt}/2 次）…`;
+    } else if (currentTurn?.status === 'running' && currentInput?.startsWith('正在纠正规划')) {
       phase = 'correcting';
       correctionLabel = `${currentInput.trim()}…`;
     } else {
       phase = 'planning';
     }
+  } else if (effectiveProgress?.kind === 'clarifying') {
+    phase = 'clarifying';
+    clarification = effectiveProgress.question;
   } else if (failure) {
     phase = 'failed';
   } else if (hasProposalSuccess) {
@@ -208,6 +238,8 @@ export function deriveAssistantPlannerViewState(opts: {
   return {
     phase,
     ...(correctionLabel ? { correctionLabel } : {}),
+    ...(clarification ? { clarification } : {}),
+    ...(clarification && retryText ? { clarificationRetryText: retryText } : {}),
     ...(failure ? { failure } : {}),
     orchestratorTurnOutcomes,
   };

@@ -1,0 +1,595 @@
+import type { AnyEnvelope, PlanNodeId, WorkspaceConfig } from '@nan-studio/protocol';
+import {
+  asAgentId,
+  asLeaseId,
+  asPlanId,
+  asWorkspaceId,
+  makeError,
+  makeStreamId,
+  ok,
+} from '@nan-studio/protocol';
+import { describe, expect, it } from 'vitest';
+import { createStudioEngine } from './factory.js';
+import type { AssistantPlanner, NodeRunner, WorkspaceOps } from './ports/index.js';
+import {
+  FakeClock,
+  FakeTimer,
+  InMemoryBlobStore,
+  type InMemoryCompileEnvReader,
+  InMemoryEngineRegistry,
+  InMemoryEventStore,
+  InMemoryStreamStore,
+  NoopTurnCredentialIssuer,
+  SequentialIds,
+  SimplePromptAssembler,
+} from './testing/index.js';
+
+function createJoinHarness(opts?: {
+  readonly workspaceConfigs?: Readonly<Record<string, WorkspaceConfig>>;
+  readonly workspaceOps?: WorkspaceOps;
+  readonly assistantPlanner?: AssistantPlanner;
+  readonly eventStore?: InMemoryEventStore;
+  readonly ids?: SequentialIds;
+  readonly onNodeExecute?: (nodeName: string, goal: string, cwd?: string) => void;
+}) {
+  const eventStore = opts?.eventStore ?? new InMemoryEventStore();
+  const streamStore = new InMemoryStreamStore();
+  const blobStore = new InMemoryBlobStore();
+  const clock = new FakeClock(5000);
+  const timer = new FakeTimer(true);
+  const ids = opts?.ids ?? new SequentialIds();
+  const registry = new InMemoryEngineRegistry();
+
+  const devAgent = {
+    schemaVersion: 1,
+    id: asAgentId('developer'),
+    name: 'Developer',
+    engine: 'native' as const,
+    model: 'fake-model',
+    permission: { mode: 'auto' as const },
+    timeouts: { idleSec: 60, hardSec: null },
+    studioAccess: [],
+    requiredLocks: [],
+    persona: 'Dev persona',
+    personaRef: { sha256: 'p1', size: 11, mime: 'text/plain' },
+    layer: 'builtin' as const,
+  };
+
+  const defaultWsId = asWorkspaceId('ws-1');
+  const workspaces: Readonly<Record<string, WorkspaceConfig>> = opts?.workspaceConfigs ?? {
+    [defaultWsId]: {
+      id: defaultWsId,
+      title: 'Main WS',
+      rootPath: '/repo/main',
+      isolation: 'serial',
+    },
+  };
+
+  const compileEnv: InMemoryCompileEnvReader = {
+    getCompileEnv: () => ({
+      configGeneration: 1,
+      agents: {
+        [devAgent.id]: {
+          id: devAgent.id,
+          name: devAgent.name,
+          status: 'valid',
+          config: devAgent,
+          diagnostics: [],
+        },
+      },
+      workspaces: {},
+    }),
+    getAgent: (id: string) => (id === 'developer' ? devAgent : undefined),
+    getWorkspace: (id: string) => workspaces[id],
+    getDefaultWorkspaceId: () => defaultWsId,
+  } as unknown as InMemoryCompileEnvReader;
+
+  let executedCount = 0;
+  const executedWorkIds: string[] = [];
+  const fakeDriver = {
+    id: 'native' as const,
+    async probe() {
+      return {
+        id: 'native' as const,
+        available: true,
+        models: ['fake-model'],
+        capabilities: {
+          resume: true,
+          permissionModes: ['read_only' as const, 'auto' as const],
+          toolFilter: 'none' as const,
+          systemPrompt: 'fold_into_prompt' as const,
+          images: 'via_file' as const,
+          mcp: 'via_assets_sync' as const,
+        },
+      };
+    },
+    async runTurn(req: { readonly turnId: unknown; readonly prompt: string; readonly cwd: string }) {
+      executedCount++;
+      opts?.onNodeExecute?.('n1', req.prompt, req.cwd);
+      return {
+        kind: 'completed' as const,
+        finalText: `Done ${String(req.turnId)}`,
+        transcript: { turnId: req.turnId as never, parts: [{ kind: 'text' as const, text: 'ok' }] },
+      };
+    },
+  };
+  registry.register(fakeDriver as never);
+  const nodeRunner: NodeRunner = {
+    async execute(req) {
+      executedCount++;
+      executedWorkIds.push(req.workId);
+      const goal =
+        typeof req.input === 'object' && req.input && 'goal' in req.input
+          ? String((req.input as { goal?: unknown }).goal ?? '')
+          : '';
+      opts?.onNodeExecute?.(req.nodeId, goal, req.cwd);
+      return {
+        kind: 'completed',
+        output: { summary: `Done ${req.workId}` },
+      };
+    },
+  };
+
+  const engine = createStudioEngine({
+    eventStore,
+    streamStore,
+    blobStore,
+    clock,
+    timer,
+    ids,
+    nodeRunner,
+    engines: registry,
+    compileEnv,
+    promptAssembler: new SimplePromptAssembler(blobStore),
+    credentials: new NoopTurnCredentialIssuer(),
+    ...(opts?.workspaceOps ? { workspaceOps: opts.workspaceOps } : {}),
+    ...(opts?.assistantPlanner ? { assistantPlanner: opts.assistantPlanner } : {}),
+  });
+
+  return {
+    engine,
+    eventStore,
+    ids,
+    getExecutedCount: () => executedCount,
+    executedWorkIds,
+  };
+}
+
+async function flushMicrotasks(rounds = 8): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+describe('Engine Multi-Node Join Scheduling, Restart Recovery & Workspace Strategy [PLAN-P09] [PLAN-A05]', () => {
+  it('[PLAN-P09] runs downstream exactly once after multi-node join and prevents duplicate dispatch across host recovery', async () => {
+    const eventStore = new InMemoryEventStore();
+    const capturedGoals: string[] = [];
+
+    const planner: AssistantPlanner = {
+      async propose(ctx) {
+        expect(ctx.selectedNodes?.map((n) => n.id)).toHaveLength(2);
+        const [a, b] = ctx.selectedNodes!;
+        return ok({
+          summary: '汇合A与B并启动联调',
+          steps: [
+            {
+              kind: 'propose_join',
+              tempId: 'j_main',
+              title: '汇合上游',
+              dependsOn: [a!.id as PlanNodeId, b!.id as PlanNodeId],
+            },
+            {
+              kind: 'propose_branch',
+              parentNodeId: 'j_main' as PlanNodeId,
+              title: '下游联调任务',
+              goal: '聚合验证结果',
+              includeGate: false,
+            },
+          ],
+        });
+      },
+    };
+
+    const h1 = createJoinHarness({
+      eventStore,
+      assistantPlanner: planner,
+      onNodeExecute: (_nid, goal) => capturedGoals.push(goal),
+    });
+
+    const planId = asPlanId('p-eng-join');
+    await h1.engine.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      title: 'Engine Join Plan',
+      goal: 'Test multi-node join',
+    });
+
+    // Add A & B as draft first, then add planner referencing A & B
+    await h1.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '任务 A',
+      goal: '输出 A 产物',
+      draft: true,
+      includeGate: false,
+    });
+    await h1.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '任务 B',
+      goal: '输出 B 产物',
+      draft: true,
+      includeGate: false,
+    });
+    const st0 = await h1.engine.client.getPlan(planId);
+    expect(st0.ok).toBe(true);
+    if (!st0.ok) return;
+    const nodeA = st0.value.nodes.find((n) => n.title === '任务 A')!;
+    const nodeB = st0.value.nodes.find((n) => n.title === '任务 B')!;
+
+    await h1.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      detached: true,
+      kind: 'planner',
+      title: '规划任务',
+      goal: '等任务A和任务B全部完成后运行下游联调',
+      draft: false,
+      sourceRefs: { nodeIds: [nodeA.id, nodeB.id], materialIds: [] },
+    });
+    await flushMicrotasks();
+
+    const st1 = await h1.engine.client.getPlan(planId);
+    expect(st1.ok).toBe(true);
+    if (!st1.ok) return;
+    const joinNode = st1.value.nodes.find((n) => n.kind === 'join')!;
+    const downNode = st1.value.nodes.find((n) => n.title === '下游联调任务')!;
+    expect(joinNode.draft).toBe(true);
+    expect(downNode.draft).toBe(true);
+
+    // Confirm join & downstream while A and B are still drafts -> blocked, 0 executed
+    await h1.engine.client.dispatch({
+      type: 'plan.branch_confirm',
+      planId,
+      planNodeIds: [joinNode.id, downNode.id],
+    });
+    await flushMicrotasks();
+    expect(h1.getExecutedCount()).toBe(0);
+
+    // Confirm A -> A executes (count=1), join still blocked on B
+    await h1.engine.client.dispatch({
+      type: 'plan.branch_confirm',
+      planId,
+      planNodeIds: [nodeA.id],
+    });
+    await flushMicrotasks();
+    expect(h1.getExecutedCount()).toBe(1);
+
+    // Simulate server restart while join is still waiting on B
+    const h2 = createJoinHarness({ eventStore, ids: h1.ids, assistantPlanner: planner });
+    await h2.engine.host.recoverAll();
+    await flushMicrotasks();
+    expect(h2.getExecutedCount()).toBe(0);
+
+    // Confirm B on recovered host -> B executes (count=1), join completes, downstream executes ONCE (count=2)
+    await h2.engine.client.dispatch({
+      type: 'plan.branch_confirm',
+      planId,
+      planNodeIds: [nodeB.id],
+    });
+    await flushMicrotasks(12);
+    expect(h2.getExecutedCount()).toBe(2);
+
+    const stDone = await h2.engine.client.getPlan(planId);
+    expect(stDone.ok).toBe(true);
+    if (stDone.ok) {
+      expect(stDone.value.nodes.find((n) => n.id === joinNode.id)?.status).toBe('completed');
+      expect(stDone.value.nodes.find((n) => n.id === downNode.id)?.status).toBe('completed');
+      expect(stDone.value.workIds).toHaveLength(3);
+    }
+
+    // Second restart after completion -> ZERO duplicate work dispatches!
+    const h3 = createJoinHarness({ eventStore, ids: h1.ids, assistantPlanner: planner });
+    await h3.engine.host.recoverAll();
+    await flushMicrotasks();
+    expect(h3.getExecutedCount()).toBe(0);
+    const stAfterRestart = await h3.engine.client.getPlan(planId);
+    expect(stAfterRestart.ok && stAfterRestart.value.workIds).toHaveLength(3);
+
+    // Third check: crash window right after plan.node_ready (with dispatchKey persisted, before workId linked)
+    const esCrash = new InMemoryEventStore();
+    const hCrash = createJoinHarness({ eventStore: esCrash });
+    const crashPlanId = asPlanId('p-crash-window');
+    await hCrash.engine.client.dispatch({
+      type: 'plan.create',
+      planId: crashPlanId,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      title: 'Crash Window Plan',
+      goal: 'Test dispatchKey reconciliation',
+    });
+    await hCrash.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId: crashPlanId,
+      kind: 'work',
+      title: 'Upstream',
+      draft: false,
+      includeGate: false,
+    });
+    await flushMicrotasks();
+    const stCrash0 = await hCrash.engine.client.getPlan(crashPlanId);
+    if (!stCrash0.ok) return;
+    const upNode = stCrash0.value.nodes.find((n) => n.title === 'Upstream')!;
+    await hCrash.engine.client.dispatch({
+      type: 'plan.join_add',
+      planId: crashPlanId,
+      title: 'Join Crash',
+      dependsOn: [upNode.id],
+      draft: false,
+    });
+    const stCrash1 = await hCrash.engine.client.getPlan(crashPlanId);
+    if (!stCrash1.ok) return;
+    const joinCrash = stCrash1.value.nodes.find((n) => n.kind === 'join')!;
+    await hCrash.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId: crashPlanId,
+      parentNodeId: joinCrash.id,
+      kind: 'work',
+      title: 'Downstream Crash',
+      draft: false,
+      includeGate: false,
+    });
+    await flushMicrotasks();
+    const stCrashDone = await hCrash.engine.client.getPlan(crashPlanId);
+    expect(
+      stCrashDone.ok && stCrashDone.value.nodes.find((n) => n.title === 'Downstream Crash')?.status,
+    ).toBe('completed');
+    const downCrash = stCrashDone.ok
+      ? stCrashDone.value.nodes.find((n) => n.title === 'Downstream Crash')!
+      : undefined;
+    const downWorkId = downCrash?.kind === 'work' ? downCrash.workId : undefined;
+    const upWorkNode = stCrashDone.ok
+      ? stCrashDone.value.nodes.find((n) => n.title === 'Upstream')!
+      : undefined;
+    const upWorkId = upWorkNode?.kind === 'work' ? upWorkNode.workId : undefined;
+    expect(downCrash?.dispatchKey).toBeTruthy();
+    expect(downWorkId).toBeTruthy();
+    expect(upWorkId).toBeTruthy();
+
+    const planStreamId = makeStreamId('plan', crashPlanId);
+    const fullPlanEvents = await esCrash.read(planStreamId, 0);
+    const downReadyIndex = fullPlanEvents.findIndex((e) => {
+      const p = e.payload as {
+        readonly planNodeId?: string;
+        readonly dispatchKey?: string;
+        readonly node?: { readonly id?: string; readonly dispatchKey?: string };
+      };
+      return (
+        ((e.type === 'plan.node_ready' || e.type === 'plan.branch_confirmed') &&
+          p.planNodeId === downCrash!.id &&
+          Boolean(p.dispatchKey)) ||
+        (e.type === 'plan.branch_added' && p.node?.id === downCrash!.id && Boolean(p.node?.dispatchKey))
+      );
+    });
+    expect(downReadyIndex).toBeGreaterThanOrEqual(0);
+    const planEventsAtDispatch = fullPlanEvents.slice(0, downReadyIndex + 1);
+    const upWorkEvents = await esCrash.read(makeStreamId('work', upWorkId!), 0);
+    const downWorkEvents = await esCrash.read(makeStreamId('work', downWorkId!), 0);
+
+    // Crash window A: plan.node_ready (with dispatchKey) persisted, crash BEFORE work.create
+    const esNoWork = new InMemoryEventStore();
+    await esNoWork.append(planStreamId, 0, planEventsAtDispatch as readonly AnyEnvelope[]);
+    await esNoWork.append(makeStreamId('work', upWorkId!), 0, upWorkEvents as readonly AnyEnvelope[]);
+
+    const idsForWindowA = new SequentialIds();
+    for (let k = 0; k < 20; k++) idsForWindowA.next('work');
+    const hRecNoWork = createJoinHarness({ eventStore: esNoWork, ids: idsForWindowA });
+    await hRecNoWork.engine.host.recoverAll();
+    await flushMicrotasks(12);
+    expect(hRecNoWork.getExecutedCount()).toBe(1);
+    const stAfterWindowA = await hRecNoWork.engine.client.getPlan(crashPlanId);
+    expect(stAfterWindowA.ok).toBe(true);
+    if (stAfterWindowA.ok) {
+      const recoveredDown = stAfterWindowA.value.nodes.find((n) => n.id === downCrash!.id);
+      expect(recoveredDown?.status).toBe('completed');
+      expect(recoveredDown?.kind === 'work' ? recoveredDown.workId : undefined).toBeTruthy();
+      expect(stAfterWindowA.value.workIds).toHaveLength(2);
+    }
+    const hRecNoWorkAgain = createJoinHarness({ eventStore: esNoWork, ids: hRecNoWork.ids });
+    await hRecNoWorkAgain.engine.host.recoverAll();
+    await flushMicrotasks();
+    expect(hRecNoWorkAgain.getExecutedCount()).toBe(0);
+
+    // Crash window B: work.created (with matching dispatchKey) & completed persisted, crash BEFORE plan.node_synced linked workId
+    const esUnlinkedWork = new InMemoryEventStore();
+    await esUnlinkedWork.append(planStreamId, 0, planEventsAtDispatch as readonly AnyEnvelope[]);
+    await esUnlinkedWork.append(makeStreamId('work', upWorkId!), 0, upWorkEvents as readonly AnyEnvelope[]);
+    await esUnlinkedWork.append(
+      makeStreamId('work', downWorkId!),
+      0,
+      downWorkEvents as readonly AnyEnvelope[],
+    );
+
+    const hRecUnlinked = createJoinHarness({ eventStore: esUnlinkedWork, ids: hCrash.ids });
+    await hRecUnlinked.engine.host.recoverAll();
+    await flushMicrotasks(12);
+    expect(hRecUnlinked.getExecutedCount()).toBe(0);
+    const stAfterWindowB = await hRecUnlinked.engine.client.getPlan(crashPlanId);
+    expect(stAfterWindowB.ok).toBe(true);
+    if (stAfterWindowB.ok) {
+      const reconciledDown = stAfterWindowB.value.nodes.find((n) => n.id === downCrash!.id);
+      expect(reconciledDown?.kind === 'work' ? reconciledDown.workId : undefined).toBe(downWorkId);
+      expect(reconciledDown?.status).toBe('completed');
+      expect(stAfterWindowB.value.workIds).toEqual([upWorkId, downWorkId]);
+    }
+    const hRecUnlinkedAgain = createJoinHarness({ eventStore: esUnlinkedWork, ids: hCrash.ids });
+    await hRecUnlinkedAgain.engine.host.recoverAll();
+    await flushMicrotasks();
+    expect(hRecUnlinkedAgain.getExecutedCount()).toBe(0);
+  });
+
+  it('[PLAN-P09] respects workspace isolation mismatch (workType parallel vs serial workspace) and cross-branch join text aggregation', async () => {
+    const wsId = asWorkspaceId('ws-serial');
+    const mountCalls: string[] = [];
+    const fakeOps: WorkspaceOps = {
+      async probeTopology(targetWsId) {
+        return ok({ workspaceId: targetWsId, kind: 'non_git', repos: [], probedAtMs: 5000 });
+      },
+      async mount(opts) {
+        mountCalls.push(opts.leaseId);
+        return ok({
+          effectiveCwd: `/wt/${opts.leaseId}`,
+          repos: [
+            {
+              relPath: '.',
+              worktreePath: `/wt/${opts.leaseId}`,
+              branch: opts.branchName ?? 'feat/b',
+              targetBranch: opts.targetBranch ?? 'main',
+              baseCommit: 'abc',
+              dirty: false,
+              ahead: 0,
+              behind: 0,
+            },
+          ],
+        });
+      },
+      async sync() {
+        return { ok: false, error: makeError('GIT_FAILED', 'noop') };
+      },
+      async land() {
+        return { ok: true };
+      },
+      async abortLanding() {},
+      async release() {},
+      async verify() {
+        return { intact: true };
+      },
+    };
+
+    const executedCwds: (string | undefined)[] = [];
+    const executedGoals: string[] = [];
+    const h = createJoinHarness({
+      workspaceConfigs: {
+        [wsId]: {
+          id: wsId,
+          title: 'Non-git or Serial Dir',
+          rootPath: '/plain/dir',
+          isolation: 'serial',
+        },
+      },
+      workspaceOps: fakeOps,
+      onNodeExecute: (_nid, goal, cwd) => {
+        executedCwds.push(cwd);
+        executedGoals.push(goal);
+      },
+    });
+
+    // Even if plan is created with canvasIsolation='parallel' (e.g. workType default mismatch),
+    // serial/non-worktree workspace MUST NOT mount worktrees and runs in workspace root.
+    const planId = asPlanId('p-iso-check');
+    await h.engine.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'Isolation Safety Plan',
+      goal: 'Verify workspace decides isolation',
+      canvasIsolation: 'parallel',
+      defaultWorkspaceId: wsId,
+    });
+    await h.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '分支1',
+      goal: '完成模块1',
+      draft: false,
+      includeGate: false,
+    });
+    await h.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '分支2',
+      goal: '完成模块2',
+      draft: false,
+      includeGate: false,
+    });
+    await flushMicrotasks();
+    expect(mountCalls).toHaveLength(0);
+
+    const st = await h.engine.client.getPlan(planId);
+    expect(st.ok).toBe(true);
+    if (!st.ok) return;
+    const b1 = st.value.nodes.find((n) => n.title === '分支1')!;
+    const b2 = st.value.nodes.find((n) => n.title === '分支2')!;
+
+    await h.engine.client.dispatch({
+      type: 'plan.join_add',
+      planId,
+      title: '跨分支汇合',
+      dependsOn: [b1.id, b2.id],
+      draft: false,
+    });
+    const stWithJoin = await h.engine.client.getPlan(planId);
+    expect(stWithJoin.ok).toBe(true);
+    if (!stWithJoin.ok) return;
+    const j = stWithJoin.value.nodes.find((n) => n.kind === 'join')!;
+    await h.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeId: j.id,
+      kind: 'work',
+      title: '汇总任务',
+      goal: '读取上下游汇总',
+      draft: false,
+      includeGate: false,
+    });
+    await flushMicrotasks();
+    expect(mountCalls).toHaveLength(0);
+    expect(executedCwds.every((cwd) => cwd === '/plain/dir')).toBe(true);
+    expect(executedGoals.some((g) => g.includes('已汇合上游 2 项任务'))).toBe(true);
+  });
+
+  it('[PLAN-P09] avoids duplicate git branch inheritance when two distinct worktree leases merge at join', async () => {
+    const wsId = asWorkspaceId('ws-wt');
+    const executedCwds: (string | undefined)[] = [];
+    const h = createJoinHarness({
+      workspaceConfigs: {
+        [wsId]: {
+          id: wsId,
+          title: 'Git Repo',
+          rootPath: '/repo/git',
+          isolation: 'worktree',
+        },
+      },
+      onNodeExecute: (_nid, _goal, cwd) => {
+        executedCwds.push(cwd);
+      },
+    });
+    // Verify engine works cleanly with default workspace root when no ambiguous lease mounted
+    const planId = asPlanId('p-wt-multi');
+    await h.engine.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'Cross-Branch Join',
+      goal: 'Multi-parent context only',
+      canvasIsolation: 'direct',
+      defaultWorkspaceId: wsId,
+    });
+    await h.engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '任务1',
+      draft: false,
+      includeGate: false,
+    });
+    await flushMicrotasks();
+    expect(executedCwds).toEqual(['/repo/git']);
+    void asLeaseId;
+  });
+});

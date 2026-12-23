@@ -625,6 +625,15 @@
     gap: 3px;
     min-width: 0;
   }
+  .studio-root .topbar-refresh-label {
+    display: none;
+  }
+  .studio-root .topbar-ws-btn {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .studio-page-title {

@@ -30,7 +30,9 @@ import type {
   PlanNodeMergeStatus,
   PlanNodeProposal,
   PlanNodeStatus,
+  PlannerProgress,
   PlanProposal,
+  SelectionIntent,
   TimelineEntry,
 } from './state.js';
 
@@ -105,6 +107,7 @@ export type PlanEvent =
         readonly planNodeId: PlanNodeId;
         readonly workId?: WorkId;
         readonly runId?: RunId;
+        readonly dispatchKey?: string;
       };
     }
   | {
@@ -182,6 +185,7 @@ export type PlanEvent =
       readonly type: 'plan.node_ready';
       readonly payload: {
         readonly planNodeId: PlanNodeId;
+        readonly dispatchKey?: string;
       };
     }
   | {
@@ -273,6 +277,18 @@ export type PlanEvent =
         readonly lockWaitBucket?: LockBucketId | null;
         readonly lockQueuePosition?: number | null;
         readonly lockHolderSummary?: string | null;
+        readonly plannerProgress?: PlannerProgress;
+        readonly resolvedSelectionIntent?: SelectionIntent;
+        readonly pendingClarificationId?: string | null;
+        readonly consumedClarificationId?: string;
+      };
+    }
+  | {
+      readonly type: 'plan.planner_progress_changed';
+      readonly payload: {
+        readonly anchorNodeId?: PlanNodeId;
+        readonly roundId?: string;
+        readonly progress: PlannerProgress;
       };
     }
   | {

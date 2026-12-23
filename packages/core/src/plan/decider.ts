@@ -1,6 +1,7 @@
 import type {
   AgentId,
   ArtifactTransferRef,
+  AssistantDecisionQuestion,
   AssistantIntent,
   Attachment,
   CanvasIsolation,
@@ -22,9 +23,11 @@ import type {
   PlanNodeMergeStatus,
   PlanNodeSourceRefs,
   PlanNodeStatus,
+  PlannerProgress,
   PlanProposal,
   PlanSource,
   PlanState,
+  ProposalValidationIssue,
   Result,
   RunId,
   StudioError,
@@ -38,11 +41,14 @@ import {
   asMaterialBatchId,
   asMaterialDraftId,
   asWorkspaceId,
+  canAuthorizeExternalJoinSource,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
   evolvePlan,
   initialPlanState,
   isPlanNodeSourceRefsValid,
+  isUpstreamPlanNodeReady,
+  isValidJoinDependencyNode,
   makeAssistantNodeRunId,
   makeError,
   makeStreamId,
@@ -56,6 +62,7 @@ import {
   validateMaterialDraftProposalSteps,
   validateResolveMaterialDraftCommand,
 } from './material-drafts.js';
+import { validatePlanProposalIntegrity } from './proposal-validation.js';
 
 export type PlanSignal =
   | {
@@ -97,6 +104,12 @@ export type PlanSignal =
       readonly type: 'material_draft.reconciled';
       readonly batchId: MaterialBatchId;
       readonly materialIds: readonly string[];
+    }
+  | {
+      readonly type: 'planner.progress';
+      readonly anchorNodeId?: PlanNodeId;
+      readonly roundId?: string;
+      readonly progress: PlannerProgress;
     }
   | {
       readonly type: 'land.preflight_result';
@@ -203,6 +216,7 @@ export type PlanEffect =
       readonly workspaceId?: WorkspaceId;
       readonly nodeId?: FederatedNodeId;
       readonly canvasIsolation: CanvasIsolation;
+      readonly dispatchKey?: string;
     }
   | {
       readonly kind: 'preflight_land';
@@ -256,6 +270,7 @@ export type PlanEffect =
       readonly agentId?: AgentId;
       readonly workspaceId?: WorkspaceId;
       readonly images?: readonly Attachment[];
+      readonly dispatchKey?: string;
     }
   | {
       readonly kind: 'execute_branch_fork';
@@ -264,6 +279,7 @@ export type PlanEffect =
       readonly workspaceId?: WorkspaceId;
       readonly branchName?: string;
       readonly baseBranch?: string;
+      readonly dispatchKey?: string;
     }
   | {
       readonly kind: 'preflight_branch_merge';
@@ -281,6 +297,7 @@ export type PlanEffect =
       readonly style: 'merge' | 'squash' | 'ff_only';
       readonly releaseAfter: boolean;
       readonly approved?: boolean;
+      readonly dispatchKey?: string;
     }
   | {
       readonly kind: 'execute_lock_acquire';
@@ -288,6 +305,7 @@ export type PlanEffect =
       readonly planNodeId: PlanNodeId;
       readonly workspaceId?: WorkspaceId;
       readonly lockIds: readonly string[];
+      readonly dispatchKey?: string;
     }
   | {
       readonly kind: 'execute_lock_release';
@@ -295,6 +313,7 @@ export type PlanEffect =
       readonly planNodeId: PlanNodeId;
       readonly workspaceId?: WorkspaceId;
       readonly lockIds?: readonly string[];
+      readonly dispatchKey?: string;
     }
   | {
       readonly kind: 'release_plan_locks';
@@ -796,26 +815,11 @@ function buildForkAlternativeEvents(
   ]);
 }
 
-function isUpstreamNodeReady(node: PlanNode): boolean {
-  if (node.kind === 'root' || node.kind === 'planner') return true;
-  if (node.status !== 'completed') return false;
-  if (
-    node.mergeStatus === 'queued' ||
-    node.mergeStatus === 'merging' ||
-    node.mergeStatus === 'conflict' ||
-    node.mergeStatus === 'resolving' ||
-    node.mergeStatus === 'resolved'
-  ) {
-    return false;
-  }
-  return true;
-}
-
 function areJoinDependenciesReady(state: PlanState, joinNode: Extract<PlanNode, { kind: 'join' }>): boolean {
   if (joinNode.dependsOn.length === 0) return false;
   return joinNode.dependsOn.every((depId) => {
     const dep = state.nodes.find((n) => n.id === depId);
-    return dep !== undefined && isUpstreamNodeReady(dep);
+    return dep !== undefined && isValidJoinDependencyNode(dep) && isUpstreamPlanNodeReady(dep);
   });
 }
 
@@ -828,7 +832,7 @@ function areUpstreamParentsReady(state: PlanState, nodeId: PlanNodeId): boolean 
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
     if (!parent) continue;
-    if (!isUpstreamNodeReady(parent)) {
+    if (!isUpstreamPlanNodeReady(parent)) {
       return false;
     }
   }
@@ -973,7 +977,7 @@ function buildReadyCascadeEvents(
           seq++,
           n.requiresApproval !== false
             ? { type: 'plan.land_ready', payload: { planNodeId: n.id } }
-            : { type: 'plan.node_ready', payload: { planNodeId: n.id } },
+            : { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
           ctx,
         );
         events.push(ev);
@@ -988,7 +992,12 @@ function buildReadyCascadeEvents(
         areUpstreamParentsReady(cur, n.id) &&
         isUnblockedByCompletedIds(cur, n.id, completedIds)
       ) {
-        const ev = makeEnv(cur.id, seq++, { type: 'plan.node_ready', payload: { planNodeId: n.id } }, ctx);
+        const ev = makeEnv(
+          cur.id,
+          seq++,
+          { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+          ctx,
+        );
         events.push(ev);
         cur = evolvePlan(cur, ev);
         progressed = true;
@@ -1002,7 +1011,12 @@ function buildReadyCascadeEvents(
         areUpstreamParentsReady(cur, n.id) &&
         isUnblockedByCompletedIds(cur, n.id, completedIds)
       ) {
-        const ev = makeEnv(cur.id, seq++, { type: 'plan.node_ready', payload: { planNodeId: n.id } }, ctx);
+        const ev = makeEnv(
+          cur.id,
+          seq++,
+          { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+          ctx,
+        );
         events.push(ev);
         cur = evolvePlan(cur, ev);
         progressed = true;
@@ -1016,7 +1030,12 @@ function buildReadyCascadeEvents(
         areUpstreamParentsReady(cur, n.id) &&
         isUnblockedByCompletedIds(cur, n.id, completedIds)
       ) {
-        const ev = makeEnv(cur.id, seq++, { type: 'plan.node_ready', payload: { planNodeId: n.id } }, ctx);
+        const ev = makeEnv(
+          cur.id,
+          seq++,
+          { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+          ctx,
+        );
         events.push(ev);
         cur = evolvePlan(cur, ev);
         progressed = true;
@@ -1030,7 +1049,12 @@ function buildReadyCascadeEvents(
         areUpstreamParentsReady(cur, n.id) &&
         isUnblockedByCompletedIds(cur, n.id, completedIds)
       ) {
-        const ev = makeEnv(cur.id, seq++, { type: 'plan.node_ready', payload: { planNodeId: n.id } }, ctx);
+        const ev = makeEnv(
+          cur.id,
+          seq++,
+          { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+          ctx,
+        );
         events.push(ev);
         cur = evolvePlan(cur, ev);
         progressed = true;
@@ -1039,6 +1063,138 @@ function buildReadyCascadeEvents(
     if (!progressed) break;
   }
   return events;
+}
+
+function buildSpawnWorkEffectForNode(
+  stateAfter: PlanState,
+  node: Extract<PlanNode, { kind: 'work' }>,
+): PlanEffect {
+  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+  const nodeId = node.nodeId ?? stateAfter.defaultNodeId;
+  return {
+    kind: 'spawn_work',
+    planId: stateAfter.id,
+    planNodeId: node.id,
+    title: node.title,
+    goal: node.goal ?? node.title,
+    source: node.inlineFlow
+      ? { kind: 'inline', profile: node.inlineFlow.profile }
+      : node.flowId
+        ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
+        : { kind: 'inline', profile: 'linear' },
+    ...(node.inlineFlow ? { inlineFlow: node.inlineFlow } : {}),
+    ...(node.flowId !== undefined ? { flowId: node.flowId } : {}),
+    ...(node.executionMode !== undefined ? { executionMode: node.executionMode } : {}),
+    agentId: node.agentId ?? asAgentId('developer'),
+    ...(node.includeGate !== undefined ? { includeGate: node.includeGate } : {}),
+    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+    ...(nodeId !== undefined ? { nodeId } : {}),
+    canvasIsolation: stateAfter.canvasIsolation,
+    ...(node.dispatchKey !== undefined ? { dispatchKey: node.dispatchKey } : {}),
+  };
+}
+
+function buildSpawnRunEffectForNode(
+  stateAfter: PlanState,
+  node: Extract<PlanNode, { kind: 'run' }>,
+): PlanEffect {
+  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+  return {
+    kind: 'spawn_run',
+    planId: stateAfter.id,
+    planNodeId: node.id,
+    title: node.title,
+    goal: node.goal ?? node.title,
+    ...(node.agentId !== undefined ? { agentId: node.agentId } : {}),
+    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+    ...(node.initialImages && node.initialImages.length > 0 ? { images: node.initialImages } : {}),
+    ...(node.dispatchKey !== undefined ? { dispatchKey: node.dispatchKey } : {}),
+  };
+}
+
+function buildBranchForkEffectForNode(
+  stateAfter: PlanState,
+  node: Extract<PlanNode, { kind: 'branch_fork' }>,
+): PlanEffect {
+  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+  return {
+    kind: 'execute_branch_fork',
+    planId: stateAfter.id,
+    planNodeId: node.id,
+    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+    ...(node.branchName !== undefined ? { branchName: node.branchName } : {}),
+    ...(node.baseBranch !== undefined ? { baseBranch: node.baseBranch } : {}),
+    ...(node.dispatchKey !== undefined ? { dispatchKey: node.dispatchKey } : {}),
+  };
+}
+
+function buildPreflightMergeEffectForNode(
+  stateAfter: PlanState,
+  node: Extract<PlanNode, { kind: 'branch_merge' }>,
+): PlanEffect {
+  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+  return {
+    kind: 'preflight_branch_merge',
+    planId: stateAfter.id,
+    planNodeId: node.id,
+    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+    ...(node.targetBranch !== undefined ? { targetBranch: node.targetBranch } : {}),
+  };
+}
+
+function buildExecuteMergeEffectForNode(
+  stateAfter: PlanState,
+  node: Extract<PlanNode, { kind: 'branch_merge' }>,
+  opts?: {
+    readonly approved?: boolean;
+    readonly style?: 'merge' | 'squash' | 'ff_only';
+    readonly targetBranch?: string;
+    readonly releaseAfter?: boolean;
+  },
+): PlanEffect {
+  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+  const targetBranch = opts?.targetBranch ?? node.targetBranch;
+  return {
+    kind: 'execute_branch_merge',
+    planId: stateAfter.id,
+    planNodeId: node.id,
+    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+    ...(targetBranch !== undefined ? { targetBranch } : {}),
+    style: opts?.style ?? node.landingStyle ?? 'squash',
+    releaseAfter: opts?.releaseAfter ?? node.releaseAfter ?? true,
+    ...(opts?.approved !== undefined ? { approved: opts.approved } : {}),
+    ...(node.dispatchKey !== undefined ? { dispatchKey: node.dispatchKey } : {}),
+  };
+}
+
+function buildLockAcquireEffectForNode(
+  stateAfter: PlanState,
+  node: Extract<PlanNode, { kind: 'lock_acquire' }>,
+): PlanEffect {
+  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+  return {
+    kind: 'execute_lock_acquire',
+    planId: stateAfter.id,
+    planNodeId: node.id,
+    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+    lockIds: node.lockIds,
+    ...(node.dispatchKey !== undefined ? { dispatchKey: node.dispatchKey } : {}),
+  };
+}
+
+function buildLockReleaseEffectForNode(
+  stateAfter: PlanState,
+  node: Extract<PlanNode, { kind: 'lock_release' }>,
+): PlanEffect {
+  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
+  return {
+    kind: 'execute_lock_release',
+    planId: stateAfter.id,
+    planNodeId: node.id,
+    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
+    ...(node.lockIds !== undefined ? { lockIds: node.lockIds } : {}),
+    ...(node.dispatchKey !== undefined ? { dispatchKey: node.dispatchKey } : {}),
+  };
 }
 
 export const planDecider: Decider<
@@ -1264,6 +1420,18 @@ export const planDecider: Decider<
           }
 
           const cnId = ctx.newId('plan_node');
+          const willSpawnImmediately =
+            !isDraft &&
+            (cmd.kind === 'work' ||
+              cmd.kind === 'run' ||
+              cmd.kind === 'branch_fork' ||
+              cmd.kind === 'lock_acquire' ||
+              cmd.kind === 'lock_release') &&
+            parentIds.every((pid) => {
+              const pn = state.nodes.find((x) => x.id === pid);
+              return pn !== undefined && isUpstreamPlanNodeReady(pn);
+            });
+          const dispatchFields = willSpawnImmediately ? { dispatchKey: ctx.newId('event') } : {};
           const sourceRefFields = cmd.sourceRefs ? { sourceRefs: cmd.sourceRefs } : {};
           const imageFields = cmd.images && cmd.images.length > 0 ? { initialImages: cmd.images } : {};
           let node: PlanNode;
@@ -1296,6 +1464,7 @@ export const planDecider: Decider<
               ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
               draft: isDraft,
               status: isDraft ? 'draft' : cmd.goal?.trim() ? 'running' : 'pending',
+              ...(!isDraft && cmd.goal?.trim() ? { plannerProgress: { kind: 'planning' } as const } : {}),
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...sourceRefFields,
@@ -1318,6 +1487,7 @@ export const planDecider: Decider<
                 : cmd.baseBranch !== undefined
                   ? { targetBranch: cmd.baseBranch }
                   : {}),
+              ...dispatchFields,
               ...sourceRefFields,
             };
           } else if (cmd.kind === 'branch_merge') {
@@ -1347,6 +1517,7 @@ export const planDecider: Decider<
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               lockIds: cmd.lockIds ?? [],
+              ...dispatchFields,
               ...sourceRefFields,
             };
           } else if (cmd.kind === 'lock_release') {
@@ -1360,6 +1531,7 @@ export const planDecider: Decider<
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.lockIds !== undefined ? { lockIds: cmd.lockIds } : {}),
+              ...dispatchFields,
               ...sourceRefFields,
             };
           } else if (cmd.kind === 'run') {
@@ -1373,6 +1545,7 @@ export const planDecider: Decider<
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...(cmd.agentId !== undefined ? { agentId: cmd.agentId } : {}),
+              ...dispatchFields,
               ...sourceRefFields,
               ...imageFields,
             };
@@ -1409,6 +1582,7 @@ export const planDecider: Decider<
               ...(cmd.flowId?.trim() ? { flowId: cmd.flowId.trim() } : {}),
               ...(cmd.executionMode !== undefined ? { executionMode: cmd.executionMode } : {}),
               includeGate,
+              ...dispatchFields,
               ...sourceRefFields,
               ...imageFields,
             };
@@ -1612,7 +1786,7 @@ export const planDecider: Decider<
           );
           const newParent = afterPatch.nodes.find((n) => n.id === cmd.parentNodeId);
           const initialCompletedIds =
-            newParent && isUpstreamNodeReady(newParent) ? new Set([newParent.id]) : undefined;
+            newParent && isUpstreamPlanNodeReady(newParent) ? new Set([newParent.id]) : undefined;
           const cascade = buildReadyCascadeEvents(afterPatch, ctx, patchedEv.seq + 1, {
             ...(initialCompletedIds ? { initialCompletedIds } : {}),
             excludeWorkNodeIds: excludeOtherWorks,
@@ -1633,10 +1807,24 @@ export const planDecider: Decider<
           let cur = state;
           let seq = state.lastSeq + 1;
           for (const t of targets) {
+            const willSpawnNow =
+              ((t.kind === 'work' && !t.workId) ||
+                (t.kind === 'run' && !t.runId) ||
+                (t.kind === 'branch_fork' && !t.leaseId) ||
+                t.kind === 'lock_acquire' ||
+                t.kind === 'lock_release') &&
+              !isBlockedByUnfedWait(cur, t.id) &&
+              areUpstreamParentsReady(cur, t.id);
             const ev = makeEnv(
               state.id,
               seq++,
-              { type: 'plan.branch_confirmed', payload: { planNodeId: t.id } },
+              {
+                type: 'plan.branch_confirmed',
+                payload: {
+                  planNodeId: t.id,
+                  ...(willSpawnNow ? { dispatchKey: ctx.newId('event') } : {}),
+                },
+              },
               ctx,
             );
             events.push(ev);
@@ -1888,6 +2076,20 @@ export const planDecider: Decider<
           const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'join');
           if (!target) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Join node "${cmd.planNodeId}" not found`));
+          }
+          if (cmd.dependsOn !== undefined) {
+            if (cmd.dependsOn.length === 0) {
+              return err(makeError('INVALID_COMMAND_PAYLOAD', 'Join dependsOn cannot be empty'));
+            }
+            for (const dep of cmd.dependsOn) {
+              const depNode = state.nodes.find((n) => n.id === dep);
+              if (!depNode || !isValidJoinDependencyNode(depNode)) {
+                return err(makeError('INVALID_COMMAND_PAYLOAD', `Invalid join dependency "${dep}"`));
+              }
+              if (dep === cmd.planNodeId || isAncestor(state, cmd.planNodeId, dep)) {
+                return err(makeError('INVALID_STATE_TRANSITION', 'Cycle detected in join dependencies'));
+              }
+            }
           }
           const newEdges = cmd.dependsOn
             ? cmd.dependsOn.map((dep) => ({
@@ -2257,6 +2459,17 @@ export const planDecider: Decider<
           if (cmd.anchorNodeId && !anchorNode) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Anchor plan node "${cmd.anchorNodeId}" not found`));
           }
+          if (cmd.selectionDecision !== undefined) {
+            if (anchorNode?.kind !== 'planner') {
+              return err(makeError('DECISION_STALE', '澄清回答与当前规划任务节点不匹配'));
+            }
+            if (
+              anchorNode.pendingClarificationId !== cmd.selectionDecision.questionId ||
+              anchorNode.consumedClarificationIds?.includes(cmd.selectionDecision.questionId)
+            ) {
+              return err(makeError('DECISION_STALE', '澄清问题已过期或已处理，请勿重复提交'));
+            }
+          }
           if (cmd.sourceRefs !== undefined && !isPlanNodeSourceRefsValid(cmd.sourceRefs)) {
             return err(makeError('INVALID_COMMAND_PAYLOAD', 'sourceRefs 格式无效'));
           }
@@ -2299,6 +2512,9 @@ export const planDecider: Decider<
                   by: 'human',
                   ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
                   ...(cmd.images && cmd.images.length > 0 ? { images: cmd.images } : {}),
+                  ...(cmd.selectionDecision !== undefined
+                    ? { selectionDecision: cmd.selectionDecision }
+                    : {}),
                   ...(effectiveSourceRefs !== undefined ? { sourceRefs: effectiveSourceRefs } : {}),
                   ...(cmd.intent !== undefined ? { intent: cmd.intent } : {}),
                   ...(effectiveEntry !== undefined ? { entry: effectiveEntry } : {}),
@@ -2307,7 +2523,12 @@ export const planDecider: Decider<
             },
             ctx,
           );
-          if (anchorNode?.kind === 'planner' && cmd.intent === 'task') {
+          if (
+            anchorNode?.kind === 'planner' &&
+            (cmd.intent === 'task' ||
+              cmd.selectionDecision !== undefined ||
+              (cmd.intent !== 'material' && anchorNode.status !== 'completed'))
+          ) {
             const syncEv = makeEnv(
               state.id,
               state.lastSeq + 2,
@@ -2317,11 +2538,34 @@ export const planDecider: Decider<
                   planNodeId: anchorNode.id,
                   nodeStatus: 'running',
                   deliverySummary: null,
+                  plannerProgress: { kind: 'planning' },
+                  ...(cmd.selectionDecision !== undefined
+                    ? {
+                        resolvedSelectionIntent: cmd.selectionDecision.intent,
+                        pendingClarificationId: null,
+                        consumedClarificationId: cmd.selectionDecision.questionId,
+                      }
+                    : {}),
                 },
               },
               ctx,
             );
             return ok([chatEv, syncEv]);
+          }
+          if (anchorNode?.kind !== 'planner' && cmd.intent !== 'material') {
+            const progressEv = makeEnv(
+              state.id,
+              state.lastSeq + 2,
+              {
+                type: 'plan.planner_progress_changed',
+                payload: {
+                  ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
+                  progress: { kind: 'planning' },
+                },
+              },
+              ctx,
+            );
+            return ok([chatEv, progressEv]);
           }
           return ok([chatEv]);
         }
@@ -2431,7 +2675,7 @@ export const planDecider: Decider<
         const seq = events[0]!.seq + 1;
         const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
+          syncedNode && isUpstreamPlanNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ...events,
           ...buildReadyCascadeEvents(next, ctx, seq, {
@@ -2491,7 +2735,7 @@ export const planDecider: Decider<
         const seq = next.lastSeq + 1;
         const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
+          syncedNode && isUpstreamPlanNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ...events,
           ...buildReadyCascadeEvents(next, ctx, seq, {
@@ -2522,7 +2766,7 @@ export const planDecider: Decider<
         const next = evolvePlan(state, ev);
         const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
+          syncedNode && isUpstreamPlanNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ev,
           ...buildReadyCascadeEvents(next, ctx, ev.seq + 1, {
@@ -2555,7 +2799,7 @@ export const planDecider: Decider<
         const next = evolvePlan(state, ev);
         const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
+          syncedNode && isUpstreamPlanNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ev,
           ...buildReadyCascadeEvents(next, ctx, ev.seq + 1, {
@@ -2604,7 +2848,7 @@ export const planDecider: Decider<
         const next = evolvePlan(state, ev);
         const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
+          syncedNode && isUpstreamPlanNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ev,
           ...buildReadyCascadeEvents(next, ctx, ev.seq + 1, {
@@ -2643,7 +2887,7 @@ export const planDecider: Decider<
         const next = evolvePlan(state, ev);
         const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
+          syncedNode && isUpstreamPlanNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ev,
           ...buildReadyCascadeEvents(next, ctx, ev.seq + 1, {
@@ -2672,7 +2916,7 @@ export const planDecider: Decider<
         const next = evolvePlan(state, ev);
         const syncedNode = next.nodes.find((n) => n.id === sig.planNodeId);
         const initialCompletedIds =
-          syncedNode && isUpstreamNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
+          syncedNode && isUpstreamPlanNodeReady(syncedNode) ? new Set([sig.planNodeId]) : undefined;
         return ok([
           ev,
           ...buildReadyCascadeEvents(next, ctx, ev.seq + 1, {
@@ -2791,16 +3035,40 @@ export const planDecider: Decider<
         ]);
       }
 
+      case 'planner.progress': {
+        if (sig.anchorNodeId && !state.nodes.some((n) => n.id === sig.anchorNodeId)) {
+          return ok([]);
+        }
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'plan.planner_progress_changed',
+              payload: {
+                ...(sig.anchorNodeId !== undefined ? { anchorNodeId: sig.anchorNodeId } : {}),
+                ...(sig.roundId !== undefined ? { roundId: sig.roundId } : {}),
+                progress: sig.progress,
+              },
+            },
+            ctx,
+          ),
+        ]);
+      }
+
       case 'planner.proposed': {
         const anchorNode = sig.anchorNodeId ? state.nodes.find((n) => n.id === sig.anchorNodeId) : undefined;
         const hasMissingAnchor = sig.anchorNodeId !== undefined && !anchorNode;
         const isPlannerAnchor = anchorNode?.kind === 'planner';
         const isAnchoredSubNode = Boolean(anchorNode && anchorNode.kind !== 'root');
         const anchorId = isAnchoredSubNode ? anchorNode!.id : undefined;
+        const selectedSourceSet = new Set<string>(
+          isPlannerAnchor ? (anchorNode?.sourceRefs?.nodeIds ?? []) : [],
+        );
 
         const buildFailureEvents = (
           errorText: string,
-          issues: readonly import('@nan-studio/protocol').ProposalValidationIssue[],
+          issues: readonly ProposalValidationIssue[],
           noteText?: string,
         ): readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] => {
           const out: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
@@ -2831,7 +3099,7 @@ export const planDecider: Decider<
             isPlannerAnchor &&
             anchorNode &&
             sig.intent !== 'material' &&
-            (sig.intent === 'task' || anchorNode.status === 'running')
+            (sig.intent === 'task' || anchorNode.status !== 'completed')
           ) {
             out.push(
               makeEnv(
@@ -2843,6 +3111,22 @@ export const planDecider: Decider<
                     planNodeId: anchorNode.id,
                     nodeStatus: 'failed',
                     deliverySummary: errorText,
+                    plannerProgress: { kind: 'failed', message: errorText },
+                  },
+                },
+                ctx,
+              ),
+            );
+          } else if (!isPlannerAnchor) {
+            out.push(
+              makeEnv(
+                state.id,
+                fSeq++,
+                {
+                  type: 'plan.planner_progress_changed',
+                  payload: {
+                    ...(sig.anchorNodeId !== undefined ? { anchorNodeId: sig.anchorNodeId } : {}),
+                    progress: { kind: 'failed', message: errorText },
                   },
                 },
                 ctx,
@@ -2867,7 +3151,7 @@ export const planDecider: Decider<
         if (hasMissingAnchor) {
           return ok(
             buildFailureEvents('目标锚点节点不存在或已删除', [
-              { field: 'anchorNodeId', reason: '目标锚点节点不存在或已删除' },
+              { field: 'anchorNodeId', code: 'DEPENDENCY_INVALID', reason: '目标锚点节点不存在或已删除' },
             ]),
           );
         }
@@ -2887,6 +3171,48 @@ export const planDecider: Decider<
             .join('；');
           return ok(buildFailureEvents(msg, materialPreIssues));
         }
+
+        const rootNodeForCheck = state.nodes.find((n) => n.kind === 'root');
+        const latestHumanNote = [...state.timeline]
+          .reverse()
+          .find(
+            (entry) =>
+              entry.kind === 'note' &&
+              entry.by === 'human' &&
+              (sig.anchorNodeId
+                ? entry.anchorNodeId === sig.anchorNodeId
+                : !entry.anchorNodeId || entry.anchorNodeId === rootNodeForCheck?.id),
+          );
+        const integrityIssues = validatePlanProposalIntegrity({
+          steps: sig.proposal.steps,
+          nodes: state.nodes,
+          edges: state.edges,
+          scope: state.scope,
+          branchAssist: state.branchAssist,
+          joinAssist: state.joinAssist,
+          topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
+          ...(sig.anchorNodeId !== undefined ? { anchorNodeId: sig.anchorNodeId } : {}),
+          ...(rootNodeForCheck !== undefined ? { rootNodeId: rootNodeForCheck.id } : {}),
+          ...(isPlannerAnchor && anchorNode?.sourceRefs?.nodeIds
+            ? { selectedSourceNodeIds: anchorNode.sourceRefs.nodeIds }
+            : {}),
+          ...(isPlannerAnchor && anchorNode?.resolvedSelectionIntent
+            ? { resolvedSelectionIntent: anchorNode.resolvedSelectionIntent }
+            : {}),
+          ...(isPlannerAnchor && anchorNode?.pendingClarificationId ? { hasPendingClarification: true } : {}),
+          ...(latestHumanNote?.kind === 'note' ? { userPrompt: latestHumanNote.text } : {}),
+        });
+        if (integrityIssues.length > 0) {
+          const formatted = integrityIssues
+            .map((iss) =>
+              iss.stepIndex !== undefined
+                ? `第${iss.stepIndex + 1}步${iss.field ? `（${iss.field}）` : ''}：${iss.reason}`
+                : iss.reason,
+            )
+            .join('；');
+          return ok(buildFailureEvents(formatted, integrityIssues));
+        }
+
         const hasTaskExecutionStep = sig.proposal.steps.some(
           (s) => s.kind !== 'reply' && s.kind !== 'request_human' && s.kind !== 'draft_materials',
         );
@@ -3045,6 +3371,7 @@ export const planDecider: Decider<
           stepIndex: number,
           rawDeps: readonly string[],
           allowRoot: boolean,
+          opts?: { readonly allowSelectedExternal?: boolean },
         ):
           | { readonly ok: true; readonly deps: readonly PlanNodeId[] }
           | {
@@ -3061,21 +3388,59 @@ export const planDecider: Decider<
             }
             const resolved = (tempNodeMap.get(trimmedDep) ?? trimmedDep) as PlanNodeId;
             if (isAnchoredSubNode) {
-              if (resolved !== anchorId && !downstreamNodeIds.has(resolved)) {
+              if (resolved === anchorId) {
+                if (isPlannerAnchor && opts?.allowSelectedExternal) {
+                  return {
+                    ok: false,
+                    ...formatStepFailure(stepIndex, 'dependsOn', '汇合节点不能依赖当前规划任务自身'),
+                  };
+                }
+              } else if (downstreamNodeIds.has(resolved)) {
+                if (opts?.allowSelectedExternal) {
+                  const depNode = cur.nodes.find((n) => n.id === resolved);
+                  if (!depNode || !isValidJoinDependencyNode(depNode)) {
+                    return {
+                      ok: false,
+                      ...formatStepFailure(
+                        stepIndex,
+                        'dependsOn',
+                        depNode?.kind === 'join'
+                          ? '不支持汇合节点直接依赖另一个汇合节点'
+                          : `节点 "${rawDep}" 的类型不可作为汇合执行依赖`,
+                      ),
+                    };
+                  }
+                }
+              } else if (opts?.allowSelectedExternal && isPlannerAnchor && selectedSourceSet.has(resolved)) {
+                const depNode = cur.nodes.find((n) => n.id === resolved);
+                if (!depNode || !canAuthorizeExternalJoinSource(depNode, selectedSourceSet)) {
+                  return {
+                    ok: false,
+                    ...formatStepFailure(
+                      stepIndex,
+                      'dependsOn',
+                      `选中节点 "${rawDep}" 类型或状态不可作为汇合执行依赖`,
+                    ),
+                  };
+                }
+              } else {
                 return {
                   ok: false,
                   ...formatStepFailure(stepIndex, 'dependsOn', `依赖节点 "${rawDep}" 不在当前锚点子树范围内`),
                 };
               }
-            } else if (!cur.nodes.some((n) => n.id === resolved && (allowRoot || n.kind !== 'root'))) {
-              return {
-                ok: false,
-                ...formatStepFailure(
-                  stepIndex,
-                  'dependsOn',
-                  `依赖节点 "${rawDep}" 不存在、尚未创建或不可作为合回/汇合来源`,
-                ),
-              };
+            } else {
+              const depNode = cur.nodes.find((n) => n.id === resolved && (allowRoot || n.kind !== 'root'));
+              if (!depNode || (opts?.allowSelectedExternal && !isValidJoinDependencyNode(depNode))) {
+                return {
+                  ok: false,
+                  ...formatStepFailure(
+                    stepIndex,
+                    'dependsOn',
+                    `依赖节点 "${rawDep}" 不存在、尚未创建或不可作为合回/汇合来源`,
+                  ),
+                };
+              }
             }
             if (!seenDeps.has(resolved)) {
               seenDeps.add(resolved);
@@ -3087,6 +3452,9 @@ export const planDecider: Decider<
           }
           return { ok: true, deps: resolvedDeps };
         };
+
+        let clarificationQuestion: AssistantDecisionQuestion | undefined;
+        let createdTopology = false;
 
         for (const [stepIndex, step] of sig.proposal.steps.entries()) {
           if (step.kind === 'propose_branch') {
@@ -3177,6 +3545,7 @@ export const planDecider: Decider<
             events.push(bEv);
             cur = evolvePlan(cur, bEv);
             downstreamNodeIds.add(cnId);
+            createdTopology = true;
           } else if (step.kind === 'propose_branch_fork') {
             if (cur.branchAssist === 'off') {
               const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
@@ -3385,12 +3754,18 @@ export const planDecider: Decider<
               const f = formatStepFailure(stepIndex, 'kind', '当前已关闭汇合协助（joinAssist=off）');
               return ok(buildFailureEvents(f.message, [f.issue]));
             }
-            const depsRes = resolveDeps(stepIndex, step.dependsOn, false);
+            const depsRes = resolveDeps(stepIndex, step.dependsOn, false, {
+              allowSelectedExternal: isPlannerAnchor,
+            });
             if (!depsRes.ok) {
               return ok(buildFailureEvents(depsRes.message, [depsRes.issue]));
             }
             const jId = ctx.newId('plan_node');
-            const isDraft = cur.joinAssist !== 'auto';
+            const tempRes = registerTempId(stepIndex, step.tempId, jId);
+            if (!tempRes.ok) {
+              return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
+            }
+            const isDraft = isPlannerAnchor ? true : cur.joinAssist !== 'auto';
             const node: PlanNode = {
               id: jId,
               kind: 'join',
@@ -3420,6 +3795,8 @@ export const planDecider: Decider<
             );
             events.push(jEv);
             cur = evolvePlan(cur, jEv);
+            downstreamNodeIds.add(jId);
+            createdTopology = true;
           } else if (step.kind === 'spawn_work') {
             if (isAnchoredSubNode) {
               const f = formatStepFailure(
@@ -3477,12 +3854,13 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(waitRes.message, [waitRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
+            const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
               kind: 'wait',
               title: step.wait.label,
-              draft: false,
-              status: 'waiting',
+              draft: isDraft,
+              status: isDraft ? 'draft' : 'waiting',
               waitArm: step.wait,
               blocks: [],
             };
@@ -3491,13 +3869,14 @@ export const planDecider: Decider<
               seq++,
               {
                 type: 'plan.branch_added',
-                payload: buildAddedBranchPayload(node, waitRes.nodeId, 'wait', false),
+                payload: buildAddedBranchPayload(node, waitRes.nodeId, 'wait', isDraft),
               },
               ctx,
             );
             events.push(wEv);
             cur = evolvePlan(cur, wEv);
             downstreamNodeIds.add(cnId);
+            createdTopology = true;
           } else if (step.kind === 'propose_patch_node') {
             if (isAnchoredSubNode) {
               const f = formatStepFailure(stepIndex, 'kind', '节点会话禁止改删既有节点');
@@ -3792,6 +4171,15 @@ export const planDecider: Decider<
             events.push(tEv);
             cur = evolvePlan(cur, tEv);
           } else if (step.kind === 'request_human') {
+            const q: AssistantDecisionQuestion | undefined =
+              step.questions && step.questions.length > 0
+                ? step.questions[0]
+                : step.options && step.options.length > 0
+                  ? { id: ctx.newId('event'), title: step.prompt, options: step.options }
+                  : undefined;
+            if (q) {
+              clarificationQuestion = q;
+            }
             const tEv = makeEnv(
               cur.id,
               seq++,
@@ -3804,6 +4192,11 @@ export const planDecider: Decider<
                     text: step.prompt,
                     by: 'assistant',
                     ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
+                    ...(step.questions && step.questions.length > 0
+                      ? { questions: step.questions }
+                      : q
+                        ? { questions: [q] }
+                        : {}),
                     ...(step.options && step.options.length > 0 ? { decisionOptions: step.options } : {}),
                     ...(step.questions && step.questions.length > 0
                       ? { decisionQuestions: step.questions }
@@ -3845,23 +4238,76 @@ export const planDecider: Decider<
           isPlannerAnchor &&
           anchorNode &&
           !isMaterialFlow &&
-          (sig.intent === 'task' || anchorNode.status === 'running' || hasTaskExecutionStep)
+          (sig.intent === 'task' || anchorNode.status !== 'completed' || hasTaskExecutionStep)
         ) {
-          const doneEv = makeEnv(
-            cur.id,
-            seq++,
-            {
-              type: 'plan.node_synced',
-              payload: {
-                planNodeId: anchorNode.id,
-                nodeStatus: 'completed',
-                deliverySummary: sig.proposal.summary,
+          if (clarificationQuestion && !createdTopology) {
+            const clarifyEv = makeEnv(
+              cur.id,
+              seq++,
+              {
+                type: 'plan.node_synced',
+                payload: {
+                  planNodeId: anchorNode.id,
+                  nodeStatus: 'awaiting_approval',
+                  deliverySummary: clarificationQuestion.title,
+                  pendingClarificationId: clarificationQuestion.id,
+                  plannerProgress: { kind: 'clarifying', question: clarificationQuestion },
+                },
               },
-            },
-            ctx,
-          );
-          events.push(doneEv);
-          cur = evolvePlan(cur, doneEv);
+              ctx,
+            );
+            events.push(clarifyEv);
+            cur = evolvePlan(cur, clarifyEv);
+          } else {
+            const doneEv = makeEnv(
+              cur.id,
+              seq++,
+              {
+                type: 'plan.node_synced',
+                payload: {
+                  planNodeId: anchorNode.id,
+                  nodeStatus: 'completed',
+                  deliverySummary: sig.proposal.summary,
+                  plannerProgress: { kind: 'succeeded' },
+                },
+              },
+              ctx,
+            );
+            events.push(doneEv);
+            cur = evolvePlan(cur, doneEv);
+          }
+        } else if (!isPlannerAnchor && !isMaterialFlow) {
+          if (clarificationQuestion && !createdTopology) {
+            const clarifyEv = makeEnv(
+              cur.id,
+              seq++,
+              {
+                type: 'plan.planner_progress_changed',
+                payload: {
+                  ...(sig.anchorNodeId !== undefined ? { anchorNodeId: sig.anchorNodeId } : {}),
+                  progress: { kind: 'clarifying', question: clarificationQuestion },
+                },
+              },
+              ctx,
+            );
+            events.push(clarifyEv);
+            cur = evolvePlan(cur, clarifyEv);
+          } else if (hasTaskExecutionStep) {
+            const okEv = makeEnv(
+              cur.id,
+              seq++,
+              {
+                type: 'plan.planner_progress_changed',
+                payload: {
+                  ...(sig.anchorNodeId !== undefined ? { anchorNodeId: sig.anchorNodeId } : {}),
+                  progress: { kind: 'succeeded' },
+                },
+              },
+              ctx,
+            );
+            events.push(okEv);
+            cur = evolvePlan(cur, okEv);
+          }
         }
         return ok(events);
       }
@@ -3891,25 +4337,47 @@ export const planDecider: Decider<
 
       case 'host.recovered': {
         const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+        let cur = state;
         let seq = state.lastSeq + 1;
         for (const n of state.nodes) {
           if ((n.kind === 'land' || n.kind === 'branch_merge') && n.status === 'running') {
-            events.push(
-              makeEnv(
-                state.id,
-                seq++,
-                {
-                  type: 'plan.land_failed',
-                  payload: {
-                    planNodeId: n.id,
-                    errorCode: 'NODE_INTERRUPTED',
-                    errorMessage: '合入目标分支被服务端重启中断，请重新确认并合入',
-                  },
+            const ev = makeEnv(
+              state.id,
+              seq++,
+              {
+                type: 'plan.land_failed',
+                payload: {
+                  planNodeId: n.id,
+                  errorCode: 'NODE_INTERRUPTED',
+                  errorMessage: '合入目标分支被服务端重启中断，请重新确认并合入',
                 },
-                ctx,
-              ),
+              },
+              ctx,
             );
+            events.push(ev);
+            cur = evolvePlan(cur, ev);
           }
+        }
+        if (cur.status !== 'done' && cur.status !== 'cancelled') {
+          const completedIds = new Set<PlanNodeId>(
+            cur.nodes.filter((n) => n.status === 'completed').map((n) => n.id),
+          );
+          const excludeAlreadyDispatched = new Set<PlanNodeId>(
+            cur.nodes
+              .filter(
+                (n) =>
+                  n.dispatchKey !== undefined ||
+                  (n.kind === 'work' && n.workId !== undefined) ||
+                  (n.kind === 'run' && n.runId !== undefined) ||
+                  (n.kind === 'branch_fork' && n.leaseId !== undefined),
+              )
+              .map((n) => n.id),
+          );
+          const cascade = buildReadyCascadeEvents(cur, ctx, seq, {
+            initialCompletedIds: completedIds,
+            excludeWorkNodeIds: excludeAlreadyDispatched,
+          });
+          events.push(...cascade);
         }
         return ok(events);
       }
@@ -3922,113 +4390,6 @@ export const planDecider: Decider<
     const ev = { type: envelope.type, payload: envelope.payload } as PlanEvent;
     const effects: PlanEffect[] = [];
 
-    const buildSpawnWorkEffect = (node: Extract<PlanNode, { kind: 'work' }>): PlanEffect => {
-      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-      const nodeId = node.nodeId ?? stateAfter.defaultNodeId;
-      return {
-        kind: 'spawn_work',
-        planId: stateAfter.id,
-        planNodeId: node.id,
-        title: node.title,
-        goal: node.goal ?? node.title,
-        source: node.inlineFlow
-          ? { kind: 'inline', profile: node.inlineFlow.profile }
-          : node.flowId
-            ? { kind: 'template', flowId: node.flowId, version: '1', profile: 'lite' }
-            : { kind: 'inline', profile: 'linear' },
-        ...(node.inlineFlow ? { inlineFlow: node.inlineFlow } : {}),
-        ...(node.flowId !== undefined ? { flowId: node.flowId } : {}),
-        ...(node.executionMode !== undefined ? { executionMode: node.executionMode } : {}),
-        agentId: node.agentId ?? asAgentId('developer'),
-        ...(node.includeGate !== undefined ? { includeGate: node.includeGate } : {}),
-        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-        ...(nodeId !== undefined ? { nodeId } : {}),
-        canvasIsolation: stateAfter.canvasIsolation,
-      };
-    };
-
-    const buildSpawnRunEffect = (node: Extract<PlanNode, { kind: 'run' }>): PlanEffect => {
-      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-      return {
-        kind: 'spawn_run',
-        planId: stateAfter.id,
-        planNodeId: node.id,
-        title: node.title,
-        goal: node.goal ?? node.title,
-        ...(node.agentId !== undefined ? { agentId: node.agentId } : {}),
-        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-        ...(node.initialImages && node.initialImages.length > 0 ? { images: node.initialImages } : {}),
-      };
-    };
-
-    const buildBranchForkEffect = (node: Extract<PlanNode, { kind: 'branch_fork' }>): PlanEffect => {
-      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-      return {
-        kind: 'execute_branch_fork',
-        planId: stateAfter.id,
-        planNodeId: node.id,
-        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-        ...(node.branchName !== undefined ? { branchName: node.branchName } : {}),
-        ...(node.baseBranch !== undefined ? { baseBranch: node.baseBranch } : {}),
-      };
-    };
-
-    const buildPreflightMergeEffect = (node: Extract<PlanNode, { kind: 'branch_merge' }>): PlanEffect => {
-      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-      return {
-        kind: 'preflight_branch_merge',
-        planId: stateAfter.id,
-        planNodeId: node.id,
-        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-        ...(node.targetBranch !== undefined ? { targetBranch: node.targetBranch } : {}),
-      };
-    };
-
-    const buildExecuteMergeEffect = (
-      node: Extract<PlanNode, { kind: 'branch_merge' }>,
-      opts?: {
-        readonly approved?: boolean;
-        readonly style?: 'merge' | 'squash' | 'ff_only';
-        readonly targetBranch?: string;
-        readonly releaseAfter?: boolean;
-      },
-    ): PlanEffect => {
-      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-      const targetBranch = opts?.targetBranch ?? node.targetBranch;
-      return {
-        kind: 'execute_branch_merge',
-        planId: stateAfter.id,
-        planNodeId: node.id,
-        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-        ...(targetBranch !== undefined ? { targetBranch } : {}),
-        style: opts?.style ?? node.landingStyle ?? 'squash',
-        releaseAfter: opts?.releaseAfter ?? node.releaseAfter ?? true,
-        ...(opts?.approved !== undefined ? { approved: opts.approved } : {}),
-      };
-    };
-
-    const buildLockAcquireEffect = (node: Extract<PlanNode, { kind: 'lock_acquire' }>): PlanEffect => {
-      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-      return {
-        kind: 'execute_lock_acquire',
-        planId: stateAfter.id,
-        planNodeId: node.id,
-        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-        lockIds: node.lockIds,
-      };
-    };
-
-    const buildLockReleaseEffect = (node: Extract<PlanNode, { kind: 'lock_release' }>): PlanEffect => {
-      const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-      return {
-        kind: 'execute_lock_release',
-        planId: stateAfter.id,
-        planNodeId: node.id,
-        ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-        ...(node.lockIds !== undefined ? { lockIds: node.lockIds } : {}),
-      };
-    };
-
     if (ev.type === 'plan.branch_confirmed') {
       const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
       if (
@@ -4037,15 +4398,15 @@ export const planDecider: Decider<
         areUpstreamParentsReady(stateAfter, node.id)
       ) {
         if (node.kind === 'work' && !node.workId) {
-          effects.push(buildSpawnWorkEffect(node));
+          effects.push(buildSpawnWorkEffectForNode(stateAfter, node));
         } else if (node.kind === 'run' && !node.runId) {
-          effects.push(buildSpawnRunEffect(node));
+          effects.push(buildSpawnRunEffectForNode(stateAfter, node));
         } else if (node.kind === 'branch_fork' && !node.leaseId) {
-          effects.push(buildBranchForkEffect(node));
+          effects.push(buildBranchForkEffectForNode(stateAfter, node));
         } else if (node.kind === 'lock_acquire') {
-          effects.push(buildLockAcquireEffect(node));
+          effects.push(buildLockAcquireEffectForNode(stateAfter, node));
         } else if (node.kind === 'lock_release') {
-          effects.push(buildLockReleaseEffect(node));
+          effects.push(buildLockReleaseEffectForNode(stateAfter, node));
         }
       }
     } else if (ev.type === 'plan.node_ready') {
@@ -4057,17 +4418,17 @@ export const planDecider: Decider<
         areUpstreamParentsReady(stateAfter, node.id)
       ) {
         if (node.kind === 'work' && !node.workId) {
-          effects.push(buildSpawnWorkEffect(node));
+          effects.push(buildSpawnWorkEffectForNode(stateAfter, node));
         } else if (node.kind === 'run' && !node.runId) {
-          effects.push(buildSpawnRunEffect(node));
+          effects.push(buildSpawnRunEffectForNode(stateAfter, node));
         } else if (node.kind === 'branch_fork' && !node.leaseId) {
-          effects.push(buildBranchForkEffect(node));
+          effects.push(buildBranchForkEffectForNode(stateAfter, node));
         } else if (node.kind === 'branch_merge') {
-          effects.push(buildExecuteMergeEffect(node));
+          effects.push(buildExecuteMergeEffectForNode(stateAfter, node));
         } else if (node.kind === 'lock_acquire') {
-          effects.push(buildLockAcquireEffect(node));
+          effects.push(buildLockAcquireEffectForNode(stateAfter, node));
         } else if (node.kind === 'lock_release') {
-          effects.push(buildLockReleaseEffect(node));
+          effects.push(buildLockReleaseEffectForNode(stateAfter, node));
         }
       }
     } else if (ev.type === 'plan.node_synced') {
@@ -4096,7 +4457,7 @@ export const planDecider: Decider<
           ...(node.targetBranch !== undefined ? { targetBranch: node.targetBranch } : {}),
         });
       } else if (node && node.kind === 'branch_merge' && !node.draft) {
-        effects.push(buildPreflightMergeEffect(node));
+        effects.push(buildPreflightMergeEffectForNode(stateAfter, node));
       }
     } else if (ev.type === 'plan.land_approved') {
       const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
@@ -4113,7 +4474,7 @@ export const planDecider: Decider<
         });
       } else if (node && node.kind === 'branch_merge') {
         effects.push(
-          buildExecuteMergeEffect(node, {
+          buildExecuteMergeEffectForNode(stateAfter, node, {
             approved: true,
             style: ev.payload.style,
             ...(ev.payload.targetBranch !== undefined ? { targetBranch: ev.payload.targetBranch } : {}),
@@ -4129,15 +4490,15 @@ export const planDecider: Decider<
         areUpstreamParentsReady(stateAfter, node.id)
       ) {
         if (node.kind === 'work') {
-          effects.push(buildSpawnWorkEffect(node));
+          effects.push(buildSpawnWorkEffectForNode(stateAfter, node));
         } else if (node.kind === 'run') {
-          effects.push(buildSpawnRunEffect(node));
+          effects.push(buildSpawnRunEffectForNode(stateAfter, node));
         } else if (node.kind === 'branch_fork') {
-          effects.push(buildBranchForkEffect(node));
+          effects.push(buildBranchForkEffectForNode(stateAfter, node));
         } else if (node.kind === 'lock_acquire') {
-          effects.push(buildLockAcquireEffect(node));
+          effects.push(buildLockAcquireEffectForNode(stateAfter, node));
         } else if (node.kind === 'lock_release') {
-          effects.push(buildLockReleaseEffect(node));
+          effects.push(buildLockReleaseEffectForNode(stateAfter, node));
         }
       }
       if (node.kind === 'wait' && node.waitArm.wakeAtMs !== undefined) {
@@ -4187,7 +4548,7 @@ export const planDecider: Decider<
         !isBlockedByUnfedWait(stateAfter, newNode.id) &&
         areUpstreamParentsReady(stateAfter, newNode.id)
       ) {
-        effects.push(buildSpawnWorkEffect(newNode));
+        effects.push(buildSpawnWorkEffectForNode(stateAfter, newNode));
       }
     } else if (
       ev.type === 'plan.timeline_appended' &&
@@ -4245,14 +4606,27 @@ export const planDecider: Decider<
         !n.released &&
         (n.status === 'running' || n.status === 'waiting')
       ) {
-        const wsId = n.workspaceId ?? state.defaultWorkspaceId;
-        effects.push({
-          kind: 'execute_lock_acquire',
-          planId: state.id,
-          planNodeId: n.id,
-          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-          lockIds: n.lockIds,
-        });
+        effects.push(buildLockAcquireEffectForNode(state, n));
+      } else if (!n.draft && !isBlockedByUnfedWait(state, n.id) && areUpstreamParentsReady(state, n.id)) {
+        if (
+          n.kind === 'work' &&
+          !n.workId &&
+          (n.status === 'running' || (n.status === 'pending' && n.dispatchKey !== undefined))
+        ) {
+          effects.push(buildSpawnWorkEffectForNode(state, n));
+        } else if (
+          n.kind === 'run' &&
+          !n.runId &&
+          (n.status === 'running' || (n.status === 'pending' && n.dispatchKey !== undefined))
+        ) {
+          effects.push(buildSpawnRunEffectForNode(state, n));
+        } else if (
+          n.kind === 'branch_fork' &&
+          !n.leaseId &&
+          (n.status === 'running' || (n.status === 'pending' && n.dispatchKey !== undefined))
+        ) {
+          effects.push(buildBranchForkEffectForNode(state, n));
+        }
       }
     }
     return effects;

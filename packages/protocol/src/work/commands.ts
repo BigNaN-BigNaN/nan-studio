@@ -14,6 +14,7 @@ export type WorkCommand =
       readonly source: FlowSource;
       readonly workspaceId?: WorkspaceId;
       readonly input?: Readonly<Record<string, JsonValue>>;
+      readonly dispatchKey?: string;
     }
   | {
       readonly type: 'work.start';

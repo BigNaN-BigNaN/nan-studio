@@ -74,6 +74,7 @@ import type {
   PlanId,
   PlanNode,
   PlanNodeId,
+  PlanNodeStatus,
   PlanProposal,
   PlanSource,
   PlanState,
@@ -87,6 +88,7 @@ import type {
   RunOrigin,
   RunState,
   RunSummary,
+  SelectionDecision,
   StreamFrame,
   StreamId,
   StudioClient,
@@ -114,6 +116,7 @@ import {
   asNodeId,
   asRequestId,
   asRunId,
+  canBeSelectedJoinDependency,
   computeWorkStepProgress,
   err,
   formatWorkspaceBranchName,
@@ -149,6 +152,7 @@ import {
 } from './plan-branch-scope.js';
 import type {
   AssistantFormalTurnSpec,
+  AssistantSelectedNodeItem,
   AssistantSourceMaterialItem,
   AssistantSourceNodeItem,
   LandingCommitContext,
@@ -279,6 +283,7 @@ export class AggregateHost {
   private readonly assistantTurnWaiters = new Map<TurnId, (outcome: TurnOutcome) => void>();
   private readonly assistantPlannerAbortControllers = new Map<RunId, AbortController>();
   private readonly assistantResetPromises = new Map<PlanId, Promise<void>>();
+  private readonly dispatchedPlanEffects = new Set<string>();
   private readonly targetBranchMergeQueues = new Map<string, Promise<void>>();
   private readonly planLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
   private readonly queuedAutoMergeLeaseIds = new Set<LeaseId>();
@@ -2965,6 +2970,40 @@ export class AggregateHost {
   private async executePlanEffect(eff: PlanEffect): Promise<void> {
     switch (eff.kind) {
       case 'spawn_work': {
+        const planMb = this.getOrCreatePlanMailbox(eff.planId);
+        const planStateBefore = planMb.getState();
+        const existingNode = planStateBefore.nodes.find((n) => n.id === eff.planNodeId);
+        const existingLinkedWork =
+          existingNode?.kind === 'work' && existingNode.workId
+            ? this.workMailboxes.get(existingNode.workId)?.getState()
+            : undefined;
+        const existingByDispatch =
+          eff.dispatchKey !== undefined
+            ? [...this.workMailboxes.values()]
+                .map((m) => m.getState())
+                .find((ws) => ws.lastSeq > 0 && ws.dispatchKey === eff.dispatchKey)
+            : undefined;
+        const matchedWork = existingLinkedWork ?? existingByDispatch;
+        if (matchedWork && matchedWork.lastSeq > 0) {
+          this.planWorkLinks.set(matchedWork.id, { planId: eff.planId, planNodeId: eff.planNodeId });
+          if (matchedWork.status === 'draft') {
+            await this.dispatch({ type: 'work.start', workId: matchedWork.id });
+          }
+          await planMb.enqueueSignal({
+            type: 'work.linked_status',
+            planNodeId: eff.planNodeId,
+            workId: matchedWork.id,
+            workStatus: this.workMailboxes.get(matchedWork.id)?.getState().status ?? matchedWork.status,
+          });
+          return;
+        }
+        const dispatchGuardKey = eff.dispatchKey
+          ? `work:${eff.planId}:${eff.planNodeId}:${eff.dispatchKey}`
+          : undefined;
+        if (dispatchGuardKey) {
+          if (this.dispatchedPlanEffects.has(dispatchGuardKey)) return;
+          this.dispatchedPlanEffects.add(dispatchGuardKey);
+        }
         const workId = this.ports.ids.next('work');
         const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         const cEnv = this.ports.compileEnv.getCompileEnv(resolvedSpawnWsId);
@@ -3080,6 +3119,7 @@ export class AggregateHost {
               ? { kind: 'template', ref: eff.flowId! }
               : { kind: 'linear', steps },
           ...(useTemplate || eff.inlineFlow ? { input: { goal: branchTaskPrompt } } : {}),
+          ...(eff.dispatchKey !== undefined ? { dispatchKey: eff.dispatchKey } : {}),
         };
         if (eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId)) {
           this.planWorkLinks.set(workId, { planId: eff.planId, planNodeId: eff.planNodeId });
@@ -3131,6 +3171,61 @@ export class AggregateHost {
       case 'spawn_run': {
         const planMb = this.getOrCreatePlanMailbox(eff.planId);
         const planState = planMb.getState();
+        const existingNode = planState.nodes.find((n) => n.id === eff.planNodeId);
+        const existingLinkedRun =
+          existingNode?.kind === 'run' && existingNode.runId
+            ? this.runMailboxes.get(existingNode.runId)?.getState()
+            : undefined;
+        const existingByDispatch =
+          eff.dispatchKey !== undefined
+            ? [...this.runMailboxes.values()]
+                .map((m) => m.getState())
+                .find((rs) => rs.lastSeq > 0 && rs.dispatchKey === eff.dispatchKey)
+            : undefined;
+        const matchedRun = existingLinkedRun ?? existingByDispatch;
+        if (matchedRun && matchedRun.lastSeq > 0) {
+          this.planRunLinks.set(matchedRun.id, { planId: eff.planId, planNodeId: eff.planNodeId });
+          if (matchedRun.turns.length === 0 && matchedRun.status !== 'closed') {
+            const upstreamCtx = await this.planContext(planState, eff.planNodeId, eff.goal);
+            const finalPrompt = upstreamCtx ? `${upstreamCtx}\n\n---\n${eff.goal}` : eff.goal;
+            await this.dispatch({
+              type: 'run.send',
+              runId: matchedRun.id,
+              text: finalPrompt,
+              ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
+            });
+          }
+          const latestRun = this.runMailboxes.get(matchedRun.id)?.getState() ?? matchedRun;
+          const lastTurn = latestRun.turns.at(-1);
+          const derivedStatus: PlanNodeStatus =
+            latestRun.status === 'closed'
+              ? 'cancelled'
+              : latestRun.activeTurnId
+                ? 'running'
+                : lastTurn?.status === 'failed'
+                  ? 'failed'
+                  : lastTurn?.status === 'aborted'
+                    ? 'cancelled'
+                    : lastTurn?.status === 'completed'
+                      ? 'completed'
+                      : 'running';
+          await planMb.enqueueSignal({
+            type: 'run.linked_status',
+            planNodeId: eff.planNodeId,
+            runId: latestRun.id,
+            nodeStatus: derivedStatus,
+            ...(lastTurn?.summary ? { deliverySummary: lastTurn.summary } : {}),
+            turnCount: latestRun.turns.length,
+          });
+          return;
+        }
+        const dispatchGuardKey = eff.dispatchKey
+          ? `run:${eff.planId}:${eff.planNodeId}:${eff.dispatchKey}`
+          : undefined;
+        if (dispatchGuardKey) {
+          if (this.dispatchedPlanEffects.has(dispatchGuardKey)) return;
+          this.dispatchedPlanEffects.add(dispatchGuardKey);
+        }
         const resolvedWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         if (!resolvedWsId) {
           await planMb.enqueueSignal({
@@ -3182,6 +3277,7 @@ export class AggregateHost {
           planId: eff.planId,
           planNodeId: eff.planNodeId,
           ...(inherited ? { leaseId: inherited.leaseId } : {}),
+          ...(eff.dispatchKey !== undefined ? { dispatchKey: eff.dispatchKey } : {}),
         });
         if (!createRes.ok) {
           this.planRunLinks.delete(runId);
@@ -3893,7 +3989,97 @@ export class AggregateHost {
             ? activePlanLease?.mount?.effectiveCwd
             : undefined) ??
           scopedCwd;
+        const activeLeasesMap = this.getActiveLeasesMap();
+        const selectedNodes: AssistantSelectedNodeItem[] | undefined =
+          anchorNodeFound?.kind === 'planner' &&
+          anchorNodeFound.sourceRefs &&
+          anchorNodeFound.sourceRefs.nodeIds.length > 0
+            ? [...new Set(anchorNodeFound.sourceRefs.nodeIds)].map((selId) => {
+                const sn = state.nodes.find((n) => n.id === selId);
+                if (!sn) {
+                  return {
+                    id: selId,
+                    kind: 'missing',
+                    title: selId,
+                    status: 'missing',
+                    draft: false,
+                    dependencyAllowed: false,
+                    dependencyBlockedReason: '节点不存在或已删除',
+                  };
+                }
+                const dependencyAllowed = canBeSelectedJoinDependency(sn);
+                const dependencyBlockedReason = !dependencyAllowed
+                  ? sn.status === 'archived'
+                    ? '节点已归档，不可作为执行依赖'
+                    : sn.status === 'superseded'
+                      ? '节点已被替代，不可作为执行依赖'
+                      : '该节点类型不可作为汇合执行依赖'
+                  : undefined;
+                const branchLease =
+                  sn.kind === 'branch_fork' || sn.kind === 'branch_merge'
+                    ? undefined
+                    : resolveInheritedBranchLease(state, sn.id, activeLeasesMap, false);
+                const branchName = sn.kind === 'branch_fork' ? sn.branchName : branchLease?.branchName;
+                const targetBranch =
+                  sn.kind === 'branch_fork' || sn.kind === 'branch_merge'
+                    ? sn.targetBranch
+                    : branchLease?.targetBranch;
+                let rawSummary =
+                  sn.kind === 'wait'
+                    ? sn.waitArm.fedNote?.trim() || sn.waitArm.reason
+                    : sn.deliverySummary?.trim();
+                if (!rawSummary && sn.kind === 'work' && sn.workId) {
+                  const ws = this.workMailboxes.get(sn.workId)?.getState();
+                  if (ws) {
+                    const completedOutputs = ws.plan.nodes
+                      .map((fn) => {
+                        const ns = ws.nodes[fn.id];
+                        return ns?.status === 'completed' && ns.output?.summary?.trim()
+                          ? `${fn.name}: ${ns.output.summary.trim()}`
+                          : undefined;
+                      })
+                      .filter((x): x is string => x !== undefined);
+                    if (completedOutputs.length > 0) {
+                      rawSummary = completedOutputs.join(' | ');
+                    }
+                  }
+                }
+                const clippedSummary =
+                  rawSummary && rawSummary.length > 600 ? `${rawSummary.slice(0, 600)}…` : rawSummary;
+                return {
+                  id: sn.id,
+                  kind: sn.kind,
+                  title: sn.title,
+                  status: sn.status,
+                  draft: sn.draft,
+                  ...(sn.mergeStatus !== undefined ? { mergeStatus: sn.mergeStatus } : {}),
+                  ...(branchName ? { branchName } : {}),
+                  ...(targetBranch ? { targetBranch } : {}),
+                  ...(sn.goal !== undefined ? { goal: sn.goal } : {}),
+                  ...(clippedSummary ? { deliverySummary: clippedSummary } : {}),
+                  ...(sn.artifactRefs && sn.artifactRefs.length > 0 ? { artifactRefs: sn.artifactRefs } : {}),
+                  dependencyAllowed,
+                  ...(dependencyBlockedReason ? { dependencyBlockedReason } : {}),
+                };
+              })
+            : undefined;
+        const selectedMaterialCount =
+          anchorNodeFound?.kind === 'planner'
+            ? (anchorNodeFound.sourceRefs?.materialIds.length ?? 0)
+            : undefined;
+        const latestHumanDecisionEntry = [...state.timeline]
+          .reverse()
+          .find(
+            (e) =>
+              e.kind === 'note' &&
+              e.by === 'human' &&
+              e.selectionDecision !== undefined &&
+              (eff.anchorNodeId ? e.anchorNodeId === eff.anchorNodeId : !e.anchorNodeId),
+          );
+        const latestHumanSelectionDecision: SelectionDecision | undefined =
+          latestHumanDecisionEntry?.kind === 'note' ? latestHumanDecisionEntry.selectionDecision : undefined;
         const targetAssistantRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, rootNodeId);
+        const plannerRoundId = String(state.lastSeq);
         const existingAssistantRun = this.getOrCreateRunMailbox(targetAssistantRunId).getState();
         const isContinuation = existingAssistantRun.lastSeq > 0 && Boolean(existingAssistantRun.sessionId);
         const activePendingMaterialBatch = state.pendingMaterialDrafts?.find(
@@ -3935,7 +4121,7 @@ export class AggregateHost {
         const ac = new AbortController();
         this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.abort();
         this.assistantPlannerAbortControllers.set(targetAssistantRunId, ac);
-        let res: Awaited<ReturnType<NonNullable<typeof this.ports.assistantPlanner>['propose']>>;
+        let res: Awaited<ReturnType<NonNullable<StudioEnginePorts['assistantPlanner']>['propose']>>;
         try {
           res = await this.ports.assistantPlanner.propose(
             {
@@ -3954,6 +4140,15 @@ export class AggregateHost {
               hasDraftNodes: state.nodes.some((n) => n.draft),
               hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
               nodesSummary,
+              ...(selectedNodes ? { selectedNodes } : {}),
+              ...(selectedMaterialCount !== undefined ? { selectedMaterialCount } : {}),
+              ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.resolvedSelectionIntent
+                ? { resolvedSelectionIntent: anchorNodeFound.resolvedSelectionIntent }
+                : {}),
+              ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.pendingClarificationId
+                ? { hasPendingClarification: true }
+                : {}),
+              ...(latestHumanSelectionDecision ? { selectionDecision: latestHumanSelectionDecision } : {}),
               ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
               ...(anchorNode ? { anchorNode } : {}),
               ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
@@ -3974,6 +4169,15 @@ export class AggregateHost {
                 canvasIsolation: state.canvasIsolation,
                 leaseMounted,
                 ...(anchorNode ? { anchorNode } : {}),
+              },
+              onProgress: async (progress) => {
+                if (ac.signal.aborted) return;
+                await mb.enqueueSignal({
+                  type: 'planner.progress',
+                  ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
+                  roundId: plannerRoundId,
+                  progress,
+                });
               },
               executeFormalTurn: (spec, sig) =>
                 this.executeAssistantOrchestratorTurn(eff.planId, spec, sig, eff.anchorNodeId, rootNodeId),
@@ -5633,6 +5837,58 @@ export class AggregateHost {
             }
           }
           if (st.status !== 'done' && st.status !== 'cancelled') {
+            for (const n of st.nodes) {
+              if (n.kind === 'work' && n.workId) {
+                const ws = this.workMailboxes.get(n.workId)?.getState();
+                if (ws && ws.lastSeq > 0 && ws.status !== 'draft') {
+                  const expectedStatus: PlanNodeStatus =
+                    ws.status === 'completed'
+                      ? 'completed'
+                      : ws.status === 'failed'
+                        ? 'failed'
+                        : ws.status === 'cancelled'
+                          ? 'cancelled'
+                          : ws.status === 'awaiting_approval'
+                            ? 'awaiting_approval'
+                            : 'running';
+                  if (n.status !== expectedStatus) {
+                    await mb.enqueueSignal({
+                      type: 'work.linked_status',
+                      planNodeId: n.id,
+                      workId: ws.id,
+                      workStatus: ws.status,
+                    });
+                  }
+                }
+              } else if (n.kind === 'run' && n.runId) {
+                const rs = this.runMailboxes.get(n.runId)?.getState();
+                if (rs && rs.lastSeq > 0) {
+                  const lastTurn = rs.turns.at(-1);
+                  const expectedStatus: PlanNodeStatus =
+                    rs.status === 'closed'
+                      ? 'cancelled'
+                      : rs.activeTurnId
+                        ? 'running'
+                        : lastTurn?.status === 'failed'
+                          ? 'failed'
+                          : lastTurn?.status === 'aborted'
+                            ? 'cancelled'
+                            : lastTurn?.status === 'completed'
+                              ? 'completed'
+                              : n.status;
+                  if (n.status !== expectedStatus) {
+                    await mb.enqueueSignal({
+                      type: 'run.linked_status',
+                      planNodeId: n.id,
+                      runId: rs.id,
+                      nodeStatus: expectedStatus,
+                      ...(lastTurn?.summary ? { deliverySummary: lastTurn.summary } : {}),
+                      turnCount: rs.turns.length,
+                    });
+                  }
+                }
+              }
+            }
             await mb.enqueueSignalFront({ type: 'host.recovered' });
             const recoveredPlan = mb.getState();
             // PLAN-C09: Reconcile explicit lock_acquire nodes against surviving downstream paths on restart

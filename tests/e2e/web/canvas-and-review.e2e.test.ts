@@ -1728,3 +1728,118 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens flow modal with highlight and
     client.dispose();
   }
 }, 25000);
+
+it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges, and dependency locate drawer', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const repoDir = await sb.createGitRepo('repo-join-vis');
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    const workspaceId = asWorkspaceId('ws-join-vis');
+    const wsRes = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          { id: workspaceId, title: '多节点汇合可视化', rootPath: repoDir, isolation: 'worktree' },
+        ],
+      }),
+      snap.value.workspacesEtag,
+    );
+    expect(wsRes.ok).toBe(true);
+
+    const planId = asPlanId('plan-join-vis');
+    const pRes = await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId },
+      title: '多节点汇合可视化验收',
+      goal: '验证汇合进度与连线区分',
+    });
+    expect(pRes.ok).toBe(true);
+
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '上游节点甲',
+      draft: true,
+    });
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '上游节点乙',
+      draft: true,
+    });
+    const p1 = await client.getPlan(planId);
+    expect(p1.ok).toBe(true);
+    if (!p1.ok) return;
+    const wA = p1.value.nodes.find((n) => n.title === '上游节点甲')!;
+    const wB = p1.value.nodes.find((n) => n.title === '上游节点乙')!;
+
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'planner',
+      title: '多选规划',
+      detached: true,
+      sourceRefs: { nodeIds: [wA.id, wB.id] },
+      draft: true,
+    });
+    await client.dispatch({
+      type: 'plan.join_add',
+      planId,
+      title: '汇合节点',
+      dependsOn: [wA.id, wB.id],
+      draft: false,
+    });
+
+    const p2 = await client.getPlan(planId);
+    expect(p2.ok).toBe(true);
+    if (!p2.ok) return;
+    const joinNode = p2.value.nodes.find((n) => n.kind === 'join')!;
+
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+
+    const joinCard = page.getByTestId(`plan-node-${joinNode.id}`);
+    await joinCard.waitFor({ state: 'visible' });
+    expect(await page.getByTestId(`join-block-badge-${joinNode.id}`).textContent()).toContain('等待上游');
+    expect(await page.getByTestId(`join-progress-${joinNode.id}`).textContent()).toContain('已完成 0/2');
+    expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBeGreaterThanOrEqual(2);
+    expect(await page.locator('[data-edge-kind="join"]').count()).toBeGreaterThanOrEqual(2);
+
+    await joinCard.dblclick();
+    const joinDrawer = page.getByTestId('drawer-join-panel');
+    await joinDrawer.waitFor({ state: 'visible' });
+    expect(await joinDrawer.getByTestId('drawer-join-details').textContent()).toContain('已完成 0/2');
+    await joinDrawer.getByTestId(`join-dep-row-${wA.id}`).waitFor({ state: 'visible' });
+    await joinDrawer.getByTestId(`join-dep-row-${wB.id}`).waitFor({ state: 'visible' });
+
+    await joinDrawer.getByTestId(`join-locate-dep-${wA.id}`).click();
+    await joinDrawer.waitFor({ state: 'hidden' });
+    const locatedNode = page.locator(`[data-testid="plan-node-${wA.id}"].selected`);
+    await locatedNode.waitFor({ state: 'visible' });
+    await page.waitForTimeout(350);
+    const box = await locatedNode.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(1440);
+      expect(box.y + box.height).toBeLessThanOrEqual(900);
+    }
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 25000);

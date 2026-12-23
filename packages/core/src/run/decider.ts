@@ -84,6 +84,7 @@ export interface PreprocessedRunCreate {
   readonly permission?: PermissionPolicy;
   readonly planId?: PlanId;
   readonly planNodeId?: PlanNodeId;
+  readonly dispatchKey?: string;
   readonly openConfig: RunConfig;
 }
 
@@ -266,6 +267,7 @@ export const runDecider: Decider<
                   ...(cmd.planNodeId !== undefined ? { planNodeId: cmd.planNodeId } : {}),
                 },
                 config: openConfig,
+                ...(cmd.dispatchKey !== undefined ? { dispatchKey: cmd.dispatchKey } : {}),
               },
             },
             ctx,

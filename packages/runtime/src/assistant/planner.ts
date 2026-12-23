@@ -1,9 +1,15 @@
-import { validateMaterialDraftProposalSteps, validateTaskFlow } from '@nan-studio/core';
+import {
+  type ProposalIntegrityNode,
+  validateMaterialDraftProposalSteps,
+  validatePlanProposalIntegrity,
+  validateTaskFlow,
+} from '@nan-studio/core';
 import type {
   AssistantContext,
   AssistantNodeSummaryItem,
   AssistantPlanner,
   AssistantRuntimeConfig,
+  AssistantSelectedNodeItem,
   Clock,
   EngineRegistry,
   IdGenerator,
@@ -22,9 +28,12 @@ import type {
   EngineStatus,
   FlowDocument,
   PermissionPolicy,
+  PlanNodeKind,
+  PlanNodeStatus,
   PlanProposal,
   ProposalValidationIssue,
   Result,
+  SelectionIntent,
   StudioError,
   WorkExecutionSettings,
   WorkspaceId,
@@ -91,6 +100,7 @@ const TEMP_ID_STEP_KINDS = new Set<AssistantStep['kind']>([
   'propose_branch_merge',
   'propose_lock_acquire',
   'propose_lock_release',
+  'propose_join',
 ]);
 
 const PROPOSAL_MARKER_RE =
@@ -487,6 +497,7 @@ function validateStepFields(
     }
     case 'propose_join': {
       let valid = true;
+      if (!checkOptionalString('tempId')) valid = false;
       if (!isNonEmptyString(step['title'])) {
         issues.push({ stepIndex, field: 'title', reason: 'propose_join 缺少 title' });
         valid = false;
@@ -707,6 +718,10 @@ export interface ProposalAnalyzeOptions {
   readonly env?: CompileEnv;
   readonly scope?: AssistantContext['scope'];
   readonly nodesSummary?: readonly AssistantNodeSummaryItem[];
+  readonly selectedNodes?: readonly AssistantSelectedNodeItem[];
+  readonly resolvedSelectionIntent?: SelectionIntent;
+  readonly hasPendingClarification?: boolean;
+  readonly userPrompt?: string;
   readonly rootNodeId?: string;
   readonly isRetry?: boolean;
   readonly intent?: AssistantIntent;
@@ -821,6 +836,7 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
 
   const batchTempIds = new Set<string>();
   const validatedSteps: AssistantStep[] = [];
+  const indexedSteps: { readonly origIndex: number; readonly step: AssistantStep }[] = [];
 
   for (const [i, item] of parsedEnvelope['steps'].entries()) {
     const normalized = normalizeStepForValidation(item, i, issues);
@@ -967,72 +983,20 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
       }
     }
 
-    if ('parentNodeId' in step && step.parentNodeId !== undefined) {
-      const parent = step.parentNodeId.trim();
-      if (isPlanNode && anchorId) {
-        if (parent !== anchorId && !batchTempIds.has(parent)) {
-          issues.push({
-            stepIndex: i,
-            field: 'parentNodeId',
-            reason: `父节点 "${step.parentNodeId}" 不在当前锚点子树范围内`,
-          });
-        }
-      } else if (hasKnownTopology && !knownNodeIds.has(parent) && !batchTempIds.has(parent)) {
-        issues.push({
-          stepIndex: i,
-          field: 'parentNodeId',
-          reason: `父节点 "${step.parentNodeId}" 不存在或尚未创建`,
-        });
-      }
-    }
-
-    if ('dependsOn' in step && step.dependsOn !== undefined) {
-      for (const rawDep of step.dependsOn) {
-        const dep = rawDep.trim();
-        if (isPlanNode && anchorId) {
-          if (dep !== anchorId && !batchTempIds.has(dep)) {
-            issues.push({
-              stepIndex: i,
-              field: 'dependsOn',
-              reason: `依赖节点 "${rawDep}" 不在当前锚点子树范围内`,
-            });
-          }
-        } else if (hasKnownTopology && !knownNonRootIds.has(dep) && !batchTempIds.has(dep)) {
-          issues.push({
-            stepIndex: i,
-            field: 'dependsOn',
-            reason: `依赖节点 "${rawDep}" 不存在、尚未创建或不可作为依赖来源`,
-          });
-        }
-      }
-    }
-
-    if (
-      hasKnownTopology &&
-      (step.kind === 'propose_patch_node' ||
-        step.kind === 'propose_remove_node' ||
-        step.kind === 'propose_fork_alternative') &&
-      !knownNonRootIds.has(step.planNodeId)
-    ) {
-      issues.push({
-        stepIndex: i,
-        field: 'planNodeId',
-        reason: `目标节点 "${step.planNodeId}" 不存在或不可编辑`,
-      });
-    }
-
     if (TEMP_ID_STEP_KINDS.has(step.kind) && 'tempId' in step && step.tempId !== undefined) {
       const trimmedTemp = step.tempId.trim();
       if (!trimmedTemp || trimmedTemp !== step.tempId || knownNodeIds.has(trimmedTemp)) {
         issues.push({
           stepIndex: i,
           field: 'tempId',
+          code: 'TEMP_ID_INVALID',
           reason: `临时编号 "${step.tempId}" 无效或与已有节点冲突`,
         });
       } else if (batchTempIds.has(trimmedTemp)) {
         issues.push({
           stepIndex: i,
           field: 'tempId',
+          code: 'TEMP_ID_INVALID',
           reason: `临时编号 "${step.tempId}" 重复`,
         });
       } else {
@@ -1041,6 +1005,93 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
     }
 
     validatedSteps.push(step);
+    indexedSteps.push({ origIndex: i, step });
+  }
+
+  if (indexedSteps.length > 0) {
+    const selectedSourceIds = opts?.selectedNodes?.map((n) => n.id) ?? [];
+    const integrityNodesMap = new Map<string, ProposalIntegrityNode>();
+    for (const n of opts?.nodesSummary ?? []) {
+      integrityNodesMap.set(n.id, {
+        id: n.id,
+        kind: n.kind as PlanNodeKind,
+        status: n.status as PlanNodeStatus,
+        draft: n.draft,
+        ...(n.mergeStatus !== undefined ? { mergeStatus: n.mergeStatus } : {}),
+        ...(anchorId && n.id === anchorId && selectedSourceIds.length > 0
+          ? { sourceRefs: { nodeIds: selectedSourceIds as never, materialIds: [] } }
+          : {}),
+      });
+    }
+    for (const sn of opts?.selectedNodes ?? []) {
+      if (!integrityNodesMap.has(sn.id) && sn.kind !== 'missing') {
+        integrityNodesMap.set(sn.id, {
+          id: sn.id,
+          kind: sn.kind as PlanNodeKind,
+          status: sn.status as PlanNodeStatus,
+          draft: sn.draft,
+          ...(sn.mergeStatus !== undefined ? { mergeStatus: sn.mergeStatus } : {}),
+        });
+      }
+    }
+    if (anchorId && !integrityNodesMap.has(anchorId)) {
+      integrityNodesMap.set(anchorId, {
+        id: anchorId,
+        kind: selectedSourceIds.length > 0 ? 'planner' : 'work',
+        status: 'running',
+        draft: false,
+        ...(selectedSourceIds.length > 0
+          ? { sourceRefs: { nodeIds: selectedSourceIds as never, materialIds: [] } }
+          : {}),
+      });
+    }
+    if (opts?.rootNodeId && !integrityNodesMap.has(opts.rootNodeId)) {
+      integrityNodesMap.set(opts.rootNodeId, {
+        id: opts.rootNodeId,
+        kind: 'root',
+        status: 'running',
+        draft: false,
+      });
+    }
+
+    const integrityIssues = validatePlanProposalIntegrity({
+      steps: indexedSteps.map((x) => x.step),
+      nodes: [...integrityNodesMap.values()],
+      scope: opts?.scope ?? { kind: 'global' },
+      branchAssist: opts?.branchAssist ?? 'propose',
+      joinAssist: opts?.joinAssist ?? 'propose',
+      topologyEditAssist: effectiveTopologyEditAssist,
+      ...(anchorId !== undefined ? { anchorNodeId: anchorId } : {}),
+      ...(opts?.rootNodeId !== undefined ? { rootNodeId: opts.rootNodeId } : {}),
+      ...(selectedSourceIds.length > 0 ? { selectedSourceNodeIds: selectedSourceIds } : {}),
+      ...(opts?.resolvedSelectionIntent !== undefined
+        ? { resolvedSelectionIntent: opts.resolvedSelectionIntent }
+        : {}),
+      ...(opts?.hasPendingClarification !== undefined
+        ? { hasPendingClarification: opts.hasPendingClarification }
+        : {}),
+      ...(opts?.userPrompt !== undefined ? { userPrompt: opts.userPrompt } : {}),
+      skipExternalExistenceCheck: !hasKnownTopology && !isPlanNode,
+    });
+    for (const iss of integrityIssues) {
+      const mappedStepIndex =
+        iss.stepIndex !== undefined ? indexedSteps[iss.stepIndex]?.origIndex : undefined;
+      if (
+        mappedStepIndex !== undefined &&
+        issues.some((existing) => existing.stepIndex === mappedStepIndex && existing.field === iss.field)
+      ) {
+        continue;
+      }
+      issues.push({
+        ...(mappedStepIndex !== undefined ? { stepIndex: mappedStepIndex } : {}),
+        ...(iss.field !== undefined ? { field: iss.field } : {}),
+        ...(iss.code !== undefined ? { code: iss.code } : {}),
+        reason: iss.reason,
+      });
+    }
+    issues.sort(
+      (a, b) => (a.stepIndex ?? Number.MAX_SAFE_INTEGER) - (b.stepIndex ?? Number.MAX_SAFE_INTEGER),
+    );
   }
 
   if (issues.length === 0) {
@@ -1137,7 +1188,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       const n = ctx.anchorNode;
       const policySummary =
         `status=${n.draft ? 'draft' : n.status}${n.stepProgress ? ` (${n.stepProgress})` : ''}` +
-        ` | branchAssist=${settings.branchAssist} | joinAssist=${settings.joinAssist}`;
+        ` | branchAssist=${settings.branchAssist} | joinAssist=${settings.joinAssist}` +
+        (ctx.resolvedSelectionIntent ? ` | selectionIntent=${ctx.resolvedSelectionIntent}` : '');
       const nodeDetails: string[] = [];
       if (n.goal?.trim()) nodeDetails.push(`本节点目标：${n.goal.trim()}`);
       if (n.mergeStatus && n.mergeStatus !== 'idle') {
@@ -1145,6 +1197,11 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       }
       if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
         nodeDetails.push(`冲突文件：${n.mergeConflictFiles.join(', ')}`);
+      }
+      if (ctx.selectedNodes && ctx.selectedNodes.length > 0) {
+        nodeDetails.push(
+          `选中外部节点：${ctx.selectedNodes.map((sn) => `${sn.id}(${sn.draft ? 'draft' : sn.status})`).join('、')}`,
+        );
       }
       if (ctx.gitContext) {
         const gc = ctx.gitContext;
@@ -1370,6 +1427,16 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       ...(ctx.hasWaitNodes !== undefined ? { hasWaitNodes: ctx.hasWaitNodes } : {}),
       ...(ctx.nodesSummary ? { nodesSummary: ctx.nodesSummary } : {}),
       ...(ctx.anchorNode ? { anchorNode: ctx.anchorNode } : {}),
+      ...(ctx.selectedNodes ? { selectedNodes: ctx.selectedNodes } : {}),
+      ...(ctx.selectedMaterialCount !== undefined
+        ? { selectedMaterialCount: ctx.selectedMaterialCount }
+        : {}),
+      ...(ctx.resolvedSelectionIntent !== undefined
+        ? { resolvedSelectionIntent: ctx.resolvedSelectionIntent }
+        : {}),
+      ...(ctx.hasPendingClarification !== undefined
+        ? { hasPendingClarification: ctx.hasPendingClarification }
+        : {}),
       ...(ctx.gitContext ? { gitContext: ctx.gitContext } : {}),
       extraSlots: {
         workspaceContext: runtimeSlots.workspaceContext,
@@ -1443,6 +1510,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       | undefined;
 
     for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) {
+        await ctx.onProgress?.({ kind: 'correcting', attempt: attempt as 1 | 2 });
+      }
       let outcome: TurnOutcome;
       if (ctx.executeFormalTurn) {
         outcome = await ctx.executeFormalTurn(
@@ -1573,6 +1643,14 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         env,
         scope: ctx.scope,
         ...(ctx.nodesSummary ? { nodesSummary: ctx.nodesSummary } : {}),
+        ...(ctx.selectedNodes ? { selectedNodes: ctx.selectedNodes } : {}),
+        ...(ctx.resolvedSelectionIntent !== undefined
+          ? { resolvedSelectionIntent: ctx.resolvedSelectionIntent }
+          : {}),
+        ...(ctx.hasPendingClarification !== undefined
+          ? { hasPendingClarification: ctx.hasPendingClarification }
+          : {}),
+        userPrompt: ctx.prompt,
         ...(ctx.rootNodeId ? { rootNodeId: ctx.rootNodeId } : {}),
         branchAssist: mergedSettings.branchAssist,
         joinAssist: mergedSettings.joinAssist,
@@ -1629,6 +1707,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       prompt =
         originalPrompt +
         `\n上次规划校验失败：${analysis.validationError}。` +
+        `请保留合法来源节点引用并修复全部错误后重新输出单个完整 JSON 提案。` +
         `上次输出：${outcome.finalText.slice(0, 12000)}`;
     }
   }
@@ -1647,6 +1726,14 @@ export function checkProposal(
     env: resolvedEnv,
     ...(ctx?.scope ? { scope: ctx.scope } : {}),
     ...(ctx?.nodesSummary ? { nodesSummary: ctx.nodesSummary } : {}),
+    ...(ctx?.selectedNodes ? { selectedNodes: ctx.selectedNodes } : {}),
+    ...(ctx?.resolvedSelectionIntent !== undefined
+      ? { resolvedSelectionIntent: ctx.resolvedSelectionIntent }
+      : {}),
+    ...(ctx?.hasPendingClarification !== undefined
+      ? { hasPendingClarification: ctx.hasPendingClarification }
+      : {}),
+    ...(ctx?.prompt !== undefined ? { userPrompt: ctx.prompt } : {}),
     ...(ctx?.rootNodeId ? { rootNodeId: ctx.rootNodeId } : {}),
     ...(ctx?.branchAssist ? { branchAssist: ctx.branchAssist } : {}),
     ...(ctx?.joinAssist ? { joinAssist: ctx.joinAssist } : {}),

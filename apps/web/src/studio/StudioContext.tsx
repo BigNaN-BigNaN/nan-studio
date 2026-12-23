@@ -272,6 +272,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [hello, setHello] = useState<HelloResponse | null>(null);
   const [works, setWorks] = useState<readonly WorkSummary[]>([]);
   const [runs, setRuns] = useState<readonly RunSummary[]>([]);
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
   const [leases, setLeases] = useState<readonly LeaseSummary[]>([]);
   const [plans, setPlans] = useState<readonly PlanSummary[]>([]);
   const [inbox, setInbox] = useState<readonly InboxItem[]>([]);
@@ -393,9 +395,18 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     (runId?: RunId | null) => {
       explicitRouteRef.current = true;
       setFromPlanId(null);
+      const currentRuns = runsRef.current;
       const targetId = runId ?? activeRunId;
-      if (targetId && runs.length > 0) {
-        const resolution = resolveChatSelection(runs, targetId);
+      // If an explicit runId was just created and isn't in the stale/current runs list yet,
+      // select it directly instead of falling back to an older chat run.
+      if (runId && !currentRuns.some((r) => r.id === runId)) {
+        setActiveRunId(runId);
+        setActiveTask({ kind: 'chat', id: runId });
+        setViewState('work');
+        return;
+      }
+      if (targetId && currentRuns.length > 0) {
+        const resolution = resolveChatSelection(currentRuns, targetId);
         if (resolution.kind === 'redirect-plan') {
           activePlanIdRef.current = resolution.planId;
           activePlanFetchSeqRef.current += 1;
@@ -424,7 +435,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       }
       setViewState('work');
     },
-    [activeRunId, runs],
+    [activeRunId],
   );
 
   const setView = useCallback(

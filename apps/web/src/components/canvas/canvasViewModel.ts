@@ -1,13 +1,21 @@
 import {
   type ActiveTimingState,
   type CanvasRect,
+  computeJoinDependencyDetails,
+  computeJoinProgress,
   DEFAULT_NODE_GAP,
+  getJoinBlockReasonLabel,
+  type JoinDependencyDetail,
+  type JoinProgress,
+  type LeaseSummary,
   type PlanNode,
   type PlanNodeId,
+  type PlanState,
   type RunSummary,
   resolveNodesNonOverlap,
 } from '@nan-studio/protocol';
 import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
+import { resolveEffectiveMergeStatus } from './planFlowModel.js';
 
 export interface SelectableCanvasNodeSummary {
   readonly id: string;
@@ -924,6 +932,86 @@ export function canvasUsage(runs: readonly Pick<RunSummary, 'model' | 'usage'>[]
     ' · ' +
     (reported ? `${total.toLocaleString('zh-CN')} Token${partial ? '（部分）' : ''}` : 'Token 未上报')
   );
+}
+
+export interface JoinCardPresentation {
+  readonly progress: JoinProgress;
+  readonly details: readonly JoinDependencyDetail[];
+  readonly badgeLabel?: string;
+  readonly badgeTone: 'red' | 'wait' | 'green' | 'neutral';
+  readonly progressText: string;
+  readonly blockSummary?: string;
+  readonly blockSummaryTitle?: string;
+}
+
+export function buildJoinCardPresentation(
+  nodes: readonly PlanNode[],
+  joinNode: Extract<PlanNode, { readonly kind: 'join' }>,
+  branchByWorkId?: Readonly<Record<string, LeaseSummary>>,
+): JoinCardPresentation {
+  const normalizedNodes = branchByWorkId
+    ? nodes.map((n) => {
+        if (n.kind !== 'work' || !n.workId) return n;
+        const effectiveMerge = resolveEffectiveMergeStatus(n, branchByWorkId[n.workId]);
+        if (effectiveMerge === n.mergeStatus) return n;
+        return { ...n, ...(effectiveMerge !== undefined ? { mergeStatus: effectiveMerge } : {}) };
+      })
+    : nodes;
+  const syntheticPlan = { nodes: normalizedNodes } as PlanState;
+  const progress = computeJoinProgress(syntheticPlan, joinNode);
+  const details = computeJoinDependencyDetails(syntheticPlan, joinNode);
+
+  if (progress.kind === 'empty') {
+    return {
+      progress,
+      details,
+      badgeLabel: '暂无上游依赖',
+      badgeTone: 'neutral',
+      progressText: '暂无上游依赖',
+    };
+  }
+  if (progress.kind === 'invalid') {
+    const firstInvalid = details.find((d) => d.invalidReason !== undefined);
+    const reasonText = firstInvalid
+      ? `${firstInvalid.title} · ${firstInvalid.invalidReason}`
+      : progress.message;
+    return {
+      progress,
+      details,
+      badgeLabel: '依赖异常',
+      badgeTone: 'red',
+      progressText: `已完成 ${details.filter((d) => d.ready).length}/${details.length}`,
+      blockSummary: `阻塞：${reasonText}`,
+      blockSummaryTitle: `阻塞：${reasonText}`,
+    };
+  }
+  if (progress.kind === 'blocked') {
+    const badgeLabel = getJoinBlockReasonLabel(progress.reason);
+    const badgeTone: JoinCardPresentation['badgeTone'] =
+      progress.reason === 'conflict' || progress.reason === 'failed'
+        ? 'red'
+        : progress.reason === 'cancelled'
+          ? 'neutral'
+          : 'wait';
+    const topBlocked =
+      details.find((d) => d.blockReason === progress.reason) ?? details.find((d) => !d.ready);
+    const blockSummary = topBlocked ? `阻塞：${topBlocked.title}（${topBlocked.statusLabel}）` : undefined;
+    return {
+      progress,
+      details,
+      badgeLabel,
+      badgeTone,
+      progressText: `已完成 ${progress.completed}/${progress.total}`,
+      ...(blockSummary ? { blockSummary, blockSummaryTitle: blockSummary } : {}),
+    };
+  }
+  return {
+    progress,
+    details,
+    ...(progress.kind === 'completed' ? { badgeLabel: '已完成' } : {}),
+    badgeTone: 'green',
+    progressText: `已完成 ${progress.completed}/${progress.total}`,
+  };
 }
 
 export function canvasContent(node: PlanNode) {

@@ -132,6 +132,7 @@ export function evolveWork(
         input: p.input,
         workspaces: p.workspaces ?? {},
         ...(p.workspaceId !== undefined ? { workspaceId: p.workspaceId } : {}),
+        ...(p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {}),
         heldLocks: [],
         lastSeq: envelope.seq,
         createdAtMs: now,

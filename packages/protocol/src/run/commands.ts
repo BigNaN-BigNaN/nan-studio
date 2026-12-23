@@ -16,6 +16,7 @@ export type RunCommand =
       readonly leaseId?: LeaseId;
       readonly planId?: PlanId;
       readonly planNodeId?: PlanNodeId;
+      readonly dispatchKey?: string;
     }
   | {
       readonly type: 'run.send';

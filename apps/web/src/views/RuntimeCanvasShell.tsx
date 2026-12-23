@@ -27,6 +27,7 @@ import {
   asAgentId,
   asPlanNodeId,
   asWorkId,
+  canBeSelectedJoinDependency,
   getEffectiveWorkspaceResourceLocks,
   getWorkspaceDisplayName,
   isWorkspaceResourceLocksEnabled,
@@ -56,6 +57,7 @@ import {
 } from '../components/canvas/canvasQuickCreateModel.js';
 import type { AnnotationPatch } from '../components/canvas/canvasSidecarStore.js';
 import {
+  buildJoinCardPresentation,
   estimatePlanNodeDefaultSize,
   partitionPlanNodesForDelete,
 } from '../components/canvas/canvasViewModel.js';
@@ -147,6 +149,113 @@ function saveManualPositions(planId: string | null, pos: Record<string, ManualPo
   } catch {
     // ignore storage quota errors
   }
+}
+
+function JoinDependencyDetailsView(props: {
+  readonly nodes: readonly PlanNode[];
+  readonly joinNode: Extract<PlanNode, { readonly kind: 'join' }>;
+  readonly branchByWorkId: Readonly<Record<string, LeaseSummary>>;
+  readonly onLocateNode: (nodeId: PlanNodeId) => void;
+}) {
+  const joinPres = buildJoinCardPresentation(props.nodes, props.joinNode, props.branchByWorkId);
+  return (
+    <div className="col" style={{ gap: 6 }} data-testid="drawer-join-details">
+      <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <strong>汇合详情 · {joinPres.progressText}</strong>
+        {joinPres.badgeLabel && (
+          <span
+            className={`pill mono ${
+              joinPres.badgeTone === 'red'
+                ? 'red'
+                : joinPres.badgeTone === 'wait'
+                  ? 'wait'
+                  : joinPres.badgeTone === 'green'
+                    ? 'green'
+                    : ''
+            }`}
+          >
+            {joinPres.badgeLabel}
+          </span>
+        )}
+      </div>
+      {joinPres.blockSummary && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          阻塞原因：{joinPres.blockSummary.replace(/^阻塞：/, '')}
+        </div>
+      )}
+      <span className="muted" style={{ fontSize: 12 }}>
+        上游依赖（{joinPres.details.length}）
+      </span>
+      {joinPres.details.length === 0 ? (
+        <div className="muted" style={{ fontSize: 12 }}>
+          请先关联至少一个有效上游节点
+        </div>
+      ) : (
+        <div className="col" style={{ gap: 6 }}>
+          {joinPres.details.map((dep) => (
+            <div
+              key={dep.id}
+              className="row"
+              data-testid={`join-dep-row-${dep.id}`}
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 8px',
+                borderRadius: 6,
+                border: '1px solid var(--border)',
+              }}
+            >
+              <div className="col" style={{ gap: 2, minWidth: 0, flex: 1 }}>
+                <span
+                  title={dep.title}
+                  style={{
+                    fontSize: 12,
+                    display: '-webkit-box',
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical',
+                    overflow: 'hidden',
+                  }}
+                >
+                  {dep.title}
+                </span>
+                {dep.invalidReason && (
+                  <span className="muted" style={{ fontSize: 11 }}>
+                    {dep.invalidReason}
+                  </span>
+                )}
+              </div>
+              <div className="row" style={{ gap: 6, alignItems: 'center', flexShrink: 0 }}>
+                <span
+                  className={`pill mono ${
+                    dep.invalidReason || dep.blockReason === 'conflict' || dep.blockReason === 'failed'
+                      ? 'red'
+                      : dep.blockReason === 'waiting' || dep.blockReason === 'merging'
+                        ? 'wait'
+                        : dep.ready
+                          ? 'green'
+                          : ''
+                  }`}
+                >
+                  {dep.statusLabel}
+                </span>
+                {dep.kind !== 'missing' && (
+                  <button
+                    type="button"
+                    data-testid={`join-locate-dep-${dep.id}`}
+                    style={{ minHeight: 36 }}
+                    onClick={() => props.onLocateNode(dep.id)}
+                  >
+                    定位节点
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function RuntimeCanvasShell() {
@@ -472,6 +581,15 @@ export function RuntimeCanvasShell() {
     },
     [activePlan, selectWork],
   );
+
+  const handleLocatePlanNode = useCallback((nodeId: PlanNodeId) => {
+    setSelectedPlanNodeId(nodeId);
+    setFocusTarget((prev) => ({
+      rfNodeId: nodeId,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    setPlanModal(null);
+  }, []);
 
   // Esc closes planner drawer when no modal is open
   useEffect(() => {
@@ -3052,9 +3170,17 @@ export function RuntimeCanvasShell() {
                               />
                             </label>
                             {selectedPlanNode.kind === 'join' && (
-                              <div className="muted" style={{ fontSize: 12 }}>
-                                纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合摘要并放行下游节点（不会额外启动
-                                CLI 执行）。
+                              <div className="col" style={{ gap: 8 }}>
+                                <div className="muted" style={{ fontSize: 12 }}>
+                                  纯捆扎同步屏障：等待所有上游节点完成后，自动聚合摘要并放行下游节点（不会额外启动
+                                  CLI 执行）。
+                                </div>
+                                <JoinDependencyDetailsView
+                                  nodes={activePlan.nodes}
+                                  joinNode={selectedPlanNode}
+                                  branchByWorkId={branchByWorkId}
+                                  onLocateNode={handleLocatePlanNode}
+                                />
                               </div>
                             )}
                             {selectedPlanNode.kind === 'land' && (
@@ -3411,6 +3537,12 @@ export function RuntimeCanvasShell() {
                         纯捆扎同步屏障：等待所有上游节点完成并合入规划分支后，自动聚合交付摘要并放行下游节点（不会启动额外
                         CLI）。
                       </span>
+                      <JoinDependencyDetailsView
+                        nodes={activePlan.nodes}
+                        joinNode={selectedPlanNode}
+                        branchByWorkId={branchByWorkId}
+                        onLocateNode={handleLocatePlanNode}
+                      />
                       {selectedPlanNode.deliverySummary && (
                         <pre className="mono" style={{ fontSize: 11.5, whiteSpace: 'pre-wrap', margin: 0 }}>
                           {selectedPlanNode.deliverySummary}
@@ -3422,13 +3554,10 @@ export function RuntimeCanvasShell() {
                       </label>
                       <div className="col" style={{ gap: 4 }}>
                         <span className="muted" style={{ fontSize: 12 }}>
-                          上游依赖节点（dependsOn · 已选 {joinDepsEdit.length}）
+                          调整上游依赖（已选 {joinDepsEdit.length}）
                         </span>
                         {activePlan.nodes
-                          .filter(
-                            (n) =>
-                              n.id !== selectedPlanNode.id && n.kind !== 'root' && n.status !== 'archived',
-                          )
+                          .filter((n) => n.id !== selectedPlanNode.id && canBeSelectedJoinDependency(n))
                           .map((n) => {
                             const checked = joinDepsEdit.includes(n.id);
                             return (
@@ -3443,7 +3572,24 @@ export function RuntimeCanvasShell() {
                                   }
                                 />
                                 <span>
-                                  {n.title} <span className="muted mono">({n.status})</span>
+                                  {n.title}{' '}
+                                  <span className="muted">
+                                    （
+                                    {n.status === 'draft'
+                                      ? '草稿'
+                                      : n.status === 'completed'
+                                        ? '已完成'
+                                        : n.status === 'failed'
+                                          ? '失败'
+                                          : n.status === 'cancelled'
+                                            ? '已取消'
+                                            : n.status === 'running'
+                                              ? '执行中'
+                                              : n.status === 'waiting'
+                                                ? '等待中'
+                                                : '待执行'}
+                                    ）
+                                  </span>
                                 </span>
                               </label>
                             );

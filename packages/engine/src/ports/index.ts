@@ -1,6 +1,7 @@
 import type {
   AgentConfig,
   AnyEnvelope,
+  ArtifactTransferRef,
   AssistantIntent,
   AssistantInteractionMode,
   AssistantPromptPreview,
@@ -37,6 +38,7 @@ import type {
   PlanNodeId,
   PlanNodeMergeStatus,
   PlanNodeSourceRefs,
+  PlannerProgress,
   PlanProposal,
   PromptContributionNode,
   RequestId,
@@ -44,6 +46,8 @@ import type {
   Result,
   RunId,
   RunNodeInput,
+  SelectionDecision,
+  SelectionIntent,
   StreamFrame,
   StreamId,
   StudioError,
@@ -321,6 +325,22 @@ export interface AssistantNodeSummaryItem {
   readonly mergeConflictFiles?: readonly string[];
 }
 
+export interface AssistantSelectedNodeItem {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly status: string;
+  readonly draft: boolean;
+  readonly mergeStatus?: PlanNodeMergeStatus;
+  readonly branchName?: string;
+  readonly targetBranch?: string;
+  readonly goal?: string;
+  readonly deliverySummary?: string;
+  readonly artifactRefs?: readonly ArtifactTransferRef[];
+  readonly dependencyAllowed: boolean;
+  readonly dependencyBlockedReason?: string;
+}
+
 export interface AssistantGitContext {
   readonly branchSourceNodeIds?: readonly string[];
   readonly currentBranch?: string;
@@ -376,6 +396,11 @@ export interface AssistantContext {
   readonly joinAssist?: AssistMode;
   readonly topologyEditAssist?: AssistMode;
   readonly anchorNode?: AssistantNodeSummaryItem;
+  readonly selectedNodes?: readonly AssistantSelectedNodeItem[];
+  readonly selectedMaterialCount?: number;
+  readonly resolvedSelectionIntent?: SelectionIntent;
+  readonly hasPendingClarification?: boolean;
+  readonly selectionDecision?: SelectionDecision;
   readonly gitContext?: AssistantGitContext;
   readonly sourceNodes?: readonly AssistantSourceNodeItem[];
   readonly sourceMaterials?: readonly AssistantSourceMaterialItem[];
@@ -383,6 +408,7 @@ export interface AssistantContext {
   readonly intent?: AssistantIntent;
   readonly entry?: 'conversation' | 'selection';
   readonly treeOverride?: readonly PromptContributionNode[];
+  readonly onProgress?: (progress: PlannerProgress) => void | Promise<void>;
   readonly executeFormalTurn?: (spec: AssistantFormalTurnSpec, signal: AbortSignal) => Promise<TurnOutcome>;
 }
 

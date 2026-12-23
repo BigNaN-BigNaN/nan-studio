@@ -38,6 +38,7 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  canBeSelectedJoinDependency,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   IMAGE_LIMITS,
   makeError,
@@ -1776,6 +1777,40 @@ export class StudioHttpServer {
           ? { title: '示例规划图', goal: '多分支并行推进与整体合回', revision: 1 }
           : undefined);
 
+      const selectedNodesForPreview =
+        planState &&
+        foundAnchor?.kind === 'planner' &&
+        foundAnchor.sourceRefs &&
+        foundAnchor.sourceRefs.nodeIds.length > 0
+          ? [...new Set(foundAnchor.sourceRefs.nodeIds)].map((selId) => {
+              const sn = planState.nodes.find((n) => n.id === selId);
+              if (!sn) {
+                return {
+                  id: selId,
+                  kind: 'missing',
+                  title: selId,
+                  status: 'missing',
+                  draft: false,
+                  dependencyAllowed: false,
+                  dependencyBlockedReason: '节点不存在或已删除',
+                };
+              }
+              const dependencyAllowed = canBeSelectedJoinDependency(sn);
+              return {
+                id: sn.id,
+                kind: sn.kind,
+                title: sn.title,
+                status: sn.status,
+                draft: sn.draft,
+                ...(sn.mergeStatus !== undefined ? { mergeStatus: sn.mergeStatus } : {}),
+                ...(sn.goal !== undefined ? { goal: sn.goal } : {}),
+                ...(sn.deliverySummary ? { deliverySummary: sn.deliverySummary.slice(0, 400) } : {}),
+                dependencyAllowed,
+                ...(!dependencyAllowed ? { dependencyBlockedReason: '不可作为汇合执行依赖' } : {}),
+              };
+            })
+          : undefined;
+
       const preview = this.deps.assistantPlanner.previewPrompt({
         planId: parsed.data.planId ?? 'preview',
         prompt: parsed.data.prompt ?? '',
@@ -1791,6 +1826,13 @@ export class StudioHttpServer {
         hasTimeline: Boolean(planState && planState.timeline.length > 0),
         hasDraftNodes: Boolean(planState?.nodes.some((n) => n.draft)),
         hasWaitNodes: Boolean(planState?.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed')),
+        ...(selectedNodesForPreview ? { selectedNodes: selectedNodesForPreview } : {}),
+        ...(foundAnchor?.kind === 'planner' && foundAnchor.sourceRefs
+          ? { selectedMaterialCount: foundAnchor.sourceRefs.materialIds.length }
+          : {}),
+        ...(foundAnchor?.kind === 'planner' && foundAnchor.resolvedSelectionIntent
+          ? { resolvedSelectionIntent: foundAnchor.resolvedSelectionIntent }
+          : {}),
         ...(planState
           ? {
               nodesSummary: planState.nodes.map((n) => ({

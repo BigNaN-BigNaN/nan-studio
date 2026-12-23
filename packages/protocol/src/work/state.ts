@@ -169,6 +169,7 @@ export interface WorkState {
   readonly input: Readonly<Record<string, JsonValue>>;
   readonly workspaces: Readonly<Record<WorkspaceId, WorkWorkspaceBinding>>;
   readonly workspaceId?: WorkspaceId;
+  readonly dispatchKey?: string;
   readonly pinned?: boolean;
   readonly pinnedAtMs?: number;
   readonly tags?: readonly string[];

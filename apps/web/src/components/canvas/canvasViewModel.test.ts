@@ -1,6 +1,7 @@
 import { asPlanNodeId, asRunId, type PlanNodeId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  buildJoinCardPresentation,
   buildNodeSecondLineMeta,
   canvasContent,
   canvasUsage,
@@ -700,5 +701,52 @@ describe('multi-select annotation reconciliation & unified delete [PLAN-B06] [PL
     expect(isMarkdownMaterialBodyOverLimit(96)).toBe(false);
     expect(isMarkdownMaterialBodyOverLimit(118)).toBe(false);
     expect(isMarkdownMaterialBodyOverLimit(119)).toBe(true);
+  });
+
+  it('[PLAN-B17] builds join card presentation with completion count, block priority, and empty/invalid states', () => {
+    const depA = {
+      id: asPlanNodeId('w-a'),
+      kind: 'work',
+      title: '前端开发',
+      status: 'completed',
+      draft: false,
+    };
+    const depB = {
+      id: asPlanNodeId('w-b'),
+      kind: 'work',
+      title: '后端开发',
+      status: 'failed',
+      draft: false,
+    };
+    const depC = {
+      id: asPlanNodeId('w-c'),
+      kind: 'work',
+      title: '分支合入任务',
+      status: 'completed',
+      mergeStatus: 'conflict',
+      draft: false,
+    };
+    const joinBlocked = {
+      id: asPlanNodeId('j-1'),
+      kind: 'join',
+      title: '汇合',
+      status: 'waiting',
+      draft: false,
+      dependsOn: [depA.id, depB.id, depC.id],
+    } as const;
+
+    const blockedPres = buildJoinCardPresentation(
+      [depA, depB, depC, joinBlocked] as never,
+      joinBlocked as never,
+    );
+    expect(blockedPres.progressText).toBe('已完成 1/3');
+    expect(blockedPres.badgeLabel).toBe('上游冲突');
+    expect(blockedPres.badgeTone).toBe('red');
+    expect(blockedPres.blockSummary).toContain('分支合入任务');
+
+    const emptyJoin = { ...joinBlocked, dependsOn: [] };
+    const emptyPres = buildJoinCardPresentation([emptyJoin] as never, emptyJoin as never);
+    expect(emptyPres.badgeLabel).toBe('暂无上游依赖');
+    expect(emptyPres.progressText).toBe('暂无上游依赖');
   });
 });

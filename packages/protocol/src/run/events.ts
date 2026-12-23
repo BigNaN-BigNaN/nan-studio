@@ -24,6 +24,7 @@ export type RunEvent =
         readonly title: string;
         readonly origin: RunOrigin;
         readonly config: RunConfig;
+        readonly dispatchKey?: string;
       };
     }
   | {

@@ -9,6 +9,8 @@ import type {
   PlanNodeId,
   PlanState,
   RunState,
+  SelectionDecision,
+  SelectionIntent,
   StreamFrame,
   Transcript,
 } from '@nan-studio/protocol';
@@ -22,7 +24,11 @@ import { ConversationTranscript } from '../conversation/ConversationTranscript.j
 import { DecisionCard } from '../conversation/DecisionCard.js';
 import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
 import { getAssistantAnchorCopy } from './assistantAnchorCopy.js';
-import { deriveAssistantPlannerViewState, formatValidationIssue } from './assistantPlannerViewModel.js';
+import {
+  deriveAssistantPlannerViewState,
+  formatValidationIssue,
+  resolveClarificationOptionIntent,
+} from './assistantPlannerViewModel.js';
 import { formatMaterialDisplayTitle } from './canvasSidecarStore.js';
 import { type ConfirmMaterialDraftSelection, MaterialDraftConfirmList } from './MaterialDraftConfirmList.js';
 
@@ -218,12 +224,16 @@ export function AssistantChatPanel({
   const handleSend = async (
     overrideText?: string,
     retryImages?: readonly Attachment[],
-    selectedValues?: readonly string[],
+    opts?: {
+      readonly selectedValues?: readonly string[];
+      readonly selectionDecision?: SelectionDecision;
+    },
   ) => {
     const content = (overrideText ?? text).trim();
     const attached = retryImages ?? (overrideText ? [] : images);
-    if (!content && attached.length === 0) return;
-    const intent = selectedValues?.find((v): v is AssistantIntent => v === 'material' || v === 'task');
+    const selectionDecision = opts?.selectionDecision;
+    if (!content && attached.length === 0 && !selectionDecision) return;
+    const intent = opts?.selectedValues?.find((v): v is AssistantIntent => v === 'material' || v === 'task');
     let pendingSelectionRefs = pendingMaterialBatch?.sourceRefs;
     if (!pendingSelectionRefs && intent) {
       for (let i = scopedTimeline.length - 1; i >= 0; i -= 1) {
@@ -249,6 +259,7 @@ export function AssistantChatPanel({
         text: content || '请结合附带图片进行规划',
         ...(anchorNode ? { anchorNodeId: anchorNode.id } : {}),
         ...(attached.length > 0 ? { images: attached } : {}),
+        ...(selectionDecision ? { selectionDecision } : {}),
         ...(intent ? { intent } : {}),
         ...(pendingSelectionRefs &&
         (pendingSelectionRefs.nodeIds.length > 0 || pendingSelectionRefs.materialIds.length > 0)
@@ -296,6 +307,13 @@ export function AssistantChatPanel({
     }
   };
 
+  const anchorProgress = anchorNode
+    ? (activePlan.plannerProgressByAnchor?.[anchorNode.id] ??
+      (anchorNode.kind === 'planner' ? anchorNode.plannerProgress : undefined))
+    : rootNodeId
+      ? activePlan.plannerProgressByAnchor?.[rootNodeId]
+      : undefined;
+
   const handleConfirmBatch = async (input: {
     readonly batchId: MaterialBatchId;
     readonly anchorNodeId?: PlanNodeId;
@@ -334,8 +352,11 @@ export function AssistantChatPanel({
     turns: runDetail?.turns ?? [],
     inputTexts,
     anchorNode,
+    plannerProgress: anchorProgress,
     sending,
   });
+  const isPlannerBusy =
+    sending || resetting || plannerView.phase === 'planning' || plannerView.phase === 'correcting';
   const hasHistory =
     hasAssistantRun ||
     (runDetail?.turns.length ?? 0) > 0 ||
@@ -374,7 +395,13 @@ export function AssistantChatPanel({
             compact
             getBlobUrl={(sha) => client.getBlobUrl(sha)}
             {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
-            onQuickReply={(reply, meta) => handleSend(reply, undefined, meta?.selectedValues)}
+            onQuickReply={(reply, meta) =>
+              handleSend(
+                reply,
+                undefined,
+                meta?.selectedValues ? { selectedValues: meta.selectedValues } : undefined,
+              )
+            }
             {...(onExtractMaterial
               ? {
                   onExtractTurnMaterial: (turn) =>
@@ -443,7 +470,13 @@ export function AssistantChatPanel({
                                 .slice(scopedTimeline.indexOf(entry) + 1)
                                 .some((later) => later.kind === 'note' && later.by === 'human')
                             }
-                            onSubmit={(reply, meta) => handleSend(reply, undefined, meta?.selectedValues)}
+                            onSubmit={(reply, meta) =>
+                              handleSend(
+                                reply,
+                                undefined,
+                                meta?.selectedValues ? { selectedValues: meta.selectedValues } : undefined,
+                              )
+                            }
                           />
                         )}
                     </div>
@@ -491,6 +524,77 @@ export function AssistantChatPanel({
           <span className="pill yellow">纠错中</span>
           <span>{plannerView.correctionLabel ?? '正在纠正规划…'}</span>
         </div>
+      )}
+
+      {plannerView.phase === 'clarifying' && plannerView.clarification && (
+        <section
+          aria-label="需要确认执行意图"
+          className="assistant-plan-clarify card-subtle col"
+          data-testid="assistant-clarification-card"
+          style={{ gap: 8, padding: '10px 12px' }}
+        >
+          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+            <span className="pill wait">待澄清</span>
+            <strong style={{ fontSize: 13 }}>{plannerView.clarification.title}</strong>
+          </div>
+          {plannerView.clarification.detail && (
+            <div className="muted" style={{ fontSize: 12, lineHeight: 1.5 }}>
+              {plannerView.clarification.detail}
+            </div>
+          )}
+          <div className="col" style={{ gap: 6 }}>
+            {(() => {
+              const validOptions = plannerView.clarification.options
+                .map((opt) => ({
+                  opt,
+                  intent: resolveClarificationOptionIntent(opt.value),
+                }))
+                .filter(
+                  (
+                    item,
+                  ): item is {
+                    readonly opt: (typeof plannerView.clarification.options)[number];
+                    readonly intent: SelectionIntent;
+                  } => item.intent !== null,
+                );
+              if (validOptions.length === 0) {
+                return (
+                  <div className="col" style={{ gap: 6 }} data-testid="assistant-clarification-invalid">
+                    <span className="pill red">澄清选项缺少有效意图标识，请重新生成规划</span>
+                    {plannerView.clarificationRetryText && (
+                      <button
+                        type="button"
+                        data-testid="assistant-clarify-retry-btn"
+                        disabled={isPlannerBusy}
+                        onClick={() => void handleSend(plannerView.clarificationRetryText)}
+                      >
+                        重新生成澄清
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+              return validOptions.map(({ opt, intent }) => (
+                <button
+                  key={`${intent}-${opt.label}`}
+                  type="button"
+                  className={opt.recommended ? 'primary' : ''}
+                  data-testid={`assistant-clarify-option-${intent}`}
+                  disabled={isPlannerBusy}
+                  style={{ textAlign: 'left', minHeight: 36, justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    const qId = plannerView.clarification!.id;
+                    void handleSend(plannerView.clarificationRetryText || opt.label, undefined, {
+                      selectionDecision: { questionId: qId, intent },
+                    });
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ));
+            })()}
+          </div>
+        </section>
       )}
 
       {plannerView.phase === 'succeeded' && (
@@ -558,10 +662,16 @@ export function AssistantChatPanel({
         onChangeAttachments={setImages}
         onSubmit={() => handleSend()}
         rows={1}
-        submitting={sending || resetting}
+        submitting={isPlannerBusy}
         testId="assistant-chat-input"
         submitTestId="assistant-chat-send-btn"
-        submitLabel={sending ? '规划中...' : '发送'}
+        submitLabel={
+          plannerView.phase === 'correcting'
+            ? '纠错中...'
+            : plannerView.phase === 'planning' || sending
+              ? '规划中...'
+              : '发送'
+        }
         placeholder={anchorCopy.placeholder}
         leftSlot={
           hasHistory ? (

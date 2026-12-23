@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AssistantGitContext } from '@nan-studio/engine';
+import type { AssistantGitContext, AssistantSelectedNodeItem } from '@nan-studio/engine';
 import type {
   AgentConfig,
   AssistantInteractionMode,
@@ -20,6 +20,7 @@ import type {
   PromptPreviewSection,
   PromptTraceItem,
   PromptWhen,
+  SelectionIntent,
   WorkExecutionSettings,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
@@ -67,6 +68,10 @@ export interface BuildFacetSnapshotInput {
   readonly hasWaitNodes?: boolean;
   readonly nodesSummary?: readonly FacetNodeSummaryItem[];
   readonly anchorNode?: FacetNodeSummaryItem;
+  readonly selectedNodes?: readonly AssistantSelectedNodeItem[];
+  readonly selectedMaterialCount?: number;
+  readonly resolvedSelectionIntent?: SelectionIntent;
+  readonly hasPendingClarification?: boolean;
   readonly gitContext?: AssistantGitContext;
   readonly extraSlots?: Readonly<Record<string, string>>;
 }
@@ -441,6 +446,49 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       slots['anchorNode'] =
         `当前用户锚定节点：${n.title} (id=${n.id}, kind=${n.kind}, status=${n.draft ? 'draft' : n.status})。`;
       if (n.kind === 'planner') nodeLines.push('- 会话类型：规划任务节点');
+    }
+    if (input.selectedNodes && input.selectedNodes.length > 0) {
+      nodeLines.push(
+        '- 已选中的外部来源节点（仅标记「可接入汇合」的节点允许出现在 `propose_join.dependsOn` 中；禁止改删外部节点或将其用作 `parentNodeId`）：',
+      );
+      for (const sn of input.selectedNodes) {
+        const mergePart = sn.mergeStatus && sn.mergeStatus !== 'idle' ? `, merge=${sn.mergeStatus}` : '';
+        const branchPart = sn.branchName
+          ? ` | 分支=${sn.branchName}${sn.targetBranch ? `→${sn.targetBranch}` : ''}`
+          : sn.targetBranch
+            ? ` | 目标分支=${sn.targetBranch}`
+            : '';
+        const permPart = sn.dependencyAllowed
+          ? '可接入汇合（只读依赖）'
+          : `不可接入汇合（${sn.dependencyBlockedReason ?? '受限'}）`;
+        const summaryPart = sn.deliverySummary ? ` | 摘要=${sn.deliverySummary}` : '';
+        const artifactPart = sn.artifactRefs?.length ? ` | 产物=${sn.artifactRefs.length}项` : '';
+        nodeLines.push(
+          `  - id=${sn.id} | [${sn.kind}] ${sn.title} | 状态=${sn.draft ? 'draft' : sn.status}${mergePart}${branchPart} | ${permPart}${summaryPart}${artifactPart}`,
+        );
+      }
+      if (input.selectedMaterialCount && input.selectedMaterialCount > 0) {
+        nodeLines.push(
+          `- 已选中固定素材数：${input.selectedMaterialCount}（素材仅作只读上下文引用，禁止作为执行依赖）`,
+        );
+      }
+      if (input.resolvedSelectionIntent) {
+        nodeLines.push(
+          `- 已确认选择意图：${
+            input.resolvedSelectionIntent === 'join'
+              ? '等待选中节点全部完成后再自动启动（必须通过 propose_join 绑定全部有效选中节点，再用 tempId 续接下游步骤）'
+              : '仅参考当前已有内容立即起草（不建汇合）'
+          }`,
+        );
+      } else if (input.selectedNodes.some((sn) => sn.dependencyAllowed)) {
+        nodeLines.push(
+          '- 选择意图尚未确认：若需求明确等待完成则用 `propose_join`（绑定全部有效选中节点 ID + `tempId`）续接下游；若明确仅参考内容则直接起草下游不建汇合；若需求未说明是否等待且存在未完成选中节点，**禁止猜测建节点**，必须仅输出单个 `request_human`，且包含两个分别带 `"value": "join"`（推荐）和 `"value": "reference"` 的结构化选项向用户澄清。',
+        );
+      }
+    } else if (input.selectedMaterialCount && input.selectedMaterialCount > 0) {
+      nodeLines.push(
+        `- 已选中固定素材数：${input.selectedMaterialCount}（纯素材选择仅作上下文引用，不触发执行依赖澄清）`,
+      );
     }
     if (input.gitContext) {
       const gc = input.gitContext;

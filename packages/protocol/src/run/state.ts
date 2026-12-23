@@ -262,6 +262,7 @@ export interface RunState {
   readonly tags?: readonly string[];
   readonly origin: RunOrigin;
   readonly config: RunConfig;
+  readonly dispatchKey?: string;
   readonly sessionId: string | null;
   readonly status: RunStatus;
   readonly turns: readonly TurnRecord[];

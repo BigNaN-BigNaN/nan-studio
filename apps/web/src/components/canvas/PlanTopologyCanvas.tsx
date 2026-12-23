@@ -77,6 +77,7 @@ import {
   updateMaterialTitleInSidecar,
 } from './canvasSidecarStore.js';
 import {
+  buildJoinCardPresentation,
   buildNodeSecondLineMeta,
   canvasContent,
   computePlanEdgeFlowState,
@@ -85,6 +86,7 @@ import {
   formatMultiDeleteConfirmMessage,
   isCanvasNodeDraggable,
   isValidMeasuredNodeBox,
+  type JoinCardPresentation,
   type NodeSecondLineMeta,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
@@ -268,6 +270,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly rootSettlingHint: boolean;
   readonly isTerminalFlagged?: boolean;
   readonly hasConflictUpstream?: boolean;
+  readonly joinPresentation?: JoinCardPresentation;
   readonly isChatAnchored?: boolean;
   readonly isDimmed?: boolean;
   readonly pendingGates?: readonly PendingGateEntry[];
@@ -462,6 +465,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     branchSummary,
     rootSettlingHint,
     hasConflictUpstream = false,
+    joinPresentation,
     isDimmed = false,
     pendingGates = [],
     onConfirmDraftNode,
@@ -568,13 +572,17 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       prompt ||
       (goal ? '根据引用内容规划' : '点击补充规划目标');
     const plannerStatusText =
-      node.status === 'running'
-        ? '规划中'
-        : node.status === 'failed'
-          ? '规划失败'
-          : node.status === 'completed'
-            ? '已完成'
-            : statusText;
+      node.plannerProgress?.kind === 'clarifying'
+        ? '待澄清'
+        : node.plannerProgress?.kind === 'correcting'
+          ? `纠错中 (${node.plannerProgress.attempt}/2)`
+          : node.status === 'running'
+            ? '规划中'
+            : node.status === 'failed'
+              ? '规划失败'
+              : node.status === 'completed'
+                ? '已完成'
+                : statusText;
     const plannerTitle =
       node.status === 'failed' && node.deliverySummary
         ? `规划失败：${node.deliverySummary}（点击查看详情并重试）`
@@ -777,7 +785,24 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 {node.status === 'completed' ? '已释放' : '待释放'}
               </span>
             )}
-            {!isCardCollapsed && node.kind === 'join' && hasConflictUpstream && (
+            {!isCardCollapsed && node.kind === 'join' && joinPresentation?.badgeLabel && (
+              <span
+                className={`pill mono ${
+                  joinPresentation.badgeTone === 'red'
+                    ? 'red'
+                    : joinPresentation.badgeTone === 'wait'
+                      ? 'wait'
+                      : joinPresentation.badgeTone === 'green'
+                        ? 'green'
+                        : ''
+                }`}
+                data-testid={`join-block-badge-${node.id}`}
+                title={joinPresentation.blockSummaryTitle ?? joinPresentation.badgeLabel}
+              >
+                {joinPresentation.badgeLabel}
+              </span>
+            )}
+            {!isCardCollapsed && node.kind === 'join' && !joinPresentation && hasConflictUpstream && (
               <span className="pill red mono" data-testid={`join-conflict-badge-${node.id}`}>
                 上游存在冲突
               </span>
@@ -1144,6 +1169,27 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               <div className="canvas-branch">
                 <span>合入目标</span>
                 <code data-testid={`merge-target-badge-${node.id}`}>{node.targetBranch || '上游父分支'}</code>
+              </div>
+            ) : node.kind === 'join' && joinPresentation ? (
+              <div className="col" style={{ gap: 2, minWidth: 0 }} data-testid={`join-progress-${node.id}`}>
+                <div className="muted mono" style={{ fontSize: 11 }}>
+                  {joinPresentation.progressText}
+                </div>
+                {joinPresentation.blockSummary && (
+                  <div
+                    className="muted"
+                    data-testid={`join-block-summary-${node.id}`}
+                    title={joinPresentation.blockSummaryTitle ?? joinPresentation.blockSummary}
+                    style={{
+                      fontSize: 11,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {joinPresentation.blockSummary}
+                  </div>
+                )}
               </div>
             ) : (
               content && <CanvasPreview text={content} />
@@ -1959,15 +2005,10 @@ export function PlanTopologyCanvas({
           height: resolvedSize.height,
         });
         const branchSummary = node.kind === 'work' && node.workId ? branchByWorkId?.[node.workId] : undefined;
+        const joinPresentation =
+          node.kind === 'join' ? buildJoinCardPresentation(nodes, node, branchByWorkId) : undefined;
         const hasConflictUpstream =
-          node.kind === 'join' &&
-          node.dependsOn.some((depId) => {
-            const dep = nodes.find((n) => n.id === depId);
-            if (!dep) return false;
-            const depLease = dep.kind === 'work' && dep.workId ? branchByWorkId?.[dep.workId] : undefined;
-            const depMerge = resolveEffectiveMergeStatus(dep, depLease);
-            return depMerge === 'conflict' || depMerge === 'resolving';
-          });
+          joinPresentation?.progress.kind === 'blocked' && joinPresentation.progress.reason === 'conflict';
 
         const workStateForNode =
           node.kind === 'work' && node.workId ? workStatesById[node.workId] : undefined;
@@ -2060,6 +2101,7 @@ export function PlanTopologyCanvas({
             rootSettlingHint: node.kind === 'root' && allChildWorksCompleted,
             isTerminalFlagged: Boolean(isPlanTerminalDone && node.id === terminalNodeId),
             hasConflictUpstream,
+            ...(joinPresentation ? { joinPresentation } : {}),
             isChatAnchored: anchoredChatNodeId === node.id,
             isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(node.id)),
             pendingGates: pendingGatesByPlanNodeId.get(node.id) ?? [],

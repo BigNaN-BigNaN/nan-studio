@@ -142,6 +142,53 @@ interface PlanNodeBase {
   readonly lockWaitBucket?: LockBucketId;
   readonly lockQueuePosition?: number;
   readonly lockHolderSummary?: string;
+  readonly dispatchKey?: string;
+}
+
+export type SelectionIntent = 'reference' | 'join';
+
+export interface SelectionDecision {
+  readonly questionId: string;
+  readonly intent: SelectionIntent;
+}
+
+export type PlannerProgress =
+  | { readonly kind: 'planning' }
+  | { readonly kind: 'correcting'; readonly attempt: 1 | 2 }
+  | {
+      readonly kind: 'clarifying';
+      readonly question: AssistantDecisionQuestion;
+    }
+  | { readonly kind: 'succeeded' }
+  | { readonly kind: 'failed'; readonly message: string };
+
+export type JoinBlockReason = 'conflict' | 'failed' | 'cancelled' | 'merging' | 'waiting';
+
+export type JoinProgress =
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'invalid'; readonly message: string }
+  | {
+      readonly kind: 'blocked';
+      readonly completed: number;
+      readonly total: number;
+      readonly reason: JoinBlockReason;
+    }
+  | {
+      readonly kind: 'ready' | 'completed';
+      readonly completed: number;
+      readonly total: number;
+    };
+
+export interface JoinDependencyDetail {
+  readonly id: PlanNodeId;
+  readonly title: string;
+  readonly kind: PlanNodeKind | 'missing';
+  readonly status: PlanNodeStatus | 'missing';
+  readonly mergeStatus?: PlanNodeMergeStatus;
+  readonly ready: boolean;
+  readonly blockReason?: JoinBlockReason;
+  readonly invalidReason?: string;
+  readonly statusLabel: string;
 }
 
 export interface PendingFlowDraft {
@@ -190,6 +237,11 @@ export type PlanNode =
     })
   | (PlanNodeBase & {
       readonly kind: 'planner';
+      readonly plannerProgress?: PlannerProgress;
+      readonly plannerRoundId?: string;
+      readonly resolvedSelectionIntent?: SelectionIntent;
+      readonly pendingClarificationId?: string;
+      readonly consumedClarificationIds?: readonly string[];
     })
   | (PlanNodeBase & {
       readonly kind: 'branch_fork';
@@ -273,6 +325,8 @@ export type TimelineEntry =
       readonly by: 'human' | 'assistant';
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+      readonly questions?: readonly AssistantDecisionQuestion[];
+      readonly selectionDecision?: SelectionDecision;
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
@@ -429,6 +483,7 @@ export type AssistantStep =
     }
   | {
       readonly kind: 'propose_join';
+      readonly tempId?: string;
       readonly title: string;
       readonly dependsOn: readonly PlanNodeId[];
       readonly integrateNodeId?: FederatedNodeId;
@@ -469,9 +524,20 @@ export type AssistantStep =
     }
   | { readonly kind: 'close_plan'; readonly reason: string };
 
+export type ProposalValidationCode =
+  | 'DEPENDENCY_OUT_OF_SCOPE'
+  | 'DEPENDENCY_INVALID'
+  | 'DEPENDENCY_CYCLE'
+  | 'TEMP_ID_INVALID'
+  | 'SOURCE_RECREATED'
+  | 'JOIN_INCOMPLETE'
+  | 'INTENT_UNRESOLVED'
+  | 'DECISION_STALE';
+
 export interface ProposalValidationIssue {
   readonly stepIndex?: number;
   readonly field?: string;
+  readonly code?: ProposalValidationCode;
   readonly reason: string;
 }
 
@@ -507,6 +573,7 @@ export interface PlanState {
   readonly waits: readonly WaitArm[];
   readonly pendingHandoffs: readonly HandoffRef[];
   readonly pendingFlowDrafts?: readonly PendingFlowDraft[];
+  readonly plannerProgressByAnchor?: Readonly<Record<string, PlannerProgress>>;
   readonly pendingMaterialDrafts?: readonly PendingMaterialBatch[];
   readonly pinned?: boolean;
   readonly pinnedAtMs?: number;

@@ -41,6 +41,7 @@ export type WorkEvent =
           Record<WorkspaceId, { readonly leaseId: LeaseId | null; readonly cwd: string }>
         >;
         readonly workspaceId?: WorkspaceId;
+        readonly dispatchKey?: string;
       };
     }
   | {

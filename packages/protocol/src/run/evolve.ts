@@ -48,6 +48,7 @@ export function evolveRun(
         title: p.title,
         origin: p.origin,
         config: p.config,
+        ...(p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {}),
         sessionId: null,
         status: 'idle',
         turns: [],

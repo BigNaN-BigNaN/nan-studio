@@ -62,6 +62,7 @@ export interface PreprocessedWorkCreate {
   readonly planSource: PlanSource;
   readonly definitions: WorkDefinitions;
   readonly workspaces?: Readonly<Record<WorkspaceId, WorkWorkspaceBinding>>;
+  readonly dispatchKey?: string;
 }
 
 export interface PreprocessedWorkStageAppend {
@@ -1107,6 +1108,7 @@ export const workDecider: Decider<
             definitions: pre.definitions ?? { configGeneration: 0, agents: {} },
             ...(pre.workspaces ? { workspaces: pre.workspaces } : {}),
             ...(pre.workspaceId !== undefined ? { workspaceId: pre.workspaceId } : {}),
+            ...(pre.dispatchKey !== undefined ? { dispatchKey: pre.dispatchKey } : {}),
           },
         };
         return ok([ev]);

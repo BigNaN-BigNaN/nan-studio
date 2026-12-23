@@ -116,12 +116,17 @@ export function evolvePlan(
       const p = ev.payload;
       const waits = p.node.kind === 'wait' ? [...state.waits, p.node.waitArm] : state.waits;
       const addedEdges: readonly PlanEdge[] = p.edges ?? (p.edge ? [p.edge] : []);
+      const nextProgressByAnchor =
+        p.node.kind === 'planner' && p.node.plannerProgress
+          ? { ...state.plannerProgressByAnchor, [p.node.id]: p.node.plannerProgress }
+          : state.plannerProgressByAnchor;
       return withPlanTiming(
         {
           ...state,
           nodes: [...state.nodes, p.node],
           edges: [...state.edges, ...addedEdges],
           waits,
+          ...(nextProgressByAnchor !== undefined ? { plannerProgressByAnchor: nextProgressByAnchor } : {}),
           timeline: [
             ...state.timeline,
             {
@@ -287,9 +292,11 @@ export function evolvePlan(
           ...state,
           nodes: state.nodes.map((n) => {
             if (n.id !== p.planNodeId) return n;
+            const dispatchFields = p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {};
             if (n.kind === 'work') {
               return {
                 ...n,
+                ...dispatchFields,
                 draft: false,
                 status: p.workId ? 'running' : 'pending',
                 ...(p.workId !== undefined ? { workId: p.workId } : {}),
@@ -298,6 +305,7 @@ export function evolvePlan(
             if (n.kind === 'run') {
               return {
                 ...n,
+                ...dispatchFields,
                 draft: false,
                 status: p.runId ? 'running' : 'pending',
                 ...(p.runId !== undefined ? { runId: p.runId } : {}),
@@ -305,18 +313,18 @@ export function evolvePlan(
             }
             if (n.kind === 'branch_fork' && n.status === 'failed') {
               const { leaseId: _failedLease, errorMessage: _oldError, ...fork } = n;
-              return { ...fork, draft: false, status: 'pending' };
+              return { ...fork, ...dispatchFields, draft: false, status: 'pending' };
             }
             if (n.kind === 'land' || n.kind === 'branch_fork' || n.kind === 'branch_merge') {
-              return { ...n, draft: false, status: 'pending' };
+              return { ...n, ...dispatchFields, draft: false, status: 'pending' };
             }
             if (n.kind === 'lock_acquire' || n.kind === 'lock_release') {
-              return { ...n, draft: false, status: 'pending' };
+              return { ...n, ...dispatchFields, draft: false, status: 'pending' };
             }
             if (n.kind === 'planner') {
-              return { ...n, draft: false, status: 'pending' };
+              return { ...n, ...dispatchFields, draft: false, status: 'pending' };
             }
-            return { ...n, draft: false, status: 'waiting' };
+            return { ...n, ...dispatchFields, draft: false, status: 'waiting' };
           }),
           edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
           workIds: nextWorkIds,
@@ -540,6 +548,7 @@ export function evolvePlan(
             n.id === p.planNodeId
               ? {
                   ...n,
+                  ...(p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {}),
                   draft: false,
                   status:
                     n.kind === 'work' ||
@@ -882,8 +891,38 @@ export function evolvePlan(
             if (base.kind === 'join' && p.workId !== undefined) {
               return { ...base, integrateWorkId: p.workId };
             }
+            if (base.kind === 'planner') {
+              const { pendingClarificationId: _dropPendingClar, ...plannerRest } = base;
+              const nextPendingClar =
+                p.pendingClarificationId === null
+                  ? undefined
+                  : (p.pendingClarificationId ?? base.pendingClarificationId);
+              const nextConsumed =
+                p.consumedClarificationId !== undefined
+                  ? base.consumedClarificationIds?.includes(p.consumedClarificationId)
+                    ? base.consumedClarificationIds
+                    : [...(base.consumedClarificationIds ?? []), p.consumedClarificationId]
+                  : base.consumedClarificationIds;
+              return {
+                ...plannerRest,
+                ...(p.plannerProgress !== undefined ? { plannerProgress: p.plannerProgress } : {}),
+                ...(p.resolvedSelectionIntent !== undefined
+                  ? { resolvedSelectionIntent: p.resolvedSelectionIntent }
+                  : {}),
+                ...(nextPendingClar !== undefined ? { pendingClarificationId: nextPendingClar } : {}),
+                ...(nextConsumed !== undefined ? { consumedClarificationIds: nextConsumed } : {}),
+              };
+            }
             return base;
           }),
+          ...(p.plannerProgress !== undefined
+            ? {
+                plannerProgressByAnchor: {
+                  ...state.plannerProgressByAnchor,
+                  [p.planNodeId]: p.plannerProgress,
+                },
+              }
+            : {}),
           lastSeq: envelope.seq,
           updatedAtMs: now,
         },
@@ -1205,6 +1244,46 @@ export function evolvePlan(
       };
     }
 
+    case 'plan.planner_progress_changed': {
+      const p = ev.payload;
+      const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+      const anchorKey = p.anchorNodeId ?? rootNodeId ?? 'root';
+      const nextNodes = p.anchorNodeId
+        ? state.nodes.map((n) => {
+            if (n.id !== p.anchorNodeId || n.kind !== 'planner') return n;
+            const nextStatus =
+              p.progress.kind === 'clarifying'
+                ? ('awaiting_approval' as const)
+                : p.progress.kind === 'planning' || p.progress.kind === 'correcting'
+                  ? ('running' as const)
+                  : p.progress.kind === 'succeeded'
+                    ? ('completed' as const)
+                    : ('failed' as const);
+            return {
+              ...n,
+              status: nextStatus,
+              plannerProgress: p.progress,
+              ...(p.roundId !== undefined ? { plannerRoundId: p.roundId } : {}),
+              ...(p.progress.kind === 'clarifying' ? { pendingClarificationId: p.progress.question.id } : {}),
+              ...(p.progress.kind === 'failed' ? { deliverySummary: p.progress.message } : {}),
+            };
+          })
+        : state.nodes;
+      return withPlanTiming(
+        {
+          ...state,
+          nodes: nextNodes,
+          plannerProgressByAnchor: {
+            ...state.plannerProgressByAnchor,
+            [anchorKey]: p.progress,
+          },
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        },
+        now,
+      );
+    }
+
     case 'plan.assistant_reset': {
       const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
       const targetAnchor = ev.payload.anchorNodeId;
@@ -1220,11 +1299,31 @@ export function evolvePlan(
         }
         return true;
       });
+      const resetAnchorKey = targetAnchor ?? rootNodeId ?? 'root';
+      const nextProgressByAnchor = state.plannerProgressByAnchor
+        ? Object.fromEntries(
+            Object.entries(state.plannerProgressByAnchor).filter(([k]) => k !== resetAnchorKey),
+          )
+        : undefined;
+      const nextNodes = isScopedSubNode
+        ? state.nodes.map((n) => {
+            if (n.id !== targetAnchor || n.kind !== 'planner') return n;
+            const {
+              plannerProgress: _pp,
+              pendingClarificationId: _pc,
+              resolvedSelectionIntent: _ri,
+              ...rest
+            } = n;
+            return { ...rest, status: 'pending' as const };
+          })
+        : state.nodes;
       const nextPendingMaterialDrafts = state.pendingMaterialDrafts?.filter(
         (b) => b.scopeRunId !== targetScopeRunId,
       );
       return {
         ...state,
+        nodes: nextNodes,
+        ...(nextProgressByAnchor !== undefined ? { plannerProgressByAnchor: nextProgressByAnchor } : {}),
         timeline: nextTimeline,
         ...(nextPendingMaterialDrafts !== undefined
           ? { pendingMaterialDrafts: nextPendingMaterialDrafts }

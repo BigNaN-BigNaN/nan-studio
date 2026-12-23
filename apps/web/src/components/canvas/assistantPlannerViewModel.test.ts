@@ -7,7 +7,11 @@ import {
   type TurnRecord,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { deriveAssistantPlannerViewState, formatValidationIssue } from './assistantPlannerViewModel.js';
+import {
+  deriveAssistantPlannerViewState,
+  formatValidationIssue,
+  resolveClarificationOptionIntent,
+} from './assistantPlannerViewModel.js';
 
 function makeTurn(opts: {
   readonly id: string;
@@ -223,5 +227,59 @@ describe('assistantPlannerViewModel [PLAN-C02]', () => {
     expect(state.orchestratorTurnOutcomes['t1']).toBe('retried');
     expect(state.orchestratorTurnOutcomes['t2']).toBe('invalid');
     expect(state.orchestratorTurnOutcomes['t3']).toBe('valid');
+  });
+
+  it('[PLAN-B06] [PLAN-C02] surfaces clarifying question and correcting attempt from protocol plannerProgress', () => {
+    const anchorId = asPlanNodeId('planner-1');
+    const timeline: TimelineEntry[] = [
+      { kind: 'note', at: 100, text: '基于选中节点继续发布', by: 'human', anchorNodeId: anchorId },
+    ];
+
+    const clarifying = deriveAssistantPlannerViewState({
+      scopedTimeline: timeline,
+      turns: [],
+      inputTexts: {},
+      anchorNode: makePlannerNode('pending'),
+      plannerProgress: {
+        kind: 'clarifying',
+        question: {
+          id: 'q-1',
+          title: '请确认选中节点的使用方式',
+          options: [
+            {
+              label: '等待选中节点全部完成后再自动启动（建立汇合依赖）',
+              value: 'join',
+              recommended: true,
+            },
+            {
+              label: '仅参考当前已有内容立即起草（不等待上游）',
+              value: 'reference',
+            },
+          ],
+        },
+      },
+      sending: false,
+    });
+    expect(clarifying.phase).toBe('clarifying');
+    expect(clarifying.clarification?.id).toBe('q-1');
+    expect(clarifying.clarificationRetryText).toBe('基于选中节点继续发布');
+
+    const correcting = deriveAssistantPlannerViewState({
+      scopedTimeline: timeline,
+      turns: [],
+      inputTexts: {},
+      anchorNode: makePlannerNode('running'),
+      plannerProgress: { kind: 'correcting', attempt: 1 },
+      sending: false,
+    });
+    expect(correcting.phase).toBe('correcting');
+    expect(correcting.correctionLabel).toBe('纠错中（第 1/2 次）…');
+  });
+
+  it('[PLAN-B06] never guesses clarification intent from Chinese label substrings when value is missing', () => {
+    expect(resolveClarificationOptionIntent('join')).toBe('join');
+    expect(resolveClarificationOptionIntent('reference')).toBe('reference');
+    expect(resolveClarificationOptionIntent(undefined)).toBeNull();
+    expect(resolveClarificationOptionIntent('仅参考当前已有内容立即起草（不等待上游）')).toBeNull();
   });
 });
