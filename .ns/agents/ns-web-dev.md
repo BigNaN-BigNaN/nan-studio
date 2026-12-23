@@ -1,8 +1,8 @@
 ---
 schemaVersion: 1
 name: "NaN-Studio Web UI 开发"
-engine: agy
-model: "gemini-4-hydrogen-medium"
+engine: codex
+model: "gpt-6.2-sol"
 permission: auto
 description: "负责 apps/web 纯协议展示层、简体中文交互实现与视觉修复，并执行截图自检"
 tags:
