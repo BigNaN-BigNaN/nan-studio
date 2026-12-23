@@ -285,6 +285,12 @@ export function RuntimeCanvasShell() {
       clientY: number,
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
+    readonly getNodeRect?: (nodeId: string) => {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    } | null;
     readonly replaceMaterial?: (m: CanvasMaterialNode) => void;
     readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
@@ -1403,17 +1409,24 @@ export function RuntimeCanvasShell() {
             }
           : undefined;
 
+      const estSize = estimatePlanNodeDefaultSize({
+        kind: payload.kind === 'assistant' ? 'planner' : payload.kind === 'agent' ? 'run' : payload.kind,
+      });
       const rawDesiredPos = quickCreate.flowPos
         ? quickCreate.flowPos
         : quickCreate.sourceNodeId
           ? (() => {
+              const rect = canvasActionsRef.current?.getNodeRect?.(quickCreate.sourceNodeId);
+              if (rect) {
+                return {
+                  x: rect.x + rect.width + 86,
+                  y: Math.round(rect.y + (rect.height - estSize.height) / 2),
+                };
+              }
               const base = manualPositions[quickCreate.sourceNodeId];
               return base ? { x: base.x + 340, y: base.y } : null;
             })()
           : null;
-      const estSize = estimatePlanNodeDefaultSize({
-        kind: payload.kind === 'assistant' ? 'planner' : payload.kind === 'agent' ? 'run' : payload.kind,
-      });
       const desiredPos =
         rawDesiredPos && canvasActionsRef.current?.findFreePositionNear
           ? canvasActionsRef.current.findFreePositionNear({

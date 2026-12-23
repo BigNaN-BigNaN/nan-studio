@@ -401,12 +401,129 @@ export function shouldRenderPlanOutHandle(kind: PlanNode['kind'], hasOutgoingEdg
   return kind !== 'land' || hasOutgoingEdges;
 }
 
+export interface PlanLayoutEdge {
+  readonly from: string;
+  readonly to: string;
+}
+
+const DEFAULT_LAYER_GAP = 86;
+
+function buildAdjacency(
+  nodeIds: readonly string[],
+  edges: readonly PlanLayoutEdge[],
+  fixedSet: ReadonlySet<string>,
+  newSet: ReadonlySet<string>,
+) {
+  const newIncoming = new Map<string, string[]>();
+  const newOutgoing = new Map<string, string[]>();
+  const fixedIncoming = new Map<string, string[]>();
+  for (const id of nodeIds) {
+    if (newSet.has(id)) {
+      newIncoming.set(id, []);
+      newOutgoing.set(id, []);
+      fixedIncoming.set(id, []);
+    }
+  }
+  for (const edge of edges) {
+    if (edge.from === edge.to) continue;
+    if (!newSet.has(edge.to)) continue;
+    if (newSet.has(edge.from)) {
+      newOutgoing.get(edge.from)!.push(edge.to);
+      newIncoming.get(edge.to)!.push(edge.from);
+    } else if (fixedSet.has(edge.from)) {
+      fixedIncoming.get(edge.to)!.push(edge.from);
+    }
+  }
+  return { newIncoming, newOutgoing, fixedIncoming };
+}
+
+function collectNewComponents(
+  newIds: readonly string[],
+  newIncoming: ReadonlyMap<string, readonly string[]>,
+  newOutgoing: ReadonlyMap<string, readonly string[]>,
+): string[][] {
+  const visited = new Set<string>();
+  const components: string[][] = [];
+  const orderMap = new Map(newIds.map((id, idx) => [id, idx]));
+
+  for (const startId of newIds) {
+    if (visited.has(startId)) continue;
+    const comp: string[] = [];
+    const queue = [startId];
+    visited.add(startId);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      comp.push(cur);
+      for (const next of newOutgoing.get(cur) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+      for (const prev of newIncoming.get(cur) ?? []) {
+        if (!visited.has(prev)) {
+          visited.add(prev);
+          queue.push(prev);
+        }
+      }
+    }
+    comp.sort((a, b) => (orderMap.get(a) ?? 0) - (orderMap.get(b) ?? 0));
+    components.push(comp);
+  }
+  return components;
+}
+
+function assignComponentColumns(
+  compIds: readonly string[],
+  newIncoming: ReadonlyMap<string, readonly string[]>,
+  newOutgoing: ReadonlyMap<string, readonly string[]>,
+): Map<string, number> {
+  const compSet = new Set(compIds);
+  const inDeg = new Map<string, number>();
+  const col = new Map<string, number>();
+  const queue: string[] = [];
+
+  for (const id of compIds) {
+    const preds = (newIncoming.get(id) ?? []).filter((p) => compSet.has(p));
+    inDeg.set(id, preds.length);
+    if (preds.length === 0) {
+      col.set(id, 0);
+      queue.push(id);
+    }
+  }
+
+  while (queue.length > 0) {
+    const u = queue.shift()!;
+    const uCol = col.get(u) ?? 0;
+    for (const v of newOutgoing.get(u) ?? []) {
+      if (!compSet.has(v)) continue;
+      col.set(v, Math.max(col.get(v) ?? 0, uCol + 1));
+      const rem = (inDeg.get(v) ?? 1) - 1;
+      inDeg.set(v, rem);
+      if (rem === 0) queue.push(v);
+    }
+  }
+
+  let maxCol = 0;
+  for (const c of col.values()) {
+    if (c > maxCol) maxCol = c;
+  }
+  for (const id of compIds) {
+    if (!col.has(id)) {
+      maxCol += 1;
+      col.set(id, maxCol);
+    }
+  }
+  return col;
+}
+
 /**
  * Reconcile plan node positions after an ELK layout pass:
  * - Persisted `manualPositions` and existing `prevPositions` are preserved verbatim.
- * - Only newly added nodes (absent from both `manualPositions` and `prevPositions`)
- *   are placed at ELK's suggested coordinates and resolved to avoid overlapping
- *   existing nodes or material cards.
+ * - Newly added nodes connected to existing nodes expand incrementally to the right of
+ *   their actual anchor position (serial right-aligned, parallel same-column vertically
+ *   centered, join right-centered) while avoiding existing obstacles.
+ * - Detached new nodes fall back to ELK's suggested coordinates with obstacle avoidance.
  */
 export function reconcilePlanNodePositions(input: {
   readonly nodeIds: readonly string[];
@@ -415,6 +532,7 @@ export function reconcilePlanNodePositions(input: {
   readonly manualPositions: Readonly<Record<string, CanvasPoint>>;
   readonly nodeSizes: Readonly<Record<string, CanvasSize>>;
   readonly materialRects: readonly CanvasRect[];
+  readonly edges?: readonly PlanLayoutEdge[];
   readonly forceReset?: boolean;
   readonly gap?: number;
 }): Record<string, CanvasPoint> {
@@ -446,9 +564,12 @@ export function reconcilePlanNodePositions(input: {
     return initialOut;
   }
 
+  const getSize = (id: string): CanvasSize => input.nodeSizes[id] ?? { width: 328, height: 148 };
+  const rowGap = input.gap ?? DEFAULT_NODE_GAP;
+
   const obstacles: CanvasRect[] = [...input.materialRects];
   for (const [id, pos] of Object.entries(fixedPositions)) {
-    const size = input.nodeSizes[id] ?? { width: 328, height: 148 };
+    const size = getSize(id);
     obstacles.push({
       x: pos.x,
       y: pos.y,
@@ -458,27 +579,195 @@ export function reconcilePlanNodePositions(input: {
   }
 
   const out: Record<string, CanvasPoint> = { ...fixedPositions };
-  for (const id of newIds) {
-    const desiredPos = input.elkPositions[id] ?? { x: 36, y: 36 };
-    const size = input.nodeSizes[id] ?? { width: 328, height: 148 };
-    const placed = findNonOverlapPositionForNewItem({
-      id,
-      desired: {
-        x: desiredPos.x,
-        y: desiredPos.y,
+  if (newIds.length === 0) {
+    return out;
+  }
+
+  if (!input.edges || input.edges.length === 0) {
+    for (const id of newIds) {
+      const desiredPos = input.elkPositions[id] ?? { x: 36, y: 36 };
+      const size = getSize(id);
+      const placed = findNonOverlapPositionForNewItem({
+        id,
+        desired: {
+          x: desiredPos.x,
+          y: desiredPos.y,
+          width: size.width,
+          height: size.height,
+        },
+        existingObstacles: obstacles,
+        ...(input.gap !== undefined ? { gap: input.gap } : {}),
+      });
+      out[id] = placed;
+      obstacles.push({
+        x: placed.x,
+        y: placed.y,
         width: size.width,
         height: size.height,
-      },
-      existingObstacles: obstacles,
-      ...(input.gap !== undefined ? { gap: input.gap } : {}),
-    });
-    out[id] = placed;
-    obstacles.push({
-      x: placed.x,
-      y: placed.y,
-      width: size.width,
-      height: size.height,
-    });
+      });
+    }
+    return out;
+  }
+
+  const fixedSet = new Set(Object.keys(fixedPositions));
+  const newSet = new Set(newIds);
+  const orderMap = new Map(newIds.map((id, idx) => [id, idx]));
+  const { newIncoming, newOutgoing, fixedIncoming } = buildAdjacency(
+    input.nodeIds,
+    input.edges,
+    fixedSet,
+    newSet,
+  );
+  const components = collectNewComponents(newIds, newIncoming, newOutgoing);
+
+  for (const compIds of components) {
+    const fixedAnchors: string[] = [];
+    const seenAnchor = new Set<string>();
+    for (const id of compIds) {
+      for (const f of fixedIncoming.get(id) ?? []) {
+        if (!seenAnchor.has(f)) {
+          seenAnchor.add(f);
+          fixedAnchors.push(f);
+        }
+      }
+    }
+
+    if (fixedAnchors.length === 0) {
+      for (const id of compIds) {
+        const desiredPos = input.elkPositions[id] ?? { x: 36, y: 36 };
+        const size = getSize(id);
+        const placed = findNonOverlapPositionForNewItem({
+          id,
+          desired: {
+            x: desiredPos.x,
+            y: desiredPos.y,
+            width: size.width,
+            height: size.height,
+          },
+          existingObstacles: obstacles,
+          gap: rowGap,
+        });
+        out[id] = placed;
+        obstacles.push({
+          x: placed.x,
+          y: placed.y,
+          width: size.width,
+          height: size.height,
+        });
+      }
+      continue;
+    }
+
+    const colMap = assignComponentColumns(compIds, newIncoming, newOutgoing);
+    const byCol = new Map<number, string[]>();
+    let maxCol = 0;
+    for (const id of compIds) {
+      const c = colMap.get(id) ?? 0;
+      if (c > maxCol) maxCol = c;
+      const list = byCol.get(c) ?? [];
+      list.push(id);
+      byCol.set(c, list);
+    }
+
+    let startX = -Infinity;
+    let anchorCenterYSum = 0;
+    for (const f of fixedAnchors) {
+      const fPos = fixedPositions[f]!;
+      const fSize = getSize(f);
+      startX = Math.max(startX, fPos.x + fSize.width + DEFAULT_LAYER_GAP);
+      anchorCenterYSum += fPos.y + fSize.height / 2;
+    }
+    const anchorCenterY = anchorCenterYSum / fixedAnchors.length;
+
+    const colX: number[] = [];
+    let curX = Math.round(startX);
+    for (let c = 0; c <= maxCol; c++) {
+      colX[c] = curX;
+      let colW = 180;
+      for (const id of byCol.get(c) ?? []) {
+        colW = Math.max(colW, getSize(id).width);
+      }
+      curX += colW + DEFAULT_LAYER_GAP;
+    }
+
+    for (let c = 0; c <= maxCol; c++) {
+      const colNodes = byCol.get(c) ?? [];
+      if (colNodes.length === 0) continue;
+
+      // Group nodes in this column by their exact predecessor set so parallel siblings
+      // from the same parent(s) are stacked and centered together around their target Y.
+      const groups = new Map<string, { targetCenterY: number; ids: string[] }>();
+      for (const id of colNodes) {
+        const preds = [...(newIncoming.get(id) ?? []), ...(fixedIncoming.get(id) ?? [])].filter(
+          (p) => out[p] !== undefined,
+        );
+        const predKey = preds.length === 0 ? '__anchor__' : [...preds].sort().join('|');
+        let targetCenterY = anchorCenterY;
+        if (preds.length === 1) {
+          const p = preds[0]!;
+          targetCenterY = out[p]!.y + getSize(p).height / 2;
+        } else if (preds.length >= 2) {
+          let minTop = Infinity;
+          let maxBottom = -Infinity;
+          for (const p of preds) {
+            const pPos = out[p]!;
+            const pSize = getSize(p);
+            minTop = Math.min(minTop, pPos.y);
+            maxBottom = Math.max(maxBottom, pPos.y + pSize.height);
+          }
+          targetCenterY = (minTop + maxBottom) / 2;
+        }
+        const existingGroup = groups.get(predKey);
+        if (existingGroup) {
+          existingGroup.ids.push(id);
+        } else {
+          groups.set(predKey, { targetCenterY, ids: [id] });
+        }
+      }
+
+      const idealY = new Map<string, number>();
+      for (const group of groups.values()) {
+        const totalH =
+          group.ids.reduce((sum, id) => sum + getSize(id).height, 0) +
+          Math.max(0, group.ids.length - 1) * rowGap;
+        let curY = group.targetCenterY - totalH / 2;
+        for (const id of group.ids) {
+          idealY.set(id, curY);
+          curY += getSize(id).height + rowGap;
+        }
+      }
+
+      const sortedColNodes = [...colNodes].sort((a, b) => {
+        const dy = (idealY.get(a) ?? 0) - (idealY.get(b) ?? 0);
+        if (Math.abs(dy) > 0.5) return dy;
+        return (orderMap.get(a) ?? 0) - (orderMap.get(b) ?? 0);
+      });
+
+      let minAllowedY = -Infinity;
+      for (const id of sortedColNodes) {
+        const desiredY = Math.round(Math.max(idealY.get(id) ?? 0, minAllowedY));
+        const size = getSize(id);
+        const placed = findNonOverlapPositionForNewItem({
+          id,
+          desired: {
+            x: colX[c]!,
+            y: desiredY,
+            width: size.width,
+            height: size.height,
+          },
+          existingObstacles: obstacles,
+          gap: rowGap,
+        });
+        out[id] = placed;
+        obstacles.push({
+          x: placed.x,
+          y: placed.y,
+          width: size.width,
+          height: size.height,
+        });
+        minAllowedY = Math.max(minAllowedY, placed.y + size.height + rowGap);
+      }
+    }
   }
 
   return out;

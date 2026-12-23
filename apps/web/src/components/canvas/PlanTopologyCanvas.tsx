@@ -179,6 +179,7 @@ export interface PlanTopologyCanvasProps {
       clientY: number,
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
+    readonly getNodeRect?: (nodeId: string) => CanvasRect | null;
     readonly replaceMaterial?: (m: CanvasMaterialNode) => void;
     readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
@@ -1791,7 +1792,35 @@ export function PlanTopologyCanvas({
       opts?: { readonly ignoreManual?: boolean },
     ) => {
       const outerInputs = buildOuterInputs();
-      const syncFallback = layoutGenericGraphSync(outerInputs.gNodes, outerInputs.gEdges).positions;
+      const rawSyncFallback = layoutGenericGraphSync(outerInputs.gNodes, outerInputs.gEdges).positions;
+      const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
+      const hasFixedBase =
+        Object.keys(posMap).length > 0 || (!opts?.ignoreManual && Object.keys(manualPositions).length > 0);
+      const syncFallback = hasFixedBase
+        ? reconcilePlanNodePositions({
+            nodeIds: outerInputs.gNodes.map((n) => n.id),
+            elkPositions: rawSyncFallback,
+            prevPositions: posMap,
+            manualPositions: opts?.ignoreManual ? {} : manualPositions,
+            nodeSizes: Object.fromEntries(
+              outerInputs.gNodes.map((gn) => [
+                gn.id,
+                {
+                  width: measuredById.get(gn.id)?.measured?.width ?? gn.defaultWidth ?? 328,
+                  height: measuredById.get(gn.id)?.measured?.height ?? gn.defaultHeight ?? 148,
+                },
+              ]),
+            ),
+            materialRects: sidecar.materials.map((m) => ({
+              x: m.x,
+              y: m.y,
+              width: measuredById.get(m.id)?.measured?.width ?? m.width,
+              height: measuredById.get(m.id)?.measured?.height ?? m.height,
+            })),
+            edges: outerInputs.gEdges.map((e) => ({ from: e.source, to: e.target })),
+            gap: 48,
+          })
+        : rawSyncFallback;
 
       const activeNonRootNodes = nodes.filter(
         (n) => n.kind !== 'root' && !n.draft && n.status !== 'archived' && n.status !== 'superseded',
@@ -1816,7 +1845,6 @@ export function PlanTopologyCanvas({
       const materialNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const planNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const visibleRectsById = new Map<string, CanvasRect>();
-      const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
 
       for (const material of sidecar.materials) {
         materialNodesOut.push({
@@ -2180,6 +2208,7 @@ export function PlanTopologyCanvas({
           manualPositions: manualPositionsRef.current,
           nodeSizes,
           materialRects,
+          edges: outerInputs.gEdges.map((e) => ({ from: e.source, to: e.target })),
           forceReset,
           gap: 48,
         });
@@ -2351,6 +2380,22 @@ export function PlanTopologyCanvas({
         const pos = positionsRef.current[nodeId] ?? { x: 120, y: 120 };
         const screen = rfRef.current?.flowToScreenPosition({ x: pos.x + 280, y: pos.y });
         return screen ?? { x: window.innerWidth * 0.45, y: window.innerHeight * 0.38 };
+      },
+      getNodeRect: (nodeId: string) => {
+        const node = visibleNodes.find((n) => n.id === nodeId);
+        if (!node) return null;
+        const pos = manualPositions[nodeId] ?? positionsRef.current[nodeId];
+        if (!pos) return null;
+        const m = rfNodesRef.current.find((n) => n.id === nodeId);
+        const ov = sidecarRef.current.workOverrides[nodeId];
+        const sz = resolvePlanNodeRectSize(node, {
+          isCollapsed: Boolean(ov?.collapsed),
+          overrideWidth: ov?.width,
+          overrideHeight: ov?.height,
+          measuredWidth: m?.measured?.width,
+          measuredHeight: m?.measured?.height,
+        });
+        return { x: pos.x, y: pos.y, width: sz.width, height: sz.height };
       },
       replaceMaterial: (material) =>
         updateSidecar(

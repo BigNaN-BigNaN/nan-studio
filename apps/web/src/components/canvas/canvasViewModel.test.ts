@@ -301,6 +301,132 @@ describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]
       'work-1': { x: 360, y: 36 },
     });
   });
+
+  it('expands serial draft nodes to the right of a manually moved planner node without moving history [PLAN-B10][PLAN-C02]', () => {
+    const result = reconcilePlanNodePositions({
+      nodeIds: ['root', 'planner-1', 'draft-a', 'draft-b'],
+      elkPositions: {
+        root: { x: 36, y: 36 },
+        'planner-1': { x: 300, y: 36 },
+        'draft-a': { x: 586, y: 19 },
+        'draft-b': { x: 972, y: 19 },
+      },
+      prevPositions: {
+        root: { x: 36, y: 36 },
+      },
+      manualPositions: {
+        'planner-1': { x: 900, y: 600 },
+      },
+      nodeSizes: {
+        root: { width: 220, height: 112 },
+        'planner-1': { width: 200, height: 84 },
+        'draft-a': { width: 300, height: 118 },
+        'draft-b': { width: 300, height: 118 },
+      },
+      materialRects: [],
+      edges: [
+        { from: 'root', to: 'planner-1' },
+        { from: 'planner-1', to: 'draft-a' },
+        { from: 'draft-a', to: 'draft-b' },
+      ],
+    });
+
+    // Historical nodes remain untouched
+    expect(result['root']).toEqual({ x: 36, y: 36 });
+    expect(result['planner-1']).toEqual({ x: 900, y: 600 });
+    // Serial draft-a right of planner-1 (900 + 200 + 86 = 1186), vertically centered (600 + 42 - 59 = 583)
+    expect(result['draft-a']).toEqual({ x: 1186, y: 583 });
+    // Serial draft-b right of draft-a (1186 + 300 + 86 = 1572), vertically centered with draft-a
+    expect(result['draft-b']).toEqual({ x: 1572, y: 583 });
+  });
+
+  it('aligns parallel draft nodes in the same column centered vertically, and centers join node to the right [PLAN-B10][PLAN-C02]', () => {
+    const result = reconcilePlanNodePositions({
+      nodeIds: ['planner-1', 'p-1', 'p-2', 'p-1-next', 'join-1'],
+      elkPositions: {
+        'planner-1': { x: 36, y: 36 },
+        'p-1': { x: 322, y: 36 },
+        'p-2': { x: 322, y: 202 },
+        'p-1-next': { x: 708, y: 36 },
+        'join-1': { x: 1094, y: 120 },
+      },
+      prevPositions: {},
+      manualPositions: {
+        'planner-1': { x: 500, y: 400 },
+      },
+      nodeSizes: {
+        'planner-1': { width: 200, height: 84 },
+        'p-1': { width: 300, height: 118 },
+        'p-2': { width: 300, height: 118 },
+        'p-1-next': { width: 300, height: 118 },
+        'join-1': { width: 280, height: 114 },
+      },
+      materialRects: [],
+      edges: [
+        { from: 'planner-1', to: 'p-1' },
+        { from: 'planner-1', to: 'p-2' },
+        { from: 'p-1', to: 'p-1-next' },
+        { from: 'p-1-next', to: 'join-1' },
+        { from: 'p-2', to: 'join-1' },
+      ],
+      gap: 48,
+    });
+
+    expect(result['planner-1']).toEqual({ x: 500, y: 400 });
+    // Parallel p-1 and p-2 share same column x = 500 + 200 + 86 = 786, centered around planner centerY = 442
+    // totalH = 118 + 48 + 118 = 284 => startY = 442 - 142 = 300
+    expect(result['p-1']).toEqual({ x: 786, y: 300 });
+    expect(result['p-2']).toEqual({ x: 786, y: 466 });
+    // p-1-next is in col 1 (x = 786 + 300 + 86 = 1172) aligned with p-1
+    expect(result['p-1-next']).toEqual({ x: 1172, y: 300 });
+    // join-1 is in col 2 (x = 1172 + 300 + 86 = 1558) centered vertically between p-1-next (300..418) and p-2 (466..584) => center 442 => y = 385
+    expect(result['join-1']).toEqual({ x: 1558, y: 385 });
+  });
+
+  it('avoids nearby historical nodes and materials without moving them, and supports negative pan/zoom coordinates [PLAN-B10][PLAN-C02]', () => {
+    const result = reconcilePlanNodePositions({
+      nodeIds: ['planner-1', 'old-node', 'draft-1', 'draft-2'],
+      elkPositions: {
+        'planner-1': { x: 36, y: 36 },
+        'old-node': { x: 322, y: 36 },
+        'draft-1': { x: 322, y: 200 },
+        'draft-2': { x: 708, y: 200 },
+      },
+      prevPositions: {
+        'old-node': { x: -114, y: -217 }, // blocks ideal spot right of planner-1 at (-400, -200)
+      },
+      manualPositions: {
+        'planner-1': { x: -400, y: -200 },
+      },
+      nodeSizes: {
+        'planner-1': { width: 200, height: 84 },
+        'old-node': { width: 300, height: 118 },
+        'draft-1': { width: 300, height: 118 },
+        'draft-2': { width: 300, height: 118 },
+      },
+      materialRects: [{ x: -114, y: -51, width: 220, height: 96 }],
+      edges: [
+        { from: 'planner-1', to: 'draft-1' },
+        { from: 'draft-1', to: 'draft-2' },
+      ],
+      gap: 48,
+    });
+
+    // Historical nodes & planner stay put at negative coordinates
+    expect(result['planner-1']).toEqual({ x: -400, y: -200 });
+    expect(result['old-node']).toEqual({ x: -114, y: -217 });
+
+    // draft-1 avoids both old-node and materialRect
+    const d1 = result['draft-1']!;
+    const overlapsOld = d1.x < -114 + 300 && d1.x + 300 > -114 && d1.y < -217 + 118 && d1.y + 118 > -217;
+    const overlapsMat = d1.x < -114 + 220 && d1.x + 300 > -114 && d1.y < -51 + 96 && d1.y + 118 > -51;
+    expect(overlapsOld).toBe(false);
+    expect(overlapsMat).toBe(false);
+
+    // draft-2 is placed to the right of draft-1
+    const d2 = result['draft-2']!;
+    expect(d2.x).toBeGreaterThan(d1.x + 300);
+  });
 });
 
 describe('Plan node sizing, measurement validation, and handle visibility [PLAN-B11]', () => {
