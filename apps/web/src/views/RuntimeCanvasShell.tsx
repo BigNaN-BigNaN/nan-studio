@@ -357,6 +357,7 @@ export function RuntimeCanvasShell() {
   const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, PlanNodeExecutionMode>>({});
   const [draftGateEdits, setDraftGateEdits] = useState<Record<string, boolean>>({});
   const [draftParentEdits, setDraftParentEdits] = useState<Record<string, string>>({});
+  const [submittingMerge, setSubmittingMerge] = useState<PlanNodeId | null>(null);
   const [draftLandTargetEdits, setDraftLandTargetEdits] = useState<Record<string, string>>({});
   const [draftLandStyleEdits, setDraftLandStyleEdits] = useState<
     Record<string, 'merge' | 'squash' | 'ff_only'>
@@ -3888,6 +3889,9 @@ export function RuntimeCanvasShell() {
                             selectedPlanNode.preflight?.targetBranch === targetBr
                               ? selectedPlanNode.preflight
                               : undefined;
+                          const merging =
+                            submittingMerge === selectedPlanNode.id || selectedPlanNode.status === 'running';
+                          const resolving = selectedPlanNode.mergeStatus === 'resolving';
                           const styleVal =
                             draftLandStyleEdits[selectedPlanNode.id] ??
                             selectedPlanNode.landingStyle ??
@@ -3909,6 +3913,10 @@ export function RuntimeCanvasShell() {
                                       {selectedPlanNode.deliverySummary ?? '已合入目标分支，下游节点已放行。'}
                                     </span>
                                   </div>
+                                ) : merging ? (
+                                  <strong>正在合入，请等待完成…</strong>
+                                ) : resolving ? (
+                                  <strong>正在解决冲突，请等待处理完成…</strong>
                                 ) : !pf ? (
                                   <span className="muted">
                                     点击「重新体检」检查目标分支工作区是否干净、是否存在冲突。
@@ -3916,9 +3924,15 @@ export function RuntimeCanvasShell() {
                                 ) : pf.ready ? (
                                   <div className="col" style={{ gap: 4 }}>
                                     <strong>
-                                      {pf.alreadyLanded
-                                        ? `目标分支 ${pf.targetBranch} 已包含全部改动`
-                                        : `体检通过，可合入 ${pf.targetBranch}`}
+                                      {selectedPlanNode.kind === 'branch_merge' &&
+                                      selectedPlanNode.mergeStatus === 'conflict'
+                                        ? (selectedPlanNode.mergeErrorMessage ??
+                                          '合入遇到冲突，请处理后继续合入')
+                                        : selectedPlanNode.mergeStatus === 'resolved'
+                                          ? '冲突已解决，请确认合入'
+                                          : pf.alreadyLanded
+                                            ? `目标分支 ${pf.targetBranch} 已包含全部改动`
+                                            : `体检通过，可合入 ${pf.targetBranch}`}
                                     </strong>
                                     <span className="mono muted" style={{ fontSize: 12 }}>
                                       {pf.sourceBranch
@@ -3962,6 +3976,8 @@ export function RuntimeCanvasShell() {
                                       data-testid="drawer-land-preflight-btn"
                                       disabled={
                                         !targetBr ||
+                                        merging ||
+                                        resolving ||
                                         (selectedPlanNode.status !== 'awaiting_approval' &&
                                           selectedPlanNode.status !== 'failed')
                                       }
@@ -4000,24 +4016,29 @@ export function RuntimeCanvasShell() {
                                       className="btn-amber-solid"
                                       data-testid="drawer-land-approve-btn"
                                       disabled={
-                                        selectedPlanNode.status === 'running' ||
-                                        selectedPlanNode.status === 'pending' ||
+                                        merging ||
+                                        resolving ||
+                                        (selectedPlanNode.status !== 'awaiting_approval' &&
+                                          selectedPlanNode.status !== 'failed') ||
                                         !pf?.ready
                                       }
-                                      onClick={() =>
-                                        void runPlanCommand({
-                                          type: 'plan.land_approve',
-                                          planId: activePlan.id,
-                                          planNodeId: selectedPlanNode.id,
-                                          targetBranch: targetBr,
-                                          style: styleVal,
-                                          releaseAfter: releaseVal,
-                                        })
-                                      }
+                                      onClick={async () => {
+                                        setSubmittingMerge(selectedPlanNode.id);
+                                        try {
+                                          await runPlanCommand({
+                                            type: 'plan.land_approve',
+                                            planId: activePlan.id,
+                                            planNodeId: selectedPlanNode.id,
+                                            targetBranch: targetBr,
+                                            style: styleVal,
+                                            releaseAfter: releaseVal,
+                                          });
+                                        } finally {
+                                          setSubmittingMerge(null);
+                                        }
+                                      }}
                                     >
-                                      {selectedPlanNode.status === 'running'
-                                        ? '正在合入…'
-                                        : `确认合入 ${targetBr}`}
+                                      {merging ? '正在合入…' : `确认合入 ${targetBr}`}
                                     </button>
                                     <button
                                       type="button"

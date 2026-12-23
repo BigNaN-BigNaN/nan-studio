@@ -639,12 +639,28 @@ describe('leaseDecider (T0)', () => {
       },
     ]);
 
-    // Continue landing clears conflictResolveRunId
-    const resumedLanding = step(
+    const resume = { type: 'lease.continue_landing' as const, leaseId: s.id, seenSeq: afterResolve.lastSeq };
+    expect(leaseDecider.decide(afterResolve, { source: 'command', command: resume }, ctx).ok).toBe(false);
+    const resolved = step(
       afterResolve,
       {
+        source: 'signal',
+        signal: { type: 'conflict_resolve.finished', runId: asRunId('run_conf_1'), ok: true },
+      },
+      ctx,
+    );
+    expect(
+      leaseDecider.decide(
+        resolved,
+        { source: 'command', command: { ...resume, seenSeq: resolved.lastSeq, targetBranch: 'different' } },
+        ctx,
+      ).ok,
+    ).toBe(false);
+    const resumedLanding = step(
+      resolved,
+      {
         source: 'command',
-        command: { type: 'lease.continue_landing', leaseId: s.id, seenSeq: afterResolve.lastSeq },
+        command: { ...resume, seenSeq: resolved.lastSeq },
       },
       ctx,
     );

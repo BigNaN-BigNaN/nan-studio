@@ -452,7 +452,7 @@ export class AggregateHost {
               this.leaseLandWaiters.delete(leaseId);
               waiter(leaseAfter);
             }
-            this.syncLinkedPlanFromLease(leaseAfter, envs);
+            this.syncLinkedPlanFromLease(leaseAfter, envs, Boolean(waiter));
           },
           onEffects: (effs) => {
             for (const eff of effs) {
@@ -921,7 +921,7 @@ export class AggregateHost {
       return ok({ ...cmd, targetBranch: nextTarget });
     }
 
-    if (cmd.type === 'lease.land') {
+    if (cmd.type === 'lease.land' || cmd.type === 'lease.continue_landing') {
       if (state.lastSeq > 0 && state.owner.kind === 'plan') {
         const planId = state.owner.planId;
         for (const lmb of this.leaseMailboxes.values()) {
@@ -949,8 +949,12 @@ export class AggregateHost {
           }
         }
       }
-      if (cmd.targetBranch !== undefined) {
-        const requested = cmd.targetBranch.trim();
+      const target =
+        cmd.type === 'lease.continue_landing'
+          ? (state.landing?.targetBranch ?? state.targetBranch)
+          : cmd.targetBranch;
+      if (target !== undefined) {
+        const requested = target.trim();
         if (state.targetBranchLocked && state.targetBranch && requested !== state.targetBranch) {
           const lockedTo = state.parentBranch ?? state.targetBranch;
           return err(
@@ -3620,8 +3624,9 @@ export class AggregateHost {
             const settled = new Promise<LeaseState>((resolve) => {
               this.leaseLandWaiters.set(item.leaseId, resolve);
             });
+            // Continue the existing landing just like the branch comparison dialog.
             const landRes = await this.dispatch({
-              type: 'lease.land',
+              type: latestLease.status === 'conflict' ? 'lease.continue_landing' : 'lease.land',
               leaseId: item.leaseId,
               seenSeq: latestLease.lastSeq,
               style: eff.style,
@@ -4758,7 +4763,11 @@ export class AggregateHost {
     });
   }
 
-  private syncLinkedPlanFromLease(leaseAfter: LeaseState, envs: readonly AnyEnvelope[]): void {
+  private syncLinkedPlanFromLease(
+    leaseAfter: LeaseState,
+    envs: readonly AnyEnvelope[],
+    queuedLanding: boolean,
+  ): void {
     const nodeLink = this.planNodeLeaseLinks.get(leaseAfter.id);
     if (nodeLink) {
       const planMb = this.planMailboxes.get(nodeLink.planId);
@@ -4790,7 +4799,26 @@ export class AggregateHost {
         // Also refresh any branch_merge node tracking this leaseId
         for (const mn of planState.nodes) {
           if (mn.kind !== 'branch_merge' || !mn.sourceLeaseIds?.includes(leaseAfter.id)) continue;
+          if (mn.status === 'completed' || mn.status === 'archived') continue;
+          if (mn.targetBranch && leaseAfter.targetBranch && mn.targetBranch !== leaseAfter.targetBranch)
+            continue;
           if (envs.some((e) => e.type === 'landing.completed')) {
+            // The plan queue owns completion across all sources. A direct merge only covers one.
+            if (queuedLanding && mn.mergeStatus === 'merging') continue;
+            const remaining = mn.sourceLeaseIds.filter(
+              (id) => id !== leaseAfter.id && this.leaseMailboxes.get(id)?.getState().status !== 'released',
+            );
+            if (remaining.length) {
+              void planMb.enqueueSignal({
+                type: 'branch_merge.synced',
+                planNodeId: mn.id,
+                nodeStatus: 'awaiting_approval',
+                mergeStatus: 'idle',
+                sourceLeaseIds: remaining,
+                mergeErrorMessage: null,
+              });
+              continue;
+            }
             void planMb.enqueueSignal({
               type: 'branch_merge.synced',
               planNodeId: mn.id,
@@ -4799,6 +4827,16 @@ export class AggregateHost {
               mergedAtMs: this.ports.clock.nowMs(),
               mergeConflictFiles: [],
               mergeResolveRunId: null,
+              mergeErrorMessage: null,
+            });
+          } else if (envs.some((e) => e.type === 'landing.started')) {
+            // Auto-continue can emit conflict_resolved and landing.started together.
+            if (mn.mergeStatus === 'merging') continue;
+            void planMb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: mn.id,
+              nodeStatus: 'running',
+              mergeStatus: 'merging',
               mergeErrorMessage: null,
             });
           } else if (envs.some((e) => e.type === 'lease.conflict_resolve_started')) {
@@ -4814,12 +4852,20 @@ export class AggregateHost {
             void planMb.enqueueSignal({
               type: 'branch_merge.synced',
               planNodeId: mn.id,
-              nodeStatus: mn.status,
+              nodeStatus: 'awaiting_approval',
               mergeStatus: 'resolved',
               mergeConflictFiles: [],
               mergeErrorMessage: null,
             });
-          } else if (envs.some((e) => e.type === 'landing.conflict' || e.type === 'lease.sync_conflict')) {
+          } else if (
+            envs.some(
+              (e) =>
+                e.type === 'landing.conflict' ||
+                e.type === 'lease.sync_conflict' ||
+                e.type === 'lease.conflict_resolve_failed' ||
+                e.type === 'landing.blocked',
+            )
+          ) {
             void planMb.enqueueSignal({
               type: 'branch_merge.synced',
               planNodeId: mn.id,
@@ -4828,7 +4874,7 @@ export class AggregateHost {
               ...(leaseAfter.landing?.conflictFiles
                 ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
                 : {}),
-              mergeErrorMessage: leaseAfter.error?.message ?? '合回冲突',
+              mergeErrorMessage: leaseAfter.conflictResolveError ?? leaseAfter.error?.message ?? '合回冲突',
             });
           } else if (envs.some((e) => e.type === 'landing.aborted')) {
             void planMb.enqueueSignal({

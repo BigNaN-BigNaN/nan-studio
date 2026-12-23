@@ -317,6 +317,12 @@ export const leaseDecider: Decider<
             return err(makeError('INVALID_STATE_TRANSITION', `Cannot continue landing in "${state.status}"`));
           }
           const targetBranch = state.landing?.targetBranch ?? state.targetBranch;
+          if (state.conflictResolveStatus === 'running') {
+            return err(makeError('INVALID_STATE_TRANSITION', '正在解决冲突，请等待处理完成'));
+          }
+          if (cmd.targetBranch !== undefined && cmd.targetBranch !== targetBranch) {
+            return err(makeError('INVALID_STATE_TRANSITION', '继续合入时不能更换目标分支，请先中止原合入'));
+          }
           return ok([
             makeEnv(
               state.id,
@@ -324,8 +330,8 @@ export const leaseDecider: Decider<
               {
                 type: 'landing.started',
                 payload: {
-                  style: state.landing?.style ?? 'squash',
-                  releaseAfter: state.landing?.releaseAfter ?? true,
+                  style: cmd.style ?? state.landing?.style ?? 'squash',
+                  releaseAfter: cmd.releaseAfter ?? state.landing?.releaseAfter ?? true,
                   ...(targetBranch ? { targetBranch } : {}),
                   ...(state.landing?.commitMessage !== undefined
                     ? { commitMessage: state.landing.commitMessage }

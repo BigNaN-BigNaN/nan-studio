@@ -627,6 +627,7 @@ export function evolvePlan(
                   ...n,
                   draft: false,
                   status: 'running',
+                  ...(n.kind === 'branch_merge' ? { mergeStatus: 'queued' as const } : {}),
                   landingStyle: p.style,
                   releaseAfter: p.releaseAfter,
                   ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),

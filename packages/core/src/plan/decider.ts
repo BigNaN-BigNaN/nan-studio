@@ -2238,6 +2238,18 @@ export const planDecider: Decider<
           if (target.draft) {
             return err(makeError('INVALID_STATE_TRANSITION', 'Confirm land draft before approving'));
           }
+          if (target.kind === 'branch_merge') {
+            if (target.mergeStatus === 'resolving') {
+              return err(makeError('INVALID_STATE_TRANSITION', '正在解决冲突，请等待处理完成'));
+            }
+            // A repeat confirmation must not enqueue a second merge.
+            if (
+              target.status === 'running' &&
+              (target.mergeStatus === 'queued' || target.mergeStatus === 'merging') &&
+              (!cmd.targetBranch || cmd.targetBranch.trim() === target.targetBranch)
+            )
+              return ok([]);
+          }
           if (
             target.status !== 'awaiting_approval' &&
             target.status !== 'pending' &&
@@ -2246,7 +2258,9 @@ export const planDecider: Decider<
             return err(
               makeError(
                 'INVALID_STATE_TRANSITION',
-                `Land node "${cmd.planNodeId}" is "${target.status}", cannot approve`,
+                target.status === 'running'
+                  ? '正在合入，请等待完成'
+                  : '当前节点无法确认合入，请刷新后查看状态',
               ),
             );
           }

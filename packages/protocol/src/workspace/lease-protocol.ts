@@ -43,6 +43,9 @@ export type LeaseCommand =
     }
   | {
       readonly type: 'lease.continue_landing';
+      readonly targetBranch?: string;
+      readonly style?: LandingStyle;
+      readonly releaseAfter?: boolean;
       readonly leaseId: LeaseId;
       readonly seenSeq: number;
     }

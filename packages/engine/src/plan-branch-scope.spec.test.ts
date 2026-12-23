@@ -16,6 +16,7 @@ import {
   isStandaloneChatRun,
   type LeaseId,
   type LeaseState,
+  makeError,
   makeStreamId,
   type PlanState,
   type WorkState,
@@ -321,7 +322,7 @@ async function waitUntil(pred: () => Promise<boolean>, timeoutMs = 1500): Promis
 }
 
 describe('EngineHost Plan Canvas v2 integration', () => {
-  function setupEngine() {
+  function setupEngine(conflictOnce = false) {
     const wsId = asWorkspaceId('ws_v2');
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
@@ -458,6 +459,14 @@ describe('EngineHost Plan Canvas v2 integration', () => {
           });
           await new Promise((r) => setTimeout(r, 15));
           activeLands--;
+          if (conflictOnce && landCalls.length === 1) {
+            return {
+              ok: false as const,
+              kind: 'conflict' as const,
+              conflictFiles: ['a.ts'],
+              error: makeError('LANDING_CONFLICT', 'conflict'),
+            };
+          }
           return { ok: true as const };
         },
         abortLanding: async () => {},
@@ -751,6 +760,105 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     expect(landCalls).toHaveLength(2);
     expect(getMaxConcurrentLands()).toBe(1);
   });
+
+  it.each(['node', 'branch', 'auto', 'multi'])(
+    '[PLAN-C05] [GIT-R02] resumes a conflicted main merge from %s',
+    async (entry) => {
+      const { wsId, engine, landCalls } = setupEngine(true);
+      const planId = asPlanId('resume_merge');
+      const send = engine.client.dispatch.bind(engine.client);
+      await send({
+        type: 'plan.create',
+        planId,
+        scope: { kind: 'workspace', workspaceId: wsId },
+        title: 'Review',
+        goal: 'Retry',
+      });
+      const nodes = () => engine.host.getPlan(planId)!.nodes;
+      await send({
+        type: 'plan.branch_add',
+        planId,
+        parentNodeId: nodes().find((n) => n.kind === 'root')!.id,
+        kind: 'branch_fork',
+        title: 'Fork',
+        branchName: 'feat/retry',
+        baseBranch: 'main',
+        draft: false,
+      });
+      const fork = () => nodes().find((n) => n.kind === 'branch_fork')!;
+      await waitUntil(async () => Boolean(fork()?.leaseId));
+      const leaseId = fork().leaseId!;
+      if (entry === 'multi') {
+        await send({
+          type: 'plan.branch_add',
+          planId,
+          parentNodeId: nodes().find((n) => n.kind === 'root')!.id,
+          kind: 'branch_fork',
+          title: 'Second',
+          branchName: 'feat/second',
+          baseBranch: 'main',
+          draft: false,
+        });
+        await waitUntil(
+          async () =>
+            nodes().filter((n) => n.kind === 'branch_fork' && n.status === 'completed').length === 2,
+        );
+      }
+      await send({
+        type: 'plan.branch_add',
+        planId,
+        parentNodeIds: nodes()
+          .filter((n) => n.kind === 'branch_fork')
+          .map((n) => n.id),
+        kind: 'branch_merge',
+        title: 'Merge',
+        targetBranch: 'main',
+        requiresApproval: true,
+        draft: false,
+      });
+      const merge = () => nodes().find((n) => n.kind === 'branch_merge')!;
+      await waitUntil(async () => Boolean(merge()?.preflight?.ready));
+      const approve = () =>
+        send({ type: 'plan.land_approve', planId, planNodeId: merge().id, targetBranch: 'main' });
+      expect(await approve()).toMatchObject({ ok: true });
+      await waitUntil(async () => merge().mergeStatus === 'conflict');
+      const seq = async () => {
+        const lease = await engine.client.getLease(leaseId);
+        if (!lease.ok) throw new Error('Lease missing');
+        return lease.value.lastSeq;
+      };
+      expect(
+        await send({
+          type: 'lease.resolve_conflict',
+          leaseId,
+          seenSeq: await seq(),
+          agentId: asAgentId('developer'),
+          autoContinue: entry === 'auto',
+        }),
+      ).toMatchObject({ ok: true });
+      if (entry !== 'auto') {
+        await waitUntil(async () => merge().mergeStatus === 'resolved');
+        expect(merge().status).toBe('awaiting_approval');
+        expect(landCalls).toHaveLength(1);
+        const result =
+          entry === 'node'
+            ? await approve()
+            : await send({ type: 'lease.continue_landing', leaseId, seenSeq: await seq() });
+        expect(result).toMatchObject({ ok: true });
+        if (entry === 'node') expect(await approve()).toMatchObject({ ok: true });
+        if (entry === 'multi') {
+          await waitUntil(async () => merge().sourceLeaseIds?.length === 1);
+          expect(merge().status).toBe('awaiting_approval');
+          expect(merge().sourceLeaseIds).not.toContain(leaseId);
+          expect(await approve()).toMatchObject({ ok: true });
+        }
+      }
+      await waitUntil(async () => merge().status === 'completed');
+      expect(merge()).toMatchObject({ mergeStatus: 'merged', mergeConflictFiles: [] });
+      expect(merge().mergeErrorMessage).toBeUndefined();
+      expect(landCalls).toHaveLength(entry === 'multi' ? 3 : 2);
+    },
+  );
 
   it('[PLAN-C05] respects explicit baseBranch on branch_fork instead of locking back to upstream parent branch', async () => {
     const { wsId, engine } = setupEngine();
