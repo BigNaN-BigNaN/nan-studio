@@ -26,6 +26,8 @@ export interface PlanBlackboardOverlayProps {
   readonly tool: BlackboardTool;
   readonly penColor: string;
   readonly selectedSidecarIds: readonly string[];
+  readonly canDeleteSelection?: boolean;
+  readonly deleteDisabled?: boolean;
   readonly onChangeTool: (tool: BlackboardTool) => void;
   readonly onChangePenColor: (color: string) => void;
   readonly onUpdateSidecar: (
@@ -68,6 +70,8 @@ export function PlanBlackboardOverlay({
   tool,
   penColor,
   selectedSidecarIds,
+  canDeleteSelection,
+  deleteDisabled = false,
   onChangeTool,
   onChangePenColor,
   onUpdateSidecar,
@@ -117,7 +121,12 @@ export function PlanBlackboardOverlay({
       if (key === 'q') onChangeTool('select');
       else if (key === 'w') onChangeTool('hand');
       else if (key === 'e') onChangeTool('pen');
-      else if ((key === 'delete' || key === 'backspace') && selectedSidecarIds.length > 0) {
+      else if (
+        (key === 'delete' || key === 'backspace') &&
+        tool === 'select' &&
+        !deleteDisabled &&
+        (canDeleteSelection ?? selectedSidecarIds.length > 0)
+      ) {
         ev.preventDefault();
         onDeleteSelection();
       }
@@ -139,7 +148,16 @@ export function PlanBlackboardOverlay({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', releaseSpacePan);
     };
-  }, [onChangeTool, onUndo, onDeleteSelection, onSpacePanChange, selectedSidecarIds.length]);
+  }, [
+    tool,
+    deleteDisabled,
+    canDeleteSelection,
+    onChangeTool,
+    onUndo,
+    onDeleteSelection,
+    onSpacePanChange,
+    selectedSidecarIds.length,
+  ]);
 
   const workRectList = useMemo(() => {
     const list: {

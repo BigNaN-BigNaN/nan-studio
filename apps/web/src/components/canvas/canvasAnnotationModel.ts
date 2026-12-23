@@ -149,3 +149,57 @@ export function createAnnotationRegion(input: {
     ...(input.label !== undefined ? { label: input.label } : {}),
   };
 }
+
+/**
+ * Return true iff `inner` is completely enclosed within `outer` (inclusive on edges).
+ */
+export function isRectFullyContained(outer: CanvasRect, inner: CanvasRect): boolean {
+  if (outer.width <= 0 || outer.height <= 0) return false;
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  );
+}
+
+/**
+ * Select background annotation regions only when the marquee box fully encloses them.
+ * When `additive` is true (Shift/Ctrl/Meta), toggles enclosed regions against `prevSelectedIds`
+ * so both additive and subtractive marquee selection work uniformly.
+ */
+export function selectAnnotationsInMarquee(
+  marqueeRect: CanvasRect,
+  annotations: readonly CanvasAnnotationRegion[],
+  prevSelectedIds: readonly string[],
+  additive: boolean,
+): readonly string[] {
+  const matched = annotations
+    .filter((anno) => isRectFullyContained(marqueeRect, anno))
+    .map((anno) => anno.id);
+  if (!additive) return matched;
+  const next = new Set(prevSelectedIds);
+  for (const id of matched) {
+    if (next.has(id)) {
+      next.delete(id);
+    } else {
+      next.add(id);
+    }
+  }
+  return [...next];
+}
+
+/**
+ * Toggle or replace annotation selection on pointer click.
+ */
+export function toggleAnnotationSelection(
+  annotationId: string,
+  prevSelectedIds: readonly string[],
+  additive: boolean,
+): readonly string[] {
+  if (!additive) return [annotationId];
+  if (prevSelectedIds.includes(annotationId)) {
+    return prevSelectedIds.filter((id) => id !== annotationId);
+  }
+  return [...prevSelectedIds, annotationId];
+}

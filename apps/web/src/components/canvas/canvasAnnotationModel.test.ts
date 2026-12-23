@@ -6,10 +6,13 @@ import {
   createAnnotationRegion,
   DEFAULT_ANNOTATION_COLOR,
   formatAnnotationLabel,
+  isRectFullyContained,
   MIN_ANNOTATION_HEIGHT,
   MIN_ANNOTATION_WIDTH,
   parseAnnotationLabel,
   resizeAnnotationRect,
+  selectAnnotationsInMarquee,
+  toggleAnnotationSelection,
 } from './canvasAnnotationModel.js';
 import {
   addAnnotationInSidecar,
@@ -120,5 +123,51 @@ describe('canvasAnnotationModel [PLAN-B13]', () => {
     expect(afterDelete.annotations).toHaveLength(0);
     expect(afterDelete.materials).toHaveLength(1);
     expect(afterDelete.materials[0]?.id).toBe('mat-1');
+  });
+
+  it('selects annotation regions only when marquee fully encloses them and supports additive toggle', () => {
+    const anno1 = createAnnotationRegion({ id: 'anno-1', x: 100, y: 100, width: 300, height: 200 });
+    const anno2 = createAnnotationRegion({ id: 'anno-2', x: 500, y: 100, width: 280, height: 200 });
+
+    // Interior marquee inside anno-1 must NOT select anno-1
+    expect(isRectFullyContained({ x: 120, y: 120, width: 200, height: 120 }, anno1)).toBe(false);
+    expect(
+      selectAnnotationsInMarquee({ x: 120, y: 120, width: 200, height: 120 }, [anno1, anno2], [], false),
+    ).toEqual([]);
+
+    // Partially overlapping marquee must NOT select anno-1
+    expect(
+      selectAnnotationsInMarquee({ x: 50, y: 120, width: 200, height: 120 }, [anno1, anno2], [], false),
+    ).toEqual([]);
+
+    // Fully enclosing marquee selects anno-1
+    expect(
+      selectAnnotationsInMarquee({ x: 90, y: 90, width: 320, height: 220 }, [anno1, anno2], [], false),
+    ).toEqual(['anno-1']);
+
+    // Additive marquee adds anno-2 while keeping anno-1
+    expect(
+      selectAnnotationsInMarquee(
+        { x: 490, y: 90, width: 300, height: 220 },
+        [anno1, anno2],
+        ['anno-1'],
+        true,
+      ),
+    ).toEqual(['anno-1', 'anno-2']);
+
+    // Subtractive marquee (re-enclosing anno-1 with additive=true) deselects anno-1 while keeping anno-2
+    expect(
+      selectAnnotationsInMarquee(
+        { x: 90, y: 90, width: 320, height: 220 },
+        [anno1, anno2],
+        ['anno-1', 'anno-2'],
+        true,
+      ),
+    ).toEqual(['anno-2']);
+
+    // Shift/Ctrl/Meta click toggles add & remove
+    expect(toggleAnnotationSelection('anno-2', ['anno-1'], true)).toEqual(['anno-1', 'anno-2']);
+    expect(toggleAnnotationSelection('anno-1', ['anno-1', 'anno-2'], true)).toEqual(['anno-2']);
+    expect(toggleAnnotationSelection('anno-2', ['anno-1'], false)).toEqual(['anno-2']);
   });
 });

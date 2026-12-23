@@ -14,7 +14,7 @@ const RESIZE_HANDLES: readonly AnnotationResizeHandle[] = ['nw', 'n', 'ne', 'e',
 
 export interface CanvasAnnotationBackdropProps {
   readonly annotations: readonly CanvasAnnotationRegion[];
-  readonly draftAnnotation: CanvasAnnotationRegion | null;
+  readonly draftAnnotations: Readonly<Record<string, CanvasAnnotationRegion>>;
   readonly selectedSidecarIds: readonly string[];
 }
 
@@ -24,11 +24,11 @@ export interface CanvasAnnotationBackdropProps {
  */
 export function CanvasAnnotationBackdrop({
   annotations,
-  draftAnnotation,
+  draftAnnotations,
   selectedSidecarIds,
 }: CanvasAnnotationBackdropProps) {
   const { x: vpX, y: vpY, zoom } = useViewport();
-  if (annotations.length === 0 && !draftAnnotation) return null;
+  if (annotations.length === 0) return null;
 
   const selectedSet = new Set(selectedSidecarIds);
 
@@ -36,7 +36,7 @@ export function CanvasAnnotationBackdrop({
     <div className="bb-annotation-backdrop-root" aria-hidden="true">
       <div className="bb-world-layer" style={{ transform: `translate(${vpX}px, ${vpY}px) scale(${zoom})` }}>
         {annotations.map((raw) => {
-          const region = draftAnnotation?.id === raw.id ? draftAnnotation : raw;
+          const region = draftAnnotations[raw.id] ?? raw;
           const isSelected = selectedSet.has(region.id);
           return (
             <div
@@ -62,12 +62,16 @@ export function CanvasAnnotationBackdrop({
 
 export interface CanvasAnnotationControlsProps {
   readonly annotations: readonly CanvasAnnotationRegion[];
-  readonly draftAnnotation: CanvasAnnotationRegion | null;
-  readonly onDraftAnnotationChange: (draft: CanvasAnnotationRegion | null) => void;
+  readonly draftAnnotations: Readonly<Record<string, CanvasAnnotationRegion>>;
+  readonly onDraftAnnotationsChange: (drafts: Readonly<Record<string, CanvasAnnotationRegion>>) => void;
   readonly selectedSidecarIds: readonly string[];
+  readonly isMultiSelectActive: boolean;
   readonly editingAnnotationId: string | null;
   readonly passthrough: boolean;
-  readonly onSelectAnnotation: (annotationId: string) => void;
+  readonly onSelectAnnotation: (annotationId: string, additive: boolean) => void;
+  readonly onMultiDragStart?: () => void;
+  readonly onMultiDragMove?: (dx: number, dy: number) => void;
+  readonly onMultiDragEnd?: (dx: number, dy: number) => void;
   readonly onStartEdit: (annotationId: string | null) => void;
   readonly onUpdateSidecar: (
     updater: (prev: PlanCanvasSidecarState) => PlanCanvasSidecarState,
@@ -77,20 +81,23 @@ export interface CanvasAnnotationControlsProps {
 
 export function CanvasAnnotationControls({
   annotations,
-  draftAnnotation,
-  onDraftAnnotationChange,
+  draftAnnotations,
+  onDraftAnnotationsChange,
   selectedSidecarIds,
+  isMultiSelectActive,
   editingAnnotationId,
   passthrough,
   onSelectAnnotation,
+  onMultiDragStart,
+  onMultiDragMove,
+  onMultiDragEnd,
   onStartEdit,
   onUpdateSidecar,
 }: CanvasAnnotationControlsProps) {
   const { x: vpX, y: vpY, zoom } = useViewport();
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
-  const draftRef = useRef<CanvasAnnotationRegion | null>(draftAnnotation);
-  draftRef.current = draftAnnotation;
+  const draftRef = useRef<CanvasAnnotationRegion | null>(null);
 
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
@@ -139,15 +146,33 @@ export function CanvasAnnotationControls({
   const startDragMove = useCallback(
     (ev: ReactPointerEvent, region: CanvasAnnotationRegion) => {
       if (ev.button !== 0 || passthrough) return;
-      if ((ev.target as HTMLElement | null)?.closest('button, input, textarea')) return;
+      if (
+        (ev.target as HTMLElement | null)?.closest(
+          '.bb-annotation-toolbar, .bb-annotation-editor, .bb-annotation-resize, input, textarea',
+        )
+      ) {
+        return;
+      }
       ev.stopPropagation();
-      onSelectAnnotation(region.id);
+
+      const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
+      if (additive) {
+        onSelectAnnotation(region.id, true);
+        return;
+      }
+
+      const isAlreadyInMulti = isMultiSelectActive && selectedSidecarIds.includes(region.id);
+      if (!isAlreadyInMulti) {
+        onSelectAnnotation(region.id, false);
+      }
 
       const startClientX = ev.clientX;
       const startClientY = ev.clientY;
       const startX = region.x;
       const startY = region.y;
       let moved = false;
+      let lastDx = 0;
+      let lastDy = 0;
 
       const onMove = (m: PointerEvent) => {
         const dx = (m.clientX - startClientX) / zoomRef.current;
@@ -155,23 +180,40 @@ export function CanvasAnnotationControls({
         if (!moved && Math.hypot(m.clientX - startClientX, m.clientY - startClientY) < 3) {
           return;
         }
-        moved = true;
+        if (!moved) {
+          moved = true;
+          if (isAlreadyInMulti) {
+            onMultiDragStart?.();
+          }
+        }
+        lastDx = Math.round(dx);
+        lastDy = Math.round(dy);
+        if (isAlreadyInMulti) {
+          onMultiDragMove?.(lastDx, lastDy);
+          return;
+        }
         const next: CanvasAnnotationRegion = {
           ...region,
           x: Math.round(startX + dx),
           y: Math.round(startY + dy),
         };
         draftRef.current = next;
-        onDraftAnnotationChange(next);
+        onDraftAnnotationsChange({ [region.id]: next });
       };
 
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
+        if (isAlreadyInMulti) {
+          if (moved) {
+            onMultiDragEnd?.(lastDx, lastDy);
+          }
+          return;
+        }
         const finalDraft = draftRef.current;
         draftRef.current = null;
-        onDraftAnnotationChange(null);
+        onDraftAnnotationsChange({});
         if (moved && finalDraft && (finalDraft.x !== startX || finalDraft.y !== startY)) {
           onUpdateSidecar(
             (prev) =>
@@ -188,7 +230,17 @@ export function CanvasAnnotationControls({
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [passthrough, onSelectAnnotation, onDraftAnnotationChange, onUpdateSidecar],
+    [
+      passthrough,
+      isMultiSelectActive,
+      selectedSidecarIds,
+      onSelectAnnotation,
+      onMultiDragStart,
+      onMultiDragMove,
+      onMultiDragEnd,
+      onDraftAnnotationsChange,
+      onUpdateSidecar,
+    ],
   );
 
   const startResize = useCallback(
@@ -196,7 +248,7 @@ export function CanvasAnnotationControls({
       if (ev.button !== 0 || passthrough) return;
       ev.stopPropagation();
       ev.preventDefault();
-      onSelectAnnotation(region.id);
+      onSelectAnnotation(region.id, false);
 
       const startClientX = ev.clientX;
       const startClientY = ev.clientY;
@@ -215,7 +267,7 @@ export function CanvasAnnotationControls({
         const nextRect = resizeAnnotationRect(initialRect, handle, dx, dy);
         const next: CanvasAnnotationRegion = { ...region, ...nextRect };
         draftRef.current = next;
-        onDraftAnnotationChange(next);
+        onDraftAnnotationsChange({ [region.id]: next });
       };
 
       const onUp = () => {
@@ -224,7 +276,7 @@ export function CanvasAnnotationControls({
         window.removeEventListener('pointercancel', onUp);
         const finalDraft = draftRef.current;
         draftRef.current = null;
-        onDraftAnnotationChange(null);
+        onDraftAnnotationsChange({});
         if (resized && finalDraft) {
           onUpdateSidecar(
             (prev) =>
@@ -243,7 +295,7 @@ export function CanvasAnnotationControls({
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [passthrough, onSelectAnnotation, onDraftAnnotationChange, onUpdateSidecar],
+    [passthrough, onSelectAnnotation, onDraftAnnotationsChange, onUpdateSidecar],
   );
 
   if (annotations.length === 0) return null;
@@ -254,7 +306,7 @@ export function CanvasAnnotationControls({
     <div className={`bb-annotation-controls-root ${passthrough ? 'is-passthrough' : ''}`}>
       <div className="bb-world-layer" style={{ transform: `translate(${vpX}px, ${vpY}px) scale(${zoom})` }}>
         {annotations.map((raw) => {
-          const region = draftAnnotation?.id === raw.id ? draftAnnotation : raw;
+          const region = draftAnnotations[raw.id] ?? raw;
           const isSelected = selectedSet.has(region.id);
           const isEditing = editingAnnotationId === region.id;
           const { title, description } = parseAnnotationLabel(region.label);
@@ -294,18 +346,19 @@ export function CanvasAnnotationControls({
                   data-cm-id={region.id}
                   data-annotation-id={region.id}
                   data-testid={`canvas-annotation-${region.id}`}
+                  onClick={(ev) => ev.stopPropagation()}
                   onPointerDown={(ev) => startDragMove(ev, region)}
                   onKeyDown={(ev) => {
                     if (ev.key === 'Enter' || ev.key === 'F2') {
                       ev.preventDefault();
                       ev.stopPropagation();
-                      onSelectAnnotation(region.id);
+                      onSelectAnnotation(region.id, false);
                       onStartEdit(region.id);
                     }
                   }}
                   onDoubleClick={(ev) => {
                     ev.stopPropagation();
-                    onSelectAnnotation(region.id);
+                    onSelectAnnotation(region.id, false);
                     onStartEdit(region.id);
                   }}
                 >
@@ -403,8 +456,8 @@ export function CanvasAnnotationControls({
                 </form>
               )}
 
-              {/* Floating Toolbar when selected */}
-              {isSelected && !isEditing && (
+              {/* Floating Toolbar when single-selected */}
+              {isSelected && !isEditing && !isMultiSelectActive && (
                 <div
                   className="bb-annotation-toolbar nodrag nopan nowheel"
                   data-testid={`annotation-toolbar-${region.id}`}
@@ -448,8 +501,9 @@ export function CanvasAnnotationControls({
                 </div>
               )}
 
-              {/* 8 Resize Handles when selected */}
+              {/* 8 Resize Handles when single-selected */}
               {isSelected &&
+                !isMultiSelectActive &&
                 RESIZE_HANDLES.map((h) => (
                   <button
                     key={h}
@@ -457,6 +511,7 @@ export function CanvasAnnotationControls({
                     aria-label={`调整大小 (${h})`}
                     data-testid={`annotation-resize-${h}-${region.id}`}
                     className={`bb-annotation-resize is-${h}`}
+                    onClick={(ev) => ev.stopPropagation()}
                     onPointerDown={(ev) => startResize(ev, region, h)}
                   />
                 ))}

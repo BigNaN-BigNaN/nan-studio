@@ -48,7 +48,10 @@ import {
   resolveQuickCreateBranchDefaults,
 } from '../components/canvas/canvasQuickCreateModel.js';
 import type { AnnotationPatch } from '../components/canvas/canvasSidecarStore.js';
-import { estimatePlanNodeDefaultSize } from '../components/canvas/canvasViewModel.js';
+import {
+  estimatePlanNodeDefaultSize,
+  partitionPlanNodesForDelete,
+} from '../components/canvas/canvasViewModel.js';
 import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
 import { type MaterialAction, MaterialDialog, materialMenu } from '../components/canvas/MaterialDialog.js';
 import { materialImages, prepareMaterialContext } from '../components/canvas/materialContent.js';
@@ -611,6 +614,52 @@ export function RuntimeCanvasShell() {
       return true;
     },
     [activePlan, dispatchResult],
+  );
+
+  const activePlanRef = useRef(activePlan);
+  activePlanRef.current = activePlan;
+
+  const handleDeleteSelectedPlanNodes = useCallback(
+    async (selectedNodes: readonly PlanNode[]) => {
+      const plan = activePlanRef.current;
+      if (!plan) return;
+      const { joinNodes, branchNodes } = partitionPlanNodesForDelete(selectedNodes);
+      const isNodeStillActive = (id: PlanNodeId) => {
+        const current = activePlanRef.current?.nodes.find((n) => n.id === id);
+        return Boolean(current && current.status !== 'archived');
+      };
+      let lastError: CanvasOpError | null = null;
+      for (const jn of joinNodes) {
+        if (!isNodeStillActive(jn.id)) continue;
+        const res = await dispatchResult({
+          type: 'plan.join_remove',
+          planId: plan.id,
+          planNodeId: jn.id,
+          by: 'human',
+        });
+        if (!res.ok) {
+          lastError = { message: res.error.message, code: res.error.code };
+        }
+      }
+      for (const bn of branchNodes) {
+        if (!isNodeStillActive(bn.id)) continue;
+        const res = await dispatchResult({
+          type: 'plan.branch_remove',
+          planId: plan.id,
+          planNodeId: bn.id,
+          by: 'human',
+        });
+        if (!res.ok) {
+          lastError = {
+            message: res.error.message,
+            code: res.error.code,
+            nodeId: bn.id,
+          };
+        }
+      }
+      setCanvasOpError(lastError);
+    },
+    [dispatchResult],
   );
 
   const handleOpenFlowModal = useCallback((nodeId: string, focusNodeId?: NodeId) => {
@@ -2472,6 +2521,7 @@ export function RuntimeCanvasShell() {
               }}
               onRequestTabCreate={openQuickCreateTab}
               onDeriveFromSelection={openQuickCreateMultiselect}
+              onDeleteSelectedPlanNodes={handleDeleteSelectedPlanNodes}
               onMergeSelectedBranches={(selectedNodes, anchorClient) => {
                 const defaultBase = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
                 const preview = buildDerivedNodeContextPrompt({

@@ -36,14 +36,23 @@ function areIdSetsEqual(a: readonly string[], b: readonly string[]): boolean {
 
 /**
  * Reconcile ReactFlow `onSelectionChange` output against current `multiSelectedIds` (PlanNode)
- * and `selectedSidecarIds` (bbMaterial) without triggering redundant state updates.
+ * and `selectedSidecarIds` (bbMaterial + preserved background annotations) without triggering redundant state updates.
  */
 export function reconcileCanvasSelection(
   selectedNodes: readonly SelectableCanvasNodeSummary[],
   prevMultiSelectedIds: readonly PlanNodeId[],
   prevSelectedSidecarIds: readonly string[],
+  annotationIds?: ReadonlySet<string>,
 ): ReconciledCanvasSelection {
-  if (selectedNodes.length < 2 && prevMultiSelectedIds.length + prevSelectedSidecarIds.length < 2) {
+  const preservedAnnotationIds = annotationIds
+    ? prevSelectedSidecarIds.filter((id) => annotationIds.has(id))
+    : [];
+
+  if (
+    selectedNodes.length < 2 &&
+    prevMultiSelectedIds.length + prevSelectedSidecarIds.length < 2 &&
+    selectedNodes.length + preservedAnnotationIds.length < 2
+  ) {
     return {
       changed: false,
       sidecarChanged: false,
@@ -54,7 +63,7 @@ export function reconcileCanvasSelection(
     };
   }
 
-  const nextSidecarSet = new Set<string>();
+  const nextSidecarSet = new Set<string>(preservedAnnotationIds);
   const nextPlanSet = new Set<PlanNodeId>();
 
   for (const sn of selectedNodes) {
@@ -94,6 +103,86 @@ export function reconcileCanvasSelection(
     addedPlanIds,
     removedPlanIds,
   };
+}
+
+export function formatMultiDeleteConfirmMessage(counts: {
+  readonly nodeCount: number;
+  readonly materialCount: number;
+  readonly annotationCount: number;
+}): string {
+  const parts: string[] = [];
+  if (counts.nodeCount > 0) parts.push(`${counts.nodeCount} 个节点`);
+  if (counts.materialCount > 0) parts.push(`${counts.materialCount} 个素材`);
+  if (counts.annotationCount > 0) parts.push(`${counts.annotationCount} 个注释区域`);
+  const summary = parts.length > 0 ? parts.join('、') : '0 项';
+  const suffix = counts.nodeCount > 0 ? '未选中的下游草稿节点可能被级联删除，节点删除/归档后不可撤销。' : '';
+  return `确认删除选中的 ${summary}？${suffix}`;
+}
+
+export function rectsIntersect(a: CanvasRect, b: CanvasRect): boolean {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+export interface MarqueeForegroundNode {
+  readonly id: string;
+  readonly kindTag: string;
+  readonly nodeKind?: string;
+  readonly rect: CanvasRect;
+}
+
+/**
+ * Compute foreground planNode + bbMaterial selection for a marquee rectangle (partial intersection).
+ * When `additive` is true (Shift/Ctrl/Meta), toggles matched items against previous selection.
+ */
+export function selectForegroundInMarquee(
+  marqueeRect: CanvasRect,
+  nodes: readonly MarqueeForegroundNode[],
+  prevPlanIds: readonly PlanNodeId[],
+  prevMaterialIds: readonly string[],
+  additive: boolean,
+): { readonly nextPlanIds: readonly PlanNodeId[]; readonly nextMaterialIds: readonly string[] } {
+  const matchedPlanIds: PlanNodeId[] = [];
+  const matchedMaterialIds: string[] = [];
+  for (const n of nodes) {
+    if (!rectsIntersect(marqueeRect, n.rect)) continue;
+    if (n.kindTag === 'bbMaterial') {
+      matchedMaterialIds.push(n.id);
+    } else if (n.kindTag === 'planNode' && n.nodeKind !== 'root') {
+      matchedPlanIds.push(n.id as PlanNodeId);
+    }
+  }
+  if (!additive) {
+    return { nextPlanIds: matchedPlanIds, nextMaterialIds: matchedMaterialIds };
+  }
+  const nextPlan = new Set<PlanNodeId>(prevPlanIds);
+  for (const id of matchedPlanIds) {
+    if (nextPlan.has(id)) nextPlan.delete(id);
+    else nextPlan.add(id);
+  }
+  const nextMaterials = new Set<string>(prevMaterialIds);
+  for (const id of matchedMaterialIds) {
+    if (nextMaterials.has(id)) nextMaterials.delete(id);
+    else nextMaterials.add(id);
+  }
+  return { nextPlanIds: [...nextPlan], nextMaterialIds: [...nextMaterials] };
+}
+
+export function partitionPlanNodesForDelete(nodes: readonly PlanNode[]): {
+  readonly joinNodes: readonly PlanNode[];
+  readonly branchNodes: readonly PlanNode[];
+} {
+  const joinNodes: PlanNode[] = [];
+  const branchNodes: PlanNode[] = [];
+  for (const node of nodes) {
+    if (node.kind === 'root') continue;
+    if (node.kind === 'join') {
+      joinNodes.push(node);
+    } else {
+      branchNodes.push(node);
+    }
+  }
+  return { joinNodes, branchNodes };
 }
 
 export interface PlanEdgeFlowState {

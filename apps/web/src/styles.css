@@ -5118,13 +5118,35 @@ body.is-resizing-col {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  max-width: calc(100% - 16px);
   padding: 7px 12px;
-  border-radius: 999px;
+  border-radius: 14px;
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   border: 1px solid var(--accent-border);
   box-shadow: 0 8px 24px var(--shadow-color);
   backdrop-filter: blur(8px);
   font-size: 12px;
+}
+
+.plan-multiselect-delete-modal {
+  width: min(440px, 100%);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 20px 48px var(--shadow-color);
+  border: 1px solid var(--border-strong);
+}
+
+.plan-multiselect-delete-modal h4 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.plan-multiselect-delete-modal p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 /* Clean Work Card: NO left vertical colored bar, NO redundant footer */

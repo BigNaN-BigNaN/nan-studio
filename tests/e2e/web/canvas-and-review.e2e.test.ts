@@ -1,8 +1,16 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import type { ServerInfo } from '@nan-studio/protocol';
-import { asAgentRef, asLeaseId, asNodeId, asPlanId, asWorkId, asWorkspaceId } from '@nan-studio/protocol';
+import type { PlanCanvasSidecarState, ServerInfo } from '@nan-studio/protocol';
+import {
+  asAgentRef,
+  asLeaseId,
+  asNodeId,
+  asPlanId,
+  asPlanNodeId,
+  asWorkId,
+  asWorkspaceId,
+} from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { type Browser, chromium, type Page } from 'playwright';
 
@@ -1305,6 +1313,257 @@ it('[PLAN-C02] edits a temporary flow on the draft without publishing an asset',
     expect(copied.ok && copied.value.flows.some((f) => f.id === 'temporary-qa-copy')).toBe(true);
   } finally {
     await page.close();
+    client.dispose();
+  }
+}, 25000);
+
+it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtractive Shift+marquee, mixed drag + Ctrl+Z undo, Backspace confirmation, and multi-viewport screenshots', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+
+  const repoDir = await sb.createGitRepo('canvas-ms-repo', {
+    initialFiles: { 'src/index.ts': 'export const ok = true;\n' },
+  });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const baseUrl = `http://${info.host}:${info.port}`;
+  const client = new RemoteStudioClient({ baseUrl, token: info.token });
+
+  const snap = await client.getConfigSnapshot();
+  expect(snap.ok).toBe(true);
+  if (!snap.ok) return;
+  const wsId = asWorkspaceId('ws-ms');
+  await client.putConfig(
+    'workspaces',
+    'workspaces',
+    JSON.stringify({
+      schemaVersion: 1,
+      workspaces: [
+        {
+          id: wsId,
+          title: 'MS Repo',
+          rootPath: repoDir,
+          isolation: 'none',
+        },
+      ],
+    }),
+    snap.value.workspacesEtag,
+  );
+
+  const planId = asPlanId('plan-ms-1');
+  const createRes = await client.dispatch({
+    type: 'plan.create',
+    planId,
+    scope: { kind: 'workspace', workspaceId: wsId },
+    title: '多选联动测试规划',
+    goal: '验证分层框选、联动拖拽撤销与统一删除',
+  });
+  expect(createRes.ok).toBe(true);
+  const b1Res = await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'work',
+    parentIds: [asPlanNodeId('root')],
+    title: '卡片一',
+    goal: '任务一',
+    agent: asAgentRef('claude-code'),
+    draft: true,
+  });
+  expect(b1Res.ok).toBe(true);
+  const b2Res = await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'work',
+    parentIds: [asPlanNodeId('root')],
+    title: '卡片二',
+    goal: '任务二',
+    agent: asAgentRef('claude-code'),
+    draft: true,
+  });
+  expect(b2Res.ok).toBe(true);
+
+  const planDetail = await client.getPlan(planId);
+  expect(planDetail.ok).toBe(true);
+  if (!planDetail.ok) return;
+  const workNodes = planDetail.value.nodes.filter((n) => n.kind === 'work');
+  expect(workNodes.length).toBe(2);
+  const n1Id = workNodes[0]!.id;
+  const n2Id = workNodes[1]!.id;
+
+  const sidecar: PlanCanvasSidecarState = {
+    schemaVersion: 1,
+    materials: [],
+    strokes: [],
+    workOverrides: {},
+    annotations: [
+      {
+        id: 'anno-a',
+        x: 120,
+        y: 120,
+        width: 260,
+        height: 180,
+        color: '#58a6ff',
+        label: '外层注释A',
+      },
+      {
+        id: 'anno-b',
+        x: 40,
+        y: 220,
+        width: 180,
+        height: 110,
+        color: '#3fb950',
+        label: '独立注释B',
+      },
+    ],
+  };
+  await client.savePlanCanvasSidecar(planId, sidecar);
+
+  const b = await getBrowser();
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+
+  const dragBox = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 10 });
+    await page.mouse.up();
+  };
+
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+  });
+
+  try {
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('studio-app').waitFor({ state: 'visible' });
+    const planEntry = page.getByRole('button', { name: '打开任务 多选联动测试规划' });
+    await planEntry.waitFor({ state: 'visible' });
+    await planEntry.click();
+    await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
+    await page.getByTestId(`plan-node-${n1Id}`).waitFor({ state: 'visible' });
+    await page.getByTestId(`plan-node-${n2Id}`).waitFor({ state: 'visible' });
+    await page.getByTestId('canvas-annotation-anno-a').waitFor({ state: 'visible' });
+    await page.getByTestId('canvas-annotation-anno-b').waitFor({ state: 'visible' });
+
+    const n1Box = (await page.getByTestId(`plan-node-${n1Id}`).boundingBox())!;
+    const n2Box = (await page.getByTestId(`plan-node-${n2Id}`).boundingBox())!;
+    const paneBox = (await page.locator('.react-flow__pane').boundingBox())!;
+
+    // AC-1: Partial-intersect marquee on edges of n1 and n2
+    const minLeft = Math.min(n1Box.x, n2Box.x);
+    const minTop = Math.min(n1Box.y, n2Box.y);
+    const maxBottom = Math.max(n1Box.y + n1Box.height, n2Box.y + n2Box.height);
+    await dragBox(
+      { x: Math.max(paneBox.x + 8, minLeft - 24), y: minTop + 16 },
+      { x: minLeft + 24, y: maxBottom - 16 },
+    );
+
+    await page.getByTestId('canvas-multiselect-bar').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('canvas-multiselect-bar').textContent()).toContain('已选 2 项');
+    expect(await page.getByTestId('multiselect-delete-btn').isVisible()).toBe(true);
+    expect(await page.getByTestId('multiselect-derive-node-btn').isVisible()).toBe(true);
+
+    await page.getByTestId('canvas-multiselect-bar').getByText('清空选择').click();
+    await page.getByTestId('canvas-multiselect-bar').waitFor({ state: 'hidden' });
+
+    // AC-2 & AC-6: Single-click anno-a -> toolbar & resize handles visible; Control+click anno-b -> multi-select hides them
+    await page.getByTestId('canvas-annotation-anno-a').click();
+    await page.getByTestId('annotation-toolbar-anno-a').waitFor({ state: 'visible' });
+    await page.getByTestId('annotation-resize-se-anno-a').waitFor({ state: 'visible' });
+
+    await page.keyboard.down('Control');
+    await page.getByTestId('canvas-annotation-anno-b').click();
+    await page.keyboard.up('Control');
+
+    await page.getByTestId('canvas-multiselect-bar').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('canvas-multiselect-bar').textContent()).toContain('已选 2 项');
+    expect(await page.getByTestId('annotation-toolbar-anno-a').count()).toBe(0);
+    expect(await page.getByTestId('annotation-resize-se-anno-a').count()).toBe(0);
+    expect(await page.getByTestId('multiselect-derive-node-btn').count()).toBe(0);
+    expect(await page.getByTestId('multiselect-delete-btn').isVisible()).toBe(true);
+
+    // R-2: Shift+marquee around anno-b toggles it OFF (subtractive marquee)
+    const annoBBox = (await page.getByTestId('canvas-annotation-backdrop-anno-b').boundingBox())!;
+    await page.keyboard.down('Shift');
+    await dragBox(
+      { x: annoBBox.x - 16, y: annoBBox.y - 16 },
+      { x: annoBBox.x + annoBBox.width + 16, y: annoBBox.y + annoBBox.height + 16 },
+    );
+    await page.keyboard.up('Shift');
+    await page.getByTestId('canvas-multiselect-bar').waitFor({ state: 'hidden' });
+    await page.getByTestId('annotation-toolbar-anno-a').waitFor({ state: 'visible' });
+
+    // AC-3 & R-1: Select n1 + anno-a, drag from n1, verify both moved, then Ctrl+Z restores BOTH
+    await page.getByTestId(`plan-node-${n1Id}`).click();
+    await page.keyboard.down('Control');
+    await page.getByTestId('canvas-annotation-anno-a').click();
+    await page.keyboard.up('Control');
+    await page.getByTestId('canvas-multiselect-bar').waitFor({ state: 'visible' });
+
+    const n1Before = (await page.getByTestId(`plan-node-${n1Id}`).boundingBox())!;
+    const annoABefore = (await page.getByTestId('canvas-annotation-backdrop-anno-a').boundingBox())!;
+
+    await dragBox(
+      { x: n1Before.x + n1Before.width / 2, y: n1Before.y + n1Before.height / 2 },
+      { x: n1Before.x + n1Before.width / 2 + 60, y: n1Before.y + n1Before.height / 2 + 40 },
+    );
+
+    const n1AfterDrag = (await page.getByTestId(`plan-node-${n1Id}`).boundingBox())!;
+    const annoAAfterDrag = (await page.getByTestId('canvas-annotation-backdrop-anno-a').boundingBox())!;
+    expect(n1AfterDrag.x - n1Before.x).toBeGreaterThan(40);
+    expect(annoAAfterDrag.x - annoABefore.x).toBeGreaterThan(40);
+
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(200);
+    const n1AfterUndo = (await page.getByTestId(`plan-node-${n1Id}`).boundingBox())!;
+    const annoAAfterUndo = (await page.getByTestId('canvas-annotation-backdrop-anno-a').boundingBox())!;
+    expect(Math.abs(n1AfterUndo.x - n1Before.x)).toBeLessThan(5);
+    expect(Math.abs(annoAAfterUndo.x - annoABefore.x)).toBeLessThan(5);
+
+    // R-3 & R-5: Backspace opens confirmation dialog WITHOUT deleting; Cancel preserves items
+    await page.keyboard.press('Backspace');
+    await page.getByTestId('multiselect-delete-confirm-dialog').waitFor({ state: 'visible' });
+    const confirmText = await page.getByTestId('multiselect-delete-confirm-dialog').textContent();
+    expect(confirmText).toContain('1 个节点');
+    expect(confirmText).toContain('1 个注释区域');
+    expect(confirmText).toContain('未选中的下游草稿节点可能被级联删除');
+
+    const shotDir = resolve(process.cwd(), '.ns', 'ux-shots', 'canvas-multiselect');
+    mkdirSync(shotDir, { recursive: true });
+    for (const vp of [
+      { name: 'wide', width: 1440, height: 900 },
+      { name: 'square', width: 1080, height: 1080 },
+      { name: 'mobile', width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.waitForTimeout(100);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      );
+      expect(overflow, `Horizontal overflow at ${vp.name}`).toBe(false);
+      await page.screenshot({ path: join(shotDir, `${vp.name}-light.png`) });
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId('multiselect-delete-cancel-btn').click();
+    await page.getByTestId('multiselect-delete-confirm-dialog').waitFor({ state: 'hidden' });
+    expect(await page.getByTestId(`plan-node-${n1Id}`).count()).toBe(1);
+    expect(await page.getByTestId('canvas-annotation-anno-a').count()).toBe(1);
+
+    await page.getByTestId('multiselect-delete-btn').click();
+    await page.getByTestId('multiselect-delete-confirm-dialog').waitFor({ state: 'visible' });
+    await page.getByTestId('multiselect-delete-confirm-btn').click();
+    await page.getByTestId('multiselect-delete-confirm-dialog').waitFor({ state: 'hidden' });
+
+    await page.waitForTimeout(300);
+    expect(await page.getByTestId(`plan-node-${n1Id}`).count()).toBe(0);
+    expect(await page.getByTestId('canvas-annotation-anno-a').count()).toBe(0);
+    expect(await page.getByTestId(`plan-node-${n2Id}`).count()).toBe(1);
+    expect(errors).toEqual([]);
+  } finally {
+    await ctx.close();
     client.dispose();
   }
 }, 25000);

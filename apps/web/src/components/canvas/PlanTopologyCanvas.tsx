@@ -33,6 +33,7 @@ import {
   Position,
   ReactFlow,
   type ReactFlowInstance,
+  SelectionMode,
   useNodesState,
   useReactFlow,
   useUpdateNodeInternals,
@@ -52,7 +53,12 @@ import { collectPendingGates, type PendingGateEntry } from '../../views/pendingG
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
-import { computeAnnotationWrapRect, createAnnotationRegion } from './canvasAnnotationModel.js';
+import {
+  computeAnnotationWrapRect,
+  createAnnotationRegion,
+  selectAnnotationsInMarquee,
+  toggleAnnotationSelection,
+} from './canvasAnnotationModel.js';
 import {
   type AnnotationPatch,
   addAnnotationInSidecar,
@@ -73,6 +79,7 @@ import {
   computePlanEdgeFlowState,
   estimatePlanNodeDefaultSize,
   findNonOverlapPositionForNewItem,
+  formatMultiDeleteConfirmMessage,
   isCanvasNodeDraggable,
   isValidMeasuredNodeBox,
   type NodeSecondLineMeta,
@@ -80,6 +87,7 @@ import {
   reconcilePlanNodePositions,
   resolvePlanEdgeLinePattern,
   resolvePlanNodeRectSize,
+  selectForegroundInMarquee,
   shouldRenderPlanOutHandle,
 } from './canvasViewModel.js';
 import {
@@ -152,6 +160,7 @@ export interface PlanTopologyCanvasProps {
     selectedNodes: readonly PlanNode[],
     anchorClient: { readonly x: number; readonly y: number },
   ) => void;
+  readonly onDeleteSelectedPlanNodes?: (selectedNodes: readonly PlanNode[]) => Promise<void> | void;
   readonly onSendSelectionToAssistant?: (briefMarkdown: string) => void;
   readonly canvasActionsRef?: MutableRefObject<{
     readonly layout: () => void;
@@ -1352,6 +1361,7 @@ export function PlanTopologyCanvas({
   onRequestTabCreate,
   onDeriveFromSelection,
   onMergeSelectedBranches,
+  onDeleteSelectedPlanNodes,
   onSendSelectionToAssistant,
   canvasActionsRef,
   onConnectWire,
@@ -1380,16 +1390,46 @@ export function PlanTopologyCanvas({
   );
   const sidecarRef = useRef(sidecar);
   sidecarRef.current = sidecar;
-  const sidecarUndoRef = useRef<PlanCanvasSidecarState[]>([]);
+  const sidecarUndoRef = useRef<
+    Array<{
+      readonly sidecar: PlanCanvasSidecarState;
+      readonly manualPositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+      readonly nodePositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+    }>
+  >([]);
   const saveTimerRef = useRef<number | null>(null);
   const [bbTool, setBbTool] = useState<BlackboardTool>('select');
   const [spacePanning, setSpacePanning] = useState(false);
   const [penColor, setPenColor] = useState<string>('#f85149');
   const [selectedSidecarIds, setSelectedSidecarIds] = useState<readonly string[]>([]);
-  const [draftAnnotation, setDraftAnnotation] = useState<CanvasAnnotationRegion | null>(null);
+  const [draftAnnotations, setDraftAnnotations] = useState<Readonly<Record<string, CanvasAnnotationRegion>>>(
+    {},
+  );
   const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
+  const [pendingMultiDelete, setPendingMultiDelete] = useState(false);
+  const [deletingSelection, setDeletingSelection] = useState(false);
   const [selectionAnchor, setSelectionAnchor] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const marqueeStartRef = useRef<{
+    x: number;
+    y: number;
+    additive: boolean;
+    prePlanIds: readonly PlanNodeId[];
+    preSidecarIds: readonly string[];
+  } | null>(null);
+  const suppressRfSelectionUntilRef = useRef(0);
+  const rfMultiDragRef = useRef<{
+    anchorId: string;
+    anchorStartX: number;
+    anchorStartY: number;
+    initialPlanPos: Record<string, { x: number; y: number }>;
+    initialAnnotations: readonly CanvasAnnotationRegion[];
+  } | null>(null);
+  const annoMultiDragRef = useRef<{
+    initialPlanPos: Record<string, { x: number; y: number }>;
+    initialMaterials: readonly CanvasMaterialNode[];
+    initialAnnotations: readonly CanvasAnnotationRegion[];
+  } | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
 
   const effectiveBbTool: BlackboardTool = spacePanning && bbTool !== 'pen' ? 'hand' : bbTool;
@@ -1420,8 +1460,9 @@ export function PlanTopologyCanvas({
     setSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
     sidecarUndoRef.current = [];
     setSelectedSidecarIds([]);
-    setDraftAnnotation(null);
+    setDraftAnnotations({});
     setEditingAnnotationId(null);
+    setPendingMultiDelete(false);
     if (!planId || !sidecarClient) return undefined;
     let cancelled = false;
     void loadPlanCanvasSidecarFromServer(sidecarClient, planId).then((loaded) => {
@@ -1433,10 +1474,28 @@ export function PlanTopologyCanvas({
   }, [planId, sidecarClient]);
 
   const updateSidecar = useCallback(
-    (updater: (prev: PlanCanvasSidecarState) => PlanCanvasSidecarState, recordUndo = false) => {
+    (
+      updater: (prev: PlanCanvasSidecarState) => PlanCanvasSidecarState,
+      recordUndo = false,
+      undoPositions?: {
+        readonly manualPositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+        readonly nodePositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+      },
+    ) => {
       setSidecar((prev) => {
         if (recordUndo) {
-          sidecarUndoRef.current = [...sidecarUndoRef.current.slice(-40), prev];
+          sidecarUndoRef.current = [
+            ...sidecarUndoRef.current.slice(-40),
+            {
+              sidecar: prev,
+              ...(undoPositions
+                ? {
+                    manualPositions: undoPositions.manualPositions,
+                    nodePositions: undoPositions.nodePositions,
+                  }
+                : {}),
+            },
+          ];
         }
         const next = updater(prev);
         if (planId) scheduleServerSidecarSave(planId, next);
@@ -1447,11 +1506,17 @@ export function PlanTopologyCanvas({
   );
 
   const handleUndoBlackboard = useCallback(() => {
-    const prev = sidecarUndoRef.current.pop();
-    if (!prev) return;
-    setSidecar(prev);
-    if (planId) scheduleServerSidecarSave(planId, prev);
-  }, [planId, scheduleServerSidecarSave]);
+    const entry = sidecarUndoRef.current.pop();
+    if (!entry) return;
+    setSidecar(entry.sidecar);
+    if (planId) scheduleServerSidecarSave(planId, entry.sidecar);
+    if (entry.nodePositions) {
+      positionsRef.current = { ...positionsRef.current, ...entry.nodePositions };
+    }
+    if (entry.manualPositions !== undefined) {
+      onManualPositionsChange(entry.manualPositions);
+    }
+  }, [planId, scheduleServerSidecarSave, onManualPositionsChange]);
 
   const totalMultiSelectedCount = multiSelectedIds.length + selectedSidecarIds.length;
   const isMultiSelectActive = totalMultiSelectedCount >= 2;
@@ -2393,6 +2458,65 @@ export function PlanTopologyCanvas({
     [onRfNodesChange],
   );
 
+  const handleNodeDragStart = useCallback(
+    (
+      _ev: unknown,
+      draggedNode?: Node<AnyPlanCanvasNodeData>,
+      draggedNodes?: Array<Node<AnyPlanCanvasNodeData>>,
+    ) => {
+      if (!isMultiSelectActive) {
+        rfMultiDragRef.current = null;
+        return;
+      }
+      const targets =
+        draggedNodes && draggedNodes.length > 0 ? draggedNodes : draggedNode ? [draggedNode] : [];
+      const anchor = targets.find((n) => !n.id.includes('::sub::'));
+      const selAnnos = (sidecarRef.current.annotations ?? []).filter((a) =>
+        selectedSidecarIdsRef.current.includes(a.id),
+      );
+      if (!anchor || selAnnos.length === 0) {
+        rfMultiDragRef.current = null;
+        return;
+      }
+      const initialPlanPos: Record<string, { x: number; y: number }> = {};
+      for (const id of multiSelectedIdsRef.current) {
+        const pos = positionsRef.current[id];
+        if (pos) initialPlanPos[id] = { x: pos.x, y: pos.y };
+      }
+      rfMultiDragRef.current = {
+        anchorId: anchor.id,
+        anchorStartX: anchor.position.x,
+        anchorStartY: anchor.position.y,
+        initialPlanPos,
+        initialAnnotations: selAnnos,
+      };
+    },
+    [isMultiSelectActive],
+  );
+
+  const handleNodeDrag = useCallback(
+    (
+      _ev: unknown,
+      draggedNode?: Node<AnyPlanCanvasNodeData>,
+      draggedNodes?: Array<Node<AnyPlanCanvasNodeData>>,
+    ) => {
+      const state = rfMultiDragRef.current;
+      if (!state) return;
+      const targets =
+        draggedNodes && draggedNodes.length > 0 ? draggedNodes : draggedNode ? [draggedNode] : [];
+      const anchor = targets.find((n) => n.id === state.anchorId);
+      if (!anchor) return;
+      const dx = Math.round(anchor.position.x - state.anchorStartX);
+      const dy = Math.round(anchor.position.y - state.anchorStartY);
+      const nextDrafts: Record<string, CanvasAnnotationRegion> = {};
+      for (const anno of state.initialAnnotations) {
+        nextDrafts[anno.id] = { ...anno, x: anno.x + dx, y: anno.y + dy };
+      }
+      setDraftAnnotations(nextDrafts);
+    },
+    [],
+  );
+
   const handleNodeDragStop = useCallback(
     (
       _ev: unknown,
@@ -2402,7 +2526,25 @@ export function PlanTopologyCanvas({
       const targets =
         draggedNodes && draggedNodes.length > 0 ? draggedNodes : draggedNode ? [draggedNode] : [];
       const topLevelTargets = targets.filter((n) => !n.id.includes('::sub::'));
-      if (topLevelTargets.length === 0) return;
+
+      const annoUpdates = new Map<string, { x: number; y: number }>();
+      const multiState = rfMultiDragRef.current;
+      rfMultiDragRef.current = null;
+      setDraftAnnotations({});
+      if (multiState) {
+        const anchor = topLevelTargets.find((n) => n.id === multiState.anchorId);
+        if (anchor) {
+          const dx = Math.round(anchor.position.x - multiState.anchorStartX);
+          const dy = Math.round(anchor.position.y - multiState.anchorStartY);
+          if (dx !== 0 || dy !== 0) {
+            for (const anno of multiState.initialAnnotations) {
+              annoUpdates.set(anno.id, { x: anno.x + dx, y: anno.y + dy });
+            }
+          }
+        }
+      }
+
+      if (topLevelTargets.length === 0 && annoUpdates.size === 0) return;
 
       const materialUpdates = new Map<string, { x: number; y: number }>();
       const planPosUpdates: Record<string, { x: number; y: number }> = {};
@@ -2421,7 +2563,7 @@ export function PlanTopologyCanvas({
         }
       }
 
-      if (materialUpdates.size > 0) {
+      if (materialUpdates.size > 0 || annoUpdates.size > 0) {
         updateSidecar(
           (sc) => ({
             ...sc,
@@ -2429,8 +2571,15 @@ export function PlanTopologyCanvas({
               const next = materialUpdates.get(m.id);
               return next ? { ...m, x: next.x, y: next.y } : m;
             }),
+            annotations: (sc.annotations ?? []).map((a) => {
+              const next = annoUpdates.get(a.id);
+              return next ? { ...a, x: next.x, y: next.y } : a;
+            }),
           }),
           true,
+          hasPlanUpdates && multiState
+            ? { manualPositions, nodePositions: multiState.initialPlanPos }
+            : undefined,
         );
       }
 
@@ -2443,6 +2592,98 @@ export function PlanTopologyCanvas({
           ...manualPositions,
           ...planPosUpdates,
         });
+      }
+    },
+    [manualPositions, updateSidecar, onManualPositionsChange],
+  );
+
+  const handleAnnoMultiDragStart = useCallback(() => {
+    const initialPlanPos: Record<string, { x: number; y: number }> = {};
+    for (const id of multiSelectedIdsRef.current) {
+      const pos = positionsRef.current[id];
+      if (pos) initialPlanPos[id] = { x: pos.x, y: pos.y };
+    }
+    const selSet = new Set(selectedSidecarIdsRef.current);
+    const initialMaterials = sidecarRef.current.materials.filter((m) => selSet.has(m.id));
+    const initialAnnotations = (sidecarRef.current.annotations ?? []).filter((a) => selSet.has(a.id));
+    annoMultiDragRef.current = { initialPlanPos, initialMaterials, initialAnnotations };
+  }, []);
+
+  const handleAnnoMultiDragMove = useCallback(
+    (dx: number, dy: number) => {
+      const state = annoMultiDragRef.current;
+      if (!state) return;
+      const nextDrafts: Record<string, CanvasAnnotationRegion> = {};
+      for (const anno of state.initialAnnotations) {
+        nextDrafts[anno.id] = { ...anno, x: anno.x + dx, y: anno.y + dy };
+      }
+      setDraftAnnotations(nextDrafts);
+
+      const nextNodePos = new Map<string, { x: number; y: number }>();
+      for (const [id, pos] of Object.entries(state.initialPlanPos)) {
+        nextNodePos.set(id, { x: pos.x + dx, y: pos.y + dy });
+      }
+      for (const mat of state.initialMaterials) {
+        nextNodePos.set(mat.id, { x: mat.x + dx, y: mat.y + dy });
+      }
+      if (nextNodePos.size > 0) {
+        const updatedPositions = { ...positionsRef.current };
+        for (const [id, pos] of nextNodePos) {
+          if (state.initialPlanPos[id]) updatedPositions[id] = pos;
+        }
+        positionsRef.current = updatedPositions;
+        setRfNodes((prev) =>
+          prev.map((n) => {
+            const p = nextNodePos.get(n.id);
+            return p ? { ...n, position: p } : n;
+          }),
+        );
+      }
+    },
+    [setRfNodes],
+  );
+
+  const handleAnnoMultiDragEnd = useCallback(
+    (dx: number, dy: number) => {
+      const state = annoMultiDragRef.current;
+      annoMultiDragRef.current = null;
+      setDraftAnnotations({});
+      if (!state || (dx === 0 && dy === 0)) return;
+
+      const matUpdates = new Map<string, { x: number; y: number }>();
+      for (const m of state.initialMaterials) {
+        matUpdates.set(m.id, { x: m.x + dx, y: m.y + dy });
+      }
+      const annoUpdates = new Map<string, { x: number; y: number }>();
+      for (const a of state.initialAnnotations) {
+        annoUpdates.set(a.id, { x: a.x + dx, y: a.y + dy });
+      }
+      const hasPlanUpdates = Object.keys(state.initialPlanPos).length > 0;
+      if (matUpdates.size > 0 || annoUpdates.size > 0) {
+        updateSidecar(
+          (sc) => ({
+            ...sc,
+            materials: sc.materials.map((m) => {
+              const next = matUpdates.get(m.id);
+              return next ? { ...m, x: next.x, y: next.y } : m;
+            }),
+            annotations: (sc.annotations ?? []).map((a) => {
+              const next = annoUpdates.get(a.id);
+              return next ? { ...a, x: next.x, y: next.y } : a;
+            }),
+          }),
+          true,
+          hasPlanUpdates ? { manualPositions, nodePositions: state.initialPlanPos } : undefined,
+        );
+      }
+
+      const planUpdates: Record<string, { x: number; y: number }> = {};
+      for (const [id, pos] of Object.entries(state.initialPlanPos)) {
+        planUpdates[id] = { x: pos.x + dx, y: pos.y + dy };
+      }
+      if (hasPlanUpdates) {
+        positionsRef.current = { ...positionsRef.current, ...planUpdates };
+        onManualPositionsChange({ ...manualPositions, ...planUpdates });
       }
     },
     [manualPositions, updateSidecar, onManualPositionsChange],
@@ -2466,18 +2707,24 @@ export function PlanTopologyCanvas({
 
   const handleSelectionChange = useCallback(
     ({ nodes: selectedNodes }: { readonly nodes: readonly Node<AnyPlanCanvasNodeData>[] }) => {
+      if (Date.now() < suppressRfSelectionUntilRef.current) {
+        return;
+      }
       const summary = selectedNodes.map((sn) => ({
         id: sn.id,
         kindTag: sn.data.kindTag,
         ...(sn.data.kindTag === 'planNode' ? { nodeKind: sn.data.node.kind } : {}),
       }));
+      const annoIds = new Set((sidecarRef.current.annotations ?? []).map((a) => a.id));
       const reconciled = reconcileCanvasSelection(
         summary,
         multiSelectedIdsRef.current,
         selectedSidecarIdsRef.current,
+        annoIds,
       );
       if (!reconciled.changed) return;
       if (reconciled.sidecarChanged) {
+        selectedSidecarIdsRef.current = reconciled.nextSidecarIds;
         setSelectedSidecarIds(reconciled.nextSidecarIds);
       }
       if (reconciled.planChanged) {
@@ -2548,9 +2795,107 @@ export function PlanTopologyCanvas({
       </div>
 
       <div
+        onPointerDownCapture={(e) => {
+          if (effectiveBbTool !== 'select' || editingAnnotationId || e.button !== 0) {
+            marqueeStartRef.current = null;
+            return;
+          }
+          const el = e.target as HTMLElement | null;
+          if (!el?.closest('.react-flow__pane')) {
+            marqueeStartRef.current = null;
+            return;
+          }
+          if (
+            el.closest(
+              '.react-flow__node, .react-flow__edge, .bb-annotation-header, .bb-annotation-edge, .bb-annotation-toolbar, .bb-annotation-resize, .bb-annotation-editor, .plan-multiselect-floating-bar, button, input, textarea',
+            )
+          ) {
+            marqueeStartRef.current = null;
+            return;
+          }
+          const prePlanIds = [...multiSelectedIdsRef.current];
+          if (
+            selectedNodeId &&
+            selectedNodeId !== 'root' &&
+            !prePlanIds.includes(selectedNodeId as PlanNodeId)
+          ) {
+            prePlanIds.push(selectedNodeId as PlanNodeId);
+          }
+          marqueeStartRef.current = {
+            x: e.clientX,
+            y: e.clientY,
+            additive: e.shiftKey || e.ctrlKey || e.metaKey,
+            prePlanIds,
+            preSidecarIds: [...selectedSidecarIdsRef.current],
+          };
+        }}
         onPointerUpCapture={(e) => {
           if (!(e.target as Element).closest('button,input,textarea,.plan-multiselect-floating-bar'))
             setSelectionAnchor({ x: e.clientX, y: e.clientY });
+          const start = marqueeStartRef.current;
+          marqueeStartRef.current = null;
+          if (start && rfRef.current && Math.hypot(e.clientX - start.x, e.clientY - start.y) >= 4) {
+            const p1 = rfRef.current.screenToFlowPosition({ x: start.x, y: start.y });
+            const p2 = rfRef.current.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+            const marqueeRect: CanvasRect = {
+              x: Math.min(p1.x, p2.x),
+              y: Math.min(p1.y, p2.y),
+              width: Math.abs(p2.x - p1.x),
+              height: Math.abs(p2.y - p1.y),
+            };
+            const allAnnos = sidecarRef.current.annotations ?? [];
+            const annoIdSet = new Set(allAnnos.map((a) => a.id));
+            const prevAnnoIds = start.preSidecarIds.filter((id) => annoIdSet.has(id));
+            const nextAnnoIds = selectAnnotationsInMarquee(
+              marqueeRect,
+              allAnnos,
+              prevAnnoIds,
+              start.additive,
+            );
+            if (start.additive) {
+              suppressRfSelectionUntilRef.current = Date.now() + 250;
+              const prevMaterialIds = start.preSidecarIds.filter((id) => !annoIdSet.has(id));
+              const fgNodes = rfNodesRef.current
+                .filter((n) => !n.id.includes('::sub::'))
+                .map((n) => ({
+                  id: n.id,
+                  kindTag: n.data.kindTag,
+                  ...(n.data.kindTag === 'planNode' ? { nodeKind: n.data.node.kind } : {}),
+                  rect: {
+                    x: n.position.x,
+                    y: n.position.y,
+                    width: n.measured?.width ?? (n.data.kindTag === 'bbMaterial' ? 280 : 328),
+                    height: n.measured?.height ?? (n.data.kindTag === 'bbMaterial' ? 160 : 148),
+                  },
+                }));
+              const { nextPlanIds, nextMaterialIds } = selectForegroundInMarquee(
+                marqueeRect,
+                fgNodes,
+                start.prePlanIds,
+                prevMaterialIds,
+                true,
+              );
+              const prevPlanSet = new Set(multiSelectedIdsRef.current);
+              const nextPlanSet = new Set(nextPlanIds);
+              for (const id of nextPlanIds) {
+                if (!prevPlanSet.has(id)) onToggleMultiSelectRef.current(id, true);
+              }
+              for (const id of multiSelectedIdsRef.current) {
+                if (!nextPlanSet.has(id)) onToggleMultiSelectRef.current(id, false);
+              }
+              if (nextPlanIds.length + nextMaterialIds.length + nextAnnoIds.length >= 2) {
+                onSelectNode(null);
+              }
+              const merged = [...new Set([...nextMaterialIds, ...nextAnnoIds])];
+              selectedSidecarIdsRef.current = merged;
+              setSelectedSidecarIds(merged);
+            } else {
+              const nonAnnoIds = selectedSidecarIdsRef.current.filter((id) => !annoIdSet.has(id));
+              const merged = [...new Set([...nonAnnoIds, ...nextAnnoIds])];
+              selectedSidecarIdsRef.current = merged;
+              setSelectedSidecarIds(merged);
+            }
+          }
         }}
         className="plan-rf-stage"
         data-cm-type="plan-pane"
@@ -2568,33 +2913,35 @@ export function PlanTopologyCanvas({
             data-testid="canvas-multiselect-bar"
           >
             <span className="mono">已选 {totalMultiSelectedCount} 项</span>
-            {onDeriveFromSelection && (
-              <button
-                type="button"
-                className="btn-amber-solid"
-                data-testid="multiselect-derive-node-btn"
-                onClick={(ev) => {
-                  const selSet = new Set<string>(multiSelectedIds);
-                  const selectedNodes = nodes.filter((n) => selSet.has(n.id));
-                  const selectedMaterials = sidecar.materials.filter((m) =>
-                    selectedSidecarIds.includes(m.id),
-                  );
-                  const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-                  onDeriveFromSelection(
-                    selectedNodes,
-                    selectedMaterials,
-                    selectionAnchor ?? {
-                      x: Math.round(rect.left),
-                      y: Math.round(rect.bottom + 8),
-                    },
-                  );
-                  setSelectedSidecarIds([]);
-                  onClearMultiSelection?.();
-                }}
-              >
-                基于选中项创建节点
-              </button>
-            )}
+            {onDeriveFromSelection &&
+              (multiSelectedIds.length > 0 ||
+                sidecar.materials.some((m) => selectedSidecarIds.includes(m.id))) && (
+                <button
+                  type="button"
+                  className="btn-amber-solid"
+                  data-testid="multiselect-derive-node-btn"
+                  onClick={(ev) => {
+                    const selSet = new Set<string>(multiSelectedIds);
+                    const selectedNodes = nodes.filter((n) => selSet.has(n.id));
+                    const selectedMaterials = sidecar.materials.filter((m) =>
+                      selectedSidecarIds.includes(m.id),
+                    );
+                    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+                    onDeriveFromSelection(
+                      selectedNodes,
+                      selectedMaterials,
+                      selectionAnchor ?? {
+                        x: Math.round(rect.left),
+                        y: Math.round(rect.bottom + 8),
+                      },
+                    );
+                    setSelectedSidecarIds([]);
+                    onClearMultiSelection?.();
+                  }}
+                >
+                  基于选中项创建节点
+                </button>
+              )}
             {onMergeSelectedBranches &&
               multiSelectedIds.some((id) => {
                 const n = nodes.find((x) => x.id === id);
@@ -2622,16 +2969,16 @@ export function PlanTopologyCanvas({
                   合回选中分支
                 </button>
               )}
-            {selectedSidecarIds.length > 0 && (
-              <button
-                type="button"
-                className="danger"
-                data-testid="multiselect-delete-btn"
-                onClick={() => handleDeleteSelectedSidecar()}
-              >
-                删除
-              </button>
-            )}
+            <button
+              type="button"
+              className="danger"
+              data-testid="multiselect-delete-btn"
+              onClick={() => {
+                if (!editingAnnotationId) setPendingMultiDelete(true);
+              }}
+            >
+              删除
+            </button>
             <button
               type="button"
               data-testid="multiselect-wrap-annotation-btn"
@@ -2656,14 +3003,20 @@ export function PlanTopologyCanvas({
                 }
                 for (const id of selectedSidecarIds) {
                   const mat = sidecar.materials.find((m) => m.id === id);
-                  if (!mat) continue;
-                  const m = measuredById.get(id);
-                  rects.push({
-                    x: mat.x,
-                    y: mat.y,
-                    width: m?.measured?.width ?? mat.width,
-                    height: m?.measured?.height ?? mat.height,
-                  });
+                  if (mat) {
+                    const m = measuredById.get(id);
+                    rects.push({
+                      x: mat.x,
+                      y: mat.y,
+                      width: m?.measured?.width ?? mat.width,
+                      height: m?.measured?.height ?? mat.height,
+                    });
+                    continue;
+                  }
+                  const anno = (sidecar.annotations ?? []).find((a) => a.id === id);
+                  if (anno) {
+                    rects.push({ x: anno.x, y: anno.y, width: anno.width, height: anno.height });
+                  }
                 }
                 if (rects.length === 0) return;
                 const wrapped = computeAnnotationWrapRect(rects);
@@ -2732,9 +3085,15 @@ export function PlanTopologyCanvas({
             }
             onDoubleClickPlanNode?.(node.id as PlanNodeId);
           }}
+          onNodeDragStart={handleNodeDragStart}
+          onNodeDrag={handleNodeDrag}
           onNodeDragStop={handleNodeDragStop}
+          onSelectionDragStart={(e, targets) => handleNodeDragStart(e, undefined, targets)}
+          onSelectionDrag={(e, targets) => handleNodeDrag(e, undefined, targets)}
           onSelectionDragStop={(e, targets) => handleNodeDragStop(e, undefined, targets)}
+          selectionMode={SelectionMode.Partial}
           multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
+          deleteKeyCode={null}
           onPaneClick={() => {
             onClearMultiSelection?.();
             onSelectNode(null);
@@ -2743,7 +3102,7 @@ export function PlanTopologyCanvas({
           }}
           nodesDraggable={effectiveBbTool !== 'pen'}
           panOnDrag={effectiveBbTool === 'hand' ? true : [1, 2]}
-          selectionOnDrag={effectiveBbTool === 'select'}
+          selectionOnDrag={effectiveBbTool === 'select' && !editingAnnotationId}
           nodesConnectable={effectiveBbTool !== 'pen'}
           elementsSelectable={effectiveBbTool !== 'pen'}
           zoomOnDoubleClick={false}
@@ -2756,22 +3115,41 @@ export function PlanTopologyCanvas({
           <Background gap={24} size={1.25} color="var(--bg-dot)" />
           <CanvasAnnotationBackdrop
             annotations={sidecar.annotations ?? []}
-            draftAnnotation={draftAnnotation}
+            draftAnnotations={draftAnnotations}
             selectedSidecarIds={selectedSidecarIds}
           />
           <PlanZoomBar />
           <CanvasAnnotationControls
             annotations={sidecar.annotations ?? []}
-            draftAnnotation={draftAnnotation}
-            onDraftAnnotationChange={setDraftAnnotation}
+            draftAnnotations={draftAnnotations}
+            onDraftAnnotationsChange={setDraftAnnotations}
             selectedSidecarIds={selectedSidecarIds}
+            isMultiSelectActive={isMultiSelectActive}
             editingAnnotationId={editingAnnotationId}
             passthrough={effectiveBbTool !== 'select'}
-            onSelectAnnotation={(annotationId) => {
-              onClearMultiSelection?.();
-              onSelectNode(null);
-              setSelectedSidecarIds([annotationId]);
+            onSelectAnnotation={(annotationId, additive) => {
+              if (!additive) {
+                onClearMultiSelection?.();
+                onSelectNode(null);
+                selectedSidecarIdsRef.current = [annotationId];
+                setSelectedSidecarIds([annotationId]);
+                return;
+              }
+              if (
+                selectedNodeId &&
+                selectedNodeId !== 'root' &&
+                !multiSelectedIds.includes(selectedNodeId as PlanNodeId)
+              ) {
+                onToggleMultiSelect(selectedNodeId as PlanNodeId, true);
+                onSelectNode(null);
+              }
+              const next = toggleAnnotationSelection(annotationId, selectedSidecarIdsRef.current, true);
+              selectedSidecarIdsRef.current = next;
+              setSelectedSidecarIds(next);
             }}
+            onMultiDragStart={handleAnnoMultiDragStart}
+            onMultiDragMove={handleAnnoMultiDragMove}
+            onMultiDragEnd={handleAnnoMultiDragEnd}
             onStartEdit={setEditingAnnotationId}
             onUpdateSidecar={updateSidecar}
           />
@@ -2801,14 +3179,87 @@ export function PlanTopologyCanvas({
             tool={effectiveBbTool}
             penColor={penColor}
             selectedSidecarIds={selectedSidecarIds}
+            canDeleteSelection={totalMultiSelectedCount >= 2 || selectedSidecarIds.length > 0}
+            deleteDisabled={Boolean(editingAnnotationId)}
             onChangeTool={setBbTool}
             onChangePenColor={setPenColor}
             onUpdateSidecar={updateSidecar}
             onUndo={handleUndoBlackboard}
-            onDeleteSelection={() => handleDeleteSelectedSidecar()}
+            onDeleteSelection={() => {
+              if (isMultiSelectActive) {
+                setPendingMultiDelete(true);
+              } else {
+                handleDeleteSelectedSidecar();
+              }
+            }}
             onSpacePanChange={setSpacePanning}
           />
         </ReactFlow>
+        {pendingMultiDelete && (
+          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="确认删除选中项">
+            <button
+              type="button"
+              className="modal-scrim-btn"
+              aria-label="关闭确认弹窗"
+              disabled={deletingSelection}
+              onClick={() => setPendingMultiDelete(false)}
+            />
+            <div
+              className="panel plan-multiselect-delete-modal"
+              data-testid="multiselect-delete-confirm-dialog"
+            >
+              <h4>确认批量删除</h4>
+              <p className="muted">
+                {formatMultiDeleteConfirmMessage({
+                  nodeCount: multiSelectedIds.filter((id) => id !== 'root').length,
+                  materialCount: sidecar.materials.filter((m) => selectedSidecarIds.includes(m.id)).length,
+                  annotationCount: (sidecar.annotations ?? []).filter((a) =>
+                    selectedSidecarIds.includes(a.id),
+                  ).length,
+                })}
+              </p>
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="button"
+                  data-testid="multiselect-delete-cancel-btn"
+                  disabled={deletingSelection}
+                  onClick={() => setPendingMultiDelete(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  data-testid="multiselect-delete-confirm-btn"
+                  disabled={deletingSelection}
+                  onClick={() => {
+                    void (async () => {
+                      setDeletingSelection(true);
+                      try {
+                        const selectedPlanNodes = nodes.filter(
+                          (n) => multiSelectedIds.includes(n.id) && n.kind !== 'root',
+                        );
+                        if (selectedPlanNodes.length > 0 && onDeleteSelectedPlanNodes) {
+                          await onDeleteSelectedPlanNodes(selectedPlanNodes);
+                        }
+                        if (selectedSidecarIds.length > 0) {
+                          handleDeleteSelectedSidecar(selectedSidecarIds);
+                        }
+                        onClearMultiSelection?.();
+                        setSelectedSidecarIds([]);
+                        setPendingMultiDelete(false);
+                      } finally {
+                        setDeletingSelection(false);
+                      }
+                    })();
+                  }}
+                >
+                  {deletingSelection ? '删除中…' : '确认删除'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

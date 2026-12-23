@@ -7,13 +7,16 @@ import {
   computePlanEdgeFlowState,
   estimatePlanNodeDefaultSize,
   findNonOverlapPositionForNewItem,
+  formatMultiDeleteConfirmMessage,
   isCanvasNodeDraggable,
   isMaterialBodyOverLimit,
   isValidMeasuredNodeBox,
+  partitionPlanNodesForDelete,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
   resolvePlanEdgeLinePattern,
   resolvePlanNodeRectSize,
+  selectForegroundInMarquee,
   shouldRenderPlanOutHandle,
 } from './canvasViewModel.js';
 
@@ -486,4 +489,75 @@ it('[PLAN-B11] buildNodeSecondLineMeta formats agent alias, model tooltip, token
   expect(unreported.tokenText).toBe('Token 未上报');
   expect(unreported.timing?.accumulatedActiveMs).toBe(3_200);
   expect(unreported.hasDurationData).toBe(true);
+});
+
+describe('multi-select annotation reconciliation & unified delete [PLAN-B06] [PLAN-B13]', () => {
+  it('preserves selected background annotation IDs when ReactFlow updates foreground selection', () => {
+    const annoIds = new Set(['anno-1', 'anno-2']);
+    const res = reconcileCanvasSelection(
+      [{ id: 'w-1', kindTag: 'planNode', nodeKind: 'work' }],
+      [],
+      ['anno-1'],
+      annoIds,
+    );
+    expect(res.changed).toBe(true);
+    expect(res.addedPlanIds).toEqual(['w-1']);
+    expect(res.nextSidecarIds).toEqual(['anno-1']);
+  });
+
+  it('formats unified delete confirmation message with only non-zero counts and cascade warning', () => {
+    expect(formatMultiDeleteConfirmMessage({ nodeCount: 2, materialCount: 1, annotationCount: 3 })).toBe(
+      '确认删除选中的 2 个节点、1 个素材、3 个注释区域？未选中的下游草稿节点可能被级联删除，节点删除/归档后不可撤销。',
+    );
+    expect(formatMultiDeleteConfirmMessage({ nodeCount: 0, materialCount: 0, annotationCount: 2 })).toBe(
+      '确认删除选中的 2 个注释区域？',
+    );
+  });
+
+  it('supports partial-intersection foreground marquee with additive and subtractive toggling', () => {
+    const fgNodes = [
+      { id: 'root', kindTag: 'planNode', nodeKind: 'root', rect: { x: 0, y: 0, width: 220, height: 100 } },
+      { id: 'w-1', kindTag: 'planNode', nodeKind: 'work', rect: { x: 100, y: 100, width: 328, height: 148 } },
+      { id: 'mat-1', kindTag: 'bbMaterial', rect: { x: 500, y: 100, width: 280, height: 160 } },
+    ];
+    // Partial intersection on w-1 edge selects w-1, excludes root
+    const first = selectForegroundInMarquee(
+      { x: 10, y: 10, width: 120, height: 120 },
+      fgNodes,
+      [],
+      [],
+      false,
+    );
+    expect(first).toEqual({ nextPlanIds: ['w-1'], nextMaterialIds: [] });
+
+    // Additive marquee hitting mat-1 preserves w-1 and adds mat-1
+    const added = selectForegroundInMarquee(
+      { x: 480, y: 120, width: 40, height: 40 },
+      fgNodes,
+      first.nextPlanIds,
+      first.nextMaterialIds,
+      true,
+    );
+    expect(added).toEqual({ nextPlanIds: ['w-1'], nextMaterialIds: ['mat-1'] });
+
+    // Subtractive marquee hitting w-1 removes w-1 while keeping mat-1
+    const subtracted = selectForegroundInMarquee(
+      { x: 110, y: 110, width: 20, height: 20 },
+      fgNodes,
+      added.nextPlanIds,
+      added.nextMaterialIds,
+      true,
+    );
+    expect(subtracted).toEqual({ nextPlanIds: [], nextMaterialIds: ['mat-1'] });
+  });
+
+  it('partitions selected plan nodes into join-first order and excludes root', () => {
+    const { joinNodes, branchNodes } = partitionPlanNodesForDelete([
+      { id: asPlanNodeId('root'), kind: 'root', title: '根', status: 'completed', draft: false },
+      { id: asPlanNodeId('w-1'), kind: 'work', title: '任务', status: 'pending', draft: true },
+      { id: asPlanNodeId('j-1'), kind: 'join', title: '汇合', status: 'pending', draft: true },
+    ] as never);
+    expect(joinNodes.map((n) => n.id)).toEqual(['j-1']);
+    expect(branchNodes.map((n) => n.id)).toEqual(['w-1']);
+  });
 });
