@@ -223,6 +223,7 @@ export function routeCommand(
     case 'plan.branch_fork_alternative':
     case 'plan.proposal_resolve':
     case 'plan.flow_draft_resolve':
+    case 'plan.material_draft_resolve':
     case 'plan.join_add':
     case 'plan.join_patch':
     case 'plan.join_remove':
@@ -246,6 +247,11 @@ export function routeCommand(
     default:
       return assertNever(cmd);
   }
+}
+
+export interface PlanCanvasSidecarSnapshot {
+  readonly state: PlanCanvasSidecarState;
+  readonly revision: number;
 }
 
 export interface StudioClient {
@@ -273,7 +279,14 @@ export interface StudioClient {
   savePlanCanvasSidecar?(
     planId: PlanId,
     state: PlanCanvasSidecarState,
+    opts?: { readonly expectedRevision?: number },
   ): Promise<CommandResult<PlanCanvasSidecarState>>;
+  getPlanCanvasSidecarSnapshot?(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarSnapshot>>;
+  savePlanCanvasSidecarSnapshot?(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+    opts?: { readonly expectedRevision?: number },
+  ): Promise<CommandResult<PlanCanvasSidecarSnapshot>>;
   extractPlanMaterial?(
     planId: PlanId,
     req: ExtractMaterialRequest,

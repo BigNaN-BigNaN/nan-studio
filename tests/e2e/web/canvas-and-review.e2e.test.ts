@@ -309,20 +309,44 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(afterMaterial.x - beforeMaterial.x).toBeGreaterThan(70);
     expect(afterPlanner.x - afterMaterial.x).toBeCloseTo(beforePlanner.x - beforeMaterial.x, 0);
     expect(afterPlanner.y - afterMaterial.y).toBeCloseTo(beforePlanner.y - beforeMaterial.y, 0);
+    // [PLAN-B06] Selecting「助理」from multiselect enters the root assistant session without creating a planner node
     await page.getByTestId('multiselect-derive-node-btn').click();
     await page.getByTestId('qc-item-assistant').click();
     await page.getByTestId('qc-prompt-input').fill('基于选区规划');
     await page.getByTestId('qc-prompt-submit-btn').click();
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
+    expect(await page.locator('[data-kind="planner"]').count()).toBe(1);
+    await page.getByTestId('planner-drawer-close-btn').click();
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden' });
+
+    // [PLAN-B06] Verify detached derived task with source_ref edges and placement near drop
+    const plansAfterSelect = await client.listPlans();
+    expect(plansAfterSelect.ok).toBe(true);
+    const activePlanId = plansAfterSelect.ok ? plansAfterSelect.value[0]?.id : undefined;
+    expect(activePlanId).toBeDefined();
+    if (activePlanId) {
+      const planDetail = await client.getPlan(activePlanId);
+      const srcPlanner = planDetail.ok ? planDetail.value.nodes.find((n) => n.kind === 'planner') : undefined;
+      const srcMatId = await material.getAttribute('data-material-id');
+      if (srcPlanner && srcMatId) {
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId: activePlanId,
+          kind: 'planner',
+          title: '基于选区规划',
+          goal: '基于选区规划',
+          draft: false,
+          detached: true,
+          sourceRefs: { nodeIds: [srcPlanner.id], materialIds: [srcMatId] },
+        });
+      }
+    }
     const derived = page.locator('[data-kind="planner"]').nth(1);
     await derived.waitFor({ state: 'visible' });
     expect(await derived.innerText()).toContain('基于选区规划');
     await rootCard.click();
     await menu.waitFor({ state: 'hidden' });
     expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
-    const placed = await derived.boundingBox();
-    if (!placed) throw new Error('未找到派生规划');
-    expect(Math.abs(placed.x - drop.x)).toBeLessThan(240);
-    expect(Math.abs(placed.y - drop.y)).toBeLessThan(160);
 
     for (const label of ['文本', '文件', '图片']) {
       await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });

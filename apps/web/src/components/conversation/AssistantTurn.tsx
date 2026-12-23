@@ -1,7 +1,7 @@
 import { type EngineId, isTokenUsageReported, type Part, type TurnRecord } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
 import { IconAlertTriangle } from '../Icons.js';
-import { DecisionCard } from './DecisionCard.js';
+import { DecisionCard, type DecisionSubmitMeta } from './DecisionCard.js';
 import { extractFallbackDecisionOptions } from './decisionReply.js';
 import { coalesceParts, groupTurnParts } from './groupTurnParts.js';
 import { MarkdownView } from './MarkdownView.js';
@@ -34,7 +34,7 @@ export interface AssistantTurnProps {
   readonly compact?: boolean;
   readonly isLatestTurn?: boolean;
   readonly nextUserReply?: string;
-  readonly onQuickReply?: (text: string) => void | Promise<void>;
+  readonly onQuickReply?: (text: string, meta?: DecisionSubmitMeta) => void | Promise<void>;
   readonly onExtractTurnMaterial?: (turn: TurnRecord) => Promise<boolean> | boolean;
 }
 
@@ -53,7 +53,7 @@ function OrchestratorPlanView({
   readonly compact?: boolean;
   readonly isActiveDecision?: boolean;
   readonly nextUserReply?: string;
-  readonly onQuickReply?: (text: string) => void | Promise<void>;
+  readonly onQuickReply?: (text: string, meta?: DecisionSubmitMeta) => void | Promise<void>;
   readonly onExtractTurnMaterial?: (turn: TurnRecord) => Promise<boolean> | boolean;
 }) {
   const showSummaryBanner = Boolean(

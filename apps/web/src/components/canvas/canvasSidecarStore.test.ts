@@ -2,6 +2,8 @@ import {
   type CanvasMaterialNode,
   createEmptyCanvasSidecar,
   type ExtractedMaterialDraft,
+  err,
+  makeError,
   ok,
   type PlanCanvasSidecarState,
   type PlanId,
@@ -19,6 +21,7 @@ import {
   formatMaterialSnapshotSummary,
   getMaterialKindLabel,
   loadPlanCanvasSidecarFromServer,
+  mergeSidecarStatesOnConflict,
   type PlanCanvasSidecarClient,
   savePlanCanvasSidecarToServer,
   updateMaterialTitleInSidecar,
@@ -328,5 +331,41 @@ describe('canvasSidecarStore', () => {
     };
     expect(getMaterialKindLabel('diff')).toBe('代码改动');
     expect(formatMaterialSnapshotSummary(diffMat)).toContain('1 个文件（+10 / -2）：src/index.ts');
+  });
+
+  it('[PLAN-A07] merges local dragged material positions with remote batch additions and propagates save conflicts', async () => {
+    let local = createEmptyCanvasSidecar();
+    local = addMaterialInSidecar(local, { id: 'm_orig', x: 240, y: 180, draft: makeTurnDraft('本地改名') });
+
+    let remote = createEmptyCanvasSidecar();
+    remote = addMaterialInSidecar(remote, { id: 'm_orig', x: 40, y: 40, draft: makeTurnDraft('旧标题') });
+    remote = addMaterialInSidecar(remote, {
+      id: 'm_batch_1',
+      x: 340,
+      y: 40,
+      draft: makeTurnDraft('批量新素材'),
+    });
+
+    const merged = mergeSidecarStatesOnConflict(local, remote);
+    expect(merged.materials.map((m) => m.id)).toEqual(['m_orig', 'm_batch_1']);
+    expect(merged.materials.find((m) => m.id === 'm_orig')?.x).toBe(240);
+    expect(merged.materials.find((m) => m.id === 'm_orig')?.title).toBe('本地改名');
+    expect(merged.materials.find((m) => m.id === 'm_batch_1')?.title).toBe('批量新素材');
+
+    const conflictClient: PlanCanvasSidecarClient = {
+      getPlanCanvasSidecar: vi.fn(async () => ok(remote)),
+      savePlanCanvasSidecar: vi.fn(async () => ok(remote)),
+      savePlanCanvasSidecarSnapshot: vi.fn(async () =>
+        err(makeError('INVALID_STATE_TRANSITION', '侧车版本冲突')),
+      ),
+    };
+    const saveRes = await savePlanCanvasSidecarToServer(conflictClient, 'p_conflict', local, {
+      expectedRevision: 1,
+    });
+    expect(saveRes.ok).toBe(false);
+    if (!saveRes.ok) {
+      expect(saveRes.conflict).toBe(true);
+      expect(saveRes.message).toContain('侧车版本冲突');
+    }
   });
 });

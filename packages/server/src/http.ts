@@ -38,7 +38,6 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
-  createEmptyCanvasSidecar,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   IMAGE_LIMITS,
   makeError,
@@ -568,6 +567,14 @@ export class StudioHttpServer {
         sendError(res, 403, makeError('FORBIDDEN', `Agent token is not permitted to dispatch "${cmd.type}"`));
         return;
       }
+      if (
+        cmd.type === 'plan.material_draft_resolve' &&
+        subject.kind !== 'admin' &&
+        subject.kind !== 'browser'
+      ) {
+        sendError(res, 403, makeError('FORBIDDEN', '非用户身份无权确认或忽略素材草稿'));
+        return;
+      }
 
       const idemKey = req.headers['idempotency-key'];
       const idemHeader = typeof idemKey === 'string' && idemKey.trim() ? idemKey.trim() : undefined;
@@ -847,17 +854,38 @@ export class StudioHttpServer {
           sendResult(res, planRes);
           return;
         }
-        const readRes = this.deps.planCanvasSidecars.read(pid);
+        const readRes = this.deps.planCanvasSidecars.readWithRevision(pid);
         if (!readRes.ok) {
           sendResult(res, readRes);
           return;
         }
-        sendJson(res, 200, readRes.value ?? createEmptyCanvasSidecar());
+        const payload = JSON.stringify(readRes.value.state);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(payload),
+          'Cache-Control': 'no-store',
+          'X-Sidecar-Revision': String(readRes.value.revision),
+        });
+        res.end(payload);
         return;
       }
       if (subject.kind !== 'admin' && subject.kind !== 'browser') {
         sendError(res, 403, makeError('FORBIDDEN', '无权保存规划画布侧车状态'));
         return;
+      }
+      const rawExpectedRev = req.headers['x-expected-sidecar-revision'];
+      let expectedRevision: number | undefined;
+      if (rawExpectedRev !== undefined) {
+        const revStr = Array.isArray(rawExpectedRev) ? rawExpectedRev[0] : rawExpectedRev;
+        if (!revStr || !/^\d+$/.test(revStr.trim())) {
+          sendError(
+            res,
+            400,
+            makeError('INVALID_COMMAND_PAYLOAD', 'Invalid X-Expected-Sidecar-Revision header'),
+          );
+          return;
+        }
+        expectedRevision = Number(revStr.trim());
       }
       const planRes = await this.deps.engine.client.getPlan(pid);
       if (!planRes.ok) {
@@ -879,13 +907,24 @@ export class StudioHttpServer {
         );
         return;
       }
-      const writeRes = this.deps.planCanvasSidecars.write(pid, parsed.data);
+      const writeRes = this.deps.planCanvasSidecars.writeChecked(pid, parsed.data, expectedRevision);
       this.deps.onAuditLog({
         kind: 'plan.canvas_sidecar.save',
         planId: pid,
         ok: writeRes.ok,
         by: subject.subjectId,
       });
+      if (writeRes.ok) {
+        const payload = JSON.stringify(writeRes.value.state);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(payload),
+          'Cache-Control': 'no-store',
+          'X-Sidecar-Revision': String(writeRes.value.revision),
+        });
+        res.end(payload);
+        return;
+      }
       sendResult(res, writeRes);
       return;
     }

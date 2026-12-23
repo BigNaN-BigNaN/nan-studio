@@ -236,4 +236,26 @@ describe('orchestratorPlanFormat structured request_human & compact rendering', 
     expect(turnHtml).toContain('conv-compact-actions-turn_compact_1');
     expect(turnHtml).not.toContain('ns-conv-usage');
   });
+
+  it('[PLAN-A06] formats draft_materials steps into readable Chinese action cards without exposing raw JSON', () => {
+    const raw = JSON.stringify({
+      summary: '已生成 2 份素材草稿',
+      steps: [
+        { kind: 'reply', markdown: '已按要求拆出两份需求素材，请在上方预览确认。' },
+        {
+          kind: 'draft_materials',
+          items: [
+            { title: '模块一：鉴权', text: '登录与会话校验' },
+            { title: '模块二：画布', text: '防重叠排布' },
+          ],
+        },
+      ],
+    });
+    const parsed = parseOrchestratorPlanText(raw);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.actions).toHaveLength(1);
+    expect(parsed?.actions[0]?.label).toBe('素材草稿');
+    expect(parsed?.actions[0]?.title).toBe('生成 2 份素材草稿');
+    expect(parsed?.actions[0]?.detail).toContain('模块一：鉴权');
+  });
 });

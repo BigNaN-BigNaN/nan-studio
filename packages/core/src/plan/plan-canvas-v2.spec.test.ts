@@ -264,6 +264,7 @@ describe('planDecider Canvas v2 interactions', () => {
           type: 'assistant.chat',
           planId: base.id,
           anchorNodeId: detachedPlanner.id,
+          intent: 'task',
           text: '拆解独立需求',
         },
       },

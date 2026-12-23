@@ -342,6 +342,7 @@ export async function startStudioServer(
       workspaceOps,
       leaseConflictResolver,
       assistantPlanner,
+      planCanvasSidecar: planCanvasSidecars,
       isPidAlive: defaultIsPidAlive,
       federationRouter: {
         isRemoteNode: (nodeId) =>

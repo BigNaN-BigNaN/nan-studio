@@ -6,17 +6,19 @@ import type {
   ExtractedMaterialDraft,
   FlowCatalogEntry,
   LeaseSummary,
+  PlanCanvasSidecarSnapshot,
   PlanCanvasSidecarState,
   PlanEdge,
   PlanNode,
   PlanNodeId,
+  PlanNodeSourceRefs,
   PlanStatus,
   RunId,
   RunSummary,
   WorkId,
   WorkState,
 } from '@nan-studio/protocol';
-import { createEmptyCanvasSidecar } from '@nan-studio/protocol';
+import { collectMaterialSourceRefs, createEmptyCanvasSidecar } from '@nan-studio/protocol';
 import {
   Background,
   BaseEdge,
@@ -66,7 +68,8 @@ import {
   buildAssistantBriefFromSelection,
   deleteSidecarItems,
   loadCanvasSidecar,
-  loadPlanCanvasSidecarFromServer,
+  loadPlanCanvasSidecarSnapshotFromServer,
+  mergeSidecarStatesOnConflict,
   type PlanCanvasSidecarClient,
   saveCanvasSidecar,
   savePlanCanvasSidecarToServer,
@@ -103,6 +106,7 @@ import {
   roundedOrthogonalPath,
   routeMatches,
 } from './elkOrthogonalLayout.js';
+import { computeMaterialBatchRects } from './materialBatchLayout.js';
 import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
@@ -188,7 +192,21 @@ export interface PlanTopologyCanvasProps {
       readonly width: number;
       readonly height: number;
     }) => { readonly x: number; readonly y: number };
+    readonly computeMaterialBatchRects?: (
+      count: number,
+      sourceRefs: PlanNodeSourceRefs,
+      anchorNodeId?: PlanNodeId,
+      sidecarStateOverride?: PlanCanvasSidecarState,
+    ) => readonly CanvasRect[];
+    readonly flushPendingSidecarSave?: () => Promise<PlanCanvasSidecarSnapshot | null>;
+    readonly reloadSidecarFromServer?: (opts?: {
+      readonly clearUndo?: boolean;
+    }) => Promise<PlanCanvasSidecarSnapshot | null>;
+    readonly getSidecarRevision?: () => number;
+    readonly getMaterials?: () => readonly CanvasMaterialNode[];
+    readonly clearSidecarSelection?: () => void;
   } | null>;
+  readonly onSidecarSaveError?: (message: string) => void;
   readonly onConnectWire: (fromId: PlanNodeId, toId: PlanNodeId) => void | Promise<void>;
   readonly onManualPositionsChange: (
     next: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
@@ -1367,6 +1385,7 @@ export function PlanTopologyCanvas({
   anchoredChatNodeId = null,
   onOpenNodeChat,
   onSelectNode,
+  onSidecarSaveError,
   onDoubleClickPlanNode,
   onMaterialOpen,
   onOpenSubGateModal,
@@ -1456,6 +1475,52 @@ export function PlanTopologyCanvas({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
 
   const effectiveBbTool: BlackboardTool = spacePanning && bbTool !== 'pen' ? 'hand' : bbTool;
+  const sidecarRevisionRef = useRef<number>(0);
+  const sidecarSaveChainRef = useRef<Promise<PlanCanvasSidecarSnapshot | null>>(Promise.resolve(null));
+
+  const persistSidecarNow = useCallback(
+    (
+      targetPlanId: string,
+      snapshotState: PlanCanvasSidecarState,
+    ): Promise<PlanCanvasSidecarSnapshot | null> => {
+      if (!sidecarClient) return Promise.resolve(null);
+      const task = sidecarSaveChainRef.current.then(async (): Promise<PlanCanvasSidecarSnapshot | null> => {
+        const res = await savePlanCanvasSidecarToServer(sidecarClient, targetPlanId, snapshotState, {
+          expectedRevision: sidecarRevisionRef.current,
+        });
+        if (res.ok) {
+          if (typeof res.revision === 'number') {
+            sidecarRevisionRef.current = res.revision;
+          }
+          return { state: snapshotState, revision: sidecarRevisionRef.current };
+        }
+        if (res.conflict) {
+          const latest = await loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, targetPlanId);
+          const merged = mergeSidecarStatesOnConflict(snapshotState, latest.state);
+          sidecarRef.current = merged;
+          sidecarRevisionRef.current = latest.revision;
+          setSidecar(merged);
+          saveCanvasSidecar(targetPlanId, merged);
+          const retry = await savePlanCanvasSidecarToServer(sidecarClient, targetPlanId, merged, {
+            expectedRevision: latest.revision,
+          });
+          if (retry.ok) {
+            if (typeof retry.revision === 'number') {
+              sidecarRevisionRef.current = retry.revision;
+            }
+            return { state: merged, revision: sidecarRevisionRef.current };
+          }
+          onSidecarSaveError?.(retry.message);
+          return null;
+        }
+        onSidecarSaveError?.(res.message);
+        return null;
+      });
+      sidecarSaveChainRef.current = task.catch(() => null);
+      return task;
+    },
+    [sidecarClient, onSidecarSaveError],
+  );
 
   const scheduleServerSidecarSave = useCallback(
     (targetPlanId: string, next: PlanCanvasSidecarState) => {
@@ -1466,16 +1531,17 @@ export function PlanTopologyCanvas({
       }
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
-        void savePlanCanvasSidecarToServer(sidecarClient, targetPlanId, next);
+        void persistSidecarNow(targetPlanId, sidecarRef.current);
       }, 300);
     },
-    [sidecarClient],
+    [sidecarClient, persistSidecarNow],
   );
 
   useEffect(() => {
     positionsRef.current = {};
     routesRef.current = {};
     lastTopoKeyRef.current = '';
+    sidecarRevisionRef.current = 0;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1488,8 +1554,11 @@ export function PlanTopologyCanvas({
     setPendingMultiDelete(false);
     if (!planId || !sidecarClient) return undefined;
     let cancelled = false;
-    void loadPlanCanvasSidecarFromServer(sidecarClient, planId).then((loaded) => {
-      if (!cancelled) setSidecar(loaded);
+    void loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId).then((loaded) => {
+      if (!cancelled) {
+        sidecarRevisionRef.current = loaded.revision;
+        setSidecar(loaded.state);
+      }
     });
     return () => {
       cancelled = true;
@@ -2103,11 +2172,12 @@ export function PlanTopologyCanvas({
       }
 
       for (const m of sidecar.materials) {
-        const src = m.source.planNodeId;
-        if (src && visibleRectsById.has(src))
+        const refs = collectMaterialSourceRefs(m.source);
+        for (const srcNodeId of refs.nodeIds) {
+          if (!visibleRectsById.has(srcNodeId)) continue;
           nextEdges.push({
-            id: `origin-${m.id}`,
-            source: src,
+            id: `origin-node-${srcNodeId}-${m.id}`,
+            source: srcNodeId,
             target: m.id,
             sourceHandle: 'out',
             targetHandle: 'in',
@@ -2115,6 +2185,20 @@ export function PlanTopologyCanvas({
             selectable: false,
             style: { stroke: 'var(--accent)', strokeDasharray: '2 5', strokeWidth: 1.5 },
           });
+        }
+        for (const srcMatId of refs.materialIds) {
+          if (srcMatId === m.id || !visibleRectsById.has(srcMatId)) continue;
+          nextEdges.push({
+            id: `origin-mat-${srcMatId}-${m.id}`,
+            source: srcMatId,
+            target: m.id,
+            sourceHandle: 'ref-out',
+            targetHandle: 'in',
+            type: 'default',
+            selectable: false,
+            style: { stroke: 'var(--accent)', strokeDasharray: '2 5', strokeWidth: 1.5 },
+          });
+        }
       }
       return { nextNodes: [...planNodesOut, ...materialNodesOut], nextEdges };
     },
@@ -2440,6 +2524,90 @@ export function PlanTopologyCanvas({
           existingObstacles,
         });
       },
+      computeMaterialBatchRects: (count, sourceRefs, anchorNodeId, sidecarStateOverride) => {
+        const prevSidecar = sidecarStateOverride ?? sidecarRef.current;
+        const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
+        const curPos = { ...positionsRef.current, ...manualPositions };
+        const rectById = new Map<string, CanvasRect>();
+        const existingObstacles: CanvasRect[] = [];
+        for (const n of visibleNodes) {
+          const pos = curPos[n.id];
+          if (!pos) continue;
+          const m = measuredById.get(n.id);
+          const ov = prevSidecar.workOverrides[n.id];
+          const sz = resolvePlanNodeRectSize(n, {
+            isCollapsed: Boolean(ov?.collapsed),
+            overrideWidth: ov?.width,
+            overrideHeight: ov?.height,
+            measuredWidth: m?.measured?.width,
+            measuredHeight: m?.measured?.height,
+          });
+          const rect = { x: pos.x, y: pos.y, width: sz.width, height: sz.height };
+          rectById.set(n.id, rect);
+          existingObstacles.push(rect);
+        }
+        for (const mat of prevSidecar.materials) {
+          const m = measuredById.get(mat.id);
+          const rect = {
+            x: mat.x,
+            y: mat.y,
+            width: m?.measured?.width ?? mat.width,
+            height: m?.measured?.height ?? mat.height,
+          };
+          rectById.set(mat.id, rect);
+          existingObstacles.push(rect);
+        }
+        const sourceRects: CanvasRect[] = [];
+        for (const nid of sourceRefs.nodeIds) {
+          const r = rectById.get(nid);
+          if (r) sourceRects.push(r);
+        }
+        for (const mid of sourceRefs.materialIds) {
+          const r = rectById.get(mid);
+          if (r) sourceRects.push(r);
+        }
+        const rootNode = nodes.find((n) => n.kind === 'root');
+        const fallbackRect =
+          (anchorNodeId ? rectById.get(anchorNodeId) : undefined) ??
+          (rootNode ? rectById.get(rootNode.id) : undefined);
+        return computeMaterialBatchRects({
+          count,
+          sourceRects,
+          ...(fallbackRect ? { fallbackRect } : {}),
+          existingObstacles,
+        });
+      },
+      flushPendingSidecarSave: async () => {
+        if (!planId || !sidecarClient) return null;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+          return persistSidecarNow(planId, sidecarRef.current);
+        }
+        await sidecarSaveChainRef.current;
+        return { state: sidecarRef.current, revision: sidecarRevisionRef.current };
+      },
+      reloadSidecarFromServer: async (opts) => {
+        if (!planId || !sidecarClient) return null;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+          await persistSidecarNow(planId, sidecarRef.current);
+        } else {
+          await sidecarSaveChainRef.current;
+        }
+        if (opts?.clearUndo) {
+          sidecarUndoRef.current = [];
+        }
+        const loaded = await loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId);
+        sidecarRef.current = loaded.state;
+        sidecarRevisionRef.current = loaded.revision;
+        setSidecar(loaded.state);
+        return loaded;
+      },
+      getSidecarRevision: () => sidecarRevisionRef.current,
+      getMaterials: () => sidecarRef.current.materials,
+      clearSidecarSelection: () => setSelectedSidecarIds([]),
       sendSidecarToAssistant: (ids: readonly string[]) => {
         if (!onSendSelectionToAssistant) return;
         const sc = sidecarRef.current;
@@ -2466,6 +2634,9 @@ export function PlanTopologyCanvas({
     onSendSelectionToAssistant,
     nodes,
     visibleNodes,
+    planId,
+    sidecarClient,
+    persistSidecarNow,
   ]);
 
   useEffect(() => {

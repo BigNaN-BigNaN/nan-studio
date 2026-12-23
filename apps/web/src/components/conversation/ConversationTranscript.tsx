@@ -2,6 +2,7 @@ import type { EngineId, Part, StreamFrame, Transcript, TurnRecord } from '@nan-s
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FetchBlobFn } from '../common/BlobImage.js';
 import { AssistantTurn, type OrchestratorTurnOutcome } from './AssistantTurn.js';
+import type { DecisionSubmitMeta } from './DecisionCard.js';
 import { unwrapUserReplyText } from './decisionReply.js';
 import { normalizeLiveParts } from './normalizeLiveParts.js';
 import { UserBubble } from './UserBubble.js';
@@ -19,7 +20,7 @@ export interface ConversationTranscriptProps {
   readonly compact?: boolean;
   readonly getBlobUrl?: (sha256: string) => string;
   readonly fetchBlob?: FetchBlobFn;
-  readonly onQuickReply?: (text: string) => void | Promise<void>;
+  readonly onQuickReply?: (text: string, meta?: DecisionSubmitMeta) => void | Promise<void>;
   readonly onExtractTurnMaterial?: (turn: TurnRecord) => Promise<boolean> | boolean;
 }
 

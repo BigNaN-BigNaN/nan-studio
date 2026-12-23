@@ -16,7 +16,9 @@ import {
   type DiffSummaryFile,
   type ExtractMaterialRequest,
   type FederatedCommand,
+  isPlanNodeSourceRefsValid,
   type PlanCanvasSidecarState,
+  type PlanNodeSourceRefs,
   type WsClientFrame,
 } from '@nan-studio/protocol';
 import { z } from 'zod';
@@ -116,6 +118,7 @@ export const dispatchCommandSchema = z
       'plan.branch_fork_alternative',
       'plan.proposal_resolve',
       'plan.flow_draft_resolve',
+      'plan.material_draft_resolve',
       'plan.join_add',
       'plan.join_patch',
       'plan.join_remove',
@@ -384,7 +387,25 @@ const diffSummaryFileSchema = z
 
 const snapshotHashSchema = z.string().regex(/^[a-f0-9]{16,128}$/i, 'Invalid snapshotHash');
 
-const customSource = { snapshotHash: snapshotHashSchema, planNodeId: z.string().min(1).optional() };
+const planNodeSourceRefsSchema = z
+  .object({
+    nodeIds: z.array(z.string().trim().min(1)).readonly(),
+    materialIds: z.array(z.string().trim().min(1)).readonly(),
+  })
+  .readonly()
+  .transform(
+    (v): PlanNodeSourceRefs => ({
+      nodeIds: v.nodeIds.map((id) => asPlanNodeId(id)),
+      materialIds: v.materialIds,
+    }),
+  )
+  .refine((v) => isPlanNodeSourceRefsValid(v), 'Duplicate or invalid sourceRefs');
+
+const customSource = {
+  snapshotHash: snapshotHashSchema,
+  planNodeId: z.string().min(1).optional(),
+  sourceRefs: planNodeSourceRefsSchema.optional(),
+};
 export const canvasMaterialSourceSchema = z
   .discriminatedUnion('kind', [
     z.object({ ...customSource, kind: z.literal('text') }),
@@ -434,6 +455,7 @@ export const canvasMaterialSourceSchema = z
           kind: v.kind,
           snapshotHash: v.snapshotHash,
           ...(v.planNodeId ? { planNodeId: asPlanNodeId(v.planNodeId) } : {}),
+          ...(v.sourceRefs !== undefined ? { sourceRefs: v.sourceRefs } : {}),
         };
       case 'turn':
         return {
@@ -562,6 +584,17 @@ export const canvasMaterialNodeSchema = z
         code: z.ZodIssueCode.custom,
         message: `Material source.kind "${node.source.kind}" must match snapshot.kind "${node.snapshot.kind}"`,
         path: ['snapshot', 'kind'],
+      });
+    }
+    if (
+      'sourceRefs' in node.source &&
+      node.source.sourceRefs !== undefined &&
+      !isPlanNodeSourceRefsValid(node.source.sourceRefs, node.id)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Material "${node.id}" cannot reference itself or duplicate sourceRefs`,
+        path: ['source', 'sourceRefs'],
       });
     }
   });

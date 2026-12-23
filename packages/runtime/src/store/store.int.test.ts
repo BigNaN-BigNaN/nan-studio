@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import type { AnyEnvelope, PlanCanvasSidecarState, PlanEventEnvelope } from '@nan-studio/protocol';
 import {
   asEventId,
+  asMaterialBatchId,
+  asMaterialDraftId,
   asPlanId,
+  asPlanNodeId,
   asStreamId,
   asTurnId,
   asWorkId,
@@ -771,5 +774,188 @@ describe('runtime persistence & recovery (T2)', () => {
     const nonArrayRes = store.read(mixedPlanId);
     expect(nonArrayRes.ok).toBe(false);
     if (!nonArrayRes.ok) expect(nonArrayRes.error.code).toBe('STORE_UNAVAILABLE');
+  });
+
+  it('[PLAN-A07] commits material batches atomically with revision checks, idempotent receipts, and receipt preservation across writeChecked', () => {
+    const dir = makeTempDir();
+    const store = new FsPlanCanvasSidecarStore(dir);
+    const planId = asPlanId('plan-mat-atomic');
+
+    const initRev = store.readWithRevision(planId);
+    expect(initRev.ok).toBe(true);
+    if (!initRev.ok) return;
+    expect(initRev.value.revision).toBe(0);
+    expect(initRev.value.state.materials).toEqual([]);
+
+    const batchId = asMaterialBatchId('mb_1');
+    const draftId1 = asMaterialDraftId('md_1');
+    const draftId2 = asMaterialDraftId('md_2');
+    const srcNode = asPlanNodeId('node_src');
+
+    // Revision conflict rejected before modifying sidecar
+    const conflictCommit = store.commitMaterialBatch({
+      planId,
+      batchId,
+      expectedRevision: 99,
+      requestDigestInput: 'digest-v1',
+      sourceRefs: { nodeIds: [srcNode], materialIds: ['mat_src_0'] },
+      createdAtMs: 1000,
+      items: [
+        {
+          draftId: draftId1,
+          materialId: 'mat_mb_1_md_1',
+          title: '拆分一',
+          text: '# 拆分一\n内容',
+          rect: { x: 400, y: 100, width: 280, height: 180 },
+        },
+      ],
+    });
+    expect(conflictCommit.ok).toBe(false);
+    if (!conflictCommit.ok) expect(conflictCommit.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Atomic commit succeeds and increments revision
+    const commit1 = store.commitMaterialBatch({
+      planId,
+      batchId,
+      expectedRevision: 0,
+      requestDigestInput: 'digest-v1',
+      sourceRefs: { nodeIds: [srcNode], materialIds: ['mat_src_0'] },
+      createdAtMs: 1000,
+      items: [
+        {
+          draftId: draftId1,
+          materialId: 'mat_mb_1_md_1',
+          title: '拆分一',
+          text: '# 拆分一\n内容',
+          rect: { x: 400, y: 100, width: 280, height: 180 },
+        },
+        {
+          draftId: draftId2,
+          materialId: 'mat_mb_1_md_2',
+          title: '拆分二',
+          text: '# 拆分二\n内容',
+          rect: { x: 400, y: 310, width: 280, height: 180 },
+        },
+      ],
+    });
+    expect(commit1).toEqual({
+      ok: true,
+      value: {
+        materialIds: ['mat_mb_1_md_1', 'mat_mb_1_md_2'],
+        revision: 1,
+        alreadyCommitted: false,
+      },
+    });
+
+    // Public read() strips internal revision & materialBatchReceipts
+    const pubRead = store.read(planId);
+    expect(pubRead.ok).toBe(true);
+    if (pubRead.ok && pubRead.value) {
+      expect('revision' in pubRead.value).toBe(false);
+      expect('materialBatchReceipts' in pubRead.value).toBe(false);
+      expect(pubRead.value.materials).toHaveLength(2);
+      expect(pubRead.value.materials[0]?.source).toEqual({
+        kind: 'text',
+        snapshotHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        planNodeId: srcNode,
+        sourceRefs: { nodeIds: [srcNode], materialIds: ['mat_src_0'] },
+      });
+    }
+
+    // Stale writeChecked is rejected with INVALID_STATE_TRANSITION
+    const stalePut = store.writeChecked(
+      planId,
+      { schemaVersion: 1, materials: [], strokes: [], workOverrides: {} },
+      0,
+    );
+    expect(stalePut.ok).toBe(false);
+    if (!stalePut.ok) expect(stalePut.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Unversioned writeChecked when currentRevision > 0 is also rejected to prevent silent overwrite
+    const unversionedPut = store.writeChecked(planId, {
+      schemaVersion: 1,
+      materials: [],
+      strokes: [],
+      workOverrides: {},
+    });
+    expect(unversionedPut.ok).toBe(false);
+    if (!unversionedPut.ok) expect(unversionedPut.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // User deletes one created material via fresh writeChecked(rev=1) -> receipt MUST still be preserved!
+    const afterDelete = store.writeChecked(
+      planId,
+      {
+        schemaVersion: 1,
+        materials: pubRead.ok && pubRead.value ? [pubRead.value.materials[0]!] : [],
+        strokes: [],
+        workOverrides: {},
+      },
+      1,
+    );
+    expect(afterDelete.ok).toBe(true);
+    if (afterDelete.ok) expect(afterDelete.value.revision).toBe(2);
+
+    // Idempotent retry of same batchId + digest returns alreadyCommitted=true without recreating deleted material!
+    const retrySame = store.commitMaterialBatch({
+      planId,
+      batchId,
+      expectedRevision: 0,
+      requestDigestInput: 'digest-v1',
+      sourceRefs: { nodeIds: [srcNode], materialIds: ['mat_src_0'] },
+      createdAtMs: 1000,
+      items: [
+        {
+          draftId: draftId1,
+          materialId: 'mat_mb_1_md_1',
+          title: '拆分一',
+          text: '# 拆分一\n内容',
+          rect: { x: 400, y: 100, width: 280, height: 180 },
+        },
+        {
+          draftId: draftId2,
+          materialId: 'mat_mb_1_md_2',
+          title: '拆分二',
+          text: '# 拆分二\n内容',
+          rect: { x: 400, y: 310, width: 280, height: 180 },
+        },
+      ],
+    });
+    expect(retrySame).toEqual({
+      ok: true,
+      value: {
+        materialIds: ['mat_mb_1_md_1', 'mat_mb_1_md_2'],
+        revision: 2,
+        alreadyCommitted: true,
+      },
+    });
+    expect(store.read(planId)).toEqual({
+      ok: true,
+      value: expect.objectContaining({
+        materials: [expect.objectContaining({ id: 'mat_mb_1_md_1' })],
+      }),
+    });
+    expect(store.isMatchingConfirmReceipt(planId, batchId, 'digest-v1')).toBe(true);
+    expect(store.isMatchingConfirmReceipt(planId, batchId, 'digest-different')).toBe(false);
+
+    // Different digest for same batchId fails
+    const retryConflict = store.commitMaterialBatch({
+      planId,
+      batchId,
+      expectedRevision: 2,
+      requestDigestInput: 'digest-different',
+      sourceRefs: { nodeIds: [srcNode], materialIds: ['mat_src_0'] },
+      createdAtMs: 1000,
+      items: [
+        {
+          draftId: draftId1,
+          materialId: 'mat_mb_1_md_1',
+          title: '篡改标题',
+          text: '# 拆分一\n内容',
+          rect: { x: 400, y: 100, width: 280, height: 180 },
+        },
+      ],
+    });
+    expect(retryConflict.ok).toBe(false);
+    if (!retryConflict.ok) expect(retryConflict.error.code).toBe('INVALID_STATE_TRANSITION');
   });
 });

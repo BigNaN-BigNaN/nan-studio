@@ -20,6 +20,7 @@ import type {
   WorkSignal,
 } from '@nan-studio/core';
 import {
+  canonicalMaterialConfirmDigestInput,
   compile,
   detectLockWaitCycle,
   initialLockSnapshot,
@@ -29,6 +30,7 @@ import {
   planDecider,
   runDecider,
   sortLockSpecsDeterministically,
+  validateResolveMaterialDraftCommand,
   validateTaskFlow,
   workDecider,
 } from '@nan-studio/core';
@@ -39,6 +41,7 @@ import type {
   AnyEnvelope,
   BlobRef,
   BusyReport,
+  CanvasMaterialNode,
   CommandResult,
   CompileEnv,
   DispatchAck,
@@ -146,6 +149,8 @@ import {
 } from './plan-branch-scope.js';
 import type {
   AssistantFormalTurnSpec,
+  AssistantSourceMaterialItem,
+  AssistantSourceNodeItem,
   LandingCommitContext,
   LeaseConflictPromptInput,
   StudioEnginePorts,
@@ -555,7 +560,42 @@ export class AggregateHost {
           if (problem || command.flowId)
             return err(makeError('INVALID_COMMAND_PAYLOAD', problem ?? '请只选择一种流程来源'));
         }
-        const ackRes = await mb.enqueueCommand(routed.command as never);
+        const ackRes = await mb.enqueueCommand(routed.command as never, async (cmd) =>
+          this.preprocessPlanCommand(mb.getState(), cmd as PlanCommand),
+        );
+        if (
+          !ackRes.ok &&
+          ackRes.error.code === 'INVALID_STATE_TRANSITION' &&
+          command.type === 'plan.material_draft_resolve' &&
+          command.action === 'confirm' &&
+          this.ports.planCanvasSidecar
+        ) {
+          const digestInput = canonicalMaterialConfirmDigestInput(command.planId, command);
+          if (
+            this.ports.planCanvasSidecar.isMatchingConfirmReceipt(
+              command.planId,
+              command.batchId,
+              digestInput,
+            )
+          ) {
+            const events = await this.ports.eventStore.read(routed.streamId, 0);
+            const resolvedEv = events.find(
+              (ev) =>
+                ev.type === 'plan.material_draft_resolved' &&
+                (ev.payload as { readonly batchId?: string; readonly result?: { readonly kind?: string } })
+                  ?.batchId === command.batchId &&
+                (ev.payload as { readonly result?: { readonly kind?: string } })?.result?.kind ===
+                  'confirmed',
+            );
+            if (resolvedEv) {
+              return ok({
+                streamId: routed.streamId,
+                fromSeq: resolvedEv.seq,
+                toSeq: resolvedEv.seq,
+              });
+            }
+          }
+        }
         if (ackRes.ok && routed.command.type === 'assistant.reset') {
           const pendingReset = this.assistantResetPromises.get(routed.command.planId);
           if (pendingReset) {
@@ -566,6 +606,79 @@ export class AggregateHost {
       }
       case 'locks':
         return err(makeError('INVALID_COMMAND_PAYLOAD', 'locks stream does not accept client commands'));
+    }
+  }
+
+  private async preprocessPlanCommand(
+    state: PlanState,
+    cmd: PlanCommand,
+  ): Promise<Result<PlanCommand, StudioError>> {
+    if (cmd.type === 'assistant.chat' && cmd.sourceRefs) {
+      for (const nid of cmd.sourceRefs.nodeIds) {
+        if (!state.nodes.some((n) => n.id === nid)) {
+          return err(makeError('PLAN_NODE_NOT_FOUND', `来源节点 "${nid}" 不存在`));
+        }
+      }
+      if (this.ports.planCanvasSidecar && cmd.sourceRefs.materialIds.length > 0) {
+        const sidecarRes = this.ports.planCanvasSidecar.readWithRevision(state.id);
+        if (!sidecarRes.ok) return sidecarRes;
+        const materialSet = new Set(sidecarRes.value.state.materials.map((m) => m.id));
+        for (const mid of cmd.sourceRefs.materialIds) {
+          if (!materialSet.has(mid)) {
+            return err(makeError('INVALID_COMMAND_PAYLOAD', `来源素材 "${mid}" 不属于当前规划或已被移除`));
+          }
+        }
+      }
+      return ok(cmd);
+    }
+
+    if (cmd.type === 'plan.material_draft_resolve' && cmd.action === 'confirm') {
+      const valRes = validateResolveMaterialDraftCommand(state, cmd);
+      if (!valRes.ok) return valRes;
+      if (this.ports.planCanvasSidecar) {
+        const { batch, resolvedItems } = valRes.value;
+        const commitRes = this.ports.planCanvasSidecar.commitMaterialBatch({
+          planId: state.id,
+          batchId: batch.batchId,
+          expectedRevision: cmd.expectedSidecarRevision,
+          requestDigestInput: canonicalMaterialConfirmDigestInput(state.id, cmd),
+          sourceRefs: batch.sourceRefs,
+          ...(batch.anchorNodeId !== undefined ? { anchorNodeId: batch.anchorNodeId } : {}),
+          createdAtMs: this.ports.clock.nowMs(),
+          items: resolvedItems.map((it) => ({
+            draftId: it.draft.draftId,
+            materialId: it.materialId,
+            title: it.title,
+            text: it.draft.text,
+            rect: it.rect,
+          })),
+        });
+        if (!commitRes.ok) return commitRes;
+      }
+    }
+    return ok(cmd);
+  }
+
+  private extractMaterialTextForAssistant(mat: CanvasMaterialNode): string {
+    const snap = mat.snapshot;
+    switch (snap.kind) {
+      case 'text':
+        return snap.text;
+      case 'turn':
+        return `[提问]\n${snap.userPrompt}\n\n[回复]\n${snap.assistantText}`;
+      case 'artifact':
+        return (
+          snap.text ??
+          `[产物] ${mat.source.kind === 'artifact' ? (mat.source.path ?? mat.source.sha256) : mat.title}`
+        );
+      case 'diff':
+        return (
+          snap.patch ??
+          snap.files.map((f) => `${f.status}: ${f.path} (+${f.insertions}/-${f.deletions})`).join('\n')
+        );
+      case 'files':
+      case 'image':
+        return snap.items.map((item) => item.name ?? item.blob.sha256).join(', ');
     }
   }
 
@@ -3783,6 +3896,42 @@ export class AggregateHost {
         const targetAssistantRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, rootNodeId);
         const existingAssistantRun = this.getOrCreateRunMailbox(targetAssistantRunId).getState();
         const isContinuation = existingAssistantRun.lastSeq > 0 && Boolean(existingAssistantRun.sessionId);
+        const activePendingMaterialBatch = state.pendingMaterialDrafts?.find(
+          (b) => b.scopeRunId === targetAssistantRunId,
+        );
+        const effectiveSourceRefs = eff.sourceRefs ?? activePendingMaterialBatch?.sourceRefs;
+        const sourceNodes: AssistantSourceNodeItem[] = [];
+        const sourceMaterials: AssistantSourceMaterialItem[] = [];
+        if (effectiveSourceRefs) {
+          for (const nid of effectiveSourceRefs.nodeIds) {
+            const node = state.nodes.find((n) => n.id === nid);
+            if (node) {
+              sourceNodes.push({
+                id: node.id,
+                kind: node.kind,
+                title: node.title,
+                ...(node.goal !== undefined ? { goal: node.goal } : {}),
+                ...(node.deliverySummary !== undefined ? { deliverySummary: node.deliverySummary } : {}),
+              });
+            }
+          }
+          if (this.ports.planCanvasSidecar && effectiveSourceRefs.materialIds.length > 0) {
+            const sidecarRes = this.ports.planCanvasSidecar.readWithRevision(eff.planId);
+            if (sidecarRes.ok) {
+              for (const mid of effectiveSourceRefs.materialIds) {
+                const mat = sidecarRes.value.state.materials.find((m) => m.id === mid);
+                if (mat) {
+                  sourceMaterials.push({
+                    id: mat.id,
+                    title: mat.title,
+                    kind: mat.snapshot.kind,
+                    text: this.extractMaterialTextForAssistant(mat),
+                  });
+                }
+              }
+            }
+          }
+        }
         const ac = new AbortController();
         this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.abort();
         this.assistantPlannerAbortControllers.set(targetAssistantRunId, ac);
@@ -3807,6 +3956,11 @@ export class AggregateHost {
               nodesSummary,
               ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
               ...(anchorNode ? { anchorNode } : {}),
+              ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
+              ...(sourceMaterials.length > 0 ? { sourceMaterials } : {}),
+              ...(activePendingMaterialBatch ? { pendingMaterialBatch: activePendingMaterialBatch } : {}),
+              ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
+              ...(eff.entry !== undefined ? { entry: eff.entry } : {}),
               gitContext,
               ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
               branchAssist: state.branchAssist,
@@ -3870,6 +4024,9 @@ export class AggregateHost {
             type: 'planner.proposed',
             proposal,
             ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
+            ...(eff.sourceRefs !== undefined ? { sourceRefs: eff.sourceRefs } : {}),
+            ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
+            ...(eff.entry !== undefined ? { entry: eff.entry } : {}),
           });
         }
         return;
@@ -5529,6 +5686,22 @@ export class AggregateHost {
             const rehydrateEffects = planDecider.rehydrate?.(mb.getState()) ?? [];
             for (const eff of rehydrateEffects) {
               void this.executePlanEffect(eff);
+            }
+            if (this.ports.planCanvasSidecar && (recoveredPlan.pendingMaterialDrafts?.length ?? 0) > 0) {
+              const receipts = this.ports.planCanvasSidecar.listMaterialBatchReceipts(recoveredPlan.id);
+              if (receipts.length > 0) {
+                const receiptByBatch = new Map(receipts.map((r) => [r.batchId, r]));
+                for (const batch of recoveredPlan.pendingMaterialDrafts ?? []) {
+                  const receipt = receiptByBatch.get(batch.batchId);
+                  if (receipt) {
+                    await mb.enqueueSignal({
+                      type: 'material_draft.reconciled',
+                      batchId: batch.batchId,
+                      materialIds: receipt.materialIds,
+                    });
+                  }
+                }
+              }
             }
           }
         }

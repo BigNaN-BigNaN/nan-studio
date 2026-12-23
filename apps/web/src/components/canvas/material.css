@@ -213,3 +213,204 @@
 .material-dialog:not([data-mode="detail"], [data-mode="text"]) section {
   flex: 0 1 auto;
 }
+
+.material-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.material-source-missing {
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+}
+
+.material-draft-confirm-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 10px;
+  background: var(--surface-2, var(--surface));
+  flex-shrink: 0;
+}
+
+.material-draft-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.material-draft-source {
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.material-draft-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(300px, 38vh);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.material-draft-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.material-draft-item.is-unchecked {
+  opacity: 0.68;
+}
+
+.material-draft-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.material-draft-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 24px;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.material-draft-check-wrap input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.material-draft-title-input {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-inset, var(--surface));
+  color: var(--text);
+}
+
+.material-draft-title-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.material-draft-toggle-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset, var(--surface));
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.material-draft-body-preview {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.material-draft-body-expanded {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-inset, var(--surface));
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.material-draft-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--danger, var(--red));
+  color: var(--danger, var(--red));
+  font-size: 12px;
+}
+
+.material-draft-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.material-draft-confirm-btn {
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+
+.material-draft-dismiss-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.material-draft-confirmed-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface));
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .material-draft-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .material-draft-confirm-btn,
+  .material-draft-dismiss-btn {
+    min-height: 40px;
+    width: 100%;
+  }
+}

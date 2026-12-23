@@ -9,6 +9,8 @@ import {
   type FederatedNodeId,
   type LeaseId,
   type LockBucketId,
+  type MaterialBatchId,
+  type MaterialDraftId,
   type PlanEdgeId,
   type PlanId,
   type PlanNodeId,
@@ -150,6 +152,23 @@ export interface PendingFlowDraft {
   readonly proposedAtMs: number;
 }
 
+export type AssistantIntent = 'material' | 'task';
+
+export interface MaterialDraft {
+  readonly draftId: MaterialDraftId;
+  readonly title: string;
+  readonly text: string;
+}
+
+export interface PendingMaterialBatch {
+  readonly batchId: MaterialBatchId;
+  readonly scopeRunId: RunId;
+  readonly anchorNodeId?: PlanNodeId;
+  readonly sourceRefs: PlanNodeSourceRefs;
+  readonly drafts: readonly MaterialDraft[];
+  readonly createdAtMs: number;
+}
+
 export type PlanNode =
   | (PlanNodeBase & { readonly kind: 'root' })
   | (PlanNodeBase & {
@@ -254,6 +273,11 @@ export type TimelineEntry =
       readonly by: 'human' | 'assistant';
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+      readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly intent?: AssistantIntent;
+      readonly entry?: 'conversation' | 'selection';
+      readonly decisionOptions?: readonly AssistantDecisionOption[];
+      readonly decisionQuestions?: readonly AssistantDecisionQuestion[];
     }
   | {
       readonly kind: 'work_linked';
@@ -327,6 +351,13 @@ export type AssistantStep =
       readonly layer: 'workspace' | 'global';
       readonly flowJson: JsonValue;
       readonly id: string;
+    }
+  | {
+      readonly kind: 'draft_materials';
+      readonly items: readonly {
+        readonly title: string;
+        readonly text: string;
+      }[];
     }
   | {
       readonly kind: 'draft_assets_ref';
@@ -476,6 +507,7 @@ export interface PlanState {
   readonly waits: readonly WaitArm[];
   readonly pendingHandoffs: readonly HandoffRef[];
   readonly pendingFlowDrafts?: readonly PendingFlowDraft[];
+  readonly pendingMaterialDrafts?: readonly PendingMaterialBatch[];
   readonly pinned?: boolean;
   readonly pinnedAtMs?: number;
   readonly tags?: readonly string[];

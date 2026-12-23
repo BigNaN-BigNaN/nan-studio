@@ -955,4 +955,56 @@ describe('RemoteStudioClient', () => {
       expect(missingRes.error.code).toBe('PLAN_NOT_FOUND');
     }
   });
+
+  it('[PLAN-A07] getPlanCanvasSidecarSnapshot and savePlanCanvasSidecarSnapshot exchange X-Sidecar-Revision headers', async () => {
+    const sidecar: PlanCanvasSidecarState = {
+      schemaVersion: 1,
+      materials: [],
+      strokes: [],
+      workOverrides: {},
+    };
+    const { fetchFn, calls } = createFakeFetch((req) => {
+      if (req.method === 'GET' && req.url.endsWith('/api/plans/p1/canvas-sidecar')) {
+        return new Response(JSON.stringify(sidecar), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Sidecar-Revision': '4' },
+        });
+      }
+      if (req.method === 'PUT' && req.url.endsWith('/api/plans/p1/canvas-sidecar')) {
+        if (
+          (req.headers['X-Expected-Sidecar-Revision'] ?? req.headers['x-expected-sidecar-revision']) === '3'
+        ) {
+          return makeResponse(409, {
+            error: { code: 'INVALID_STATE_TRANSITION', message: 'revision conflict' },
+          });
+        }
+        return new Response(String(req.body), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'X-Sidecar-Revision': '5' },
+        });
+      }
+      return makeResponse(400, { error: { code: 'INVALID_COMMAND_PAYLOAD', message: 'bad' } });
+    });
+
+    const client = new RemoteStudioClient({
+      baseUrl: 'http://127.0.0.1:47220',
+      token: 'tok-rev',
+      fetchFn,
+    });
+
+    const snapRes = await client.getPlanCanvasSidecarSnapshot(asPlanId('p1'));
+    expect(snapRes).toEqual({ ok: true, value: { state: sidecar, revision: 4 } });
+
+    const stalePut = await client.savePlanCanvasSidecarSnapshot(asPlanId('p1'), sidecar, {
+      expectedRevision: 3,
+    });
+    expect(stalePut.ok).toBe(false);
+    if (!stalePut.ok) expect(stalePut.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    const freshPut = await client.savePlanCanvasSidecarSnapshot(asPlanId('p1'), sidecar, {
+      expectedRevision: 4,
+    });
+    expect(freshPut).toEqual({ ok: true, value: { state: sidecar, revision: 5 } });
+    expect(calls[2]?.headers['X-Expected-Sidecar-Revision']).toBe('4');
+  });
 });

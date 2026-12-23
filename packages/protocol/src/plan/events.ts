@@ -7,6 +7,7 @@ import type {
   FederatedNodeId,
   LeaseId,
   LockBucketId,
+  MaterialBatchId,
   PlanEdgeId,
   PlanId,
   PlanNodeId,
@@ -21,6 +22,7 @@ import type {
   IsolationLatch,
   LandPreflightReport,
   PendingFlowDraft,
+  PendingMaterialBatch,
   PlanBrief,
   PlanEdge,
   PlanNode,
@@ -338,6 +340,27 @@ export type PlanEvent =
       readonly payload: {
         readonly draftId: string;
         readonly action: 'accept' | 'dismiss';
+      };
+    }
+  | {
+      readonly type: 'plan.material_draft_proposed';
+      readonly payload: {
+        readonly batch: PendingMaterialBatch;
+      };
+    }
+  | {
+      readonly type: 'plan.material_draft_resolved';
+      readonly payload: {
+        readonly batchId: MaterialBatchId;
+        readonly scopeRunId: RunId;
+        readonly result:
+          | {
+              readonly kind: 'confirmed';
+              readonly materialIds: readonly string[];
+            }
+          | {
+              readonly kind: 'dismissed';
+            };
       };
     }
   | {

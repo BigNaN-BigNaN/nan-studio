@@ -8,6 +8,7 @@ import {
   type ExtractedMaterialDraft,
   isCanvasAnnotationRegionValid,
   isCanvasMaterialNodeValid,
+  type PlanCanvasSidecarSnapshot,
   type PlanCanvasSidecarState,
   type PlanId,
   type PlanNode,
@@ -20,7 +21,14 @@ export interface PlanCanvasSidecarClient {
   savePlanCanvasSidecar(
     planId: PlanId,
     state: PlanCanvasSidecarState,
+    opts?: { readonly expectedRevision?: number },
   ): Promise<CommandResult<PlanCanvasSidecarState>>;
+  getPlanCanvasSidecarSnapshot?(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarSnapshot>>;
+  savePlanCanvasSidecarSnapshot?(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+    opts?: { readonly expectedRevision?: number },
+  ): Promise<CommandResult<PlanCanvasSidecarSnapshot>>;
 }
 
 interface RawSidecarRecord {
@@ -147,36 +155,139 @@ export function saveCanvasSidecar(planId: string | null, sidecar: PlanCanvasSide
  * Load sidecar from server with localStorage fallback.
  * If server has an empty sidecar while localStorage has legacy data, migrate localStorage up to server.
  */
+export async function loadPlanCanvasSidecarSnapshotFromServer(
+  client: PlanCanvasSidecarClient,
+  planId: string,
+): Promise<{ readonly state: PlanCanvasSidecarState; readonly revision: number }> {
+  const local = loadCanvasSidecar(planId);
+  try {
+    if (client.getPlanCanvasSidecarSnapshot) {
+      const snapRes = await client.getPlanCanvasSidecarSnapshot(planId as PlanId);
+      if (!snapRes.ok) return { state: local, revision: 0 };
+      const remote = normalizeSidecarState(snapRes.value.state);
+      if (isSidecarEmpty(remote) && !isSidecarEmpty(local)) {
+        if (client.savePlanCanvasSidecarSnapshot) {
+          const saved = await client.savePlanCanvasSidecarSnapshot(planId as PlanId, local, {
+            expectedRevision: snapRes.value.revision,
+          });
+          if (saved.ok) {
+            return { state: local, revision: saved.value.revision };
+          }
+        } else {
+          void client.savePlanCanvasSidecar(planId as PlanId, local);
+        }
+        return { state: local, revision: snapRes.value.revision };
+      }
+      saveCanvasSidecar(planId, remote);
+      return { state: remote, revision: snapRes.value.revision };
+    }
+    const res = await client.getPlanCanvasSidecar(planId as PlanId);
+    if (!res.ok) return { state: local, revision: 0 };
+    const remote = normalizeSidecarState(res.value);
+    if (isSidecarEmpty(remote) && !isSidecarEmpty(local)) {
+      void client.savePlanCanvasSidecar(planId as PlanId, local);
+      return { state: local, revision: 0 };
+    }
+    saveCanvasSidecar(planId, remote);
+    return { state: remote, revision: 0 };
+  } catch {
+    return { state: local, revision: 0 };
+  }
+}
+
 export async function loadPlanCanvasSidecarFromServer(
   client: PlanCanvasSidecarClient,
   planId: string,
 ): Promise<PlanCanvasSidecarState> {
-  const local = loadCanvasSidecar(planId);
-  try {
-    const res = await client.getPlanCanvasSidecar(planId as PlanId);
-    if (!res.ok) return local;
-    const remote = normalizeSidecarState(res.value);
-    if (isSidecarEmpty(remote) && !isSidecarEmpty(local)) {
-      void client.savePlanCanvasSidecar(planId as PlanId, local);
-      return local;
+  const snap = await loadPlanCanvasSidecarSnapshotFromServer(client, planId);
+  return snap.state;
+}
+
+export type SavePlanCanvasSidecarResult =
+  | { readonly ok: true; readonly revision?: number }
+  | { readonly ok: false; readonly conflict: boolean; readonly message: string };
+
+/**
+ * Merge local unsaved sidecar edits on top of a newer remote snapshot after a 409 revision conflict.
+ * Preserves remote additions (e.g. batch-confirmed materials) while keeping local positions/titles/edits.
+ */
+export function mergeSidecarStatesOnConflict(
+  local: PlanCanvasSidecarState,
+  remote: PlanCanvasSidecarState,
+): PlanCanvasSidecarState {
+  const localMatById = new Map(local.materials.map((m) => [m.id, m]));
+  const remoteMatIds = new Set(remote.materials.map((m) => m.id));
+  const mergedMaterials: CanvasMaterialNode[] = remote.materials.map((rm) => {
+    const lm = localMatById.get(rm.id);
+    if (!lm) return rm;
+    return {
+      ...rm,
+      x: lm.x,
+      y: lm.y,
+      width: lm.width,
+      height: lm.height,
+      title: lm.title,
+    };
+  });
+  for (const lm of local.materials) {
+    if (!remoteMatIds.has(lm.id)) {
+      mergedMaterials.push(lm);
     }
-    saveCanvasSidecar(planId, remote);
-    return remote;
-  } catch {
-    return local;
   }
+
+  const strokeMap = new Map<string, CanvasInkStroke>();
+  for (const s of remote.strokes) strokeMap.set(s.id, s);
+  for (const s of local.strokes) strokeMap.set(s.id, s);
+
+  const localAnnoById = new Map((local.annotations ?? []).map((a) => [a.id, a]));
+  const remoteAnnoIds = new Set((remote.annotations ?? []).map((a) => a.id));
+  const mergedAnnotations: CanvasAnnotationRegion[] = (remote.annotations ?? []).map((ra) => {
+    const la = localAnnoById.get(ra.id);
+    return la ?? ra;
+  });
+  for (const la of local.annotations ?? []) {
+    if (!remoteAnnoIds.has(la.id)) mergedAnnotations.push(la);
+  }
+
+  return {
+    schemaVersion: 1,
+    materials: mergedMaterials,
+    strokes: [...strokeMap.values()],
+    workOverrides: { ...remote.workOverrides, ...local.workOverrides },
+    annotations: mergedAnnotations,
+  };
 }
 
 export async function savePlanCanvasSidecarToServer(
   client: PlanCanvasSidecarClient,
   planId: string,
   sidecar: PlanCanvasSidecarState,
-): Promise<void> {
+  opts?: { readonly expectedRevision?: number },
+): Promise<SavePlanCanvasSidecarResult> {
   saveCanvasSidecar(planId, sidecar);
   try {
-    await client.savePlanCanvasSidecar(planId as PlanId, sidecar);
-  } catch {
-    // localStorage cache already written as fallback
+    if (client.savePlanCanvasSidecarSnapshot) {
+      const res = await client.savePlanCanvasSidecarSnapshot(planId as PlanId, sidecar, opts);
+      if (res.ok) return { ok: true, revision: res.value.revision };
+      return {
+        ok: false,
+        conflict: res.error.code === 'INVALID_STATE_TRANSITION',
+        message: res.error.message,
+      };
+    }
+    const res = await client.savePlanCanvasSidecar(planId as PlanId, sidecar, opts);
+    if (res.ok) return { ok: true };
+    return {
+      ok: false,
+      conflict: res.error.code === 'INVALID_STATE_TRANSITION',
+      message: res.error.message,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      conflict: false,
+      message: e instanceof Error ? e.message : '保存画布附属数据失败',
+    };
   }
 }
 

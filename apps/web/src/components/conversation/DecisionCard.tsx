@@ -14,11 +14,15 @@ export interface DecisionCardRequest {
   readonly questions?: readonly AssistantDecisionQuestion[];
 }
 
+export interface DecisionSubmitMeta {
+  readonly selectedValues?: readonly string[];
+}
+
 export interface DecisionCardProps {
   readonly request: DecisionCardRequest;
   readonly isActive: boolean;
   readonly nextUserReply?: string | null;
-  readonly onSubmit?: (replyText: string) => void | Promise<void>;
+  readonly onSubmit?: (replyText: string, meta?: DecisionSubmitMeta) => void | Promise<void>;
 }
 
 function getDefaultSelectedIndex(options: readonly AssistantDecisionOption[]): number | null {
@@ -107,9 +111,19 @@ export function DecisionCard({ request, isActive, nextUserReply, onSubmit }: Dec
         });
 
     if (!replyText) return;
+    const selectedValues = isMulti
+      ? questions
+          .map((q) => {
+            const idx = getMultiSelectedIdx(q);
+            return idx !== null ? q.options[idx]?.value : undefined;
+          })
+          .filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : effectiveSingleIdx !== null && singleOptions[effectiveSingleIdx]?.value
+        ? [singleOptions[effectiveSingleIdx]!.value!]
+        : [];
     setSubmitting(true);
     try {
-      await onSubmit(replyText);
+      await onSubmit(replyText, selectedValues.length > 0 ? { selectedValues } : undefined);
     } finally {
       setSubmitting(false);
     }

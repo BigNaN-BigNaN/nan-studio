@@ -1,11 +1,13 @@
 import type {
   AgentConfig,
   AnyEnvelope,
+  AssistantIntent,
   AssistantInteractionMode,
   AssistantPromptPreview,
   AssistMode,
   Attachment,
   BlobRef,
+  CanvasRect,
   CompileEnv,
   DiffFileResult,
   DiffQuery,
@@ -23,11 +25,18 @@ import type {
   LeaseMount,
   LeaseOwner,
   LogRef,
+  MaterialBatchId,
+  MaterialDraftId,
   NodeId,
   NodeOutput,
+  PendingMaterialBatch,
   PermissionPolicy,
   PlanBrief,
+  PlanCanvasSidecarState,
+  PlanId,
+  PlanNodeId,
   PlanNodeMergeStatus,
+  PlanNodeSourceRefs,
   PlanProposal,
   PromptContributionNode,
   RequestId,
@@ -327,6 +336,21 @@ export interface AssistantGitContext {
   }[];
 }
 
+export interface AssistantSourceNodeItem {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly goal?: string;
+  readonly deliverySummary?: string;
+}
+
+export interface AssistantSourceMaterialItem {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly text: string;
+}
+
 export interface AssistantContext {
   readonly planId: string;
   readonly prompt: string;
@@ -353,8 +377,59 @@ export interface AssistantContext {
   readonly topologyEditAssist?: AssistMode;
   readonly anchorNode?: AssistantNodeSummaryItem;
   readonly gitContext?: AssistantGitContext;
+  readonly sourceNodes?: readonly AssistantSourceNodeItem[];
+  readonly sourceMaterials?: readonly AssistantSourceMaterialItem[];
+  readonly pendingMaterialBatch?: PendingMaterialBatch;
+  readonly intent?: AssistantIntent;
+  readonly entry?: 'conversation' | 'selection';
   readonly treeOverride?: readonly PromptContributionNode[];
   readonly executeFormalTurn?: (spec: AssistantFormalTurnSpec, signal: AbortSignal) => Promise<TurnOutcome>;
+}
+
+export interface MaterialBatchReceipt {
+  readonly batchId: MaterialBatchId;
+  readonly requestDigest: string;
+  readonly materialIds: readonly string[];
+  readonly createdAtMs: number;
+}
+
+export interface CommitMaterialBatchItem {
+  readonly draftId: MaterialDraftId;
+  readonly materialId: string;
+  readonly title: string;
+  readonly text: string;
+  readonly rect: CanvasRect;
+}
+
+export interface CommitMaterialBatchRequest {
+  readonly planId: PlanId;
+  readonly batchId: MaterialBatchId;
+  readonly expectedRevision: number;
+  readonly requestDigestInput: string;
+  readonly sourceRefs: PlanNodeSourceRefs;
+  readonly anchorNodeId?: PlanNodeId;
+  readonly createdAtMs: number;
+  readonly items: readonly CommitMaterialBatchItem[];
+}
+
+export interface CommitMaterialBatchResult {
+  readonly materialIds: readonly string[];
+  readonly revision: number;
+  readonly alreadyCommitted: boolean;
+}
+
+export interface PlanCanvasSidecarPort {
+  readWithRevision(
+    planId: PlanId,
+  ): Result<{ readonly state: PlanCanvasSidecarState; readonly revision: number }, StudioError>;
+  writeChecked(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+    expectedRevision?: number,
+  ): Result<{ readonly state: PlanCanvasSidecarState; readonly revision: number }, StudioError>;
+  commitMaterialBatch(req: CommitMaterialBatchRequest): Result<CommitMaterialBatchResult, StudioError>;
+  isMatchingConfirmReceipt(planId: PlanId, batchId: MaterialBatchId, requestDigestInput: string): boolean;
+  listMaterialBatchReceipts(planId: PlanId): readonly MaterialBatchReceipt[];
 }
 
 export interface AssistantRuntimeConfig {
@@ -438,6 +513,7 @@ export interface StudioEnginePorts {
   readonly workspaceOps?: WorkspaceOps;
   readonly leaseConflictResolver?: LeaseConflictResolver;
   readonly assistantPlanner?: AssistantPlanner;
+  readonly planCanvasSidecar?: PlanCanvasSidecarPort;
   readonly federationRouter?: FederationRouter;
   /** Optional host OS probe to detect dead external lock holder PIDs (never import `node:*` in engine). */
   readonly isPidAlive?: (pid: number) => boolean;

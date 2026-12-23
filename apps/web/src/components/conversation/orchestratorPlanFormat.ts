@@ -31,6 +31,7 @@ const KNOWN_ORCHESTRATOR_STEP_KINDS = new Set([
   'reply',
   'draft_agent',
   'draft_lite_flow',
+  'draft_materials',
   'draft_assets_ref',
   'propose_config_write',
   'spawn_work',
@@ -243,6 +244,19 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       const id = asNonEmptyString(step['id']) ?? '轻度流草案';
       const layer = step['layer'] === 'global' ? '全局层' : '工作区层';
       return { kind, icon: '📐', label: '轻度流草案', title: id, meta: [layer] };
+    }
+    case 'draft_materials': {
+      const items = Array.isArray(step['items']) ? step['items'] : [];
+      const titles = items
+        .map((it) => (isRecord(it) ? asNonEmptyString(it['title']) : undefined))
+        .filter((t): t is string => Boolean(t));
+      return {
+        kind,
+        icon: '📄',
+        label: '素材草稿',
+        title: items.length > 0 ? `生成 ${items.length} 份素材草稿` : '素材草稿',
+        ...(titles.length > 0 ? { detail: titles.join('、') } : {}),
+      };
     }
     case 'draft_agent': {
       const id = asNonEmptyString(step['id']) ?? '智能体草案';

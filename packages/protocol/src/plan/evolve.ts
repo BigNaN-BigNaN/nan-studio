@@ -4,7 +4,15 @@ import type { EventEnvelope } from '../kernel/envelope.js';
 import { assertNever } from '../kernel/result.js';
 import { initialActiveTiming, syncTimingActivity } from '../kernel/timing.js';
 import type { PlanEvent } from './events.js';
-import type { PlanEdge, PlanNode, PlanState, PlanStatus, TimelineEntry, WaitArm } from './state.js';
+import {
+  makeAssistantNodeRunId,
+  type PlanEdge,
+  type PlanNode,
+  type PlanState,
+  type PlanStatus,
+  type TimelineEntry,
+  type WaitArm,
+} from './state.js';
 
 export const initialPlanState: PlanState = {
   id: asPlanId(''),
@@ -1117,6 +1125,31 @@ export function evolvePlan(
       };
     }
 
+    case 'plan.material_draft_proposed': {
+      const existing = state.pendingMaterialDrafts ?? [];
+      const nextBatches = [
+        ...existing.filter((b) => b.scopeRunId !== ev.payload.batch.scopeRunId),
+        ev.payload.batch,
+      ];
+      return {
+        ...state,
+        pendingMaterialDrafts: nextBatches,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'plan.material_draft_resolved': {
+      const existing = state.pendingMaterialDrafts ?? [];
+      const nextBatches = existing.filter((b) => b.batchId !== ev.payload.batchId);
+      return {
+        ...state,
+        pendingMaterialDrafts: nextBatches,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
     case 'plan.paused': {
       return withPlanTiming(
         {
@@ -1175,6 +1208,7 @@ export function evolvePlan(
     case 'plan.assistant_reset': {
       const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
       const targetAnchor = ev.payload.anchorNodeId;
+      const targetScopeRunId = makeAssistantNodeRunId(state.id, targetAnchor, rootNodeId);
       const isScopedSubNode = Boolean(targetAnchor && targetAnchor !== rootNodeId);
       const nextTimeline = state.timeline.filter((entry) => {
         if (isScopedSubNode) {
@@ -1186,9 +1220,15 @@ export function evolvePlan(
         }
         return true;
       });
+      const nextPendingMaterialDrafts = state.pendingMaterialDrafts?.filter(
+        (b) => b.scopeRunId !== targetScopeRunId,
+      );
       return {
         ...state,
         timeline: nextTimeline,
+        ...(nextPendingMaterialDrafts !== undefined
+          ? { pendingMaterialDrafts: nextPendingMaterialDrafts }
+          : {}),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };

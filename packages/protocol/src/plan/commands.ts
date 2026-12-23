@@ -4,6 +4,8 @@ import type { Attachment } from '../kernel/blob.js';
 import type {
   AgentId,
   FederatedNodeId,
+  MaterialBatchId,
+  MaterialDraftId,
   PlanId,
   PlanNodeId,
   RunId,
@@ -11,7 +13,28 @@ import type {
   WorkspaceId,
 } from '../kernel/brand.js';
 import type { CanvasIsolation } from '../workspace/config.js';
-import type { PlanNodeExecutionMode, PlanNodeSourceRefs } from './state.js';
+import type { CanvasRect } from './canvas-sidecar.js';
+import type { AssistantIntent, PlanNodeExecutionMode, PlanNodeSourceRefs } from './state.js';
+
+export type ResolveMaterialDraftCommand = {
+  readonly type: 'plan.material_draft_resolve';
+  readonly planId: PlanId;
+  readonly batchId: MaterialBatchId;
+  readonly anchorNodeId?: PlanNodeId;
+} & (
+  | {
+      readonly action: 'confirm';
+      readonly expectedSidecarRevision: number;
+      readonly items: readonly {
+        readonly draftId: MaterialDraftId;
+        readonly title: string;
+        readonly rect: CanvasRect;
+      }[];
+    }
+  | {
+      readonly action: 'dismiss';
+    }
+);
 
 export type PlanCommand =
   | {
@@ -270,7 +293,11 @@ export type PlanCommand =
       readonly text: string;
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+      readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly intent?: AssistantIntent;
+      readonly entry?: 'conversation' | 'selection';
     }
+  | ResolveMaterialDraftCommand
   | {
       readonly type: 'assistant.reset';
       readonly planId: PlanId;

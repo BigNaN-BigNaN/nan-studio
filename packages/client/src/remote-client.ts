@@ -51,6 +51,7 @@ import type {
   LeaseSummary,
   LockSnapshot,
   OrphanWorktree,
+  PlanCanvasSidecarSnapshot,
   PlanCanvasSidecarState,
   PlanId,
   PlanState,
@@ -281,14 +282,14 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return headers;
   }
 
-  private async requestRaw(
+  private async requestRawWithResponse(
     method: string,
     path: string,
     opts?: {
       readonly headers?: Record<string, string>;
       readonly body?: BodyInit;
     },
-  ): Promise<CommandResult<unknown>> {
+  ): Promise<CommandResult<{ readonly value: unknown; readonly response: Response }>> {
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
       method,
@@ -310,15 +311,28 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     }
 
     if (!text) {
-      return ok(undefined);
+      return ok({ value: undefined, response: res });
     }
 
     try {
-      return ok(JSON.parse(text) as unknown);
+      return ok({ value: JSON.parse(text) as unknown, response: res });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       return err(makeError('INTERNAL_ERROR', `Invalid JSON response: ${msg}`));
     }
+  }
+
+  private async requestRaw(
+    method: string,
+    path: string,
+    opts?: {
+      readonly headers?: Record<string, string>;
+      readonly body?: BodyInit;
+    },
+  ): Promise<CommandResult<unknown>> {
+    const r = await this.requestRawWithResponse(method, path, opts);
+    if (!r.ok) return r;
+    return ok(r.value.value);
   }
 
   private async requestJson<T>(
@@ -505,9 +519,55 @@ export class RemoteStudioClient implements ExtendedStudioClient {
   savePlanCanvasSidecar(
     planId: PlanId,
     state: PlanCanvasSidecarState,
+    opts?: { readonly expectedRevision?: number },
   ): Promise<CommandResult<PlanCanvasSidecarState>> {
+    const headers: Record<string, string> = {};
+    if (opts?.expectedRevision !== undefined) {
+      headers['X-Expected-Sidecar-Revision'] = String(opts.expectedRevision);
+    }
     return this.requestJson('PUT', `/api/plans/${encodeURIComponent(planId)}/canvas-sidecar`, {
+      headers,
       json: state,
+    });
+  }
+
+  async getPlanCanvasSidecarSnapshot(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarSnapshot>> {
+    const r = await this.requestRawWithResponse(
+      'GET',
+      `/api/plans/${encodeURIComponent(planId)}/canvas-sidecar`,
+    );
+    if (!r.ok) return r;
+    const rawRev = r.value.response.headers.get('x-sidecar-revision');
+    const parsedRev = rawRev !== null && /^\d+$/.test(rawRev.trim()) ? Number(rawRev.trim()) : 0;
+    return ok({
+      state: r.value.value as PlanCanvasSidecarState,
+      revision: parsedRev,
+    });
+  }
+
+  async savePlanCanvasSidecarSnapshot(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+    opts?: { readonly expectedRevision?: number },
+  ): Promise<CommandResult<PlanCanvasSidecarSnapshot>> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (opts?.expectedRevision !== undefined) {
+      headers['X-Expected-Sidecar-Revision'] = String(opts.expectedRevision);
+    }
+    const r = await this.requestRawWithResponse(
+      'PUT',
+      `/api/plans/${encodeURIComponent(planId)}/canvas-sidecar`,
+      {
+        headers,
+        body: JSON.stringify(state),
+      },
+    );
+    if (!r.ok) return r;
+    const rawRev = r.value.response.headers.get('x-sidecar-revision');
+    const parsedRev = rawRev !== null && /^\d+$/.test(rawRev.trim()) ? Number(rawRev.trim()) : 0;
+    return ok({
+      state: r.value.value as PlanCanvasSidecarState,
+      revision: parsedRev,
     });
   }
 

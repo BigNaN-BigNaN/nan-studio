@@ -32,6 +32,7 @@ const AGENT_DENIED_COMMANDS = new Set([
   'blackboard.patch',
   'plan.land_approve',
   'plan.land_confirm_manual',
+  'plan.material_draft_resolve',
 ]);
 
 export class InMemoryTurnCredentialIssuer implements TurnCredentialIssuer {

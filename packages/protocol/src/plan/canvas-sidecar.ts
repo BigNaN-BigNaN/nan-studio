@@ -1,6 +1,7 @@
 import { type Attachment, type BlobRef, IMAGE_LIMITS } from '../kernel/blob.js';
 import type { LeaseId, PlanNodeId, RunId, TurnId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { DiffSide, DiffSummaryFile } from '../review/diff.js';
+import type { PlanNodeSourceRefs } from './state.js';
 
 export type CanvasInkOwnerType = 'global' | 'work';
 
@@ -27,6 +28,7 @@ export type CanvasMaterialSource =
       readonly kind: 'text' | 'files' | 'image';
       readonly snapshotHash: string;
       readonly planNodeId?: PlanNodeId;
+      readonly sourceRefs?: PlanNodeSourceRefs;
     }
   | {
       readonly kind: 'turn';
@@ -199,6 +201,55 @@ export function isCanvasAnnotationRegionValid(region: CanvasAnnotationRegion): b
   return true;
 }
 
+/** Validate structural invariants of source references (`nodeIds` and `materialIds`). */
+export function isPlanNodeSourceRefsValid(refs: PlanNodeSourceRefs, selfMaterialId?: string): boolean {
+  if (!refs || typeof refs !== 'object') return false;
+  if (!Array.isArray(refs.nodeIds) || !Array.isArray(refs.materialIds)) return false;
+  const seenNodes = new Set<string>();
+  for (const id of refs.nodeIds) {
+    if (typeof id !== 'string') return false;
+    const trimmed = id.trim();
+    if (!trimmed || trimmed !== id || seenNodes.has(trimmed)) return false;
+    seenNodes.add(trimmed);
+  }
+  const seenMaterials = new Set<string>();
+  for (const id of refs.materialIds) {
+    if (typeof id !== 'string') return false;
+    const trimmed = id.trim();
+    if (!trimmed || trimmed !== id || seenMaterials.has(trimmed)) return false;
+    if (selfMaterialId !== undefined && trimmed === selfMaterialId) return false;
+    seenMaterials.add(trimmed);
+  }
+  return true;
+}
+
+/** Merge legacy `planNodeId` and `sourceRefs` into a deduplicated `PlanNodeSourceRefs` object. */
+export function collectMaterialSourceRefs(source: CanvasMaterialSource): PlanNodeSourceRefs {
+  const nodeIds: PlanNodeId[] = [];
+  const seenNodes = new Set<string>();
+  if (source.planNodeId?.trim()) {
+    seenNodes.add(source.planNodeId);
+    nodeIds.push(source.planNodeId);
+  }
+  const materialIds: string[] = [];
+  const seenMaterials = new Set<string>();
+  if ('sourceRefs' in source && source.sourceRefs) {
+    for (const nid of source.sourceRefs.nodeIds) {
+      if (nid.trim() && !seenNodes.has(nid)) {
+        seenNodes.add(nid);
+        nodeIds.push(nid);
+      }
+    }
+    for (const mid of source.sourceRefs.materialIds) {
+      if (mid.trim() && !seenMaterials.has(mid)) {
+        seenMaterials.add(mid);
+        materialIds.push(mid);
+      }
+    }
+  }
+  return { nodeIds, materialIds };
+}
+
 /** Validate structural invariants of a pinned material node. */
 export function isCanvasMaterialNodeValid(node: CanvasMaterialNode): boolean {
   if (!node.id.trim() || !node.title.trim()) return false;
@@ -207,6 +258,9 @@ export function isCanvasMaterialNodeValid(node: CanvasMaterialNode): boolean {
   if (!Number.isFinite(node.height) || node.height < 0) return false;
   if (!Number.isFinite(node.createdAtMs) || node.createdAtMs < 0) return false;
   if (node.source.kind !== node.snapshot.kind) return false;
+  if ('sourceRefs' in node.source && node.source.sourceRefs !== undefined) {
+    if (!isPlanNodeSourceRefsValid(node.source.sourceRefs, node.id)) return false;
+  }
   const snap = node.snapshot;
   if (snap.kind === 'text')
     return (

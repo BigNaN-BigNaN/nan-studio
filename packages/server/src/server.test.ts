@@ -14,6 +14,7 @@ import {
   asAgentRef,
   asFederatedNodeId,
   asLeaseId,
+  asMaterialBatchId,
   asNodeId,
   asPlanId,
   asRunId,
@@ -2000,7 +2001,7 @@ permission: read_only
     const planEventsBefore = await client1.getStreamEvents(`plan:${planId}` as never, 0);
     const planBefore = await client1.getPlan(planId);
 
-    const putRes = await client1.savePlanCanvasSidecar(planId, savedState);
+    const putRes = await client1.savePlanCanvasSidecar(planId, savedState, { expectedRevision: 1 });
     expect(putRes).toEqual({ ok: true, value: savedState });
     expect(existsSync(join(home, 'runtime', 'plan-canvas-sidecars', `${planId}.json`))).toBe(true);
 
@@ -2149,7 +2150,7 @@ permission: read_only
     const locksBefore = await client1.getLocks();
     const leasesBefore = await client1.listLeases();
 
-    const putRes = await client1.savePlanCanvasSidecar(planId, expectedSidecar);
+    const putRes = await client1.savePlanCanvasSidecar(planId, expectedSidecar, { expectedRevision: 1 });
     expect(putRes).toEqual({ ok: true, value: expectedSidecar });
 
     // PlanState, event stream, locks, and leases are completely untouched
@@ -2175,5 +2176,588 @@ permission: read_only
     expect(await client2.getPlanCanvasSidecar(planId)).toEqual({ ok: true, value: expectedSidecar });
 
     client2.dispose();
+  });
+
+  it('[PLAN-A06] [PLAN-A07] [PLAN-B03] [PLAN-B09] handles material draft disambiguation, atomic confirm, idempotency, 403/409 guards, and restart receipt reconciliation', async () => {
+    const home = makeTempHome('nan-srv-mat-drafts-');
+    mkdirSync(join(home, 'config'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        defaultEngine: 'native',
+        assistant: { engine: 'native', model: 'native-default' },
+      }),
+    );
+
+    let turnCounter = 0;
+    const capturedUserPrompts: string[] = [];
+    const scriptedReplies = [
+      JSON.stringify({
+        summary: '请确认拆分方式',
+        steps: [
+          {
+            kind: 'request_human',
+            prompt: '请确认要生成素材草稿还是拆分为规划任务：',
+            options: [
+              { label: '仅生成素材草稿（不创建执行任务）', value: 'material', recommended: true },
+              { label: '拆分为规划任务分支（供后续派发执行）', value: 'task' },
+            ],
+          },
+        ],
+      }),
+      JSON.stringify({
+        summary: '拆出 2 份素材草稿',
+        steps: [
+          { kind: 'reply', markdown: '已根据原始素材拆出 2 份草稿：' },
+          {
+            kind: 'draft_materials',
+            items: [
+              { title: '模块A：鉴权', text: '# 鉴权\n\n用户登录与令牌校验' },
+              { title: '模块B：画布', text: '# 画布\n\n自动防重叠排布' },
+            ],
+          },
+        ],
+      }),
+      JSON.stringify({
+        summary: '崩溃恢复验证批次',
+        steps: [
+          {
+            kind: 'draft_materials',
+            items: [{ title: '模块C：恢复', text: '# 恢复\n\n重启回执补齐' }],
+          },
+        ],
+      }),
+    ];
+
+    const fakeNativeProvider = {
+      async *streamTurn(req: {
+        readonly messages: readonly { readonly role: string; readonly content: string }[];
+      }) {
+        const userMsg = req.messages.find((m) => m.role === 'user')?.content ?? '';
+        capturedUserPrompts.push(userMsg);
+        const text =
+          scriptedReplies[turnCounter++] ??
+          JSON.stringify({ summary: 'ok', steps: [{ kind: 'reply', markdown: 'ok' }] });
+        yield { kind: 'text' as const, text };
+        yield {
+          kind: 'done' as const,
+          stopReason: 'end_turn' as const,
+          sessionId: `sess_mat_${turnCounter}`,
+        };
+      },
+    };
+
+    const started1 = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+      fakeNativeProvider,
+    });
+    expect(started1.ok).toBe(true);
+    if (!started1.ok) return;
+    handles.push(started1.value);
+
+    const client1 = new RemoteStudioClient({
+      baseUrl: started1.value.baseUrl,
+      token: started1.value.info.token,
+    });
+
+    const planId = asPlanId('plan_srv_mat_1');
+    expect(
+      (
+        await client1.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: '素材协同测试',
+          goal: '验证端到端素材草稿流程',
+          branchAssist: 'off',
+        })
+      ).ok,
+    ).toBe(true);
+
+    const origMaterial = {
+      id: 'mat_orig',
+      x: 80,
+      y: 120,
+      width: 280,
+      height: 160,
+      title: '原始需求文档',
+      createdAtMs: 1_000,
+      source: {
+        kind: 'text' as const,
+        snapshotHash: '0123456789abcdef0123456789abcdef',
+      },
+      snapshot: {
+        kind: 'text' as const,
+        text: '1. 登录鉴权；2. 画布排布。',
+      },
+    };
+    const putInit = await client1.savePlanCanvasSidecarSnapshot(
+      planId,
+      { schemaVersion: 1, materials: [origMaterial], strokes: [], workOverrides: {} },
+      { expectedRevision: 0 },
+    );
+    expect(putInit).toEqual({
+      ok: true,
+      value: {
+        state: { schemaVersion: 1, materials: [origMaterial], strokes: [], workOverrides: {} },
+        revision: 1,
+      },
+    });
+
+    const planInitial = await client1.getPlan(planId);
+    expect(planInitial.ok).toBe(true);
+    if (!planInitial.ok) return;
+    const baselineNodes = structuredClone(planInitial.value.nodes);
+    const baselineEdges = structuredClone(planInitial.value.edges);
+    const baselineWorkIds = structuredClone(planInitial.value.workIds);
+
+    // 1. Ambiguous prompt with selected sourceRefs triggers request_human with options
+    const chat1 = await client1.dispatch({
+      type: 'assistant.chat',
+      planId,
+      entry: 'selection',
+      sourceRefs: { nodeIds: [], materialIds: ['mat_orig'] },
+      text: '帮我拆成两块',
+    });
+    expect(chat1.ok).toBe(true);
+
+    let foundClarify = false;
+    let lastPlanTimeline: unknown;
+    for (let i = 0; i < 200; i++) {
+      const p = await client1.getPlan(planId);
+      if (p.ok) {
+        lastPlanTimeline = p.value.timeline;
+        if (
+          p.value.timeline.some(
+            (e) => e.kind === 'note' && e.by === 'assistant' && (e.decisionOptions?.length ?? 0) === 2,
+          )
+        ) {
+          foundClarify = true;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(foundClarify, JSON.stringify(lastPlanTimeline)).toBe(true);
+    expect(capturedUserPrompts[0]).toContain('1. 登录鉴权；2. 画布排布。');
+
+    // 2. Explicit intent='material' generates pendingMaterialDrafts with sourceRefs preserved
+    const chat2 = await client1.dispatch({
+      type: 'assistant.chat',
+      planId,
+      intent: 'material',
+      sourceRefs: { nodeIds: [], materialIds: ['mat_orig'] },
+      text: '仅生成素材草稿',
+    });
+    expect(chat2.ok).toBe(true);
+
+    let batchId = asMaterialBatchId('');
+    let draftIds: readonly string[] = [];
+    for (let i = 0; i < 200; i++) {
+      const p = await client1.getPlan(planId);
+      if (p.ok && (p.value.pendingMaterialDrafts?.length ?? 0) === 1) {
+        const b = p.value.pendingMaterialDrafts![0]!;
+        batchId = b.batchId;
+        draftIds = b.drafts.map((d) => d.draftId);
+        expect(b.sourceRefs).toEqual({ nodeIds: [], materialIds: ['mat_orig'] });
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(draftIds).toHaveLength(2);
+
+    // 3. Agent token cannot confirm material drafts -> 403 FORBIDDEN
+    const agentCreds = started1.value.engine.host.ports.credentials.issue({
+      turnId: asTurnId('t_agent_forbidden'),
+      runId: asRunId('r_agent_forbidden'),
+      origin: { kind: 'chat' },
+      scopes: ['read'],
+    });
+    const agentClient = new RemoteStudioClient({
+      baseUrl: started1.value.baseUrl,
+      token: agentCreds['NAN_STUDIO_TOKEN']!,
+    });
+    const forbiddenConfirm = await agentClient.dispatch({
+      type: 'plan.material_draft_resolve',
+      planId,
+      batchId,
+      action: 'confirm',
+      expectedSidecarRevision: 1,
+      items: [
+        {
+          draftId: draftIds[0]! as never,
+          title: '模块A',
+          rect: { x: 400, y: 120, width: 280, height: 180 },
+        },
+      ],
+    });
+    expect(forbiddenConfirm.ok).toBe(false);
+    if (!forbiddenConfirm.ok) expect(forbiddenConfirm.error.code).toBe('FORBIDDEN');
+    agentClient.dispose();
+
+    // 4. Stale expectedSidecarRevision=0 -> 409 INVALID_STATE_TRANSITION (draft preserved)
+    const staleConfirm = await client1.dispatch({
+      type: 'plan.material_draft_resolve',
+      planId,
+      batchId,
+      action: 'confirm',
+      expectedSidecarRevision: 0,
+      items: [
+        {
+          draftId: draftIds[0]! as never,
+          title: '模块A：鉴权',
+          rect: { x: 400, y: 120, width: 280, height: 180 },
+        },
+      ],
+    });
+    expect(staleConfirm.ok).toBe(false);
+    if (!staleConfirm.ok) expect(staleConfirm.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // 5. Valid confirm with expectedSidecarRevision=1 persists both materials & clears pendingMaterialDrafts
+    const confirmItems = [
+      {
+        draftId: draftIds[0]! as never,
+        title: '模块A：鉴权',
+        rect: { x: 400, y: 120, width: 280, height: 180 },
+      },
+      {
+        draftId: draftIds[1]! as never,
+        title: '模块B：画布',
+        rect: { x: 400, y: 320, width: 280, height: 180 },
+      },
+    ];
+    const okConfirm = await client1.dispatch(
+      {
+        type: 'plan.material_draft_resolve',
+        planId,
+        batchId,
+        action: 'confirm',
+        expectedSidecarRevision: 1,
+        items: confirmItems,
+      },
+      { idempotencyKey: 'idem-confirm-1' },
+    );
+    expect(okConfirm.ok).toBe(true);
+
+    // Idempotent retry with a DIFFERENT idempotencyKey still returns ok without creating duplicates
+    const dupConfirm = await client1.dispatch(
+      {
+        type: 'plan.material_draft_resolve',
+        planId,
+        batchId,
+        action: 'confirm',
+        expectedSidecarRevision: 1,
+        items: confirmItems,
+      },
+      { idempotencyKey: 'idem-confirm-2' },
+    );
+    expect(dupConfirm).toEqual(okConfirm);
+
+    // Stale PUT with old revision=1 is rejected with 409 so it cannot overwrite the newly created materials
+    const staleSidecarPut = await client1.savePlanCanvasSidecarSnapshot(
+      planId,
+      { schemaVersion: 1, materials: [origMaterial], strokes: [], workOverrides: {} },
+      { expectedRevision: 1 },
+    );
+    expect(staleSidecarPut.ok).toBe(false);
+    if (!staleSidecarPut.ok) expect(staleSidecarPut.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    // Legacy/unversioned PUT without X-Expected-Sidecar-Revision is also rejected with 409 once revision > 0
+    const unversionedPut = await client1.savePlanCanvasSidecar(planId, {
+      schemaVersion: 1,
+      materials: [origMaterial],
+      strokes: [],
+      workOverrides: {},
+    });
+    expect(unversionedPut.ok).toBe(false);
+    if (!unversionedPut.ok) expect(unversionedPut.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    const sidecarAfter = await client1.getPlanCanvasSidecarSnapshot(planId);
+    expect(sidecarAfter.ok).toBe(true);
+    if (!sidecarAfter.ok) return;
+    expect(sidecarAfter.value.revision).toBe(2);
+    expect(sidecarAfter.value.state.materials).toHaveLength(3);
+    expect(sidecarAfter.value.state.materials[0]).toEqual(origMaterial);
+    expect(sidecarAfter.value.state.materials[1]?.source).toEqual(
+      expect.objectContaining({
+        kind: 'text',
+        sourceRefs: { nodeIds: [], materialIds: ['mat_orig'] },
+      }),
+    );
+
+    // Two concurrent pages saving against revision 2: first succeeds (rev 2 -> 3), second gets 409 conflict
+    const tab1Save = await client1.savePlanCanvasSidecarSnapshot(
+      planId,
+      {
+        ...sidecarAfter.value.state,
+        strokes: [{ id: 's_tab1', ownerType: 'global', ownerId: null, color: '#111', points: [[1, 2]] }],
+      },
+      { expectedRevision: 2 },
+    );
+    expect(tab1Save.ok).toBe(true);
+    if (tab1Save.ok) expect(tab1Save.value.revision).toBe(3);
+
+    const tab2StaleSave = await client1.savePlanCanvasSidecarSnapshot(
+      planId,
+      { schemaVersion: 1, materials: [origMaterial], strokes: [], workOverrides: {} },
+      { expectedRevision: 2 },
+    );
+    expect(tab2StaleSave.ok).toBe(false);
+    if (!tab2StaleSave.ok) expect(tab2StaleSave.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    const planAfter = await client1.getPlan(planId);
+    expect(planAfter.ok).toBe(true);
+    if (planAfter.ok) {
+      expect(planAfter.value.pendingMaterialDrafts).toEqual([]);
+      expect(planAfter.value.nodes).toEqual(baselineNodes);
+      expect(planAfter.value.edges).toEqual(baselineEdges);
+      expect(planAfter.value.workIds).toEqual(baselineWorkIds);
+    }
+
+    // 6. Crash recovery: propose another batch, commit directly to sidecar store (simulating crash before event append),
+    // then restart server and verify recoverAll() emits plan.material_draft_resolved & reconciles cleanly!
+    const chat3 = await client1.dispatch({
+      type: 'assistant.chat',
+      planId,
+      intent: 'material',
+      text: '再拆一份恢复素材',
+    });
+    expect(chat3.ok).toBe(true);
+
+    let crashBatch: NonNullable<typeof planInitial.value.pendingMaterialDrafts>[number] | undefined;
+    for (let i = 0; i < 200; i++) {
+      const p = await client1.getPlan(planId);
+      if (p.ok && (p.value.pendingMaterialDrafts?.length ?? 0) === 1) {
+        crashBatch = p.value.pendingMaterialDrafts![0];
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(crashBatch).toBeDefined();
+    if (!crashBatch) return;
+
+    const directCommit = started1.value.engine.host.ports.planCanvasSidecar!.commitMaterialBatch({
+      planId,
+      batchId: crashBatch.batchId,
+      expectedRevision: 3,
+      requestDigestInput: 'crash-recovery-digest',
+      sourceRefs: crashBatch.sourceRefs,
+      createdAtMs: Date.now(),
+      items: [
+        {
+          draftId: crashBatch.drafts[0]!.draftId,
+          materialId: `mat_${crashBatch.batchId}_${crashBatch.drafts[0]!.draftId}`,
+          title: crashBatch.drafts[0]!.title,
+          text: crashBatch.drafts[0]!.text,
+          rect: { x: 700, y: 120, width: 280, height: 180 },
+        },
+      ],
+    });
+    expect(directCommit.ok).toBe(true);
+
+    // Stop server BEFORE plan.material_draft_resolved event is appended
+    client1.dispose();
+    await started1.value.stop();
+    handles.pop();
+
+    const started2 = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+      fakeNativeProvider,
+    });
+    expect(started2.ok).toBe(true);
+    if (!started2.ok) return;
+    handles.push(started2.value);
+
+    const client2 = new RemoteStudioClient({
+      baseUrl: started2.value.baseUrl,
+      token: started2.value.info.token,
+    });
+    const recoveredPlan = await client2.getPlan(planId);
+    expect(recoveredPlan.ok).toBe(true);
+    if (recoveredPlan.ok) {
+      expect(recoveredPlan.value.pendingMaterialDrafts).toEqual([]);
+      expect(recoveredPlan.value.nodes).toEqual(baselineNodes);
+      expect(recoveredPlan.value.edges).toEqual(baselineEdges);
+      expect(recoveredPlan.value.workIds).toEqual(baselineWorkIds);
+    }
+    const recoveredSidecar = await client2.getPlanCanvasSidecarSnapshot(planId);
+    expect(recoveredSidecar.ok).toBe(true);
+    if (recoveredSidecar.ok) {
+      expect(recoveredSidecar.value.revision).toBe(4);
+      expect(recoveredSidecar.value.state.materials).toHaveLength(4);
+    }
+    client2.dispose();
+  });
+
+  it('[PLAN-B06] derives detached task nodes with sourceRefs from selection both directly and after request_human clarification', async () => {
+    const home = makeTempHome('nan-srv-sel-task-');
+    mkdirSync(join(home, 'config', 'agents'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        defaultEngine: 'native',
+        assistant: { engine: 'native', model: 'native-default' },
+      }),
+    );
+    writeFileSync(
+      join(home, 'config', 'agents', 'dev.md'),
+      `---\nschemaVersion: 1\nname: 研发\nengine: native\npermission: auto\n---\n研发。\n`,
+    );
+
+    let turnCounter = 0;
+    const scriptedReplies = [
+      JSON.stringify({
+        summary: '请确认意图',
+        steps: [
+          {
+            kind: 'request_human',
+            prompt: '请确认生成素材还是拆分为规划任务：',
+            options: [
+              { label: '仅生成素材草稿（不创建执行任务）', value: 'material', recommended: true },
+              { label: '拆分为规划任务分支（供后续派发执行）', value: 'task' },
+            ],
+          },
+        ],
+      }),
+      JSON.stringify({
+        summary: '选区派生规划任务',
+        steps: [
+          {
+            kind: 'propose_branch',
+            title: '选区派生任务',
+            goal: '基于选中素材实现功能',
+            nodeKind: 'run',
+            agentId: 'dev',
+          },
+        ],
+      }),
+    ];
+
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+      fakeNativeProvider: {
+        async *streamTurn() {
+          const text = scriptedReplies[turnCounter++] ?? '{}';
+          yield { kind: 'text' as const, text };
+          yield {
+            kind: 'done' as const,
+            stopReason: 'end_turn' as const,
+            sessionId: `sess_sel_${turnCounter}`,
+          };
+        },
+      },
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+    const planId = asPlanId('plan_srv_sel_task');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: '选区派生任务验证',
+          goal: '验证追问后选区无父派生',
+          branchAssist: 'propose',
+        })
+      ).ok,
+    ).toBe(true);
+
+    expect(
+      (
+        await client.savePlanCanvasSidecarSnapshot(
+          planId,
+          {
+            schemaVersion: 1,
+            materials: [
+              {
+                id: 'mat_sel_1',
+                x: 80,
+                y: 120,
+                width: 280,
+                height: 160,
+                title: '来源素材',
+                createdAtMs: 1_000,
+                source: { kind: 'text', snapshotHash: '0123456789abcdef0123456789abcdef' },
+                snapshot: { kind: 'text', text: '来源需求说明' },
+              },
+            ],
+            strokes: [],
+            workOverrides: {},
+          },
+          { expectedRevision: 0 },
+        )
+      ).ok,
+    ).toBe(true);
+
+    // 1. Ambiguous selection chat triggers request_human
+    expect(
+      (
+        await client.dispatch({
+          type: 'assistant.chat',
+          planId,
+          entry: 'selection',
+          sourceRefs: { nodeIds: [], materialIds: ['mat_sel_1'] },
+          text: '基于选中素材处理一下',
+        })
+      ).ok,
+    ).toBe(true);
+
+    let clarified = false;
+    for (let i = 0; i < 200; i++) {
+      const p = await client.getPlan(planId);
+      if (
+        p.ok &&
+        p.value.timeline.some(
+          (e) => e.kind === 'note' && e.by === 'assistant' && (e.decisionOptions?.length ?? 0) === 2,
+        )
+      ) {
+        clarified = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(clarified).toBe(true);
+
+    // 2. Follow-up intent='task' (without repeating sourceRefs/entry) inherits selection & creates detached node
+    expect(
+      (
+        await client.dispatch({
+          type: 'assistant.chat',
+          planId,
+          intent: 'task',
+          text: '拆分为规划任务分支',
+        })
+      ).ok,
+    ).toBe(true);
+
+    let derivedFound = false;
+    for (let i = 0; i < 200; i++) {
+      const p = await client.getPlan(planId);
+      if (p.ok && p.value.nodes.some((n) => n.title === '选区派生任务')) {
+        const derived = p.value.nodes.find((n) => n.title === '选区派生任务')!;
+        expect(derived.sourceRefs).toEqual({ nodeIds: [], materialIds: ['mat_sel_1'] });
+        expect(p.value.edges.filter((e) => e.to === derived.id)).toEqual([]);
+        derivedFound = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(derivedFound).toBe(true);
+    client.dispose();
   });
 });

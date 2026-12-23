@@ -1,16 +1,26 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import type {
+  CommitMaterialBatchRequest,
+  CommitMaterialBatchResult,
+  MaterialBatchReceipt,
+  PlanCanvasSidecarPort,
+} from '@nan-studio/engine';
 import type {
   CanvasAnnotationRegion,
   CanvasInkStroke,
   CanvasMaterialNode,
   CanvasWorkBoxOverride,
+  MaterialBatchId,
   PlanCanvasSidecarState,
   PlanId,
   Result,
   StudioError,
 } from '@nan-studio/protocol';
 import {
+  asMaterialBatchId,
+  createEmptyCanvasSidecar,
   err,
   isCanvasAnnotationRegionValid,
   isCanvasMaterialNodeValid,
@@ -119,12 +129,50 @@ function normalizeSidecarSnapshot(raw: Record<string, unknown>): PlanCanvasSidec
   };
 }
 
+function sha256Hex(input: string): string {
+  return createHash('sha256').update(input, 'utf8').digest('hex');
+}
+
+function normalizeBatchReceipts(raw: unknown): readonly MaterialBatchReceipt[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MaterialBatchReceipt[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) continue;
+    if (
+      typeof item['batchId'] !== 'string' ||
+      !item['batchId'].trim() ||
+      typeof item['requestDigest'] !== 'string' ||
+      !item['requestDigest'].trim() ||
+      !Array.isArray(item['materialIds']) ||
+      typeof item['createdAtMs'] !== 'number'
+    ) {
+      continue;
+    }
+    const materialIds = item['materialIds'].filter(
+      (id): id is string => typeof id === 'string' && id.trim().length > 0,
+    );
+    out.push({
+      batchId: asMaterialBatchId(item['batchId']),
+      requestDigest: item['requestDigest'],
+      materialIds,
+      createdAtMs: item['createdAtMs'],
+    });
+  }
+  return out;
+}
+
+interface InternalSidecarRecord {
+  readonly state: PlanCanvasSidecarState;
+  readonly revision: number;
+  readonly receipts: readonly MaterialBatchReceipt[];
+}
+
 /**
  * File-backed atomic store for Plan Canvas sidecar state (`MaterialNode`,
  * `ScopedInkStroke`, `WorkOverrides`) under `<runtimeDir>/plan-canvas-sidecars/`.
  * Kept outside SQLite event streams and FlowIR to avoid polluting execution history.
  */
-export class FsPlanCanvasSidecarStore {
+export class FsPlanCanvasSidecarStore implements PlanCanvasSidecarPort {
   private readonly sidecarsDir: string;
   private readonly resolvedSidecarsDir: string;
   private tmpSeq = 0;
@@ -135,7 +183,7 @@ export class FsPlanCanvasSidecarStore {
     this.resolvedSidecarsDir = resolve(this.sidecarsDir);
   }
 
-  read(planId: PlanId): Result<PlanCanvasSidecarState | null, StudioError> {
+  private readInternalRecord(planId: PlanId): Result<InternalSidecarRecord | null, StudioError> {
     const pathRes = this.resolveSidecarPath(planId);
     if (!pathRes.ok) return pathRes;
     const filePath = pathRes.value;
@@ -152,7 +200,14 @@ export class FsPlanCanvasSidecarStore {
       if (!isValidSidecarSnapshot(parsed)) {
         return err(makeError('STORE_UNAVAILABLE', `Corrupted plan canvas sidecar snapshot for "${planId}"`));
       }
-      return ok(normalizeSidecarSnapshot(parsed));
+      const rawRev = parsed['revision'];
+      const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev >= 0 ? rawRev : 0;
+      const receipts = normalizeBatchReceipts(parsed['materialBatchReceipts']);
+      return ok({
+        state: normalizeSidecarSnapshot(parsed),
+        revision,
+        receipts,
+      });
     } catch (cause) {
       return err(
         makeError(
@@ -163,7 +218,43 @@ export class FsPlanCanvasSidecarStore {
     }
   }
 
+  read(planId: PlanId): Result<PlanCanvasSidecarState | null, StudioError> {
+    const rec = this.readInternalRecord(planId);
+    if (!rec.ok) return rec;
+    return ok(rec.value ? rec.value.state : null);
+  }
+
+  readWithRevision(
+    planId: PlanId,
+  ): Result<{ readonly state: PlanCanvasSidecarState; readonly revision: number }, StudioError> {
+    const rec = this.readInternalRecord(planId);
+    if (!rec.ok) return rec;
+    if (!rec.value) {
+      return ok({ state: createEmptyCanvasSidecar(), revision: 0 });
+    }
+    return ok({ state: rec.value.state, revision: rec.value.revision });
+  }
+
   write(planId: PlanId, state: PlanCanvasSidecarState): Result<PlanCanvasSidecarState, StudioError> {
+    const res = this.writeInternalChecked(planId, state, undefined, true);
+    if (!res.ok) return res;
+    return ok(res.value.state);
+  }
+
+  writeChecked(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+    expectedRevision?: number,
+  ): Result<{ readonly state: PlanCanvasSidecarState; readonly revision: number }, StudioError> {
+    return this.writeInternalChecked(planId, state, expectedRevision, false);
+  }
+
+  private writeInternalChecked(
+    planId: PlanId,
+    state: PlanCanvasSidecarState,
+    expectedRevision: number | undefined,
+    allowUnchecked: boolean,
+  ): Result<{ readonly state: PlanCanvasSidecarState; readonly revision: number }, StudioError> {
     for (const material of state.materials) {
       if (!isCanvasMaterialNodeValid(material)) {
         return err(
@@ -186,15 +277,163 @@ export class FsPlanCanvasSidecarStore {
         }
       }
     }
+    const existingRes = this.readInternalRecord(planId);
+    if (!existingRes.ok) return existingRes;
+    const currentRevision = existingRes.value?.revision ?? 0;
+    const existingReceipts = existingRes.value?.receipts ?? [];
+    if (!allowUnchecked && expectedRevision === undefined && currentRevision > 0) {
+      return err(
+        makeError('INVALID_STATE_TRANSITION', '画布侧车已存在版本记录，保存时必须携带预期版本号', {
+          reason: 'sidecar_revision_required',
+          currentRevision,
+        }),
+      );
+    }
+    if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+      return err(
+        makeError('INVALID_STATE_TRANSITION', '画布侧车版本冲突，请刷新后重试', {
+          reason: 'sidecar_revision_conflict',
+          currentRevision,
+        }),
+      );
+    }
+    const nextRevision = currentRevision + 1;
+    const writeRes = this.writeInternalRecord(planId, {
+      state,
+      revision: nextRevision,
+      receipts: existingReceipts,
+    });
+    if (!writeRes.ok) return writeRes;
+    return ok({ state, revision: nextRevision });
+  }
+
+  commitMaterialBatch(req: CommitMaterialBatchRequest): Result<CommitMaterialBatchResult, StudioError> {
+    const existingRes = this.readInternalRecord(req.planId);
+    if (!existingRes.ok) return existingRes;
+    const currentState = existingRes.value?.state ?? createEmptyCanvasSidecar();
+    const currentRevision = existingRes.value?.revision ?? 0;
+    const receipts = existingRes.value?.receipts ?? [];
+    const requestDigest = sha256Hex(req.requestDigestInput);
+
+    const existingReceipt = receipts.find((r) => r.batchId === req.batchId);
+    if (existingReceipt) {
+      if (existingReceipt.requestDigest === requestDigest) {
+        return ok({
+          materialIds: existingReceipt.materialIds,
+          revision: currentRevision,
+          alreadyCommitted: true,
+        });
+      }
+      return err(
+        makeError('INVALID_STATE_TRANSITION', `批次 "${req.batchId}" 已确认且请求内容不一致`, {
+          reason: 'batch_conflict',
+        }),
+      );
+    }
+
+    if (req.expectedRevision !== currentRevision) {
+      return err(
+        makeError('INVALID_STATE_TRANSITION', '画布侧车版本冲突，请刷新后重试', {
+          reason: 'sidecar_revision_conflict',
+          currentRevision,
+        }),
+      );
+    }
+
+    const existingMaterialIds = new Set(currentState.materials.map((m) => m.id));
+    const newMaterials: CanvasMaterialNode[] = [];
+    for (const item of req.items) {
+      if (existingMaterialIds.has(item.materialId)) {
+        return err(
+          makeError('INVALID_STATE_TRANSITION', `素材 "${item.materialId}" 已存在`, {
+            reason: 'duplicate_material_id',
+          }),
+        );
+      }
+      existingMaterialIds.add(item.materialId);
+      const snapshotHash = sha256Hex(item.text);
+      const node: CanvasMaterialNode = {
+        id: item.materialId,
+        x: item.rect.x,
+        y: item.rect.y,
+        width: item.rect.width,
+        height: item.rect.height,
+        title: item.title.trim(),
+        createdAtMs: req.createdAtMs,
+        source: {
+          kind: 'text',
+          snapshotHash,
+          ...(req.sourceRefs.nodeIds.length === 1 ? { planNodeId: req.sourceRefs.nodeIds[0] } : {}),
+          sourceRefs: req.sourceRefs,
+        },
+        snapshot: {
+          kind: 'text',
+          text: item.text,
+        },
+      };
+      if (!isCanvasMaterialNodeValid(node)) {
+        return err(makeError('INVALID_COMMAND_PAYLOAD', `Invalid generated material node "${node.id}"`));
+      }
+      newMaterials.push(node);
+    }
+
+    const nextState: PlanCanvasSidecarState = {
+      ...currentState,
+      materials: [...currentState.materials, ...newMaterials],
+    };
+    const createdIds = newMaterials.map((m) => m.id);
+    const nextReceipts: readonly MaterialBatchReceipt[] = [
+      ...receipts,
+      {
+        batchId: req.batchId,
+        requestDigest,
+        materialIds: createdIds,
+        createdAtMs: req.createdAtMs,
+      },
+    ];
+    const nextRevision = currentRevision + 1;
+    const writeRes = this.writeInternalRecord(req.planId, {
+      state: nextState,
+      revision: nextRevision,
+      receipts: nextReceipts,
+    });
+    if (!writeRes.ok) return writeRes;
+    return ok({
+      materialIds: createdIds,
+      revision: nextRevision,
+      alreadyCommitted: false,
+    });
+  }
+
+  isMatchingConfirmReceipt(planId: PlanId, batchId: MaterialBatchId, requestDigestInput: string): boolean {
+    const rec = this.readInternalRecord(planId);
+    if (!rec.ok || !rec.value) return false;
+    const receipt = rec.value.receipts.find((r) => r.batchId === batchId);
+    if (!receipt) return false;
+    return receipt.requestDigest === sha256Hex(requestDigestInput);
+  }
+
+  listMaterialBatchReceipts(planId: PlanId): readonly MaterialBatchReceipt[] {
+    const rec = this.readInternalRecord(planId);
+    if (!rec.ok || !rec.value) return [];
+    return rec.value.receipts;
+  }
+
+  private writeInternalRecord(planId: PlanId, record: InternalSidecarRecord): Result<void, StudioError> {
     const pathRes = this.resolveSidecarPath(planId);
     if (!pathRes.ok) return pathRes;
     const filePath = pathRes.value;
     const tmpPath = `${filePath}.tmp-${process.pid}-${this.tmpSeq++}`;
     try {
       mkdirSync(this.sidecarsDir, { recursive: true });
-      writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+      const diskPayload = {
+        ...record.state,
+        revision: record.revision,
+        ...(record.receipts.length > 0 ? { materialBatchReceipts: record.receipts } : {}),
+      };
+      writeFileSync(tmpPath, JSON.stringify(diskPayload, null, 2), 'utf8');
       renameSync(tmpPath, filePath);
-      return ok(state);
+      return ok(undefined);
     } catch (cause) {
       try {
         rmSync(tmpPath, { force: true });

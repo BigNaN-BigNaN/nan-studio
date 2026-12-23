@@ -1,22 +1,30 @@
 import type {
+  AssistantIntent,
   Attachment,
+  CanvasMaterialNode,
+  CommandResult,
   ExtractMaterialRequest,
+  MaterialBatchId,
   PlanNode,
+  PlanNodeId,
   PlanState,
   RunState,
   StreamFrame,
   Transcript,
 } from '@nan-studio/protocol';
 import { makeAssistantNodeRunId, makeStreamId } from '@nan-studio/protocol';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { keyAttachments } from '../common/attachmentKeys.js';
 import { BlobImage } from '../common/BlobImage.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
+import { DecisionCard } from '../conversation/DecisionCard.js';
 import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
 import { getAssistantAnchorCopy } from './assistantAnchorCopy.js';
 import { deriveAssistantPlannerViewState, formatValidationIssue } from './assistantPlannerViewModel.js';
+import { formatMaterialDisplayTitle } from './canvasSidecarStore.js';
+import { type ConfirmMaterialDraftSelection, MaterialDraftConfirmList } from './MaterialDraftConfirmList.js';
 
 export interface AssistantChatPanelProps {
   readonly activePlan: PlanState;
@@ -26,6 +34,16 @@ export interface AssistantChatPanelProps {
   readonly autoFocusSignal?: number;
   readonly prefillDraft?: { readonly text: string; readonly seq: number } | null;
   readonly onExtractMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
+  readonly materials?: readonly CanvasMaterialNode[];
+  readonly onConfirmMaterialBatch?: (input: {
+    readonly batchId: MaterialBatchId;
+    readonly anchorNodeId?: PlanNodeId;
+    readonly items: readonly ConfirmMaterialDraftSelection[];
+  }) => Promise<CommandResult<unknown>>;
+  readonly onDismissMaterialBatch?: (
+    batchId: MaterialBatchId,
+    anchorNodeId?: PlanNodeId,
+  ) => Promise<CommandResult<unknown>>;
 }
 
 export function AssistantChatPanel({
@@ -34,6 +52,9 @@ export function AssistantChatPanel({
   autoFocusSignal,
   prefillDraft,
   onExtractMaterial,
+  materials = [],
+  onConfirmMaterialBatch,
+  onDismissMaterialBatch,
 }: AssistantChatPanelProps) {
   const { client, runs, dispatchResult } = useStudio();
   const rootNodeId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
@@ -72,6 +93,10 @@ export function AssistantChatPanel({
   const [resetting, setResetting] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [confirmedBatchNotice, setConfirmedBatchNotice] = useState<{
+    readonly scopeRunId: string;
+    readonly count: number;
+  } | null>(null);
 
   const fetchAssistantRun = useCallback(async () => {
     const r = await client.getRun(assistantRunId);
@@ -157,10 +182,64 @@ export function AssistantChatPanel({
     }
   }, [anchorNode?.id]);
 
-  const handleSend = async (overrideText?: string, retryImages?: readonly Attachment[]) => {
+  const scopedTimeline = activePlan.timeline.filter((entry) => {
+    if (entry.kind !== 'note') return !isScopedSubNode;
+    if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
+    return !entry.anchorNodeId || entry.anchorNodeId === rootNodeId;
+  });
+
+  const pendingMaterialBatch = useMemo(
+    () => (activePlan.pendingMaterialDrafts ?? []).find((b) => b.scopeRunId === assistantRunId) ?? null,
+    [activePlan.pendingMaterialDrafts, assistantRunId],
+  );
+
+  useEffect(() => {
+    if (pendingMaterialBatch) {
+      setConfirmedBatchNotice(null);
+    }
+  }, [pendingMaterialBatch]);
+
+  const materialSourceSummary = useMemo(() => {
+    if (!pendingMaterialBatch) return undefined;
+    const { nodeIds, materialIds } = pendingMaterialBatch.sourceRefs;
+    const labels: string[] = [];
+    for (const mid of materialIds) {
+      const m = materials.find((item) => item.id === mid);
+      labels.push(m ? formatMaterialDisplayTitle(m) : '已选素材');
+    }
+    for (const nid of nodeIds) {
+      const n = activePlan.nodes.find((item) => item.id === nid);
+      if (n && n.kind !== 'root') labels.push(n.title);
+    }
+    if (labels.length === 0) return undefined;
+    return labels.slice(0, 3).join('、') + (labels.length > 3 ? ` 等 ${labels.length} 项` : '');
+  }, [pendingMaterialBatch, materials, activePlan.nodes]);
+
+  const handleSend = async (
+    overrideText?: string,
+    retryImages?: readonly Attachment[],
+    selectedValues?: readonly string[],
+  ) => {
     const content = (overrideText ?? text).trim();
     const attached = retryImages ?? (overrideText ? [] : images);
     if (!content && attached.length === 0) return;
+    const intent = selectedValues?.find((v): v is AssistantIntent => v === 'material' || v === 'task');
+    let pendingSelectionRefs = pendingMaterialBatch?.sourceRefs;
+    if (!pendingSelectionRefs && intent) {
+      for (let i = scopedTimeline.length - 1; i >= 0; i -= 1) {
+        const entry = scopedTimeline[i]!;
+        if (entry.kind === 'decision') break;
+        if (
+          entry.kind === 'note' &&
+          entry.by === 'human' &&
+          entry.entry === 'selection' &&
+          entry.sourceRefs
+        ) {
+          pendingSelectionRefs = entry.sourceRefs;
+          break;
+        }
+      }
+    }
     setSending(true);
     setSendError(null);
     try {
@@ -170,6 +249,11 @@ export function AssistantChatPanel({
         text: content || '请结合附带图片进行规划',
         ...(anchorNode ? { anchorNodeId: anchorNode.id } : {}),
         ...(attached.length > 0 ? { images: attached } : {}),
+        ...(intent ? { intent } : {}),
+        ...(pendingSelectionRefs &&
+        (pendingSelectionRefs.nodeIds.length > 0 || pendingSelectionRefs.materialIds.length > 0)
+          ? { sourceRefs: pendingSelectionRefs }
+          : {}),
       });
       if (!res.ok) {
         setSendError(`${res.error.code}: ${res.error.message}`);
@@ -205,17 +289,46 @@ export function AssistantChatPanel({
       setLiveFrames({});
       setImages([]);
       setText('');
+      setConfirmedBatchNotice(null);
       await fetchAssistantRun();
     } finally {
       setResetting(false);
     }
   };
 
-  const scopedTimeline = activePlan.timeline.filter((entry) => {
-    if (entry.kind !== 'note') return !isScopedSubNode;
-    if (isScopedSubNode && anchorNode) return entry.anchorNodeId === anchorNode.id;
-    return !entry.anchorNodeId || entry.anchorNodeId === rootNodeId;
-  });
+  const handleConfirmBatch = async (input: {
+    readonly batchId: MaterialBatchId;
+    readonly anchorNodeId?: PlanNodeId;
+    readonly items: readonly ConfirmMaterialDraftSelection[];
+  }): Promise<CommandResult<unknown>> => {
+    if (!onConfirmMaterialBatch) {
+      return {
+        ok: false,
+        error: { code: 'STORE_UNAVAILABLE', message: '画布尚未就绪，请稍后重试' },
+      };
+    }
+    const res = await onConfirmMaterialBatch(input);
+    if (res.ok) {
+      setConfirmedBatchNotice({ scopeRunId: assistantRunId, count: input.items.length });
+    }
+    return res;
+  };
+
+  const handleDismissBatch = async (
+    batchId: MaterialBatchId,
+    targetAnchorNodeId?: PlanNodeId,
+  ): Promise<CommandResult<unknown>> => {
+    if (onDismissMaterialBatch) {
+      return onDismissMaterialBatch(batchId, targetAnchorNodeId);
+    }
+    return dispatchResult({
+      type: 'plan.material_draft_resolve',
+      planId: activePlan.id,
+      batchId,
+      ...(targetAnchorNodeId ? { anchorNodeId: targetAnchorNodeId } : {}),
+      action: 'dismiss',
+    });
+  };
   const plannerView = deriveAssistantPlannerViewState({
     scopedTimeline,
     turns: runDetail?.turns ?? [],
@@ -235,6 +348,18 @@ export function AssistantChatPanel({
         <FlowDraftConfirmList planId={activePlan.id} drafts={activePlan.pendingFlowDrafts ?? []} />
       )}
 
+      {/* Pending material drafts proposed by orchestrator (PLAN-A06 / PLAN-A07) */}
+      <MaterialDraftConfirmList
+        batch={pendingMaterialBatch}
+        {...(anchorNode ? { anchorNodeId: anchorNode.id } : {})}
+        {...(materialSourceSummary ? { sourceSummary: materialSourceSummary } : {})}
+        confirmedNoticeCount={
+          confirmedBatchNotice?.scopeRunId === assistantRunId ? confirmedBatchNotice.count : null
+        }
+        onConfirmBatch={handleConfirmBatch}
+        onDismissBatch={handleDismissBatch}
+      />
+
       {/* Transcript or timeline fallback */}
       <div className="assistant-transcript-box">
         {runDetail && runDetail.turns.length > 0 ? (
@@ -249,7 +374,7 @@ export function AssistantChatPanel({
             compact
             getBlobUrl={(sha) => client.getBlobUrl(sha)}
             {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
-            onQuickReply={(reply) => handleSend(reply)}
+            onQuickReply={(reply, meta) => handleSend(reply, undefined, meta?.selectedValues)}
             {...(onExtractMaterial
               ? {
                   onExtractTurnMaterial: (turn) =>
@@ -304,6 +429,23 @@ export function AssistantChatPanel({
                           ))}
                         </div>
                       )}
+                      {entry.by === 'assistant' &&
+                        ((entry.decisionOptions && entry.decisionOptions.length > 0) ||
+                          (entry.decisionQuestions && entry.decisionQuestions.length > 0)) && (
+                          <DecisionCard
+                            request={{
+                              prompt: entry.text,
+                              ...(entry.decisionOptions ? { options: entry.decisionOptions } : {}),
+                              ...(entry.decisionQuestions ? { questions: entry.decisionQuestions } : {}),
+                            }}
+                            isActive={
+                              !scopedTimeline
+                                .slice(scopedTimeline.indexOf(entry) + 1)
+                                .some((later) => later.kind === 'note' && later.by === 'human')
+                            }
+                            onSubmit={(reply, meta) => handleSend(reply, undefined, meta?.selectedValues)}
+                          />
+                        )}
                     </div>
                   )}
                   {entry.kind === 'decision' && (

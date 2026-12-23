@@ -1,6 +1,7 @@
 import type {
   AgentId,
   ArtifactTransferRef,
+  AssistantIntent,
   Attachment,
   CanvasIsolation,
   EventEnvelope,
@@ -9,6 +10,8 @@ import type {
   LandPreflightReport,
   LeaseId,
   LockBucketId,
+  MaterialBatchId,
+  PendingMaterialBatch,
   PlanCommand,
   PlanEdge,
   PlanEvent,
@@ -17,6 +20,7 @@ import type {
   PlanNodeExecutionMode,
   PlanNodeId,
   PlanNodeMergeStatus,
+  PlanNodeSourceRefs,
   PlanNodeStatus,
   PlanProposal,
   PlanSource,
@@ -31,11 +35,15 @@ import type {
 } from '@nan-studio/protocol';
 import {
   asAgentId,
+  asMaterialBatchId,
+  asMaterialDraftId,
   asWorkspaceId,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
   evolvePlan,
   initialPlanState,
+  isPlanNodeSourceRefsValid,
+  makeAssistantNodeRunId,
   makeError,
   makeStreamId,
   normalizeTaskTags,
@@ -43,6 +51,11 @@ import {
   ok,
 } from '@nan-studio/protocol';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
+import {
+  resolveMaterialBatchSourceRefs,
+  validateMaterialDraftProposalSteps,
+  validateResolveMaterialDraftCommand,
+} from './material-drafts.js';
 
 export type PlanSignal =
   | {
@@ -76,6 +89,14 @@ export type PlanSignal =
       readonly type: 'planner.proposed';
       readonly proposal: PlanProposal;
       readonly anchorNodeId?: PlanNodeId;
+      readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly intent?: AssistantIntent;
+      readonly entry?: 'conversation' | 'selection';
+    }
+  | {
+      readonly type: 'material_draft.reconciled';
+      readonly batchId: MaterialBatchId;
+      readonly materialIds: readonly string[];
     }
   | {
       readonly type: 'land.preflight_result';
@@ -222,6 +243,9 @@ export type PlanEffect =
       readonly prompt: string;
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
+      readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly intent?: AssistantIntent;
+      readonly entry?: 'conversation' | 'selection';
     }
   | {
       readonly kind: 'spawn_run';
@@ -1715,6 +1739,34 @@ export const planDecider: Decider<
           ]);
         }
 
+        case 'plan.material_draft_resolve': {
+          const valRes = validateResolveMaterialDraftCommand(state, cmd);
+          if (!valRes.ok) return valRes;
+          const { batch, resolvedItems } = valRes.value;
+          const result =
+            cmd.action === 'dismiss'
+              ? ({ kind: 'dismissed' } as const)
+              : ({
+                  kind: 'confirmed',
+                  materialIds: resolvedItems.map((item) => item.materialId),
+                } as const);
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              {
+                type: 'plan.material_draft_resolved',
+                payload: {
+                  batchId: batch.batchId,
+                  scopeRunId: batch.scopeRunId,
+                  result,
+                },
+              },
+              ctx,
+            ),
+          ]);
+        }
+
         case 'plan.proposal_resolve': {
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) {
@@ -2205,6 +2257,35 @@ export const planDecider: Decider<
           if (cmd.anchorNodeId && !anchorNode) {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Anchor plan node "${cmd.anchorNodeId}" not found`));
           }
+          if (cmd.sourceRefs !== undefined && !isPlanNodeSourceRefsValid(cmd.sourceRefs)) {
+            return err(makeError('INVALID_COMMAND_PAYLOAD', 'sourceRefs 格式无效'));
+          }
+          const rootNode = state.nodes.find((n) => n.kind === 'root');
+          const targetScopeRunId = makeAssistantNodeRunId(state.id, cmd.anchorNodeId, rootNode?.id);
+          let effectiveSourceRefs = cmd.sourceRefs;
+          let effectiveEntry = cmd.entry;
+          if (cmd.intent === 'task' && (effectiveSourceRefs === undefined || effectiveEntry === undefined)) {
+            for (let i = state.timeline.length - 1; i >= 0; i -= 1) {
+              const tEntry = state.timeline[i]!;
+              if (
+                tEntry.kind === 'decision' &&
+                tEntry.actions.some((a) => a !== 'request_human' && a !== 'reply')
+              ) {
+                break;
+              }
+              if (tEntry.kind !== 'note' || tEntry.by !== 'human') continue;
+              const entryScope = makeAssistantNodeRunId(state.id, tEntry.anchorNodeId, rootNode?.id);
+              if (entryScope !== targetScopeRunId) continue;
+              if (tEntry.entry === 'selection') {
+                effectiveEntry ??= 'selection';
+                if (effectiveSourceRefs === undefined && tEntry.sourceRefs !== undefined) {
+                  effectiveSourceRefs = tEntry.sourceRefs;
+                }
+                break;
+              }
+              if (tEntry.entry === 'conversation') break;
+            }
+          }
           const chatEv = makeEnv(
             state.id,
             state.lastSeq + 1,
@@ -2218,12 +2299,15 @@ export const planDecider: Decider<
                   by: 'human',
                   ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
                   ...(cmd.images && cmd.images.length > 0 ? { images: cmd.images } : {}),
+                  ...(effectiveSourceRefs !== undefined ? { sourceRefs: effectiveSourceRefs } : {}),
+                  ...(cmd.intent !== undefined ? { intent: cmd.intent } : {}),
+                  ...(effectiveEntry !== undefined ? { entry: effectiveEntry } : {}),
                 },
               },
             },
             ctx,
           );
-          if (anchorNode?.kind === 'planner') {
+          if (anchorNode?.kind === 'planner' && cmd.intent === 'task') {
             const syncEv = makeEnv(
               state.id,
               state.lastSeq + 2,
@@ -2743,7 +2827,12 @@ export const planDecider: Decider<
               ctx,
             ),
           );
-          if (isPlannerAnchor && anchorNode) {
+          if (
+            isPlannerAnchor &&
+            anchorNode &&
+            sig.intent !== 'material' &&
+            (sig.intent === 'task' || anchorNode.status === 'running')
+          ) {
             out.push(
               makeEnv(
                 state.id,
@@ -2786,6 +2875,30 @@ export const planDecider: Decider<
         if (sig.proposal.steps.length === 0) {
           return ok(buildFailureEvents('步骤为空', [{ field: 'steps', reason: '步骤为空' }]));
         }
+
+        const materialPreIssues = validateMaterialDraftProposalSteps(sig.proposal.steps, sig.intent);
+        if (materialPreIssues.length > 0) {
+          const msg = materialPreIssues
+            .map((iss) =>
+              iss.stepIndex !== undefined
+                ? `第${iss.stepIndex + 1}步${iss.field ? `（${iss.field}）` : ''}：${iss.reason}`
+                : iss.reason,
+            )
+            .join('；');
+          return ok(buildFailureEvents(msg, materialPreIssues));
+        }
+        const hasTaskExecutionStep = sig.proposal.steps.some(
+          (s) => s.kind !== 'reply' && s.kind !== 'request_human' && s.kind !== 'draft_materials',
+        );
+        const isMaterialFlow =
+          sig.intent === 'material' || sig.proposal.steps.some((s) => s.kind === 'draft_materials');
+        const hasSelectionSourceRefs = Boolean(
+          sig.sourceRefs && (sig.sourceRefs.nodeIds.length > 0 || sig.sourceRefs.materialIds.length > 0),
+        );
+        const isSelectionTaskDerivation =
+          !isAnchoredSubNode &&
+          hasSelectionSourceRefs &&
+          (sig.entry === 'selection' || sig.intent === 'task');
 
         const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
         let cur = state;
@@ -2894,11 +3007,38 @@ export const planDecider: Decider<
             return { ok: true, nodeId: resolved };
           }
 
+          if (isSelectionTaskDerivation) {
+            return { ok: true, nodeId: null };
+          }
+
           const fallback =
             sig.anchorNodeId && cur.nodes.some((n) => n.id === sig.anchorNodeId)
               ? sig.anchorNodeId
               : (root?.id ?? null);
           return { ok: true, nodeId: fallback };
+        };
+
+        const buildAddedBranchPayload = (
+          node: PlanNode,
+          parentNodeId: PlanNodeId | null,
+          edgeKind: PlanEdge['kind'],
+          draft: boolean,
+        ): Extract<PlanEvent, { readonly type: 'plan.branch_added' }>['payload'] => {
+          const finalNode: PlanNode =
+            parentNodeId === null && isSelectionTaskDerivation && sig.sourceRefs
+              ? { ...node, sourceRefs: sig.sourceRefs }
+              : node;
+          if (parentNodeId === null) {
+            return { node: finalNode, edges: [], by: 'assistant' };
+          }
+          const edge: PlanEdge = {
+            id: ctx.newId('plan_edge'),
+            from: parentNodeId,
+            to: node.id,
+            kind: edgeKind,
+            draft,
+          };
+          return { node: finalNode, edge, edges: [edge], by: 'assistant' };
         };
 
         const resolveDeps = (
@@ -2978,8 +3118,6 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const ceId = ctx.newId('plan_edge');
-            const parentFrom = parentRes.nodeId ?? cnId;
             const isDraft = isPlannerAnchor || step.inlineFlow ? true : cur.branchAssist !== 'auto';
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
@@ -3027,17 +3165,13 @@ export const planDecider: Decider<
                         ? { workspaceId: cur.defaultWorkspaceId }
                         : {}),
                   };
-            const edge: PlanEdge = {
-              id: ceId,
-              from: parentFrom,
-              to: cnId,
-              kind: 'branch',
-              draft: isDraft,
-            };
             const bEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'plan.branch_added', payload: { node, edge, edges: [edge], by: 'assistant' } },
+              {
+                type: 'plan.branch_added',
+                payload: buildAddedBranchPayload(node, parentRes.nodeId, 'branch', isDraft),
+              },
               ctx,
             );
             events.push(bEv);
@@ -3065,8 +3199,6 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const ceId = ctx.newId('plan_edge');
-            const parentFrom = parentRes.nodeId ?? cnId;
             const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
@@ -3081,17 +3213,13 @@ export const planDecider: Decider<
                   ? { workspaceId: cur.defaultWorkspaceId }
                   : {}),
             };
-            const edge: PlanEdge = {
-              id: ceId,
-              from: parentFrom,
-              to: cnId,
-              kind: 'sys',
-              draft: isDraft,
-            };
             const fEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'plan.branch_added', payload: { node, edge, edges: [edge], by: 'assistant' } },
+              {
+                type: 'plan.branch_added',
+                payload: buildAddedBranchPayload(node, parentRes.nodeId, 'sys', isDraft),
+              },
               ctx,
             );
             events.push(fEv);
@@ -3166,8 +3294,6 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const ceId = ctx.newId('plan_edge');
-            const parentFrom = parentRes.nodeId ?? cnId;
             const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
@@ -3178,17 +3304,13 @@ export const planDecider: Decider<
               lockIds: step.lockIds,
               ...(cur.defaultWorkspaceId ? { workspaceId: cur.defaultWorkspaceId } : {}),
             };
-            const edge: PlanEdge = {
-              id: ceId,
-              from: parentFrom,
-              to: cnId,
-              kind: 'sys',
-              draft: isDraft,
-            };
             const lEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'plan.branch_added', payload: { node, edge, edges: [edge], by: 'assistant' } },
+              {
+                type: 'plan.branch_added',
+                payload: buildAddedBranchPayload(node, parentRes.nodeId, 'sys', isDraft),
+              },
               ctx,
             );
             events.push(lEv);
@@ -3316,7 +3438,6 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(f.message, [f.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const ceId = ctx.newId('plan_edge');
             const isDraft = cur.branchAssist === 'propose';
             const node: PlanNode = {
               id: cnId,
@@ -3334,17 +3455,18 @@ export const planDecider: Decider<
                   : {}),
               ...(step.agentId ? { agentId: step.agentId } : {}),
             };
-            const edge: PlanEdge = {
-              id: ceId,
-              from: root?.id ?? cnId,
-              to: cnId,
-              kind: 'branch',
-              draft: isDraft,
-            };
             const bEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'plan.branch_added', payload: { node, edge, by: 'assistant' } },
+              {
+                type: 'plan.branch_added',
+                payload: buildAddedBranchPayload(
+                  node,
+                  isSelectionTaskDerivation ? null : (root?.id ?? null),
+                  'branch',
+                  isDraft,
+                ),
+              },
               ctx,
             );
             events.push(bEv);
@@ -3355,7 +3477,6 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(waitRes.message, [waitRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const ceId = ctx.newId('plan_edge');
             const node: PlanNode = {
               id: cnId,
               kind: 'wait',
@@ -3365,17 +3486,13 @@ export const planDecider: Decider<
               waitArm: step.wait,
               blocks: [],
             };
-            const edge: PlanEdge = {
-              id: ceId,
-              from: waitRes.nodeId ?? cnId,
-              to: cnId,
-              kind: 'wait',
-              draft: false,
-            };
             const wEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'plan.branch_added', payload: { node, edge, by: 'assistant' } },
+              {
+                type: 'plan.branch_added',
+                payload: buildAddedBranchPayload(node, waitRes.nodeId, 'wait', false),
+              },
               ctx,
             );
             events.push(wEv);
@@ -3603,6 +3720,57 @@ export const planDecider: Decider<
             );
             events.push(fdEv);
             cur = evolvePlan(cur, fdEv);
+          } else if (step.kind === 'draft_materials') {
+            const scopeRunId = makeAssistantNodeRunId(cur.id, sig.anchorNodeId, root?.id);
+            const batchId = asMaterialBatchId(`mb_${ctx.newId('event')}`);
+            const sourceRefs = resolveMaterialBatchSourceRefs({
+              state: cur,
+              scopeRunId,
+              ...(anchorNode ? { anchorNode } : {}),
+              ...(sig.sourceRefs !== undefined ? { explicitSourceRefs: sig.sourceRefs } : {}),
+            });
+            const drafts = step.items.map((item) => ({
+              draftId: asMaterialDraftId(`md_${ctx.newId('event')}`),
+              title: item.title.trim(),
+              text: item.text,
+            }));
+            const batch: PendingMaterialBatch = {
+              batchId,
+              scopeRunId,
+              ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
+              sourceRefs,
+              drafts,
+              createdAtMs: ctx.nowMs,
+            };
+            const mEv = makeEnv(
+              cur.id,
+              seq++,
+              { type: 'plan.material_draft_proposed', payload: { batch } },
+              ctx,
+            );
+            events.push(mEv);
+            cur = evolvePlan(cur, mEv);
+            if (!sig.proposal.steps.some((s) => s.kind === 'reply')) {
+              const noteEv = makeEnv(
+                cur.id,
+                seq++,
+                {
+                  type: 'plan.timeline_appended',
+                  payload: {
+                    entry: {
+                      kind: 'note',
+                      at: ctx.nowMs,
+                      text: `已生成 ${drafts.length} 份素材草稿，请在待确认区预览或继续对话调整。`,
+                      by: 'assistant',
+                      ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
+                    },
+                  },
+                },
+                ctx,
+              );
+              events.push(noteEv);
+              cur = evolvePlan(cur, noteEv);
+            }
           } else if (step.kind === 'reply') {
             const tEv = makeEnv(
               cur.id,
@@ -3636,6 +3804,10 @@ export const planDecider: Decider<
                     text: step.prompt,
                     by: 'assistant',
                     ...(sig.anchorNodeId ? { anchorNodeId: sig.anchorNodeId } : {}),
+                    ...(step.options && step.options.length > 0 ? { decisionOptions: step.options } : {}),
+                    ...(step.questions && step.questions.length > 0
+                      ? { decisionQuestions: step.questions }
+                      : {}),
                   },
                 },
               },
@@ -3669,7 +3841,12 @@ export const planDecider: Decider<
             return ok(buildFailureEvents(f.message, [f.issue]));
           }
         }
-        if (isPlannerAnchor && anchorNode) {
+        if (
+          isPlannerAnchor &&
+          anchorNode &&
+          !isMaterialFlow &&
+          (sig.intent === 'task' || anchorNode.status === 'running' || hasTaskExecutionStep)
+        ) {
           const doneEv = makeEnv(
             cur.id,
             seq++,
@@ -3687,6 +3864,29 @@ export const planDecider: Decider<
           cur = evolvePlan(cur, doneEv);
         }
         return ok(events);
+      }
+
+      case 'material_draft.reconciled': {
+        const batch = (state.pendingMaterialDrafts ?? []).find((b) => b.batchId === sig.batchId);
+        if (!batch) return ok([]);
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'plan.material_draft_resolved',
+              payload: {
+                batchId: batch.batchId,
+                scopeRunId: batch.scopeRunId,
+                result: {
+                  kind: 'confirmed',
+                  materialIds: sig.materialIds,
+                },
+              },
+            },
+            ctx,
+          ),
+        ]);
       }
 
       case 'host.recovered': {
@@ -4004,6 +4204,9 @@ export const planDecider: Decider<
         ...(ev.payload.entry.images && ev.payload.entry.images.length > 0
           ? { images: ev.payload.entry.images }
           : {}),
+        ...(ev.payload.entry.sourceRefs !== undefined ? { sourceRefs: ev.payload.entry.sourceRefs } : {}),
+        ...(ev.payload.entry.intent !== undefined ? { intent: ev.payload.entry.intent } : {}),
+        ...(ev.payload.entry.entry !== undefined ? { entry: ev.payload.entry.entry } : {}),
       });
     } else if (ev.type === 'plan.assistant_reset') {
       const rootNodeId = stateAfter.nodes.find((n) => n.kind === 'root')?.id;

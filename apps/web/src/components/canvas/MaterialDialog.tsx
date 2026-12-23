@@ -1,6 +1,7 @@
 import {
   type Attachment,
   type CanvasMaterialNode,
+  collectMaterialSourceRefs,
   type ExtractedMaterialDraft,
   IMAGE_LIMITS,
   makeAssistantNodeRunId,
@@ -54,10 +55,82 @@ interface Choice {
   runId?: RunId;
   artifacts: readonly Attachment[];
 }
+export function MaterialSourcesBar({
+  material,
+  allMaterials,
+  planNodes,
+  onLocate,
+}: {
+  readonly material: CanvasMaterialNode | undefined;
+  readonly allMaterials?: readonly CanvasMaterialNode[] | undefined;
+  readonly planNodes?: readonly PlanNode[] | undefined;
+  readonly onLocate: (target: { readonly kind: 'node' | 'material'; readonly id: string }) => void;
+}) {
+  const sourceRefs = material ? collectMaterialSourceRefs(material.source) : { nodeIds: [], materialIds: [] };
+  if (sourceRefs.nodeIds.length === 0 && sourceRefs.materialIds.length === 0) return null;
+  return (
+    <div className="material-sources" data-testid="material-sources">
+      {sourceRefs.nodeIds.map((nid) => {
+        const targetNode = planNodes?.find((n) => n.id === nid);
+        if (planNodes && !targetNode) {
+          return (
+            <span
+              key={`node-${nid}`}
+              className="material-source-missing"
+              data-testid={`missing-source-node-${nid}`}
+            >
+              原节点已移除
+            </span>
+          );
+        }
+        return (
+          <button
+            key={`node-${nid}`}
+            type="button"
+            data-testid={`locate-source-node-${nid}`}
+            onClick={() => onLocate({ kind: 'node', id: nid })}
+          >
+            定位来源{targetNode ? ` · ${targetNode.title}` : ''}
+            {material?.source.kind === 'turn' && nid === material.source.planNodeId
+              ? ` · 第 ${material.source.turnIndex + 1} 轮`
+              : ''}
+          </button>
+        );
+      })}
+      {sourceRefs.materialIds.map((mid) => {
+        const targetMat = allMaterials?.find((item) => item.id === mid);
+        if (allMaterials && !targetMat) {
+          return (
+            <span
+              key={`mat-${mid}`}
+              className="material-source-missing"
+              data-testid={`missing-source-material-${mid}`}
+            >
+              原素材已移除
+            </span>
+          );
+        }
+        return (
+          <button
+            key={`mat-${mid}`}
+            type="button"
+            data-testid={`locate-source-material-${mid}`}
+            onClick={() => onLocate({ kind: 'material', id: mid })}
+          >
+            定位来源素材{targetMat ? ` · ${formatMaterialDisplayTitle(targetMat)}` : ''}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function MaterialDialog({
   action,
   planId,
   workspaceId,
+  allMaterials,
+  planNodes,
   onClose,
   onSave,
   onDerive,
@@ -66,10 +139,12 @@ export function MaterialDialog({
   action: MaterialAction;
   planId: PlanId;
   workspaceId: WorkspaceId | undefined;
+  allMaterials?: readonly CanvasMaterialNode[];
+  planNodes?: readonly PlanNode[];
   onClose: () => void;
   onSave: (d: ExtractedMaterialDraft, original?: CanvasMaterialNode, width?: number) => void;
   onDerive: (m: CanvasMaterialNode) => void;
-  onLocate: (id: string) => void;
+  onLocate: (target: { readonly kind: 'node' | 'material'; readonly id: string }) => void;
 }) {
   const { client } = useStudio();
   const { mode, node, step, material: m } = action;
@@ -350,11 +425,12 @@ export function MaterialDialog({
         {snap && 'truncated' in snap && snap.truncated && !fullBlob(m!) && (
           <small>旧快照只包含已保存的部分内容。</small>
         )}
-        {source && (
-          <button type="button" onClick={() => onLocate(source)}>
-            定位来源{m?.source.kind === 'turn' ? ` · 第 ${m.source.turnIndex + 1} 轮` : ''}
-          </button>
-        )}
+        <MaterialSourcesBar
+          material={m}
+          allMaterials={allMaterials}
+          planNodes={planNodes}
+          onLocate={onLocate}
+        />
         {isText ? (
           <>
             <button type="button" onClick={() => setPreview(!preview)}>

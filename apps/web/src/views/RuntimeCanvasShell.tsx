@@ -2,16 +2,22 @@ import type {
   AnyCommand,
   Attachment,
   CanvasMaterialNode,
+  CanvasRect,
   ConfigSnapshotPublic,
   DecisionChainItem,
   ExtractedMaterialDraft,
   ExtractMaterialRequest,
   FlowDocument,
   LeaseSummary,
+  MaterialBatchId,
+  MaterialDraftId,
   NodeId,
+  PlanCanvasSidecarSnapshot,
+  PlanCanvasSidecarState,
   PlanNode,
   PlanNodeExecutionMode,
   PlanNodeId,
+  PlanNodeSourceRefs,
   RunId,
   WorkId,
   WorkState,
@@ -24,6 +30,7 @@ import {
   getEffectiveWorkspaceResourceLocks,
   getWorkspaceDisplayName,
   isWorkspaceResourceLocksEnabled,
+  makeAssistantNodeRunId,
   makeStreamId,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -299,6 +306,19 @@ export function RuntimeCanvasShell() {
       readonly width: number;
       readonly height: number;
     }) => { readonly x: number; readonly y: number };
+    readonly computeMaterialBatchRects?: (
+      count: number,
+      sourceRefs: PlanNodeSourceRefs,
+      anchorNodeId?: PlanNodeId,
+      sidecarStateOverride?: PlanCanvasSidecarState,
+    ) => readonly CanvasRect[];
+    readonly flushPendingSidecarSave?: () => Promise<PlanCanvasSidecarSnapshot | null>;
+    readonly reloadSidecarFromServer?: (opts?: {
+      readonly clearUndo?: boolean;
+    }) => Promise<PlanCanvasSidecarSnapshot | null>;
+    readonly getSidecarRevision?: () => number;
+    readonly getMaterials?: () => readonly CanvasMaterialNode[];
+    readonly clearSidecarSelection?: () => void;
   } | null>(null);
 
   const pendingAutoSelectRef = useRef<{
@@ -1438,6 +1458,27 @@ export function RuntimeCanvasShell() {
           : rawDesiredPos;
 
       if (payload.kind === 'assistant') {
+        if (isMultiselect) {
+          const rootNode = activePlan.nodes.find((n) => n.kind === 'root') ?? null;
+          const ok = await runPlanCommand({
+            type: 'assistant.chat',
+            planId: activePlan.id,
+            text: payload.prompt.trim() || '请基于选中内容进行处理',
+            ...(rootNode ? { anchorNodeId: rootNode.id } : {}),
+            ...(sourceRefs ? { sourceRefs } : {}),
+            entry: 'selection',
+            ...(images.length > 0 ? { images } : {}),
+          });
+          if (ok) {
+            setQuickCreate((prev) => ({ ...prev, open: false }));
+            setMultiSelectedIds([]);
+            canvasActionsRef.current?.clearSidecarSelection?.();
+            if (rootNode) {
+              setPlannerDrawerNodeId(rootNode.id);
+            }
+          }
+          return;
+        }
         const mergedGoal = combineContextAndPrompt(context, payload.prompt);
         const ok = await runPlanCommand(
           {
@@ -1455,7 +1496,6 @@ export function RuntimeCanvasShell() {
         );
         if (ok) {
           setQuickCreate((prev) => ({ ...prev, open: false }));
-          if (isMultiselect) setMultiSelectedIds([]);
         }
         return;
       }
@@ -2240,10 +2280,22 @@ export function RuntimeCanvasShell() {
           key={activePlan.id}
           planId={activePlan.id}
           workspaceId={defaultWorkspaceId}
+          allMaterials={canvasActionsRef.current?.getMaterials?.() ?? []}
+          planNodes={activePlan.nodes}
           action={materialAction}
           onClose={() => setMaterialAction(null)}
-          onLocate={(id) => {
+          onLocate={(target) => {
             setMaterialAction(null);
+            if (target.kind === 'material') {
+              const targetMat = canvasActionsRef.current?.getMaterialById?.(target.id);
+              if (!targetMat) {
+                setCanvasOpError({ message: '原素材已移除，素材快照仍可使用' });
+                return;
+              }
+              setFocusTarget({ rfNodeId: target.id, seq: Date.now() });
+              return;
+            }
+            const id = target.id;
             const src = materialAction.material?.source;
             const parent = activePlan.nodes.find((n) => n.id === id);
             if (!parent) {
@@ -2508,6 +2560,7 @@ export function RuntimeCanvasShell() {
               anchoredChatNodeId={plannerDrawerNodeId}
               onOpenNodeChat={handleOpenNodeChat}
               onSelectNode={handleSelectCanvasNode}
+              onSidecarSaveError={(message) => setCanvasOpError({ message })}
               onDoubleClickPlanNode={handleDoubleClickPlanNode}
               onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
               onOpenSubGateModal={handleOpenSubGateModal}
@@ -4015,6 +4068,103 @@ export function RuntimeCanvasShell() {
                     anchorNode={plannerDrawerNode}
                     onClearAnchor={() => setPlannerDrawerNodeId(null)}
                     onExtractMaterial={handleExtractMaterial}
+                    materials={canvasActionsRef.current?.getMaterials?.() ?? []}
+                    onConfirmMaterialBatch={async (input) => {
+                      const rootId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
+                      const scopeRunId = makeAssistantNodeRunId(
+                        activePlan.id,
+                        input.anchorNodeId ?? null,
+                        rootId,
+                      );
+                      const batch = (activePlan.pendingMaterialDrafts ?? []).find(
+                        (b) => b.batchId === input.batchId && b.scopeRunId === scopeRunId,
+                      );
+                      const sourceRefs = batch?.sourceRefs ?? { nodeIds: [], materialIds: [] };
+                      const buildConfirmItems = (
+                        sidecarStateOverride?: PlanCanvasSidecarState,
+                      ): readonly {
+                        readonly draftId: MaterialDraftId;
+                        readonly title: string;
+                        readonly rect: CanvasRect;
+                      }[] => {
+                        const rects =
+                          canvasActionsRef.current?.computeMaterialBatchRects?.(
+                            input.items.length,
+                            sourceRefs,
+                            input.anchorNodeId,
+                            sidecarStateOverride,
+                          ) ??
+                          input.items.map((_, idx) => ({
+                            x: 240,
+                            y: 120 + idx * 156,
+                            width: 256,
+                            height: 136,
+                          }));
+                        return input.items.map((item, idx) => ({
+                          draftId: item.draftId,
+                          title: item.title,
+                          rect: rects[idx] ?? {
+                            x: 240,
+                            y: 120 + idx * 156,
+                            width: 256,
+                            height: 136,
+                          },
+                        }));
+                      };
+                      await canvasActionsRef.current?.flushPendingSidecarSave?.();
+                      const snap = await canvasActionsRef.current?.reloadSidecarFromServer?.();
+                      let expectedRev =
+                        snap?.revision ?? canvasActionsRef.current?.getSidecarRevision?.() ?? 0;
+                      let res = await dispatchResult({
+                        type: 'plan.material_draft_resolve',
+                        planId: activePlan.id,
+                        batchId: input.batchId,
+                        ...(input.anchorNodeId ? { anchorNodeId: input.anchorNodeId } : {}),
+                        action: 'confirm',
+                        expectedSidecarRevision: expectedRev,
+                        items: buildConfirmItems(snap?.state),
+                      });
+                      if (
+                        !res.ok &&
+                        res.error.code === 'INVALID_STATE_TRANSITION' &&
+                        (res.error.details as { readonly reason?: string } | undefined)?.reason ===
+                          'sidecar_revision_conflict'
+                      ) {
+                        const refreshedSnap = await canvasActionsRef.current?.reloadSidecarFromServer?.();
+                        expectedRev =
+                          refreshedSnap?.revision ?? canvasActionsRef.current?.getSidecarRevision?.() ?? 0;
+                        res = await dispatchResult({
+                          type: 'plan.material_draft_resolve',
+                          planId: activePlan.id,
+                          batchId: input.batchId,
+                          ...(input.anchorNodeId ? { anchorNodeId: input.anchorNodeId } : {}),
+                          action: 'confirm',
+                          expectedSidecarRevision: expectedRev,
+                          items: buildConfirmItems(refreshedSnap?.state),
+                        });
+                      }
+                      if (res.ok) {
+                        await canvasActionsRef.current?.reloadSidecarFromServer?.({ clearUndo: true });
+                        await refresh();
+                      }
+                      return res;
+                    }}
+                    onDismissMaterialBatch={async (
+                      batchId: MaterialBatchId,
+                      targetAnchorNodeId?: PlanNodeId,
+                    ) => {
+                      const res = await dispatchResult({
+                        type: 'plan.material_draft_resolve',
+                        planId: activePlan.id,
+                        batchId,
+                        ...(targetAnchorNodeId ? { anchorNodeId: targetAnchorNodeId } : {}),
+                        action: 'dismiss',
+                      });
+                      if (res.ok) {
+                        await refresh();
+                      }
+                      return res;
+                    }}
                   />
                 </div>
               </CanvasPanel>
