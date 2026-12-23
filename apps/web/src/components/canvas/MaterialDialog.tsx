@@ -15,7 +15,7 @@ import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import { parseUnifiedDiffRows } from '../branch/BranchDiffView.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
-import { getMaterialKindLabel } from './canvasSidecarStore.js';
+import { formatMaterialDisplayTitle, getMaterialKindLabel } from './canvasSidecarStore.js';
 import { extractNodeArtifacts, extractNodeRunId } from './gateReviewModel.js';
 import { customDraft, fullBlob, fullText } from './materialContent.js';
 import './material.css';
@@ -74,7 +74,7 @@ export function MaterialDialog({
   const { client } = useStudio();
   const { mode, node, step, material: m } = action;
   const snap = m?.snapshot;
-  const [title, setTitle] = useState(m?.title ?? '');
+  const [title, setTitle] = useState(m ? formatMaterialDisplayTitle(m) : '');
   const [text, setText] = useState(m ? fullText(m) : (action.initialText ?? ''));
   const [preview, setPreview] = useState(false);
   const [copy, setCopy] = useState(false);

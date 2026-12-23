@@ -21,6 +21,38 @@ export const MIN_ANNOTATION_WIDTH = 160;
 export const MIN_ANNOTATION_HEIGHT = 100;
 
 export type AnnotationResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+export type AnnotationInteractionMode = 'select' | 'hand' | 'passthrough';
+
+export const HAND_ANNOTATION_CLICK_THRESHOLD_PX = 4;
+
+/**
+ * In hand mode, a pointer press/release with screen displacement strictly less than 4px
+ * counts as a click to select the annotation; >= 4px pans the canvas instead.
+ */
+export function isHandAnnotationClick(dxPx: number, dyPx: number): boolean {
+  return Math.hypot(dxPx, dyPx) < HAND_ANNOTATION_CLICK_THRESHOLD_PX;
+}
+
+export interface CanvasViewportSnapshot {
+  readonly x: number;
+  readonly y: number;
+  readonly zoom: number;
+}
+
+/**
+ * Compute the updated ReactFlow viewport when panning from an annotation header/edge in hand mode.
+ */
+export function computeHandPanViewport(
+  startViewport: CanvasViewportSnapshot,
+  dxPx: number,
+  dyPx: number,
+): CanvasViewportSnapshot {
+  return {
+    x: startViewport.x + dxPx,
+    y: startViewport.y + dyPx,
+    zoom: startViewport.zoom,
+  };
+}
 
 export interface ParsedAnnotationLabel {
   readonly title: string;

@@ -5478,9 +5478,19 @@ body.is-resizing-col {
   font-size: 13px;
   line-height: 1.3;
   color: var(--text);
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   overflow-wrap: anywhere;
+}
+
+.plan-work-collapsed-title {
+  text-align: left;
+}
+
+.plan-rf-node-inner-head,
+.plan-node-head-main {
+  justify-content: flex-start;
 }
 
 .expanded-work-steps {
@@ -9155,6 +9165,24 @@ button.canvas-stage-toggle {
   z-index: 18;
 }
 
+.bb-eraser-capture {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  cursor: none;
+  z-index: 18;
+}
+
+.bb-eraser-cursor {
+  position: absolute;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent, #58a6ff);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 14%, transparent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
 .bb-world-layer {
   position: absolute;
   top: 0;
@@ -9285,6 +9313,7 @@ button.canvas-stage-toggle {
 }
 
 .bb-material-title-btn {
+  display: block;
   border: none;
   background: transparent;
   color: var(--text);
@@ -9313,6 +9342,7 @@ button.canvas-stage-toggle {
   color: var(--text);
   font-size: 12.5px;
   font-weight: 600;
+  text-align: left;
   outline: none;
   padding: 0 0 2px;
 }
@@ -9344,6 +9374,79 @@ button.canvas-stage-toggle {
   overflow: hidden;
 }
 
+.bb-material-body.is-markdown {
+  white-space: normal;
+  color: var(--text);
+}
+
+.bb-material-body.is-markdown.is-clamped {
+  display: block;
+  -webkit-line-clamp: unset;
+  -webkit-box-orient: initial;
+  max-height: 112px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+}
+
+.bb-material-md {
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.bb-material-md h1,
+.bb-material-md h2,
+.bb-material-md h3,
+.bb-material-md h4 {
+  margin: 4px 0 2px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.bb-material-md h1 {
+  font-size: 13.5px;
+}
+.bb-material-md h2 {
+  font-size: 13px;
+}
+.bb-material-md h3 {
+  font-size: 12.5px;
+}
+.bb-material-md h4 {
+  font-size: 12px;
+}
+
+.bb-material-md p,
+.bb-material-md ul,
+.bb-material-md ol,
+.bb-material-md blockquote,
+.bb-material-md pre,
+.bb-material-md .ns-md-table-wrap {
+  margin: 4px 0;
+  max-width: 100%;
+}
+
+.bb-material-md ul,
+.bb-material-md ol {
+  padding-left: 16px;
+}
+
+.bb-material-md pre,
+.bb-material-md .ns-md-table-wrap {
+  overflow-x: auto;
+}
+
+.bb-material-md table {
+  font-size: 11px;
+  border-collapse: collapse;
+}
+
+.bb-material-md .ns-md-code-copy {
+  display: none;
+}
+
 .bb-material-expand-btn {
   margin-top: 4px;
   border: none;
@@ -9351,8 +9454,17 @@ button.canvas-stage-toggle {
   color: var(--accent, #58a6ff);
   font-size: 11px;
   font-weight: 500;
-  padding: 0;
+  min-height: 32px;
+  padding: 6px 10px;
+  margin-left: -10px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
   cursor: pointer;
+}
+
+.bb-material-retry-btn {
+  color: var(--danger-text, #f85149);
 }
 
 /* Scoped Ink SVG */
@@ -9793,6 +9905,8 @@ button.canvas-stage-toggle {
   max-width: calc(100% - 20px);
   display: inline-flex;
   flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
   gap: 2px;
   padding: 4px 10px;
   border-radius: 8px;
@@ -9811,6 +9925,8 @@ button.canvas-stage-toggle {
 }
 
 .bb-annotation-title {
+  width: 100%;
+  text-align: left;
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.35;
@@ -9864,6 +9980,7 @@ button.canvas-stage-toggle {
   background: var(--surface-2);
   color: var(--text);
   font-size: 12px;
+  text-align: left;
   padding: 5px 8px;
   font-family: inherit;
   outline: none;

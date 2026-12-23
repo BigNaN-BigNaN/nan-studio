@@ -1243,6 +1243,15 @@ function PlanOrthogonalEdge({
   );
 }
 
+function getPlanFitViewOptions(duration?: number) {
+  const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 640;
+  return {
+    padding: isNarrow ? ({ top: '12%', right: '10%', bottom: '28%', left: '10%' } as const) : 0.14,
+    maxZoom: 1.05,
+    ...(duration !== undefined ? { duration } : {}),
+  };
+}
+
 function PlanZoomBar() {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
@@ -1274,7 +1283,7 @@ function PlanZoomBar() {
         className="plan-zoom-btn plan-zoom-reset"
         aria-label="复位画布视图"
         title="复位适应画布"
-        onClick={() => void fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 })}
+        onClick={() => void fitView(getPlanFitViewOptions(160))}
       >
         复位
       </button>
@@ -2198,7 +2207,7 @@ export function PlanTopologyCanvas({
         if (fitAfter && !pendingFocusRef.current) {
           const doFit = () => {
             try {
-              rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 150 });
+              rfRef.current?.fitView(getPlanFitViewOptions(150));
             } catch {
               // ignore
             }
@@ -2234,7 +2243,7 @@ export function PlanTopologyCanvas({
         void runElkLayoutRef.current(true, true);
       },
       fitView: () => {
-        rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 });
+        rfRef.current?.fitView(getPlanFitViewOptions(160));
       },
       addExtractedMaterial: (
         draft: ExtractedMaterialDraft,
@@ -2801,7 +2810,7 @@ export function PlanTopologyCanvas({
         <button
           type="button"
           data-testid="plan-fit-view-btn"
-          onClick={() => rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 })}
+          onClick={() => rfRef.current?.fitView(getPlanFitViewOptions(160))}
         >
           适应画布
         </button>
@@ -3108,19 +3117,20 @@ export function PlanTopologyCanvas({
           multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
           deleteKeyCode={null}
           onPaneClick={() => {
+            if (Date.now() < suppressRfSelectionUntilRef.current) return;
             onClearMultiSelection?.();
             onSelectNode(null);
             setSelectedSidecarIds([]);
             setEditingAnnotationId(null);
           }}
-          nodesDraggable={effectiveBbTool !== 'pen'}
+          nodesDraggable={effectiveBbTool !== 'pen' && effectiveBbTool !== 'eraser'}
           panOnDrag={effectiveBbTool === 'hand' ? true : [1, 2]}
           selectionOnDrag={effectiveBbTool === 'select' && !editingAnnotationId}
-          nodesConnectable={effectiveBbTool !== 'pen'}
-          elementsSelectable={effectiveBbTool !== 'pen'}
+          nodesConnectable={effectiveBbTool !== 'pen' && effectiveBbTool !== 'eraser'}
+          elementsSelectable={effectiveBbTool !== 'pen' && effectiveBbTool !== 'eraser'}
           zoomOnDoubleClick={false}
           fitView
-          fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
+          fitViewOptions={getPlanFitViewOptions()}
           minZoom={0.18}
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}
@@ -3139,8 +3149,17 @@ export function PlanTopologyCanvas({
             selectedSidecarIds={selectedSidecarIds}
             isMultiSelectActive={isMultiSelectActive}
             editingAnnotationId={editingAnnotationId}
-            passthrough={effectiveBbTool !== 'select'}
+            interactionMode={
+              spacePanning
+                ? 'passthrough'
+                : effectiveBbTool === 'select'
+                  ? 'select'
+                  : effectiveBbTool === 'hand'
+                    ? 'hand'
+                    : 'passthrough'
+            }
             onSelectAnnotation={(annotationId, additive) => {
+              suppressRfSelectionUntilRef.current = Date.now() + 120;
               if (!additive) {
                 onClearMultiSelection?.();
                 onSelectNode(null);

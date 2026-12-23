@@ -43,6 +43,52 @@ export function fullBlob(m: CanvasMaterialNode) {
     return m.source.blobRef;
   return undefined;
 }
+
+const MAX_BLOB_TEXT_CACHE = 40;
+const blobTextCache = new Map<string, string>();
+const blobTextInFlight = new Map<string, Promise<string>>();
+
+/**
+ * Fetch and UTF-8 decode a material's full content blob, deduplicated by sha256.
+ */
+export async function fetchMaterialBlobText(client: RemoteStudioClient, sha256: string): Promise<string> {
+  const cached = blobTextCache.get(sha256);
+  if (cached !== undefined) {
+    // Refresh insertion order for LRU eviction.
+    blobTextCache.delete(sha256);
+    blobTextCache.set(sha256, cached);
+    return cached;
+  }
+
+  const existing = blobTextInFlight.get(sha256);
+  if (existing) return existing;
+
+  const promise = client
+    .fetchBlob(sha256)
+    .then((res) => {
+      if (!res.ok) {
+        throw new Error(res.error.message);
+      }
+      if (res.value.bytes.slice(0, 4096).includes(0)) {
+        throw new Error('二进制文件不支持文本预览');
+      }
+      const decoded = new TextDecoder('utf8', { fatal: true }).decode(res.value.bytes);
+      if (blobTextCache.size >= MAX_BLOB_TEXT_CACHE) {
+        const oldestKey = blobTextCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          blobTextCache.delete(oldestKey);
+        }
+      }
+      blobTextCache.set(sha256, decoded);
+      return decoded;
+    })
+    .finally(() => {
+      blobTextInFlight.delete(sha256);
+    });
+
+  blobTextInFlight.set(sha256, promise);
+  return promise;
+}
 export function materialImages(materials: readonly CanvasMaterialNode[]) {
   return materials.flatMap((m) => (m.snapshot.kind === 'image' ? m.snapshot.items : []));
 }

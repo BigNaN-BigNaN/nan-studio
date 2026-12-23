@@ -9,11 +9,13 @@ import {
   type TurnId,
 } from '@nan-studio/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { eraseInkStrokes } from './canvasInkModel.js';
 import {
   addMaterialInSidecar,
   addStrokeInSidecar,
   buildAssistantBriefFromSelection,
   deleteSidecarItems,
+  formatMaterialDisplayTitle,
   formatMaterialSnapshotSummary,
   getMaterialKindLabel,
   loadPlanCanvasSidecarFromServer,
@@ -182,20 +184,70 @@ describe('canvasSidecarStore', () => {
     expect(mockClient.savePlanCanvasSidecar).toHaveBeenCalledTimes(1);
   });
 
-  it('builds a structured assistant brief from selected materials and nodes', () => {
+  it('[PLAN-B03] builds a structured assistant brief preserving multiline markdown from selected materials', () => {
+    const mdText = '## 标题\n\n- **要点一**\n- `code`';
     const state = addMaterialInSidecar(createEmptyCanvasSidecar(), {
       id: 'm1',
       x: 10,
       y: 10,
       draft: makeTurnDraft('Token 统计方案'),
     });
+    const state2 = addMaterialInSidecar(state, {
+      id: 'm2',
+      x: 20,
+      y: 20,
+      draft: {
+        title: 'Markdown 素材',
+        createdAtMs: 2,
+        source: { kind: 'text', snapshotHash: 'mdhash123456' },
+        snapshot: { kind: 'text', text: mdText },
+      },
+    });
     const brief = buildAssistantBriefFromSelection({
-      selectedMaterials: state.materials,
+      selectedMaterials: state2.materials,
       selectedNodes: [],
     });
     expect(brief).toContain('Token 统计方案');
     expect(brief).toContain('建议先做 Token 统计并固定版本');
+    expect(brief).toContain(mdText);
     expect(brief).toContain('propose_branch');
+  });
+
+  it('[PLAN-B15] persists partially erased ink strokes through sidecar save and reload', async () => {
+    const initial = addStrokeInSidecar(createEmptyCanvasSidecar(), {
+      id: 'stroke-1',
+      ownerType: 'global',
+      ownerId: null,
+      color: '#f85149',
+      points: [
+        [0, 0],
+        [200, 0],
+      ],
+    });
+    const erased = {
+      ...initial,
+      strokes: eraseInkStrokes({
+        strokes: initial.strokes,
+        from: { x: 100, y: 0 },
+        to: { x: 100, y: 0 },
+        radius: 12,
+        workRects: [],
+      }),
+    };
+
+    let stored: PlanCanvasSidecarState = createEmptyCanvasSidecar();
+    const mockClient: PlanCanvasSidecarClient = {
+      getPlanCanvasSidecar: vi.fn(async () => ok(stored)),
+      savePlanCanvasSidecar: vi.fn(async (_planId: PlanId, next: PlanCanvasSidecarState) => {
+        stored = next;
+        return ok(next);
+      }),
+    };
+
+    await savePlanCanvasSidecarToServer(mockClient, 'plan_erase' as PlanId, erased);
+    const reloaded = await loadPlanCanvasSidecarFromServer(mockClient, 'plan_erase' as PlanId);
+    expect(reloaded.strokes).toHaveLength(2);
+    expect(reloaded.strokes.map((s) => s.id)).toEqual(['stroke-1', 'stroke-1__e1']);
   });
 
   it('[PLAN-B03] formats turn, artifact, and diff material snapshots deterministically', () => {
@@ -212,6 +264,18 @@ describe('canvasSidecarStore', () => {
     };
     expect(getMaterialKindLabel('turn')).toBe('轮次结论');
     expect(formatMaterialSnapshotSummary(turnMat)).toContain('建议先做 Token 统计并固定版本');
+    expect(
+      formatMaterialDisplayTitle({
+        title: '对话轮次 #2',
+        source: turnMat.source,
+      }),
+    ).toBe('对话轮次');
+    expect(
+      formatMaterialDisplayTitle({
+        title: '自定义结论标题',
+        source: turnMat.source,
+      }),
+    ).toBe('自定义结论标题');
 
     const artMat: CanvasMaterialNode = {
       id: 'm_art',

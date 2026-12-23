@@ -299,6 +299,19 @@ export function getMaterialKindLabel(kind: CanvasMaterialNode['source']['kind'])
   return '代码改动';
 }
 
+const AUTO_TURN_TITLE_RE = /^对话轮次\s*#\d+$/;
+
+/**
+ * Project auto-generated turn titles (e.g. "对话轮次 #2") without the turn index
+ * while preserving user-customized titles and underlying source metadata.
+ */
+export function formatMaterialDisplayTitle(material: Pick<CanvasMaterialNode, 'title' | 'source'>): string {
+  if (material.source.kind === 'turn' && AUTO_TURN_TITLE_RE.test(material.title.trim())) {
+    return '对话轮次';
+  }
+  return material.title;
+}
+
 export function formatMaterialSnapshotSummary(material: CanvasMaterialNode, maxChars = 240): string {
   const clip = (raw: string): string => {
     const s = raw.trim();
@@ -348,9 +361,24 @@ export function buildAssistantBriefFromSelection(input: {
     lines.push('\n### 固定版本素材');
     for (const m of input.selectedMaterials) {
       const kindLabel = getMaterialKindLabel(m.source.kind);
-      const summary = formatMaterialSnapshotSummary(m, 320).replace(/\n+/g, ' ');
+      const rawMarkdown =
+        m.snapshot.kind === 'text'
+          ? m.snapshot.text.trim()
+          : m.snapshot.kind === 'turn'
+            ? m.snapshot.assistantText.trim() ||
+              (m.snapshot.userPrompt.trim() ? `提问：${m.snapshot.userPrompt.trim()}` : '')
+            : '';
+      const summary = rawMarkdown
+        ? rawMarkdown.length > 2000
+          ? `${rawMarkdown.slice(0, 2000)}…`
+          : rawMarkdown
+        : formatMaterialSnapshotSummary(m, 320).replace(/\n+/g, ' ');
       const hashTag = m.source.snapshotHash.slice(0, 8);
-      lines.push(`- [${kindLabel} · ${m.title} #${hashTag}] ${summary}`);
+      if (rawMarkdown.includes('\n')) {
+        lines.push(`- [${kindLabel} · ${m.title} #${hashTag}]\n${summary}`);
+      } else {
+        lines.push(`- [${kindLabel} · ${m.title} #${hashTag}] ${summary}`);
+      }
     }
   }
   if (input.selectedNodes.length > 0) {

@@ -254,11 +254,16 @@ export function resolvePlanEdgeLinePattern(input: {
 
 export const MATERIAL_LINE_HEIGHT_PX = 18;
 export const MATERIAL_MAX_COLLAPSED_LINES = 5;
+export const MATERIAL_MARKDOWN_MAX_COLLAPSED_PX = 112;
 
 export function isMaterialBodyOverLimit(text: string, scrollHeightPx: number): boolean {
   const maxCollapsedH = MATERIAL_LINE_HEIGHT_PX * MATERIAL_MAX_COLLAPSED_LINES;
   const lineCount = text.split('\n').length;
   return lineCount > MATERIAL_MAX_COLLAPSED_LINES || scrollHeightPx > maxCollapsedH + 6;
+}
+
+export function isMarkdownMaterialBodyOverLimit(scrollHeightPx: number): boolean {
+  return scrollHeightPx > MATERIAL_MARKDOWN_MAX_COLLAPSED_PX + 6;
 }
 
 export interface CanvasPoint {
@@ -271,8 +276,8 @@ export interface CanvasSize {
   readonly height: number;
 }
 
-export function isCanvasNodeDraggable(tool: 'select' | 'hand' | 'pen'): boolean {
-  return tool !== 'pen';
+export function isCanvasNodeDraggable(tool: 'select' | 'hand' | 'pen' | 'eraser'): boolean {
+  return tool !== 'pen' && tool !== 'eraser';
 }
 
 /**

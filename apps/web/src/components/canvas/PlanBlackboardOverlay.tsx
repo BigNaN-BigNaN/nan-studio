@@ -1,15 +1,20 @@
 import {
   type CanvasInkStroke,
-  type CanvasRect,
   hitTestInkOwner,
   type PlanCanvasSidecarState,
   type PlanNode,
 } from '@nan-studio/protocol';
 import { useViewport } from '@xyflow/react';
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildInkWorkRectList,
+  DEFAULT_INK_ERASER_RADIUS,
+  eraseInkStrokes,
+  isStrokeVisibleInWorkRects,
+} from './canvasInkModel.js';
 import { addStrokeInSidecar } from './canvasSidecarStore.js';
 
-export type BlackboardTool = 'select' | 'hand' | 'pen';
+export type BlackboardTool = 'select' | 'hand' | 'pen' | 'eraser';
 
 const PEN_COLORS: readonly { readonly value: string; readonly label: string }[] = [
   { value: '#f85149', label: '红笔' },
@@ -83,7 +88,11 @@ export function PlanBlackboardOverlay({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [draftStroke, setDraftStroke] = useState<CanvasInkStroke | null>(null);
   const draftStrokeRef = useRef<CanvasInkStroke | null>(null);
+  const [draftEraserStrokes, setDraftEraserStrokes] = useState<readonly CanvasInkStroke[] | null>(null);
+  const draftEraserStrokesRef = useRef<readonly CanvasInkStroke[] | null>(null);
+  const [eraserCursor, setEraserCursor] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const spacePanRef = useRef(false);
+  const activeGestureCleanupRef = useRef<(() => void) | null>(null);
 
   const clientToFlow = useCallback(
     (clientX: number, clientY: number): { readonly x: number; readonly y: number } => {
@@ -118,10 +127,25 @@ export function PlanBlackboardOverlay({
         return;
       }
       const key = ev.key.toLowerCase();
-      if (key === 'q') onChangeTool('select');
-      else if (key === 'w') onChangeTool('hand');
-      else if (key === 'e') onChangeTool('pen');
-      else if (
+      if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        if (key === 'q') {
+          onChangeTool('select');
+          return;
+        }
+        if (key === 'w') {
+          onChangeTool('hand');
+          return;
+        }
+        if (key === 'e') {
+          onChangeTool('pen');
+          return;
+        }
+        if (key === 'r') {
+          onChangeTool('eraser');
+          return;
+        }
+      }
+      if (
         (key === 'delete' || key === 'backspace') &&
         tool === 'select' &&
         !deleteDisabled &&
@@ -159,36 +183,37 @@ export function PlanBlackboardOverlay({
     selectedSidecarIds.length,
   ]);
 
-  const workRectList = useMemo(() => {
-    const list: {
-      readonly id: string;
-      readonly rect: CanvasRect;
-      readonly collapsed: boolean;
-    }[] = [];
-    for (const n of planNodes) {
-      if (n.kind !== 'work') continue;
-      const pos = nodePositions[n.id];
-      if (!pos) continue;
-      const sz = nodeSizes[n.id] ?? { width: 320, height: 150 };
-      const ov = sidecar.workOverrides[n.id];
-      list.push({
-        id: n.id,
-        rect: {
-          x: pos.x,
-          y: pos.y,
-          width: ov?.width ?? sz.width,
-          height: ov?.height ?? sz.height,
-        },
-        collapsed: Boolean(ov?.collapsed),
-      });
+  const workRectList = useMemo(
+    () =>
+      buildInkWorkRectList({
+        planNodes,
+        nodePositions,
+        nodeSizes,
+        workOverrides: sidecar.workOverrides,
+      }),
+    [planNodes, nodePositions, nodeSizes, sidecar.workOverrides],
+  );
+
+  useEffect(() => {
+    if (tool !== 'eraser') {
+      setEraserCursor(null);
     }
-    return list;
-  }, [planNodes, nodePositions, nodeSizes, sidecar.workOverrides]);
+    if (tool !== 'pen' && tool !== 'eraser') {
+      activeGestureCleanupRef.current?.();
+    }
+  }, [tool]);
+
+  useEffect(() => {
+    return () => {
+      activeGestureCleanupRef.current?.();
+    };
+  }, []);
 
   const handlePenMouseDown = useCallback(
     (ev: ReactMouseEvent<HTMLDivElement>) => {
       if (tool !== 'pen' || ev.button !== 0) return;
       ev.stopPropagation();
+      activeGestureCleanupRef.current?.();
       const pt = clientToFlow(ev.clientX, ev.clientY);
       const owner = hitTestInkOwner(pt, workRectList);
       const initial: CanvasInkStroke = {
@@ -211,26 +236,109 @@ export function PlanBlackboardOverlay({
         draftStrokeRef.current = updated;
         setDraftStroke(updated);
       };
-      const onUp = () => {
+      const cleanup = () => {
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        const finalStroke = draftStrokeRef.current;
+        window.removeEventListener('blur', onCancel);
+        activeGestureCleanupRef.current = null;
         draftStrokeRef.current = null;
         setDraftStroke(null);
+      };
+      const onCancel = () => {
+        cleanup();
+      };
+      const onUp = () => {
+        const finalStroke = draftStrokeRef.current;
+        cleanup();
         if (finalStroke && finalStroke.points.length >= 2) {
           onUpdateSidecar((prev) => addStrokeInSidecar(prev, finalStroke), true);
         }
       };
+      activeGestureCleanupRef.current = cleanup;
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
+      window.addEventListener('blur', onCancel);
     },
     [tool, clientToFlow, workRectList, penColor, onUpdateSidecar],
   );
 
-  const allStrokes = useMemo(
-    () => (draftStroke ? [...sidecar.strokes, draftStroke] : sidecar.strokes),
-    [sidecar.strokes, draftStroke],
+  const handleEraserMouseDown = useCallback(
+    (ev: ReactMouseEvent<HTMLDivElement>) => {
+      if (tool !== 'eraser' || ev.button !== 0) return;
+      ev.stopPropagation();
+      activeGestureCleanupRef.current?.();
+      const startPt = clientToFlow(ev.clientX, ev.clientY);
+      const baseStrokes = sidecar.strokes;
+      let lastPt = startPt;
+      let currentStrokes = eraseInkStrokes({
+        strokes: baseStrokes,
+        from: startPt,
+        to: startPt,
+        radius: DEFAULT_INK_ERASER_RADIUS,
+        workRects: workRectList,
+      });
+      draftEraserStrokesRef.current = currentStrokes;
+      if (currentStrokes !== baseStrokes) {
+        setDraftEraserStrokes(currentStrokes);
+      }
+
+      const updateCursor = (clientX: number, clientY: number) => {
+        const rect = rootRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        setEraserCursor({ x: clientX - rect.left, y: clientY - rect.top });
+      };
+
+      const onMove = (m: MouseEvent) => {
+        updateCursor(m.clientX, m.clientY);
+        const nextPt = clientToFlow(m.clientX, m.clientY);
+        const updated = eraseInkStrokes({
+          strokes: currentStrokes,
+          from: lastPt,
+          to: nextPt,
+          radius: DEFAULT_INK_ERASER_RADIUS,
+          workRects: workRectList,
+        });
+        lastPt = nextPt;
+        if (updated !== currentStrokes) {
+          currentStrokes = updated;
+          draftEraserStrokesRef.current = updated;
+          setDraftEraserStrokes(updated);
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        window.removeEventListener('blur', onCancel);
+        activeGestureCleanupRef.current = null;
+        draftEraserStrokesRef.current = null;
+        setDraftEraserStrokes(null);
+      };
+
+      const onCancel = () => {
+        cleanup();
+      };
+
+      const onUp = () => {
+        const finalStrokes = draftEraserStrokesRef.current;
+        cleanup();
+        if (finalStrokes && finalStrokes !== baseStrokes) {
+          onUpdateSidecar((prev) => ({ ...prev, strokes: finalStrokes }), true);
+        }
+      };
+
+      activeGestureCleanupRef.current = cleanup;
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      window.addEventListener('blur', onCancel);
+    },
+    [tool, clientToFlow, sidecar.strokes, workRectList, onUpdateSidecar],
   );
+
+  const allStrokes = useMemo(() => {
+    if (draftEraserStrokes !== null) return draftEraserStrokes;
+    return draftStroke ? [...sidecar.strokes, draftStroke] : sidecar.strokes;
+  }, [sidecar.strokes, draftStroke, draftEraserStrokes]);
 
   const svgOffset = 3000;
 
@@ -244,6 +352,34 @@ export function PlanBlackboardOverlay({
           data-testid="blackboard-pen-capture"
           onMouseDown={handlePenMouseDown}
         />
+      )}
+      {tool === 'eraser' && (
+        <div
+          className="bb-eraser-capture"
+          role="application"
+          aria-label="黑板橡皮擦层"
+          data-testid="blackboard-eraser-capture"
+          onMouseDown={handleEraserMouseDown}
+          onMouseMove={(ev) => {
+            const rect = rootRef.current?.getBoundingClientRect();
+            if (!rect) return;
+            setEraserCursor({ x: ev.clientX - rect.left, y: ev.clientY - rect.top });
+          }}
+          onMouseLeave={() => setEraserCursor(null)}
+        >
+          {eraserCursor && (
+            <div
+              className="bb-eraser-cursor"
+              aria-hidden="true"
+              style={{
+                left: eraserCursor.x,
+                top: eraserCursor.y,
+                width: DEFAULT_INK_ERASER_RADIUS * 2 * zoom,
+                height: DEFAULT_INK_ERASER_RADIUS * 2 * zoom,
+              }}
+            />
+          )}
+        </div>
       )}
 
       {/* Viewport-synced Scoped Freehand Ink SVG */}
@@ -266,12 +402,11 @@ export function PlanBlackboardOverlay({
           </defs>
           {allStrokes.map((stroke) => {
             if (stroke.points.length < 2) return null;
-            let clipUrl: string | undefined;
-            if (stroke.ownerType === 'work' && stroke.ownerId) {
-              const workInfo = workRectList.find((w) => w.id === stroke.ownerId);
-              if (!workInfo || workInfo.collapsed) return null;
-              clipUrl = `url(#bb-clip-work-${stroke.ownerId})`;
-            }
+            if (!isStrokeVisibleInWorkRects(stroke, workRectList)) return null;
+            const clipUrl =
+              stroke.ownerType === 'work' && stroke.ownerId
+                ? `url(#bb-clip-work-${stroke.ownerId})`
+                : undefined;
             const isHighlighter = stroke.color === '#e3b341';
             return (
               <path
@@ -330,6 +465,21 @@ export function PlanBlackboardOverlay({
             <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
           </svg>
           <span className="bb-dock-kbd">E</span>
+        </button>
+        <button
+          type="button"
+          className={`bb-dock-btn ${tool === 'eraser' ? 'active' : ''}`}
+          data-testid="bb-tool-eraser"
+          title="局部擦除涂鸦笔迹 (R · Ctrl+Z 撤回)"
+          aria-label="橡皮擦工具 (R)"
+          onClick={() => onChangeTool('eraser')}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+            <path d="M22 21H7" />
+            <path d="m5 11 9 9" />
+          </svg>
+          <span className="bb-dock-kbd">R</span>
         </button>
         {tool === 'pen' && (
           <div className="bb-pen-colors">

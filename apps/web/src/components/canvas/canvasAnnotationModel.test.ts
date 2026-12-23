@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ANNOTATION_PALETTE,
   computeAnnotationWrapRect,
+  computeHandPanViewport,
   createAnnotationRegion,
   DEFAULT_ANNOTATION_COLOR,
   formatAnnotationLabel,
+  isHandAnnotationClick,
   isRectFullyContained,
   MIN_ANNOTATION_HEIGHT,
   MIN_ANNOTATION_WIDTH,
@@ -169,5 +171,19 @@ describe('canvasAnnotationModel [PLAN-B13]', () => {
     expect(toggleAnnotationSelection('anno-2', ['anno-1'], true)).toEqual(['anno-1', 'anno-2']);
     expect(toggleAnnotationSelection('anno-1', ['anno-1', 'anno-2'], true)).toEqual(['anno-2']);
     expect(toggleAnnotationSelection('anno-2', ['anno-1'], false)).toEqual(['anno-2']);
+  });
+
+  it('distinguishes click (<4px) vs pan drag (>=4px) in hand mode and computes pan viewport', () => {
+    expect(isHandAnnotationClick(0, 0)).toBe(true);
+    expect(isHandAnnotationClick(2, 2)).toBe(true); // ~2.83px < 4px
+    expect(isHandAnnotationClick(3, 0)).toBe(true);
+    expect(isHandAnnotationClick(4, 0)).toBe(false);
+    expect(isHandAnnotationClick(3, 3)).toBe(false); // ~4.24px >= 4px
+
+    expect(computeHandPanViewport({ x: 100, y: 50, zoom: 1.2 }, 30, -20)).toEqual({
+      x: 130,
+      y: 30,
+      zoom: 1.2,
+    });
   });
 });

@@ -2,9 +2,15 @@ import type { CanvasMaterialNode } from '@nan-studio/protocol';
 import { Handle, type Node, type NodeProps, Position } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { MarkdownView } from '../conversation/MarkdownView.js';
 import { IconDocument, IconGitBranch } from '../Icons.js';
-import { formatMaterialSnapshotSummary, getMaterialKindLabel } from './canvasSidecarStore.js';
-import { isMaterialBodyOverLimit } from './canvasViewModel.js';
+import {
+  formatMaterialDisplayTitle,
+  formatMaterialSnapshotSummary,
+  getMaterialKindLabel,
+} from './canvasSidecarStore.js';
+import { isMarkdownMaterialBodyOverLimit, isMaterialBodyOverLimit } from './canvasViewModel.js';
+import { fetchMaterialBlobText, fullBlob } from './materialContent.js';
 
 export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbMaterial';
@@ -17,7 +23,7 @@ export interface MaterialRfNodeData extends Record<string, unknown> {
 
 function formatMaterialSourceMeta(material: CanvasMaterialNode): string {
   if (material.source.kind === 'turn') {
-    return `轮次 #${material.source.turnIndex + 1}`;
+    return '';
   }
   if (material.source.kind === 'artifact') {
     return material.source.path || `${material.source.mime} · ${material.source.size} B`;
@@ -39,12 +45,59 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
   const [editingTitle, setEditingTitle] = useState(false);
   const [expandedLong, setExpandedLong] = useState(false);
   const [isLongContent, setIsLongContent] = useState(false);
+  const [loadedFullText, setLoadedFullText] = useState<{
+    readonly sha256: string;
+    readonly text: string;
+  } | null>(null);
+  const [fullLoadError, setFullLoadError] = useState(false);
   const composing = useRef(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
-  const summaryText = formatMaterialSnapshotSummary(material, 600);
+  const isMarkdownMaterial = material.snapshot.kind === 'text' || material.snapshot.kind === 'turn';
+  const contentBlob = isMarkdownMaterial ? fullBlob(material) : undefined;
+  const contentBlobSha = contentBlob?.sha256;
+
+  useEffect(() => {
+    if (!contentBlobSha) {
+      setLoadedFullText(null);
+      setFullLoadError(false);
+      return;
+    }
+    let live = true;
+    setFullLoadError(false);
+    void fetchMaterialBlobText(client, contentBlobSha)
+      .then((text) => {
+        if (!live) return;
+        setLoadedFullText({ sha256: contentBlobSha, text });
+      })
+      .catch(() => {
+        if (!live) return;
+        setFullLoadError(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, contentBlobSha]);
+
+  const inlineMarkdownText =
+    material.snapshot.kind === 'text'
+      ? material.snapshot.text
+      : material.snapshot.kind === 'turn'
+        ? material.snapshot.assistantText.trim() ||
+          (material.snapshot.userPrompt.trim()
+            ? `提问：${material.snapshot.userPrompt.trim()}`
+            : '（空轮次快照）')
+        : '';
+
+  const resolvedMarkdownText =
+    contentBlobSha && loadedFullText?.sha256 === contentBlobSha ? loadedFullText.text : inlineMarkdownText;
+
+  const summaryText = isMarkdownMaterial
+    ? resolvedMarkdownText
+    : formatMaterialSnapshotSummary(material, 600);
   const kindLabel = getMaterialKindLabel(material.source.kind);
+  const displayTitle = formatMaterialDisplayTitle(material);
   const sourceMeta = formatMaterialSourceMeta(material);
   const hashShort = material.source.snapshotHash.slice(0, 8);
 
@@ -62,15 +115,24 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
     if (wasClamped) el.classList.remove('is-clamped');
     const fullH = el.scrollHeight;
     if (wasClamped) el.classList.add('is-clamped');
-    const exceeds = isMaterialBodyOverLimit(summaryText, fullH);
+    const exceeds = isMarkdownMaterial
+      ? isMarkdownMaterialBodyOverLimit(fullH)
+      : isMaterialBodyOverLimit(summaryText, fullH);
     setIsLongContent(exceeds);
     if (!exceeds) {
       setExpandedLong(false);
     }
-  }, [summaryText]);
+  }, [isMarkdownMaterial, summaryText]);
 
   useLayoutEffect(() => {
     syncBodyMetrics();
+    const el = bodyRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      syncBodyMetrics();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [syncBodyMetrics]);
 
   const commitTitle = () => {
@@ -124,7 +186,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
             type="text"
             className="bb-material-title-input nodrag nopan nowheel"
             aria-label="素材标题"
-            defaultValue={material.title}
+            defaultValue={displayTitle}
             onMouseDown={(ev) => ev.stopPropagation()}
             onCompositionStart={() => {
               composing.current = true;
@@ -154,18 +216,20 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
               setEditingTitle(true);
             }}
           >
-            {material.title}
+            {displayTitle}
           </button>
         )}
       </div>
 
-      <div className="bb-material-source-meta mono" title={sourceMeta}>
-        {sourceMeta}
-      </div>
+      {sourceMeta && (
+        <div className="bb-material-source-meta mono" title={sourceMeta}>
+          {sourceMeta}
+        </div>
+      )}
 
       <div
         ref={bodyRef}
-        className={`bb-material-body ${showClamp ? 'is-clamped' : ''}`}
+        className={`bb-material-body ${isMarkdownMaterial ? 'is-markdown' : ''} ${showClamp ? 'is-clamped' : ''}`.trim()}
         data-testid={`material-body-${material.id}`}
       >
         {material.snapshot.kind === 'image' ? (
@@ -183,10 +247,29 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
               </strong>
             </div>
           ))
+        ) : isMarkdownMaterial ? (
+          <MarkdownView text={resolvedMarkdownText} className="bb-material-md" />
         ) : (
           summaryText
         )}
       </div>
+
+      {fullLoadError && contentBlobSha && (
+        <button
+          type="button"
+          className="bb-material-expand-btn bb-material-retry-btn nodrag nopan"
+          data-testid={`material-retry-${material.id}`}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            setFullLoadError(false);
+            void fetchMaterialBlobText(client, contentBlobSha)
+              .then((text) => setLoadedFullText({ sha256: contentBlobSha, text }))
+              .catch(() => setFullLoadError(true));
+          }}
+        >
+          完整内容加载失败，点击重试
+        </button>
+      )}
 
       {isLongContent && (
         <button
