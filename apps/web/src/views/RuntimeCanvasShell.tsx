@@ -1577,27 +1577,6 @@ export function RuntimeCanvasShell() {
           : rawDesiredPos;
 
       if (payload.kind === 'assistant') {
-        if (isMultiselect) {
-          const rootNode = activePlan.nodes.find((n) => n.kind === 'root') ?? null;
-          const ok = await runPlanCommand({
-            type: 'assistant.chat',
-            planId: activePlan.id,
-            text: payload.prompt.trim() || '请基于选中内容进行处理',
-            ...(rootNode ? { anchorNodeId: rootNode.id } : {}),
-            ...(sourceRefs ? { sourceRefs } : {}),
-            entry: 'selection',
-            ...(images.length > 0 ? { images } : {}),
-          });
-          if (ok) {
-            setQuickCreate((prev) => ({ ...prev, open: false }));
-            setMultiSelectedIds([]);
-            canvasActionsRef.current?.clearSidecarSelection?.();
-            if (rootNode) {
-              setPlannerDrawerNodeId(rootNode.id);
-            }
-          }
-          return;
-        }
         const mergedGoal = combineContextAndPrompt(context, payload.prompt);
         const ok = await runPlanCommand(
           {
@@ -1615,6 +1594,10 @@ export function RuntimeCanvasShell() {
         );
         if (ok) {
           setQuickCreate((prev) => ({ ...prev, open: false }));
+          if (isMultiselect) {
+            setMultiSelectedIds([]);
+            canvasActionsRef.current?.clearSidecarSelection?.();
+          }
         }
         return;
       }

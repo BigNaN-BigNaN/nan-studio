@@ -309,44 +309,44 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(afterMaterial.x - beforeMaterial.x).toBeGreaterThan(70);
     expect(afterPlanner.x - afterMaterial.x).toBeCloseTo(beforePlanner.x - beforeMaterial.x, 0);
     expect(afterPlanner.y - afterMaterial.y).toBeCloseTo(beforePlanner.y - beforeMaterial.y, 0);
-    // [PLAN-B06] Selecting「助理」from multiselect enters the root assistant session without creating a planner node
+    // [PLAN-B01] The pen button and its key hint must fit the closed dock.
+    const dock = page.getByTestId('blackboard-dock');
+    expect(
+      await dock.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const items = el.querySelectorAll('button, .bb-dock-kbd');
+        return (
+          items.length === 6 &&
+          Array.from(items).every((item) => {
+            const r = item.getBoundingClientRect();
+            return r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom;
+          })
+        );
+      }),
+    ).toBe(true);
+
+    // [PLAN-B06] The UI itself must create the detached planner and both source references.
     await page.getByTestId('multiselect-derive-node-btn').click();
     await page.getByTestId('qc-item-assistant').click();
     await page.getByTestId('qc-prompt-input').fill('基于选区规划');
     await page.getByTestId('qc-prompt-submit-btn').click();
-    await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
-    expect(await page.locator('[data-kind="planner"]').count()).toBe(1);
-    await page.getByTestId('planner-drawer-close-btn').click();
-    await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden' });
-
-    // [PLAN-B06] Verify detached derived task with source_ref edges and placement near drop
-    const plansAfterSelect = await client.listPlans();
-    expect(plansAfterSelect.ok).toBe(true);
-    const activePlanId = plansAfterSelect.ok ? plansAfterSelect.value[0]?.id : undefined;
-    expect(activePlanId).toBeDefined();
-    if (activePlanId) {
-      const planDetail = await client.getPlan(activePlanId);
-      const srcPlanner = planDetail.ok ? planDetail.value.nodes.find((n) => n.kind === 'planner') : undefined;
-      const srcMatId = await material.getAttribute('data-material-id');
-      if (srcPlanner && srcMatId) {
-        await client.dispatch({
-          type: 'plan.branch_add',
-          planId: activePlanId,
-          kind: 'planner',
-          title: '基于选区规划',
-          goal: '基于选区规划',
-          draft: false,
-          detached: true,
-          sourceRefs: { nodeIds: [srcPlanner.id], materialIds: [srcMatId] },
-        });
-      }
-    }
     const derived = page.locator('[data-kind="planner"]').nth(1);
     await derived.waitFor({ state: 'visible' });
     expect(await derived.innerText()).toContain('基于选区规划');
     await rootCard.click();
     await menu.waitFor({ state: 'hidden' });
     expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
+    expect(await inspector.isVisible()).toBe(false);
+
+    // [PLAN-B06] The single material context menu also works without a typed prompt.
+    await material.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '基于此素材创建节点' }).click();
+    await page.getByTestId('qc-item-assistant').click();
+    await page.getByTestId('qc-prompt-submit-btn').click();
+    await page.locator('[data-kind="planner"]').nth(2).waitFor({ state: 'visible' });
+    expect(await inspector.isVisible()).toBe(false);
+    await page.locator('[data-edge-kind="source_ref"]').nth(2).waitFor({ state: 'attached' });
+    await rootCard.click();
 
     for (const label of ['文本', '文件', '图片']) {
       await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });

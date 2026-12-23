@@ -383,7 +383,6 @@
 }
 .canvas-shell-unified .bb-dock {
   box-shadow: var(--studio-shadow);
-  max-width: calc(100% - 18px);
 }
 .canvas-shell-unified .bb-dock-btn.active {
   background: var(--studio-tint);

@@ -419,7 +419,7 @@ export function CanvasQuickCreatePopover({
                 )}
               </div>
               <div className="qc-review-meta">
-                <span>接收方：{chosen.itemType === 'assistant' ? '助理（仅规划草稿）' : chosen.label}</span>
+                <span>接收方：{chosen.itemType === 'assistant' ? '助理（创建规划任务）' : chosen.label}</span>
                 <span>方式：无父独立派生</span>
               </div>
               {contextItems.length > 0 && (
@@ -480,7 +480,7 @@ export function CanvasQuickCreatePopover({
                 ? '创建中…'
                 : mode === 'multiselect'
                   ? chosen.itemType === 'assistant'
-                    ? '确认规划草稿'
+                    ? '创建规划节点'
                     : '确认发送'
                   : chosen.itemType === 'assistant'
                     ? '规划草稿'
