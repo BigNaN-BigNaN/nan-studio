@@ -665,18 +665,8 @@
 .agent-browser {
   display: grid;
   min-width: 0;
-  gap: 20px;
+  gap: 16px;
   align-items: start;
-}
-.agent-browser .agent-pick {
-  background: none;
-  padding: 0;
-  border: none;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
-  text-align: left;
-  white-space: normal;
 }
 .agent-browser > .card {
   min-width: 0;
@@ -689,58 +679,209 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.agent-browser [data-testid="agent-detail-card"] {
-  padding: 20px;
+.agent-roster-pane {
+  padding: 12px;
+  gap: 10px;
 }
-.agent-browser [data-testid="agent-detail-card"] .grid-2 {
-  grid-template-columns: 1fr;
+.agent-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-roster-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.agent-roster-item:hover {
+  background: var(--surface-inset);
+}
+.agent-roster-item.selected {
+  background: var(--studio-tint);
+  border-color: var(--accent-border);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.agent-roster-item.row-invalid {
+  border-color: var(--danger-border, rgba(201, 74, 68, 0.4));
+}
+.agent-roster-item-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-roster-item-desc {
+  font-size: 12px;
+  line-height: 1.4;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-roster-item-meta {
+  gap: 6px;
+  margin-top: 2px;
+}
+.agent-detail-pane {
+  padding: 20px;
+  gap: 14px;
+}
+.agent-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.agent-detail-identity {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.agent-detail-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.agent-detail-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.agent-lineage-trigger {
+  cursor: pointer;
+}
+.agent-lineage-panel {
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 10px;
+}
+.agent-detail-actions {
+  flex-shrink: 0;
+  align-items: center;
+}
+.agent-launch-split {
+  position: relative;
+  display: inline-flex;
+}
+.agent-launch-group {
+  display: inline-flex;
+  align-items: stretch;
+}
+.agent-launch-primary {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  min-height: 36px;
+}
+.agent-launch-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 1px solid rgba(0, 0, 0, 0.18);
+  padding-inline: 10px;
+  min-height: 36px;
+}
+.agent-launch-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: min(340px, calc(100vw - 32px));
+  padding: 14px;
+  gap: 10px;
+  box-shadow: var(--studio-shadow);
+}
+.agent-detail-tablist {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.agent-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+.agent-kv-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.agent-detail-mobile-back {
+  display: none;
 }
 @media (min-width: 980px) {
-  .agent-browser:has([data-testid="agent-detail-card"]) {
-    grid-template-columns: minmax(265px, 30%) minmax(0, 1fr);
+  .agent-workbench {
+    grid-template-columns: minmax(260px, 25%) minmax(0, 1fr);
   }
-  .agent-browser .nan-table-card {
-    max-height: calc(100dvh - 210px);
-    overflow: auto;
+  .agent-roster-pane {
+    max-height: calc(100dvh - 170px);
+    overflow-y: auto;
   }
-  .agent-browser :is(table, tbody) {
-    display: block;
+}
+@media (max-width: 979px) {
+  .studio-root .topbar-right button {
+    white-space: nowrap;
+    flex-shrink: 0;
   }
-  .agent-browser thead {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
-  .agent-browser .nan-data-table tbody tr {
-    display: flex;
-    flex-wrap: wrap;
+  .agent-detail-pane {
     padding: 14px;
-    gap: 9px;
-    align-items: center;
-    border-bottom: 1px solid var(--border);
   }
-  .agent-browser .nan-data-table tbody tr td {
-    padding: 0;
-    border: none;
-    background: transparent;
-    max-width: 100%;
-    overflow-wrap: anywhere;
+  .agent-workbench.mobile-list-active .agent-detail-pane {
+    display: none;
   }
-  .agent-browser .nan-data-table tbody tr td:first-child {
+  .agent-workbench.mobile-detail-active .agent-roster-pane {
+    display: none;
+  }
+  .agent-detail-mobile-back {
+    display: flex;
+  }
+  .agent-detail-actions {
     width: 100%;
+    justify-content: flex-end;
   }
-  .agent-browser .nan-data-table tbody tr td:nth-child(2) .col {
-    flex-direction: row;
-    flex-wrap: wrap;
+  .agent-detail-actions button,
+  .agent-detail-tablist .nan-seg-btn,
+  .agent-roster-controls select,
+  .agent-roster-controls input {
+    min-height: 36px;
   }
-  .agent-browser .nan-data-table tbody tr td:last-child {
-    margin-left: auto;
+  .studio-root .nan-hub-header .nan-seg {
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
   }
-  .agent-browser .nan-data-table tbody tr.selected {
-    background: var(--studio-tint);
-    box-shadow: inset 3px 0 var(--accent);
+  .studio-root .nan-hub-header .nan-seg-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .agent-launch-popover {
+    right: 0;
+    left: auto;
+    width: min(296px, calc(100vw - 92px));
   }
 }
 @media (min-width: 1100px) {
@@ -778,7 +919,7 @@
   }
 }
 @media (max-width: 979px) {
-  .agent-browser .nan-data-table {
+  .nan-table-card .nan-data-table {
     min-width: 770px;
   }
 }

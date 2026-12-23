@@ -274,14 +274,23 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('agent-item-developer').waitFor({ state: 'visible' });
 
-    await page.getByTestId('agent-item-developer').click();
+    // Newly created agent is automatically selected without manual click [AC-5]
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="agent-detail-card"]')?.textContent?.includes('自建工程师') ??
+        false,
+    );
     await page.getByTestId('agent-engine-default-warning').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('assets-override-guide').count()).toBe(0);
+    await page.getByTestId('agent-detail-tab-assets').click();
     await page.getByTestId('asset-content-viewer').waitFor({ state: 'visible' });
-    await page.getByTestId('assets-override-guide').waitFor({ state: 'visible' });
+    await page.getByTestId('agent-detail-tab-basic').click();
 
-    // Launch a new chat overriding engine to agy
+    // Launch a new chat overriding engine to agy via temporary launch popover [CHAT-A06]
+    await page.getByTestId('agent-chat-options-btn').click();
+    await page.getByTestId('agent-chat-options-popover').waitFor({ state: 'visible' });
     await page.getByTestId('agent-chat-engine-select').selectOption('agy');
-    await page.getByTestId('agent-start-chat-btn').click();
+    await page.getByTestId('agent-start-temp-chat-btn').click();
 
     // 4. Multi-turn chat in ChatView (agy) via unified ConversationTranscript
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
@@ -425,10 +434,11 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('asset-detail-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('asset-row-prompts-e2e-review').waitFor({ state: 'visible' });
 
-    // Switch to Agents tab, derive/edit developer, insert Prompt reference capsule with args, and verify expanded preview
+    // Switch to Agents tab, inline edit developer [CHAT-A05], insert Prompt reference capsule with args, and verify expanded preview
     await page.getByTestId('hub-tab-agents').click();
+    await page.getByTestId('agent-item-developer').click();
     await page.getByTestId('agent-edit-btn-developer').click();
-    await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('agent-detail-tab-persona').click();
     await page.getByTestId('agent-insert-prompt-btn').click();
     await page.getByTestId('prompt-insert-modal').waitFor({ state: 'visible' });
     await page.getByTestId('prompt-pick-e2e-review').click();
@@ -437,9 +447,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('prompt-insert-confirm-btn').click();
     await page.getByTestId('prompt-insert-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('agent-edit-save-btn').click();
-    await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
+    await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
 
-    await page.getByTestId('agent-item-developer').click();
     const expandedPreviewText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
     expect(expandedPreviewText).toContain('安全架构师');
     expect(expandedPreviewText).toContain('鉴权与边界');
@@ -476,6 +485,26 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     await page.getByTestId('assistant-open-studio-guide-btn').click();
     await page.getByTestId('agent-item-studio-guide').click();
+    // Builtin customize -> dirty cancel confirm -> save override -> lineage restore default [CHAT-A04][CHAT-A05]
+    await page.getByTestId('agent-edit-btn-studio-guide').click();
+    await page.getByTestId('agent-edit-desc-input').fill('临时自定义描述');
+    await page.getByTestId('agent-edit-cancel-btn').click();
+    await page.getByTestId('agent-discard-confirm').waitFor({ state: 'visible' });
+    await page.getByTestId('agent-discard-confirm-btn').click();
+    await page.getByTestId('agent-edit-btn-studio-guide').click();
+    await page.getByTestId('agent-edit-desc-input').fill('已保存工作区自定义描述');
+    await page.getByTestId('agent-edit-save-btn').click();
+    await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('agent-item-studio-guide').textContent()).toContain('工作区');
+    await page.getByTestId('agent-lineage-toggle').click();
+    await page.getByTestId('agent-reset-or-delete-btn').click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="agent-item-studio-guide"]')?.textContent?.includes('内置') ??
+        false,
+    );
+
+    await page.getByTestId('agent-detail-tab-persona').click();
     const guideExpandedText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
     expect(guideExpandedText).toContain('智能体与 Prompt 资产规划规范');
     expect(guideExpandedText).toContain('轻量流');
