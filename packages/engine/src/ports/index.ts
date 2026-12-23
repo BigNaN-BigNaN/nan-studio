@@ -313,6 +313,7 @@ export interface AssistantNodeSummaryItem {
 }
 
 export interface AssistantGitContext {
+  readonly branchSourceNodeIds?: readonly string[];
   readonly currentBranch?: string;
   readonly planBranch?: string;
   readonly targetBranch?: string;

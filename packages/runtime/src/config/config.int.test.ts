@@ -4,7 +4,11 @@ import { join, resolve } from 'node:path';
 import { asAgentId, asWorkspaceId, BUILTIN_THEMES, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompt-assembler.js';
-import { EMBEDDED_BUILTIN_AGENTS, EMBEDDED_BUILTIN_ASSETS } from '../config/builtin-defaults.js';
+import {
+  EMBEDDED_BUILTIN_AGENTS,
+  EMBEDDED_BUILTIN_ASSETS,
+  upgradeAssistantTree,
+} from '../config/builtin-defaults.js';
 import {
   computeEngineDefaultsMap,
   loadConfigSnapshot,
@@ -69,6 +73,22 @@ describe('config, builtin parity & assets (T2)', () => {
     expect(reader.getAgent('reviewer', nan)?.name).toBe('NaN Updated');
     expect(reader.getAgent('reviewer', farm)?.name).toBe('Farm Reviewer');
     expect(mgr.getSnapshot().activeWorkspaceId).toBe(farm);
+  });
+  it('[WS-A01] upgrades only newly introduced prompt blocks and keeps intentional removals', () => {
+    const base = {
+      id: 'assistant',
+      schemaVersion: 1 as const,
+      baseBuiltinVersion: 5,
+      baseBuiltinIds: ['plan.example', 'plan.flow-policy'],
+      nodes: [{ kind: 'inline' as const, id: 'plan.branch', title: '自定义', text: '自定义分支规则' }],
+    };
+    const upgraded = upgradeAssistantTree(base, new Map());
+    expect(upgraded.nodes[0]).toEqual(base.nodes[0]);
+    const ids = upgraded.nodes.map((n) => n.id);
+    expect(ids).not.toContain('plan.example');
+    expect(ids).not.toContain('plan.flow-policy');
+    expect(ids).toContain('plan.repair');
+    expect(upgradeAssistantTree(upgraded, new Map())).toEqual(upgraded);
   });
   it('keeps embedded builtin studio-guide agent and assets byte-for-byte identical to resources/builtin', () => {
     expect(Object.keys(EMBEDDED_BUILTIN_AGENTS)).toEqual([STUDIO_GUIDE_AGENT_ID]);
@@ -625,7 +645,16 @@ describe('config, builtin parity & assets (T2)', () => {
       schemaVersion: 1,
       id: 'assistant',
       baseBuiltinVersion: 2,
-      nodes: [{ id: 'w.inline', kind: 'inline', title: 'WS Note', text: 'WS_TREE_RULE' }],
+      nodes: [
+        { id: 'w.inline', kind: 'inline', title: 'WS Note', text: 'WS_TREE_RULE' },
+        {
+          id: 'base.case-topology',
+          title: '旧拓扑',
+          kind: 'asset',
+          assetKey: 'orchestrator-case-topology',
+          enabled: false,
+        },
+      ],
     };
     const putWs = mgr.putConfig({
       kind: 'prompt-trees',
@@ -637,6 +666,20 @@ describe('config, builtin parity & assets (T2)', () => {
     expect(putWs.ok).toBe(true);
     const snapWs = mgr.getSnapshot();
     expect(snapWs.promptTreesById.get('assistant')?.layer).toBe('workspace');
+    const upgraded = snapWs.promptTreesById.get('assistant')!;
+    expect(upgraded.config?.nodes.map((n) => n.id)).toEqual(
+      expect.arrayContaining([
+        'w.inline',
+        'plan.branch',
+        'plan.example',
+        'plan.repair',
+        'plan.node-focus',
+        'slot.plan-context',
+      ]),
+    );
+    expect(upgraded.rawJson).not.toContain('plan.branch');
+    expect(upgraded.config?.nodes.filter((n) => n.id === 'plan.branch')).toMatchObject([{ enabled: false }]);
+    expect(upgraded.config?.nodes.some((n) => n.id === 'base.case-topology')).toBe(false);
     expect(snapWs.promptTreesById.get('assistant')?.overridesLayers).toEqual(['global', 'builtin']);
 
     // Delete workspace falls back to global; delete global falls back to builtin

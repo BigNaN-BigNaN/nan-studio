@@ -410,6 +410,14 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       promptAssembler: new SimplePromptAssembler(blobStore),
       credentials: new NoopTurnCredentialIssuer(),
       workspaceOps: {
+        preflightLand: async (req) => ({
+          targetBranch: req.targetBranch ?? 'main',
+          checkedAtMs: 1000,
+          ahead: 1,
+          behind: 0,
+          targetDirty: false,
+          ready: true,
+        }),
         probeTopology: async () => ({
           ok: true as const,
           value: {

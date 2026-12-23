@@ -118,6 +118,12 @@ function collectContributionIds(nodes: readonly PromptContributionNode[], out: S
   }
 }
 
+export function contributionIds(nodes: readonly PromptContributionNode[]): readonly string[] {
+  const ids = new Set<string>();
+  collectContributionIds(nodes, ids);
+  return [...ids];
+}
+
 export function diffMissingBuiltinNodes(
   currentNodes: readonly PromptContributionNode[],
   builtinNodes: readonly PromptContributionNode[],
@@ -303,6 +309,9 @@ export function normalizeAssistantPromptTreeConfig(
     schemaVersion: 1,
     id,
     baseBuiltinVersion,
+    ...(Array.isArray(obj['baseBuiltinIds'])
+      ? { baseBuiltinIds: obj['baseBuiltinIds'].filter((id): id is string => typeof id === 'string') }
+      : {}),
     nodes,
     ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
   };

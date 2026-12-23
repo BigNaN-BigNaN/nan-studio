@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { defineConfig } from 'tsdown';
 
@@ -10,6 +10,13 @@ try {
 } catch {
   gitSha = 'nogit';
 }
+
+const promptDir = 'packages/runtime/resources/builtin/assets/prompts';
+const prompts = Object.fromEntries(
+  readdirSync(promptDir)
+    .filter((f) => f.endsWith('.md'))
+    .map((f) => [f.slice(0, -3), readFileSync(`${promptDir}/${f}`, 'utf8').replace(/\r\n/g, '\n')]),
+);
 
 const shared = {
   format: ['esm'] as const,
@@ -28,6 +35,7 @@ const shared = {
   inputOptions: {
     transform: {
       define: {
+        __NAN_BUILTIN_PROMPTS__: JSON.stringify(JSON.stringify(prompts)),
         __NAN_BUILD_CHANNEL__: JSON.stringify(process.env['NAN_BUILD_CHANNEL'] ?? 'prod'),
         __NAN_BUILD_VERSION__: JSON.stringify(pkg.version),
         __NAN_BUILD_ID__: JSON.stringify(`${pkg.version}-${gitSha}`),

@@ -130,6 +130,7 @@ import {
 import { deliveryBudget } from './delivery.js';
 import { Mailbox } from './mailbox.js';
 import {
+  branchSourceNodeIds,
   buildStructuredUpstreamContext,
   collectUpstreamActiveLockAcquireNodes,
   collectUpstreamBranchLeasesForMerge,
@@ -3312,8 +3313,10 @@ export class AggregateHost {
             checkedAtMs: this.ports.clock.nowMs(),
             ...(firstLease?.branchName ? { sourceBranch: firstLease.branchName } : {}),
             targetBranch: scope.targetBranch,
-            ready: true,
-            alreadyLanded: scope.leases.length === 0,
+            ready: false,
+            blockerMessage: !firstLease
+              ? '没有可合回的活跃来源分支，请检查上游拉出分支节点'
+              : '当前工作区无法执行合回体检',
             ahead: 0,
             behind: 0,
             targetDirty: false,
@@ -3360,12 +3363,10 @@ export class AggregateHost {
           await mb.enqueueSignal({
             type: 'branch_merge.synced',
             planNodeId: eff.planNodeId,
-            nodeStatus: 'completed',
-            mergeStatus: 'merged',
+            nodeStatus: 'failed',
             targetBranch: scope.targetBranch,
             sourceLeaseIds: [],
-            deliverySummary: `无待合回的活跃分支（目标：${scope.targetBranch}）`,
-            mergedAtMs: this.ports.clock.nowMs(),
+            mergeErrorMessage: '来源分支已失效，合回已停止',
           });
           return;
         }
@@ -3745,6 +3746,7 @@ export class AggregateHost {
             ...(n.deliverySummary ? { summary: n.deliverySummary.slice(0, 200) } : {}),
           }));
         const gitContext = {
+          branchSourceNodeIds: branchSourceNodeIds(state, this.getActiveLeasesMap()),
           ...(currentBranch ? { currentBranch } : {}),
           ...(planBranch ? { planBranch } : {}),
           ...(targetBranch ? { targetBranch } : {}),

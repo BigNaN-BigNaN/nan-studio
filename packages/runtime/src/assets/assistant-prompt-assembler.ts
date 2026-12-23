@@ -160,9 +160,7 @@ function buildCompactPlanRoster(configSnapshot: ConfigSnapshot): string {
     });
     compactRosterLines.push(`- 可派活智能体（Agents）：${items.join(' | ')}`);
   } else {
-    compactRosterLines.push(
-      '- 可派活智能体（Agents）：⚠️ 当前工作区尚未配置业务执行智能体（内置 `studio-guide` 仅负责配置与答疑，不承接业务代码分支；请先提醒用户从「新建任务」进入「单聊」，选择『Studio 配置与答疑 (studio-guide)』创建工作区智能体后再拆分支派活）',
-    );
+    compactRosterLines.push('- 可派活智能体（Agents）：⚠️ 当前工作区尚未配置业务执行智能体');
   }
 
   const validFlows = configSnapshot.flows.filter((f) => f.status === 'valid');
@@ -207,13 +205,14 @@ export function buildAssistantRuntimeSlots(
 
   const effectiveRootPath = opts?.cwd ?? targetWs?.rootPath;
 
+  const isolationLine = targetWs ? `\n- 工作区隔离：${targetWs.isolation}` : '';
   if (mode === 'plan_node') {
     const dirLine = effectiveRootPath
       ? `- 工作目录：\`${effectiveRootPath}\``
       : '- 当前作用域：全局（未指定工作目录）';
     const roster = opts?.branchAssist === 'off' ? '' : buildCompactPlanRoster(configSnapshot);
     return {
-      workspaceContext: dirLine,
+      workspaceContext: dirLine + isolationLine,
       roster,
       ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
     };
@@ -224,7 +223,7 @@ export function buildAssistantRuntimeSlots(
       ? `- 目标工作区：**${targetWs.title}**（id: \`${targetWs.id}\`，根目录：\`${effectiveRootPath ?? targetWs.rootPath}\`）`
       : '- 当前作用域：全局（未指定单个工作区）';
     const gitSummaryLine = effectiveRootPath ? readWorkspaceGitSummary(effectiveRootPath) : null;
-    const wsLine = gitSummaryLine ? `${wsBaseLine}\n${gitSummaryLine}` : wsBaseLine;
+    const wsLine = wsBaseLine + isolationLine + (gitSummaryLine ? `\n${gitSummaryLine}` : '');
 
     if (opts?.branchAssist === 'off') {
       return {
@@ -433,7 +432,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       }
       if (n.mergeStatus && n.mergeStatus !== 'idle') {
         const conflictHint =
-          n.mergeStatus === 'conflict' ? '（串行合入父规划分支时发生冲突，worktree 已保留，请协助排查）' : '';
+          n.mergeStatus === 'conflict' ? '（串行合入父规划分支时发生冲突，worktree 已保留）' : '';
         nodeLines.push(`- 自动合入规划分支状态：\`${n.mergeStatus}\`${conflictHint}`);
       }
       if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
@@ -441,23 +440,14 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       }
       slots['anchorNode'] =
         `当前用户锚定节点：${n.title} (id=${n.id}, kind=${n.kind}, status=${n.draft ? 'draft' : n.status})。`;
-      if (n.kind === 'planner') {
-        nodeLines.push(
-          `- 会话类型：规划任务节点（请围绕上述目标直接分析需求，并在需要拆分子任务或分支时输出单个合法 JSON 提案，将草稿节点挂在当前锚点 \`${n.id}\` 下游）`,
-        );
-      }
-      if (settings.branchAssist === 'off') {
-        nodeLines.push(
-          '- 锚点向下追加约束：当前 `branchAssist=off`，禁止输出 `propose_branch` / `propose_join` / `arm_wait`，仅可通过 `reply` 或 `request_human` 进行只读分析与建议。',
-        );
-      } else {
-        nodeLines.push(
-          `- 锚点向下追加约束：仅允许从当前锚点 \`${n.id}\` 往下追加（\`propose_branch\` / \`propose_join\` / \`arm_wait\` / \`reply\` / \`request_human\`）；\`propose_branch.parentNodeId\` 仅可省略或填 \`${n.id}\` / 本轮下游 \`tempId\`，\`propose_join.dependsOn\` 仅限 \`${n.id}\` 与本轮新建 \`tempId\`；严禁改删既有节点或挂载到其他分支。`,
-        );
-      }
+      if (n.kind === 'planner') nodeLines.push('- 会话类型：规划任务节点');
     }
     if (input.gitContext) {
       const gc = input.gitContext;
+      if (gc.branchSourceNodeIds && input.anchorNode)
+        nodeLines.push(
+          `- 锚点有上游分支来源：${gc.branchSourceNodeIds.includes(input.anchorNode.id) ? '是' : '否'}`,
+        );
       if (gc.currentBranch) nodeLines.push(`- 当前工作区分支：\`${gc.currentBranch}\``);
       if (gc.planBranch) nodeLines.push(`- 所属规划分支：\`${gc.planBranch}\``);
       if (gc.targetBranch) nodeLines.push(`- 目标主线分支：\`${gc.targetBranch}\``);
@@ -492,7 +482,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     planLines.push(`- 执行策略：${buildPlanExecutionPolicyLine(settings)}`);
 
     if (settings.requiredLocks.length > 0) {
-      slots['requiredLocks'] = `以下资源锁必须在相关分支目标中显式协调：${settings.requiredLocks.join(', ')}`;
+      slots['requiredLocks'] = `已声明的资源锁：${settings.requiredLocks.join(', ')}`;
     }
 
     const nonRootNodes = (input.nodesSummary ?? []).filter((n) => n.kind !== 'root');
@@ -520,6 +510,8 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     if (input.gitContext) {
       const gc = input.gitContext;
       const parts: string[] = [];
+      if (gc.branchSourceNodeIds?.length)
+        parts.push(`有上游分支来源的节点：${gc.branchSourceNodeIds.join('、')}`);
       if (gc.planBranch) parts.push(`规划分支=\`${gc.planBranch}\``);
       if (gc.targetBranch) parts.push(`目标分支=\`${gc.targetBranch}\``);
       if (gc.ahead !== undefined || gc.behind !== undefined) {
@@ -845,10 +837,12 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
     }
 
     if (node.kind === 'persona') {
+      const personaAsset = opts.configSnapshot.assetsByKind.prompts.get('orchestrator-persona');
       const rawPersona =
         opts.assistantPersona?.trim() ||
         opts.configSnapshot.settings.assistant?.persona?.trim() ||
         opts.orchestrator?.persona.trim() ||
+        personaAsset?.content.trim() ||
         DEFAULT_ASSISTANT_PERSONA;
       const expanded = expandBlockText(
         rawPersona,
@@ -872,7 +866,7 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
       const text = headingFor(node, depth, expanded);
       const layer = opts.configSnapshot.settings.assistant?.persona?.trim()
         ? 'global'
-        : (opts.orchestrator?.layer ?? 'builtin');
+        : (opts.orchestrator?.layer ?? personaAsset?.layer ?? 'builtin');
       trace.push({
         id: node.id,
         title: node.title,

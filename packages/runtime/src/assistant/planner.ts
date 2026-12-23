@@ -602,6 +602,74 @@ function validateStepFields(
   }
 }
 
+// Only enforce explicit requests on a proposed topology. Discussion and clarification stay free-form.
+export function checkBranchPlan(
+  steps: readonly AssistantStep[],
+  ctx: Pick<AssistantContext, 'prompt' | 'gitContext' | 'anchorNode'>,
+  isolation?: string,
+): ProposalValidationIssue[] {
+  const upstream = ctx.gitContext?.branchSourceNodeIds;
+  const inherited = new Set(upstream);
+  const fresh = new Set<string>();
+  const request = ctx.prompt
+    .split(/[，。；,;\n]/)
+    .filter(
+      (part) => !/(?:不要|无需|不用|禁止|别再|别拉|不必|不需要|不再|不想|不拉|不合|不新建|不创建)/.test(part),
+    )
+    .join('，');
+  const forkRequested =
+    /(?:拉出?|新建|创建|切出|开)(?:一?个|一条)?(?:新|独立|功能|开发|工作|特性|临时|代码|Git|\s)*分支|(?:create|cut) (?:a )?new branch/i.test(
+      request,
+    );
+  const mergeRequested = /合回|合入|合并回|merge back/i.test(request);
+  const work = steps.some((step) => step.kind === 'propose_branch');
+  let hasNewWork = false;
+  let mergedNewWork = false;
+  const changes = new Set<string>();
+  const issues: ProposalValidationIssue[] = [];
+  for (const [stepIndex, step] of steps.entries()) {
+    const fork = step.kind === 'propose_branch_fork';
+    const merge = step.kind === 'propose_branch_merge';
+    if ((fork || merge) && isolation && isolation !== 'worktree') {
+      return [
+        {
+          stepIndex,
+          field: 'kind',
+          reason: '当前工作区未开启 Git 独立工作树，请前往工作区设置开启后再规划分支',
+        },
+      ];
+    }
+    const parent =
+      ('parentNodeId' in step ? step.parentNodeId?.trim() : undefined) ?? ctx.anchorNode?.id ?? '';
+    if (merge) {
+      const missing = step.dependsOn.filter((id) => !inherited.has(id.trim()));
+      if (upstream && missing.length)
+        issues.push({
+          stepIndex,
+          field: 'dependsOn',
+          reason: `合回依赖缺少来源分支：${missing.join('、')}`,
+        });
+      if (step.dependsOn.some((id) => changes.has(id.trim()))) mergedNewWork = true;
+      continue;
+    }
+    const onFresh = fresh.has(parent);
+    if (step.kind === 'propose_branch' && onFresh) hasNewWork = true;
+    if (!('tempId' in step) || !step.tempId) continue;
+    const id = step.tempId.trim();
+    if (fork || inherited.has(parent)) inherited.add(id);
+    if (fork || onFresh) fresh.add(id);
+    if (!fork && (changes.has(parent) || (step.kind === 'propose_branch' && onFresh))) changes.add(id);
+  }
+  if (work && forkRequested && !hasNewWork)
+    issues.push({
+      field: 'parentNodeId',
+      reason: '用户明确要求新建分支，开发任务必须挂在本轮拉出分支节点下游',
+    });
+  else if (work && forkRequested && mergeRequested && !mergedNewWork)
+    issues.push({ field: 'dependsOn', reason: '用户要求开发后合回，缺少依赖新分支开发结果的合回步骤' });
+  return issues;
+}
+
 export interface ProposalAnalyzeOptions {
   readonly branchAssist?: AssistMode;
   readonly joinAssist?: AssistMode;
@@ -1412,7 +1480,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         }
       }
 
-      const analysis = analyzePlanProposal(outcome.finalText, {
+      let analysis = analyzePlanProposal(outcome.finalText, {
         templates: env.templates,
         env,
         scope: ctx.scope,
@@ -1426,6 +1494,15 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         isRetry: attempt > 0,
       });
 
+      if (analysis.kind === 'valid_proposal') {
+        const wsId = ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : snap.activeWorkspaceId;
+        const issues = checkBranchPlan(
+          analysis.proposal.steps,
+          ctx,
+          wsId ? snap.workspacesById.get(wsId)?.isolation : undefined,
+        );
+        if (issues.length) analysis = buildFailureProposal(outcome.finalText, issues);
+      }
       if (analysis.kind === 'plain_reply' || analysis.kind === 'valid_proposal') {
         return ok(analysis.proposal);
       }
@@ -1463,7 +1540,6 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       prompt =
         originalPrompt +
         `\n上次规划校验失败：${analysis.validationError}。` +
-        '请严格修复上述错误并重新输出完整的单个 JSON 提案（步骤用 kind 禁 action，合回/汇合用 dependsOn 禁 sourceNodeId，nodeKind 为 work/run，agentId/flowId 按名册四选一且禁用 studio-guide/__assistant__）。' +
         `上次输出：${outcome.finalText.slice(0, 12000)}`;
     }
   }

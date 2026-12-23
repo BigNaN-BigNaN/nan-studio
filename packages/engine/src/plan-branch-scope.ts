@@ -208,6 +208,35 @@ export function collectUpstreamBranchLeasesForMerge(
   };
 }
 
+/** A draft fork is a future source. A released fork or a merge ends the lineage. */
+export function branchSourceNodeIds(
+  plan: PlanState,
+  leases: ReadonlyMap<LeaseId, LeaseState>,
+): readonly PlanNodeId[] {
+  const sources = new Set<PlanNodeId>();
+  const boundaries = new Set<PlanNodeId>();
+  for (const node of plan.nodes) {
+    if (node.kind === 'branch_merge') boundaries.add(node.id);
+    if (node.kind !== 'branch_fork') continue;
+    boundaries.add(node.id);
+    if (
+      node.leaseId
+        ? getActiveBranchFromLease(leases.get(node.leaseId))
+        : node.draft || node.status === 'pending' || node.status === 'running'
+    )
+      sources.add(node.id);
+  }
+  const children = new Map<PlanNodeId, PlanNodeId[]>();
+  for (const edge of plan.edges) {
+    if (boundaries.has(edge.to)) continue;
+    const list = children.get(edge.from) ?? [];
+    list.push(edge.to);
+    children.set(edge.from, list);
+  }
+  for (const id of sources) for (const child of children.get(id) ?? []) sources.add(child);
+  return [...sources];
+}
+
 export function upstreamIds(plan: PlanState, target: PlanNodeId) {
   return new Set([
     ...plan.edges.filter((edge) => !edge.draft && edge.to === target).map((edge) => edge.from),

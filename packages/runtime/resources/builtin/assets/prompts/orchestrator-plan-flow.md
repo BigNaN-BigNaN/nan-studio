@@ -17,5 +17,5 @@ kind: prompt
 ```json
 {"summary":"统一适配并验收","steps":[{"kind":"propose_branch","nodeKind":"work","tempId":"w","title":"四引擎与界面联调","goal":"四引擎配置可通过界面统一管理","inlineFlow":{"schemaVersion":1,"profile":"lite","id":"integration","name":"联调验收","nodes":[{"id":"s","name":"开始","kind":"start"},{"id":"core","kind":"task","name":"四引擎适配","executor":{"kind":"agent","agentRef":"核心开发","prompt":{"template":"统一四引擎接口，完成 {{work.goal}} 的核心改动和测试"}}},{"id":"web","kind":"task","name":"界面开发","contextFrom":["core"],"executor":{"kind":"agent","agentRef":"界面开发","prompt":{"template":"依据 {{inputs.core.summary}} 完成 {{work.goal}} 的界面接入"}}},{"id":"qa","kind":"task","name":"联合验收","contextFrom":["web"],"executor":{"kind":"agent","agentRef":"验收智能体","prompt":{"template":"依据 {{inputs.web.summary}} 验收 {{work.goal}}"}}},{"id":"e","kind":"end","name":"完成"}],"edges":[{"from":"s","to":"core"},{"from":"core","to":"web"},{"from":"web","to":"qa"},{"from":"qa","to":"e"}]}}]}
 ```
-支持 gate、fork、join，条件分支与有界回退用 blueprint。仅需合回时追加 {"kind":"propose_branch_merge","dependsOn":["w"],"targetBranch":"用户指定的目标"}，不用 sourceNodeId。下游任务用 parentNodeId 引用本批上游 tempId，遵守锚点权限。
+支持 gate、fork、join，条件分支与有界回退用 blueprint。已有有效来源时才可追加合回步骤。下游任务用 parentNodeId 引用本批上游 tempId，遵守锚点权限。
 输出前逐个检查工作节点。凡是同一交付内能通过内部步骤完成的协作，合并到一个工作节点再输出。

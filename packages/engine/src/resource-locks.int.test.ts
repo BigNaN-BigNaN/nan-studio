@@ -326,6 +326,36 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
     expect(forkNode.kind === 'branch_fork' ? forkNode.errorMessage : '').toContain('未开启 Git 独立工作树');
   });
 
+  it('[PLAN-C05] blocks a merge without a live source', async () => {
+    const { engine, wsId } = createLockTestEngine({ resourceLocksEnabled: false, isolation: 'worktree' });
+    const planId = asPlanId('missing-source');
+    await engine.host.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: 'merge',
+      goal: 'merge',
+    });
+    const root = engine.host.getPlan(planId)!.nodes.find((n) => n.kind === 'root')!;
+    await engine.host.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeIds: [root.id],
+      kind: 'branch_merge',
+      title: 'merge',
+      targetBranch: 'main',
+      requiresApproval: true,
+      draft: false,
+    });
+    const merge = () => engine.host.getPlan(planId)?.nodes.find((n) => n.kind === 'branch_merge');
+    await waitFor(() => Boolean(merge()?.preflight));
+    expect(merge()?.preflight).toMatchObject({
+      ready: false,
+      blockerMessage: expect.stringContaining('来源分支'),
+    });
+    expect(merge()?.preflight?.alreadyLanded).not.toBe(true);
+  });
+
   it('[WS-R04] shares global lock quota across distinct workspaces', async () => {
     const { engine, wsId, wsId2 } = createLockTestEngine({
       resourceLocksEnabled: true,

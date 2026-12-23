@@ -149,6 +149,8 @@ export interface AssistantPromptTreeConfig {
   readonly schemaVersion: 1;
   readonly id: string;
   readonly baseBuiltinVersion: number;
+  /** Defaults known at save time, including deliberately removed blocks. */
+  readonly baseBuiltinIds?: readonly string[];
   readonly nodes: readonly PromptContributionNode[];
   readonly updatedAtMs?: number;
 }

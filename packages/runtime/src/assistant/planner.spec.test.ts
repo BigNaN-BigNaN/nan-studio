@@ -20,7 +20,13 @@ import { describe, expect, it } from 'vitest';
 import { EMBEDDED_BUILTIN_ASSETS } from '../config/builtin-defaults.js';
 import type { ConfigSnapshot } from '../config/loader.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
-import { analyzePlanProposal, checkProposal, DefaultAssistantPlanner, parsePlanProposal } from './planner.js';
+import {
+  analyzePlanProposal,
+  checkBranchPlan,
+  checkProposal,
+  DefaultAssistantPlanner,
+  parsePlanProposal,
+} from './planner.js';
 
 function makeOrchestratorAgent(): AgentConfig {
   return {
@@ -94,6 +100,31 @@ function makeSnapshot(): ConfigSnapshot {
     diagnostics: [],
   };
 }
+
+it('[PLAN-C02] [PLAN-C05] checks actual branch ancestry, explicit new work and requested landing', () => {
+  const ctx = {
+    prompt: '先基于main拉个分支，处理完需求后再合入main',
+    gitContext: { branchSourceNodeIds: ['existing'] },
+  };
+  const check = (steps: unknown[], prompt = ctx.prompt, mode = 'worktree') =>
+    checkBranchPlan(steps as Parameters<typeof checkBranchPlan>[0], { ...ctx, prompt }, mode);
+  const fork = { kind: 'propose_branch_fork', tempId: 'f' };
+  const work = { kind: 'propose_branch', tempId: 'w', parentNodeId: 'f' };
+  const merge = { kind: 'propose_branch_merge', dependsOn: ['w'] };
+  expect(check([fork, work, merge])).toEqual([]);
+  expect(check([fork, work])).toMatchObject([{ field: 'dependsOn' }]);
+  expect(check([fork, work], '拉个分支开发，不要合回')).toEqual([]);
+  expect(check([fork, work, merge], ctx.prompt, 'serial')).toMatchObject([{ field: 'kind' }]);
+  expect(check([{ ...work, parentNodeId: 'existing' }, merge], '在当前分支继续开发并合回')).toEqual([]);
+  expect(check([{ ...merge, dependsOn: ['existing'] }], '合回当前分支')).toEqual([]);
+  expect(check([fork, { ...work, parentNodeId: 'existing' }, merge])).toMatchObject([
+    { field: 'parentNodeId' },
+  ]);
+  expect(check([fork, work, { ...merge, dependsOn: ['w', 'other'] }])).toMatchObject([
+    { field: 'dependsOn' },
+  ]);
+  expect(check([{ ...work, parentNodeId: 'other' }], '不需要拉分支，只分析')).toEqual([]);
+});
 
 describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
   it('[PLAN-C02] parses valid fenced JSON atomically, rejects invalid/disabled steps without partial leakage, and handles plain replies', () => {
@@ -1534,10 +1565,12 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
       JSON.stringify({
         summary: 'Root repaired',
         steps: [
+          { kind: 'propose_branch_fork', tempId: 'rootFork' },
           {
             action: 'propose_branch',
             tempId: 'b1',
             title: 'Root Work',
+            parentNodeId: 'rootFork',
             goal: 'Do root work',
             nodeKind: 'work',
             agentId: 'core-dev',
@@ -1547,12 +1580,27 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
       }),
       // Detached planner node: unambiguous action + sourceNodeId -> creates draft children under detached planner node
       JSON.stringify({
+        summary: 'Missing fork',
+        steps: [
+          {
+            kind: 'propose_branch',
+            tempId: 'wrong',
+            title: 'Missing fork',
+            goal: 'Missing fork',
+            agentId: 'core-dev',
+          },
+          { kind: 'propose_branch_merge', dependsOn: ['wrong'] },
+        ],
+      }),
+      JSON.stringify({
         summary: 'Detached planner split',
         steps: [
+          { kind: 'propose_branch_fork', tempId: 'newFork' },
           {
             action: 'propose_branch',
             tempId: 'd1',
             title: 'Detached Child',
+            parentNodeId: 'newFork',
             goal: 'Run detached child',
             nodeKind: 'run',
             agentId: 'core-dev',
@@ -1664,7 +1712,7 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
       detached: true,
       kind: 'planner',
       title: '规划任务',
-      goal: '独立节点拆分并合回',
+      goal: '先基于main拉个分支，处理完需求后再合入main',
       draft: false,
     });
     for (let i = 0; i < 40; i++) {
@@ -1679,10 +1727,17 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
       const detachedChild = afterDetached.value.nodes.find((n) => n.title === 'Detached Child')!;
       expect(plannerNode.status).toBe('completed');
       expect(detachedChild.draft).toBe(true);
+      expect(afterDetached.value.nodes.some((n) => n.title === 'Missing fork')).toBe(false);
+      const fork = afterDetached.value.nodes.find(
+        (n) =>
+          n.kind === 'branch_fork' &&
+          afterDetached.value.edges.some((e) => e.from === plannerNode.id && e.to === n.id),
+      )!;
+      expect(fork.draft).toBe(true);
       expect(detachedChild.kind).toBe('run');
-      expect(
-        afterDetached.value.edges.some((e) => e.from === plannerNode.id && e.to === detachedChild.id),
-      ).toBe(true);
+      expect(afterDetached.value.edges.some((e) => e.from === fork.id && e.to === detachedChild.id)).toBe(
+        true,
+      );
 
       // 3. Ordinary work node (plan_node) repairs unambiguous action/sourceNodeId and rejects out-of-subtree parent
       scriptedResponses.push(

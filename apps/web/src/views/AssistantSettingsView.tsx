@@ -9,6 +9,7 @@ import type {
 import {
   ASSISTANT_AGENT_ID,
   appendContributionNode,
+  contributionIds,
   diffMissingBuiltinNodes,
   findContributionNode,
   moveContributionNodeSibling,
@@ -164,6 +165,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
   );
 
   const builtinNodes = builtinTreeEntry?.config?.nodes ?? [];
+  const builtinNode = selectedNode && findContributionNode(builtinNodes, selectedNode.id);
   const missingBuiltins = useMemo(
     () => diffMissingBuiltinNodes(draftNodes, builtinNodes),
     [draftNodes, builtinNodes],
@@ -251,6 +253,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
         schemaVersion: 1,
         id: 'assistant',
         baseBuiltinVersion: builtinTreeEntry?.config?.baseBuiltinVersion ?? 3,
+        baseBuiltinIds: contributionIds(builtinNodes),
         nodes: draftNodes,
         updatedAtMs: Date.now(),
       };
@@ -542,7 +545,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
       <div className="card col" style={{ gap: 12 }} data-testid="assistant-blocks-section">
         <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 15 }}>提示词拼接积木（Prompt Assembly Blocks）</strong>
+            <strong style={{ fontSize: 15 }}>助理提示词与拼装规则</strong>
             <span className="pill">
               当前生效层：{effectiveTreeEntry ? LAYER_SHORT[effectiveTreeEntry.layer] : '内置'}
             </span>
@@ -597,6 +600,44 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
         </div>
 
         {/* Missing Builtin Blocks Banner */}
+        {layerOverrideEntry?.config &&
+          builtinTreeEntry?.config &&
+          layerOverrideEntry.config.baseBuiltinVersion < builtinTreeEntry.config.baseBuiltinVersion && (
+            <div className="pill ask">
+              已自动补充新版规则，保留原有修改。保存前不会改写配置文件。失效的引用请在下方更换或移除。
+            </div>
+          )}
+        {selectedNode && builtinNode && selectedNode.kind !== 'group' && (
+          <details key={selectedNode.id}>
+            <summary>对比所选规则与内置版本</summary>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              {[
+                { title: '当前设置', item: selectedNode, assets: config?.assets },
+                { title: '内置设置', item: builtinNode, assets: config?.assetLayers?.builtin },
+              ].map(({ title, item, assets }) => (
+                <div key={title} style={{ minWidth: 0 }}>
+                  <strong>
+                    {title} · {item.title}（{item.enabled === false ? '停用' : '启用'}）
+                  </strong>
+                  <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                    {item.kind === 'asset'
+                      ? (assets?.find((a) => a.kind === 'prompts' && a.id === item.assetKey)?.content ??
+                        '引用的提示词已失效')
+                      : JSON.stringify(item, null, 2)}
+                  </pre>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                mutateNodes(updateContributionNode(draftNodes, selectedNode.id, () => builtinNode))
+              }
+            >
+              采用内置积木设置（正文覆盖请在资产编辑区恢复）
+            </button>
+          </details>
+        )}
         {missingBuiltins.length > 0 && (
           <div
             className="notice-banner ask row"

@@ -67,7 +67,11 @@ import {
   validateWorkspaceLocksConfig,
 } from '@nan-studio/protocol';
 import { defaultPortFor } from '../channels/home.js';
-import { getDefaultAssistantPromptTreeConfig, loadBuiltinFiles } from './builtin-defaults.js';
+import {
+  getDefaultAssistantPromptTreeConfig,
+  loadBuiltinFiles,
+  upgradeAssistantTree,
+} from './builtin-defaults.js';
 import { parseMarkdownFrontmatter } from './frontmatter.js';
 import { migrateConfigInMemory } from './migrate/index.js';
 
@@ -2346,6 +2350,11 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
   if (activeWs) {
     const wsConfigDir = resolveWorkspaceConfigDir(opts.homeDir, activeWs);
     scanPromptTreesLayer(join(wsConfigDir, 'prompt-trees'), 'workspace', workspacePromptTreesMap, diags);
+  }
+  for (const layer of [globalPromptTreesMap, workspacePromptTreesMap]) {
+    const entry = layer.get('assistant');
+    if (entry?.config)
+      layer.set('assistant', { ...entry, config: upgradeAssistantTree(entry.config, assetsByKind.prompts) });
   }
   const promptTreesMap = new Map<string, PromptTreeCatalogEntry>();
   for (const entry of builtinPromptTreesMap.values()) {
