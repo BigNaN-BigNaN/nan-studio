@@ -5,6 +5,7 @@ import type {
   LockBucketId,
   NodeId,
   PlanId,
+  PlanNodeId,
   RequestId,
   RunId,
   TurnId,
@@ -126,7 +127,13 @@ export interface EngineStatus {
 export type RunOrigin =
   | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId }
   | { readonly kind: 'lease'; readonly leaseId: LeaseId; readonly agentId?: AgentId }
-  | { readonly kind: 'chat'; readonly agentId: AgentId; readonly workspaceId: WorkspaceId }
+  | {
+      readonly kind: 'chat';
+      readonly agentId: AgentId;
+      readonly workspaceId: WorkspaceId;
+      readonly planId?: PlanId;
+      readonly planNodeId?: PlanNodeId;
+    }
   | { readonly kind: 'assistant'; readonly planId: PlanId; readonly agentId: AgentId };
 
 export interface RunConfig {
@@ -199,7 +206,7 @@ export interface AggregatedTokenUsage {
 export type TurnOrigin =
   | { readonly kind: 'work'; readonly workId: WorkId; readonly nodeId: NodeId; readonly attempt: number }
   | { readonly kind: 'lease'; readonly leaseId: LeaseId; readonly agentId?: AgentId }
-  | { readonly kind: 'chat' }
+  | { readonly kind: 'chat'; readonly planId?: PlanId; readonly planNodeId?: PlanNodeId }
   | { readonly kind: 'assistant'; readonly planId: PlanId };
 
 export interface TurnRecord {
@@ -275,6 +282,8 @@ export interface RunSummary {
   readonly pinnedAtMs?: number;
   readonly tags?: readonly string[];
   readonly origin: RunOrigin;
+  readonly planId?: PlanId;
+  readonly planNodeId?: PlanNodeId;
   readonly status: RunStatus;
   readonly engine: EngineId;
   readonly model?: string;
@@ -285,6 +294,22 @@ export interface RunSummary {
   readonly activeDurationMs?: number;
   readonly timing?: ActiveTimingState;
   readonly usage?: AggregatedTokenUsage;
+}
+
+/** Resolve the owning PlanId of a Run from summary projection or embedded origin metadata. */
+export function getRunPlanId(run: {
+  readonly origin: RunOrigin;
+  readonly planId?: PlanId;
+}): PlanId | undefined {
+  if (run.planId !== undefined) return run.planId;
+  if (run.origin.kind === 'assistant') return run.origin.planId;
+  if (run.origin.kind === 'chat') return run.origin.planId;
+  return undefined;
+}
+
+/** True only for standalone user chats not owned by any Plan. */
+export function isStandaloneChatRun(run: { readonly origin: RunOrigin; readonly planId?: PlanId }): boolean {
+  return run.origin.kind === 'chat' && getRunPlanId(run) === undefined;
 }
 
 export type InboxItem =

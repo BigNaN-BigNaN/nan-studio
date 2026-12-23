@@ -27,6 +27,8 @@ import {
   collectUnifiedTags,
   DEFAULT_SIDEBAR_PREFS,
   filterTasksByTag,
+  resolveChatSelection,
+  shouldApplyRunDetailResponse,
 } from './taskSidebarModel.js';
 
 describe('taskSidebarModel', () => {
@@ -859,5 +861,219 @@ describe('taskSidebarModel', () => {
       extraPlanRunIds,
     });
     expect(items.map((i) => i.id)).toEqual([standaloneRunId]);
+  });
+
+  it('[WEB-N02] [PLAN-C01] hides plan-owned chat runs even without extraPlanRunIds and aggregates their permissions onto the owning Plan', () => {
+    const ownedPlanId = asPlanId('plan-owned');
+    const summaryLinkedRunId = asRunId('run-plan-summary');
+    const originLinkedRunId = asRunId('run-plan-origin');
+    const standaloneRunId = asRunId('run-standalone-2');
+
+    const plans: readonly PlanSummary[] = [
+      {
+        id: ownedPlanId,
+        title: '归属规划',
+        status: 'active',
+        workspaceId: ws1.id,
+        canvasIsolation: 'parallel',
+        nodeCount: 2,
+        draftCount: 0,
+        pendingAttentionCount: 0,
+        lastSeq: 1,
+        updatedAtMs: 3000,
+      },
+    ];
+
+    const runs: readonly RunSummary[] = [
+      {
+        id: summaryLinkedRunId,
+        origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        planId: ownedPlanId,
+        planNodeId: asPlanNodeId('n_chat_1'),
+        engine: 'native',
+        title: '规划内对话（summary）',
+        status: 'awaiting_permission',
+        turnCount: 1,
+        lastSeq: 2,
+        updatedAtMs: 3500,
+      },
+      {
+        id: originLinkedRunId,
+        origin: {
+          kind: 'chat',
+          agentId: asAgentId('developer'),
+          workspaceId: ws1.id,
+          planId: ownedPlanId,
+          planNodeId: asPlanNodeId('n_chat_2'),
+        },
+        engine: 'native',
+        title: '规划内对话（origin）',
+        status: 'running',
+        turnCount: 1,
+        lastSeq: 2,
+        updatedAtMs: 3400,
+      },
+      {
+        id: standaloneRunId,
+        origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        engine: 'native',
+        title: '独立单聊',
+        status: 'idle',
+        turnCount: 1,
+        lastSeq: 2,
+        updatedAtMs: 3300,
+      },
+    ];
+
+    const inbox: readonly InboxItem[] = [
+      {
+        kind: 'permission',
+        id: 'perm-plan-chat',
+        runId: summaryLinkedRunId,
+        turnId: asTurnId('t-1'),
+        requestId: asRequestId('req-1'),
+        tool: 'bash',
+        category: 'shell',
+        summary: 'Run command',
+        createdAtMs: 3500,
+      },
+    ];
+
+    const items = buildUnifiedTaskItems({
+      plans,
+      works: [],
+      runs,
+      inbox,
+      leases: [],
+    });
+
+    expect(items.map((i) => i.id)).toEqual([ownedPlanId, standaloneRunId]);
+    const planItem = items.find((i) => i.id === ownedPlanId);
+    expect(planItem?.bucket).toBe('waiting');
+    expect(planItem?.attentionCount).toBe(1);
+    expect(planItem?.attentionText).toContain('1 项授权待确认');
+  });
+
+  it('[WEB-N02] redirects plan-owned run deep links to owning Plan and falls back only to standalone chats', () => {
+    const ownedPlanId = asPlanId('plan-deeplink');
+    const planChatRunId = asRunId('run-plan-deeplink');
+    const standaloneRunId = asRunId('run-standalone-deeplink');
+    const workRunId = asRunId('run-work-deeplink');
+
+    const runs: readonly RunSummary[] = [
+      {
+        id: planChatRunId,
+        origin: {
+          kind: 'chat',
+          agentId: asAgentId('developer'),
+          workspaceId: ws1.id,
+          planId: ownedPlanId,
+        },
+        planId: ownedPlanId,
+        engine: 'native',
+        title: '规划内对话',
+        status: 'idle',
+        turnCount: 1,
+        lastSeq: 1,
+        updatedAtMs: 5000,
+      },
+      {
+        id: workRunId,
+        origin: { kind: 'work', workId: asWorkId('work-1'), nodeId: asNodeId('n1') },
+        engine: 'native',
+        title: '工作执行',
+        status: 'running',
+        turnCount: 1,
+        lastSeq: 1,
+        updatedAtMs: 4500,
+      },
+      {
+        id: standaloneRunId,
+        origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        engine: 'native',
+        title: '独立单聊',
+        status: 'idle',
+        turnCount: 1,
+        lastSeq: 1,
+        updatedAtMs: 4000,
+      },
+    ];
+
+    expect(resolveChatSelection(runs, planChatRunId)).toEqual({
+      kind: 'redirect-plan',
+      planId: ownedPlanId,
+      fallbackRunId: standaloneRunId,
+    });
+    expect(resolveChatSelection(runs, workRunId)).toEqual({
+      kind: 'fallback-chat',
+      runId: standaloneRunId,
+    });
+    expect(resolveChatSelection(runs, standaloneRunId)).toEqual({
+      kind: 'keep-chat',
+      runId: standaloneRunId,
+    });
+    expect(resolveChatSelection(runs, asRunId('missing-run'))).toEqual({
+      kind: 'fallback-chat',
+      runId: standaloneRunId,
+    });
+  });
+
+  it('[WEB-N02] rejects stale, mismatched, or plan-owned async RunState detail responses', () => {
+    const standaloneRunId = asRunId('run-standalone-detail');
+    const otherRunId = asRunId('run-other-detail');
+    const planOwnedRunId = asRunId('run-plan-detail');
+
+    expect(
+      shouldApplyRunDetailResponse({
+        seq: 1,
+        currentSeq: 2,
+        targetRunId: standaloneRunId,
+        fetchedRun: {
+          id: standaloneRunId,
+          origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldApplyRunDetailResponse({
+        seq: 2,
+        currentSeq: 2,
+        targetRunId: standaloneRunId,
+        fetchedRun: {
+          id: otherRunId,
+          origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldApplyRunDetailResponse({
+        seq: 2,
+        currentSeq: 2,
+        targetRunId: planOwnedRunId,
+        fetchedRun: {
+          id: planOwnedRunId,
+          origin: {
+            kind: 'chat',
+            agentId: asAgentId('developer'),
+            workspaceId: ws1.id,
+            planId: asPlanId('plan-1'),
+          },
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldApplyRunDetailResponse({
+        seq: 2,
+        currentSeq: 2,
+        targetRunId: standaloneRunId,
+        fetchedRun: {
+          id: standaloneRunId,
+          origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: ws1.id },
+        },
+      }),
+    ).toBe(true);
   });
 });

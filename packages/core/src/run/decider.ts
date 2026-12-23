@@ -6,6 +6,8 @@ import type {
   LogRef,
   PermissionPolicy,
   PermissionRequest,
+  PlanId,
+  PlanNodeId,
   RequestId,
   Result,
   RunCommand,
@@ -80,6 +82,8 @@ export interface PreprocessedRunCreate {
   readonly engine?: RunConfig['engine'];
   readonly model?: string;
   readonly permission?: PermissionPolicy;
+  readonly planId?: PlanId;
+  readonly planNodeId?: PlanNodeId;
   readonly openConfig: RunConfig;
 }
 
@@ -254,7 +258,13 @@ export const runDecider: Decider<
               payload: {
                 runId,
                 title: cmd.title ?? `Chat (${cmd.agentId})`,
-                origin: { kind: 'chat', agentId: cmd.agentId, workspaceId: cmd.workspaceId },
+                origin: {
+                  kind: 'chat',
+                  agentId: cmd.agentId,
+                  workspaceId: cmd.workspaceId,
+                  ...(cmd.planId !== undefined ? { planId: cmd.planId } : {}),
+                  ...(cmd.planNodeId !== undefined ? { planNodeId: cmd.planNodeId } : {}),
+                },
                 config: openConfig,
               },
             },
@@ -283,6 +293,14 @@ export const runDecider: Decider<
             size: cmd.text.length,
             mime: 'text/plain',
           };
+          const defaultTurnOrigin: TurnOrigin =
+            state.origin.kind === 'chat' && state.origin.planId !== undefined
+              ? {
+                  kind: 'chat',
+                  planId: state.origin.planId,
+                  ...(state.origin.planNodeId !== undefined ? { planNodeId: state.origin.planNodeId } : {}),
+                }
+              : { kind: 'chat' };
           return ok([
             makeEnv(
               state.id,
@@ -292,7 +310,7 @@ export const runDecider: Decider<
                 payload: {
                   turnId,
                   index: state.turns.length + 1,
-                  origin: pre.turnOrigin ?? { kind: 'chat' },
+                  origin: pre.turnOrigin ?? defaultTurnOrigin,
                   session,
                   model: pre.model ?? 'default',
                   permission: pre.permission ?? { mode: 'read_only' },

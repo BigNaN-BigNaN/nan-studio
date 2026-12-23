@@ -27,7 +27,14 @@ import type {
   WorkSummary,
   WorkspaceId,
 } from '@nan-studio/protocol';
-import { asPlanId, asRunId, asWorkId, asWorkspaceId, resolveActiveTheme } from '@nan-studio/protocol';
+import {
+  asPlanId,
+  asRunId,
+  asWorkId,
+  asWorkspaceId,
+  isStandaloneChatRun,
+  resolveActiveTheme,
+} from '@nan-studio/protocol';
 import {
   createContext,
   type ReactNode,
@@ -43,7 +50,11 @@ import {
   runProgressiveSnapshot,
   syncThemeFromConfig,
 } from './snapshotSync.js';
-import { buildStatusGroupedSidebar, buildUnifiedTaskItems } from './taskSidebarModel.js';
+import {
+  buildStatusGroupedSidebar,
+  buildUnifiedTaskItems,
+  resolveChatSelection,
+} from './taskSidebarModel.js';
 import {
   applyThemeToDocument,
   getSystemPrefersDark,
@@ -302,6 +313,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   activePlanIdRef.current = activePlanId;
   const activeWorkIdRef = useRef<WorkId | null>(activeWorkId);
   activeWorkIdRef.current = activeWorkId;
+  const activeTaskRef = useRef<ActiveTaskSelection>(activeTask);
+  activeTaskRef.current = activeTask;
   const activePlanFetchSeqRef = useRef(0);
   const activeWorkFetchSeqRef = useRef(0);
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
@@ -349,10 +362,60 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     setViewState('work');
   }, []);
 
+  const reconcileRunsSelection = useCallback((nextRuns: readonly RunSummary[]) => {
+    const currentTask = activeTaskRef.current;
+    if (currentTask?.kind === 'chat') {
+      const resolution = resolveChatSelection(nextRuns, currentTask.id);
+      if (resolution.kind === 'redirect-plan') {
+        activePlanIdRef.current = resolution.planId;
+        activePlanFetchSeqRef.current += 1;
+        setActivePlanId(resolution.planId);
+        setActiveTask({ kind: 'plan', id: resolution.planId });
+        setActiveRunId(resolution.fallbackRunId);
+        return;
+      }
+      if (resolution.kind === 'fallback-chat') {
+        setActiveRunId(resolution.runId);
+        setActiveTask(resolution.runId ? { kind: 'chat', id: resolution.runId } : null);
+        return;
+      }
+      setActiveRunId(resolution.runId);
+      return;
+    }
+    setActiveRunId((prev) =>
+      prev && nextRuns.some((r) => r.id === prev && isStandaloneChatRun(r))
+        ? prev
+        : (nextRuns.find(isStandaloneChatRun)?.id ?? null),
+    );
+  }, []);
+
   const openChatRun = useCallback(
     (runId?: RunId | null) => {
       explicitRouteRef.current = true;
       setFromPlanId(null);
+      const targetId = runId ?? activeRunId;
+      if (targetId && runs.length > 0) {
+        const resolution = resolveChatSelection(runs, targetId);
+        if (resolution.kind === 'redirect-plan') {
+          activePlanIdRef.current = resolution.planId;
+          activePlanFetchSeqRef.current += 1;
+          setActivePlanId(resolution.planId);
+          setActiveTask({ kind: 'plan', id: resolution.planId });
+          setActiveRunId(resolution.fallbackRunId);
+          setViewState('work');
+          return;
+        }
+        if (resolution.kind === 'fallback-chat') {
+          setActiveRunId(resolution.runId);
+          setActiveTask(resolution.runId ? { kind: 'chat', id: resolution.runId } : null);
+          setViewState('work');
+          return;
+        }
+        setActiveRunId(resolution.runId);
+        setActiveTask({ kind: 'chat', id: resolution.runId });
+        setViewState('work');
+        return;
+      }
       if (runId) {
         setActiveRunId(runId);
         setActiveTask({ kind: 'chat', id: runId });
@@ -361,7 +424,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       }
       setViewState('work');
     },
-    [activeRunId],
+    [activeRunId, runs],
   );
 
   const setView = useCallback(
@@ -448,11 +511,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         onRuns: (nextRuns) => {
           if (rSeq !== runsFetchSeqRef.current) return;
           setRuns(nextRuns);
-          setActiveRunId((prev) =>
-            prev && nextRuns.some((r) => r.id === prev)
-              ? prev
-              : (nextRuns.find((r) => r.origin.kind === 'chat')?.id ?? nextRuns[0]?.id ?? null),
-          );
+          reconcileRunsSelection(nextRuns);
         },
         onLeases: (nextLeases) => {
           setLeases(nextLeases);
@@ -560,7 +619,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
               setActiveTask({ kind: 'plan', id: preferredPlan.id });
             }
           } else if (initialRoute.rawView === 'chat') {
-            const preferredChat = nextRuns.find((r) => r.origin.kind === 'chat') ?? nextRuns[0];
+            const preferredChat = nextRuns.find(isStandaloneChatRun);
             if (preferredChat) {
               setActiveRunId(preferredChat.id);
               setActiveTask({ kind: 'chat', id: preferredChat.id });
@@ -571,7 +630,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
       return true;
     },
-    [initialRoute],
+    [initialRoute, reconcileRunsSelection],
   );
 
   const refreshActiveDetails = useCallback(
@@ -654,11 +713,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           void c.listRuns().then((r) => {
             if (!cancelled && r.ok && rSeq === runsFetchSeqRef.current) {
               setRuns(r.value);
-              setActiveRunId((prev) =>
-                prev && r.value.some((item) => item.id === prev)
-                  ? prev
-                  : (r.value.find((item) => item.origin.kind === 'chat')?.id ?? r.value[0]?.id ?? null),
-              );
+              reconcileRunsSelection(r.value);
             }
           });
         }),
@@ -720,7 +775,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       for (const u of unsubs) u();
       c.dispose();
     };
-  }, [sessionNonce, loadSnapshot]);
+  }, [sessionNonce, loadSnapshot, reconcileRunsSelection]);
 
   useEffect(() => {
     const c = clientRef.current;
@@ -759,11 +814,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       if (res.ok) {
         setRuns((prev) => {
           const remaining = prev.filter((r) => r.id !== runId);
-          setActiveRunId((cur) =>
-            cur === runId
-              ? (remaining.find((r) => r.origin.kind === 'chat')?.id ?? remaining[0]?.id ?? null)
-              : cur,
-          );
+          setActiveRunId((cur) => (cur === runId ? (remaining.find(isStandaloneChatRun)?.id ?? null) : cur));
           return remaining;
         });
         setActiveTask((cur) => (cur?.kind === 'chat' && cur.id === runId ? null : cur));

@@ -2,11 +2,15 @@ import type { IdKind, IdOf, RunConfig, RunState } from '@nan-studio/protocol';
 import {
   asAgentId,
   asNodeId,
+  asPlanId,
+  asPlanNodeId,
   asRequestId,
   asRunId,
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  getRunPlanId,
+  isStandaloneChatRun,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
@@ -284,5 +288,65 @@ describe('runDecider (T0)', () => {
     );
     expect(unpinned.pinned).toBe(false);
     expect(unpinned.pinnedAtMs).toBeUndefined();
+  });
+
+  it('[WEB-N02] [PLAN-C01] persists planId and planNodeId on plan-owned chat runs and turns', () => {
+    const ctx = makeCtx();
+    const planId = asPlanId('plan_chat_1');
+    const planNodeId = asPlanNodeId('node_run_1');
+
+    let planRun = step(
+      runDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'run.create',
+          runId: asRunId('r_plan_chat'),
+          agentId: asAgentId('dev'),
+          workspaceId: asWorkspaceId('ws1'),
+          planId,
+          planNodeId,
+          openConfig: codexConfig,
+        },
+      },
+      ctx,
+    );
+    expect(planRun.origin).toEqual({
+      kind: 'chat',
+      agentId: asAgentId('dev'),
+      workspaceId: asWorkspaceId('ws1'),
+      planId,
+      planNodeId,
+    });
+    expect(getRunPlanId(planRun)).toBe(planId);
+    expect(isStandaloneChatRun(planRun)).toBe(false);
+
+    planRun = step(
+      planRun,
+      { source: 'command', command: { type: 'run.send', runId: planRun.id, text: '执行节点对话' } },
+      ctx,
+    );
+    expect(planRun.turns[0]?.origin).toEqual({
+      kind: 'chat',
+      planId,
+      planNodeId,
+    });
+
+    const standaloneRun = step(
+      runDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'run.create',
+          runId: asRunId('r_standalone_chat'),
+          agentId: asAgentId('dev'),
+          workspaceId: asWorkspaceId('ws1'),
+          openConfig: codexConfig,
+        },
+      },
+      ctx,
+    );
+    expect(getRunPlanId(standaloneRun)).toBeUndefined();
+    expect(isStandaloneChatRun(standaloneRun)).toBe(true);
   });
 });

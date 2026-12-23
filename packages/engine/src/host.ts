@@ -69,6 +69,7 @@ import type {
   PermissionPolicy,
   PlanCommand,
   PlanId,
+  PlanNode,
   PlanNodeId,
   PlanProposal,
   PlanSource,
@@ -385,6 +386,14 @@ export class AggregateHost {
               const ps = this.getPlan(rs.origin.planId);
               if (ps) {
                 this.notifyList('plans', 'upsert', [this.toPlanSummary(ps)]);
+              }
+            } else if (rs.origin.kind === 'chat') {
+              const planId = rs.origin.planId ?? this.planRunLinks.get(rs.id)?.planId;
+              if (planId) {
+                const ps = this.getPlan(planId);
+                if (ps) {
+                  this.notifyList('plans', 'upsert', [this.toPlanSummary(ps)]);
+                }
               }
             }
             this.syncLinkedPlanFromRun(rs);
@@ -3057,6 +3066,8 @@ export class AggregateHost {
           workspaceId: resolvedWsId,
           title: eff.title,
           cwd: effectiveCwd,
+          planId: eff.planId,
+          planNodeId: eff.planNodeId,
           ...(inherited ? { leaseId: inherited.leaseId } : {}),
         });
         if (!createRes.ok) {
@@ -3628,6 +3639,14 @@ export class AggregateHost {
           return;
         }
         await this.dispatch(cmd);
+        return;
+      }
+
+      case 'close_run': {
+        const rs = this.getRun(eff.runId);
+        if (rs && rs.status !== 'closed') {
+          await this.dispatch({ type: 'run.close', runId: eff.runId, reason: eff.reason });
+        }
         return;
       }
 
@@ -5424,7 +5443,28 @@ export class AggregateHost {
         } else if (parsed.kind === 'plan') {
           const mb = this.getOrCreatePlanMailbox(parsed.id as PlanId);
           let st = planDecider.initial;
-          for (const ev of events) st = planDecider.evolve(st, ev as never);
+          for (const ev of events) {
+            st = planDecider.evolve(st, ev as never);
+            const p = ev.payload as Record<string, unknown> | undefined;
+            if (!p) continue;
+            if (ev.type === 'plan.branch_added') {
+              const node = p['node'] as PlanNode | undefined;
+              if (node?.kind === 'run' && node.runId) {
+                this.planRunLinks.set(node.runId, { planId: st.id, planNodeId: node.id });
+              }
+            } else if (ev.type === 'plan.branch_forked') {
+              const newNode = p['newNode'] as PlanNode | undefined;
+              if (newNode?.kind === 'run' && newNode.runId) {
+                this.planRunLinks.set(newNode.runId, { planId: st.id, planNodeId: newNode.id });
+              }
+            } else if (ev.type === 'plan.branch_confirmed' || ev.type === 'plan.node_synced') {
+              const runId = p['runId'] as RunId | undefined;
+              const planNodeId = p['planNodeId'] as PlanNodeId | undefined;
+              if (runId && planNodeId) {
+                this.planRunLinks.set(runId, { planId: st.id, planNodeId });
+              }
+            }
+          }
           mb.setState(st);
           for (const n of st.nodes) {
             if (n.kind === 'work' && n.workId) {
@@ -5605,6 +5645,7 @@ export class AggregateHost {
       }
     }
     await this.ports.eventStore.deleteStream?.(makeStreamId('run', runId));
+    this.planRunLinks.delete(runId);
     this.runMailboxes.delete(runId);
     this.notifyList('runs', 'remove', [{ id: runId }]);
     this.notifyInbox();
@@ -5683,17 +5724,36 @@ export class AggregateHost {
         this.planWorkLinks.delete(wid);
       }
     }
-    const assistantRunIdsToDelete = new Set<RunId>([asRunId(`assistant_${planId}`)]);
+    const planRunIdsToDelete = new Set<RunId>([asRunId(`assistant_${planId}`)]);
     for (const node of st.nodes) {
-      assistantRunIdsToDelete.add(makeAssistantNodeRunId(planId, node.id));
+      planRunIdsToDelete.add(makeAssistantNodeRunId(planId, node.id));
+      if (node.kind === 'run' && node.runId) {
+        planRunIdsToDelete.add(node.runId);
+      }
     }
     for (const rId of this.runMailboxes.keys()) {
       if (rId.startsWith(`assistant_${planId}_`)) {
-        assistantRunIdsToDelete.add(rId);
+        planRunIdsToDelete.add(rId);
       }
     }
-    for (const rId of assistantRunIdsToDelete) {
-      await this.deleteRun(rId);
+    for (const [rId, link] of this.planRunLinks.entries()) {
+      if (link.planId === planId) {
+        planRunIdsToDelete.add(rId);
+        this.planRunLinks.delete(rId);
+      }
+    }
+    for (const [rId, rmb] of this.runMailboxes.entries()) {
+      const rs = rmb.getState();
+      if (rs.lastSeq > 0 && rs.origin.kind === 'chat' && rs.origin.planId === planId) {
+        planRunIdsToDelete.add(rId);
+      }
+    }
+    for (const rId of planRunIdsToDelete) {
+      if (this.getRun(rId)) {
+        await this.deleteRun(rId);
+      } else {
+        this.runMailboxes.delete(rId);
+      }
     }
     await this.ports.eventStore.deleteStream?.(makeStreamId('plan', planId));
     this.planMailboxes.delete(planId);
@@ -5965,7 +6025,9 @@ export class AggregateHost {
       if (st.lastSeq === 0) continue;
       if (
         directRunIds.has(st.id) ||
+        this.planRunLinks.get(st.id)?.planId === cs.id ||
         (st.origin.kind === 'assistant' && st.origin.planId === cs.id) ||
+        (st.origin.kind === 'chat' && st.origin.planId === cs.id) ||
         (st.origin.kind === 'work' && workIds.has(st.origin.workId))
       ) {
         out.push(st);
@@ -6043,6 +6105,50 @@ export class AggregateHost {
     };
   }
 
+  private resolveRunPlanLink(rs: RunState): { readonly planId?: PlanId; readonly planNodeId?: PlanNodeId } {
+    if (rs.origin.kind === 'assistant') {
+      return { planId: rs.origin.planId };
+    }
+    if (rs.origin.kind === 'chat') {
+      const link = this.planRunLinks.get(rs.id);
+      const planId = rs.origin.planId ?? link?.planId;
+      const planNodeId = rs.origin.planNodeId ?? link?.planNodeId;
+      return {
+        ...(planId !== undefined ? { planId } : {}),
+        ...(planNodeId !== undefined ? { planNodeId } : {}),
+      };
+    }
+    if (rs.origin.kind === 'work') {
+      const link = this.planWorkLinks.get(rs.origin.workId);
+      const planId = link?.planId ?? this.findPlanIdForWork(rs.origin.workId);
+      return {
+        ...(planId !== undefined ? { planId } : {}),
+        ...(link?.planNodeId !== undefined ? { planNodeId: link.planNodeId } : {}),
+      };
+    }
+    const lease = this.getLease(rs.origin.leaseId);
+    if (lease) {
+      if (lease.owner.kind === 'plan') {
+        return { planId: lease.owner.planId };
+      }
+      if (lease.owner.kind === 'work') {
+        const link = this.planWorkLinks.get(lease.owner.workId);
+        const planId = link?.planId ?? this.findPlanIdForWork(lease.owner.workId);
+        return {
+          ...(planId !== undefined ? { planId } : {}),
+          ...(link?.planNodeId !== undefined ? { planNodeId: link.planNodeId } : {}),
+        };
+      }
+      if (lease.owner.kind === 'run' && lease.owner.runId !== rs.id) {
+        const ownerRun = this.getRun(lease.owner.runId);
+        if (ownerRun) return this.resolveRunPlanLink(ownerRun);
+        const link = this.planRunLinks.get(lease.owner.runId);
+        if (link) return { planId: link.planId, planNodeId: link.planNodeId };
+      }
+    }
+    return {};
+  }
+
   private toRunSummary(rs: RunState): RunSummary {
     let lastReplyAtMs: number | undefined;
     for (const t of rs.turns) {
@@ -6055,6 +6161,7 @@ export class AggregateHost {
     const timing = rs.timing ?? initialActiveTiming();
     const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
     const usage = aggregateTurnsTokenUsage(rs.turns);
+    const planLink = this.resolveRunPlanLink(rs);
     return {
       id: rs.id,
       title: rs.title,
@@ -6062,6 +6169,8 @@ export class AggregateHost {
       ...(rs.pinnedAtMs !== undefined ? { pinnedAtMs: rs.pinnedAtMs } : {}),
       ...(rs.tags !== undefined ? { tags: rs.tags } : {}),
       origin: rs.origin,
+      ...(planLink.planId !== undefined ? { planId: planLink.planId } : {}),
+      ...(planLink.planNodeId !== undefined ? { planNodeId: planLink.planNodeId } : {}),
       status: rs.status,
       engine: rs.config.engine,
       ...(rs.config.model !== undefined ? { model: rs.config.model } : {}),

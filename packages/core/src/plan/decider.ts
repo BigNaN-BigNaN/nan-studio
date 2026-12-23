@@ -206,6 +206,11 @@ export type PlanEffect =
       readonly reason: string;
     }
   | {
+      readonly kind: 'close_run';
+      readonly runId: RunId;
+      readonly reason: string;
+    }
+  | {
       readonly kind: 'schedule_wake';
       readonly planId: PlanId;
       readonly waitId: string;
@@ -580,6 +585,7 @@ function buildBranchRemoveEvents(
     if (!joinEventsRes.ok) return joinEventsRes;
     const seq = startSeq + joinEventsRes.value.length;
     const cancelledWorkId = isRunningActive ? target.workId : undefined;
+    const cancelledRunId = target.kind === 'run' && target.runId !== undefined ? target.runId : undefined;
     return ok([
       ...joinEventsRes.value,
       makeEnv(
@@ -591,6 +597,7 @@ function buildBranchRemoveEvents(
             planNodeId: target.id,
             archived: false,
             ...(cancelledWorkId !== undefined ? { cancelledWorkId } : {}),
+            ...(cancelledRunId !== undefined ? { cancelledRunId } : {}),
             ...(target.nodeId !== undefined ? { nodeId: target.nodeId } : {}),
             ...(cascade.length > 0 ? { cascadeRemovedIds: cascade } : {}),
           },
@@ -603,6 +610,12 @@ function buildBranchRemoveEvents(
   // Latch: non-draft Join still blocks archive if requested without detachFromJoins?
   // Note: archiving preserves the node ID for audit/downstream, so only non-archived removal requires Join check.
   const cancelledWorkId = isRunningActive ? target.workId : undefined;
+  const cancelledRunId =
+    target.kind === 'run' &&
+    target.runId !== undefined &&
+    (target.status === 'running' || target.status === 'awaiting_approval')
+      ? target.runId
+      : undefined;
   return ok([
     makeEnv(
       state.id,
@@ -613,6 +626,7 @@ function buildBranchRemoveEvents(
           planNodeId: target.id,
           archived: true,
           ...(cancelledWorkId !== undefined ? { cancelledWorkId } : {}),
+          ...(cancelledRunId !== undefined ? { cancelledRunId } : {}),
           ...(target.nodeId !== undefined ? { nodeId: target.nodeId } : {}),
         },
       },
@@ -3940,6 +3954,13 @@ export const planDecider: Decider<
           kind: 'cancel_work',
           workId: ev.payload.cancelledWorkId,
           ...(ev.payload.nodeId !== undefined ? { nodeId: ev.payload.nodeId } : {}),
+          reason: 'branch_removed',
+        });
+      }
+      if (ev.payload.cancelledRunId) {
+        effects.push({
+          kind: 'close_run',
+          runId: ev.payload.cancelledRunId,
           reason: 'branch_removed',
         });
       }

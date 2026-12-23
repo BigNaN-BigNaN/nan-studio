@@ -1,4 +1,4 @@
-import { getWorkspaceDisplayName } from '@nan-studio/protocol';
+import { getWorkspaceDisplayName, isStandaloneChatRun } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import {
@@ -93,9 +93,7 @@ export function CommandPalette() {
     const entries: PaletteEntry[] = [];
 
     const entityEntries: PaletteEntry[] = [];
-    const chatRuns = [...runs]
-      .filter((r) => r.origin.kind === 'chat')
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    const chatRuns = [...runs].filter(isStandaloneChatRun).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     for (const r of chatRuns) {
       entityEntries.push({
         id: `run:${r.id}`,

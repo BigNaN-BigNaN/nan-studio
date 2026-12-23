@@ -1,6 +1,7 @@
 import type {
   Attachment,
   EngineId,
+  RunId,
   RunState,
   StreamFrame,
   Transcript,
@@ -12,6 +13,7 @@ import {
   asPlanId,
   asRunId,
   getWorkspaceDisplayName,
+  isStandaloneChatRun,
   makeStreamId,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
@@ -29,7 +31,11 @@ import {
   useRegisterQuoteHandler,
 } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
-import { buildUnifiedTaskItems, collectUnifiedTags } from '../studio/taskSidebarModel.js';
+import {
+  buildUnifiedTaskItems,
+  collectUnifiedTags,
+  shouldApplyRunDetailResponse,
+} from '../studio/taskSidebarModel.js';
 
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '就绪（可续聊）',
@@ -79,7 +85,7 @@ export function ChatView() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const chatRuns = useMemo(
-    () => [...runs].filter((r) => r.origin.kind === 'chat').sort((a, b) => b.updatedAtMs - a.updatedAtMs),
+    () => [...runs].filter(isStandaloneChatRun).sort((a, b) => b.updatedAtMs - a.updatedAtMs),
     [runs],
   );
 
@@ -88,7 +94,14 @@ export function ChatView() {
     [plans, works, runs, inbox, leases],
   );
 
-  const effectiveRunId = activeRunId ?? chatRuns[0]?.id ?? null;
+  const effectiveRunId = useMemo(() => {
+    if (activeRunId && chatRuns.some((r) => r.id === activeRunId)) {
+      return activeRunId;
+    }
+    return chatRuns[0]?.id ?? null;
+  }, [activeRunId, chatRuns]);
+  const runDetailFetchSeqRef = useRef(0);
+  const targetRunIdRef = useRef<RunId | null>(effectiveRunId);
   const effectiveWsId = (activeWorkspaceId || workspaces[0]?.id || '') as WorkspaceId | '';
   const resolvedNewAgentId = agents.some((a) => a.id === newAgentId)
     ? newAgentId
@@ -116,8 +129,19 @@ export function ChatView() {
 
   const fetchRunDetail = useCallback(
     async (rid: string) => {
-      const r = await client.getRun(asRunId(rid));
-      if (r.ok) {
+      const targetId = asRunId(rid);
+      const seq = ++runDetailFetchSeqRef.current;
+      targetRunIdRef.current = targetId;
+      const r = await client.getRun(targetId);
+      if (
+        r.ok &&
+        shouldApplyRunDetailResponse({
+          seq,
+          currentSeq: runDetailFetchSeqRef.current,
+          targetRunId: targetRunIdRef.current,
+          fetchedRun: r.value,
+        })
+      ) {
         setRunDetail(r.value);
       }
     },
@@ -127,9 +151,13 @@ export function ChatView() {
   useEffect(() => {
     setComposerImages([]);
     if (!effectiveRunId) {
+      runDetailFetchSeqRef.current += 1;
+      targetRunIdRef.current = null;
       setRunDetail(null);
       return;
     }
+    targetRunIdRef.current = effectiveRunId;
+    setRunDetail((prev) => (prev?.id === effectiveRunId ? prev : null));
     let cancelled = false;
     void fetchRunDetail(effectiveRunId);
     const unsub = client.subscribe(makeStreamId('run', effectiveRunId), { afterSeq: 0 }, () => {
@@ -137,6 +165,7 @@ export function ChatView() {
     });
     return () => {
       cancelled = true;
+      runDetailFetchSeqRef.current += 1;
       unsub();
     };
   }, [client, effectiveRunId, fetchRunDetail]);

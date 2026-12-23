@@ -1,18 +1,22 @@
 import {
   asAgentId,
   asAgentRef,
+  asEventId,
   asLeaseId,
   asNodeId,
   asPlanEdgeId,
   asPlanId,
   asPlanNodeId,
-  type asRunId,
+  asRunId,
   asWorkId,
   asWorkspaceId,
   type EngineStatus,
+  getRunPlanId,
   initialPlanState,
+  isStandaloneChatRun,
   type LeaseId,
   type LeaseState,
+  makeStreamId,
   type PlanState,
   type WorkState,
 } from '@nan-studio/protocol';
@@ -465,6 +469,8 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     return {
       wsId,
       engine,
+      eventStore,
+      compileEnv,
       turnRequests,
       landCalls,
       getMaxConcurrentLands: () => maxConcurrentLands,
@@ -825,5 +831,386 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     expect(forkDevelop.targetBranch).toBe('develop');
     expect(forkNested.baseBranch).toBe('feat/parent');
     expect(forkNested.targetBranch).toBe('feat/parent');
+  });
+
+  it('[WEB-N02] [PLAN-C01] projects planId onto plan run nodes (including legacy streams) and cleans up on deletePlan', async () => {
+    const { wsId, engine, eventStore, compileEnv } = setupEngine();
+    const planId = asPlanId('plan_ownership_1');
+    const standaloneRunId = asRunId('run_standalone_visible');
+
+    // 1. Standalone chat run has no planId and counts as standalone
+    await engine.client.dispatch({
+      type: 'run.create',
+      runId: standaloneRunId,
+      agentId: asAgentId('developer'),
+      workspaceId: wsId,
+      title: '独立单聊',
+    });
+
+    // 2. Plan run node + assistant chat + child work
+    await engine.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      canvasIsolation: 'direct',
+      title: 'Ownership Plan',
+      goal: 'Keep plan runs isolated',
+    });
+    const plan0 = await engine.client.getPlan(planId);
+    if (!plan0.ok) throw new Error('missing plan');
+    const rootId = plan0.value.nodes.find((n) => n.kind === 'root')!.id;
+
+    await engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeId: rootId,
+      kind: 'run',
+      title: '规划内对话节点',
+      goal: '分析接口边界',
+      agentId: asAgentId('developer'),
+      draft: false,
+    });
+    await engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeId: rootId,
+      kind: 'work',
+      title: '规划内子工作',
+      goal: '执行子流',
+      agentId: asAgentId('developer'),
+      draft: false,
+    });
+
+    await waitUntil(async () => {
+      const p = await engine.client.getPlan(planId);
+      const runNode = p.ok ? p.value.nodes.find((n) => n.kind === 'run') : undefined;
+      const workNode = p.ok ? p.value.nodes.find((n) => n.kind === 'work') : undefined;
+      return Boolean(
+        runNode?.kind === 'run' &&
+          runNode.runId &&
+          runNode.status === 'completed' &&
+          workNode?.kind === 'work' &&
+          workNode.workId,
+      );
+    });
+
+    const p1 = await engine.client.getPlan(planId);
+    if (!p1.ok) throw new Error('missing plan');
+    const runNode = p1.value.nodes.find((n) => n.kind === 'run') as Extract<
+      PlanState['nodes'][number],
+      { kind: 'run' }
+    >;
+    const planRunId = runNode.runId!;
+
+    const runStateRes = await engine.client.getRun(planRunId);
+    expect(runStateRes.ok).toBe(true);
+    if (runStateRes.ok) {
+      expect(runStateRes.value.origin.kind).toBe('chat');
+      if (runStateRes.value.origin.kind === 'chat') {
+        expect(runStateRes.value.origin.planId).toBe(planId);
+        expect(runStateRes.value.origin.planNodeId).toBe(runNode.id);
+      }
+    }
+
+    const runsRes = await engine.client.listRuns();
+    expect(runsRes.ok).toBe(true);
+    if (runsRes.ok) {
+      const standaloneSummary = runsRes.value.find((r) => r.id === standaloneRunId);
+      const planNodeSummary = runsRes.value.find((r) => r.id === planRunId);
+      const workRuns = runsRes.value.filter((r) => r.origin.kind === 'work');
+
+      expect(standaloneSummary?.planId).toBeUndefined();
+      expect(standaloneSummary && isStandaloneChatRun(standaloneSummary)).toBe(true);
+
+      expect(planNodeSummary?.planId).toBe(planId);
+      expect(planNodeSummary?.planNodeId).toBe(runNode.id);
+      expect(planNodeSummary && getRunPlanId(planNodeSummary)).toBe(planId);
+      expect(planNodeSummary && isStandaloneChatRun(planNodeSummary)).toBe(false);
+
+      expect(workRuns.length).toBeGreaterThan(0);
+      for (const wr of workRuns) {
+        expect(wr.planId).toBe(planId);
+        expect(isStandaloneChatRun(wr)).toBe(false);
+      }
+    }
+
+    // 3. Legacy persisted run without origin.planId still resolves planId via planRunLinks on restart
+    const legacyPlanId = asPlanId('plan_legacy_1');
+    const legacyRunId = asRunId('run_legacy_node');
+    const legacyNodeId = asPlanNodeId('n_legacy_run');
+    await eventStore.append(makeStreamId('run', legacyRunId), 0, [
+      {
+        streamId: makeStreamId('run', legacyRunId),
+        seq: 1,
+        eventId: asEventId('ev_leg_1'),
+        occurredAtMs: 1000,
+        type: 'run.opened',
+        payload: {
+          runId: legacyRunId,
+          title: '旧版画布对话',
+          origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: wsId },
+          config: {
+            engine: 'codex',
+            cwd: '/repo',
+            capabilities: {
+              resume: true,
+              permissionModes: ['read_only', 'auto'],
+              toolFilter: 'none',
+              systemPrompt: 'fold_into_prompt',
+              images: 'none',
+              mcp: 'via_assets_sync',
+            },
+            workspaceId: wsId,
+          },
+        },
+      },
+    ]);
+    await eventStore.append(makeStreamId('plan', legacyPlanId), 0, [
+      {
+        streamId: makeStreamId('plan', legacyPlanId),
+        seq: 1,
+        eventId: asEventId('ev_leg_p1'),
+        occurredAtMs: 1000,
+        type: 'plan.created',
+        payload: {
+          planId: legacyPlanId,
+          scope: { kind: 'workspace', workspaceId: wsId },
+          workTypeId: 'general',
+          brief: { title: 'Legacy Plan', goal: 'Test legacy projection', revision: 1 },
+          canvasIsolation: 'parallel',
+          branchAssist: 'propose',
+          joinAssist: 'propose',
+          settings: {
+            workTypeId: 'general',
+            isolation: 'parallel',
+            branchAssist: 'propose',
+            joinAssist: 'propose',
+          },
+        },
+      },
+      {
+        streamId: makeStreamId('plan', legacyPlanId),
+        seq: 2,
+        eventId: asEventId('ev_leg_p2'),
+        occurredAtMs: 1001,
+        type: 'plan.branch_added',
+        payload: {
+          node: {
+            id: legacyNodeId,
+            kind: 'run',
+            title: '旧版对话节点',
+            draft: false,
+            status: 'completed',
+            runId: legacyRunId,
+          },
+          edgeIds: [],
+        },
+      },
+    ]);
+
+    const registry2 = new InMemoryEngineRegistry();
+    const restartedBlobStore = new InMemoryBlobStore();
+    const restartedTimer = new FakeTimer(true);
+    const restarted = createStudioEngine({
+      eventStore,
+      streamStore: new InMemoryStreamStore(),
+      blobStore: restartedBlobStore,
+      clock: new FakeClock(2000),
+      timer: restartedTimer,
+      ids: new SequentialIds(),
+      engines: registry2,
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(restartedBlobStore),
+      nodeRunner: new SimulatedNodeRunner(restartedTimer, {}),
+      credentials: new NoopTurnCredentialIssuer(),
+    });
+    await restarted.host.recoverAll();
+    const restartedRuns = await restarted.client.listRuns();
+    expect(restartedRuns.ok).toBe(true);
+    if (restartedRuns.ok) {
+      const legacySummary = restartedRuns.value.find((r) => r.id === legacyRunId);
+      expect(legacySummary?.planId).toBe(legacyPlanId);
+      expect(legacySummary?.planNodeId).toBe(legacyNodeId);
+      expect(legacySummary && isStandaloneChatRun(legacySummary)).toBe(false);
+    }
+
+    // 4. deletePlan removes plan-owned chat runs (including legacy run nodes) while keeping standalone runs intact
+    expect((await restarted.client.deletePlan(planId)).ok).toBe(true);
+    expect((await restarted.client.deletePlan(legacyPlanId)).ok).toBe(true);
+    expect((await restarted.client.getRun(planRunId)).ok).toBe(false);
+    expect((await restarted.client.getRun(legacyRunId)).ok).toBe(false);
+    expect((await restarted.client.getRun(standaloneRunId)).ok).toBe(true);
+  });
+
+  it('[WEB-N02] [PLAN-C01] retains plan ownership across non-archived run node removal and restart until deletePlan', async () => {
+    const { wsId, engine, eventStore, compileEnv } = setupEngine();
+    const legacyPlanId = asPlanId('plan_legacy_removed_run');
+    const legacyRunId = asRunId('run_legacy_removed');
+    const legacyNodeId = asPlanNodeId('n_legacy_removed');
+    const standaloneRunId = asRunId('run_standalone_keep');
+
+    await engine.client.dispatch({
+      type: 'run.create',
+      runId: standaloneRunId,
+      agentId: asAgentId('developer'),
+      workspaceId: wsId,
+      title: '独立单聊',
+    });
+
+    // Legacy run stream without origin.planId + plan with non-completed run node (non-archived on remove)
+    await eventStore.append(makeStreamId('run', legacyRunId), 0, [
+      {
+        streamId: makeStreamId('run', legacyRunId),
+        seq: 1,
+        eventId: asEventId('ev_rem_r1'),
+        occurredAtMs: 1000,
+        type: 'run.opened',
+        payload: {
+          runId: legacyRunId,
+          title: '旧版待移除规划对话',
+          origin: { kind: 'chat', agentId: asAgentId('developer'), workspaceId: wsId },
+          config: {
+            engine: 'codex',
+            cwd: '/repo',
+            capabilities: {
+              resume: true,
+              permissionModes: ['read_only', 'auto'],
+              toolFilter: 'none',
+              systemPrompt: 'fold_into_prompt',
+              images: 'none',
+              mcp: 'via_assets_sync',
+            },
+            workspaceId: wsId,
+          },
+        },
+      },
+    ]);
+    await eventStore.append(makeStreamId('plan', legacyPlanId), 0, [
+      {
+        streamId: makeStreamId('plan', legacyPlanId),
+        seq: 1,
+        eventId: asEventId('ev_rem_p1'),
+        occurredAtMs: 1000,
+        type: 'plan.created',
+        payload: {
+          planId: legacyPlanId,
+          scope: { kind: 'workspace', workspaceId: wsId },
+          workTypeId: 'general',
+          brief: { title: 'Legacy Removed Plan', goal: 'Test removal + restart', revision: 1 },
+          canvasIsolation: 'direct',
+          branchAssist: 'propose',
+          joinAssist: 'propose',
+          settings: {
+            workTypeId: 'general',
+            isolation: 'direct',
+            branchAssist: 'propose',
+            joinAssist: 'propose',
+          },
+        },
+      },
+      {
+        streamId: makeStreamId('plan', legacyPlanId),
+        seq: 2,
+        eventId: asEventId('ev_rem_p2'),
+        occurredAtMs: 1001,
+        type: 'plan.branch_added',
+        payload: {
+          node: {
+            id: legacyNodeId,
+            kind: 'run',
+            title: '旧版对话节点',
+            draft: false,
+            status: 'pending',
+          },
+          by: 'human',
+        },
+      },
+      {
+        streamId: makeStreamId('plan', legacyPlanId),
+        seq: 3,
+        eventId: asEventId('ev_rem_p3'),
+        occurredAtMs: 1002,
+        type: 'plan.node_synced',
+        payload: {
+          planNodeId: legacyNodeId,
+          runId: legacyRunId,
+          nodeStatus: 'failed',
+        },
+      },
+    ]);
+
+    // Step 1: Start host, verify recovery, then non-archived remove the run node
+    const timer1 = new FakeTimer(true);
+    const blobs1 = new InMemoryBlobStore();
+    const host1 = createStudioEngine({
+      eventStore,
+      streamStore: new InMemoryStreamStore(),
+      blobStore: blobs1,
+      clock: new FakeClock(1500),
+      timer: timer1,
+      ids: new SequentialIds(),
+      engines: new InMemoryEngineRegistry(),
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobs1),
+      nodeRunner: new SimulatedNodeRunner(timer1, {}),
+      credentials: new NoopTurnCredentialIssuer(),
+    });
+    await host1.host.recoverAll();
+
+    expect(
+      (
+        await host1.client.dispatch({
+          type: 'plan.branch_remove',
+          planId: legacyPlanId,
+          planNodeId: legacyNodeId,
+        })
+      ).ok,
+    ).toBe(true);
+
+    const planAfterRemove = await host1.client.getPlan(legacyPlanId);
+    expect(planAfterRemove.ok).toBe(true);
+    if (planAfterRemove.ok) {
+      expect(planAfterRemove.value.nodes.some((n) => n.id === legacyNodeId)).toBe(false);
+    }
+    await waitUntil(async () => {
+      const r = await host1.client.getRun(legacyRunId);
+      return r.ok && r.value.status === 'closed';
+    });
+
+    // Step 2: Restart host from eventStore and verify the removed legacy run still carries plan ownership
+    const timer2 = new FakeTimer(true);
+    const blobs2 = new InMemoryBlobStore();
+    const host2 = createStudioEngine({
+      eventStore,
+      streamStore: new InMemoryStreamStore(),
+      blobStore: blobs2,
+      clock: new FakeClock(2000),
+      timer: timer2,
+      ids: new SequentialIds(),
+      engines: new InMemoryEngineRegistry(),
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobs2),
+      nodeRunner: new SimulatedNodeRunner(timer2, {}),
+      credentials: new NoopTurnCredentialIssuer(),
+    });
+    await host2.host.recoverAll();
+
+    const runsAfterRestart = await host2.client.listRuns();
+    expect(runsAfterRestart.ok).toBe(true);
+    if (runsAfterRestart.ok) {
+      const legacySummary = runsAfterRestart.value.find((r) => r.id === legacyRunId);
+      expect(legacySummary).toBeDefined();
+      expect(legacySummary?.planId).toBe(legacyPlanId);
+      expect(legacySummary?.planNodeId).toBe(legacyNodeId);
+      expect(legacySummary && isStandaloneChatRun(legacySummary)).toBe(false);
+
+      const standaloneSummary = runsAfterRestart.value.find((r) => r.id === standaloneRunId);
+      expect(standaloneSummary && isStandaloneChatRun(standaloneSummary)).toBe(true);
+    }
+
+    // Step 3: deletePlan cleans up the legacy run stream even though its node was already removed
+    expect((await host2.client.deletePlan(legacyPlanId)).ok).toBe(true);
+    expect((await host2.client.getRun(legacyRunId)).ok).toBe(false);
+    expect((await host2.client.getRun(standaloneRunId)).ok).toBe(true);
   });
 });

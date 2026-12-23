@@ -111,6 +111,7 @@ export type PlanEvent =
         readonly planNodeId: PlanNodeId;
         readonly archived: boolean;
         readonly cancelledWorkId?: WorkId;
+        readonly cancelledRunId?: RunId;
         readonly nodeId?: FederatedNodeId;
         readonly cascadeRemovedIds?: readonly PlanNodeId[];
       };

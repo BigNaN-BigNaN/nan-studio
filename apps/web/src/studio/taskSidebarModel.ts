@@ -1,11 +1,14 @@
 import {
+  getRunPlanId,
   getWorkspaceDisplayName,
   type InboxItem,
+  isStandaloneChatRun,
   type LeaseSummary,
   type PlanId,
   type PlanState,
   type PlanSummary,
   type RunId,
+  type RunOrigin,
   type RunSummary,
   type WorkId,
   type WorkSummary,
@@ -281,6 +284,7 @@ export function buildUnifiedTaskItems(params: {
         ? 0
         : Math.max(permInboxCountByRun.get(r.id) ?? 0, r.status === 'awaiting_permission' ? 1 : 0);
     if (runPermCount <= 0) continue;
+    const ownedPlanId = getRunPlanId(r);
     if (r.origin.kind === 'work') {
       const cid = workToPlanId.get(r.origin.workId);
       if (cid) {
@@ -288,8 +292,8 @@ export function buildUnifiedTaskItems(params: {
       } else {
         workPermCount.set(r.origin.workId, (workPermCount.get(r.origin.workId) ?? 0) + runPermCount);
       }
-    } else if (r.origin.kind === 'assistant') {
-      planPermCount.set(r.origin.planId, (planPermCount.get(r.origin.planId) ?? 0) + runPermCount);
+    } else if (ownedPlanId) {
+      planPermCount.set(ownedPlanId, (planPermCount.get(ownedPlanId) ?? 0) + runPermCount);
     }
   }
 
@@ -480,7 +484,7 @@ export function buildUnifiedTaskItems(params: {
   }
 
   for (const r of runs) {
-    if (r.origin.kind !== 'chat') continue;
+    if (r.origin.kind !== 'chat' || !isStandaloneChatRun(r)) continue;
     if (extraPlanRunIds?.has(r.id)) continue;
     const isTerminal = r.status === 'closed';
     const permCount = isTerminal
@@ -703,4 +707,44 @@ export function buildWorkspaceGroupedSidebar(
     groups,
     waitingTotalCount: waitingAll.length,
   };
+}
+
+export type ChatSelectionResolution =
+  | { readonly kind: 'keep-chat'; readonly runId: RunId }
+  | { readonly kind: 'redirect-plan'; readonly planId: PlanId; readonly fallbackRunId: RunId | null }
+  | { readonly kind: 'fallback-chat'; readonly runId: RunId | null };
+
+/** Resolve whether a requested chat run ID is a standalone chat or must redirect to its owning Plan. */
+export function resolveChatSelection(
+  runs: readonly RunSummary[],
+  candidateRunId: RunId | null,
+): ChatSelectionResolution {
+  const firstStandaloneId = runs.find(isStandaloneChatRun)?.id ?? null;
+  if (!candidateRunId) {
+    return { kind: 'fallback-chat', runId: firstStandaloneId };
+  }
+  const target = runs.find((r) => r.id === candidateRunId);
+  if (!target) {
+    return { kind: 'fallback-chat', runId: firstStandaloneId };
+  }
+  if (!isStandaloneChatRun(target)) {
+    const owningPlanId = getRunPlanId(target);
+    if (owningPlanId) {
+      return { kind: 'redirect-plan', planId: owningPlanId, fallbackRunId: firstStandaloneId };
+    }
+    return { kind: 'fallback-chat', runId: firstStandaloneId };
+  }
+  return { kind: 'keep-chat', runId: target.id };
+}
+
+/** Guard async RunState detail responses against stale sequences, mismatched run IDs, and non-standalone runs. */
+export function shouldApplyRunDetailResponse(opts: {
+  readonly seq: number;
+  readonly currentSeq: number;
+  readonly targetRunId: RunId | null;
+  readonly fetchedRun: { readonly id: RunId; readonly origin: RunOrigin; readonly planId?: PlanId };
+}): boolean {
+  if (opts.seq !== opts.currentSeq) return false;
+  if (!opts.targetRunId || opts.fetchedRun.id !== opts.targetRunId) return false;
+  return isStandaloneChatRun(opts.fetchedRun);
 }
