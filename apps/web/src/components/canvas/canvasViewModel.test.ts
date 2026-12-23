@@ -316,12 +316,10 @@ describe('Plan node sizing, measurement validation, and handle visibility [PLAN-
       width: 328,
       height: 46,
     });
-    expect(
-      estimatePlanNodeDefaultSize(
-        { kind: 'work', workId: 'w-1' },
-        { isExpanded: true, subflowSize: { width: 520, height: 340 } },
-      ),
-    ).toEqual({ width: 520, height: 340 });
+    expect(estimatePlanNodeDefaultSize({ kind: 'work', workId: 'w-1' })).toEqual({
+      width: 328,
+      height: 148,
+    });
   });
 
   it('resolves rect sizes consistently with override > measured > default priority', () => {

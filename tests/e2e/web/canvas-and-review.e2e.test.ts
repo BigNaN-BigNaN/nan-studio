@@ -523,20 +523,88 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         expect(layout.bottom).toBeLessThanOrEqual(layout.next);
         await toggle.click();
         await stageList.waitFor({ state: 'hidden' });
-        // [PLAN-B11] Expansion is independent of the conversation.
-        await page.getByTestId(`toggle-flow-${w1.id}`).click();
-        await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'visible' });
+        // [PLAN-B11] Flow modal opens independently without mutating main canvas boxes or opening conversation.
+        expect(await page.locator('.is-subflow-container').count()).toBe(0);
+        const viewFlowBtn = page.getByTestId(`view-flow-${w1.id}`);
+        expect((await viewFlowBtn.textContent())?.trim()).toBe('查看流程');
+
+        const captureNodeBoxes = async () =>
+          page.locator('[data-plan-node-id]').evaluateAll((els) =>
+            els.map((el) => {
+              const r = el.getBoundingClientRect();
+              return {
+                id: el.getAttribute('data-plan-node-id'),
+                x: r.x,
+                y: r.y,
+                w: r.width,
+                h: r.height,
+              };
+            }),
+          );
+        await workCard.click();
+        const boxesBefore = await captureNodeBoxes();
+
+        await viewFlowBtn.click();
+        const flowModal = page.getByTestId('plan-flow-modal');
+        await flowModal.waitFor({ state: 'visible' });
         expect(await page.getByTestId('node-conversation-modal').count()).toBe(0);
-        const step = page.locator('.plan-subflow-node.kind-task').first();
+        const step = flowModal.locator('.plan-subflow-node.kind-task').first();
         await step.waitFor({ state: 'visible' });
-        await page.waitForTimeout(350);
-        await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
+        await flowModal.getByTestId('plan-flow-zoom-controls').waitFor({ state: 'visible' });
+        expect(await captureNodeBoxes()).toEqual(boxesBefore);
+
+        // Tab inside modal must not trigger main canvas quick-create; Esc closes modal and keeps selection.
+        await page.keyboard.press('Tab');
+        expect(await page.getByTestId('canvas-quick-create-popover').count()).toBe(0);
+        await page.keyboard.press('Escape');
+        await flowModal.waitFor({ state: 'hidden' });
+        expect(await captureNodeBoxes()).toEqual(boxesBefore);
+        expect(await workCard.evaluate((el) => el.classList.contains('selected'))).toBe(true);
+
+        // Zoom + / Reset / Scrim close
+        await viewFlowBtn.click();
+        await flowModal.waitFor({ state: 'visible' });
+        const zoomPctEl = flowModal.getByTestId('plan-flow-zoom-pct');
+        const zoomBefore = await zoomPctEl.textContent();
+        await flowModal.getByRole('button', { name: '放大' }).click();
+        await page.waitForTimeout(220);
+        expect(await zoomPctEl.textContent()).not.toBe(zoomBefore);
+        await flowModal.getByTestId('plan-flow-zoom-reset').click();
+        await page.waitForTimeout(260);
+        await page
+          .getByTestId('plan-flow-modal-backdrop')
+          .locator('.modal-scrim-btn')
+          .click({
+            position: { x: 10, y: 10 },
+          });
+        await flowModal.waitFor({ state: 'hidden' });
+
+        // Right-click work card -> "查看流程"
+        await workCard.click({ button: 'right' });
+        const cmViewFlow = page.getByRole('menuitem', { name: '查看流程' });
+        await cmViewFlow.waitFor({ state: 'visible' });
+        await cmViewFlow.click();
+        await flowModal.waitFor({ state: 'visible' });
+        await step.waitFor({ state: 'visible' });
         await step.dblclick({ timeout: 5000 });
+        await flowModal.waitFor({ state: 'hidden' });
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
+        await page.getByTestId('node-conversation-modal').waitFor({ state: 'hidden' });
 
-        await page.getByTestId(`toggle-flow-${w1.id}`).click();
-        await page.getByTestId(`expanded-work-${w1.id}`).waitFor({ state: 'hidden' });
+        // Stage step right-click -> "查看步骤对话" & "切出素材"
+        await toggle.click();
+        await stageList.waitFor({ state: 'visible' });
+        const stageStep = stageList.locator('.canvas-stage-step').first();
+        await stageStep.click({ button: 'right' });
+        await page.getByRole('menuitem', { name: '切出素材' }).waitFor({ state: 'visible' });
+        await page.getByRole('menuitem', { name: '查看步骤对话' }).click();
+        await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+        await page.getByTestId('node-conversation-modal').waitFor({ state: 'hidden' });
+        await toggle.click();
+        await stageList.waitFor({ state: 'hidden' });
+
         await workCard.dblclick();
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
@@ -1205,6 +1273,17 @@ it('[PLAN-C02] edits a temporary flow on the draft without publishing an asset',
     ).toMatchObject({ ok: true });
     await page.goto(await mintRedeemUrl(info));
     await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    // Blueprint preview on draft work node: shows "蓝图预览" and double-clicking step does not open right panel
+    await page.locator('[data-testid^="view-flow-"]').first().click();
+    const previewModal = page.getByTestId('plan-flow-modal');
+    await previewModal.waitFor({ state: 'visible' });
+    await previewModal.getByTestId('plan-flow-blueprint-badge').waitFor({ state: 'visible' });
+    await previewModal.locator('.plan-subflow-node.kind-task').first().dblclick();
+    await page.waitForTimeout(200);
+    expect(await page.getByTestId('node-conversation-modal').count()).toBe(0);
+    await page.keyboard.press('Escape');
+    await previewModal.waitFor({ state: 'hidden' });
+
     await page.locator('[data-draft="true"]').first().click({ button: 'right' });
     await page.getByRole('menuitem', { name: '编辑草稿' }).click();
     await page.getByRole('button', { name: '编辑流程', exact: true }).click();
@@ -1224,6 +1303,128 @@ it('[PLAN-C02] edits a temporary flow on the draft without publishing an asset',
     await page.getByTestId('lf-editor-status').waitFor();
     const copied = await client.getConfigSnapshot();
     expect(copied.ok && copied.value.flows.some((f) => f.id === 'temporary-qa-copy')).toBe(true);
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 25000);
+
+it('[PLAN-B11][PLAN-B07] pending gate locate opens flow modal with highlight and approve button jumps to panel without auto-approving', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const repoDir = await sb.createGitRepo('gate-flow-repo');
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    const wsId = asWorkspaceId('ws-gate-flow');
+    await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [{ id: wsId, title: '门禁弹窗测试', rootPath: repoDir, isolation: 'worktree' }],
+      }),
+      snap.value.workspacesEtag,
+    );
+    await client.putConfig(
+      'agents',
+      'worker1',
+      '---\nschemaVersion: 1\nname: 执行者\nengine: agy\n---\n执行。\n',
+      '*',
+    );
+    const planId = asPlanId('plan-gate-flow');
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      title: '门禁定位规划',
+      goal: '验证门禁定位与审批跳转',
+      scope: { kind: 'workspace', workspaceId: wsId },
+    });
+    const inlineFlow = {
+      id: 'gate-modal-flow',
+      profile: 'lite' as const,
+      schemaVersion: 1,
+      name: '带门禁流程',
+      nodes: [
+        { kind: 'start' as const, id: 's', name: '开始' },
+        {
+          kind: 'task' as const,
+          id: 't1',
+          name: '前置任务',
+          executor: {
+            kind: 'agent' as const,
+            agentRef: asAgentRef('worker1'),
+            prompt: { template: '完成前置任务' },
+          },
+        },
+        { kind: 'gate' as const, id: 'g1', name: '人工门禁' },
+        { kind: 'end' as const, id: 'e', name: '结束' },
+      ],
+      edges: [
+        { from: 's', to: 't1' },
+        { from: 't1', to: 'g1' },
+        { from: 'g1', to: 'e', exit: 'approve' },
+      ],
+    };
+    const addRes = await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '门禁工作',
+      inlineFlow,
+    });
+    expect(addRes).toMatchObject({ ok: true });
+    const pSnap = await client.getPlan(planId);
+    if (!pSnap.ok) throw new Error(pSnap.error.message);
+    const workPlanNode = pSnap.value.nodes.find((n) => n.kind === 'work');
+    if (!workPlanNode) throw new Error('missing work node');
+    const confRes = await client.dispatch({
+      type: 'plan.branch_confirm',
+      planId,
+      planNodeIds: [workPlanNode.id],
+    });
+    expect(confRes.ok).toBe(true);
+
+    // Wait until work reaches awaiting on g1
+    let workId: ReturnType<typeof asWorkId> | undefined;
+    let gateReady = false;
+    for (let i = 0; i < 60; i++) {
+      const p2 = await client.getPlan(planId);
+      const wn = p2.ok ? p2.value.nodes.find((n) => n.id === workPlanNode.id) : undefined;
+      if (wn?.kind === 'work' && wn.workId) {
+        workId = wn.workId;
+        const wSnap = await client.getWork(wn.workId);
+        if (wSnap.ok && wSnap.value.nodes[asNodeId('g1')]?.status === 'awaiting') {
+          gateReady = true;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    expect(gateReady).toBe(true);
+    if (!workId) throw new Error('work did not start');
+
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByTestId('pending-gate-locate-btn').click();
+
+    const flowModal = page.getByTestId('plan-flow-modal');
+    await flowModal.waitFor({ state: 'visible' });
+    const gateNode = flowModal.getByTestId('plan-flow-modal-node-g1');
+    await gateNode.waitFor({ state: 'visible' });
+    expect(await gateNode.evaluate((el) => el.classList.contains('is-focus-highlighted'))).toBe(true);
+
+    await flowModal.getByTestId('plan-flow-gate-approve-g1').click();
+    await flowModal.waitFor({ state: 'hidden' });
+    await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
+
+    const wAfter = await client.getWork(workId);
+    expect(wAfter.ok && wAfter.value.nodes[asNodeId('g1')]?.status).toBe('awaiting');
   } finally {
     await page.close();
     client.dispose();

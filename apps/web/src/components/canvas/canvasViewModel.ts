@@ -223,14 +223,9 @@ export interface PlanNodeSizeInput {
 export function estimatePlanNodeDefaultSize(
   node: PlanNodeSizeInput,
   opts?: {
-    readonly isExpanded?: boolean;
     readonly isCollapsed?: boolean;
-    readonly subflowSize?: CanvasSize | null;
   },
 ): CanvasSize {
-  if (node.kind === 'work' && opts?.isExpanded) {
-    return opts.subflowSize ?? { width: 380, height: 220 };
-  }
   if (node.kind === 'work' && opts?.isCollapsed) {
     return { width: 328, height: 46 };
   }
@@ -262,18 +257,13 @@ export function estimatePlanNodeDefaultSize(
 export function resolvePlanNodeRectSize(
   node: PlanNodeSizeInput,
   opts?: {
-    readonly isExpanded?: boolean;
     readonly isCollapsed?: boolean;
-    readonly subflowSize?: CanvasSize | null;
     readonly overrideWidth?: number | undefined;
     readonly overrideHeight?: number | undefined;
     readonly measuredWidth?: number | undefined;
     readonly measuredHeight?: number | undefined;
   },
 ): CanvasSize {
-  if (opts?.isExpanded && opts.subflowSize) {
-    return opts.subflowSize;
-  }
   const fallback = estimatePlanNodeDefaultSize(node, opts);
   const validMeasuredW =
     opts?.measuredWidth !== undefined && Number.isFinite(opts.measuredWidth) && opts.measuredWidth >= 120

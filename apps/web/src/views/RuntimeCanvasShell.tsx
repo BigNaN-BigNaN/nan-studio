@@ -53,7 +53,8 @@ import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusMo
 import { type MaterialAction, MaterialDialog, materialMenu } from '../components/canvas/MaterialDialog.js';
 import { materialImages, prepareMaterialContext } from '../components/canvas/materialContent.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
-import { PlanTopologyCanvas, type SelectedSubflowNode } from '../components/canvas/PlanTopologyCanvas.js';
+import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
+import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../components/common/attachmentKeys.js';
 import { BlobImage } from '../components/common/BlobImage.js';
@@ -159,7 +160,6 @@ export function RuntimeCanvasShell() {
     openWorkspaceSettings,
     selectWork,
     selectLease,
-    dispatch,
     dispatchResult,
     refresh,
   } = useStudio();
@@ -184,7 +184,14 @@ export function RuntimeCanvasShell() {
   const [engineeringStatusOpen, setEngineeringStatusOpen] = useState(false);
 
   const [selectedPlanNodeId, setSelectedPlanNodeId] = useState<string | null>(null);
-  const [selectedSubNode, setSelectedSubNode] = useState<SelectedSubflowNode | null>(null);
+  const [planFlowModalState, setPlanFlowModalState] = useState<
+    | { readonly kind: 'closed' }
+    | {
+        readonly kind: 'open';
+        readonly planNodeId: PlanNodeId;
+        readonly focusNodeId?: NodeId;
+      }
+  >({ kind: 'closed' });
   const [runFlowModal, setRunFlowModal] = useState<{
     readonly open: boolean;
     readonly flowId: string | null;
@@ -250,6 +257,7 @@ export function RuntimeCanvasShell() {
   const [showArchived, setShowArchived] = useState(false);
   const [manualPositions, setManualPositions] = useState<Record<string, ManualPos>>({});
   const [workStatesById, setWorkStatesById] = useState<Record<string, WorkState>>({});
+  const [workLoadErrorsById, setWorkLoadErrorsById] = useState<Record<string, string | undefined>>({});
   const [focusTarget, setFocusTarget] = useState<{
     readonly rfNodeId: string;
     readonly seq: number;
@@ -308,7 +316,7 @@ export function RuntimeCanvasShell() {
     setQuickCreate({ open: false, mode: 'tab', anchorClient: { x: 0, y: 0 } });
     setMaterialAction(null);
     setSelectedPlanNodeId(null);
-    setSelectedSubNode(null);
+    setPlanFlowModalState({ kind: 'closed' });
     setPlanModal(null);
     setConvModalState({ open: false, planNodeId: null });
     setFocusTarget(null);
@@ -319,7 +327,7 @@ export function RuntimeCanvasShell() {
     if (!activePlan || pendingRootChatPlanId !== activePlan.id) return;
     const rootId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
     if (rootId) setSelectedPlanNodeId(rootId);
-    setSelectedSubNode(null);
+    setPlanFlowModalState({ kind: 'closed' });
     consumePendingRootChatPlanId();
   }, [activePlan, pendingRootChatPlanId, consumePendingRootChatPlanId]);
 
@@ -352,13 +360,30 @@ export function RuntimeCanvasShell() {
     const workIds = planChildWorkIdsKey ? planChildWorkIdsKey.split(',') : [];
     if (workIds.length === 0) {
       setWorkStatesById({});
+      setWorkLoadErrorsById({});
       return;
     }
     let cancelled = false;
     const fetchOne = async (wid: string) => {
       const r = await client.getWork(asWorkId(wid));
-      if (!cancelled && r.ok) {
-        setWorkStatesById((prev) => ({ ...prev, [wid]: r.value }));
+      if (cancelled) return;
+      if (r.ok) {
+        setWorkStatesById((prev) => {
+          const existing = prev[wid];
+          if (existing && existing.lastSeq > r.value.lastSeq) return prev;
+          return { ...prev, [wid]: r.value };
+        });
+        setWorkLoadErrorsById((prev) => {
+          if (!(wid in prev)) return prev;
+          const next = { ...prev };
+          delete next[wid];
+          return next;
+        });
+      } else {
+        setWorkLoadErrorsById((prev) => ({
+          ...prev,
+          [wid]: r.error.message || '读取工作运行态失败',
+        }));
       }
     };
     const unsubs: Array<() => void> = [];
@@ -405,27 +430,18 @@ export function RuntimeCanvasShell() {
       if (!activePlan) return;
       setSelectedPendingGateKey(`${gate.planNodeId}::${gate.nodeId}`);
       setSelectedPlanNodeId(gate.planNodeId);
-      setSelectedSubNode({
-        planNodeId: gate.planNodeId,
-        workId: gate.workId,
-        nodeId: gate.nodeId,
-      });
-      const targetPlanNode = activePlan.nodes.find((n) => n.id === gate.planNodeId);
-      if (targetPlanNode?.kind === 'work' && targetPlanNode.folded) {
-        selectWork(gate.workId);
-        void dispatch({
-          type: 'plan.branch_patch',
-          planId: activePlan.id,
-          planNodeId: targetPlanNode.id,
-          folded: false,
-        });
-      }
+      selectWork(gate.workId);
       setFocusTarget((prev) => ({
-        rfNodeId: gate.subFlowRfId,
+        rfNodeId: gate.planNodeId,
         seq: (prev?.seq ?? 0) + 1,
       }));
+      setPlanFlowModalState({
+        kind: 'open',
+        planNodeId: gate.planNodeId,
+        focusNodeId: gate.nodeId,
+      });
     },
-    [activePlan, dispatch, selectWork],
+    [activePlan, selectWork],
   );
 
   // Esc closes planner drawer when no modal is open
@@ -547,7 +563,6 @@ export function RuntimeCanvasShell() {
     if (!created) return;
     pendingAutoSelectRef.current = null;
     setSelectedPlanNodeId(created.id);
-    setSelectedSubNode(null);
     if (pending.desiredPos) {
       const nextManual = {
         ...manualPositions,
@@ -598,33 +613,24 @@ export function RuntimeCanvasShell() {
     [activePlan, dispatchResult],
   );
 
-  // All expanded Work subflow containers on Canvas
-  const expandedWorkNodeIds = useMemo<readonly string[]>(() => {
-    if (!activePlan) return [];
-    return activePlan.nodes.filter((n) => n.kind === 'work' && !n.folded).map((n) => n.id);
-  }, [activePlan]);
+  const handleOpenFlowModal = useCallback((nodeId: string, focusNodeId?: NodeId) => {
+    setPlanFlowModalState({
+      kind: 'open',
+      planNodeId: asPlanNodeId(nodeId),
+      ...(focusNodeId ? { focusNodeId } : {}),
+    });
+  }, []);
 
-  const handleToggleExpandWork = useCallback(
-    (nodeId: string) => {
-      if (!activePlan) return;
-      const target = activePlan.nodes.find((n) => n.id === nodeId);
-      if (target?.kind !== 'work') return;
-      const currentlyExpanded = !target.folded;
-      if (!currentlyExpanded && target.workId) {
-        selectWork(target.workId);
-      }
-      if (currentlyExpanded) {
-        setSelectedSubNode((prev) => (prev?.planNodeId === nodeId ? null : prev));
-      }
-      void dispatch({
-        type: 'plan.branch_patch',
-        planId: activePlan.id,
-        planNodeId: target.id,
-        folded: currentlyExpanded,
-      });
-    },
-    [activePlan, dispatch, selectWork],
-  );
+  const planFlowModalNode = useMemo(() => {
+    if (planFlowModalState.kind !== 'open' || !activePlan) return null;
+    return activePlan.nodes.find((n) => n.id === planFlowModalState.planNodeId) ?? null;
+  }, [planFlowModalState, activePlan]);
+
+  useEffect(() => {
+    if (planFlowModalState.kind === 'open' && !planFlowModalNode) {
+      setPlanFlowModalState({ kind: 'closed' });
+    }
+  }, [planFlowModalState.kind, planFlowModalNode]);
 
   const selectedPlanNode = useMemo(() => {
     if (!activePlan || !selectedPlanNodeId) return null;
@@ -645,7 +651,6 @@ export function RuntimeCanvasShell() {
     (nodeId: PlanNodeId) => {
       closePanels();
       setSelectedPlanNodeId(nodeId);
-      setSelectedSubNode(null);
       setPlannerDrawerNodeId(nodeId);
     },
     [closePanels],
@@ -994,7 +999,6 @@ export function RuntimeCanvasShell() {
       const node = activePlan.nodes.find((n) => n.id === nodeId);
       if (!node) return;
       setSelectedPlanNodeId(node.id);
-      setSelectedSubNode(null);
       closePanels();
       if (
         node.kind === 'root' ||
@@ -1054,19 +1058,9 @@ export function RuntimeCanvasShell() {
     [activePlan, closePanels, openWorkNodeModal, runPlanCommand],
   );
 
-  const handleDoubleClickSubNode = useCallback(
-    (sel: SelectedSubflowNode) => {
-      if (!sel.workId) {
-        handleDoubleClickPlanNode(sel.planNodeId);
-        return;
-      }
-      setSelectedSubNode(sel);
-      openWorkNodeModal(sel.planNodeId, sel.workId, sel.nodeId, 'conversation');
-    },
-    [openWorkNodeModal, handleDoubleClickPlanNode],
+  const panelOpen = Boolean(
+    plannerDrawerNodeId || convModalState.open || planModal || planFlowModalState.kind === 'open',
   );
-
-  const panelOpen = Boolean(plannerDrawerNodeId || convModalState.open || planModal);
   const handleSelectCanvasNode = useCallback(
     (id: string | null) => {
       setSelectedPlanNodeId(id);
@@ -1075,7 +1069,7 @@ export function RuntimeCanvasShell() {
         return;
       }
       if (panelOpen) {
-        if (id !== selectedPlanNodeId || selectedSubNode) handleDoubleClickPlanNode(asPlanNodeId(id));
+        if (id !== selectedPlanNodeId) handleDoubleClickPlanNode(asPlanNodeId(id));
         return;
       }
       const node = activePlan?.nodes.find((n) => n.id === id);
@@ -1091,20 +1085,12 @@ export function RuntimeCanvasShell() {
       panelOpen,
       closePanels,
       selectedPlanNodeId,
-      selectedSubNode,
       handleDoubleClickPlanNode,
       activePlan,
       leases,
       selectLease,
       selectWork,
     ],
-  );
-  const handleSelectSubNode = useCallback(
-    (sel: SelectedSubflowNode | null) => {
-      setSelectedSubNode(sel);
-      if (sel && panelOpen) handleDoubleClickSubNode(sel);
-    },
-    [panelOpen, handleDoubleClickSubNode],
   );
 
   const handleOpenSubGateModal = useCallback(
@@ -1164,7 +1150,7 @@ export function RuntimeCanvasShell() {
 
   const openQuickCreateTab = useCallback(
     (sourceNodeId: PlanNodeId, anchorClient: { readonly x: number; readonly y: number }) => {
-      if (!activePlan) return;
+      if (!activePlan || planFlowModalState.kind === 'open') return;
       const src = activePlan.nodes.find((n) => n.id === sourceNodeId);
       setQuickCreate({
         open: true,
@@ -1179,7 +1165,7 @@ export function RuntimeCanvasShell() {
           : {}),
       });
     },
-    [activePlan],
+    [activePlan, planFlowModalState.kind],
   );
 
   const openQuickCreateDetached = useCallback((clientX: number, clientY: number) => {
@@ -1556,7 +1542,6 @@ export function RuntimeCanvasShell() {
     (nodeId: PlanNodeId) => {
       if (!activePlan) return;
       setSelectedPlanNodeId(nodeId);
-      setSelectedSubNode(null);
       const targetNode = activePlan.nodes.find((n) => n.id === nodeId);
       if (targetNode?.draft) {
         setPlanModal('draft');
@@ -1663,7 +1648,6 @@ export function RuntimeCanvasShell() {
       }
       if (ev.key === 'Escape') {
         setSelectedPlanNodeId(null);
-        setSelectedSubNode(null);
         setMultiSelectedIds([]);
         return;
       }
@@ -1903,7 +1887,6 @@ export function RuntimeCanvasShell() {
           label: '编辑草稿',
           onSelect: () => {
             setSelectedPlanNodeId(node.id);
-            setSelectedSubNode(null);
             setPlanModal('draft');
           },
         });
@@ -1956,7 +1939,6 @@ export function RuntimeCanvasShell() {
           label: '投喂 / 配置等待',
           onSelect: () => {
             setSelectedPlanNodeId(node.id);
-            setSelectedSubNode(null);
             setPlanModal('wait');
           },
         });
@@ -1969,7 +1951,6 @@ export function RuntimeCanvasShell() {
             label: '编辑依赖',
             onSelect: () => {
               setSelectedPlanNodeId(node.id);
-              setSelectedSubNode(null);
               setPlanModal('join');
             },
           },
@@ -2005,12 +1986,12 @@ export function RuntimeCanvasShell() {
           onSelect: () => handleDoubleClickPlanNode(node.id),
         });
       }
-      if (node.kind === 'work' && !node.draft) {
+      if (node.kind === 'work' && (!node.draft || Boolean(node.flowId || node.inlineFlow || node.workId))) {
         items.push({
           kind: 'item',
-          id: 'plan-node-toggle-expand',
-          label: node.folded ? '展开子流' : '收起子流',
-          onSelect: () => handleToggleExpandWork(node.id),
+          id: 'plan-node-open-flow',
+          label: '查看流程',
+          onSelect: () => handleOpenFlowModal(node.id),
         });
       }
       if (node.kind === 'work' && node.workId) {
@@ -2028,7 +2009,6 @@ export function RuntimeCanvasShell() {
           label: '归档 / 换路',
           onSelect: () => {
             setSelectedPlanNodeId(node.id);
-            setSelectedSubNode(null);
             setPlanModal('fork');
           },
         });
@@ -2450,12 +2430,10 @@ export function RuntimeCanvasShell() {
               sidecarClient={client}
               nodes={activePlan.nodes}
               edges={activePlan.edges}
-              expandedWorkNodeIds={expandedWorkNodeIds}
               workStatesById={mergedWorkStatesById}
               flows={canvasConfig?.flows ?? []}
               agents={canvasConfig?.agents ?? []}
               selectedNodeId={selectedPlanNodeId}
-              selectedSubNode={selectedSubNode}
               focusTarget={focusTarget}
               runs={runs}
               multiSelectedIds={multiSelectedIds}
@@ -2468,17 +2446,15 @@ export function RuntimeCanvasShell() {
               anchoredChatNodeId={plannerDrawerNodeId}
               onOpenNodeChat={handleOpenNodeChat}
               onSelectNode={handleSelectCanvasNode}
-              onSelectSubNode={handleSelectSubNode}
               onDoubleClickPlanNode={handleDoubleClickPlanNode}
               onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
-              onDoubleClickSubNode={handleDoubleClickSubNode}
               onOpenSubGateModal={handleOpenSubGateModal}
               onToggleMultiSelect={(nodeId, checked) =>
                 setMultiSelectedIds((prev) =>
                   checked ? [...new Set([...prev, nodeId])] : prev.filter((id) => id !== nodeId),
                 )
               }
-              onToggleExpandWork={handleToggleExpandWork}
+              onOpenFlowModal={handleOpenFlowModal}
               onOpenLandGate={handleOpenLandGate}
               onQuickResolveWorkConflict={handleQuickResolveWorkConflict}
               onOpenCustomResolveConflict={handleOpenCustomResolveConflict}
@@ -2525,6 +2501,34 @@ export function RuntimeCanvasShell() {
                 setManualPositions({});
                 saveManualPositions(activePlan.id, {});
               }}
+            />
+
+            <PlanFlowModal
+              open={planFlowModalState.kind === 'open' && Boolean(planFlowModalNode)}
+              planNode={planFlowModalNode}
+              focusNodeId={
+                planFlowModalState.kind === 'open' ? (planFlowModalState.focusNodeId ?? null) : null
+              }
+              workStatesById={mergedWorkStatesById}
+              workLoadErrorsById={workLoadErrorsById}
+              flows={canvasConfig?.flows ?? []}
+              agents={canvasConfig?.agents ?? []}
+              branchByWorkId={branchByWorkId}
+              onClose={() => setPlanFlowModalState({ kind: 'closed' })}
+              onOpenStepChat={(planNodeId, workId, nodeId) => {
+                setPlanFlowModalState({ kind: 'closed' });
+                openWorkNodeModal(planNodeId, workId, nodeId, 'conversation');
+              }}
+              onOpenGateApproval={(planNodeId, workId, nodeId) => {
+                setPlanFlowModalState({ kind: 'closed' });
+                handleOpenSubGateModal(planNodeId, workId, nodeId);
+              }}
+              onQuickResolveWorkConflict={handleQuickResolveWorkConflict}
+              onOpenCustomResolveConflict={handleOpenCustomResolveConflict}
+              onContinueWorkMerge={handleContinueWorkMerge}
+              onAbortWorkMerge={handleAbortWorkMerge}
+              onOpenWorkResolveProgress={handleOpenWorkResolveProgress}
+              onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
             />
 
             {quickCreate.open && (

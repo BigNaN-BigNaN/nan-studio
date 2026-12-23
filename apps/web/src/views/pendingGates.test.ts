@@ -1,7 +1,7 @@
 import type { NodeId, NodeState, PlanNode, WorkState } from '@nan-studio/protocol';
 import { asNodeId, asPlanNodeId, asWorkId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { buildSubFlowRfId, collectPendingGates } from './pendingGates.js';
+import { collectPendingGates } from './pendingGates.js';
 
 function makeNodeState(id: NodeId, status: 'pending' | 'awaiting' | 'completed', attempt: number): NodeState {
   const base = { id, attempt, history: [], stale: false };
@@ -133,7 +133,6 @@ describe('collectPendingGates', () => {
         nodeId: asNodeId('gate_b'),
         nodeName: '合入前门禁',
         attempt: 2,
-        subFlowRfId: buildSubFlowRfId(cn1, 'gate_b'),
       },
       {
         planNodeId: cn2,
@@ -142,7 +141,6 @@ describe('collectPendingGates', () => {
         nodeId: asNodeId('gate_c'),
         nodeName: 'UI 验收门禁',
         attempt: 1,
-        subFlowRfId: buildSubFlowRfId(cn2, 'gate_c'),
       },
     ]);
   });

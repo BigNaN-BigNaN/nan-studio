@@ -9,7 +9,6 @@ import {
   type NodeGeometry,
   roundedOrthogonalPath,
   SUBFLOW_ELK_OPTIONS,
-  translateEdgeRoute,
 } from './elkOrthogonalLayout.js';
 
 describe('elkOrthogonalLayout', () => {
@@ -73,7 +72,7 @@ describe('elkOrthogonalLayout', () => {
     expect(verticalSeparation).toBeGreaterThanOrEqual(20);
   });
 
-  it('lays out nested subflow graph + outer Plan container cleanly with zero overlaps in both levels', async () => {
+  it('lays out standalone modal flow graph + outer Plan graph cleanly with zero overlaps', async () => {
     const elk = createElkInstance();
     const subNodes: GenericGraphNodeInput[] = [
       { id: 's', defaultWidth: 124, defaultHeight: 60, sourceHandleIds: ['out'], targetHandleIds: [] },
@@ -95,21 +94,11 @@ describe('elkOrthogonalLayout', () => {
     expect(subLaid.bounds).toBeDefined();
     expect(checkGenericLayoutOverlap(subNodes, subEdges, subLaid).issues).toEqual([]);
 
-    const padX = 24;
-    const headerH = 88;
-    const padTop = 18;
-    const padBottom = 22;
-    const containerW = Math.max(380, Math.ceil((subLaid.bounds?.width ?? 320) + padX * 2));
-    const containerH = Math.max(
-      210,
-      Math.ceil(headerH + padTop + (subLaid.bounds?.height ?? 140) + padBottom),
-    );
-
     const outerNodes: GenericGraphNodeInput[] = [
       { id: 'root', defaultWidth: 248, defaultHeight: 112, targetHandleIds: [] },
-      { id: 'w1', defaultWidth: containerW, defaultHeight: containerH },
-      { id: 'w2', defaultWidth: 248, defaultHeight: 132 },
-      { id: 'join1', defaultWidth: 248, defaultHeight: 118 },
+      { id: 'w1', defaultWidth: 328, defaultHeight: 148 },
+      { id: 'w2', defaultWidth: 328, defaultHeight: 148 },
+      { id: 'join1', defaultWidth: 280, defaultHeight: 114 },
     ];
     const outerEdges: GenericGraphEdgeInput[] = [
       { id: 'e1', source: 'root', target: 'w1' },
@@ -120,9 +109,5 @@ describe('elkOrthogonalLayout', () => {
 
     const outerLaid = await layoutGenericGraphWithElk(outerNodes, outerEdges, elk);
     expect(checkGenericLayoutOverlap(outerNodes, outerEdges, outerLaid).issues).toEqual([]);
-
-    const cPos = outerLaid.positions['w1']!;
-    const translated = translateEdgeRoute(subLaid.routes['se4'], cPos.x + padX, cPos.y + headerH + padTop);
-    expect(translated?.points[0]?.x).toBeGreaterThan(cPos.x);
   });
 });

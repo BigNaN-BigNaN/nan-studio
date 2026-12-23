@@ -7,11 +7,6 @@ export interface PendingGateEntry {
   readonly nodeId: NodeId;
   readonly nodeName: string;
   readonly attempt: number;
-  readonly subFlowRfId: string;
-}
-
-export function buildSubFlowRfId(planNodeId: string, subNodeId: string): string {
-  return `${planNodeId}::sub::${subNodeId}`;
 }
 
 export function collectPendingGates(
@@ -37,7 +32,6 @@ export function collectPendingGates(
         nodeId: planNode.id,
         nodeName: planNode.name || planNode.id,
         attempt: runtime.attempt,
-        subFlowRfId: buildSubFlowRfId(node.id, planNode.id),
       });
     }
   }
