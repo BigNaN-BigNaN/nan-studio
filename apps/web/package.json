@@ -10,8 +10,6 @@
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.2",
-    "@fontsource/ibm-plex-sans": "^5.3.1",
-    "@fontsource/syne": "^5.3.1",
     "@nan-studio/client": "workspace:*",
     "@nan-studio/protocol": "workspace:*",
     "@xyflow/react": "^13.0.3",

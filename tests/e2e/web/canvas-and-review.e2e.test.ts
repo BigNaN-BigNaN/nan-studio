@@ -900,8 +900,9 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(tokens.wait).toBeTruthy();
     expect(tokens.ask).toBeTruthy();
     expect(tokens.draft).toBeTruthy();
-    expect(tokens.fontDisplay).toContain('Syne');
-    expect(tokens.fontUi).toContain('IBM Plex Sans');
+    expect(tokens.fontDisplay).toBe(tokens.fontUi);
+    expect(tokens.fontUi).toContain('Segoe UI');
+    expect(tokens.fontUi).toContain('Microsoft YaHei');
     expect(tokens.fontMono).toContain('IBM Plex Mono');
 
     // Launch self-host-boot seed via LaunchTaskModal -> jumps straight to RuntimeCanvasShell

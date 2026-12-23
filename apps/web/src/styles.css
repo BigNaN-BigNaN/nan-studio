@@ -67,8 +67,9 @@
   --subtle-hover: color-mix(in srgb, var(--text) 4%, transparent);
 
   /* Typography & Scale */
-  --font-display: "Syne", "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --font-ui: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-display: var(--font-ui);
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-size-base: 13px;
   --font-size-xs: calc(var(--font-size-base) - 2px);
@@ -103,6 +104,17 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+strong,
+b,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-weight: 600;
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -130,7 +142,7 @@ body,
 .brand-word {
   font-family: var(--font-display);
   font-size: 20px;
-  font-weight: 800;
+  font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1;
   color: var(--text);
@@ -157,7 +169,7 @@ body,
 
 .brand-mark.lg .brand-word {
   font-size: 62px;
-  font-weight: 800;
+  font-weight: 600;
   letter-spacing: -0.04em;
   line-height: 0.95;
 }
@@ -454,7 +466,7 @@ body,
   background: var(--wait);
   color: var(--accent-contrast);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -587,7 +599,6 @@ body,
   padding: 2px 7px;
   border-radius: var(--radius-sm);
   font-size: var(--font-size-xs);
-  font-family: var(--font-mono);
   font-weight: 500;
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
@@ -684,7 +695,7 @@ body,
 .section-title {
   font-family: var(--font-display);
   font-size: var(--font-size-md);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -1032,7 +1043,7 @@ select.mono {
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 13.5px;
   display: flex;
   align-items: center;
@@ -1123,7 +1134,6 @@ select.mono {
 }
 
 .node-idx {
-  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
@@ -1167,7 +1177,7 @@ select.mono {
 .confirm-run-btn {
   padding: 7px 18px;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* Inbox Verb Grouping */
@@ -1344,7 +1354,9 @@ select.mono {
   color: var(--muted);
 }
 
-.mono {
+code,
+pre,
+samp {
   font-family: var(--font-mono);
 }
 
@@ -1623,7 +1635,6 @@ select.mono {
   margin: 0;
   padding: 7px 10px;
   border-top: 1px solid var(--border);
-  font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.52;
   color: var(--text-secondary);
@@ -1863,8 +1874,8 @@ select.mono {
 .ns-md-root {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  line-height: 1.6;
+  gap: 0.6em;
+  line-height: 1.65;
   word-break: break-word;
   color: var(--text);
 }
@@ -1873,10 +1884,10 @@ select.mono {
 .ns-md-h2,
 .ns-md-h3,
 .ns-md-h4 {
-  margin: 4px 0 1px;
+  margin: 0.45em 0 0;
   font-family: var(--font-display);
-  font-weight: 700;
-  line-height: 1.32;
+  font-weight: 600;
+  line-height: 1.45;
   color: var(--text);
 }
 
@@ -2171,7 +2182,6 @@ select.mono {
 
 .cli-job-url-link {
   color: var(--accent);
-  font-family: var(--font-mono);
   font-size: 12px;
   word-break: break-all;
 }
@@ -2434,7 +2444,6 @@ select.mono {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -2598,7 +2607,6 @@ select.mono {
 
 .statusbar-chord {
   color: var(--accent);
-  font-family: var(--font-mono);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -2994,7 +3002,6 @@ select.mono {
 }
 
 .nan-seg-count {
-  font-family: var(--font-mono);
   font-size: 11px;
   color: var(--accent);
 }
@@ -3068,7 +3075,6 @@ select.mono {
   align-items: center;
   padding: 2px 7px;
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
   border: 1px solid var(--border-strong);
@@ -3258,7 +3264,6 @@ select.mono {
   border-color: var(--accent-border);
   background: var(--accent-dim);
   color: var(--accent);
-  font-family: var(--font-mono);
 }
 
 .nan-capsule-pill[data-variant="error"] {
@@ -3268,7 +3273,6 @@ select.mono {
 }
 
 .nan-capsule-pill-meta {
-  font-family: var(--font-mono);
   font-size: 10.5px;
   padding: 0 4px;
   border-radius: 2px;
@@ -3402,7 +3406,6 @@ select.mono {
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-secondary);
-  font-family: var(--font-mono);
   font-size: 11.5px;
 }
 
@@ -3426,7 +3429,6 @@ select.mono {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-family: var(--font-mono);
   font-size: 11.5px;
 }
 
@@ -3517,7 +3519,6 @@ select.mono {
   border: none;
   padding: 0 2px;
   color: var(--muted);
-  font-family: var(--font-mono);
   width: 14px;
 }
 
@@ -4816,7 +4817,7 @@ select.mono {
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 13px;
   display: flex;
   align-items: center;
@@ -5962,7 +5963,6 @@ body.is-resizing-col {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
   font-size: 10.5px;
   white-space: nowrap;
   flex-shrink: 0;
@@ -6142,7 +6142,7 @@ body.is-resizing-col {
   margin: 0;
   font-family: var(--font-display);
   font-size: 22px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--text);
 }
@@ -6200,7 +6200,6 @@ body.is-resizing-col {
 }
 
 .home-metric-value {
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
@@ -6406,7 +6405,6 @@ body.is-resizing-col {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
@@ -6431,7 +6429,6 @@ body.is-resizing-col {
 }
 
 .home-filter-count {
-  font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -6875,7 +6872,6 @@ body.is-resizing-col {
   background: var(--surface-inset);
   border: 1px solid var(--border);
   color: var(--text-secondary);
-  font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.45;
   max-height: 220px;
@@ -7075,7 +7071,7 @@ body.is-resizing-col {
   background: var(--wait);
   color: var(--accent-contrast);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
@@ -8592,7 +8588,7 @@ body.is-resizing-col {
 }
 .ns-token-engine {
   background: var(--surface-inset);
-  font-weight: 650;
+  font-weight: 600;
 }
 .ns-stats-section {
   padding: 0 20px;
@@ -8990,7 +8986,6 @@ body.is-resizing-col {
     0 12px 36px rgba(0, 0, 0, 0.5),
     0 0 0 1px rgba(255, 255, 255, 0.08);
   font-size: 12px;
-  font-family: var(--font-mono);
   color: var(--text-secondary, var(--muted));
 }
 
@@ -9044,7 +9039,7 @@ body.is-resizing-col {
   align-items: center;
   justify-content: center;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   z-index: 30;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
   pointer-events: none;
@@ -9086,7 +9081,7 @@ body.is-resizing-col {
 }
 .canvas-stage-step [data-state="running"] {
   color: var(--accent);
-  font-weight: 700;
+  font-weight: 600;
 }
 .canvas-stage-step :is([data-state="conflict"], [data-state="rejected"]) {
   color: var(--danger);
@@ -9585,7 +9580,6 @@ button.canvas-stage-toggle {
 
 .bb-subtool-kbd {
   font-size: 10px;
-  font-family: var(--font-mono);
   opacity: 0.65;
 }
 
@@ -9634,7 +9628,6 @@ button.canvas-stage-toggle {
   min-width: 34px;
   text-align: right;
   font-size: 11px;
-  font-family: var(--font-mono);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -9673,7 +9666,6 @@ button.canvas-stage-toggle {
   right: 3px;
   bottom: 2px;
   font-size: 8.5px;
-  font-family: var(--font-mono);
   opacity: 0.6;
 }
 

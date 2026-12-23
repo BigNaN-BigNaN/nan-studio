@@ -103,9 +103,12 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   darkId: 'studio-indigo-dark',
 };
 
+const SYSTEM_FONT =
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+
 const DEFAULT_TYPOGRAPHY: ThemeTypography = {
-  fontDisplay: '"Syne", "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
-  fontUi: '"IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+  fontDisplay: SYSTEM_FONT,
+  fontUi: SYSTEM_FONT,
   fontMono: '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
   baseSizePx: 13,
   lineHeight: 1.48,

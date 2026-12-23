@@ -16,6 +16,15 @@ function cloneBase(): ThemeConfig {
 }
 
 describe('theme config schema, security & resolution', () => {
+  it('[WEB-N05] uses the same system font for headings and UI in every preset', () => {
+    for (const { typography } of BUILTIN_THEMES) {
+      expect(typography.fontDisplay).toBe(typography.fontUi);
+      expect(typography.fontUi).toContain('system-ui');
+      expect(typography.fontUi).toContain('PingFang SC');
+      expect(typography.fontMono).toContain('monospace');
+    }
+  });
+
   it('validates all builtin themes cleanly', () => {
     expect(BUILTIN_THEMES.length).toBeGreaterThanOrEqual(3);
     for (const theme of BUILTIN_THEMES) {
