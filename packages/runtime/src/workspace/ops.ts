@@ -464,7 +464,6 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     mkdirSync(baseDir, { recursive: true });
     const defaultBranch = this.makeDefaultBranchName(opts.owner);
     const requestedBranch = opts.branchName?.trim() || defaultBranch;
-    const carryMode = ws.worktree?.carry ?? 'none';
 
     const createdWorktrees: { repoPath: string; wtPath: string }[] = [];
     const rollback = async () => {
@@ -490,10 +489,8 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
         'main';
 
       return this.mutex.run(repoPath, async () => {
-        const stRes = await git.status({ repo: repoPath });
-        if (stRes.ok && stRes.data?.mergeInProgress) {
-          return err(makeError('CARRY_CONFLICT', 'Main repository has a merge in progress'));
-        }
+        const blocker = await this.checkBaseline(repoPath, targetBranch);
+        if (blocker) return err(blocker);
 
         const addRes = await this.runWithIndexLockGuard(repoPath, () =>
           git.worktreeAdd({
@@ -521,15 +518,6 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
           }
         }
 
-        const shouldCarryDirty = !opts.parentBranch && stRes.data?.branch === targetBranch;
-        const carryRes = shouldCarryDirty
-          ? await this.carryDirty([{ mainRepo: repoPath, wtPath, leaseId: opts.leaseId }], carryMode)
-          : ok(false);
-        if (!carryRes.ok) {
-          await rollback();
-          return carryRes;
-        }
-
         const metrics = await this.computeRepoMetrics(repoPath, wtPath, branch, targetBranch);
         const addData = addRes.data as { headCommit: string };
         const mount: LeaseMount = {
@@ -546,7 +534,7 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
               ...(metrics ?? { ahead: 0, behind: 0, dirty: false }),
             },
           ],
-          carried: carryRes.value,
+          carried: false,
         };
         this.activeMounts.set(opts.leaseId, mount);
         return ok(mount);
@@ -569,7 +557,7 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     const repoMounts: RepoMount[] = [];
     const shadowTargets: { relPath: string; worktreePath: string }[] = [];
 
-    for (const rel of wtSubRelPaths) {
+    const targets = wtSubRelPaths.map((rel) => {
       const repoPath = rel === '.' ? ws.rootPath : join(ws.rootPath, rel);
       const wtPath = join(baseDir, `${opts.leaseId}-${rel.replace(/[/\\]/g, '_')}`);
       const branch = rel === '.' ? requestedBranch : `${requestedBranch}/${rel}`;
@@ -580,6 +568,14 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
         ws.worktree?.defaultBaseBranch ??
         repoInfo?.branch ??
         'main';
+      return { rel, repoPath, wtPath, branch, targetBranch };
+    });
+    // Check every shadow repository before creating the first branch.
+    for (const { repoPath, targetBranch } of targets) {
+      const blocker = await this.checkBaseline(repoPath, targetBranch);
+      if (blocker) return err(blocker);
+    }
+    for (const { rel, repoPath, wtPath, branch, targetBranch } of targets) {
       const addRes = await this.mutex.run(repoPath, () =>
         git.worktreeAdd({ repo: repoPath, path: wtPath, branch, baseRef: targetBranch }),
       );
@@ -623,62 +619,32 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     return ok(mount);
   }
 
-  private async carryDirty(
-    pairs: readonly { readonly mainRepo: string; readonly wtPath: string; readonly leaseId: LeaseId }[],
-    mode: 'move' | 'copy' | 'none',
-  ): Promise<Result<boolean, StudioError>> {
-    if (mode === 'none') return ok(false);
-
-    // Phase 1: read-only export & apply to worktree
-    let anyCarried = false;
-    for (const p of pairs) {
-      const st = await git.status({ repo: p.mainRepo });
-      if (!st.ok || !st.data?.dirty) continue;
-      if (st.data.mergeInProgress) {
-        return err(makeError('CARRY_CONFLICT', 'Main repo has merge in progress'));
-      }
-      const diffRes = await git.diffBinary({ repo: p.mainRepo });
-      if (diffRes.ok && diffRes.data && diffRes.data.patch.length > 0) {
-        const applyRes = await git.applyPatch({ repo: p.wtPath, patch: diffRes.data.patch, threeWay: true });
-        if (!applyRes.ok) {
-          return err(
-            makeError('CARRY_CONFLICT', applyRes.message ?? 'Failed to apply dirty diff to worktree'),
-          );
-        }
-        anyCarried = true;
-      }
-      if (st.data.untracked.length > 0) {
-        await sysFs.copyPaths({ src: p.mainRepo, dst: p.wtPath, relPaths: st.data.untracked });
-        anyCarried = true;
-      }
+  private async checkBaseline(repo: string, branch: string): Promise<StudioError | undefined> {
+    const list = await git.worktreeList({ repo });
+    const unavailable = (path: string) =>
+      makeError(
+        'WORKTREE_CREATE_FAILED',
+        `无法检查基线分支「${branch}」的工作目录（${path}）。请确认目录可访问后重试。`,
+      );
+    if (!list.ok || !list.data) return unavailable(repo);
+    // A branch without a checkout has only committed state.
+    for (const wt of list.data.worktrees) {
+      if (wt.branch !== branch.replace(/^refs\/heads\//, '')) continue;
+      const status = await git.status({ repo: wt.path, includeUntracked: true });
+      if (!status.ok || !status.data) return unavailable(wt.path);
+      const { dirty, mergeInProgress, staged, modified, unmerged, untracked } = status.data;
+      if (!dirty && !mergeInProgress) continue;
+      const paths = [...new Set([...unmerged, ...staged, ...modified, ...untracked])];
+      const preview = paths.length
+        ? `（${paths.slice(0, 3).join('、')}${paths.length > 3 ? ' 等' : ''}）`
+        : '';
+      const reason = mergeInProgress ? '有未完成的合并' : '有未提交的改动';
+      return makeError(
+        'WORKTREE_BASE_DIRTY',
+        `基线分支「${branch}」${reason}${preview}。请在 ${wt.path} 手动处理，确认工作目录干净后重试。未创建新分支。`,
+      );
     }
-
-    if (mode === 'copy' || !anyCarried) return ok(anyCarried);
-
-    // Phase 2: move -> stash main repos; rollback stashes if any fails
-    const stashed: string[] = [];
-    for (const p of pairs) {
-      const st = await git.status({ repo: p.mainRepo });
-      if (!st.ok || !st.data?.dirty) continue;
-      const marker = `nan:carry-backup:${p.leaseId}`;
-      const pushRes = await git.stashPush({ repo: p.mainRepo, message: marker, includeUntracked: true });
-      if (!pushRes.ok) {
-        for (let i = stashed.length - 1; i >= 0; i--) {
-          await git.stashPop({ repo: stashed[i]! });
-        }
-        return err(
-          makeError('CARRY_CONFLICT', pushRes.message ?? 'Failed stashing main repo during move carry'),
-        );
-      }
-      if (pushRes.data?.stashed) {
-        stashed.push(p.mainRepo);
-      }
-    }
-
-    for (const p of pairs) {
-      await git.stashDropByMarker({ repo: p.mainRepo, marker: `nan:carry-backup:${p.leaseId}` });
-    }
-    return ok(true);
+    return undefined;
   }
 
   async sync(opts: {

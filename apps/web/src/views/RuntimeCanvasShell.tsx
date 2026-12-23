@@ -3442,16 +3442,43 @@ export function RuntimeCanvasShell() {
                       <div className="col mono" style={{ gap: 4, fontSize: 12 }}>
                         <span>目标分支名：{selectedPlanNode.branchName ?? '（自动生成）'}</span>
                         <span>基准分支：{selectedPlanNode.baseBranch ?? 'main'}</span>
-                        <span>状态：{selectedPlanNode.status}</span>
+                        <span>
+                          状态：
+                          {selectedPlanNode.status === 'failed'
+                            ? '拉出失败'
+                            : selectedPlanNode.status === 'completed'
+                              ? '已拉出'
+                              : selectedPlanNode.status === 'running'
+                                ? '正在拉出'
+                                : selectedPlanNode.draft
+                                  ? '草稿'
+                                  : '等待执行'}
+                        </span>
                         {selectedPlanNode.effectiveCwd && (
                           <span className="muted">工作目录：{selectedPlanNode.effectiveCwd}</span>
                         )}
                         {selectedPlanNode.errorMessage && (
-                          <span className="pill red">{selectedPlanNode.errorMessage}</span>
+                          <div role="alert" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                            {selectedPlanNode.errorMessage}
+                          </div>
                         )}
                       </div>
                       <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                        {selectedPlanNode.leaseId && (
+                        {selectedPlanNode.status === 'failed' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void runPlanCommand({
+                                type: 'plan.branch_confirm',
+                                planId: activePlan.id,
+                                planNodeIds: [selectedPlanNode.id],
+                              })
+                            }
+                          >
+                            重新检查并拉出
+                          </button>
+                        )}
+                        {selectedPlanNode.leaseId && selectedPlanNode.status === 'completed' && (
                           <button
                             type="button"
                             onClick={() => {

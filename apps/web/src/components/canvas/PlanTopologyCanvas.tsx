@@ -1103,8 +1103,21 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             {customBranchTitle && <strong className="plan-planner-goal">{node.title}</strong>}
             {node.kind === 'branch_fork' ? (
               <div className="canvas-branch">
-                <span>基于</span>
-                <code>{node.baseBranch || '工作区基线'}</code>
+                {node.errorMessage ? (
+                  <span
+                    role="alert"
+                    className="pill red"
+                    style={{ gridColumn: '1 / -1' }}
+                    title={node.errorMessage}
+                  >
+                    拉出失败，查看详情重试
+                  </span>
+                ) : (
+                  <>
+                    <span>基于</span>
+                    <code>{node.baseBranch || '工作区基线'}</code>
+                  </>
+                )}
                 <span>新分支</span>
                 <code data-testid={`fork-branch-badge-${node.id}`}>{node.branchName || '自动命名'}</code>
               </div>

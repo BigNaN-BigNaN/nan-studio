@@ -295,6 +295,10 @@ export function evolvePlan(
                 ...(p.runId !== undefined ? { runId: p.runId } : {}),
               };
             }
+            if (n.kind === 'branch_fork' && n.status === 'failed') {
+              const { leaseId: _failedLease, errorMessage: _oldError, ...fork } = n;
+              return { ...fork, draft: false, status: 'pending' };
+            }
             if (n.kind === 'land' || n.kind === 'branch_fork' || n.kind === 'branch_merge') {
               return { ...n, draft: false, status: 'pending' };
             }

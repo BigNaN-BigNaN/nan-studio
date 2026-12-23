@@ -275,6 +275,7 @@ export interface WorkspaceWorktreeConfig {
   readonly copyPaths?: readonly string[];
   readonly initCommand?: string;
   readonly maxSlots?: number;
+  /** @deprecated Ignored. Branch creation requires a clean baseline. */
   readonly carry?: DirtyCarryMode;
 }
 

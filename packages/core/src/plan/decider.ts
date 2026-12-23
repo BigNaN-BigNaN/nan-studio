@@ -1585,7 +1585,8 @@ export const planDecider: Decider<
         case 'plan.branch_confirm': {
           const targets = state.nodes.filter(
             (n) =>
-              n.draft &&
+              (n.draft ||
+                (n.kind === 'branch_fork' && n.status === 'failed' && cmd.planNodeIds?.length === 1)) &&
               n.kind !== 'root' &&
               (cmd.planNodeIds === undefined || cmd.planNodeIds.includes(n.id)),
           );

@@ -23,48 +23,57 @@ afterEach(() => {
 });
 
 describe('workspace ops & two-stage review (T2)', () => {
-  it('[GIT-M02] leaves tracked and untracked changes in the original workspace by default', async () => {
-    const home = makeHome();
-    const repo = join(home, 'repo');
-    mkdirSync(repo);
-    writeFileSync(join(repo, 'a.txt'), 'base');
-    const { proc } = await import('@nan-studio/sys-ops');
-    await proc.shellExec({
-      command:
-        'git init -b main && git add a.txt && git -c user.name=Test -c user.email=test@example.com commit -m base',
-      cwd: repo,
-    });
-    writeFileSync(join(repo, 'a.txt'), 'local');
-    writeFileSync(join(repo, 'new.txt'), 'new');
-    writeFileSync(
-      join(home, 'config', 'workspaces.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        workspaces: [
-          {
-            id: 'ws1',
-            title: 'Repo',
-            rootPath: repo,
-            isolation: 'worktree',
-            worktree: { baseDir: join(home, 'worktrees') },
-          },
-        ],
-      }),
-    );
-    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
-    const result = await new DefaultWorkspaceOps(() => snap).mount({
-      leaseId: asLeaseId('lease_isolated'),
-      owner: { kind: 'work', workId: asWorkId('w1') },
-      workspaceId: asWorkspaceId('ws1'),
-      strategy: 'worktree',
-    });
-    if (!result.ok) throw new Error(result.error.message);
-    expect(readFileSync(join(result.value.effectiveCwd, 'a.txt'), 'utf8')).toBe('base');
-    expect(existsSync(join(result.value.effectiveCwd, 'new.txt'))).toBe(false);
-    expect(readFileSync(join(repo, 'a.txt'), 'utf8')).toBe('local');
-    expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('new');
-  });
-  it('mounts worktree with dirty-carry, produces two-stage diff, and lands cleanly (AC-W4, W6, V1, V2)', async () => {
+  it.each(['unstaged', 'staged', 'untracked'])(
+    '[GIT-M02] blocks %s changes before creating a branch',
+    async (kind) => {
+      const home = makeHome();
+      const repo = join(home, 'repo');
+      mkdirSync(repo);
+      writeFileSync(join(repo, 'a.txt'), 'base');
+      const { proc } = await import('@nan-studio/sys-ops');
+      await proc.shellExec({
+        command:
+          'git init -b main && git add a.txt && git -c user.name=Test -c user.email=test@example.com commit -m base',
+        cwd: repo,
+      });
+      const file = kind === 'untracked' ? 'new.txt' : 'a.txt';
+      writeFileSync(join(repo, file), 'local');
+      if (kind === 'staged') await proc.shellExec({ command: 'git add a.txt', cwd: repo });
+      if (kind === 'untracked')
+        await proc.shellExec({ command: 'git config status.showUntrackedFiles no', cwd: repo });
+      const before = await git.status({ repo, includeUntracked: true });
+      writeFileSync(
+        join(home, 'config', 'workspaces.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          workspaces: [
+            {
+              id: 'ws1',
+              title: 'Repo',
+              rootPath: repo,
+              isolation: 'worktree',
+              worktree: { baseDir: join(home, 'worktrees') },
+            },
+          ],
+        }),
+      );
+      const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+      const result = await new DefaultWorkspaceOps(() => snap).mount({
+        leaseId: asLeaseId('lease_isolated'),
+        owner: { kind: 'work', workId: asWorkId('w1') },
+        workspaceId: asWorkspaceId('ws1'),
+        strategy: 'worktree',
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'WORKTREE_BASE_DIRTY', message: expect.stringContaining(file) },
+      });
+      expect(existsSync(join(home, 'worktrees', 'lease_isolated'))).toBe(false);
+      expect(readFileSync(join(repo, file), 'utf8')).toBe('local');
+      expect((await git.status({ repo, includeUntracked: true })).data).toEqual(before.data);
+    },
+  );
+  it.each(['move', 'copy'])('[GIT-M02] ignores legacy %s and retries after local commit', async (carry) => {
     const home = makeHome();
     const repo = join(home, 'repo');
     mkdirSync(repo, { recursive: true });
@@ -78,7 +87,7 @@ describe('workspace ops & two-stage review (T2)', () => {
       cwd: repo,
     });
 
-    // Dirty change in main repo to carry
+    // Legacy settings must never move these files.
     writeFileSync(join(repo, 'a.txt'), 'hello dirty\n');
     writeFileSync(join(repo, 'new.txt'), 'untracked\n');
 
@@ -93,7 +102,7 @@ describe('workspace ops & two-stage review (T2)', () => {
             title: 'Repo',
             rootPath: repo,
             isolation: 'worktree',
-            worktree: { baseDir: wtBase, carry: 'move' },
+            worktree: { baseDir: wtBase, carry },
             landing: { mode: 'merge_local', style: 'squash' },
           },
         ],
@@ -105,16 +114,22 @@ describe('workspace ops & two-stage review (T2)', () => {
     const review = new ReviewService(ops);
 
     const leaseId = asLeaseId('lease_1');
-    const mountRes = await ops.mount({
-      leaseId,
-      owner: { kind: 'work', workId: asWorkId('w1') },
-      workspaceId: asWorkspaceId('ws1'),
-      strategy: 'worktree',
-    });
+    const mount = () =>
+      ops.mount({
+        leaseId,
+        owner: { kind: 'work', workId: asWorkId('w1') },
+        workspaceId: asWorkspaceId('ws1'),
+        strategy: 'worktree',
+      });
+    expect(await mount()).toMatchObject({ ok: false, error: { code: 'WORKTREE_BASE_DIRTY' } });
+    expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('untracked\n');
+    await git.snapshotCommit({ repo, message: 'local only' });
+    const mountRes = await mount();
     expect(mountRes.ok).toBe(true);
     if (!mountRes.ok) return;
 
-    // Main repo should be clean after 'move' carry
+    expect(existsSync(join(mountRes.value.effectiveCwd, 'new.txt'))).toBe(true);
+    writeFileSync(join(mountRes.value.effectiveCwd, 'a.txt'), 'hello dirty again\n');
     const mainSt = await git.status({ repo });
     expect(mainSt.data?.dirty).toBe(false);
 
@@ -226,15 +241,24 @@ describe('workspace ops & two-stage review (T2)', () => {
 
     // 2. Mount child Work branch from plan/root
     const childLeaseId = asLeaseId('lease_child');
-    const childMount = await ops.mount({
-      leaseId: childLeaseId,
-      owner: { kind: 'work', workId: asWorkId('work_child_1') },
-      workspaceId: asWorkspaceId('ws1'),
-      strategy: 'worktree',
-      branchName: 'work/child-1',
-      targetBranch: 'plan/root',
-      parentBranch: 'plan/root',
+    const createChild = () =>
+      ops.mount({
+        leaseId: childLeaseId,
+        owner: { kind: 'work', workId: asWorkId('work_child_1') },
+        workspaceId: asWorkspaceId('ws1'),
+        strategy: 'worktree',
+        branchName: 'work/child-1',
+        targetBranch: 'plan/root',
+        parentBranch: 'plan/root',
+      });
+    const pending = join(planMount.value.effectiveCwd, 'pending.txt');
+    writeFileSync(pending, 'pending');
+    expect(await createChild()).toMatchObject({
+      ok: false,
+      error: { code: 'WORKTREE_BASE_DIRTY', message: expect.stringContaining('plan/root') },
     });
+    rmSync(pending);
+    const childMount = await createChild();
     expect(childMount.ok).toBe(true);
     if (!childMount.ok) return;
 

@@ -2157,9 +2157,7 @@ export class StudioHttpServer {
         configMode: parsed.data.configMode ?? existing?.configMode ?? 'repo',
         isolation: finalIso,
         ...(nextCanvas ? { canvas: nextCanvas } : {}),
-        ...(finalIso === 'worktree' && !existing?.worktree
-          ? { worktree: { branchPrefix: 'nan/', carry: 'none' as const } }
-          : {}),
+        ...(finalIso === 'worktree' && !existing?.worktree ? { worktree: { branchPrefix: 'nan/' } } : {}),
       };
 
       const nextList = existing

@@ -1127,7 +1127,7 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
   }
 }, 30000);
 
-it('[PLAN-C05] connects a right-click fork to the chosen canvas branch origin', async () => {
+it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch origin', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   const repoDir = await sb.createGitRepo('fork-origin', { initialFiles: { 'README.md': 'test' } });
@@ -1150,7 +1150,7 @@ it('[PLAN-C05] connects a right-click fork to the chosen canvas branch origin', 
             title: 'Fork',
             rootPath: repoDir,
             isolation: 'worktree',
-            worktree: { baseDir: sb.worktreesDir, landingStyle: 'squash' },
+            worktree: { baseDir: sb.worktreesDir, carry: 'move', landingStyle: 'squash' },
           },
         ],
       }),
@@ -1178,7 +1178,21 @@ it('[PLAN-C05] connects a right-click fork to the chosen canvas branch origin', 
       expect(await bases.locator('option').count()).toBe(index + 1);
       if (index) await bases.selectOption({ index: 1 });
       await el('qc-fork-branch-input').fill(name);
+      const pending = join(repoDir, 'pending.txt');
+      if (!index) writeFileSync(pending, 'keep me');
       await el('qc-fork-submit-btn').click();
+      if (!index) {
+        const failed = page.locator('[data-kind="branch_fork"][data-status="failed"]');
+        await failed.dblclick();
+        const panel = el('drawer-branch-fork-panel');
+        expect(await panel.getByRole('alert').innerText()).toContain('pending.txt');
+        expect(readFileSync(pending, 'utf8')).toBe('keep me');
+        expect((await sb.runGit(repoDir, ['branch', '--list', name])).stdout.trim()).toBe('');
+        expect((await sb.runGit(repoDir, ['add', 'pending.txt'])).code).toBe(0);
+        expect((await sb.runGit(repoDir, ['commit', '-m', 'local only'])).code).toBe(0);
+        await panel.getByRole('button', { name: '重新检查并拉出' }).click();
+        await page.keyboard.press('Escape');
+      }
       await page.locator('[data-kind="branch_fork"][data-status="completed"]').nth(index).waitFor();
     }
     const plan = await client.getPlan(id);

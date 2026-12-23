@@ -2,7 +2,6 @@ import { WorkspaceMcp } from './WorkspaceMcp.js';
 import './workspaces.css';
 import {
   type AssistMode,
-  type DirtyCarryMode,
   getWorkspaceDisplayName,
   type IsolationStrategy,
   isWorkspaceResourceLocksEnabled,
@@ -1187,21 +1186,9 @@ export function WorkspacesView() {
                                                 }
                                               />
                                             </label>
-                                            <label className="col" style={{ gap: 2 }}>
-                                              <span className="muted">新工作树如何处理未提交改动</span>
-                                              <select
-                                                value={w.worktree?.carry ?? 'none'}
-                                                onChange={(e) =>
-                                                  void handleUpdateWorkspaceWorktree(w.id, {
-                                                    carry: e.target.value as DirtyCarryMode,
-                                                  })
-                                                }
-                                              >
-                                                <option value="move">搬迁（原目录移除改动）</option>
-                                                <option value="copy">复制（原目录保留改动）</option>
-                                                <option value="none">不携带（默认）</option>
-                                              </select>
-                                            </label>
+                                            <span className="muted">
+                                              拉出分支前会检查基线工作目录。如有未提交或未跟踪的文件，请先手动处理后重试。
+                                            </span>
                                           </div>
                                           <label className="col" style={{ gap: 2 }}>
                                             <span className="muted">初始化拷贝路径（逗号分隔）</span>

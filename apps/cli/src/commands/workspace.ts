@@ -72,7 +72,6 @@ export async function registerWorkspaceEntry(
     configMode: opts.configMode ?? 'repo',
     isolation,
     worktree: {
-      carry: 'none',
       branchPrefix: 'nan/',
     },
     ...(hasLanding

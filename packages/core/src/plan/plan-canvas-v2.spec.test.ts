@@ -459,6 +459,34 @@ describe('planDecider Canvas v2 interactions', () => {
       }),
     ]);
 
+    // [GIT-M02] Bulk draft confirmation cannot retry a failed fork.
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'branch_fork.synced',
+          planNodeId: forkNode.id,
+          nodeStatus: 'failed',
+          leaseId: asLeaseId('failed'),
+          errorMessage: '基线存在未提交改动',
+        },
+      },
+      ctx,
+    ).state;
+    expect(
+      step(s, { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id } }, ctx).effects,
+    ).toEqual([]);
+    const retry = step(
+      s,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_confirm', planId: s.id, planNodeIds: [forkNode.id] },
+      },
+      ctx,
+    );
+    expect(retry.effects).toEqual(addFork.effects);
+    s = retry.state;
     const forkSynced = step(
       s,
       {

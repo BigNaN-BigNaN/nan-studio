@@ -526,7 +526,9 @@ export function CanvasQuickCreatePopover({
                 </option>
               ))}
             </select>
-            <span className="muted">新节点将连接到所选分支的来源节点，默认合回该分支。</span>
+            <span className="muted">
+              新节点将连接到所选分支的来源节点，默认合回该分支。基线有未提交或未跟踪的文件时会暂停创建，请手动处理后重试。
+            </span>
           </div>
           <label className="col" style={{ gap: 4 }}>
             <span className="muted" style={{ fontSize: 11.5 }}>

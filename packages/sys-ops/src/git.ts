@@ -774,7 +774,9 @@ async function scanConflictsInternal(
   return okResult({ unmerged, unresolved, resolved });
 }
 
-export async function status(options: GitBaseOptions): Promise<SysOpResult<GitStatusData>> {
+export async function status(
+  options: GitBaseOptions & { includeUntracked?: boolean },
+): Promise<SysOpResult<GitStatusData>> {
   const base = parseBaseOptions(options, 'git.status options');
   const timeoutMs = base.timeoutMs ?? TIMEOUT_READ_MS;
 
@@ -787,7 +789,13 @@ export async function status(options: GitBaseOptions): Promise<SysOpResult<GitSt
       spawnGitRaw({
         gitBin,
         cwd: repo,
-        args: ['status', '--porcelain=v2', '-z', '--branch'],
+        args: [
+          'status',
+          '--porcelain=v2',
+          '-z',
+          '--branch',
+          ...(options.includeUntracked ? ['--untracked-files=normal'] : []),
+        ],
         timeoutMs,
         maxBufferBytes: MAX_BUFFER_DEFAULT,
         ...(base.signal ? { signal: base.signal } : {}),
