@@ -3168,11 +3168,11 @@ export function PlanTopologyCanvas({
             setSelectedSidecarIds([]);
             setEditingAnnotationId(null);
           }}
-          nodesDraggable={effectiveBbTool !== 'pen' && effectiveBbTool !== 'eraser'}
+          nodesDraggable={isCanvasNodeDraggable(effectiveBbTool)}
           panOnDrag={effectiveBbTool === 'hand' ? true : [1, 2]}
           selectionOnDrag={effectiveBbTool === 'select' && !editingAnnotationId}
-          nodesConnectable={effectiveBbTool !== 'pen' && effectiveBbTool !== 'eraser'}
-          elementsSelectable={effectiveBbTool !== 'pen' && effectiveBbTool !== 'eraser'}
+          nodesConnectable={isCanvasNodeDraggable(effectiveBbTool)}
+          elementsSelectable={isCanvasNodeDraggable(effectiveBbTool)}
           zoomOnDoubleClick={false}
           fitView
           fitViewOptions={getPlanFitViewOptions()}

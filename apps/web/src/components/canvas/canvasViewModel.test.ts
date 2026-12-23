@@ -688,11 +688,12 @@ describe('multi-select annotation reconciliation & unified delete [PLAN-B06] [PL
     expect(branchNodes.map((n) => n.id)).toEqual(['w-1']);
   });
 
-  it('[PLAN-B01] disables node dragging in pen and eraser modes while allowing select and hand', () => {
+  it('[PLAN-B01] disables node dragging in pen, eraser, and rect-eraser modes while allowing select and hand', () => {
     expect(isCanvasNodeDraggable('select')).toBe(true);
     expect(isCanvasNodeDraggable('hand')).toBe(true);
     expect(isCanvasNodeDraggable('pen')).toBe(false);
     expect(isCanvasNodeDraggable('eraser')).toBe(false);
+    expect(isCanvasNodeDraggable('rect-eraser')).toBe(false);
   });
 
   it('[PLAN-B03] checks markdown material body height limit without line-count truncation', () => {

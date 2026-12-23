@@ -276,8 +276,8 @@ export interface CanvasSize {
   readonly height: number;
 }
 
-export function isCanvasNodeDraggable(tool: 'select' | 'hand' | 'pen' | 'eraser'): boolean {
-  return tool !== 'pen' && tool !== 'eraser';
+export function isCanvasNodeDraggable(tool: 'select' | 'hand' | 'pen' | 'eraser' | 'rect-eraser'): boolean {
+  return tool !== 'pen' && tool !== 'eraser' && tool !== 'rect-eraser';
 }
 
 /**

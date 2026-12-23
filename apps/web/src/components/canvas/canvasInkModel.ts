@@ -1,6 +1,49 @@
 import type { CanvasInkStroke, CanvasRect } from '@nan-studio/protocol';
 
-export const DEFAULT_INK_ERASER_RADIUS = 12;
+export const INK_ERASER_SIZE_MIN = 4;
+export const INK_ERASER_SIZE_MAX = 100;
+export const DEFAULT_INK_ERASER_SIZE = 20;
+export const DEFAULT_INK_ERASER_RADIUS = DEFAULT_INK_ERASER_SIZE / 2;
+export const INK_ERASER_SIZE_STORAGE_KEY = 'nan.canvas.eraserSize';
+
+export const INK_ERASER_SIZE_PRESETS: readonly {
+  readonly id: 'sm' | 'md' | 'lg';
+  readonly label: string;
+  readonly size: number;
+}[] = [
+  { id: 'sm', label: '小', size: 8 },
+  { id: 'md', label: '中', size: 20 },
+  { id: 'lg', label: '大', size: 40 },
+];
+
+export function clampInkEraserSize(size: number): number {
+  if (!Number.isFinite(size)) return DEFAULT_INK_ERASER_SIZE;
+  return Math.min(INK_ERASER_SIZE_MAX, Math.max(INK_ERASER_SIZE_MIN, Math.round(size)));
+}
+
+export function loadInkEraserSize(storage?: Pick<Storage, 'getItem'> | null): number {
+  try {
+    const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!target) return DEFAULT_INK_ERASER_SIZE;
+    const raw = target.getItem(INK_ERASER_SIZE_STORAGE_KEY);
+    if (raw === null) return DEFAULT_INK_ERASER_SIZE;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampInkEraserSize(parsed) : DEFAULT_INK_ERASER_SIZE;
+  } catch {
+    return DEFAULT_INK_ERASER_SIZE;
+  }
+}
+
+export function saveInkEraserSize(size: number, storage?: Pick<Storage, 'setItem'> | null): number {
+  const clamped = clampInkEraserSize(size);
+  try {
+    const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    target?.setItem(INK_ERASER_SIZE_STORAGE_KEY, String(clamped));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+  return clamped;
+}
 
 export interface InkPoint {
   readonly x: number;
@@ -19,6 +62,21 @@ export interface EraseInkStrokesOptions {
   readonly to: InkPoint;
   readonly radius?: number;
   readonly workRects: readonly InkWorkRect[];
+}
+
+export interface EraseInkStrokesInRectOptions {
+  readonly strokes: readonly CanvasInkStroke[];
+  readonly rect: CanvasRect;
+  readonly workRects: readonly InkWorkRect[];
+}
+
+export function normalizeInkRect(a: InkPoint, b: InkPoint): CanvasRect {
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    width: Math.abs(b.x - a.x),
+    height: Math.abs(b.y - a.y),
+  };
 }
 
 const EPS = 1e-6;
@@ -216,12 +274,10 @@ function pushUniquePoint(segment: [number, number][], x: number, y: number): voi
   segment.push([rx, ry]);
 }
 
-function splitStrokeByCapsule(
+function splitStrokeByInterval(
   stroke: CanvasInkStroke,
-  from: InkPoint,
-  to: InkPoint,
-  radius: number,
-  clipRect?: CanvasRect,
+  clipRect: CanvasRect | undefined,
+  getHitInterval: (ax: number, ay: number, bx: number, by: number) => readonly [number, number] | null,
 ): { readonly changed: boolean; readonly segments: readonly (readonly (readonly [number, number])[])[] } {
   const pts = stroke.points;
   if (pts.length < 2) {
@@ -235,7 +291,7 @@ function splitStrokeByCapsule(
   for (let i = 0; i < pts.length - 1; i += 1) {
     const a = pts[i]!;
     const b = pts[i + 1]!;
-    let iv = intersectSegmentWithCapsule(a[0], a[1], b[0], b[1], from, to, radius);
+    let iv = getHitInterval(a[0], a[1], b[0], b[1]);
 
     if (iv && clipRect) {
       const clipIv = intersectSegmentWithRect(a[0], a[1], b[0], b[1], clipRect);
@@ -301,30 +357,24 @@ function allocateSegmentStrokeId(originalId: string, segIndex: number, usedIds: 
   return id;
 }
 
-/**
- * Erase ink strokes along the capsule swept from `from` to `to` with `radius`.
- * Preserves un-erased segments, original color/owner, and returns the exact
- * input array reference when nothing was erased.
- */
-export function eraseInkStrokes(opts: EraseInkStrokesOptions): readonly CanvasInkStroke[] {
-  const radius = opts.radius ?? DEFAULT_INK_ERASER_RADIUS;
-  if (opts.strokes.length === 0 || radius <= 0) {
-    return opts.strokes;
-  }
-
+function applyStrokeEraser(
+  strokes: readonly CanvasInkStroke[],
+  workRects: readonly InkWorkRect[],
+  getHitInterval: (ax: number, ay: number, bx: number, by: number) => readonly [number, number] | null,
+): readonly CanvasInkStroke[] {
   let anyChanged = false;
   // Pre-seed all existing stroke IDs so split segments never collide with later strokes.
-  const usedIds = new Set<string>(opts.strokes.map((s) => s.id));
+  const usedIds = new Set<string>(strokes.map((s) => s.id));
   const nextStrokes: CanvasInkStroke[] = [];
 
-  for (const stroke of opts.strokes) {
-    const scope = resolveStrokeEraseClipRect(stroke, opts.workRects);
+  for (const stroke of strokes) {
+    const scope = resolveStrokeEraseClipRect(stroke, workRects);
     if (!scope.visible) {
       nextStrokes.push(stroke);
       continue;
     }
 
-    const split = splitStrokeByCapsule(stroke, opts.from, opts.to, radius, scope.clipRect);
+    const split = splitStrokeByInterval(stroke, scope.clipRect, getHitInterval);
     if (!split.changed) {
       nextStrokes.push(stroke);
       continue;
@@ -342,5 +392,35 @@ export function eraseInkStrokes(opts: EraseInkStrokesOptions): readonly CanvasIn
     }
   }
 
-  return anyChanged ? nextStrokes : opts.strokes;
+  return anyChanged ? nextStrokes : strokes;
+}
+
+/**
+ * Erase ink strokes along the capsule swept from `from` to `to` with `radius`.
+ * Preserves un-erased segments, original color/owner, and returns the exact
+ * input array reference when nothing was erased.
+ */
+export function eraseInkStrokes(opts: EraseInkStrokesOptions): readonly CanvasInkStroke[] {
+  const radius = opts.radius ?? DEFAULT_INK_ERASER_RADIUS;
+  if (opts.strokes.length === 0 || radius <= 0) {
+    return opts.strokes;
+  }
+  return applyStrokeEraser(opts.strokes, opts.workRects, (ax, ay, bx, by) =>
+    intersectSegmentWithCapsule(ax, ay, bx, by, opts.from, opts.to, radius),
+  );
+}
+
+/**
+ * Erase ink strokes intersecting the axis-aligned `rect` in canvas coordinates.
+ * Preserves segments outside the rectangle, respects collapsed work-card visibility
+ * and work-card clip bounds, and returns the exact input array reference when nothing was erased.
+ */
+export function eraseInkStrokesInRect(opts: EraseInkStrokesInRectOptions): readonly CanvasInkStroke[] {
+  if (opts.strokes.length === 0 || opts.rect.width <= EPS || opts.rect.height <= EPS) {
+    return opts.strokes;
+  }
+  return applyStrokeEraser(opts.strokes, opts.workRects, (ax, ay, bx, by) => {
+    const iv = intersectSegmentWithRect(ax, ay, bx, by, opts.rect);
+    return iv && iv[1] - iv[0] > 1e-4 ? iv : null;
+  });
 }

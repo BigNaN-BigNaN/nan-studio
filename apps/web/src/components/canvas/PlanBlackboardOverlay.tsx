@@ -8,13 +8,57 @@ import { useViewport } from '@xyflow/react';
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildInkWorkRectList,
-  DEFAULT_INK_ERASER_RADIUS,
   eraseInkStrokes,
+  eraseInkStrokesInRect,
+  INK_ERASER_SIZE_MAX,
+  INK_ERASER_SIZE_MIN,
+  INK_ERASER_SIZE_PRESETS,
   isStrokeVisibleInWorkRects,
+  loadInkEraserSize,
+  normalizeInkRect,
+  saveInkEraserSize,
 } from './canvasInkModel.js';
 import { addStrokeInSidecar } from './canvasSidecarStore.js';
 
-export type BlackboardTool = 'select' | 'hand' | 'pen' | 'eraser';
+export type PenSubTool = 'pen' | 'eraser' | 'rect-eraser';
+export type BlackboardTool = 'select' | 'hand' | PenSubTool;
+
+function isPenGroupTool(tool: BlackboardTool): tool is PenSubTool {
+  return tool === 'pen' || tool === 'eraser' || tool === 'rect-eraser';
+}
+
+function renderPenSubToolIcon(subTool: PenSubTool) {
+  if (subTool === 'eraser') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+        <path d="M22 21H7" />
+        <path d="m5 11 9 9" />
+      </svg>
+    );
+  }
+  if (subTool === 'rect-eraser') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 7V5a1 1 0 0 1 1-1h2" />
+        <path d="M11 4h2" />
+        <path d="M17 4h2a1 1 0 0 1 1 1v2" />
+        <path d="M20 11v2" />
+        <path d="M4 11v2" />
+        <path d="M4 17v2a1 1 0 0 0 1 1h2" />
+        <path d="M11 20h2" />
+        <path d="M17 20h2a1 1 0 0 0 1-1v-2" />
+        <path d="m9 15 6-6" />
+        <path d="m9 9 6 6" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+    </svg>
+  );
+}
 
 const PEN_COLORS: readonly { readonly value: string; readonly label: string }[] = [
   { value: '#f85149', label: '红笔' },
@@ -91,6 +135,15 @@ export function PlanBlackboardOverlay({
   const [draftEraserStrokes, setDraftEraserStrokes] = useState<readonly CanvasInkStroke[] | null>(null);
   const draftEraserStrokesRef = useRef<readonly CanvasInkStroke[] | null>(null);
   const [eraserCursor, setEraserCursor] = useState<{ readonly x: number; readonly y: number } | null>(null);
+  const [rectEraserBox, setRectEraserBox] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
+  const [eraserSize, setEraserSize] = useState<number>(() => loadInkEraserSize());
+  const [lastPenSubTool, setLastPenSubTool] = useState<PenSubTool>('pen');
+  const [penPopoverOpen, setPenPopoverOpen] = useState(false);
   const spacePanRef = useRef(false);
   const activeGestureCleanupRef = useRef<(() => void) | null>(null);
 
@@ -126,13 +179,27 @@ export function PlanBlackboardOverlay({
         }
         return;
       }
+      if (ev.key === 'Escape') {
+        if (activeGestureCleanupRef.current) {
+          ev.preventDefault();
+          activeGestureCleanupRef.current();
+          return;
+        }
+        if (penPopoverOpen) {
+          ev.preventDefault();
+          setPenPopoverOpen(false);
+          return;
+        }
+      }
       const key = ev.key.toLowerCase();
       if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         if (key === 'q') {
+          setPenPopoverOpen(false);
           onChangeTool('select');
           return;
         }
         if (key === 'w') {
+          setPenPopoverOpen(false);
           onChangeTool('hand');
           return;
         }
@@ -180,6 +247,7 @@ export function PlanBlackboardOverlay({
     onUndo,
     onDeleteSelection,
     onSpacePanChange,
+    penPopoverOpen,
     selectedSidecarIds.length,
   ]);
 
@@ -195,10 +263,18 @@ export function PlanBlackboardOverlay({
   );
 
   useEffect(() => {
+    if (isPenGroupTool(tool)) {
+      setLastPenSubTool(tool);
+    } else {
+      setPenPopoverOpen(false);
+    }
     if (tool !== 'eraser') {
       setEraserCursor(null);
     }
-    if (tool !== 'pen' && tool !== 'eraser') {
+    if (tool !== 'rect-eraser') {
+      setRectEraserBox(null);
+    }
+    if (!isPenGroupTool(tool)) {
       activeGestureCleanupRef.current?.();
     }
   }, [tool]);
@@ -213,6 +289,7 @@ export function PlanBlackboardOverlay({
     (ev: ReactMouseEvent<HTMLDivElement>) => {
       if (tool !== 'pen' || ev.button !== 0) return;
       ev.stopPropagation();
+      setPenPopoverOpen(false);
       activeGestureCleanupRef.current?.();
       const pt = clientToFlow(ev.clientX, ev.clientY);
       const owner = hitTestInkOwner(pt, workRectList);
@@ -266,15 +343,17 @@ export function PlanBlackboardOverlay({
     (ev: ReactMouseEvent<HTMLDivElement>) => {
       if (tool !== 'eraser' || ev.button !== 0) return;
       ev.stopPropagation();
+      setPenPopoverOpen(false);
       activeGestureCleanupRef.current?.();
       const startPt = clientToFlow(ev.clientX, ev.clientY);
       const baseStrokes = sidecar.strokes;
+      const radius = eraserSize / 2;
       let lastPt = startPt;
       let currentStrokes = eraseInkStrokes({
         strokes: baseStrokes,
         from: startPt,
         to: startPt,
-        radius: DEFAULT_INK_ERASER_RADIUS,
+        radius,
         workRects: workRectList,
       });
       draftEraserStrokesRef.current = currentStrokes;
@@ -295,7 +374,7 @@ export function PlanBlackboardOverlay({
           strokes: currentStrokes,
           from: lastPt,
           to: nextPt,
-          radius: DEFAULT_INK_ERASER_RADIUS,
+          radius,
           workRects: workRectList,
         });
         lastPt = nextPt;
@@ -332,8 +411,89 @@ export function PlanBlackboardOverlay({
       window.addEventListener('mouseup', onUp);
       window.addEventListener('blur', onCancel);
     },
+    [tool, clientToFlow, eraserSize, sidecar.strokes, workRectList, onUpdateSidecar],
+  );
+
+  const handleRectEraserMouseDown = useCallback(
+    (ev: ReactMouseEvent<HTMLDivElement>) => {
+      if (tool !== 'rect-eraser' || ev.button !== 0) return;
+      ev.stopPropagation();
+      setPenPopoverOpen(false);
+      activeGestureCleanupRef.current?.();
+      const startClient = { x: ev.clientX, y: ev.clientY };
+      const startFlow = clientToFlow(ev.clientX, ev.clientY);
+      const baseStrokes = sidecar.strokes;
+      draftEraserStrokesRef.current = baseStrokes;
+
+      const updateRectBox = (clientX: number, clientY: number) => {
+        const rootRect = rootRef.current?.getBoundingClientRect();
+        if (!rootRect) return;
+        const left = Math.min(startClient.x, clientX) - rootRect.left;
+        const top = Math.min(startClient.y, clientY) - rootRect.top;
+        const width = Math.abs(clientX - startClient.x);
+        const height = Math.abs(clientY - startClient.y);
+        setRectEraserBox({ left, top, width, height });
+      };
+
+      updateRectBox(ev.clientX, ev.clientY);
+
+      const onMove = (m: MouseEvent) => {
+        updateRectBox(m.clientX, m.clientY);
+        const nextFlow = clientToFlow(m.clientX, m.clientY);
+        const flowRect = normalizeInkRect(startFlow, nextFlow);
+        const updated = eraseInkStrokesInRect({
+          strokes: baseStrokes,
+          rect: flowRect,
+          workRects: workRectList,
+        });
+        draftEraserStrokesRef.current = updated;
+        setDraftEraserStrokes(updated === baseStrokes ? null : updated);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        window.removeEventListener('blur', onCancel);
+        activeGestureCleanupRef.current = null;
+        draftEraserStrokesRef.current = null;
+        setDraftEraserStrokes(null);
+        setRectEraserBox(null);
+      };
+
+      const onCancel = () => {
+        cleanup();
+      };
+
+      const onUp = () => {
+        const finalStrokes = draftEraserStrokesRef.current;
+        cleanup();
+        if (finalStrokes && finalStrokes !== baseStrokes) {
+          onUpdateSidecar((prev) => ({ ...prev, strokes: finalStrokes }), true);
+        }
+      };
+
+      activeGestureCleanupRef.current = cleanup;
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      window.addEventListener('blur', onCancel);
+    },
     [tool, clientToFlow, sidecar.strokes, workRectList, onUpdateSidecar],
   );
+
+  const handleSelectPenMain = useCallback(() => {
+    if (!isPenGroupTool(tool)) {
+      onChangeTool(lastPenSubTool);
+      setPenPopoverOpen(true);
+      return;
+    }
+    setPenPopoverOpen((prev) => !prev);
+  }, [tool, lastPenSubTool, onChangeTool]);
+
+  const handleEraserSizeChange = useCallback((nextSize: number) => {
+    setEraserSize(saveInkEraserSize(nextSize));
+  }, []);
+
+  const activePenSubTool: PenSubTool = isPenGroupTool(tool) ? tool : lastPenSubTool;
 
   const allStrokes = useMemo(() => {
     if (draftEraserStrokes !== null) return draftEraserStrokes;
@@ -370,12 +530,36 @@ export function PlanBlackboardOverlay({
           {eraserCursor && (
             <div
               className="bb-eraser-cursor"
+              data-testid="bb-eraser-cursor"
               aria-hidden="true"
               style={{
                 left: eraserCursor.x,
                 top: eraserCursor.y,
-                width: DEFAULT_INK_ERASER_RADIUS * 2 * zoom,
-                height: DEFAULT_INK_ERASER_RADIUS * 2 * zoom,
+                width: eraserSize * zoom,
+                height: eraserSize * zoom,
+              }}
+            />
+          )}
+        </div>
+      )}
+      {tool === 'rect-eraser' && (
+        <div
+          className="bb-rect-eraser-capture"
+          role="application"
+          aria-label="黑板矩形区域擦除层"
+          data-testid="blackboard-rect-eraser-capture"
+          onMouseDown={handleRectEraserMouseDown}
+        >
+          {rectEraserBox && rectEraserBox.width > 0 && rectEraserBox.height > 0 && (
+            <div
+              className="bb-rect-eraser-box"
+              data-testid="bb-rect-eraser-box"
+              aria-hidden="true"
+              style={{
+                left: rectEraserBox.left,
+                top: rectEraserBox.top,
+                width: rectEraserBox.width,
+                height: rectEraserBox.height,
               }}
             />
           )}
@@ -425,77 +609,139 @@ export function PlanBlackboardOverlay({
         </svg>
       </div>
 
-      {/* Minimal 3-Tool Icon Dock: Q (选择) / W (抓手) / E (画笔) */}
-      <div className="bb-dock" data-testid="blackboard-dock">
-        <button
-          type="button"
-          className={`bb-dock-btn ${tool === 'select' ? 'active' : ''}`}
-          data-testid="bb-tool-select"
-          title="选择 / 框选 / Ctrl+点多选 (Q)"
-          aria-label="选择工具 (Q)"
-          onClick={() => onChangeTool('select')}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 4l7 16 2.5-6.5L20 11z" />
-          </svg>
-          <span className="bb-dock-kbd">Q</span>
-        </button>
-        <button
-          type="button"
-          className={`bb-dock-btn ${tool === 'hand' ? 'active' : ''}`}
-          data-testid="bb-tool-hand"
-          title="抓手平移 (W / 按住 Space)"
-          aria-label="抓手工具 (W)"
-          onClick={() => onChangeTool('hand')}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8c0 4.4 3.6 8 8 8h1a7 7 0 0 0 7-7v-4a2 2 0 0 0-4 0" />
-          </svg>
-          <span className="bb-dock-kbd">W</span>
-        </button>
-        <button
-          type="button"
-          className={`bb-dock-btn ${tool === 'pen' ? 'active' : ''}`}
-          data-testid="bb-tool-pen"
-          title="自由画笔 · 自动归属工作卡/全局 (E · Ctrl+Z 撤回)"
-          aria-label="画笔工具 (E)"
-          onClick={() => onChangeTool('pen')}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-          </svg>
-          <span className="bb-dock-kbd">E</span>
-        </button>
-        <button
-          type="button"
-          className={`bb-dock-btn ${tool === 'eraser' ? 'active' : ''}`}
-          data-testid="bb-tool-eraser"
-          title="局部擦除涂鸦笔迹 (R · Ctrl+Z 撤回)"
-          aria-label="橡皮擦工具 (R)"
-          onClick={() => onChangeTool('eraser')}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-            <path d="M22 21H7" />
-            <path d="m5 11 9 9" />
-          </svg>
-          <span className="bb-dock-kbd">R</span>
-        </button>
-        {tool === 'pen' && (
-          <div className="bb-pen-colors">
-            {PEN_COLORS.map((c) => (
+      {/* Minimal 3-Tool Icon Dock: Q (选择) / W (抓手) / E (画笔与擦除浮层) */}
+      <div className="bb-dock-wrap">
+        {penPopoverOpen && (
+          <section className="bb-pen-popover" data-testid="bb-pen-popover" aria-label="画笔与擦除工具设置">
+            <div className="bb-pen-subtools">
               <button
-                key={c.value}
                 type="button"
-                className={`bb-color-dot ${penColor === c.value ? 'active' : ''}`}
-                style={{ background: c.value }}
-                title={c.label}
-                aria-label={c.label}
-                onClick={() => onChangePenColor(c.value)}
-              />
-            ))}
-          </div>
+                className={`bb-subtool-btn ${tool === 'pen' ? 'active' : ''}`}
+                data-testid="bb-subtool-pen"
+                title="自由画笔 (E)"
+                onClick={() => onChangeTool('pen')}
+              >
+                {renderPenSubToolIcon('pen')}
+                <span>画笔</span>
+                <span className="bb-subtool-kbd">E</span>
+              </button>
+              <button
+                type="button"
+                className={`bb-subtool-btn ${tool === 'eraser' ? 'active' : ''}`}
+                data-testid="bb-subtool-eraser"
+                title="自由橡皮擦 (R)"
+                onClick={() => onChangeTool('eraser')}
+              >
+                {renderPenSubToolIcon('eraser')}
+                <span>橡皮擦</span>
+                <span className="bb-subtool-kbd">R</span>
+              </button>
+              <button
+                type="button"
+                className={`bb-subtool-btn ${tool === 'rect-eraser' ? 'active' : ''}`}
+                data-testid="bb-subtool-rect-eraser"
+                title="矩形区域擦除 (拖动框选裁切，Esc 取消)"
+                onClick={() => onChangeTool('rect-eraser')}
+              >
+                {renderPenSubToolIcon('rect-eraser')}
+                <span>区域擦除</span>
+              </button>
+            </div>
+            {tool === 'pen' && (
+              <div className="bb-pen-colors">
+                {PEN_COLORS.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    className={`bb-color-dot ${penColor === c.value ? 'active' : ''}`}
+                    style={{ background: c.value }}
+                    title={c.label}
+                    aria-label={c.label}
+                    onClick={() => onChangePenColor(c.value)}
+                  />
+                ))}
+              </div>
+            )}
+            {tool === 'eraser' && (
+              <div className="bb-eraser-size-panel" data-testid="bb-eraser-size-panel">
+                <div className="bb-eraser-presets">
+                  {INK_ERASER_SIZE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`bb-eraser-preset-btn ${eraserSize === preset.size ? 'active' : ''}`}
+                      data-testid={`bb-eraser-preset-${preset.id}`}
+                      title={`${preset.label} (${preset.size}px)`}
+                      onClick={() => handleEraserSizeChange(preset.size)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  className="bb-eraser-size-slider"
+                  data-testid="bb-eraser-size-slider"
+                  aria-label="橡皮擦尺寸"
+                  min={INK_ERASER_SIZE_MIN}
+                  max={INK_ERASER_SIZE_MAX}
+                  step={1}
+                  value={eraserSize}
+                  onChange={(ev) => handleEraserSizeChange(Number(ev.target.value))}
+                />
+                <span className="bb-eraser-size-value" data-testid="bb-eraser-size-value">
+                  {eraserSize}px
+                </span>
+              </div>
+            )}
+          </section>
         )}
+        <div className="bb-dock" data-testid="blackboard-dock">
+          <button
+            type="button"
+            className={`bb-dock-btn ${tool === 'select' ? 'active' : ''}`}
+            data-testid="bb-tool-select"
+            title="选择 / 框选 / Ctrl+点多选 (Q)"
+            aria-label="选择工具 (Q)"
+            onClick={() => {
+              setPenPopoverOpen(false);
+              onChangeTool('select');
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 4l7 16 2.5-6.5L20 11z" />
+            </svg>
+            <span className="bb-dock-kbd">Q</span>
+          </button>
+          <button
+            type="button"
+            className={`bb-dock-btn ${tool === 'hand' ? 'active' : ''}`}
+            data-testid="bb-tool-hand"
+            title="抓手平移 (W / 按住 Space)"
+            aria-label="抓手工具 (W)"
+            onClick={() => {
+              setPenPopoverOpen(false);
+              onChangeTool('hand');
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8c0 4.4 3.6 8 8 8h1a7 7 0 0 0 7-7v-4a2 2 0 0 0-4 0" />
+            </svg>
+            <span className="bb-dock-kbd">W</span>
+          </button>
+          <button
+            type="button"
+            className={`bb-dock-btn ${isPenGroupTool(tool) ? 'active' : ''}`}
+            data-testid="bb-tool-pen"
+            title="画笔 / 橡皮擦 / 区域擦除 (E 绘制 · R 橡皮擦 · 再次点击展开或收起)"
+            aria-label="画笔工具组 (E)"
+            aria-expanded={penPopoverOpen}
+            onClick={handleSelectPenMain}
+          >
+            {renderPenSubToolIcon(activePenSubTool)}
+            <span className="bb-dock-kbd">{activePenSubTool === 'eraser' ? 'R' : 'E'}</span>
+          </button>
+        </div>
       </div>
     </div>
   );
