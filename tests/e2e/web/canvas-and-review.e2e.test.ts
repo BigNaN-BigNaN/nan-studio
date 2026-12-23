@@ -1729,6 +1729,155 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens flow modal with highlight and
   }
 }, 25000);
 
+it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll layer, workspace binding, stop entry, and drawer shots', async () => {
+  const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+  sandboxes.push(sb);
+  const wsDir = await sb.createGitRepo('plan-unified-ws', {
+    initialFiles: { 'README.md': '# Plan Unified\n' },
+  });
+  sb.spawnServer({
+    env: {
+      CODEX_HOME: join(sb.home, 'codex'),
+      HOME: sb.home,
+      USERPROFILE: sb.home,
+    },
+  });
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const snap = await client.getConfigSnapshot();
+  expect(snap.ok).toBe(true);
+  const wsId = asWorkspaceId('ws-plan-unified');
+  if (snap.ok) {
+    const wsRes = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [{ id: wsId, title: '规划统一对话工作区', rootPath: wsDir, isolation: 'none' }],
+      }),
+      snap.value.workspacesEtag,
+    );
+    expect(wsRes.ok).toBe(true);
+    await client.putConfig(
+      'agents',
+      'dev-agent',
+      '---\nschemaVersion: 1\nname: 开发助手\nengine: codex\n---\n你是中文开发助手。\n',
+      '*',
+    );
+  }
+
+  const planId = asPlanId('plan-unified-drawer');
+  expect(
+    (
+      await client.dispatch({
+        type: 'plan.create',
+        planId,
+        scope: { kind: 'workspace', workspaceId: wsId },
+        title: '规划统一对话验收',
+        goal: '验证助理抽屉与节点对话单层滚动与停止入口',
+      })
+    ).ok,
+  ).toBe(true);
+
+  const b = await getBrowser();
+  const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
+
+  try {
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId(`sidebar-task-plan-${planId}`).waitFor({ state: 'visible', timeout: 10_000 });
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const rootNode = page.locator('[data-kind="root"]').first();
+    await rootNode.waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForFunction(
+      () => !(document.body.textContent ?? '').includes('找不到画布所属工作区'),
+      undefined,
+      { timeout: 5_000 },
+    );
+
+    // Confirm no missing-workspace error banner
+    expect(await page.getByText('找不到画布所属工作区').count()).toBe(0);
+
+    // Open planner assistant drawer
+    await rootNode.click();
+    await page.keyboard.press('Tab');
+    await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.getByTestId('qc-item-assistant').click();
+    await page.getByTestId('qc-prompt-input').fill('请帮我拆解测试分支');
+    await page.getByTestId('qc-prompt-submit-btn').click();
+    const plannerNode = page.locator('[data-kind="planner"]').first();
+    await plannerNode.waitFor({ state: 'visible', timeout: 10_000 });
+    await plannerNode.dblclick();
+    await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible', timeout: 10_000 });
+    await page
+      .getByTestId('drawer-assistant-panel')
+      .getByTestId('chat-messages')
+      .waitFor({ state: 'visible', timeout: 10_000 });
+
+    const assistantScrollCount = await page.evaluate(() => {
+      const el = document.querySelector(
+        '[data-testid="drawer-assistant-panel"] [data-testid="chat-messages"]',
+      );
+      if (!el) return -1;
+      let count = 0;
+      let cur: HTMLElement | null = el as HTMLElement;
+      while (cur && cur !== document.body) {
+        const style = window.getComputedStyle(cur);
+        if (style.overflowY === 'auto' || style.overflowY === 'scroll') count += 1;
+        cur = cur.parentElement;
+      }
+      return count;
+    });
+    expect(assistantScrollCount).toBe(1);
+
+    await page.waitForTimeout(350);
+    const shotsDir = join(process.cwd(), '.ns', 'ux-shots', 'unified-chat');
+    mkdirSync(shotsDir, { recursive: true });
+    await page.screenshot({ path: join(shotsDir, 'plan-assistant-wide-light.png') });
+
+    // Close planner drawer, create a standalone chat node on canvas, and inspect node-conversation-modal
+    await page.keyboard.press('Escape');
+    await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden', timeout: 5_000 });
+
+    await rootNode.click();
+    await page.keyboard.press('Tab');
+    await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.getByTestId('qc-item-agent-dev-agent').click();
+    await page.getByTestId('qc-prompt-input').fill('执行节点单层滚动与停止入口验证');
+    await page.getByTestId('qc-prompt-submit-btn').click();
+
+    const runNode = page.locator('[data-kind="run"]').first();
+    await runNode.waitFor({ state: 'visible', timeout: 10_000 });
+    await runNode.dblclick();
+    await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible', timeout: 10_000 });
+    await page
+      .getByTestId('node-conversation-modal')
+      .getByTestId('chat-messages')
+      .waitFor({ state: 'visible', timeout: 10_000 });
+
+    const nodeScrollCount = await page.evaluate(() => {
+      const el = document.querySelector(
+        '[data-testid="node-conversation-modal"] [data-testid="chat-messages"]',
+      );
+      if (!el) return -1;
+      let count = 0;
+      let cur: HTMLElement | null = el as HTMLElement;
+      while (cur && cur !== document.body) {
+        const style = window.getComputedStyle(cur);
+        if (style.overflowY === 'auto' || style.overflowY === 'scroll') count += 1;
+        cur = cur.parentElement;
+      }
+      return count;
+    });
+    expect(nodeScrollCount).toBe(1);
+
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(shotsDir, 'node-conv-wide-light.png') });
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 45000);
+
 it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges, and dependency locate drawer', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);

@@ -16,6 +16,7 @@ import { ToolGroupCard } from './ToolGroupCard.js';
 
 const TURN_STATUS_LABELS: Record<string, string> = {
   running: '思考与执行中...',
+  stopping: '停止中...',
   completed: '已完成',
   failed: '执行失败',
   aborted: '已中止',
@@ -356,44 +357,27 @@ export function AssistantTurn({
             )}
           </div>
         </div>
-      ) : (
-        !isStreaming && (
-          <div className="ns-conv-compact-actions" data-testid={`conv-compact-actions-${turn.turnId}`}>
-            <button
-              type="button"
-              className="ns-conv-compact-action-btn"
-              data-testid={`conv-copy-turn-${turn.turnId}`}
-              disabled={!replyTextForCopy}
-              onClick={handleCopyReply}
+      ) : null}
+
+      {compact &&
+        (turn.status === 'aborted' ||
+          turn.status === 'stopping' ||
+          turn.status === 'failed' ||
+          turn.status === 'interrupted') && (
+          <div className="ns-conv-compact-status-row" data-testid={`conv-turn-status-${turn.turnId}`}>
+            <span
+              className={`pill ${
+                turn.status === 'failed'
+                  ? 'red'
+                  : turn.status === 'aborted' || turn.status === 'stopping'
+                    ? 'yellow'
+                    : 'accent'
+              }`}
             >
-              {copied ? '已复制' : '复制'}
-            </button>
-            {onExtractTurnMaterial && !isStreaming && (
-              <button
-                type="button"
-                className="ns-conv-compact-action-btn"
-                data-testid={`extract-turn-material-${turn.turnId}`}
-                disabled={extractStatus === 'extracting' || extractStatus === 'extracted'}
-                onClick={() => void handleExtractTurn()}
-              >
-                {extractStatus === 'extracted'
-                  ? '已摘取'
-                  : extractStatus === 'extracting'
-                    ? '摘取中…'
-                    : '摘取'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="ns-conv-compact-action-btn"
-              aria-expanded={detailOpen}
-              onClick={() => setDetailOpen((v) => !v)}
-            >
-              {detailOpen ? '收起详情' : '详情'}
-            </button>
+              {TURN_STATUS_LABELS[turn.status] ?? turn.status}
+            </span>
           </div>
-        )
-      )}
+        )}
 
       {compact && detailOpen && !isStreaming && (
         <div className="ns-conv-compact-detail" data-testid={`conv-compact-detail-${turn.turnId}`}>
@@ -490,6 +474,12 @@ export function AssistantTurn({
             <MarkdownView text={turn.summary} isStreaming={isStreaming} />
           ) : turn.status === 'running' ? (
             <div className="muted">正在等待引擎输出...</div>
+          ) : turn.status === 'stopping' ? (
+            <div className="muted">正在停止当前轮次...</div>
+          ) : turn.status === 'aborted' ? (
+            <div className="muted" data-testid={`conv-aborted-empty-${turn.turnId}`}>
+              本轮已中止（未产生输出）
+            </div>
           ) : null)}
       </div>
 
@@ -517,6 +507,39 @@ export function AssistantTurn({
               stderr 日志查看详情，或重新发送指令。
             </div>
           </div>
+        </div>
+      )}
+
+      {compact && !isStreaming && (
+        <div className="ns-conv-compact-actions" data-testid={`conv-compact-actions-${turn.turnId}`}>
+          <button
+            type="button"
+            className="ns-conv-compact-action-btn"
+            data-testid={`conv-copy-turn-${turn.turnId}`}
+            disabled={!replyTextForCopy}
+            onClick={handleCopyReply}
+          >
+            {copied ? '已复制' : '复制'}
+          </button>
+          {onExtractTurnMaterial && (
+            <button
+              type="button"
+              className="ns-conv-compact-action-btn"
+              data-testid={`extract-turn-material-${turn.turnId}`}
+              disabled={extractStatus === 'extracting' || extractStatus === 'extracted'}
+              onClick={() => void handleExtractTurn()}
+            >
+              {extractStatus === 'extracted' ? '已摘取' : extractStatus === 'extracting' ? '摘取中…' : '摘取'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ns-conv-compact-action-btn"
+            aria-expanded={detailOpen}
+            onClick={() => setDetailOpen((v) => !v)}
+          >
+            {detailOpen ? '收起详情' : '详情'}
+          </button>
         </div>
       )}
 

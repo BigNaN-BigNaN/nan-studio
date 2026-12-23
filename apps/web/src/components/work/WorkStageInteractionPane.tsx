@@ -4,22 +4,19 @@ import {
   asNodeId,
   type FlowNode,
   type LeaseSummary,
-  makeStreamId,
   type NodeId,
   type NodeState,
-  type RunState,
-  type StreamFrame,
-  type Transcript,
   type WorkId,
   type WorkState,
 } from '@nan-studio/protocol';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { ReviewBody } from '../canvas/DeliveryContext.js';
 import { buildGateReviewModel, extractNodeRunId } from '../canvas/gateReviewModel.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
+import { useConversationSession } from '../conversation/useConversationSession.js';
 import type { StageAppendPrefill } from './StageAppendModal.js';
 import { resolveGateActionTargets, STEP_STATUS_LABELS } from './workWorkbenchModel.js';
 
@@ -44,12 +41,8 @@ export function WorkStageInteractionPane({
   onOpenDiffTab,
   onOpenAppendModal,
 }: WorkStageInteractionPaneProps) {
-  const { client, config, dispatchResult, refresh } = useStudio();
+  const { config, dispatchResult, refresh } = useStudio();
   const [selectedAttempt, setSelectedAttempt] = useState<number | null>(null);
-  const [runDetail, setRunDetail] = useState<RunState | null>(null);
-  const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
-  const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
-  const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
   const [composerText, setComposerText] = useState('');
   const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
   const [signoffNote, setSignoffNote] = useState('');
@@ -60,6 +53,8 @@ export function WorkStageInteractionPane({
   const [opError, setOpError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [pinSignal, setPinSignal] = useState(0);
 
   const currentAttempt = selectedNodeState?.attempt ?? 0;
   const history = selectedNodeState?.history ?? [];
@@ -100,78 +95,15 @@ export function WorkStageInteractionPane({
     return extractNodeRunId(selectedNodeState);
   }, [historicalSnapshot, gateReview, selectedNodeState]);
 
-  const fetchRun = useCallback(async () => {
-    if (!linkedRunId) {
-      setRunDetail(null);
-      return;
-    }
-    const r = await client.getRun(linkedRunId);
-    if (r.ok) setRunDetail(r.value);
-    else setRunDetail(null);
-  }, [client, linkedRunId]);
+  const { runDetail, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
+    runId: linkedRunId,
+  });
 
-  useEffect(() => {
-    if (!linkedRunId) {
-      setRunDetail(null);
-      return;
-    }
-    let cancelled = false;
-    void fetchRun();
-    const unsub = client.subscribe(makeStreamId('run', linkedRunId), { afterSeq: 0 }, () => {
-      if (!cancelled) void fetchRun();
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [client, linkedRunId, fetchRun]);
-
-  const activeTurnId = runDetail?.activeTurnId ?? null;
-  useEffect(() => {
-    if (!activeTurnId) return;
-    let cancelled = false;
-    const unsub = client.subscribeStream(activeTurnId, { fromOffset: 0 }, (frames) => {
-      if (cancelled || frames.length === 0) return;
-      setLiveFrames((prev) => {
-        const existing = prev[activeTurnId] ?? [];
-        const seen = new Set(existing.map((f) => f.offset));
-        const merged = [...existing];
-        for (const f of frames) {
-          if (!seen.has(f.offset)) {
-            seen.add(f.offset);
-            merged.push(f);
-          }
-        }
-        merged.sort((a, b) => a.offset - b.offset);
-        return { ...prev, [activeTurnId]: merged };
-      });
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [client, activeTurnId]);
-
-  useEffect(() => {
-    if (!runDetail) return;
-    for (const turn of runDetail.turns) {
-      const sha = turn.inputRef.sha256;
-      if (sha && sha !== 'inline' && inputTexts[sha] === undefined && client.getBlobText) {
-        void client.getBlobText(sha).then((res) => {
-          if (res.ok) {
-            setInputTexts((prev) => (prev[sha] !== undefined ? prev : { ...prev, [sha]: res.value }));
-          }
-        });
-      }
-      if (turn.status !== 'running' && turn.transcriptRef && !transcripts[turn.turnId]) {
-        void client.getTranscript(turn.turnId).then((res) => {
-          if (res.ok) {
-            setTranscripts((prev) => (prev[turn.turnId] ? prev : { ...prev, [turn.turnId]: res.value }));
-          }
-        });
-      }
-    }
-  }, [client, runDetail, inputTexts, transcripts]);
+  const [prevLinkedRunId, setPrevLinkedRunId] = useState(linkedRunId);
+  if (prevLinkedRunId !== linkedRunId) {
+    setPrevLinkedRunId(linkedRunId);
+    setStopping(false);
+  }
 
   const runCmd = async (
     fn: () => Promise<{ readonly ok: boolean; readonly error?: { readonly message: string } }>,
@@ -211,9 +143,32 @@ export function WorkStageInteractionPane({
       }
       setComposerText('');
       setComposerImages([]);
-      await fetchRun();
+      setPinSignal((n) => n + 1);
+      await refreshRun(linkedRunId);
+      await refresh();
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleStopTurn = async () => {
+    if (!linkedRunId || !runDetail) return;
+    setStopping(true);
+    setOpError(null);
+    try {
+      const res = await dispatchResult({
+        type: 'run.abort',
+        runId: linkedRunId,
+        ...(runDetail.activeTurnId ? { turnId: runDetail.activeTurnId } : {}),
+        reason: '用户手动停止当前轮次',
+      });
+      if (!res.ok) {
+        setOpError(`停止失败（${res.error.code}）：${res.error.message}`);
+      }
+      await refreshRun(linkedRunId);
+      await refresh();
+    } finally {
+      setStopping(false);
     }
   };
 
@@ -308,7 +263,7 @@ export function WorkStageInteractionPane({
         ...(remember ? { remember } : {}),
       }),
     );
-    await fetchRun();
+    await refreshRun(runDetail.id);
   };
 
   if (!selectedNode) {
@@ -325,9 +280,11 @@ export function WorkStageInteractionPane({
   const stageMode = selectedNode.kind === 'gate' ? 'gate' : (selectedNode.mode ?? 'auto');
   const statusLabel =
     STEP_STATUS_LABELS[selectedNodeState?.status ?? 'pending'] ?? selectedNodeState?.status ?? '待执行';
-  const runBusy = runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission';
-  const canContinueChat = Boolean(
-    !historicalSnapshot && linkedRunId && runDetail && runDetail.status !== 'closed' && !runBusy,
+  const isStopping = stopping || runDetail?.status === 'stopping';
+  const runBusy =
+    !isStopping && (runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission');
+  const hasOpenRun = Boolean(
+    !historicalSnapshot && linkedRunId && runDetail && runDetail.status !== 'closed',
   );
   const engineAliases = runDetail ? config?.settings.engines[runDetail.config.engine]?.aliases : undefined;
   const nodeOutputSummary =
@@ -391,7 +348,13 @@ export function WorkStageInteractionPane({
         </div>
       )}
 
-      <div className="work-pane-scroll">
+      <div
+        className={
+          runDetail && (historicalSnapshot || (gateReview ? gateViewMode === 'transcript' : true))
+            ? 'work-pane-body'
+            : 'work-pane-scroll'
+        }
+      >
         {historicalSnapshot ? (
           <div className="col" style={{ gap: 12 }} data-testid="work-historical-snapshot">
             <div className="work-bb-card col" style={{ gap: 6 }}>
@@ -414,6 +377,9 @@ export function WorkStageInteractionPane({
             </div>
             {runDetail && (
               <ConversationTranscript
+                sessionKey={linkedRunId ?? 'work-history'}
+                compact
+                pinSignal={pinSignal}
                 turns={runDetail.turns}
                 transcripts={transcripts}
                 liveFrames={liveFrames}
@@ -465,6 +431,9 @@ export function WorkStageInteractionPane({
               </div>
             ) : runDetail ? (
               <ConversationTranscript
+                sessionKey={linkedRunId ?? 'work-gate'}
+                compact
+                pinSignal={pinSignal}
                 turns={runDetail.turns}
                 transcripts={transcripts}
                 liveFrames={liveFrames}
@@ -480,7 +449,7 @@ export function WorkStageInteractionPane({
             )}
           </div>
         ) : (
-          <div className="col" style={{ gap: 12 }} data-testid="work-stage-transcript">
+          <div className="ns-conv-panel" data-testid="work-stage-transcript">
             {nodeError && (
               <div className="notice-banner error">
                 <strong>{nodeError.code}</strong>: {nodeError.message}
@@ -488,6 +457,9 @@ export function WorkStageInteractionPane({
             )}
             {runDetail ? (
               <ConversationTranscript
+                sessionKey={linkedRunId ?? 'work-stage'}
+                compact
+                pinSignal={pinSignal}
                 turns={runDetail.turns}
                 transcripts={transcripts}
                 liveFrames={liveFrames}
@@ -626,16 +598,22 @@ export function WorkStageInteractionPane({
             attachments={composerImages}
             onChangeAttachments={setComposerImages}
             onSubmit={handleSendMessage}
-            disabled={!canContinueChat}
+            onStop={handleStopTurn}
+            isRunning={runBusy}
+            isStopping={isStopping}
+            disabled={!hasOpenRun}
             submitting={sending}
             submitLabel="发送"
             rows={2}
             variant="compact"
             placeholder={
-              runBusy ? '智能体正在生成回复，请稍候…' : '与当前阶段智能体多轮对齐（Ctrl+Enter 发送）…'
+              runBusy
+                ? '智能体正在生成回复，可点击右侧「停止」结束本轮…'
+                : '与当前阶段智能体多轮对齐（Ctrl+Enter 发送）…'
             }
             testId="work-cowork-composer"
             submitTestId="work-cowork-send-btn"
+            stopTestId="work-cowork-stop-btn"
           />
           <div className="work-cowork-signoff-row">
             <input
@@ -645,12 +623,12 @@ export function WorkStageInteractionPane({
               onChange={(e) => setSignoffNote(e.target.value)}
               placeholder="定稿备注（可选）…"
               data-testid="work-cowork-signoff-note"
-              disabled={busy || runBusy}
+              disabled={busy || runBusy || isStopping}
             />
             <button
               type="button"
               className="btn-amber-solid"
-              disabled={busy || runBusy}
+              disabled={busy || runBusy || isStopping}
               data-testid="work-cowork-signoff-btn"
               onClick={() => void handleCoworkSignoff()}
             >
@@ -658,14 +636,16 @@ export function WorkStageInteractionPane({
             </button>
           </div>
         </footer>
-      ) : !historicalSnapshot && canContinueChat ? (
+      ) : hasOpenRun ? (
         <footer className="work-stage-footer" data-testid="work-chat-footer">
-          {(selectedNodeState?.status === 'failed' || selectedNodeState?.status === 'cancelled') && (
+          {(selectedNodeState?.status === 'failed' ||
+            selectedNodeState?.status === 'cancelled' ||
+            selectedNodeState?.status === 'stopped') && (
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <button
                 type="button"
                 className="btn-amber-outline"
-                disabled={busy}
+                disabled={busy || runBusy || isStopping}
                 data-testid="work-node-retry-btn"
                 onClick={() =>
                   void runCmd(() =>
@@ -688,13 +668,21 @@ export function WorkStageInteractionPane({
             attachments={composerImages}
             onChangeAttachments={setComposerImages}
             onSubmit={handleSendMessage}
+            onStop={handleStopTurn}
+            isRunning={runBusy}
+            isStopping={isStopping}
             submitting={sending}
             submitLabel="继续对话"
             rows={2}
             variant="compact"
-            placeholder="继续向该阶段智能体补充指令（Ctrl+Enter 发送）…"
+            placeholder={
+              runBusy
+                ? '当前阶段正在执行，可点击右侧「停止」结束本轮或编辑下一条草稿…'
+                : '继续向该阶段智能体补充指令（Ctrl+Enter 发送）…'
+            }
             testId="work-stage-composer"
             submitTestId="work-stage-send-btn"
+            stopTestId="work-stage-stop-btn"
           />
         </footer>
       ) : (
@@ -707,7 +695,9 @@ export function WorkStageInteractionPane({
                 : '当前阶段暂无可执行的交互动作。'}
           </span>
           {!historicalSnapshot &&
-            (selectedNodeState?.status === 'failed' || selectedNodeState?.status === 'cancelled') && (
+            (selectedNodeState?.status === 'failed' ||
+              selectedNodeState?.status === 'cancelled' ||
+              selectedNodeState?.status === 'stopped') && (
               <button
                 type="button"
                 className="btn-amber-outline"

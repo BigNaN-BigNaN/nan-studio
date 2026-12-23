@@ -241,6 +241,7 @@ export function routeCommand(
     case 'plan.update_meta':
     case 'plan.lock_release_manual':
     case 'assistant.chat':
+    case 'assistant.abort':
     case 'assistant.reset':
       return { streamId: makeStreamId('plan', cmd.planId), command: cmd };
 

@@ -53,6 +53,10 @@ export type WorkEvent =
       readonly payload: {
         readonly nodeId: NodeId;
         readonly waitingFor: readonly WaitReason[];
+        readonly pendingContinuation?: {
+          readonly turnId: TurnId;
+          readonly runId: RunId;
+        };
       };
     }
   | {
@@ -131,6 +135,7 @@ export type WorkEvent =
         readonly attempt: number;
         readonly error: StudioError;
         readonly logRef?: LogRef;
+        readonly cancelledLockBuckets?: readonly LockBucketId[];
       };
     }
   | {
@@ -139,6 +144,27 @@ export type WorkEvent =
         readonly nodeId: NodeId;
         readonly attempt: number;
         readonly reason: 'fail_fast';
+      };
+    }
+  | {
+      readonly type: 'node.turn_stopped';
+      readonly payload: {
+        readonly nodeId: NodeId;
+        readonly turnId: TurnId;
+        readonly runId: RunId | null;
+        readonly attempt: number;
+        readonly mode?: 'auto' | 'cowork';
+        readonly output?: NodeOutput;
+        readonly cancelledLockBuckets?: readonly LockBucketId[];
+      };
+    }
+  | {
+      readonly type: 'node.turn_continued';
+      readonly payload: {
+        readonly nodeId: NodeId;
+        readonly turnId: TurnId;
+        readonly runId: RunId;
+        readonly attempt: number;
       };
     }
   | {

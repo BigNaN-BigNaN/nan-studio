@@ -168,7 +168,8 @@ export function resolveTurnActiveDurationMs(turn: TurnRecord, nowMs: number): nu
   if (turn.timing) {
     return resolveActiveTimingMs(turn.timing, nowMs);
   }
-  const end = turn.endedAtMs ?? (turn.status === 'running' ? nowMs : turn.startedAtMs);
+  const end =
+    turn.endedAtMs ?? (turn.status === 'running' || turn.status === 'stopping' ? nowMs : turn.startedAtMs);
   return Math.max(0, end - turn.startedAtMs);
 }
 
@@ -224,7 +225,7 @@ function addTurnToBucket(
   else if (turn.status === 'failed') bucket.failedTurnCount += 1;
   else if (turn.status === 'aborted') bucket.abortedTurnCount += 1;
   else if (turn.status === 'interrupted') bucket.interruptedTurnCount += 1;
-  else if (turn.status === 'running') bucket.runningTurnCount += 1;
+  else if (turn.status === 'running' || turn.status === 'stopping') bucket.runningTurnCount += 1;
 
   const norm = normalizeTokenUsage(turn.usage);
   if (norm.reported) {

@@ -111,7 +111,17 @@ export type WorkSignal =
             }[];
           }
         | { readonly kind: 'failed'; readonly error: StudioError; readonly logRef?: LogRef }
-        | { readonly kind: 'aborted' };
+        | {
+            readonly kind: 'aborted';
+            readonly cause?: 'user_stop' | 'execution_abort';
+            readonly logRef?: LogRef;
+          };
+    }
+  | {
+      readonly type: 'node.turn_continued';
+      readonly nodeId: NodeId;
+      readonly turnId: TurnId;
+      readonly runId: RunId;
     }
   | {
       readonly type: 'lock.granted';
@@ -196,6 +206,13 @@ export type WorkEffect =
       readonly forkId: NodeId;
       readonly childLeaseIds: readonly LeaseId[];
       readonly turnId: TurnId;
+    }
+  | {
+      readonly kind: 'turn_continuation_ready';
+      readonly workId: WorkId;
+      readonly nodeId: NodeId;
+      readonly turnId: TurnId;
+      readonly runId: RunId;
     };
 
 function makeEnvelope<E extends WorkEvent>(
@@ -339,6 +356,36 @@ function getRequiredLocksForNode(
     }
   }
   return [...dedup.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
+}
+
+function collectMissingWaits(state: WorkState, node: FlowNode): WaitReason[] {
+  const missingWaits: WaitReason[] = [];
+  const needsLease = Boolean(node.autoMount && node.workspace && !state.workspaces[node.workspace]?.leaseId);
+  if (needsLease && node.workspace) {
+    missingWaits.push({ kind: 'lease', workspaceId: node.workspace });
+  }
+  for (const reqLock of getRequiredLocksForNode(state, node)) {
+    if (needsLease && reqLock.bucket.startsWith('serial:')) continue;
+    if (!state.heldLocks.includes(reqLock.bucket)) {
+      missingWaits.push({ kind: 'lock', bucket: reqLock.bucket });
+    }
+  }
+  return missingWaits;
+}
+
+function isBucketNeededByActiveNode(state: WorkState, bucket: LockBucketId, excludeNodeId?: NodeId): boolean {
+  for (const ns of Object.values(state.nodes)) {
+    if (ns.id === excludeNodeId) continue;
+    if (ns.status !== 'running' && ns.status !== 'queued') continue;
+    if (ns.status === 'queued' && ns.waitingFor.some((w) => w.kind === 'lock' && w.bucket === bucket)) {
+      return true;
+    }
+    const nDef = state.plan.nodes.find((n) => n.id === ns.id);
+    if (nDef && getRequiredLocksForNode(state, nDef).some((l) => l.bucket === bucket)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isNodeReady(state: WorkState, node: FlowNode): boolean {
@@ -616,19 +663,7 @@ function advanceFlow(
         cur = evolveWork(cur, aEv);
         eventsOut.push(aEv);
       } else if (node.kind === 'task') {
-        const missingWaits: WaitReason[] = [];
-        const needsLease = Boolean(
-          node.autoMount && node.workspace && !cur.workspaces[node.workspace]?.leaseId,
-        );
-        if (needsLease && node.workspace) {
-          missingWaits.push({ kind: 'lease', workspaceId: node.workspace });
-        }
-        for (const reqLock of getRequiredLocksForNode(cur, node)) {
-          if (needsLease && reqLock.bucket.startsWith('serial:')) continue;
-          if (!cur.heldLocks.includes(reqLock.bucket)) {
-            missingWaits.push({ kind: 'lock', bucket: reqLock.bucket });
-          }
-        }
+        const missingWaits = collectMissingWaits(cur, node);
         if (missingWaits.length > 0) {
           const qEv = makeEnvelope(
             cur,
@@ -693,6 +728,7 @@ function advanceFlow(
       n.status === 'queued' ||
       n.status === 'awaiting' ||
       n.status === 'coworking' ||
+      n.status === 'stopped' ||
       n.status === 'failed',
   );
   if (anyEndCompleted && !anyActive && cur.status !== 'completed' && cur.status !== 'cancelled') {
@@ -1314,8 +1350,10 @@ export const workDecider: Decider<
               }),
             );
           }
-          if (ns.status !== 'failed') {
-            return err(makeError('INVALID_STATE_TRANSITION', `Node "${cmd.nodeId}" is not failed`));
+          if (ns.status !== 'failed' && ns.status !== 'stopped') {
+            return err(
+              makeError('INVALID_STATE_TRANSITION', `Node "${cmd.nodeId}" is not failed or stopped`),
+            );
           }
           const nDef = state.plan.nodes.find((n) => n.id === cmd.nodeId);
           if (!nDef) return err(makeError('NODE_NOT_FOUND', `Node def "${cmd.nodeId}" not found`));
@@ -1368,33 +1406,45 @@ export const workDecider: Decider<
             cur = evolveWork(cur, cEv);
             advanceFlow(cur, seq, ctx, events);
           } else {
-            const turnId = ctx.newId('turn');
-            const session = resolveSessionTarget(cur, nDef, 'retry', ctx);
-            const sEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'node.started',
-                payload: {
-                  nodeId: cmd.nodeId,
-                  attempt: ns.attempt + 1,
-                  cause: 'retry',
-                  turnId,
-                  runId: session.runId,
-                  ...(nDef.executor?.kind === 'agent'
-                    ? {
-                        session: {
-                          mode: session.mode,
-                          ...(session.reason ? { reason: session.reason } : {}),
-                        },
-                      }
-                    : {}),
+            const missingWaits = collectMissingWaits(cur, nDef);
+            if (missingWaits.length > 0) {
+              const qEv = makeEnvelope(
+                cur,
+                seq++,
+                { type: 'node.queued', payload: { nodeId: cmd.nodeId, waitingFor: missingWaits } },
+                ctx,
+              );
+              events.push(qEv);
+              cur = evolveWork(cur, qEv);
+            } else {
+              const turnId = ctx.newId('turn');
+              const session = resolveSessionTarget(cur, nDef, 'retry', ctx);
+              const sEv = makeEnvelope(
+                cur,
+                seq++,
+                {
+                  type: 'node.started',
+                  payload: {
+                    nodeId: cmd.nodeId,
+                    attempt: ns.attempt + 1,
+                    cause: 'retry',
+                    turnId,
+                    runId: session.runId,
+                    ...(nDef.executor?.kind === 'agent'
+                      ? {
+                          session: {
+                            mode: session.mode,
+                            ...(session.reason ? { reason: session.reason } : {}),
+                          },
+                        }
+                      : {}),
+                  },
                 },
-              },
-              ctx,
-            );
-            events.push(sEv);
-            cur = evolveWork(cur, sEv);
+                ctx,
+              );
+              events.push(sEv);
+              cur = evolveWork(cur, sEv);
+            }
             advanceFlow(cur, seq, ctx, events);
           }
           return ok(events);
@@ -1666,12 +1716,74 @@ export const workDecider: Decider<
             ),
           ]);
         }
-        if (ns.status !== 'running' || ns.turnId !== sig.turnId) {
+        const matchesRunning = ns.status === 'running' && ns.turnId === sig.turnId;
+        const matchesQueuedContinuation =
+          ns.status === 'queued' &&
+          ns.pendingContinuation?.turnId === sig.turnId &&
+          (sig.outcome.kind === 'aborted' || sig.outcome.kind === 'failed');
+        if (!matchesRunning && !matchesQueuedContinuation) {
           return ok([]);
         }
         const events: EventEnvelope<WorkEvent['type'], WorkEvent['payload']>[] = [];
         let cur = state;
         let seq = state.lastSeq + 1;
+
+        const cancelledLockBuckets =
+          ns.status === 'queued'
+            ? ns.waitingFor
+                .filter(
+                  (w): w is Extract<WaitReason, { kind: 'lock' }> =>
+                    w.kind === 'lock' && !isBucketNeededByActiveNode(cur, w.bucket, ns.id),
+                )
+                .map((w) => w.bucket)
+            : [];
+
+        if (sig.outcome.kind === 'aborted' && sig.outcome.cause === 'user_stop') {
+          const nDef = cur.plan.nodes.find((n) => n.id === sig.nodeId);
+          const mode =
+            ns.status === 'queued'
+              ? ns.pendingContinuation?.mode
+              : nDef?.kind === 'task'
+                ? (nDef.mode ?? 'auto')
+                : undefined;
+          const fallbackOutput = ns.status === 'queued' ? ns.pendingContinuation?.output : undefined;
+          const output = sig.outcome.logRef !== undefined ? { logRef: sig.outcome.logRef } : fallbackOutput;
+          const stopEv = makeEnvelope(
+            cur,
+            seq++,
+            {
+              type: 'node.turn_stopped',
+              payload: {
+                nodeId: sig.nodeId,
+                turnId: sig.turnId,
+                runId: sig.runId,
+                attempt: ns.attempt,
+                ...(mode ? { mode } : {}),
+                ...(output !== undefined ? { output } : {}),
+                ...(cancelledLockBuckets.length > 0 ? { cancelledLockBuckets } : {}),
+              },
+            },
+            ctx,
+          );
+          events.push(stopEv);
+          cur = evolveWork(cur, stopEv);
+          const stillBusy = Object.values(cur.nodes).some(
+            (n) => n.status === 'running' || n.status === 'queued',
+          );
+          if (!stillBusy) {
+            for (const b of cur.heldLocks) {
+              const rEv = makeEnvelope(
+                cur,
+                seq++,
+                { type: 'lock.released', payload: { bucket: b, reason: 'stopped' } },
+                ctx,
+              );
+              events.push(rEv);
+              cur = evolveWork(cur, rEv);
+            }
+          }
+          return ok(events);
+        }
 
         if (sig.outcome.kind === 'completed') {
           const nDef = cur.plan.nodes.find((n) => n.id === sig.nodeId);
@@ -1736,6 +1848,7 @@ export const workDecider: Decider<
                 ...(sig.outcome.kind === 'failed' && sig.outcome.logRef !== undefined
                   ? { logRef: sig.outcome.logRef }
                   : {}),
+                ...(cancelledLockBuckets.length > 0 ? { cancelledLockBuckets } : {}),
               },
             },
             ctx,
@@ -1797,6 +1910,54 @@ export const workDecider: Decider<
         return ok(events);
       }
 
+      case 'node.turn_continued': {
+        const ns = state.nodes[sig.nodeId];
+        if (ns?.status !== 'stopped' || ns.runId !== sig.runId) {
+          return ok([]);
+        }
+        const nDef = state.plan.nodes.find((n) => n.id === sig.nodeId);
+        if (!nDef) {
+          return ok([]);
+        }
+        const missingWaits = collectMissingWaits(state, nDef);
+        if (missingWaits.length > 0) {
+          return ok([
+            makeEnvelope(
+              state,
+              state.lastSeq + 1,
+              {
+                type: 'node.queued',
+                payload: {
+                  nodeId: sig.nodeId,
+                  waitingFor: missingWaits,
+                  pendingContinuation: {
+                    turnId: sig.turnId,
+                    runId: sig.runId,
+                  },
+                },
+              },
+              ctx,
+            ),
+          ]);
+        }
+        return ok([
+          makeEnvelope(
+            state,
+            state.lastSeq + 1,
+            {
+              type: 'node.turn_continued',
+              payload: {
+                nodeId: sig.nodeId,
+                turnId: sig.turnId,
+                runId: sig.runId,
+                attempt: ns.attempt,
+              },
+            },
+            ctx,
+          ),
+        ]);
+      }
+
       case 'lock.granted': {
         if (state.status === 'failed') {
           return ok([
@@ -1832,36 +1993,56 @@ export const workDecider: Decider<
             (nDef.autoMount && nDef.workspace && !cur.workspaces[nDef.workspace]?.leaseId) ||
             reqLocks.some((l) => !cur.heldLocks.includes(l.bucket));
           if (!stillMissing) {
-            const turnId = ctx.newId('turn');
-            const session = resolveSessionTarget(cur, nDef, 'initial', ctx);
-            const sEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'node.started',
-                payload: {
-                  nodeId: nDef.id,
-                  attempt: ns.attempt + 1,
-                  cause: 'initial',
-                  turnId,
-                  runId: session.runId,
-                  ...(nDef.executor?.kind === 'agent'
-                    ? {
-                        session: {
-                          mode: session.mode,
-                          ...(session.reason ? { reason: session.reason } : {}),
-                        },
-                      }
-                    : {}),
+            if (ns.pendingContinuation) {
+              const cEv = makeEnvelope(
+                cur,
+                seq++,
+                {
+                  type: 'node.turn_continued',
+                  payload: {
+                    nodeId: nDef.id,
+                    turnId: ns.pendingContinuation.turnId,
+                    runId: ns.pendingContinuation.runId,
+                    attempt: ns.attempt,
+                  },
                 },
-              },
-              ctx,
-            );
-            events.push(sEv);
-            cur = evolveWork(cur, sEv);
+                ctx,
+              );
+              events.push(cEv);
+              cur = evolveWork(cur, cEv);
+            } else {
+              const turnId = ctx.newId('turn');
+              const cause: StartCause = ns.history.length > 0 ? 'retry' : 'initial';
+              const session = resolveSessionTarget(cur, nDef, cause, ctx);
+              const sEv = makeEnvelope(
+                cur,
+                seq++,
+                {
+                  type: 'node.started',
+                  payload: {
+                    nodeId: nDef.id,
+                    attempt: ns.attempt + 1,
+                    cause,
+                    turnId,
+                    runId: session.runId,
+                    ...(nDef.executor?.kind === 'agent'
+                      ? {
+                          session: {
+                            mode: session.mode,
+                            ...(session.reason ? { reason: session.reason } : {}),
+                          },
+                        }
+                      : {}),
+                  },
+                },
+                ctx,
+              );
+              events.push(sEv);
+              cur = evolveWork(cur, sEv);
+            }
           }
         }
-        if (!usedGrantedBucket && sig.bucket.startsWith('serial:')) {
+        if (!usedGrantedBucket && !isBucketNeededByActiveNode(cur, sig.bucket)) {
           events.push(
             makeEnvelope(
               cur,
@@ -1896,33 +2077,53 @@ export const workDecider: Decider<
             (nDef.autoMount && nDef.workspace && !cur.workspaces[nDef.workspace]?.leaseId) ||
             getRequiredLocksForNode(cur, nDef).some((l) => !cur.heldLocks.includes(l.bucket));
           if (!stillMissing) {
-            const turnId = ctx.newId('turn');
-            const session = resolveSessionTarget(cur, nDef, 'initial', ctx);
-            const sEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'node.started',
-                payload: {
-                  nodeId: nDef.id,
-                  attempt: ns.attempt + 1,
-                  cause: 'initial',
-                  turnId,
-                  runId: session.runId,
-                  ...(nDef.executor?.kind === 'agent'
-                    ? {
-                        session: {
-                          mode: session.mode,
-                          ...(session.reason ? { reason: session.reason } : {}),
-                        },
-                      }
-                    : {}),
+            if (ns.pendingContinuation) {
+              const cEv = makeEnvelope(
+                cur,
+                seq++,
+                {
+                  type: 'node.turn_continued',
+                  payload: {
+                    nodeId: nDef.id,
+                    turnId: ns.pendingContinuation.turnId,
+                    runId: ns.pendingContinuation.runId,
+                    attempt: ns.attempt,
+                  },
                 },
-              },
-              ctx,
-            );
-            events.push(sEv);
-            cur = evolveWork(cur, sEv);
+                ctx,
+              );
+              events.push(cEv);
+              cur = evolveWork(cur, cEv);
+            } else {
+              const turnId = ctx.newId('turn');
+              const cause: StartCause = ns.history.length > 0 ? 'retry' : 'initial';
+              const session = resolveSessionTarget(cur, nDef, cause, ctx);
+              const sEv = makeEnvelope(
+                cur,
+                seq++,
+                {
+                  type: 'node.started',
+                  payload: {
+                    nodeId: nDef.id,
+                    attempt: ns.attempt + 1,
+                    cause,
+                    turnId,
+                    runId: session.runId,
+                    ...(nDef.executor?.kind === 'agent'
+                      ? {
+                          session: {
+                            mode: session.mode,
+                            ...(session.reason ? { reason: session.reason } : {}),
+                          },
+                        }
+                      : {}),
+                  },
+                },
+                ctx,
+              );
+              events.push(sEv);
+              cur = evolveWork(cur, sEv);
+            }
           }
         }
         return ok(events);
@@ -2147,6 +2348,22 @@ export const workDecider: Decider<
           turnId: last.turnId,
           runId: last.runId,
           reason: 'fail_fast',
+        });
+      }
+    } else if (ev.type === 'node.turn_continued') {
+      effects.push({
+        kind: 'turn_continuation_ready',
+        workId: stateAfter.id,
+        nodeId: ev.payload.nodeId,
+        turnId: ev.payload.turnId,
+        runId: ev.payload.runId,
+      });
+    } else if (ev.type === 'node.turn_stopped' || ev.type === 'node.failed') {
+      for (const bucket of ev.payload.cancelledLockBuckets ?? []) {
+        effects.push({
+          kind: 'lock_release',
+          bucket,
+          owner: { kind: 'work', workId: stateAfter.id },
         });
       }
     } else if (ev.type === 'lock.released') {

@@ -65,6 +65,13 @@ export type NodeState =
       readonly status: 'queued';
       readonly since: number;
       readonly waitingFor: readonly WaitReason[];
+      readonly pendingContinuation?: {
+        readonly turnId: TurnId;
+        readonly runId: RunId;
+        readonly mode?: 'auto' | 'cowork';
+        readonly cause?: StartCause;
+        readonly output?: NodeOutput;
+      };
     })
   | (NodeBase & {
       readonly status: 'running';
@@ -95,6 +102,14 @@ export type NodeState =
       readonly runId: RunId | null;
       readonly error: StudioError;
       readonly cause?: StartCause;
+    })
+  | (NodeBase & {
+      readonly status: 'stopped';
+      readonly turnId: TurnId;
+      readonly runId: RunId | null;
+      readonly mode?: 'auto' | 'cowork';
+      readonly cause?: StartCause;
+      readonly output?: NodeOutput;
     })
   | (NodeBase & { readonly status: 'cancelled' });
 

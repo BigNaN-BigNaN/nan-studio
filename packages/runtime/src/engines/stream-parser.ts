@@ -302,10 +302,19 @@ export class UnifiedStreamParser {
     }
   }
 
-  flush(): void {
+  flush(ignorePartialJsonTail = false): void {
     const rest = this.buffer.trim();
     this.buffer = '';
-    if (rest.length > 0) this.parseLine(rest);
+    if (rest.length > 0) {
+      if (ignorePartialJsonTail && rest.startsWith('{')) {
+        try {
+          JSON.parse(rest);
+        } catch {
+          return;
+        }
+      }
+      this.parseLine(rest);
+    }
   }
 
   private recordSession(candidate: unknown): void {
@@ -787,8 +796,8 @@ export class UnifiedStreamParser {
     return { source: 'unreported' };
   }
 
-  buildResult() {
-    this.flush();
+  buildResult(opts?: { readonly ignorePartialJsonTail?: boolean }) {
+    this.flush(opts?.ignorePartialJsonTail ?? false);
     const joinedText =
       this.streamTextChunks.length > 0
         ? this.streamTextChunks.join('') +

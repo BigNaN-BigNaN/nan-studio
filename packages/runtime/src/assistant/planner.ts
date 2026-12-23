@@ -1461,6 +1461,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   }
 
   async propose(ctx: AssistantContext, signal: AbortSignal): Promise<Result<PlanProposal, StudioError>> {
+    if (signal.aborted) {
+      return err(makeError('NODE_ABORTED', '规划已中止'));
+    }
     const snap = this.getSnapshot(ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined);
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const customOrch = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
@@ -1468,6 +1471,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       ...(ctx.scope.kind === 'workspace' ? { workspaceId: ctx.scope.workspaceId } : {}),
     });
 
+    if (signal.aborted) {
+      return err(makeError('NODE_ABORTED', '规划已中止'));
+    }
     if (!cfgRes.ok) {
       return err(cfgRes.error);
     }
@@ -1510,6 +1516,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       | undefined;
 
     for (let attempt = 0; ; attempt++) {
+      if (signal.aborted) {
+        return err(makeError('NODE_ABORTED', '规划已中止'));
+      }
       if (attempt > 0) {
         await ctx.onProgress?.({ kind: 'correcting', attempt: attempt as 1 | 2 });
       }

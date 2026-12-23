@@ -732,4 +732,398 @@ describe('M1 external 4 engines & native driver integration', () => {
       expect(nativeOut.usage).toEqual({ source: 'unreported' });
     }
   });
+
+  it('[CHAT-T07] [PLAN-A08] [PLAN-B18] stops all 4 external engines (agy/cursor/codebuddy/codex) across thinking, stall, and tool execution with partial transcript & session resume (AC-6)', async () => {
+    const home = makeTmpDir();
+    const cwd = makeTmpDir();
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const blobs = new InMemoryBlobStore();
+
+    type StopMode = 'thinking' | 'stall' | 'tool';
+    const adapters = [agyAdapter, cursorAdapter, codebuddyAdapter, codexAdapter] as const;
+
+    const buildFakeCliScript = (engineId: string, mode: StopMode): string => {
+      const sid = `${engineId}-stop-sess`;
+      const emit = (obj: unknown) => `console.log(JSON.stringify(${JSON.stringify(obj)}));`;
+      const lines: string[] = [
+        `const args = process.argv.slice(2);`,
+        `if (args.includes('--resume') || args.includes('resume')) {`,
+      ];
+      if (engineId === 'agy') {
+        lines.push(
+          emit({ event: 'init', conversation_id: sid }),
+          emit({
+            event: 'result',
+            result: { conversation_id: sid, status: 'SUCCESS', response: 'resumed ok' },
+          }),
+        );
+      } else if (engineId === 'codex') {
+        lines.push(
+          emit({ type: 'thread.started', thread_id: sid }),
+          emit({ type: 'item.completed', item: { id: 'm_r', type: 'agent_message', text: 'resumed ok' } }),
+          emit({ type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 5 } }),
+        );
+      } else {
+        lines.push(
+          emit({ type: 'system', subtype: 'init', session_id: sid }),
+          emit({ type: 'result', subtype: 'success', session_id: sid, result: 'resumed ok' }),
+        );
+      }
+      lines.push(`  process.exit(0);`, `}`);
+
+      if (mode === 'stall') {
+        lines.push(`setTimeout(() => {}, 60000);`);
+        return lines.join('\n');
+      }
+
+      if (engineId === 'agy') {
+        lines.push(
+          emit({ event: 'init', conversation_id: sid }),
+          emit({
+            event: 'step_update',
+            step_update: {
+              step_index: 0,
+              step_type: 'agent_response',
+              thinking_delta: '思考中...',
+              text_delta: '部分输出',
+            },
+          }),
+        );
+        if (mode === 'tool') {
+          lines.push(
+            emit({
+              event: 'step_update',
+              step_update: {
+                step_index: 1,
+                step_type: 'tool',
+                tool_name: 'read_file',
+                state: 'RUNNING',
+                tool_info: { parameters: { path: 'a.ts' } },
+              },
+            }),
+          );
+        }
+      } else if (engineId === 'cursor') {
+        lines.push(
+          emit({ type: 'system', subtype: 'init', session_id: sid }),
+          emit({ type: 'thinking', text: '思考中...' }),
+          emit({
+            type: 'stream_event',
+            event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '部分输出' } },
+          }),
+        );
+        if (mode === 'tool') {
+          lines.push(
+            emit({
+              type: 'tool_call',
+              subtype: 'started',
+              call_id: 'c_stop',
+              tool_call: { readToolCall: { args: { path: 'a.ts' } } },
+            }),
+          );
+        }
+      } else if (engineId === 'codebuddy') {
+        lines.push(
+          emit({ type: 'system', subtype: 'init', session_id: sid }),
+          emit({
+            type: 'assistant',
+            timestamp_ms: 1,
+            message: {
+              content: [
+                { type: 'thinking', thinking: '思考中...' },
+                { type: 'text', text: '部分输出' },
+              ],
+            },
+          }),
+        );
+        if (mode === 'tool') {
+          lines.push(emit({ type: 'tool_use', id: 'cb_t1', name: 'read_file', input: { path: 'a.ts' } }));
+        }
+      } else {
+        // codex
+        lines.push(
+          emit({ type: 'thread.started', thread_id: sid }),
+          emit({ type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: '思考中...' } }),
+          emit({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: '部分输出' } }),
+        );
+        if (mode === 'tool') {
+          lines.push(
+            emit({
+              type: 'item.started',
+              item: { id: 'cmd1', type: 'command_execution', command: 'sleep 60' },
+            }),
+          );
+        }
+      }
+
+      lines.push(`setTimeout(() => {}, 60000);`);
+      return lines.join('\n');
+    };
+
+    const modes: readonly StopMode[] = ['thinking', 'stall', 'tool'];
+    for (const adapter of adapters) {
+      for (const mode of modes) {
+        const script = buildFakeCliScript(adapter.id, mode);
+        const scriptPath = join(home, `fake-${adapter.id}-${mode}.mjs`);
+        writeFileSync(scriptPath, script, 'utf8');
+        const driver = new ExternalCliDriver(
+          {
+            ...adapter,
+            resolveLaunch: () => ({
+              command: process.execPath,
+              baseArgs: [scriptPath],
+              displayPath: scriptPath,
+            }),
+          },
+          { runtimeDir: home, blobs, getSnapshot: () => snap },
+        );
+
+        const ac = new AbortController();
+        const frames: { kind: string; data: string }[] = [];
+        let observedSid = '';
+        if (mode === 'stall') {
+          setTimeout(() => ac.abort(), 120);
+        }
+
+        const out = await driver.runTurn(
+          {
+            runId: asRunId(`r_${adapter.id}_${mode}`),
+            turnId: asTurnId(`t_${adapter.id}_${mode}`),
+            cwd,
+            model: 'default',
+            prompt: 'test stop',
+            session: { mode: 'new' },
+            permission: { mode: 'read_only' },
+            timeouts: { idleMs: 10_000, hardMs: 20_000 },
+          },
+          ac.signal,
+          {
+            write: (kind, data) => {
+              frames.push({ kind, data });
+              if (mode !== 'stall' && !ac.signal.aborted) {
+                if (mode === 'thinking' && kind === 'text') setTimeout(() => ac.abort(), 30);
+                if (mode === 'tool' && kind === 'tool') setTimeout(() => ac.abort(), 30);
+              }
+            },
+          },
+          {
+            onSession: (sid) => {
+              observedSid = sid;
+            },
+          },
+        );
+
+        expect(out.kind).toBe('aborted');
+        if (out.kind !== 'aborted') continue;
+
+        if (mode !== 'stall') {
+          const expectedSid = `${adapter.id}-stop-sess`;
+          expect(observedSid).toBe(expectedSid);
+          expect(out.sessionId).toBe(expectedSid);
+          expect(out.transcript).toBeDefined();
+          expect(out.transcript!.parts.some((p) => p.kind === 'reasoning')).toBe(true);
+          expect(out.transcript!.parts.some((p) => p.kind === 'text' && p.text.includes('部分输出'))).toBe(
+            true,
+          );
+          if (mode === 'tool') {
+            expect(out.transcript!.parts.some((p) => p.kind === 'tool')).toBe(true);
+          }
+
+          // Resume with preserved sessionId must succeed
+          const resumed = await driver.runTurn(
+            {
+              runId: asRunId(`r_${adapter.id}_${mode}`),
+              turnId: asTurnId(`t_${adapter.id}_${mode}_resumed`),
+              cwd,
+              model: 'default',
+              prompt: 'continue',
+              session: { mode: 'resume', sessionId: out.sessionId! },
+              permission: { mode: 'read_only' },
+              timeouts: { idleMs: 10_000, hardMs: 20_000 },
+            },
+            new AbortController().signal,
+            { write: () => {} },
+            { onSession: () => {} },
+          );
+          expect(resumed.kind).toBe('completed');
+          if (resumed.kind === 'completed') {
+            expect(resumed.finalText).toContain('resumed ok');
+          }
+        } else {
+          expect(out.transcript).toBeDefined();
+        }
+      }
+    }
+  }, 60_000);
+
+  it('[CHAT-T07] terminates child and grandchild process tree cleanly and surfaces failure if killTree fails', async () => {
+    const home = makeTmpDir();
+    const cwd = makeTmpDir();
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const blobs = new InMemoryBlobStore();
+
+    // 1. Real child + grandchild verification
+    const pidFile = join(home, 'pids.json');
+    const grandScript = join(home, 'grandchild.mjs');
+    const childScript = join(home, 'child.mjs');
+    writeFileSync(grandScript, `setTimeout(() => {}, 60000);\n`, 'utf8');
+    writeFileSync(
+      childScript,
+      `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const gc = spawn(process.execPath, [${JSON.stringify(grandScript)}], { stdio: 'ignore' });
+writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ childPid: process.pid, grandchildPid: gc.pid }), 'utf8');
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'tree-sess' }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'partial tree' } }));
+setTimeout(() => {}, 60000);
+`,
+      'utf8',
+    );
+
+    let recordedPids: { childPid: number; grandchildPid: number } | undefined;
+    try {
+      const driver = new ExternalCliDriver(
+        {
+          ...codexAdapter,
+          resolveLaunch: () => ({
+            command: process.execPath,
+            baseArgs: [childScript],
+            displayPath: childScript,
+          }),
+        },
+        { runtimeDir: home, blobs, getSnapshot: () => snap },
+      );
+
+      const ac = new AbortController();
+      const out = await driver.runTurn(
+        {
+          runId: asRunId('r_tree_kill'),
+          turnId: asTurnId('t_tree_kill'),
+          cwd,
+          model: 'default',
+          prompt: 'tree',
+          session: { mode: 'new' },
+          permission: { mode: 'read_only' },
+          timeouts: { idleMs: 10_000, hardMs: 20_000 },
+        },
+        ac.signal,
+        {
+          write: (kind) => {
+            if (kind === 'text' && !ac.signal.aborted) {
+              setTimeout(() => ac.abort(), 60);
+            }
+          },
+        },
+        { onSession: () => {} },
+      );
+
+      expect(out.kind).toBe('aborted');
+      recordedPids = JSON.parse(readFileSync(pidFile, 'utf8')) as {
+        childPid: number;
+        grandchildPid: number;
+      };
+      // Wait briefly for OS process table teardown, then verify both parent & grandchild are dead
+      for (const pid of [recordedPids.childPid, recordedPids.grandchildPid]) {
+        let alive = true;
+        for (let i = 0; i < 20; i += 1) {
+          try {
+            process.kill(pid, 0);
+            await new Promise((r) => setTimeout(r, 50));
+          } catch {
+            alive = false;
+            break;
+          }
+        }
+        expect(alive).toBe(false);
+      }
+    } finally {
+      if (recordedPids) {
+        for (const pid of [recordedPids.grandchildPid, recordedPids.childPid]) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // already dead
+          }
+        }
+      }
+    }
+
+    // 2. When killTree fails & process reports still alive, driver surfaces RUNNER_CRASHED (not fake aborted)
+    const stallScript = join(home, 'stall-fail-kill.mjs');
+    writeFileSync(
+      stallScript,
+      `
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'fail-kill-sess' }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'kept output' } }));
+setTimeout(() => {}, 60000);
+`,
+      'utf8',
+    );
+    const seenPidHolder: { pid?: number } = {};
+    const mockProcOps = {
+      killTree: async ({ pid }: { readonly pid: number }) => {
+        seenPidHolder.pid = pid;
+        return { ok: false, status: 'timeout' as const, message: '模拟终止进程树超时', durationMs: 10 };
+      },
+      isAlive: async () => ({
+        ok: true,
+        status: 'ok' as const,
+        data: { alive: true },
+        durationMs: 1,
+      }),
+    };
+    try {
+      const failDriver = new ExternalCliDriver(
+        {
+          ...codexAdapter,
+          resolveLaunch: () => ({
+            command: process.execPath,
+            baseArgs: [stallScript],
+            displayPath: stallScript,
+          }),
+        },
+        { runtimeDir: home, blobs, getSnapshot: () => snap, procOps: mockProcOps },
+      );
+      const ac2 = new AbortController();
+      const out2 = await failDriver.runTurn(
+        {
+          runId: asRunId('r_kill_fail'),
+          turnId: asTurnId('t_kill_fail'),
+          cwd,
+          model: 'default',
+          prompt: 'fail kill',
+          session: { mode: 'new' },
+          permission: { mode: 'read_only' },
+          timeouts: { idleMs: 10_000, hardMs: 20_000 },
+        },
+        ac2.signal,
+        {
+          write: (kind) => {
+            if (kind === 'text' && !ac2.signal.aborted) {
+              setTimeout(() => ac2.abort(), 40);
+            }
+          },
+        },
+        { onSession: () => {} },
+      );
+      expect(out2.kind).toBe('failed');
+      if (out2.kind === 'failed') {
+        expect(out2.error.code).toBe('RUNNER_CRASHED');
+        expect(out2.preserveFailureDuringStop).toBe(true);
+        expect(out2.sessionId).toBe('fail-kill-sess');
+        expect(out2.transcript?.parts.some((p) => p.kind === 'text' && p.text.includes('kept output'))).toBe(
+          true,
+        );
+      }
+    } finally {
+      if (seenPidHolder.pid) {
+        try {
+          process.kill(seenPidHolder.pid, 'SIGKILL');
+        } catch {
+          // already dead
+        }
+      }
+    }
+  }, 30_000);
 });

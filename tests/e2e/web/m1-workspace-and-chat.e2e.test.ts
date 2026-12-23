@@ -1,7 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import { asNodeId, asPlanId, asWorkId, asWorkspaceId, type ServerInfo } from '@nan-studio/protocol';
+import {
+  asAgentId,
+  asNodeId,
+  asPlanId,
+  asRunId,
+  asWorkId,
+  asWorkspaceId,
+  type ServerInfo,
+} from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { type Browser, chromium } from 'playwright';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -969,3 +977,299 @@ it('[WEB-N06] shows reported tokens and independent subscription quotas', async 
     await page.close();
   }
 }, 30000);
+
+it('[CHAT-T13] unifies compact transcript, single scroll layer, unread indicator, mobile 36px touch targets, and 3x2 screenshots', async () => {
+  const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+  sandboxes.push(sb);
+  const repoDir = await sb.createGitRepo('unified-chat-ws', {
+    initialFiles: { 'README.md': '# Unified Chat\n' },
+  });
+  sb.spawnServer({
+    env: {
+      CODEX_HOME: join(sb.home, 'codex'),
+      HOME: sb.home,
+      USERPROFILE: sb.home,
+    },
+  });
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const snap = await client.getConfigSnapshot();
+  expect(snap.ok).toBe(true);
+  if (snap.ok) {
+    const wsRes = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [{ id: 'ws-unified', title: '统一对话测试工作区', rootPath: repoDir, isolation: 'none' }],
+      }),
+      snap.value.workspacesEtag,
+    );
+    expect(wsRes.ok).toBe(true);
+  }
+
+  const runId = asRunId('chat-unified-1');
+  expect(
+    (
+      await client.dispatch({
+        type: 'run.create',
+        runId,
+        agentId: asAgentId('studio-guide'),
+        workspaceId: asWorkspaceId('ws-unified'),
+        title: '统一对话测试单聊',
+        engine: 'codex',
+      })
+    ).ok,
+  ).toBe(true);
+
+  for (let i = 1; i <= 5; i++) {
+    expect(
+      (
+        await client.dispatch({
+          type: 'run.send',
+          runId,
+          text: `第 ${i} 轮测试提问：请输出足够长的内容以便验证滚动容器与回到底部悬浮提示。\n${'测试内容段落 '.repeat(12)}`,
+        })
+      ).ok,
+    ).toBe(true);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const detail = await client.getRun(runId);
+      if (detail.ok && detail.value.status === 'idle' && detail.value.turns.length === i) break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+  }
+
+  const b = await getBrowser();
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  try {
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'domcontentloaded' });
+    await page.getByTestId(`sidebar-task-chat-${runId}`).click();
+    await page.getByTestId('chat-view').waitFor({ state: 'visible', timeout: 10_000 });
+    await page.getByTestId('chat-messages').waitFor({ state: 'visible', timeout: 10_000 });
+
+    const scrollLayerCount = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="chat-messages"]');
+      if (!el) return -1;
+      let count = 0;
+      let cur: HTMLElement | null = el as HTMLElement;
+      while (cur && cur !== document.body) {
+        const style = window.getComputedStyle(cur);
+        if (style.overflowY === 'auto' || style.overflowY === 'scroll') count += 1;
+        cur = cur.parentElement;
+      }
+      return count;
+    });
+    expect(scrollLayerCount).toBe(1);
+    expect(await page.evaluate(() => Boolean(document.querySelector('.ns-conv-root.is-compact')))).toBe(true);
+    expect(await page.locator('.stage-header-bar [data-testid="chat-abort-btn"]').count()).toBe(0);
+
+    // Unpin by scrolling up, then receive a new turn to verify unread indicator
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="chat-messages"]');
+      if (!el) return false;
+      const scrollRange = el.scrollHeight - el.clientHeight;
+      return scrollRange > 48 && scrollRange - el.scrollTop <= 16;
+    });
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="chat-messages"]');
+      if (el) el.scrollTop = 0;
+    });
+    await page.getByTestId('conv-scroll-bottom-btn').waitFor({ state: 'visible', timeout: 5_000 });
+    expect(await page.getByTestId('conv-scroll-bottom-btn').textContent()).toContain('↓ 回到底部');
+
+    await client.dispatch({
+      type: 'run.send',
+      runId,
+      text: '第 6 轮增量测试：触发新消息提示',
+    });
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="conv-scroll-bottom-btn"]')?.textContent ?? '').includes(
+          '有新消息',
+        ),
+      undefined,
+      { timeout: 10_000 },
+    );
+    await page.getByTestId('conv-scroll-bottom-btn').click();
+    await page.getByTestId('conv-scroll-bottom-btn').waitFor({ state: 'hidden', timeout: 5_000 });
+
+    // Capture 3x2 screenshots & verify mobile >= 36px touch targets
+    const { mkdirSync } = await import('node:fs');
+    const shotsDir = join(process.cwd(), '.ns', 'ux-shots', 'unified-chat');
+    mkdirSync(shotsDir, { recursive: true });
+
+    const viewports = [
+      { name: 'wide', width: 1440, height: 900 },
+      { name: 'square', width: 1080, height: 1080 },
+      { name: 'mobile', width: 390, height: 844 },
+    ] as const;
+
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      if (scheme === 'dark') {
+        await page.getByLabel('外观与主题').click();
+        await page.getByTestId('settings-tab-appearance').click();
+        await page.getByTestId('theme-select-btn-studio-teal-dark').click();
+        await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor({ timeout: 5_000 });
+        await page.getByTestId(`sidebar-task-chat-${runId}`).click();
+        await page.getByTestId('chat-view').waitFor({ state: 'visible', timeout: 5_000 });
+      }
+      for (const vp of viewports) {
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        await page.waitForTimeout(150);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth > window.innerWidth + 1,
+        );
+        expect(overflow).toBe(false);
+        if (vp.name === 'mobile') {
+          await page.evaluate(() => {
+            const el = document.querySelector('[data-testid="chat-messages"]');
+            if (el) el.scrollTop = 0;
+          });
+          await page.getByTestId('conv-scroll-bottom-btn').waitFor({ state: 'visible', timeout: 5_000 });
+          const heights = await page.evaluate(() => {
+            const sendBtn = document.querySelector('[data-testid="chat-send-btn"]');
+            const imgBtn = document.querySelector('[data-testid="chat-input-attach-image"]');
+            const scrollBtn = document.querySelector('[data-testid="conv-scroll-bottom-btn"]');
+            return {
+              send: sendBtn ? sendBtn.getBoundingClientRect().height : 0,
+              img: imgBtn ? imgBtn.getBoundingClientRect().height : 0,
+              scroll: scrollBtn ? scrollBtn.getBoundingClientRect().height : 0,
+            };
+          });
+          expect(heights.send).toBeGreaterThanOrEqual(36);
+          expect(heights.img).toBeGreaterThanOrEqual(36);
+          expect(heights.scroll).toBeGreaterThanOrEqual(36);
+        }
+        await page.screenshot({ path: join(shotsDir, `chat-${vp.name}-${scheme}.png`) });
+      }
+    }
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await ctx.close();
+    client.dispose();
+  }
+}, 45000);
+
+it('[CHAT-T07] stops an active single chat turn via composer stop button, shows aborted badge, preserves context and continues chatting', async () => {
+  const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
+  sandboxes.push(sb);
+  const mockLlm = await sb.startMockOpenAiServer();
+  const repoDir = await sb.createGitRepo('chat-stop-ws', { initialFiles: { 'README.md': '# Stop Chat\n' } });
+  sb.spawnServer({
+    env: {
+      OPENAI_API_KEY: 'sk-chat-stop',
+      CODEX_HOME: join(sb.home, 'codex'),
+      HOME: sb.home,
+      USERPROFILE: sb.home,
+    },
+  });
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+
+  const snap = await client.getConfigSnapshot();
+  expect(snap.ok).toBe(true);
+  if (snap.ok) {
+    await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        workspaces: [{ id: 'ws-stop', name: '停止测试工作区', rootPath: repoDir }],
+      }),
+      snap.value.workspacesEtag,
+    );
+    const snap2 = await client.getConfigSnapshot();
+    expect(snap2.ok).toBe(true);
+    if (snap2.ok) {
+      await client.putConfig(
+        'settings',
+        'settings',
+        JSON.stringify({
+          ...snap2.value.settings,
+          providers: {
+            mock: {
+              id: 'mock',
+              protocol: 'openai_compatible',
+              baseUrl: mockLlm.baseUrl,
+              apiKeyEnv: `${'${'}env:OPENAI_API_KEY}`,
+              models: ['gpt-m1'],
+            },
+          },
+          engines: {
+            ...snap2.value.settings.engines,
+            native: { provider: 'mock', defaultModel: 'gpt-m1' },
+          },
+        }),
+        snap2.value.settingsEtag,
+      );
+      await client.putConfig(
+        'agents',
+        'native-asker',
+        '---\nschemaVersion: 1\nname: 原生停轮测试助手\nengine: native\nmodel: gpt-m1\npermission: ask\n---\n你是中文助手。\n',
+        '*',
+      );
+    }
+  }
+
+  const runId = asRunId('chat-stop-1');
+  expect(
+    (
+      await client.dispatch({
+        type: 'run.create',
+        runId,
+        agentId: asAgentId('native-asker'),
+        workspaceId: asWorkspaceId('ws-stop'),
+        title: '单聊停轮测试',
+      })
+    ).ok,
+  ).toBe(true);
+
+  const b = await getBrowser();
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+
+  try {
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'domcontentloaded' });
+    await page.getByTestId(`sidebar-task-chat-${runId}`).click();
+    await page.getByTestId('chat-view').waitFor({ state: 'visible', timeout: 10_000 });
+
+    // Trigger ask permission pause so stop button is deterministically testable
+    await page.getByTestId('chat-input').fill('请执行 trigger-ask 停轮验证');
+    await page.getByTestId('chat-send-btn').click();
+    await page.getByTestId('chat-permission-card').waitFor({ state: 'visible', timeout: 10_000 });
+    await page.getByTestId('chat-abort-btn').waitFor({ state: 'visible', timeout: 5_000 });
+    expect(await page.getByTestId('chat-abort-btn').textContent()).toContain('停止');
+
+    await page.getByTestId('chat-abort-btn').click();
+    await page.getByTestId('chat-send-btn').waitFor({ state: 'visible', timeout: 10_000 });
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid^="conv-turn-status-"]')?.textContent ?? '').includes('已中止'),
+      undefined,
+      { timeout: 10_000 },
+    );
+
+    const { mkdirSync } = await import('node:fs');
+    const shotsDir = join(process.cwd(), '.ns', 'ux-shots', 'unified-chat');
+    mkdirSync(shotsDir, { recursive: true });
+    await page.screenshot({ path: join(shotsDir, 'chat-aborted-wide-light.png') });
+
+    // Continue chatting in the same session
+    await page.getByTestId('chat-input').fill('停止后继续提问');
+    await page.getByTestId('chat-send-btn').click();
+    await page.waitForFunction(
+      () => (document.querySelectorAll('[data-testid="conv-assistant-turn"]').length ?? 0) >= 2,
+      undefined,
+      { timeout: 10_000 },
+    );
+  } finally {
+    await ctx.close();
+    client.dispose();
+  }
+}, 45000);

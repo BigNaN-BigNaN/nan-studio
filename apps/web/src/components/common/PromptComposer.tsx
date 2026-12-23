@@ -20,6 +20,11 @@ export interface PromptComposerProps {
   readonly attachments: readonly Attachment[];
   readonly onChangeAttachments: (next: readonly Attachment[]) => void;
   readonly onSubmit?: () => void | Promise<void>;
+  readonly onStop?: () => void | Promise<void>;
+  readonly isRunning?: boolean;
+  readonly isStopping?: boolean;
+  readonly stopLabel?: string;
+  readonly stoppingLabel?: string;
   readonly allowImages?: boolean;
   readonly imageCapabilityNote?: string;
   readonly placeholder?: string;
@@ -38,6 +43,7 @@ export interface PromptComposerProps {
   readonly textareaRef?: RefObject<HTMLTextAreaElement | null>;
   readonly testId?: string;
   readonly submitTestId?: string;
+  readonly stopTestId?: string;
   readonly className?: string;
 }
 
@@ -54,6 +60,11 @@ export function PromptComposer({
   attachments,
   onChangeAttachments,
   onSubmit,
+  onStop,
+  isRunning = false,
+  isStopping = false,
+  stopLabel = '停止',
+  stoppingLabel = '停止中…',
   allowImages = true,
   imageCapabilityNote,
   placeholder = '输入内容（Ctrl+Enter 发送，支持粘贴或拖拽图片）...',
@@ -72,6 +83,7 @@ export function PromptComposer({
   textareaRef,
   testId,
   submitTestId,
+  stopTestId,
   className,
 }: PromptComposerProps) {
   const { client } = useStudio();
@@ -98,8 +110,15 @@ export function PromptComposer({
 
   const hasContent =
     allowEmptySubmit || value.trim().length > 0 || (allowEmptyTextWithImages && attachments.length > 0);
+  const showStopAction = Boolean(onStop) && (isRunning || isStopping);
   const canSubmit =
-    Boolean(onSubmit) && !disabled && !submitting && uploadingCount === 0 && !submitDisabled && hasContent;
+    Boolean(onSubmit) &&
+    !showStopAction &&
+    !disabled &&
+    !submitting &&
+    uploadingCount === 0 &&
+    !submitDisabled &&
+    hasContent;
 
   const uploadFiles = async (rawFiles: readonly File[]) => {
     if (!allowImages || disabled || rawFiles.length === 0) return;
@@ -352,16 +371,29 @@ export function PromptComposer({
 
           <div className="ns-composer-footer-right">
             {rightSlot}
-            {showSubmitButton && onSubmit && (
+            {showStopAction ? (
               <button
                 type="button"
-                className="btn-amber-solid ns-composer-submit"
-                data-testid={submitTestId}
-                disabled={!canSubmit}
-                onClick={() => void onSubmit()}
+                className="danger ns-composer-stop"
+                data-testid={stopTestId ?? (submitTestId ? `${submitTestId}-stop` : 'composer-stop-btn')}
+                disabled={isStopping}
+                onClick={() => void onStop?.()}
               >
-                {submitLabel}
+                {isStopping ? stoppingLabel : stopLabel}
               </button>
+            ) : (
+              showSubmitButton &&
+              onSubmit && (
+                <button
+                  type="button"
+                  className="btn-amber-solid ns-composer-submit"
+                  data-testid={submitTestId}
+                  disabled={!canSubmit}
+                  onClick={() => void onSubmit()}
+                >
+                  {submitLabel}
+                </button>
+              )
             )}
           </div>
         </div>

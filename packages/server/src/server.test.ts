@@ -23,6 +23,7 @@ import {
   asWorkspaceId,
   BUILTIN_THEMES,
   createEmptyCanvasSidecar,
+  makeAssistantNodeRunId,
   makeError,
 } from '@nan-studio/protocol';
 import { NodeSqliteDriver } from '@nan-studio/runtime';
@@ -2758,6 +2759,128 @@ permission: read_only
       await new Promise((r) => setTimeout(r, 50));
     }
     expect(derivedFound).toBe(true);
+    client.dispose();
+  });
+
+  it('[PLAN-A08] [CHAT-T07] validates assistant.abort and run.abort payloads on HTTP /api/commands and executes assistant.abort end-to-end', async () => {
+    const home = makeTempHome('nan-srv-http-abort-');
+    mkdirSync(join(home, 'config'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        defaultEngine: 'native',
+        assistant: { engine: 'native', model: 'native-default' },
+      }),
+    );
+    let streamEntered = false;
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+      fakeNativeProvider: {
+        async *streamTurn(_req, signal) {
+          streamEntered = true;
+          yield { kind: 'text' as const, text: '思考中' };
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              resolve();
+              return;
+            }
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        },
+      },
+    });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    handles.push(started.value);
+
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+
+    // Reject invalid assistant.abort requestSeq at HTTP schema boundary
+    const badRes = await fetch(`${started.value.baseUrl}/api/commands`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${started.value.info.token}`,
+      },
+      body: JSON.stringify({
+        command: { type: 'assistant.abort', planId: 'plan_1', requestSeq: 0 },
+      }),
+    });
+    expect(badRes.status).toBe(400);
+
+    // Reject invalid run.abort empty turnId at HTTP schema boundary
+    const badRunAbort = await fetch(`${started.value.baseUrl}/api/commands`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${started.value.info.token}`,
+      },
+      body: JSON.stringify({
+        command: { type: 'run.abort', runId: 'run_1', turnId: '   ' },
+      }),
+    });
+    expect(badRunAbort.status).toBe(400);
+
+    // Real plan assistant.chat -> assistant.abort over HTTP
+    const planId = asPlanId('plan_http_abort');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: 'HTTP Abort Plan',
+          goal: 'Verify HTTP assistant.abort',
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await client.dispatch({ type: 'assistant.chat', planId, text: '先思考不要退出' })).ok).toBe(true);
+
+    let reqSeq = 0;
+    for (let i = 0; i < 200; i++) {
+      const p = await client.getPlan(planId);
+      const rootRunId = p.ok
+        ? makeAssistantNodeRunId(planId, undefined, p.value.nodes.find((n) => n.kind === 'root')?.id)
+        : undefined;
+      if (
+        streamEntered &&
+        p.ok &&
+        rootRunId &&
+        p.value.assistantRequests?.[rootRunId]?.status === 'running'
+      ) {
+        reqSeq = p.value.assistantRequests[rootRunId]!.requestSeq;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(reqSeq).toBeGreaterThan(0);
+
+    const abortAck = await client.dispatch({
+      type: 'assistant.abort',
+      planId,
+      requestSeq: reqSeq,
+    });
+    expect(abortAck.ok).toBe(true);
+
+    let aborted = false;
+    for (let i = 0; i < 200; i++) {
+      const p = await client.getPlan(planId);
+      const rootRunId = p.ok
+        ? makeAssistantNodeRunId(planId, undefined, p.value.nodes.find((n) => n.kind === 'root')?.id)
+        : undefined;
+      if (p.ok && rootRunId && p.value.assistantRequests?.[rootRunId]?.status === 'aborted') {
+        aborted = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(aborted).toBe(true);
     client.dispose();
   });
 });

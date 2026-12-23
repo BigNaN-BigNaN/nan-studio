@@ -206,6 +206,16 @@
   padding: 14px 16px;
 }
 
+.work-pane-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 14px;
+}
+
 .work-bb-card {
   background: var(--surface);
   border: 1px solid var(--border);

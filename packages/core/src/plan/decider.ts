@@ -3,6 +3,7 @@ import type {
   ArtifactTransferRef,
   AssistantDecisionQuestion,
   AssistantIntent,
+  AssistantRequestState,
   Attachment,
   CanvasIsolation,
   EventEnvelope,
@@ -99,6 +100,13 @@ export type PlanSignal =
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
+      readonly requestSeq?: number;
+    }
+  | {
+      readonly type: 'planner.aborted';
+      readonly anchorNodeId?: PlanNodeId;
+      readonly requestSeq: number;
+      readonly reason?: string;
     }
   | {
       readonly type: 'material_draft.reconciled';
@@ -109,6 +117,7 @@ export type PlanSignal =
       readonly type: 'planner.progress';
       readonly anchorNodeId?: PlanNodeId;
       readonly roundId?: string;
+      readonly requestSeq?: number;
       readonly progress: PlannerProgress;
     }
   | {
@@ -255,11 +264,19 @@ export type PlanEffect =
       readonly kind: 'run_planner';
       readonly planId: PlanId;
       readonly prompt: string;
+      readonly requestSeq?: number;
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
+    }
+  | {
+      readonly kind: 'abort_assistant_planner';
+      readonly planId: PlanId;
+      readonly anchorNodeId?: PlanNodeId;
+      readonly rootNodeId?: PlanNodeId;
+      readonly requestSeq: number;
     }
   | {
       readonly kind: 'spawn_run';
@@ -341,6 +358,61 @@ function makeEnv<E extends PlanEvent>(
     type: ev.type,
     payload: ev.payload,
   };
+}
+
+function buildAssistantAbortedEvents(
+  state: PlanState,
+  startSeq: number,
+  anchorNodeId: PlanNodeId | undefined,
+  requestSeq: number,
+  reqState: AssistantRequestState,
+  reason: string | undefined,
+  ctx: DecideContext,
+): EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] {
+  const out: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+  let seq = startSeq;
+  out.push(
+    makeEnv(
+      state.id,
+      seq++,
+      {
+        type: 'plan.assistant_aborted',
+        payload: {
+          ...(anchorNodeId !== undefined ? { anchorNodeId } : {}),
+          requestSeq,
+          ...(reason !== undefined ? { reason } : {}),
+        },
+      },
+      ctx,
+    ),
+  );
+  const anchorNode = anchorNodeId ? state.nodes.find((n) => n.id === anchorNodeId) : undefined;
+  if (anchorNode?.kind === 'planner' && anchorNode.status === 'running') {
+    const prevStatus =
+      reqState.status === 'running' || reqState.status === 'stopping'
+        ? reqState.previousAnchorStatus
+        : undefined;
+    const prevSummary =
+      reqState.status === 'running' || reqState.status === 'stopping'
+        ? reqState.previousDeliverySummary
+        : undefined;
+    out.push(
+      makeEnv(
+        state.id,
+        seq++,
+        {
+          type: 'plan.node_synced',
+          payload: {
+            planNodeId: anchorNode.id,
+            nodeStatus: prevStatus ?? 'pending',
+            deliverySummary: prevSummary ?? null,
+          },
+        },
+        ctx,
+      ),
+    );
+  }
+  return out;
 }
 
 export function evaluateIsolationLatch(
@@ -2489,6 +2561,9 @@ export const planDecider: Decider<
           }
           const rootNode = state.nodes.find((n) => n.kind === 'root');
           const targetScopeRunId = makeAssistantNodeRunId(state.id, cmd.anchorNodeId, rootNode?.id);
+          if (state.assistantRequests?.[targetScopeRunId]?.status === 'stopping') {
+            return err(makeError('INVALID_STATE_TRANSITION', '当前助理正在停止，请等待停止完成后再发送'));
+          }
           let effectiveSourceRefs = cmd.sourceRefs;
           let effectiveEntry = cmd.entry;
           if (cmd.intent === 'task' && (effectiveSourceRefs === undefined || effectiveEntry === undefined)) {
@@ -2582,6 +2657,54 @@ export const planDecider: Decider<
             return ok([chatEv, progressEv]);
           }
           return ok([chatEv]);
+        }
+
+        case 'assistant.abort': {
+          if (
+            typeof cmd.requestSeq !== 'number' ||
+            !Number.isInteger(cmd.requestSeq) ||
+            cmd.requestSeq <= 0
+          ) {
+            return err(makeError('INVALID_COMMAND_PAYLOAD', 'requestSeq must be a positive integer'));
+          }
+          if (
+            cmd.anchorNodeId !== undefined &&
+            (typeof cmd.anchorNodeId !== 'string' || !cmd.anchorNodeId.trim())
+          ) {
+            return err(makeError('INVALID_COMMAND_PAYLOAD', 'anchorNodeId must be a non-empty string'));
+          }
+          const anchorNode = cmd.anchorNodeId
+            ? state.nodes.find((n) => n.id === cmd.anchorNodeId)
+            : undefined;
+          if (cmd.anchorNodeId && !anchorNode) {
+            return err(makeError('PLAN_NODE_NOT_FOUND', `Anchor plan node "${cmd.anchorNodeId}" not found`));
+          }
+          const rootNode = state.nodes.find((n) => n.kind === 'root');
+          const scopeRunId = makeAssistantNodeRunId(state.id, cmd.anchorNodeId, rootNode?.id);
+          const reqState = state.assistantRequests?.[scopeRunId];
+          if (!reqState || reqState.requestSeq !== cmd.requestSeq) {
+            return err(
+              makeError('INVALID_STATE_TRANSITION', 'Assistant request is not active or requestSeq is stale'),
+            );
+          }
+          if (reqState.status === 'stopping' || reqState.status === 'aborted') {
+            return ok([]);
+          }
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              {
+                type: 'plan.assistant_abort_requested',
+                payload: {
+                  ...(cmd.anchorNodeId !== undefined ? { anchorNodeId: cmd.anchorNodeId } : {}),
+                  requestSeq: cmd.requestSeq,
+                  ...(cmd.reason !== undefined ? { reason: cmd.reason } : {}),
+                },
+              },
+              ctx,
+            ),
+          ]);
         }
 
         case 'assistant.reset': {
@@ -3049,9 +3172,35 @@ export const planDecider: Decider<
         ]);
       }
 
+      case 'planner.aborted': {
+        const rootNode = state.nodes.find((n) => n.kind === 'root');
+        const scopeRunId = makeAssistantNodeRunId(state.id, sig.anchorNodeId, rootNode?.id);
+        const reqState = state.assistantRequests?.[scopeRunId];
+        if (!reqState || reqState.requestSeq !== sig.requestSeq || reqState.status === 'aborted') {
+          return ok([]);
+        }
+        return ok(
+          buildAssistantAbortedEvents(
+            state,
+            state.lastSeq + 1,
+            sig.anchorNodeId,
+            sig.requestSeq,
+            reqState,
+            sig.reason,
+            ctx,
+          ),
+        );
+      }
+
       case 'planner.progress': {
         if (sig.anchorNodeId && !state.nodes.some((n) => n.id === sig.anchorNodeId)) {
           return ok([]);
+        }
+        if (sig.requestSeq !== undefined) {
+          const rootId = state.nodes.find((n) => n.kind === 'root')?.id;
+          const scopeRunId = makeAssistantNodeRunId(state.id, sig.anchorNodeId, rootId);
+          const request = state.assistantRequests?.[scopeRunId];
+          if (request?.status !== 'running' || request.requestSeq !== sig.requestSeq) return ok([]);
         }
         return ok([
           makeEnv(
@@ -3071,6 +3220,34 @@ export const planDecider: Decider<
       }
 
       case 'planner.proposed': {
+        const rootNodeForReq = state.nodes.find((n) => n.kind === 'root');
+        const scopeRunIdForReq = makeAssistantNodeRunId(state.id, sig.anchorNodeId, rootNodeForReq?.id);
+        const activeReqState = state.assistantRequests?.[scopeRunIdForReq];
+        if (sig.requestSeq !== undefined) {
+          if (
+            !activeReqState ||
+            activeReqState.requestSeq !== sig.requestSeq ||
+            activeReqState.status === 'aborted'
+          ) {
+            return ok([]);
+          }
+          if (activeReqState.status === 'stopping') {
+            return ok(
+              buildAssistantAbortedEvents(
+                state,
+                state.lastSeq + 1,
+                sig.anchorNodeId,
+                sig.requestSeq,
+                activeReqState,
+                undefined,
+                ctx,
+              ),
+            );
+          }
+        } else if (activeReqState?.status === 'stopping' || activeReqState?.status === 'aborted') {
+          return ok([]);
+        }
+
         const anchorNode = sig.anchorNodeId ? state.nodes.find((n) => n.id === sig.anchorNodeId) : undefined;
         const hasMissingAnchor = sig.anchorNodeId !== undefined && !anchorNode;
         const isPlannerAnchor = anchorNode?.kind === 'planner';
@@ -3079,6 +3256,28 @@ export const planDecider: Decider<
         const selectedSourceSet = new Set<string>(
           isPlannerAnchor ? (anchorNode?.sourceRefs?.nodeIds ?? []) : [],
         );
+
+        const appendCompletedIfNeeded = (
+          out: readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[],
+        ): readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] => {
+          if (activeReqState?.status !== 'running') return out;
+          const nextSeq = out.length > 0 ? out[out.length - 1]!.seq + 1 : state.lastSeq + 1;
+          return [
+            ...out,
+            makeEnv(
+              state.id,
+              nextSeq,
+              {
+                type: 'plan.assistant_completed',
+                payload: {
+                  ...(sig.anchorNodeId !== undefined ? { anchorNodeId: sig.anchorNodeId } : {}),
+                  requestSeq: activeReqState.requestSeq,
+                },
+              },
+              ctx,
+            ),
+          ];
+        };
 
         const buildFailureEvents = (
           errorText: string,
@@ -3147,7 +3346,7 @@ export const planDecider: Decider<
               ),
             );
           }
-          return out;
+          return appendCompletedIfNeeded(out);
         };
 
         if (sig.proposal.validationError) {
@@ -4323,7 +4522,7 @@ export const planDecider: Decider<
             cur = evolvePlan(cur, okEv);
           }
         }
-        return ok(events);
+        return ok(appendCompletedIfNeeded(events));
       }
 
       case 'material_draft.reconciled': {
@@ -4370,6 +4569,30 @@ export const planDecider: Decider<
             );
             events.push(ev);
             cur = evolvePlan(cur, ev);
+          }
+        }
+        if (state.assistantRequests) {
+          const rootId = state.nodes.find((n) => n.kind === 'root')?.id;
+          for (const [scopeRunId, reqState] of Object.entries(state.assistantRequests)) {
+            if (reqState.status !== 'running' && reqState.status !== 'stopping') continue;
+            const anchorNode = state.nodes.find(
+              (n) => makeAssistantNodeRunId(state.id, n.id, rootId) === scopeRunId,
+            );
+            const anchorId = anchorNode && anchorNode.id !== rootId ? anchorNode.id : undefined;
+            const abortedEvs = buildAssistantAbortedEvents(
+              cur,
+              seq,
+              anchorId,
+              reqState.requestSeq,
+              reqState,
+              'host_recovered',
+              ctx,
+            );
+            for (const ev of abortedEvs) {
+              events.push(ev);
+              cur = evolvePlan(cur, ev);
+            }
+            seq += abortedEvs.length;
           }
         }
         if (cur.status !== 'done' && cur.status !== 'cancelled') {
@@ -4573,6 +4796,7 @@ export const planDecider: Decider<
         kind: 'run_planner',
         planId: stateAfter.id,
         prompt: ev.payload.entry.text,
+        requestSeq: envelope.seq,
         ...(ev.payload.entry.anchorNodeId !== undefined
           ? { anchorNodeId: ev.payload.entry.anchorNodeId }
           : {}),
@@ -4582,6 +4806,15 @@ export const planDecider: Decider<
         ...(ev.payload.entry.sourceRefs !== undefined ? { sourceRefs: ev.payload.entry.sourceRefs } : {}),
         ...(ev.payload.entry.intent !== undefined ? { intent: ev.payload.entry.intent } : {}),
         ...(ev.payload.entry.entry !== undefined ? { entry: ev.payload.entry.entry } : {}),
+      });
+    } else if (ev.type === 'plan.assistant_abort_requested') {
+      const rootNodeId = stateAfter.nodes.find((n) => n.kind === 'root')?.id;
+      effects.push({
+        kind: 'abort_assistant_planner',
+        planId: stateAfter.id,
+        ...(ev.payload.anchorNodeId !== undefined ? { anchorNodeId: ev.payload.anchorNodeId } : {}),
+        ...(rootNodeId !== undefined ? { rootNodeId } : {}),
+        requestSeq: ev.payload.requestSeq,
       });
     } else if (ev.type === 'plan.assistant_reset') {
       const rootNodeId = stateAfter.nodes.find((n) => n.kind === 'root')?.id;

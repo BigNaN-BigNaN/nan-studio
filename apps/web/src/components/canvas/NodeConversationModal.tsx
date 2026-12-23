@@ -6,19 +6,16 @@ import type {
   LeaseSummary,
   NodeId,
   RunId,
-  RunState,
-  StreamFrame,
-  Transcript,
   WorkId,
   WorkState,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
-import { makeStreamId } from '@nan-studio/protocol';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { PromptComposer } from '../common/PromptComposer.js';
+import { ConversationPanel } from '../conversation/ConversationPanel.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
+import { useConversationSession } from '../conversation/useConversationSession.js';
 import { IconCheck } from '../Icons.js';
 import { CanvasPanel } from './CanvasPanel.js';
 import { DeliveryContext, ReviewBody } from './DeliveryContext.js';
@@ -55,6 +52,8 @@ const NODE_STATUS_LABELS: Readonly<Record<string, string>> = {
   pending: '待执行',
   queued: '排队中',
   running: '执行中',
+  coworking: '协作对齐中',
+  stopped: '已暂停',
   awaiting: '待拍板',
   completed: '已完成',
   failed: '失败',
@@ -86,10 +85,6 @@ export function NodeConversationModal({
   const { client, config, dispatchResult, refresh } = useStudio();
   const [activeTab, setActiveTab] = useState<'conversation' | 'diff' | 'details' | 'context'>(initialTab);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(initialWorkNodeId);
-  const [loadedRun, setRunDetail] = useState<RunState | null>(null);
-  const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
-  const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
-  const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
   const [gateFeedback, setGateFeedback] = useState('');
   const [selectedQuickOptionId, setSelectedQuickOptionId] = useState('');
   const [showRejectPanel, setShowRejectPanel] = useState(initialShowRejectPanel);
@@ -101,6 +96,8 @@ export function NodeConversationModal({
   const [opError, setOpError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [pinSignal, setPinSignal] = useState(0);
   const [extractingArtifactSha, setExtractingArtifactSha] = useState<string | null>(null);
   const [extractedArtifactShas, setExtractedArtifactShas] = useState<ReadonlySet<string>>(() => new Set());
   const planNode = useMemo(() => {
@@ -109,6 +106,8 @@ export function NodeConversationModal({
       work.plan.nodes.find((n) => n.id === selectedStepId) ??
       work.plan.nodes.find((n) => work.nodes[n.id]?.status === 'awaiting') ??
       work.plan.nodes.find((n) => work.nodes[n.id]?.status === 'running') ??
+      work.plan.nodes.find((n) => work.nodes[n.id]?.status === 'coworking') ??
+      work.plan.nodes.find((n) => work.nodes[n.id]?.status === 'stopped') ??
       work.plan.nodes.find((n) => n.kind === 'task') ??
       null
     );
@@ -128,7 +127,10 @@ export function NodeConversationModal({
     return extractNodeRunId(nodeState);
   }, [directRunId, gateReview, nodeState]);
 
-  const runDetail = loadedRun?.id === linkedRunId ? loadedRun : null;
+  const { runDetail, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
+    runId: linkedRunId,
+    active: open,
+  });
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -200,87 +202,13 @@ export function NodeConversationModal({
     setOpError(null);
   }, [defaultRejectTargetId, hasPrimarySummary]);
 
-  const requestSeq = useRef(0);
-  const fetchRun = useCallback(async () => {
-    const seq = ++requestSeq.current;
-    if (!linkedRunId) {
-      setRunDetail(null);
-      return;
-    }
-    const r = await client.getRun(linkedRunId);
-    if (seq !== requestSeq.current) return;
-    if (r.ok) setRunDetail(r.value);
-    else setRunDetail(null);
-  }, [client, linkedRunId]);
-
-  useEffect(() => {
-    if (!open || !linkedRunId) {
-      setRunDetail(null);
-      return;
-    }
-    let cancelled = false;
-    void fetchRun();
-    const unsub = client.subscribe(makeStreamId('run', linkedRunId), { afterSeq: 0 }, () => {
-      if (!cancelled) void fetchRun();
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [open, client, linkedRunId, fetchRun]);
-
-  useEffect(() => {
-    if (!linkedRunId || loadedRun?.id !== linkedRunId) {
-      setComposerText('');
-      setComposerImages([]);
-    }
-  }, [linkedRunId, loadedRun?.id]);
-  const activeTurnId = runDetail?.activeTurnId ?? null;
-  useEffect(() => {
-    if (!open || !activeTurnId) return;
-    let cancelled = false;
-    const unsub = client.subscribeStream(activeTurnId, { fromOffset: 0 }, (frames) => {
-      if (cancelled || frames.length === 0) return;
-      setLiveFrames((prev) => {
-        const existing = prev[activeTurnId] ?? [];
-        const seen = new Set(existing.map((f) => f.offset));
-        const merged = [...existing];
-        for (const f of frames) {
-          if (!seen.has(f.offset)) {
-            seen.add(f.offset);
-            merged.push(f);
-          }
-        }
-        merged.sort((a, b) => a.offset - b.offset);
-        return { ...prev, [activeTurnId]: merged };
-      });
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [open, client, activeTurnId]);
-
-  useEffect(() => {
-    if (!open || !runDetail) return;
-    for (const turn of runDetail.turns) {
-      const sha = turn.inputRef.sha256;
-      if (sha && sha !== 'inline' && inputTexts[sha] === undefined && client.getBlobText) {
-        void client.getBlobText(sha).then((res) => {
-          if (res.ok) {
-            setInputTexts((prev) => (prev[sha] !== undefined ? prev : { ...prev, [sha]: res.value }));
-          }
-        });
-      }
-      if (turn.status !== 'running' && turn.transcriptRef && !transcripts[turn.turnId]) {
-        void client.getTranscript(turn.turnId).then((res) => {
-          if (res.ok) {
-            setTranscripts((prev) => (prev[turn.turnId] ? prev : { ...prev, [turn.turnId]: res.value }));
-          }
-        });
-      }
-    }
-  }, [open, client, runDetail, inputTexts, transcripts]);
+  const [prevLinkedRunId, setPrevLinkedRunId] = useState(linkedRunId);
+  if (prevLinkedRunId !== linkedRunId) {
+    setPrevLinkedRunId(linkedRunId);
+    setComposerText('');
+    setComposerImages([]);
+    setStopping(false);
+  }
 
   if (!open) return null;
 
@@ -321,9 +249,30 @@ export function NodeConversationModal({
       }
       setComposerText('');
       setComposerImages([]);
-      await fetchRun();
+      setPinSignal((n) => n + 1);
+      await refreshRun(linkedRunId);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleStopTurn = async () => {
+    if (!linkedRunId || !runDetail) return;
+    setStopping(true);
+    setOpError(null);
+    try {
+      const res = await dispatchResult({
+        type: 'run.abort',
+        runId: linkedRunId,
+        ...(runDetail.activeTurnId ? { turnId: runDetail.activeTurnId } : {}),
+        reason: '用户手动停止当前轮次',
+      });
+      if (!res.ok) {
+        setOpError(`停止失败（${res.error.code}）：${res.error.message}`);
+      }
+      await refreshRun(linkedRunId);
+    } finally {
+      setStopping(false);
     }
   };
 
@@ -338,17 +287,20 @@ export function NodeConversationModal({
         ...(remember ? { remember } : {}),
       }),
     );
-    await fetchRun();
+    await refreshRun(runDetail.id);
   };
 
+  const isStopping = stopping || runDetail?.status === 'stopping';
+  const runBusy =
+    !isStopping && (runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission');
   const canContinueChat = Boolean(
     linkedRunId &&
       runDetail &&
       runDetail.status !== 'closed' &&
       runDetail.status !== 'running' &&
+      runDetail.status !== 'stopping' &&
       runDetail.status !== 'awaiting_permission',
   );
-  const runBusy = runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission';
   const engineAliases = runDetail ? config?.settings.engines[runDetail.config.engine]?.aliases : undefined;
 
   const handleApproveGate = async () => {
@@ -596,6 +548,8 @@ export function NodeConversationModal({
                   />
                 ) : linkedRunId && runDetail ? (
                   <ConversationTranscript
+                    sessionKey={linkedRunId ?? 'gate-review'}
+                    compact
                     turns={runDetail.turns}
                     transcripts={transcripts}
                     liveFrames={liveFrames}
@@ -912,7 +866,9 @@ export function NodeConversationModal({
                     启动流程
                   </button>
                 )}
-                {(nodeState?.status === 'failed' || nodeState?.status === 'cancelled') && (
+                {(nodeState?.status === 'failed' ||
+                  nodeState?.status === 'cancelled' ||
+                  nodeState?.status === 'stopped') && (
                   <button
                     type="button"
                     className="btn-amber-outline"
@@ -1020,96 +976,101 @@ export function NodeConversationModal({
               </div>
             )}
 
-            {/* Conversation Transcript or output fallback */}
-            <div className="node-conv-transcript-scroll">
-              {linkedRunId && runDetail ? (
-                <ConversationTranscript
-                  turns={runDetail.turns}
-                  transcripts={transcripts}
-                  liveFrames={liveFrames}
-                  inputTexts={inputTexts}
-                  engine={runDetail.config.engine}
-                  {...(engineAliases ? { aliases: engineAliases } : {})}
-                  {...(onExtractMaterial
-                    ? {
-                        onExtractTurnMaterial: (turn) =>
-                          onExtractMaterial({
-                            kind: 'turn',
-                            runId: linkedRunId,
-                            turnId: turn.turnId,
-                          }),
-                      }
-                    : {})}
-                  emptyHint="该节点会话已就绪，等待执行或可在下方继续发送消息。"
-                />
-              ) : nodeOutputSummary ? (
-                <div className="gate-review-doc-card">
-                  <div className="gate-review-doc-head">
-                    <strong style={{ fontSize: 12.5 }}>节点输出摘要</strong>
-                  </div>
-                  <div className="gate-review-doc-content">
-                    <MarkdownView text={nodeOutputSummary} />
-                  </div>
-                </div>
-              ) : (
-                <div className="empty-state-box" style={{ margin: '24px auto' }}>
-                  <strong>暂无对话记录</strong>
-                  <p className="muted">
-                    {work?.status === 'draft'
-                      ? '该轻度流尚处于草稿状态，点击上方「启动流程」后即可实时查看步骤执行流与对话。'
-                      : '当前节点尚未产生 Run 会话记录。'}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* Continue conversation footer */}
-            {linkedRunId && runDetail && (
-              <div className="node-conv-composer-foot">
-                <PromptComposer
-                  variant="compact"
-                  textareaRef={composerRef}
-                  value={composerText}
-                  onChange={setComposerText}
-                  attachments={composerImages}
-                  onChangeAttachments={setComposerImages}
-                  onSubmit={handleSendMessage}
-                  rows={2}
-                  disabled={!canContinueChat}
-                  submitting={sending}
-                  allowImages={runDetail.config.capabilities.images !== 'none'}
-                  testId="node-conv-composer-input"
-                  submitTestId="node-conv-composer-send-btn"
-                  submitLabel={sending ? '发送中...' : '继续发送'}
-                  placeholder={
-                    runDetail.status === 'closed'
-                      ? '当前节点会话已关闭，无法继续发送消息'
-                      : runBusy
-                        ? '节点正在执行或等待授权中...'
-                        : '继续向该节点会话发送消息（Ctrl+Enter 发送）...'
+            <ConversationPanel
+              sessionKey={linkedRunId ?? `node-${planNode?.id ?? 'empty'}`}
+              turns={runDetail?.turns ?? []}
+              transcripts={transcripts}
+              liveFrames={liveFrames}
+              inputTexts={inputTexts}
+              {...(runDetail?.config.engine ? { engine: runDetail.config.engine } : {})}
+              {...(engineAliases ? { aliases: engineAliases } : {})}
+              pinSignal={pinSignal}
+              getBlobUrl={(sha) => client.getBlobUrl(sha)}
+              {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
+              {...(onExtractMaterial
+                ? {
+                    onExtractTurnMaterial: (turn) =>
+                      onExtractMaterial({
+                        kind: 'turn',
+                        runId: linkedRunId!,
+                        turnId: turn.turnId,
+                      }),
                   }
-                  leftSlot={
-                    <span className="row" style={{ gap: 8, alignItems: 'center' }}>
-                      <span className="muted mono" style={{ fontSize: 11 }}>
-                        Run: {linkedRunId} · {runDetail.config.engine}
-                      </span>
-                      {onTabContinueNext && canContinueChat && (
-                        <button
-                          type="button"
-                          className="btn-amber-outline"
-                          data-testid="node-conv-tab-next-btn"
-                          style={{ fontSize: 11, padding: '2px 8px' }}
-                          onClick={onTabContinueNext}
-                          title="关闭对话并在右侧呼出下一节点选单 (Tab)"
-                        >
-                          Tab 下一步
-                        </button>
-                      )}
-                    </span>
+                : {})}
+              emptyHint="该节点会话已就绪，等待执行或可在下方继续发送消息。"
+              {...(!(linkedRunId && runDetail)
+                ? {
+                    emptyFallback: nodeOutputSummary ? (
+                      <div className="gate-review-doc-card">
+                        <div className="gate-review-doc-head">
+                          <strong style={{ fontSize: 12.5 }}>节点输出摘要</strong>
+                        </div>
+                        <div className="gate-review-doc-content">
+                          <MarkdownView text={nodeOutputSummary} />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="empty-state-box" style={{ margin: '24px auto' }}>
+                        <strong>暂无对话记录</strong>
+                        <p className="muted">
+                          {work?.status === 'draft'
+                            ? '该轻度流尚处于草稿状态，点击上方「启动流程」后即可实时查看步骤执行流与对话。'
+                            : '当前节点尚未产生 Run 会话记录。'}
+                        </p>
+                      </div>
+                    ),
                   }
-                />
-              </div>
-            )}
+                : {})}
+              {...(linkedRunId && runDetail
+                ? {
+                    composer: {
+                      className: 'node-conv-composer-foot',
+                      textareaRef: composerRef,
+                      value: composerText,
+                      onChange: setComposerText,
+                      attachments: composerImages,
+                      onChangeAttachments: setComposerImages,
+                      onSubmit: handleSendMessage,
+                      onStop: handleStopTurn,
+                      isRunning: runBusy,
+                      isStopping,
+                      rows: 2,
+                      disabled: runDetail.status === 'closed',
+                      submitting: sending,
+                      allowImages: runDetail.config.capabilities.images !== 'none',
+                      testId: 'node-conv-composer-input',
+                      submitTestId: 'node-conv-composer-send-btn',
+                      stopTestId: 'node-conv-composer-stop-btn',
+                      submitLabel: sending ? '发送中...' : '继续发送',
+                      placeholder:
+                        runDetail.status === 'closed'
+                          ? '当前节点会话已关闭，无法继续发送消息'
+                          : runBusy
+                            ? '节点正在执行，可点击右侧「停止」结束本轮或编辑下一条草稿…'
+                            : '继续向该节点会话发送消息（Ctrl+Enter 发送）...',
+                      leftSlot: (
+                        <span className="row" style={{ gap: 8, alignItems: 'center' }}>
+                          <span className="muted mono" style={{ fontSize: 11 }}>
+                            Run: {linkedRunId} · {runDetail.config.engine}
+                          </span>
+                          {onTabContinueNext && canContinueChat && (
+                            <button
+                              type="button"
+                              className="btn-amber-outline"
+                              data-testid="node-conv-tab-next-btn"
+                              style={{ fontSize: 11, padding: '2px 8px' }}
+                              onClick={onTabContinueNext}
+                              title="关闭对话并在右侧呼出下一节点选单 (Tab)"
+                            >
+                              Tab 下一步
+                            </button>
+                          )}
+                        </span>
+                      ),
+                    },
+                  }
+                : {})}
+            />
           </div>
         )
       ) : (

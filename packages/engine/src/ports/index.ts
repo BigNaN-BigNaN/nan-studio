@@ -140,10 +140,17 @@ export type TurnOutcome =
   | {
       readonly kind: 'failed';
       readonly error: StudioError;
+      readonly sessionId?: string;
       readonly usage?: TokenUsage;
       readonly transcript?: Transcript;
+      readonly preserveFailureDuringStop?: boolean;
     }
-  | { readonly kind: 'aborted'; readonly usage?: TokenUsage };
+  | {
+      readonly kind: 'aborted';
+      readonly sessionId?: string;
+      readonly usage?: TokenUsage;
+      readonly transcript?: Transcript;
+    };
 
 export interface EngineDriver {
   readonly id: EngineId;

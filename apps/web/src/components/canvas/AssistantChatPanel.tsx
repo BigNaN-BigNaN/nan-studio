@@ -8,20 +8,17 @@ import type {
   PlanNode,
   PlanNodeId,
   PlanState,
-  RunState,
   SelectionDecision,
   SelectionIntent,
-  StreamFrame,
-  Transcript,
 } from '@nan-studio/protocol';
-import { makeAssistantNodeRunId, makeStreamId } from '@nan-studio/protocol';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { makeAssistantNodeRunId } from '@nan-studio/protocol';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { keyAttachments } from '../common/attachmentKeys.js';
 import { BlobImage } from '../common/BlobImage.js';
-import { PromptComposer } from '../common/PromptComposer.js';
-import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
+import { ConversationPanel } from '../conversation/ConversationPanel.js';
 import { DecisionCard } from '../conversation/DecisionCard.js';
+import { useConversationSession } from '../conversation/useConversationSession.js';
 import { FlowDraftConfirmList } from '../flows/FlowDraftConfirmList.js';
 import { getAssistantAnchorCopy } from './assistantAnchorCopy.js';
 import {
@@ -78,10 +75,11 @@ export function AssistantChatPanel({
     return () => window.cancelAnimationFrame(raf);
   }, [autoFocusSignal]);
 
-  const [runDetail, setRunDetail] = useState<RunState | null>(null);
-  const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
-  const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
-  const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
+  const { runDetail, transcripts, liveFrames, inputTexts, refreshRun, resetSessionCache } =
+    useConversationSession({
+      runId: assistantRunId,
+      enabled: hasAssistantRun,
+    });
   const [text, setText] = useState('');
   const lastPrefillSeqRef = useRef(0);
 
@@ -96,91 +94,24 @@ export function AssistantChatPanel({
   }, [prefillDraft]);
   const [images, setImages] = useState<readonly Attachment[]>([]);
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [pinSignal, setPinSignal] = useState(0);
   const [confirmedBatchNotice, setConfirmedBatchNotice] = useState<{
     readonly scopeRunId: string;
     readonly count: number;
   } | null>(null);
 
-  const fetchAssistantRun = useCallback(async () => {
-    const r = await client.getRun(assistantRunId);
-    if (r.ok) {
-      setRunDetail(r.value);
-    } else {
-      setRunDetail(null);
-    }
-  }, [client, assistantRunId]);
-
-  useEffect(() => {
+  const [prevAssistantRunId, setPrevAssistantRunId] = useState(assistantRunId);
+  if (prevAssistantRunId !== assistantRunId) {
+    setPrevAssistantRunId(assistantRunId);
     setImages([]);
     setSendError(null);
     setConfirmReset(false);
-    setRunDetail(null);
-    if (!hasAssistantRun) {
-      setTranscripts({});
-      setInputTexts({});
-      setLiveFrames({});
-      return;
-    }
-    let cancelled = false;
-    void fetchAssistantRun();
-    const unsub = client.subscribe(makeStreamId('run', assistantRunId), { afterSeq: 0 }, () => {
-      if (!cancelled) void fetchAssistantRun();
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [client, assistantRunId, hasAssistantRun, fetchAssistantRun]);
-
-  const activeTurnId = runDetail?.activeTurnId ?? null;
-  useEffect(() => {
-    if (!activeTurnId) return;
-    let cancelled = false;
-    const unsub = client.subscribeStream(activeTurnId, { fromOffset: 0 }, (frames) => {
-      if (cancelled || frames.length === 0) return;
-      setLiveFrames((prev) => {
-        const existing = prev[activeTurnId] ?? [];
-        const seen = new Set(existing.map((f) => f.offset));
-        const merged = [...existing];
-        for (const f of frames) {
-          if (!seen.has(f.offset)) {
-            seen.add(f.offset);
-            merged.push(f);
-          }
-        }
-        merged.sort((a, b) => a.offset - b.offset);
-        return { ...prev, [activeTurnId]: merged };
-      });
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [client, activeTurnId]);
-
-  useEffect(() => {
-    if (!runDetail) return;
-    for (const turn of runDetail.turns) {
-      const sha = turn.inputRef.sha256;
-      if (sha && sha !== 'inline' && inputTexts[sha] === undefined && client.getBlobText) {
-        void client.getBlobText(sha).then((res) => {
-          if (res.ok) {
-            setInputTexts((prev) => (prev[sha] !== undefined ? prev : { ...prev, [sha]: res.value }));
-          }
-        });
-      }
-      if (turn.status !== 'running' && turn.transcriptRef && !transcripts[turn.turnId]) {
-        void client.getTranscript(turn.turnId).then((res) => {
-          if (res.ok) {
-            setTranscripts((prev) => (prev[turn.turnId] ? prev : { ...prev, [turn.turnId]: res.value }));
-          }
-        });
-      }
-    }
-  }, [client, runDetail, inputTexts, transcripts]);
+    setStopping(false);
+  }
 
   useEffect(() => {
     if (anchorNode?.id) {
@@ -274,9 +205,49 @@ export function AssistantChatPanel({
         setText('');
         setImages([]);
       }
-      await fetchAssistantRun();
+      setPinSignal((n) => n + 1);
+      await refreshRun(assistantRunId);
     } finally {
       setSending(false);
+    }
+  };
+
+  const assistantRequest = activePlan.assistantRequests?.[assistantRunId];
+
+  const handleStopAssistant = async () => {
+    setStopping(true);
+    setSendError(null);
+    try {
+      if (
+        assistantRequest &&
+        (assistantRequest.status === 'running' || assistantRequest.status === 'stopping')
+      ) {
+        const res = await dispatchResult({
+          type: 'assistant.abort',
+          planId: activePlan.id,
+          ...(anchorNode ? { anchorNodeId: anchorNode.id } : {}),
+          requestSeq: assistantRequest.requestSeq,
+        });
+        if (!res.ok) {
+          setSendError(`停止失败（${res.error.code}）：${res.error.message}`);
+        }
+      } else if (
+        runDetail &&
+        (runDetail.status === 'running' || runDetail.status === 'awaiting_permission')
+      ) {
+        const res = await dispatchResult({
+          type: 'run.abort',
+          runId: assistantRunId,
+          ...(runDetail.activeTurnId ? { turnId: runDetail.activeTurnId } : {}),
+          reason: '用户手动停止助理',
+        });
+        if (!res.ok) {
+          setSendError(`停止失败（${res.error.code}）：${res.error.message}`);
+        }
+      }
+      await refreshRun(assistantRunId);
+    } finally {
+      setStopping(false);
     }
   };
 
@@ -294,14 +265,11 @@ export function AssistantChatPanel({
         return;
       }
       setConfirmReset(false);
-      setRunDetail(null);
-      setTranscripts({});
-      setInputTexts({});
-      setLiveFrames({});
+      resetSessionCache();
       setImages([]);
       setText('');
       setConfirmedBatchNotice(null);
-      await fetchAssistantRun();
+      await refreshRun(assistantRunId);
     } finally {
       setResetting(false);
     }
@@ -352,24 +320,30 @@ export function AssistantChatPanel({
     turns: runDetail?.turns ?? [],
     inputTexts,
     anchorNode,
+    assistantRequest,
     plannerProgress: anchorProgress,
     sending,
   });
-  const isPlannerBusy =
-    sending || resetting || plannerView.phase === 'planning' || plannerView.phase === 'correcting';
+  const isAssistantStopping =
+    stopping || assistantRequest?.status === 'stopping' || runDetail?.status === 'stopping';
+  const isAssistantRunning =
+    !isAssistantStopping &&
+    (assistantRequest?.status === 'running' ||
+      plannerView.phase === 'planning' ||
+      plannerView.phase === 'correcting' ||
+      runDetail?.status === 'running' ||
+      runDetail?.status === 'awaiting_permission');
+  const isPlannerBusy = sending || resetting || isAssistantStopping || isAssistantRunning;
   const hasHistory =
     hasAssistantRun ||
     (runDetail?.turns.length ?? 0) > 0 ||
     scopedTimeline.some((entry) => entry.kind === 'note' || entry.kind === 'decision');
 
-  return (
-    <div className="col drawer-panel assistant-drawer-panel" data-testid="drawer-assistant-panel">
-      {/* Pending Lite Flow drafts proposed by orchestrator (AC-F6) */}
+  const topSlot = (
+    <>
       {(activePlan.pendingFlowDrafts?.length ?? 0) > 0 && (
         <FlowDraftConfirmList planId={activePlan.id} drafts={activePlan.pendingFlowDrafts ?? []} />
       )}
-
-      {/* Pending material drafts proposed by orchestrator (PLAN-A06 / PLAN-A07) */}
       <MaterialDraftConfirmList
         batch={pendingMaterialBatch}
         {...(anchorNode ? { anchorNodeId: anchorNode.id } : {})}
@@ -380,130 +354,99 @@ export function AssistantChatPanel({
         onConfirmBatch={handleConfirmBatch}
         onDismissBatch={handleDismissBatch}
       />
+    </>
+  );
 
-      {/* Transcript or timeline fallback */}
-      <div className="assistant-transcript-box">
-        {runDetail && runDetail.turns.length > 0 ? (
-          <ConversationTranscript
-            turns={runDetail.turns}
-            transcripts={transcripts}
-            liveFrames={liveFrames}
-            inputTexts={inputTexts}
-            engine={runDetail.config.engine}
-            parseOrchestratorOutput
-            orchestratorTurnOutcomes={plannerView.orchestratorTurnOutcomes}
-            compact
-            getBlobUrl={(sha) => client.getBlobUrl(sha)}
-            {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
-            onQuickReply={(reply, meta) =>
-              handleSend(
-                reply,
-                undefined,
-                meta?.selectedValues ? { selectedValues: meta.selectedValues } : undefined,
-              )
-            }
-            {...(onExtractMaterial
-              ? {
-                  onExtractTurnMaterial: (turn) =>
-                    onExtractMaterial({
-                      kind: 'turn',
-                      runId: assistantRunId,
-                      turnId: turn.turnId,
-                      ...(anchorNode?.id ? { planNodeId: anchorNode.id } : {}),
-                    }),
-                }
-              : {})}
-            emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或草稿预览分支。"
-          />
-        ) : (
-          <div className="col" style={{ gap: 6, padding: 8 }}>
-            <div className="muted" style={{ fontSize: 12 }}>
-              向助理（编排师）发送规划指令。当前设置会自动拼接为专项提示词并驱动分支/汇合提议。
-            </div>
-            {scopedTimeline.slice(-6).map((entry) => {
-              const entryKey = `${entry.at}-${entry.kind}-${
-                entry.kind === 'note'
-                  ? entry.text.slice(0, 24)
-                  : entry.kind === 'decision'
-                    ? entry.summary.slice(0, 24)
-                    : entry.kind === 'settings_changed'
-                      ? entry.changedKeys.join(',')
-                      : entry.kind === 'isolation_changed'
-                        ? entry.to
-                        : ''
-              }`;
-              return (
-                <div key={entryKey} className="card-subtle" style={{ padding: '6px 8px', fontSize: 12 }}>
-                  {entry.kind === 'note' && (
-                    <div className="col" style={{ gap: 4 }}>
-                      <span>
-                        <span className="pill mono" style={{ marginRight: 6 }}>
-                          {entry.by}
-                        </span>
-                        {entry.text}
-                      </span>
-                      {entry.images && entry.images.length > 0 && (
-                        <div className="ns-conv-user-images">
-                          {keyAttachments(entry.images).map(({ att, key, order }) => (
-                            <BlobImage
-                              key={key}
-                              className="ns-conv-user-img-thumb"
-                              sha256={att.blob.sha256}
-                              src={client.getBlobUrl(att.blob.sha256)}
-                              alt={att.name ?? `图片 ${order}`}
-                              {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
-                            />
-                          ))}
-                        </div>
-                      )}
-                      {entry.by === 'assistant' &&
-                        ((entry.decisionOptions && entry.decisionOptions.length > 0) ||
-                          (entry.decisionQuestions && entry.decisionQuestions.length > 0)) && (
-                          <DecisionCard
-                            request={{
-                              prompt: entry.text,
-                              ...(entry.decisionOptions ? { options: entry.decisionOptions } : {}),
-                              ...(entry.decisionQuestions ? { questions: entry.decisionQuestions } : {}),
-                            }}
-                            isActive={
-                              !scopedTimeline
-                                .slice(scopedTimeline.indexOf(entry) + 1)
-                                .some((later) => later.kind === 'note' && later.by === 'human')
-                            }
-                            onSubmit={(reply, meta) =>
-                              handleSend(
-                                reply,
-                                undefined,
-                                meta?.selectedValues ? { selectedValues: meta.selectedValues } : undefined,
-                              )
-                            }
-                          />
-                        )}
-                    </div>
-                  )}
-                  {entry.kind === 'decision' && (
-                    <span>
-                      <span className="pill accent" style={{ marginRight: 6 }}>
-                        规划提议
-                      </span>
-                      {entry.summary}
-                    </span>
-                  )}
-                  {entry.kind === 'settings_changed' && (
-                    <span className="muted">执行设置更新：{entry.changedKeys.join(', ') || '已保存'}</span>
-                  )}
-                  {entry.kind === 'isolation_changed' && (
-                    <span className="muted">
-                      隔离模式切换：{entry.from} → {entry.to} ({entry.latch})
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+  const timelineFallback = (
+    <div className="col" style={{ gap: 6, padding: 8 }}>
+      <div className="muted" style={{ fontSize: 12 }}>
+        向助理（编排师）发送规划指令。当前设置会自动拼接为专项提示词并驱动分支/汇合提议。
       </div>
+      {scopedTimeline.slice(-6).map((entry) => {
+        const entryKey = `${entry.at}-${entry.kind}-${
+          entry.kind === 'note'
+            ? entry.text.slice(0, 24)
+            : entry.kind === 'decision'
+              ? entry.summary.slice(0, 24)
+              : entry.kind === 'settings_changed'
+                ? entry.changedKeys.join(',')
+                : entry.kind === 'isolation_changed'
+                  ? entry.to
+                  : ''
+        }`;
+        return (
+          <div key={entryKey} className="card-subtle" style={{ padding: '6px 8px', fontSize: 12 }}>
+            {entry.kind === 'note' && (
+              <div className="col" style={{ gap: 4 }}>
+                <span>
+                  <span className="pill mono" style={{ marginRight: 6 }}>
+                    {entry.by}
+                  </span>
+                  {entry.text}
+                </span>
+                {entry.images && entry.images.length > 0 && (
+                  <div className="ns-conv-user-images">
+                    {keyAttachments(entry.images).map(({ att, key, order }) => (
+                      <BlobImage
+                        key={key}
+                        className="ns-conv-user-img-thumb"
+                        sha256={att.blob.sha256}
+                        src={client.getBlobUrl(att.blob.sha256)}
+                        alt={att.name ?? `图片 ${order}`}
+                        {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
+                      />
+                    ))}
+                  </div>
+                )}
+                {entry.by === 'assistant' &&
+                  ((entry.decisionOptions && entry.decisionOptions.length > 0) ||
+                    (entry.decisionQuestions && entry.decisionQuestions.length > 0)) && (
+                    <DecisionCard
+                      request={{
+                        prompt: entry.text,
+                        ...(entry.decisionOptions ? { options: entry.decisionOptions } : {}),
+                        ...(entry.decisionQuestions ? { questions: entry.decisionQuestions } : {}),
+                      }}
+                      isActive={
+                        !scopedTimeline
+                          .slice(scopedTimeline.indexOf(entry) + 1)
+                          .some((later) => later.kind === 'note' && later.by === 'human')
+                      }
+                      onSubmit={(reply, meta) =>
+                        handleSend(
+                          reply,
+                          undefined,
+                          meta?.selectedValues ? { selectedValues: meta.selectedValues } : undefined,
+                        )
+                      }
+                    />
+                  )}
+              </div>
+            )}
+            {entry.kind === 'decision' && (
+              <span>
+                <span className="pill accent" style={{ marginRight: 6 }}>
+                  规划提议
+                </span>
+                {entry.summary}
+              </span>
+            )}
+            {entry.kind === 'settings_changed' && (
+              <span className="muted">执行设置更新：{entry.changedKeys.join(', ') || '已保存'}</span>
+            )}
+            {entry.kind === 'isolation_changed' && (
+              <span className="muted">
+                隔离模式切换：{entry.from} → {entry.to} ({entry.latch})
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 
+  const statusSlot = (
+    <>
       {plannerView.phase === 'planning' && (
         <div
           role="status"
@@ -650,38 +593,72 @@ export function AssistantChatPanel({
         </div>
       )}
       {sendError && <span className="pill red">{sendError}</span>}
+    </>
+  );
 
-      {/* Composer */}
-      <PromptComposer
-        variant="compact"
-        className="assistant-composer"
-        textareaRef={inputRef}
-        value={text}
-        onChange={setText}
-        attachments={images}
-        onChangeAttachments={setImages}
-        onSubmit={() => handleSend()}
-        rows={1}
-        submitting={isPlannerBusy}
-        testId="assistant-chat-input"
-        submitTestId="assistant-chat-send-btn"
-        submitLabel={
-          plannerView.phase === 'correcting'
-            ? '纠错中...'
-            : plannerView.phase === 'planning' || sending
-              ? '规划中...'
-              : '发送'
+  return (
+    <div className="col drawer-panel assistant-drawer-panel" data-testid="drawer-assistant-panel">
+      <ConversationPanel
+        sessionKey={assistantRunId}
+        turns={runDetail?.turns ?? []}
+        transcripts={transcripts}
+        liveFrames={liveFrames}
+        inputTexts={inputTexts}
+        {...(runDetail?.config.engine ? { engine: runDetail.config.engine } : {})}
+        parseOrchestratorOutput
+        orchestratorTurnOutcomes={plannerView.orchestratorTurnOutcomes}
+        pinSignal={pinSignal}
+        getBlobUrl={(sha) => client.getBlobUrl(sha)}
+        {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
+        onQuickReply={(reply, meta) =>
+          handleSend(
+            reply,
+            undefined,
+            meta?.selectedValues ? { selectedValues: meta.selectedValues } : undefined,
+          )
         }
-        placeholder={anchorCopy.placeholder}
-        leftSlot={
-          hasHistory ? (
+        {...(onExtractMaterial
+          ? {
+              onExtractTurnMaterial: (turn) =>
+                onExtractMaterial({
+                  kind: 'turn',
+                  runId: assistantRunId,
+                  turnId: turn.turnId,
+                  ...(anchorNode?.id ? { planNodeId: anchorNode.id } : {}),
+                }),
+            }
+          : {})}
+        emptyHint="向流程编排师描述需求，助理会结合当前工作类型与设置给出规划建议或草稿预览分支。"
+        emptyFallback={!runDetail || runDetail.turns.length === 0 ? timelineFallback : undefined}
+        topSlot={topSlot}
+        statusSlot={statusSlot}
+        composer={{
+          className: 'assistant-composer',
+          textareaRef: inputRef,
+          value: text,
+          onChange: setText,
+          attachments: images,
+          onChangeAttachments: setImages,
+          onSubmit: () => handleSend(),
+          onStop: handleStopAssistant,
+          isRunning: isAssistantRunning,
+          isStopping: isAssistantStopping,
+          rows: 1,
+          disabled: resetting,
+          submitting: isPlannerBusy,
+          testId: 'assistant-chat-input',
+          submitTestId: 'assistant-chat-send-btn',
+          stopTestId: 'assistant-chat-stop-btn',
+          submitLabel: sending ? '规划中...' : '发送',
+          placeholder: anchorCopy.placeholder,
+          leftSlot: hasHistory ? (
             confirmReset ? (
               <span className="row assistant-reset-confirm" style={{ gap: 4 }}>
                 <button
                   type="button"
                   className="ns-composer-img-btn danger"
                   data-testid="assistant-reset-confirm-btn"
-                  disabled={resetting || sending}
+                  disabled={resetting || isAssistantRunning || isAssistantStopping}
                   onClick={() => void handleResetChat()}
                 >
                   {resetting ? '重置中...' : '确认重置'}
@@ -701,26 +678,27 @@ export function AssistantChatPanel({
                 type="button"
                 className="ns-composer-img-btn"
                 data-testid="assistant-reset-btn"
-                disabled={resetting || sending}
+                disabled={resetting || isAssistantRunning || isAssistantStopping}
                 title="清除当前锚点聊天记录并重启新会话"
                 onClick={() => setConfirmReset(true)}
               >
                 重新开聊
               </button>
             )
-          ) : null
+          ) : null,
+        }}
+        bottomSlot={
+          anchorCopy.bottomScopeHint ? (
+            <div
+              className="muted"
+              data-testid="assistant-anchor-scope-hint"
+              style={{ fontSize: 11, lineHeight: 1.4, padding: '0 2px', flexShrink: 0 }}
+            >
+              {anchorCopy.bottomScopeHint}
+            </div>
+          ) : undefined
         }
       />
-
-      {anchorCopy.bottomScopeHint && (
-        <div
-          className="muted"
-          data-testid="assistant-anchor-scope-hint"
-          style={{ fontSize: 11, lineHeight: 1.4, padding: '0 2px', flexShrink: 0 }}
-        >
-          {anchorCopy.bottomScopeHint}
-        </div>
-      )}
     </div>
   );
 }

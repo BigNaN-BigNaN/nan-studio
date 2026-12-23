@@ -11,6 +11,7 @@ import {
   asWorkspaceId,
   getRunPlanId,
   isStandaloneChatRun,
+  makeError,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
@@ -348,5 +349,310 @@ describe('runDecider (T0)', () => {
     );
     expect(getRunPlanId(standaloneRun)).toBeUndefined();
     expect(isStandaloneChatRun(standaloneRun)).toBe(true);
+  });
+
+  it('[CHAT-T07] supports two-phase stop, preserves partial outputs/sessionId, rejects stale targets/approvals, and prevents late completion races', () => {
+    const ctx = makeCtx();
+    let s = step(
+      runDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'run.create',
+          runId: asRunId('r_stop'),
+          agentId: asAgentId('dev'),
+          workspaceId: asWorkspaceId('ws1'),
+          openConfig: codexConfig,
+        },
+      },
+      ctx,
+    );
+
+    // 1. Start turn 1 and move into awaiting_permission
+    s = step(s, { source: 'command', command: { type: 'run.send', runId: s.id, text: 'run tool' } }, ctx);
+    const t1 = s.activeTurnId!;
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'permission.asked',
+          turnId: t1,
+          request: {
+            requestId: asRequestId('req_1'),
+            tool: 'write_file',
+            category: 'edit',
+            summary: 'edit a.ts',
+          },
+        },
+      },
+      ctx,
+    );
+    expect(s.status).toBe('awaiting_permission');
+
+    // 2. Abort turn 1 -> transitions to stopping (not idle), clears pendingPermission
+    const abortRes1 = runDecider.decide(
+      s,
+      { source: 'command', command: { type: 'run.abort', runId: s.id, turnId: t1, reason: '用户停止' } },
+      ctx,
+    );
+    expect(abortRes1.ok).toBe(true);
+    if (!abortRes1.ok) return;
+    expect(abortRes1.value.map((e) => e.type)).toEqual(['turn.abort_requested']);
+    const abortEffects = runDecider.react(runDecider.evolve(s, abortRes1.value[0]!), abortRes1.value[0]!);
+    expect(abortEffects).toEqual([{ kind: 'abort_drive', turnId: t1, reason: '用户停止' }]);
+    s = runDecider.evolve(s, abortRes1.value[0]!);
+    expect(s.status).toBe('stopping');
+    expect(s.activeTurnId).toBe(t1);
+    expect(s.pendingPermission).toBeNull();
+    expect(s.turns[0]?.status).toBe('stopping');
+
+    // 3. Stale permission.decide, send while stopping, and duplicate abort are handled properly
+    const stalePerm = runDecider.decide(
+      s,
+      {
+        source: 'command',
+        command: {
+          type: 'permission.decide',
+          runId: s.id,
+          requestId: asRequestId('req_1'),
+          decision: 'allow',
+        },
+      },
+      ctx,
+    );
+    expect(stalePerm.ok).toBe(false);
+    if (!stalePerm.ok) expect(stalePerm.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    const sendWhileStopping = runDecider.decide(
+      s,
+      { source: 'command', command: { type: 'run.send', runId: s.id, text: 'too early' } },
+      ctx,
+    );
+    expect(sendWhileStopping.ok).toBe(false);
+    if (!sendWhileStopping.ok) expect(sendWhileStopping.error.code).toBe('INVALID_STATE_TRANSITION');
+
+    const dupAbort = runDecider.decide(
+      s,
+      { source: 'command', command: { type: 'run.abort', runId: s.id, turnId: t1 } },
+      ctx,
+    );
+    expect(dupAbort.ok).toBe(true);
+    if (dupAbort.ok) expect(dupAbort.value).toEqual([]);
+
+    // 4. Late completed outcome after stop must emit turn.aborted (never turn.completed) and keep session/refs/usage
+    const lateComplete = runDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'turn.outcome',
+          turnId: t1,
+          outcome: {
+            kind: 'completed',
+            finalText: 'partial output before stop',
+            sessionId: 'sess-stop-1',
+            usage: { inputTokens: 12, outputTokens: 5, totalTokens: 17, source: 'reported' },
+            transcript: { turnId: t1, parts: [{ kind: 'text', text: 'partial output before stop' }] },
+            logRef: { turnId: t1, runId: s.id, frameCount: 2, byteSize: 42 },
+            transcriptRef: { sha256: 'tr_stop_1', size: 30, mime: 'application/json' },
+          },
+        },
+      },
+      ctx,
+    );
+    expect(lateComplete.ok).toBe(true);
+    if (!lateComplete.ok) return;
+    expect(lateComplete.value.map((e) => e.type)).toEqual(['run.session_bound', 'turn.aborted']);
+    for (const ev of lateComplete.value) {
+      s = runDecider.evolve(s, ev);
+    }
+    expect(s.status).toBe('idle');
+    expect(s.activeTurnId).toBeNull();
+    expect(s.sessionId).toBe('sess-stop-1');
+    expect(s.turns[0]?.status).toBe('aborted');
+    expect(s.turns[0]?.abortCause).toBe('user_stop');
+    expect(s.turns[0]?.logRef?.frameCount).toBe(2);
+    expect(s.turns[0]?.transcriptRef?.sha256).toBe('tr_stop_1');
+    expect(s.turns[0]?.usage?.totalTokens).toBe(17);
+
+    // 5. Idempotent abort on already-aborted turnId returns empty ok; follow-up turn starts & stale turnId is rejected
+    const abortedDup = runDecider.decide(
+      s,
+      { source: 'command', command: { type: 'run.abort', runId: s.id, turnId: t1 } },
+      ctx,
+    );
+    expect(abortedDup.ok).toBe(true);
+    if (abortedDup.ok) expect(abortedDup.value).toEqual([]);
+
+    s = step(s, { source: 'command', command: { type: 'run.send', runId: s.id, text: 'continue' } }, ctx);
+    const t2 = s.activeTurnId!;
+    expect(t2).not.toBe(t1);
+    expect(s.turns[1]?.session).toBe('resumed');
+
+    // Stopping with t1 when t2 is active must NOT touch t2 (Wait: t1 is aborted so t1 returns ok([]) or error? Since t1 is already aborted, try a non-existent or completed turnId!)
+    s = step(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'turn.outcome',
+          turnId: t2,
+          outcome: {
+            kind: 'completed',
+            finalText: 'done t2',
+            transcript: { turnId: t2, parts: [] },
+            logRef: { turnId: t2, runId: s.id, frameCount: 1, byteSize: 10 },
+            transcriptRef: { sha256: 'tr_2', size: 10, mime: 'application/json' },
+          },
+        },
+      },
+      ctx,
+    );
+    // Aborting an already-completed turnId t2 must fail with INVALID_STATE_TRANSITION
+    const abortCompleted = runDecider.decide(
+      s,
+      { source: 'command', command: { type: 'run.abort', runId: s.id, turnId: t2 } },
+      ctx,
+    );
+    expect(abortCompleted.ok).toBe(false);
+    if (!abortCompleted.ok) expect(abortCompleted.error.code).toBe('INVALID_STATE_TRANSITION');
+  });
+
+  it('[PLAN-B18] work-origin turn.aborted reports outcome back to work decider with cause and logRef', () => {
+    const ctx = makeCtx();
+    let s = step(
+      runDecider.initial,
+      {
+        source: 'signal',
+        signal: {
+          type: 'turn.requested',
+          targetRunId: asRunId('r_work_stop'),
+          turnId: asTurnId('t_w1'),
+          title: 'Work Task',
+          origin: { kind: 'work', workId: asWorkId('w1'), nodeId: asNodeId('impl'), attempt: 1 },
+          runOrigin: { kind: 'work', workId: asWorkId('w1'), nodeId: asNodeId('impl') },
+          open: codexConfig,
+          model: 'gpt-5',
+          permission: { mode: 'auto' },
+          inputRef: { sha256: 'in1', size: 5, mime: 'text/plain' },
+          mode: 'new',
+          drive: {
+            cwd: '/repo',
+            engine: 'codex',
+            model: 'gpt-5',
+            prompt: 'go',
+            permission: { mode: 'auto' },
+            timeouts: { idleMs: 1000, hardMs: null },
+            origin: { kind: 'work', workId: asWorkId('w1'), nodeId: asNodeId('impl') },
+            studioAccess: [],
+          },
+        },
+      },
+      ctx,
+    );
+    s = step(
+      s,
+      { source: 'command', command: { type: 'run.abort', runId: s.id, turnId: asTurnId('t_w1') } },
+      ctx,
+    );
+    const outRes = runDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'turn.outcome',
+          turnId: asTurnId('t_w1'),
+          outcome: {
+            kind: 'aborted',
+            sessionId: 'w-sess-1',
+            logRef: { turnId: asTurnId('t_w1'), runId: s.id, frameCount: 3, byteSize: 30 },
+            transcriptRef: { sha256: 'tr_w1', size: 20, mime: 'application/json' },
+          },
+        },
+      },
+      ctx,
+    );
+    expect(outRes.ok).toBe(true);
+    if (!outRes.ok) return;
+    let after = s;
+    const effects = outRes.value.flatMap((ev) => {
+      after = runDecider.evolve(after, ev);
+      return runDecider.react(after, ev);
+    });
+    expect(effects).toContainEqual(
+      expect.objectContaining({
+        kind: 'report_outcome',
+        origin: { kind: 'work', workId: asWorkId('w1'), nodeId: asNodeId('impl'), attempt: 1 },
+        turnId: asTurnId('t_w1'),
+        runId: s.id,
+        outcome: expect.objectContaining({
+          kind: 'aborted',
+          cause: 'user_stop',
+          logRef: { turnId: asTurnId('t_w1'), runId: s.id, frameCount: 3, byteSize: 30 },
+        }),
+      }),
+    );
+  });
+
+  it('[CHAT-T07] preserves observable persistence/kill failure during stopping instead of masking as turn.aborted', () => {
+    const ctx = makeCtx();
+    let s = step(
+      runDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'run.create',
+          runId: asRunId('r_persist_fail'),
+          agentId: asAgentId('dev'),
+          workspaceId: asWorkspaceId('ws1'),
+          title: 'Persist Fail',
+          openConfig: codexConfig,
+        },
+      },
+      ctx,
+    );
+    s = step(s, { source: 'command', command: { type: 'run.send', runId: s.id, text: 'hello' } }, ctx);
+    const tId = s.activeTurnId!;
+    s = step(s, { source: 'command', command: { type: 'run.abort', runId: s.id, turnId: tId } }, ctx);
+    expect(s.status).toBe('stopping');
+
+    const failLogRef = { turnId: tId, runId: s.id, frameCount: 2, byteSize: 12 };
+    const failErr = makeError('STORE_UNAVAILABLE', '保存对话正文失败：disk full', {
+      stage: 'transcript_put',
+    });
+    const outRes = runDecider.decide(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'turn.outcome',
+          turnId: tId,
+          outcome: {
+            kind: 'failed',
+            error: failErr,
+            sessionId: 'sess_keep',
+            logRef: failLogRef,
+            preserveFailureDuringStop: true,
+          },
+        },
+      },
+      ctx,
+    );
+    expect(outRes.ok).toBe(true);
+    if (!outRes.ok) return;
+
+    let after = s;
+    for (const ev of outRes.value) {
+      after = runDecider.evolve(after, ev);
+    }
+    expect(after.status).toBe('idle');
+    expect(after.sessionId).toBe('sess_keep');
+    const failedTurn = after.turns[0];
+    expect(failedTurn?.status).toBe('failed');
+    if (failedTurn?.status === 'failed') {
+      expect(failedTurn.error?.code).toBe('STORE_UNAVAILABLE');
+      expect(failedTurn.logRef).toEqual(failLogRef);
+    }
   });
 });

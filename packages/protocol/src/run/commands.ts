@@ -1,5 +1,14 @@
 import type { Attachment } from '../kernel/blob.js';
-import type { AgentId, LeaseId, PlanId, PlanNodeId, RequestId, RunId, WorkspaceId } from '../kernel/brand.js';
+import type {
+  AgentId,
+  LeaseId,
+  PlanId,
+  PlanNodeId,
+  RequestId,
+  RunId,
+  TurnId,
+  WorkspaceId,
+} from '../kernel/brand.js';
 import type { EngineId, PermissionPolicy } from './state.js';
 
 export type RunCommand =
@@ -27,6 +36,7 @@ export type RunCommand =
   | {
       readonly type: 'run.abort';
       readonly runId: RunId;
+      readonly turnId?: TurnId;
       readonly reason?: string;
     }
   | {

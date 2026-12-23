@@ -93,6 +93,34 @@ export async function runPlanCommand(
         json,
       );
     }
+    if (action === 'assistant-abort') {
+      const planId = args.positionals[2];
+      const seqRaw = strFlag(args, 'seq');
+      const seqNum = seqRaw !== undefined ? Number(seqRaw) : Number.NaN;
+      const anchor = strFlag(args, 'anchor');
+      if (!planId || !Number.isInteger(seqNum) || seqNum <= 0) {
+        return emitResult(
+          'assistant.abort',
+          err(
+            makeError(
+              'INVALID_COMMAND_PAYLOAD',
+              'Usage: nan plan assistant-abort <planId> --seq <requestSeq> [--anchor <planNodeId>]',
+            ),
+          ),
+          json,
+        );
+      }
+      return emitResult(
+        'assistant.abort',
+        await client.dispatch({
+          type: 'assistant.abort',
+          planId: asPlanId(planId),
+          requestSeq: seqNum,
+          ...(anchor ? { anchorNodeId: asPlanNodeId(anchor) } : {}),
+        }),
+        json,
+      );
+    }
     if (action === 'branch-add') {
       const planId = args.positionals[2];
       const title = strFlag(args, 'title') ?? args.positionals[3];

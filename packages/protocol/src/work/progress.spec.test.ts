@@ -46,6 +46,13 @@ function makeNodeState(
         runId: null,
         error: { code: 'NODE_EXECUTION_FAILED', message: 'failed' },
       };
+    case 'stopped':
+      return {
+        ...base,
+        status: 'stopped',
+        turnId: asTurnId(`turn_${id}`),
+        runId: null,
+      };
     case 'cancelled':
       return { ...base, status: 'cancelled' };
   }

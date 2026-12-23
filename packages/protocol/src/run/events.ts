@@ -78,11 +78,21 @@ export type RunEvent =
       };
     }
   | {
+      readonly type: 'turn.abort_requested';
+      readonly payload: {
+        readonly turnId: TurnId;
+        readonly reason: string;
+      };
+    }
+  | {
       readonly type: 'turn.aborted';
       readonly payload: {
         readonly turnId: TurnId;
         readonly reason: string;
         readonly usage?: TokenUsage;
+        readonly logRef?: LogRef;
+        readonly transcriptRef?: BlobRef;
+        readonly cause?: 'user_stop' | 'execution_abort';
       };
     }
   | {

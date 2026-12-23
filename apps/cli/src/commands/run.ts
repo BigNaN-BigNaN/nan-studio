@@ -134,7 +134,18 @@ export async function runRunCommand(
       const id = args.positionals[2];
       if (!id)
         return emitResult('run.abort', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing runId')), json);
-      return emitResult('run.abort', await client.dispatch({ type: 'run.abort', runId: asRunId(id) }), json);
+      const turnId = strFlag(args, 'turn');
+      const reason = strFlag(args, 'reason');
+      return emitResult(
+        'run.abort',
+        await client.dispatch({
+          type: 'run.abort',
+          runId: asRunId(id),
+          ...(turnId ? { turnId: asTurnId(turnId) } : {}),
+          ...(reason ? { reason } : {}),
+        }),
+        json,
+      );
     }
     if (action === 'close') {
       const id = args.positionals[2];

@@ -413,6 +413,29 @@ export type PlanEvent =
       };
     }
   | {
+      readonly type: 'plan.assistant_abort_requested';
+      readonly payload: {
+        readonly anchorNodeId?: PlanNodeId;
+        readonly requestSeq: number;
+        readonly reason?: string;
+      };
+    }
+  | {
+      readonly type: 'plan.assistant_aborted';
+      readonly payload: {
+        readonly anchorNodeId?: PlanNodeId;
+        readonly requestSeq: number;
+        readonly reason?: string;
+      };
+    }
+  | {
+      readonly type: 'plan.assistant_completed';
+      readonly payload: {
+        readonly anchorNodeId?: PlanNodeId;
+        readonly requestSeq?: number;
+      };
+    }
+  | {
       readonly type: 'plan.assistant_reset';
       readonly payload: {
         readonly anchorNodeId?: PlanNodeId;

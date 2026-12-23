@@ -373,6 +373,11 @@ export function createNativeLoopDriver(options: CreateNativeLoopDriverOptions = 
             }
           }
 
+          const postStreamInterrupted = buildAbortOrTimeoutOutcome();
+          if (postStreamInterrupted !== undefined) {
+            return postStreamInterrupted;
+          }
+
           if (stepText.length > 0) {
             lastNonEmptyText = stepText;
           }

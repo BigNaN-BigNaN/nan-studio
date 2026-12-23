@@ -144,11 +144,44 @@ export const dispatchCommandSchema = z
       'plan.update_meta',
       'plan.lock_release_manual',
       'assistant.chat',
+      'assistant.abort',
       'assistant.reset',
     ]),
   })
   .passthrough()
   .superRefine((cmd, ctx) => {
+    const rec = cmd as Record<string, unknown>;
+    if (cmd.type === 'assistant.abort') {
+      if (typeof rec['planId'] !== 'string' || !rec['planId'].trim()) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'assistant.abort requires planId' });
+      }
+      const seq = rec['requestSeq'];
+      if (typeof seq !== 'number' || !Number.isInteger(seq) || seq <= 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'assistant.abort requires positive integer requestSeq',
+        });
+      }
+      if (
+        rec['anchorNodeId'] !== undefined &&
+        (typeof rec['anchorNodeId'] !== 'string' || !rec['anchorNodeId'].trim())
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'assistant.abort anchorNodeId must be a non-empty string',
+        });
+      }
+    } else if (cmd.type === 'run.abort') {
+      if (typeof rec['runId'] !== 'string' || !rec['runId'].trim()) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'run.abort requires runId' });
+      }
+      if (rec['turnId'] !== undefined && (typeof rec['turnId'] !== 'string' || !rec['turnId'].trim())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'run.abort turnId must be a non-empty string',
+        });
+      }
+    }
     if (
       cmd.type === 'assistant.chat' &&
       'selectionDecision' in cmd &&

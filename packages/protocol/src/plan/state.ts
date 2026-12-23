@@ -552,6 +552,18 @@ export interface PlanProposal {
   readonly steps: readonly AssistantStep[];
 }
 
+export type AssistantRequestState =
+  | {
+      readonly status: 'running' | 'stopping';
+      readonly requestSeq: number;
+      readonly previousAnchorStatus?: PlanNodeStatus;
+      readonly previousDeliverySummary?: string;
+    }
+  | {
+      readonly status: 'aborted';
+      readonly requestSeq: number;
+    };
+
 export interface PlanState {
   readonly id: PlanId;
   readonly scope:
@@ -575,6 +587,7 @@ export interface PlanState {
   readonly pendingFlowDrafts?: readonly PendingFlowDraft[];
   readonly plannerProgressByAnchor?: Readonly<Record<string, PlannerProgress>>;
   readonly pendingMaterialDrafts?: readonly PendingMaterialBatch[];
+  readonly assistantRequests?: Readonly<Record<RunId, AssistantRequestState>>;
   readonly pinned?: boolean;
   readonly pinnedAtMs?: number;
   readonly tags?: readonly string[];

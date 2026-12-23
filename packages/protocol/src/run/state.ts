@@ -147,7 +147,7 @@ export interface RunConfig {
   readonly permission?: PermissionPolicy;
 }
 
-export type TurnStatus = 'running' | 'completed' | 'failed' | 'aborted' | 'interrupted';
+export type TurnStatus = 'running' | 'stopping' | 'completed' | 'failed' | 'aborted' | 'interrupted';
 
 export type Part =
   | { readonly kind: 'text'; readonly text: string }
@@ -235,6 +235,8 @@ export interface TurnRecord {
   readonly logRef?: LogRef;
   readonly transcriptRef?: BlobRef;
   readonly error?: StudioError;
+  readonly abortReason?: string;
+  readonly abortCause?: 'user_stop' | 'execution_abort';
 }
 
 export interface PermissionRequest {
@@ -252,7 +254,7 @@ export interface RunLockWaitInfo {
   readonly holderSummary?: string;
 }
 
-export type RunStatus = 'idle' | 'running' | 'awaiting_permission' | 'closed';
+export type RunStatus = 'idle' | 'running' | 'awaiting_permission' | 'stopping' | 'closed';
 
 export interface RunState {
   readonly id: RunId;

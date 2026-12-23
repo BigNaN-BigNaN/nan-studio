@@ -305,6 +305,13 @@ export type PlanCommand =
     }
   | ResolveMaterialDraftCommand
   | {
+      readonly type: 'assistant.abort';
+      readonly planId: PlanId;
+      readonly anchorNodeId?: PlanNodeId;
+      readonly requestSeq: number;
+      readonly reason?: string;
+    }
+  | {
       readonly type: 'assistant.reset';
       readonly planId: PlanId;
       readonly anchorNodeId?: PlanNodeId;

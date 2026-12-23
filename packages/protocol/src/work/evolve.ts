@@ -60,6 +60,7 @@ function getCauseForNode(node: NodeState): StartCause {
     (node.status === 'running' ||
       node.status === 'awaiting' ||
       node.status === 'coworking' ||
+      node.status === 'stopped' ||
       node.status === 'failed') &&
     node.cause !== undefined
   ) {
@@ -79,9 +80,19 @@ function archiveAndResetNode(
       ? cur.startedAtMs
       : now;
   const turnId =
-    cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking' ? cur.turnId : null;
+    cur.status === 'running' ||
+    cur.status === 'failed' ||
+    cur.status === 'coworking' ||
+    cur.status === 'stopped'
+      ? cur.turnId
+      : null;
   const runId =
-    cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking' ? cur.runId : null;
+    cur.status === 'running' ||
+    cur.status === 'failed' ||
+    cur.status === 'coworking' ||
+    cur.status === 'stopped'
+      ? cur.runId
+      : null;
   const rec: AttemptRecord = {
     attempt: cur.attempt,
     turnId,
@@ -156,6 +167,19 @@ export function evolveWork(
       const p = ev.payload;
       const cur = state.nodes[p.nodeId];
       if (!cur) return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
+      const pendingContinuation = p.pendingContinuation
+        ? {
+            turnId: p.pendingContinuation.turnId,
+            runId: p.pendingContinuation.runId,
+            ...(cur.status === 'stopped'
+              ? {
+                  ...(cur.mode !== undefined ? { mode: cur.mode } : {}),
+                  ...(cur.cause !== undefined ? { cause: cur.cause } : {}),
+                  ...(cur.output !== undefined ? { output: cur.output } : {}),
+                }
+              : {}),
+          }
+        : undefined;
       const nextNodes: Record<NodeId, NodeState> = {
         ...state.nodes,
         [p.nodeId]: {
@@ -166,6 +190,7 @@ export function evolveWork(
           status: 'queued',
           since: now,
           waitingFor: p.waitingFor,
+          ...(pendingContinuation !== undefined ? { pendingContinuation } : {}),
         },
       };
       const nextStatus = deriveWorkStatus('running', nextNodes);
@@ -496,6 +521,93 @@ export function evolveWork(
       };
     }
 
+    case 'node.turn_stopped': {
+      const p = ev.payload;
+      const cur = state.nodes[p.nodeId];
+      if (!cur) return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
+      const prevContinuation = cur.status === 'queued' ? cur.pendingContinuation : undefined;
+      const startedAtMs =
+        cur.status === 'running' ? cur.startedAtMs : cur.status === 'queued' ? cur.since : now;
+      const alreadyRecorded = cur.status === 'stopped' && cur.turnId === p.turnId;
+      const cause = prevContinuation?.cause ?? getCauseForNode(cur);
+      const nextHistory = alreadyRecorded
+        ? cur.history
+        : [
+            ...cur.history,
+            {
+              attempt: p.attempt,
+              turnId: p.turnId,
+              runId: p.runId,
+              startedAtMs,
+              endedAtMs: now,
+              result: 'aborted' as const,
+              cause,
+              ...(p.output !== undefined ? { output: p.output } : {}),
+            },
+          ];
+      const nextOutput =
+        p.output !== undefined ? p.output : cur.status === 'stopped' ? cur.output : prevContinuation?.output;
+      const nextMode =
+        p.mode !== undefined ? p.mode : cur.status === 'stopped' ? cur.mode : prevContinuation?.mode;
+      const nextNodes: Record<NodeId, NodeState> = {
+        ...state.nodes,
+        [p.nodeId]: {
+          id: cur.id,
+          attempt: p.attempt,
+          history: nextHistory,
+          stale: false,
+          status: 'stopped',
+          turnId: p.turnId,
+          runId: p.runId,
+          ...(nextMode !== undefined ? { mode: nextMode } : {}),
+          cause,
+          ...(nextOutput !== undefined ? { output: nextOutput } : {}),
+        },
+      };
+      const nextStatus = deriveWorkStatus('running', nextNodes);
+      return {
+        ...state,
+        nodes: nextNodes,
+        status: nextStatus,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
+      };
+    }
+
+    case 'node.turn_continued': {
+      const p = ev.payload;
+      const cur = state.nodes[p.nodeId];
+      if (!cur) return { ...state, lastSeq: envelope.seq, updatedAtMs: now };
+      const nextCause =
+        cur.status === 'queued' && cur.pendingContinuation?.cause
+          ? cur.pendingContinuation.cause
+          : getCauseForNode(cur);
+      const nextNodes: Record<NodeId, NodeState> = {
+        ...state.nodes,
+        [p.nodeId]: {
+          id: cur.id,
+          attempt: p.attempt,
+          history: cur.history,
+          stale: false,
+          status: 'running',
+          turnId: p.turnId,
+          runId: p.runId,
+          startedAtMs: now,
+          cause: nextCause,
+        },
+      };
+      const nextStatus = deriveWorkStatus('running', nextNodes);
+      return {
+        ...state,
+        nodes: nextNodes,
+        status: nextStatus,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        timing: syncTimingActivity(state.timing, isWorkActivelyRunning(nextStatus, nextNodes), now),
+      };
+    }
+
     case 'node.resumed': {
       const p = ev.payload;
       const cur = state.nodes[p.nodeId];
@@ -728,11 +840,17 @@ export function evolveWork(
             ? cur.startedAtMs
             : now;
         const turnId =
-          cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking'
+          cur.status === 'running' ||
+          cur.status === 'failed' ||
+          cur.status === 'coworking' ||
+          cur.status === 'stopped'
             ? cur.turnId
             : null;
         const runId =
-          cur.status === 'running' || cur.status === 'failed' || cur.status === 'coworking'
+          cur.status === 'running' ||
+          cur.status === 'failed' ||
+          cur.status === 'coworking' ||
+          cur.status === 'stopped'
             ? cur.runId
             : null;
         const rec: AttemptRecord = {

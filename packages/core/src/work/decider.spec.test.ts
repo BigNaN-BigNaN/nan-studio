@@ -1,5 +1,13 @@
 import type { CompileEnv, EventEnvelope, IdKind, IdOf, WorkEvent, WorkState } from '@nan-studio/protocol';
-import { asAgentRef, asNodeId, asWorkId, evolveWork, makeError } from '@nan-studio/protocol';
+import {
+  asAgentRef,
+  asLockBucketId,
+  asNodeId,
+  asTurnId,
+  asWorkId,
+  evolveWork,
+  makeError,
+} from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { compile } from '../flow/compile.js';
 import type { DecideContext } from '../kernel/decider.js';
@@ -845,5 +853,487 @@ describe('workDecider (T0)', () => {
       ctx,
     ).state;
     expect(s.status).toBe('completed');
+  });
+
+  it('[PLAN-B18] stops auto and cowork tasks into stopped without cancelling work, advancing downstream, or failing parallel siblings', () => {
+    const ctx = makeCtx();
+    const agentEnv: CompileEnv = {
+      configGeneration: 1,
+      agents: {
+        'ns-dev': { id: asAgentRef('ns-dev'), status: 'valid', engine: 'codex', model: 'm1' },
+      },
+      workspaces: {},
+    };
+    const forkIr = compile(
+      {
+        kind: 'document',
+        document: {
+          schemaVersion: 1,
+          id: 'bp-stop-parallel',
+          name: 'Stop Parallel Test',
+          profile: 'blueprint',
+          blackboard: { vars: [], files: [] },
+          nodes: [
+            { kind: 'start', id: asNodeId('start'), name: 'Start' },
+            { kind: 'fork', id: asNodeId('fork'), name: 'Fork', failFast: true },
+            {
+              kind: 'task',
+              id: asNodeId('branch_a'),
+              name: 'Branch A',
+              mode: 'auto',
+              executor: { kind: 'agent', agentRef: asAgentRef('ns-dev'), prompt: { template: 'Do A' } },
+            },
+            {
+              kind: 'task',
+              id: asNodeId('branch_b'),
+              name: 'Branch B',
+              mode: 'auto',
+              executor: { kind: 'agent', agentRef: asAgentRef('ns-dev'), prompt: { template: 'Do B' } },
+            },
+            { kind: 'join', id: asNodeId('join'), name: 'Join' },
+            { kind: 'end', id: asNodeId('end'), name: 'End' },
+          ],
+          edges: [
+            { id: 'e1' as never, from: asNodeId('start'), to: asNodeId('fork') },
+            { id: 'e2' as never, from: asNodeId('fork'), to: asNodeId('branch_a') },
+            { id: 'e3' as never, from: asNodeId('fork'), to: asNodeId('branch_b') },
+            { id: 'e4' as never, from: asNodeId('branch_a'), to: asNodeId('join') },
+            { id: 'e5' as never, from: asNodeId('branch_b'), to: asNodeId('join') },
+            { id: 'e6' as never, from: asNodeId('join'), to: asNodeId('end') },
+          ],
+        },
+      },
+      'blueprint',
+      agentEnv,
+    );
+    if (!forkIr.ok) throw new Error('compile failed');
+
+    let s = applyAll(
+      workDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'work.create',
+          workId: asWorkId('w_stop'),
+          title: 'Stop Parallel Test',
+          goal: 'Verify stop isolation',
+          source: { kind: 'linear', steps: [] },
+          plan: forkIr.value,
+          planSource: { kind: 'linear' },
+          definitions: { configGeneration: 1, agents: {} },
+        } as PreprocessedWorkCreate,
+      },
+      ctx,
+    ).state;
+
+    s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;
+    const nodeA = s.nodes[asNodeId('branch_a')]!;
+    const nodeB = s.nodes[asNodeId('branch_b')]!;
+    expect(nodeA.status).toBe('running');
+    expect(nodeB.status).toBe('running');
+    if (nodeA.status !== 'running' || nodeB.status !== 'running') return;
+
+    // 1. User stops branch_a -> enters stopped; branch_b stays running; fork is NOT halted; join/end NOT advanced
+    const stopRes = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('branch_a'),
+          turnId: nodeA.turnId,
+          runId: nodeA.runId,
+          outcome: {
+            kind: 'aborted',
+            cause: 'user_stop',
+            logRef: { turnId: nodeA.turnId, runId: nodeA.runId!, frameCount: 2, byteSize: 20 },
+          },
+        },
+      },
+      ctx,
+    );
+    s = stopRes.state;
+    expect(stopRes.events.map((e) => e.type)).toEqual(['node.turn_stopped']);
+    expect(s.status).toBe('running');
+    expect(s.haltedForks).toEqual([]);
+    const stoppedA = s.nodes[asNodeId('branch_a')]!;
+    expect(stoppedA.status).toBe('stopped');
+    if (stoppedA.status === 'stopped') {
+      expect(stoppedA.runId).toBe(nodeA.runId);
+      expect(stoppedA.mode).toBe('auto');
+    }
+    expect(s.nodes[asNodeId('branch_b')]?.status).toBe('running');
+    expect(s.nodes[asNodeId('join')]?.status).toBe('pending');
+    expect(s.nodes[asNodeId('end')]?.status).toBe('pending');
+
+    // 2. branch_b completes -> join still waits for branch_a, work stays running
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('branch_b'),
+          turnId: nodeB.turnId,
+          runId: nodeB.runId,
+          outcome: { kind: 'completed', output: { summary: 'B done' } },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('branch_b')]?.status).toBe('completed');
+    expect(s.nodes[asNodeId('join')]?.status).toBe('pending');
+    expect(s.status).toBe('running');
+
+    // 3. Continue branch_a in same runId via node.turn_continued -> then complete -> join & end complete
+    const nextTurnId = ctx.newId('turn');
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.turn_continued',
+          nodeId: asNodeId('branch_a'),
+          turnId: nextTurnId,
+          runId: nodeA.runId!,
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('branch_a')]?.status).toBe('running');
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('branch_a'),
+          turnId: nextTurnId,
+          runId: nodeA.runId,
+          outcome: { kind: 'completed', output: { summary: 'A continued & done' } },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('branch_a')]?.status).toBe('completed');
+    expect(s.nodes[asNodeId('join')]?.status).toBe('completed');
+    expect(s.status).toBe('completed');
+  });
+
+  it('[PLAN-B18] coworking follow-up stop preserves coworking status & prior output, and stopped node allows manual retry', () => {
+    const ctx = makeCtx();
+    const agentEnv: CompileEnv = {
+      configGeneration: 1,
+      agents: {
+        'ns-product': { id: asAgentRef('ns-product'), status: 'valid', engine: 'codex', model: 'm1' },
+      },
+      workspaces: {},
+    };
+    const ir = compile(
+      {
+        kind: 'linear',
+        steps: [
+          {
+            kind: 'task',
+            id: asNodeId('spec'),
+            name: 'Spec',
+            mode: 'cowork',
+            executor: { kind: 'agent', agentRef: asAgentRef('ns-product'), prompt: { template: 'Draft' } },
+          },
+          { kind: 'gate', id: asNodeId('gate'), name: 'Gate' },
+        ],
+      },
+      'linear',
+      agentEnv,
+    );
+    if (!ir.ok) throw new Error('compile failed');
+    let s = applyAll(
+      workDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'work.create',
+          workId: asWorkId('w_cowork_stop'),
+          title: 'Cowork Stop',
+          goal: 'Verify cowork stop',
+          source: { kind: 'linear', steps: [] },
+          plan: ir.value,
+          planSource: { kind: 'linear' },
+          definitions: { configGeneration: 1, agents: {} },
+        } as PreprocessedWorkCreate,
+      },
+      ctx,
+    ).state;
+    s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;
+    const spec1 = s.nodes[asNodeId('spec')]!;
+    if (spec1.status !== 'running') return;
+
+    // First turn stopped -> enters stopped, can manually retry via node.retry
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('spec'),
+          turnId: spec1.turnId,
+          runId: spec1.runId,
+          outcome: { kind: 'aborted', cause: 'user_stop' },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('spec')]?.status).toBe('stopped');
+
+    s = applyAll(
+      s,
+      {
+        source: 'command',
+        command: { type: 'node.retry', workId: s.id, nodeId: asNodeId('spec'), attempt: 1 },
+      },
+      ctx,
+    ).state;
+    const spec2 = s.nodes[asNodeId('spec')]!;
+    expect(spec2.status).toBe('running');
+    expect(spec2.attempt).toBe(2);
+    if (spec2.status !== 'running') return;
+    expect(spec2.runId).toBe(spec1.runId);
+
+    // Complete -> enters coworking with prior output
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('spec'),
+          turnId: spec2.turnId,
+          runId: spec2.runId,
+          outcome: { kind: 'completed', output: { summary: 'Spec v1 deliverable' } },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('spec')]?.status).toBe('coworking');
+
+    // Follow-up turn stopped -> stays coworking and keeps prior output
+    const followStop = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('spec'),
+          turnId: ctx.newId('turn'),
+          runId: spec2.runId,
+          outcome: { kind: 'aborted', cause: 'user_stop' },
+        },
+      },
+      ctx,
+    );
+    expect(followStop.events).toEqual([]);
+    const afterFollow = followStop.state.nodes[asNodeId('spec')]!;
+    expect(afterFollow.status).toBe('coworking');
+    if (afterFollow.status === 'coworking') {
+      expect(afterFollow.output?.summary).toBe('Spec v1 deliverable');
+    }
+    expect(followStop.state.nodes[asNodeId('gate')]?.status).toBe('pending');
+  });
+
+  it('[PLAN-B18] rejects stale completion outcomes while stopped and enforces lock re-acquisition across stopped -> queued -> turn_continued -> abort (R-2/R-3)', () => {
+    const ctx = makeCtx();
+    const lockEnv: CompileEnv = {
+      configGeneration: 1,
+      agents: {
+        dev: { id: asAgentRef('dev'), status: 'valid', engine: 'codex', model: 'gpt-5' },
+      },
+      workspaces: {},
+    };
+    const ir = compile(
+      {
+        kind: 'document',
+        document: {
+          schemaVersion: 1,
+          id: 'bp-stop-lock',
+          name: 'StopLock',
+          profile: 'blueprint',
+          blackboard: { vars: [], files: [] },
+          nodes: [
+            { id: 's', kind: 'start', name: 'S' },
+            {
+              id: 't1',
+              kind: 'task',
+              name: 'T1',
+              locks: ['res:ws1:db'],
+              executor: { kind: 'agent', agentRef: asAgentRef('dev'), prompt: { template: 'go' } },
+            },
+            { id: 't2', kind: 'task', name: 'T2', executor: { kind: 'simulated' } },
+            { id: 'e', kind: 'end', name: 'E' },
+          ],
+          edges: [
+            { id: 'e1', from: 's', to: 't1' },
+            { id: 'e2', from: 't1', to: 't2' },
+            { id: 'e3', from: 't2', to: 'e' },
+          ],
+        },
+      },
+      'blueprint',
+      lockEnv,
+    );
+    expect(ir.ok).toBe(true);
+    if (!ir.ok) return;
+
+    let s = applyAll(
+      workDecider.initial,
+      {
+        source: 'command',
+        command: {
+          type: 'work.create',
+          workId: asWorkId('w_stop_lock'),
+          title: 'StopLock',
+          goal: 'Verify locks on stopped continuation',
+          source: { kind: 'linear', steps: [] },
+          plan: ir.value,
+          planSource: { kind: 'linear' },
+          definitions: { configGeneration: 1, agents: {} },
+        } as PreprocessedWorkCreate,
+      },
+      ctx,
+    ).state;
+
+    // Start -> t1 queued waiting on res:ws1:db -> lock.granted -> t1 running
+    s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;
+    expect(s.nodes[asNodeId('t1')]?.status).toBe('queued');
+    s = applyAll(
+      s,
+      { source: 'signal', signal: { type: 'lock.granted', bucket: asLockBucketId('res:ws1:db') } },
+      ctx,
+    ).state;
+    const t1Run = s.nodes[asNodeId('t1')]!;
+    expect(t1Run.status).toBe('running');
+    if (t1Run.status !== 'running' || !t1Run.runId) return;
+
+    // Stop -> t1 stopped, heldLocks released
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('t1'),
+          turnId: t1Run.turnId,
+          runId: t1Run.runId,
+          outcome: { kind: 'aborted', cause: 'user_stop' },
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('t1')]?.status).toBe('stopped');
+    expect(s.heldLocks).toEqual([]);
+
+    // R-3: Late/stale completion with old turnId OR mismatched turnId on same runId must be ignored (0 events, no downstream advance)
+    for (const staleTurnId of [t1Run.turnId, asTurnId('turn_unregistered')]) {
+      const stale = applyAll(
+        s,
+        {
+          source: 'signal',
+          signal: {
+            type: 'node.outcome_reported',
+            nodeId: asNodeId('t1'),
+            turnId: staleTurnId,
+            runId: t1Run.runId,
+            outcome: { kind: 'completed', output: { summary: 'late should not complete' } },
+          },
+        },
+        ctx,
+      );
+      expect(stale.events).toEqual([]);
+      expect(stale.state.nodes[asNodeId('t1')]?.status).toBe('stopped');
+      expect(stale.state.nodes[asNodeId('t2')]?.status).toBe('pending');
+    }
+
+    // R-2: node.turn_continued while lock missing -> queues t1 (no immediate running!)
+    const nextTurn1 = asTurnId('turn_cont_1');
+    const qRes = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.turn_continued',
+          nodeId: asNodeId('t1'),
+          turnId: nextTurn1,
+          runId: t1Run.runId,
+        },
+      },
+      ctx,
+    );
+    s = qRes.state;
+    const t1Queued = s.nodes[asNodeId('t1')]!;
+    expect(t1Queued.status).toBe('queued');
+    if (t1Queued.status === 'queued') {
+      expect(t1Queued.pendingContinuation).toEqual(
+        expect.objectContaining({ turnId: nextTurn1, runId: t1Run.runId }),
+      );
+    }
+
+    // Stopping while queued cancels waiting lock bucket via lock_release effect and returns to stopped
+    const abortWaitRes = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.outcome_reported',
+          nodeId: asNodeId('t1'),
+          turnId: nextTurn1,
+          runId: t1Run.runId,
+          outcome: { kind: 'aborted', cause: 'user_stop' },
+        },
+      },
+      ctx,
+    );
+    s = abortWaitRes.state;
+    expect(s.nodes[asNodeId('t1')]?.status).toBe('stopped');
+    const stopEv = abortWaitRes.events.at(0)!;
+    expect(workDecider.react(s, stopEv)).toContainEqual({
+      kind: 'lock_release',
+      bucket: asLockBucketId('res:ws1:db'),
+      owner: { kind: 'work', workId: s.id },
+    });
+
+    // Re-queue continuation, then grant lock -> transitions to running with new turnId + emits turn_continuation_ready
+    const nextTurn2 = asTurnId('turn_cont_2');
+    s = applyAll(
+      s,
+      {
+        source: 'signal',
+        signal: {
+          type: 'node.turn_continued',
+          nodeId: asNodeId('t1'),
+          turnId: nextTurn2,
+          runId: t1Run.runId,
+        },
+      },
+      ctx,
+    ).state;
+    expect(s.nodes[asNodeId('t1')]?.status).toBe('queued');
+    const grantRes = applyAll(
+      s,
+      { source: 'signal', signal: { type: 'lock.granted', bucket: asLockBucketId('res:ws1:db') } },
+      ctx,
+    );
+    s = grantRes.state;
+    const t1Resumed = s.nodes[asNodeId('t1')]!;
+    expect(t1Resumed.status).toBe('running');
+    if (t1Resumed.status === 'running') {
+      expect(t1Resumed.turnId).toBe(nextTurn2);
+    }
+    const contEv = grantRes.events.find((e) => e.type === 'node.turn_continued')!;
+    expect(workDecider.react(s, contEv)).toContainEqual({
+      kind: 'turn_continuation_ready',
+      workId: s.id,
+      nodeId: asNodeId('t1'),
+      turnId: nextTurn2,
+      runId: t1Run.runId,
+    });
   });
 });

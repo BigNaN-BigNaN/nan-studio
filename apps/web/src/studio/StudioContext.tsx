@@ -364,9 +364,20 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     setViewState('work');
   }, []);
 
+  const pendingChatRunIdRef = useRef<RunId | null>(null);
+
   const reconcileRunsSelection = useCallback((nextRuns: readonly RunSummary[]) => {
+    const pendingId = pendingChatRunIdRef.current;
+    if (pendingId && nextRuns.some((r) => r.id === pendingId)) {
+      pendingChatRunIdRef.current = null;
+    }
+
     const currentTask = activeTaskRef.current;
     if (currentTask?.kind === 'chat') {
+      if (pendingChatRunIdRef.current === currentTask.id && !nextRuns.some((r) => r.id === currentTask.id)) {
+        setActiveRunId(currentTask.id);
+        return;
+      }
       const resolution = resolveChatSelection(nextRuns, currentTask.id);
       if (resolution.kind === 'redirect-plan') {
         activePlanIdRef.current = resolution.planId;
@@ -385,7 +396,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       return;
     }
     setActiveRunId((prev) =>
-      prev && nextRuns.some((r) => r.id === prev && isStandaloneChatRun(r))
+      prev &&
+      (pendingChatRunIdRef.current === prev || nextRuns.some((r) => r.id === prev && isStandaloneChatRun(r)))
         ? prev
         : (nextRuns.find(isStandaloneChatRun)?.id ?? null),
     );
@@ -397,14 +409,14 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       setFromPlanId(null);
       const currentRuns = runsRef.current;
       const targetId = runId ?? activeRunId;
-      // If an explicit runId was just created and isn't in the stale/current runs list yet,
-      // select it directly instead of falling back to an older chat run.
       if (runId && !currentRuns.some((r) => r.id === runId)) {
+        pendingChatRunIdRef.current = runId;
         setActiveRunId(runId);
         setActiveTask({ kind: 'chat', id: runId });
         setViewState('work');
         return;
       }
+      pendingChatRunIdRef.current = null;
       if (targetId && currentRuns.length > 0) {
         const resolution = resolveChatSelection(currentRuns, targetId);
         if (resolution.kind === 'redirect-plan') {
@@ -427,10 +439,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         setViewState('work');
         return;
       }
-      if (runId) {
-        setActiveRunId(runId);
-        setActiveTask({ kind: 'chat', id: runId });
-      } else if (activeRunId) {
+      if (activeRunId) {
         setActiveTask({ kind: 'chat', id: activeRunId });
       }
       setViewState('work');

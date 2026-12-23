@@ -202,6 +202,10 @@ export class ExternalCliDriver implements EngineDriver {
       readonly blobs: BlobStore;
       readonly getSnapshot: () => ConfigSnapshot;
       readonly processes?: ProcessRegistry;
+      readonly procOps?: {
+        readonly killTree: typeof proc.killTree;
+        readonly isAlive: typeof proc.isAlive;
+      };
     },
   ) {
     this.id = adapter.id;
@@ -355,6 +359,9 @@ export class ExternalCliDriver implements EngineDriver {
     if (!imgRes.ok) {
       return { kind: 'failed', error: imgRes.error };
     }
+    if (signal.aborted) {
+      return { kind: 'aborted' };
+    }
 
     const promptWithContext = foldExternalSystemPrompt(req, req.prompt, assets.rules);
     const fullPrompt = imgRes.value.promptAppend
@@ -395,6 +402,13 @@ export class ExternalCliDriver implements EngineDriver {
       }
 
       let settled = false;
+      let closed = false;
+      let abortInFlight = false;
+      let closeResolve: (() => void) | null = null;
+      const closePromise = new Promise<void>((r) => {
+        closeResolve = r;
+      });
+      const procOps = this.opts.procOps ?? proc;
       const pid = child.pid;
       if (pid && this.opts.processes) {
         void proc.processStartTime({ pid }).then((st) => {
@@ -435,20 +449,75 @@ export class ExternalCliDriver implements EngineDriver {
         resolve(outcome);
       };
 
-      const killChild = (): Promise<void> => {
-        if (pid) {
-          return Promise.race([
-            proc
-              .killTree({ pid })
-              .then(() => undefined)
-              .catch(() => {
-                child.kill('SIGKILL');
-              }),
-            new Promise<void>((r) => setTimeout(r, 1500)),
-          ]);
+      const killChild = async (): Promise<{ readonly exited: boolean; readonly reason?: string }> => {
+        if (closed) {
+          return { exited: true };
         }
-        child.kill('SIGKILL');
-        return Promise.resolve();
+        const waitForClose = async (ms: number): Promise<void> => {
+          if (closed) return;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          await Promise.race([
+            closePromise,
+            new Promise<void>((r) => {
+              timer = setTimeout(r, ms);
+            }),
+          ]);
+          if (timer) clearTimeout(timer);
+        };
+
+        if (!pid) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // process already exited
+          }
+          await waitForClose(1500);
+          return closed ? { exited: true } : { exited: false, reason: '未取得子进程 PID 且进程未确认退出' };
+        }
+
+        const kt = await procOps.killTree({ pid, graceMs: 250, timeoutMs: 5000 }).catch((err: unknown) => ({
+          ok: false,
+          status: 'error' as const,
+          message: err instanceof Error ? err.message : 'killTree 执行异常',
+          durationMs: 0,
+        }));
+
+        if (!kt.ok) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // process already exited
+          }
+          await waitForClose(1000);
+          const aliveAfterFallback = await procOps.isAlive({ pid, timeoutMs: 1500 }).catch(() => null);
+          if (closed && aliveAfterFallback?.ok && aliveAfterFallback.data && !aliveAfterFallback.data.alive) {
+            return { exited: true };
+          }
+          const detail = kt.message || '进程树终止失败';
+          return {
+            exited: false,
+            reason: `${detail}（PID ${String(pid)}）`,
+          };
+        }
+
+        await waitForClose(2000);
+        const aliveRes = await procOps.isAlive({ pid, timeoutMs: 1500 }).catch(() => null);
+        if (aliveRes?.ok && aliveRes.data?.alive) {
+          return {
+            exited: false,
+            reason: `终止进程树后主进程仍存活（PID ${String(pid)}）`,
+          };
+        }
+        if (!closed) {
+          return {
+            exited: false,
+            reason:
+              aliveRes && !aliveRes.ok
+                ? `无法确认进程退出状态：${aliveRes.message ?? aliveRes.status}（PID ${String(pid)}）`
+                : `进程树（PID ${String(pid)}）标准输出通道仍未关闭，可能仍有残留子进程`,
+          };
+        }
+        return { exited: true };
       };
 
       const resetIdle = () => {
@@ -497,23 +566,56 @@ export class ExternalCliDriver implements EngineDriver {
       }
 
       const onAbort = () => {
-        void killChild().then(() => {
-          const parsed = parser.buildResult();
+        if (abortInFlight) return;
+        abortInFlight = true;
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        if (hardTimer) {
+          clearTimeout(hardTimer);
+          hardTimer = null;
+        }
+        void killChild().then((killRes) => {
+          const parsed = parser.buildResult({ ignorePartialJsonTail: true });
+          if (!killRes.exited) {
+            finish({
+              kind: 'failed',
+              error: makeError(
+                'RUNNER_CRASHED',
+                `停止 ${this.adapter.label} 失败：${killRes.reason ?? '进程树未能确认退出'}`,
+                {
+                  stage: 'abort_kill_tree',
+                  ...(pid !== undefined ? { pid } : {}),
+                },
+              ),
+              ...(parsed.sessionId !== undefined ? { sessionId: parsed.sessionId } : {}),
+              usage: parsed.usage,
+              transcript: parsed.transcript,
+              preserveFailureDuringStop: true,
+            });
+            return;
+          }
           finish({
             kind: 'aborted',
+            ...(parsed.sessionId !== undefined ? { sessionId: parsed.sessionId } : {}),
+            transcript: parsed.transcript,
             ...(parsed.usage.source === 'reported' ? { usage: parsed.usage } : {}),
           });
         });
       };
       signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        onAbort();
+      }
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        resetIdle();
+        if (!signal.aborted) resetIdle();
         parser.feedChunk(chunk.toString('utf8'));
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
-        resetIdle();
+        if (!signal.aborted) resetIdle();
         const text = chunk.toString('utf8');
         stderrTail = (stderrTail + text).slice(-MAX_STDERR_TAIL);
         for (const line of text.split(/\r?\n/)) {
@@ -522,6 +624,8 @@ export class ExternalCliDriver implements EngineDriver {
       });
 
       child.on('error', (cause) => {
+        closed = true;
+        closeResolve?.();
         const parsed = parser.buildResult();
         finish({
           kind: 'failed',
@@ -532,13 +636,12 @@ export class ExternalCliDriver implements EngineDriver {
       });
 
       child.on('close', (code) => {
+        closed = true;
+        closeResolve?.();
         if (settled) return;
+        if (abortInFlight) return;
         if (signal.aborted) {
-          const parsed = parser.buildResult();
-          finish({
-            kind: 'aborted',
-            ...(parsed.usage.source === 'reported' ? { usage: parsed.usage } : {}),
-          });
+          onAbort();
           return;
         }
         parser.flush();

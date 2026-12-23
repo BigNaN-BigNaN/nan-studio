@@ -164,6 +164,29 @@ export function evolveRun(
       };
     }
 
+    case 'turn.abort_requested': {
+      const p = ev.payload;
+      return {
+        ...state,
+        status: state.status === 'closed' ? 'closed' : 'stopping',
+        pendingPermission: null,
+        lockWait: null,
+        turns: state.turns.map((t) =>
+          t.turnId === p.turnId
+            ? {
+                ...t,
+                status: 'stopping',
+                abortReason: p.reason,
+                timing: pauseTimingSegment(t.timing, now),
+              }
+            : t,
+        ),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        timing: pauseTimingSegment(state.timing, now),
+      };
+    }
+
     case 'turn.aborted': {
       const p = ev.payload;
       return {
@@ -179,7 +202,11 @@ export function evolveRun(
                 status: 'aborted',
                 endedAtMs: now,
                 timing: pauseTimingSegment(t.timing, now),
+                abortReason: p.reason,
+                ...(p.cause !== undefined ? { abortCause: p.cause } : {}),
                 ...(p.usage !== undefined ? { usage: p.usage } : {}),
+                ...(p.logRef !== undefined ? { logRef: p.logRef } : {}),
+                ...(p.transcriptRef !== undefined ? { transcriptRef: p.transcriptRef } : {}),
               }
             : t,
         ),
@@ -308,7 +335,9 @@ export function evolveRun(
         pendingPermission: null,
         lockWait: null,
         turns: state.turns.map((t) =>
-          t.status === 'running' ? { ...t, timing: pauseTimingSegment(t.timing, now) } : t,
+          t.status === 'running' || t.status === 'stopping'
+            ? { ...t, timing: pauseTimingSegment(t.timing, now) }
+            : t,
         ),
         lastSeq: envelope.seq,
         updatedAtMs: now,

@@ -1869,7 +1869,7 @@ export class StudioHttpServer {
       const runningCounts = new Map<string, number>();
       if (runsRes.ok) {
         for (const r of runsRes.value) {
-          if (r.status === 'running' || r.status === 'awaiting_permission') {
+          if (r.status === 'running' || r.status === 'awaiting_permission' || r.status === 'stopping') {
             runningCounts.set(r.engine, (runningCounts.get(r.engine) ?? 0) + 1);
           }
         }

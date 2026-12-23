@@ -28,6 +28,7 @@ export const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
   queued: '排队中',
   running: '执行中',
   coworking: '协作对齐中',
+  stopped: '已暂停',
   awaiting: '待拍板',
   completed: '已完成',
   failed: '失败',
@@ -114,7 +115,13 @@ function isNodeRejected(state: NodeState | undefined): boolean {
 }
 
 function isNodeCurrent(status: NodeState['status']): boolean {
-  return status === 'running' || status === 'coworking' || status === 'awaiting' || status === 'queued';
+  return (
+    status === 'running' ||
+    status === 'coworking' ||
+    status === 'stopped' ||
+    status === 'awaiting' ||
+    status === 'queued'
+  );
 }
 
 /**

@@ -69,6 +69,8 @@ import type {
   LockBucketId,
   LockOwner,
   LockSnapshot,
+  LogRef,
+  NodeId,
   PermissionPolicy,
   PlanCommand,
   PlanId,
@@ -281,13 +283,25 @@ export class AggregateHost {
   >();
   private readonly wakeCancels = new Map<string, () => void>();
   private readonly assistantTurnWaiters = new Map<TurnId, (outcome: TurnOutcome) => void>();
-  private readonly assistantPlannerAbortControllers = new Map<RunId, AbortController>();
+  private readonly turnParentAbortSignals = new Map<TurnId, AbortSignal>();
+  private readonly assistantPlannerAbortControllers = new Map<
+    RunId,
+    { readonly requestSeq?: number; readonly controller: AbortController }
+  >();
   private readonly assistantResetPromises = new Map<PlanId, Promise<void>>();
   private readonly dispatchedPlanEffects = new Set<string>();
   private readonly targetBranchMergeQueues = new Map<string, Promise<void>>();
   private readonly planLeaseMountPromises = new Map<string, Promise<LeaseState | undefined>>();
   private readonly queuedAutoMergeLeaseIds = new Set<LeaseId>();
   private readonly leaseLandWaiters = new Map<LeaseId, (state: LeaseState) => void>();
+  private readonly workContinuationWaiters = new Map<
+    TurnId,
+    {
+      readonly workId: WorkId;
+      readonly nodeId: NodeId;
+      readonly resolve: (result: 'ready' | 'aborted' | 'failed') => void;
+    }
+  >();
   private readonly pendingLeaseConflictSpecs = new Map<
     RunId,
     {
@@ -354,6 +368,20 @@ export class AggregateHost {
             this.notifyList('works', 'upsert', [this.toWorkSummary(ws)]);
             this.notifyInbox();
             this.syncLinkedPlanFromWork(ws);
+            if (ws.status === 'cancelled') {
+              this.dispatchLockSignal({ type: 'lock.cancel', owner: { kind: 'work', workId: ws.id } });
+            }
+            for (const [turnId, waiter] of [...this.workContinuationWaiters.entries()]) {
+              if (waiter.workId !== ws.id) continue;
+              const ns = ws.nodes[waiter.nodeId];
+              if (ns?.status === 'running' && ns.turnId === turnId) {
+                waiter.resolve('ready');
+              } else if (!ns || (ns.status !== 'queued' && ns.status !== 'stopped')) {
+                waiter.resolve('failed');
+              } else if (ws.status === 'cancelled' || ws.status === 'failed' || ws.status === 'completed') {
+                waiter.resolve('failed');
+              }
+            }
           },
           onEffects: (effs) => {
             for (const eff of effs) {
@@ -1817,21 +1845,21 @@ export class AggregateHost {
       const workState = this.getWork(state.origin.workId);
       if (workState) {
         workWorkspaceId = workState.workspaceId;
-        const coworkNodeState = Object.values(workState.nodes).find(
-          (n) => n.status === 'coworking' && n.runId === state.id,
+        const activeWorkNodeState = Object.values(workState.nodes).find(
+          (n) => (n.status === 'coworking' || n.status === 'stopped') && n.runId === state.id,
         );
-        const targetNodeId = coworkNodeState?.id ?? state.origin.nodeId;
+        const targetNodeId = activeWorkNodeState?.id ?? state.origin.nodeId;
         const targetNodeDef = workState.plan.nodes.find((n) => n.id === targetNodeId);
         if (targetNodeDef?.executor?.kind === 'agent') {
           agentId = targetNodeDef.executor.agentRef;
           workFrozenAgent = workState.definitions.agents[agentId];
         }
-        if (coworkNodeState) {
+        if (activeWorkNodeState) {
           workTurnOrigin = {
             kind: 'work',
             workId: state.origin.workId,
-            nodeId: coworkNodeState.id,
-            attempt: coworkNodeState.attempt,
+            nodeId: activeWorkNodeState.id,
+            attempt: activeWorkNodeState.attempt,
           };
         }
       }
@@ -2058,6 +2086,11 @@ export class AggregateHost {
         return;
       }
 
+      case 'turn_continuation_ready': {
+        this.workContinuationWaiters.get(eff.turnId)?.resolve('ready');
+        return;
+      }
+
       case 'resume_run': {
         await this.getOrCreateRunMailbox(eff.runId).enqueueSignal({
           type: 'turn.resume',
@@ -2245,7 +2278,85 @@ export class AggregateHost {
 
         const ac = new AbortController();
         this.abortControllers.set(eff.turnId, ac);
+        const parentAbortSignal = this.turnParentAbortSignals.get(eff.turnId);
+        const onParentAbort = () => {
+          ac.abort();
+        };
+        if (parentAbortSignal) {
+          if (parentAbortSignal.aborted) {
+            ac.abort();
+          } else {
+            parentAbortSignal.addEventListener('abort', onParentAbort, { once: true });
+          }
+        }
         const sink = this.streamHub.createSink(eff.turnId);
+        let stoppedWorkNodeId: NodeId | undefined;
+        let stoppedWorkId: WorkId | undefined;
+        if (spec.origin.kind === 'work') {
+          const workMb = this.workMailboxes.get(spec.origin.workId);
+          const workState = workMb?.getState();
+          const stoppedNode = workState
+            ? Object.values(workState.nodes).find((n) => n.status === 'stopped' && n.runId === eff.runId)
+            : undefined;
+          if (workMb && stoppedNode) {
+            stoppedWorkId = spec.origin.workId;
+            stoppedWorkNodeId = stoppedNode.id;
+            const contResult = await this.waitForStoppedWorkContinuation(
+              stoppedWorkId,
+              stoppedWorkNodeId,
+              eff.turnId,
+              eff.runId,
+              ac.signal,
+            );
+            if (contResult !== 'ready') {
+              const logRef = await this.streamHub.close(eff.turnId).catch(() => undefined);
+              if (contResult === 'aborted') {
+                await workMb.enqueueSignal({
+                  type: 'node.outcome_reported',
+                  nodeId: stoppedWorkNodeId,
+                  turnId: eff.turnId,
+                  runId: eff.runId,
+                  outcome: {
+                    kind: 'aborted',
+                    cause: 'user_stop',
+                    ...(logRef !== undefined ? { logRef } : {}),
+                  },
+                });
+                const workPlanLink = this.planWorkLinks.get(stoppedWorkId);
+                if (workPlanLink) {
+                  void this.getOrCreatePlanMailbox(workPlanLink.planId).enqueueSignal({
+                    type: 'node.lock_wait',
+                    planNodeId: workPlanLink.planNodeId,
+                    lockWaitBucket: null,
+                  });
+                }
+                resolveAssistantWaiter({ kind: 'aborted' });
+                await runMb.enqueueSignal({
+                  type: 'turn.outcome',
+                  turnId: eff.turnId,
+                  outcome: {
+                    kind: 'aborted',
+                    cause: 'user_stop',
+                    ...(logRef !== undefined ? { logRef } : {}),
+                  },
+                });
+              } else {
+                const err = makeError('INVALID_STATE_TRANSITION', '工作节点已取消或不再允许继续执行');
+                resolveAssistantWaiter({ kind: 'failed', error: err });
+                await runMb.enqueueSignal({
+                  type: 'turn.outcome',
+                  turnId: eff.turnId,
+                  outcome: {
+                    kind: 'failed',
+                    error: err,
+                    ...(logRef !== undefined ? { logRef } : {}),
+                  },
+                });
+              }
+              return;
+            }
+          }
+        }
         const injectedEnv = this.ports.credentials.issue({
           turnId: eff.turnId,
           runId: eff.runId,
@@ -2317,15 +2428,16 @@ export class AggregateHost {
               signal: ac.signal,
             });
             if (!acquiredSerial) {
-              await this.streamHub.close(eff.turnId).catch(() => {});
+              const logRef = await this.streamHub.close(eff.turnId).catch(() => undefined);
               resolveAssistantWaiter({ kind: 'aborted' });
-              if (!ac.signal.aborted) {
-                await runMb.enqueueSignal({
-                  type: 'turn.outcome',
-                  turnId: eff.turnId,
-                  outcome: { kind: 'aborted' },
-                });
-              }
+              await runMb.enqueueSignal({
+                type: 'turn.outcome',
+                turnId: eff.turnId,
+                outcome: {
+                  kind: 'aborted',
+                  ...(logRef !== undefined ? { logRef } : {}),
+                },
+              });
               return;
             }
             serialGroupKey = groupKey;
@@ -2397,7 +2509,7 @@ export class AggregateHost {
                 }
               }
               if (!acqRes.ok) {
-                await this.streamHub.close(eff.turnId).catch(() => {});
+                const logRef = await this.streamHub.close(eff.turnId).catch(() => undefined);
                 if (acqRes.reason === 'deadlock') {
                   const dlErr = makeError(
                     'INVALID_STATE_TRANSITION',
@@ -2412,70 +2524,115 @@ export class AggregateHost {
                   return;
                 }
                 resolveAssistantWaiter({ kind: 'aborted' });
-                if (!ac.signal.aborted) {
-                  await runMb.enqueueSignal({
-                    type: 'turn.outcome',
-                    turnId: eff.turnId,
-                    outcome: { kind: 'aborted' },
-                  });
-                }
+                await runMb.enqueueSignal({
+                  type: 'turn.outcome',
+                  turnId: eff.turnId,
+                  outcome: {
+                    kind: 'aborted',
+                    ...(logRef !== undefined ? { logRef } : {}),
+                  },
+                });
                 return;
               }
               runLocksAcquired = true;
             }
           }
 
-          const outcome = await driver.runTurn(
-            {
-              runId: eff.runId,
-              turnId: eff.turnId,
-              cwd: spec.cwd,
-              model: spec.model,
-              prompt: spec.prompt,
-              ...(spec.systemPrompt ? { systemPrompt: spec.systemPrompt } : {}),
-              ...(spec.images ? { images: spec.images } : {}),
-              session: runState.sessionId
-                ? { mode: 'resume', sessionId: runState.sessionId }
-                : { mode: 'new' },
-              permission: spec.permission,
-              timeouts: spec.timeouts,
-              injectedEnv,
-              ...(agentCfg ? { agent: agentCfg } : {}),
-            },
-            ac.signal,
-            sink,
-            {
-              onSession: (sessionId) => {
-                void runMb.enqueueSignal({ type: 'session.observed', turnId: eff.turnId, sessionId });
-              },
-              requestPermission: (req) => {
-                const reqId = asRequestId(req.requestId);
-                return new Promise<'allow' | 'deny'>((resolve) => {
-                  this.pendingPermissions.set(reqId, resolve);
-                  void runMb.enqueueSignal({
-                    type: 'permission.asked',
-                    turnId: eff.turnId,
-                    request: {
-                      requestId: reqId,
-                      tool: req.tool,
-                      category: req.category,
-                      summary: req.summary,
-                    },
-                  });
-                });
-              },
-            },
-          );
+          const outcome: TurnOutcome = ac.signal.aborted
+            ? { kind: 'aborted' }
+            : await driver.runTurn(
+                {
+                  runId: eff.runId,
+                  turnId: eff.turnId,
+                  cwd: spec.cwd,
+                  model: spec.model,
+                  prompt: spec.prompt,
+                  ...(spec.systemPrompt ? { systemPrompt: spec.systemPrompt } : {}),
+                  ...(spec.images ? { images: spec.images } : {}),
+                  session: runState.sessionId
+                    ? { mode: 'resume', sessionId: runState.sessionId }
+                    : { mode: 'new' },
+                  permission: spec.permission,
+                  timeouts: spec.timeouts,
+                  injectedEnv,
+                  ...(agentCfg ? { agent: agentCfg } : {}),
+                },
+                ac.signal,
+                sink,
+                {
+                  onSession: (sessionId) => {
+                    void runMb.enqueueSignal({ type: 'session.observed', turnId: eff.turnId, sessionId });
+                  },
+                  requestPermission: (req) => {
+                    const reqId = asRequestId(req.requestId);
+                    return new Promise<'allow' | 'deny'>((resolve) => {
+                      let settledPerm = false;
+                      const onAbortPerm = () => {
+                        if (settledPerm) return;
+                        settledPerm = true;
+                        this.pendingPermissions.delete(reqId);
+                        resolve('deny');
+                      };
+                      if (ac.signal.aborted) {
+                        resolve('deny');
+                        return;
+                      }
+                      ac.signal.addEventListener('abort', onAbortPerm, { once: true });
+                      this.pendingPermissions.set(reqId, (decision) => {
+                        if (settledPerm) return;
+                        settledPerm = true;
+                        ac.signal.removeEventListener('abort', onAbortPerm);
+                        resolve(decision);
+                      });
+                      void runMb.enqueueSignal({
+                        type: 'permission.asked',
+                        turnId: eff.turnId,
+                        request: {
+                          requestId: reqId,
+                          tool: req.tool,
+                          category: req.category,
+                          summary: req.summary,
+                        },
+                      });
+                    });
+                  },
+                },
+              );
 
-          const logRef = await this.streamHub.close(eff.turnId);
-          const transcript =
-            outcome.kind === 'aborted'
-              ? { turnId: eff.turnId, parts: [] }
-              : (outcome.transcript ?? { turnId: eff.turnId, parts: [] });
+          let logRef: LogRef | undefined;
+          let transcriptRef: BlobRef | undefined;
+          const transcript = outcome.transcript ?? { turnId: eff.turnId, parts: [] };
           const storedTranscript =
             outcome.kind === 'completed' ? { ...transcript, finalText: outcome.finalText } : transcript;
           const transcriptBytes = new TextEncoder().encode(JSON.stringify(storedTranscript));
-          const transcriptRef = await this.ports.blobStore.put(transcriptBytes, 'application/json');
+          try {
+            logRef = await this.streamHub.close(eff.turnId);
+            transcriptRef = await this.ports.blobStore.put(transcriptBytes, 'application/json');
+          } catch (persistCause) {
+            const persistErr = makeError(
+              'STORE_UNAVAILABLE',
+              persistCause instanceof Error
+                ? `保存对话记录失败：${persistCause.message}`
+                : '保存对话记录失败',
+              {
+                stage: logRef === undefined ? 'stream_close' : 'transcript_put',
+              },
+            );
+            resolveAssistantWaiter({ kind: 'failed', error: persistErr });
+            await runMb.enqueueSignal({
+              type: 'turn.outcome',
+              turnId: eff.turnId,
+              outcome: {
+                kind: 'failed',
+                error: persistErr,
+                preserveFailureDuringStop: true,
+                ...('sessionId' in outcome && outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
+                ...(outcome.usage ? { usage: outcome.usage } : {}),
+                ...(logRef !== undefined ? { logRef } : {}),
+              },
+            });
+            return;
+          }
 
           resolveAssistantWaiter(outcome);
 
@@ -2500,7 +2657,9 @@ export class AggregateHost {
               outcome: {
                 kind: 'failed',
                 error: outcome.error,
+                ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
                 ...(outcome.usage ? { usage: outcome.usage } : {}),
+                ...(outcome.preserveFailureDuringStop ? { preserveFailureDuringStop: true } : {}),
                 logRef,
                 transcriptRef,
               },
@@ -2511,7 +2670,11 @@ export class AggregateHost {
               turnId: eff.turnId,
               outcome: {
                 kind: 'aborted',
+                ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
                 ...(outcome.usage ? { usage: outcome.usage } : {}),
+                transcript,
+                logRef,
+                transcriptRef,
               },
             });
           }
@@ -2547,6 +2710,9 @@ export class AggregateHost {
             }
           }
           this.ports.credentials.revoke(eff.turnId);
+          if (parentAbortSignal) {
+            parentAbortSignal.removeEventListener('abort', onParentAbort);
+          }
           this.abortControllers.delete(eff.turnId);
         }
         return;
@@ -2614,7 +2780,15 @@ export class AggregateHost {
             nodeId: eff.origin.nodeId,
             turnId: eff.turnId,
             runId: eff.runId,
-            outcome: { kind: 'aborted' },
+            outcome: {
+              kind: 'aborted',
+              ...(eff.outcome.kind === 'aborted' && eff.outcome.cause !== undefined
+                ? { cause: eff.outcome.cause }
+                : {}),
+              ...(eff.outcome.kind === 'aborted' && eff.outcome.logRef !== undefined
+                ? { logRef: eff.outcome.logRef }
+                : {}),
+            },
           });
         }
         return;
@@ -4123,9 +4297,26 @@ export class AggregateHost {
             }
           }
         }
+        const curReqState = state.assistantRequests?.[targetAssistantRunId];
+        if (eff.requestSeq !== undefined) {
+          if (!curReqState || curReqState.requestSeq !== eff.requestSeq || curReqState.status === 'aborted') {
+            return;
+          }
+          if (curReqState.status === 'stopping') {
+            await mb.enqueueSignal({
+              type: 'planner.aborted',
+              ...(eff.anchorNodeId !== undefined ? { anchorNodeId: eff.anchorNodeId } : {}),
+              requestSeq: eff.requestSeq,
+            });
+            return;
+          }
+        }
         const ac = new AbortController();
-        this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.abort();
-        this.assistantPlannerAbortControllers.set(targetAssistantRunId, ac);
+        this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.controller.abort();
+        this.assistantPlannerAbortControllers.set(targetAssistantRunId, {
+          ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
+          controller: ac,
+        });
         let res: Awaited<ReturnType<NonNullable<StudioEnginePorts['assistantPlanner']>['propose']>>;
         try {
           res = await this.ports.assistantPlanner.propose(
@@ -4181,6 +4372,7 @@ export class AggregateHost {
                   type: 'planner.progress',
                   ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
                   roundId: plannerRoundId,
+                  ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
                   progress,
                 });
               },
@@ -4190,11 +4382,21 @@ export class AggregateHost {
             ac.signal,
           );
         } finally {
-          if (this.assistantPlannerAbortControllers.get(targetAssistantRunId) === ac) {
+          if (this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.controller === ac) {
             this.assistantPlannerAbortControllers.delete(targetAssistantRunId);
           }
         }
-        if (!ac.signal.aborted) {
+        if (ac.signal.aborted) {
+          if (eff.requestSeq !== undefined) {
+            await mb.enqueueSignal({
+              type: 'planner.aborted',
+              ...(eff.anchorNodeId !== undefined ? { anchorNodeId: eff.anchorNodeId } : {}),
+              requestSeq: eff.requestSeq,
+            });
+          }
+          return;
+        }
+        {
           let proposal: PlanProposal;
           if (res.ok) {
             proposal = res.value;
@@ -4232,6 +4434,7 @@ export class AggregateHost {
           await mb.enqueueSignal({
             type: 'planner.proposed',
             proposal,
+            ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
             ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
             ...(eff.sourceRefs !== undefined ? { sourceRefs: eff.sourceRefs } : {}),
             ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
@@ -4241,12 +4444,26 @@ export class AggregateHost {
         return;
       }
 
+      case 'abort_assistant_planner': {
+        const targetRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, eff.rootNodeId);
+        const entry = this.assistantPlannerAbortControllers.get(targetRunId);
+        if (entry && entry.requestSeq === eff.requestSeq) {
+          entry.controller.abort();
+        }
+        const runMb = this.runMailboxes.get(targetRunId);
+        const activeTurnId = runMb?.getState().activeTurnId;
+        if (activeTurnId && entry && entry.requestSeq === eff.requestSeq) {
+          this.abortControllers.get(activeTurnId)?.abort();
+        }
+        return;
+      }
+
       case 'reset_assistant_session': {
         const targetRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, eff.rootNodeId);
-        const inflightAc = this.assistantPlannerAbortControllers.get(targetRunId);
-        if (inflightAc) {
+        const inflight = this.assistantPlannerAbortControllers.get(targetRunId);
+        if (inflight) {
           this.assistantPlannerAbortControllers.delete(targetRunId);
-          inflightAc.abort();
+          inflight.controller.abort();
         }
         if (this.getRun(targetRunId)) {
           await this.deleteRun(targetRunId);
@@ -4572,15 +4789,24 @@ export class AggregateHost {
     anchorNodeId?: PlanNodeId,
     rootNodeId?: PlanNodeId,
   ): Promise<TurnOutcome> {
+    if (signal.aborted) {
+      return { kind: 'aborted' };
+    }
     const runId = makeAssistantNodeRunId(planId, anchorNodeId, rootNodeId);
     const turnId = this.ports.ids.next('turn');
     const runMb = this.getOrCreateRunMailbox(runId);
     const existing = runMb.getState();
     const driver = this.ports.engines.get(spec.engine);
     const status = driver ? await driver.probe() : undefined;
+    if (signal.aborted) {
+      return { kind: 'aborted' };
+    }
     const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
     const displayInput = spec.displayPrompt ?? spec.prompt;
     const inputRef = await this.ports.blobStore.put(new TextEncoder().encode(displayInput), 'text/plain');
+    if (signal.aborted) {
+      return { kind: 'aborted' };
+    }
     const origin = { kind: 'assistant' as const, planId, agentId: asAgentId('orchestrator') };
 
     const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
@@ -4624,6 +4850,7 @@ export class AggregateHost {
     const outcomePromise = new Promise<TurnOutcome>((resolve) => {
       this.assistantTurnWaiters.set(turnId, resolve);
     });
+    this.turnParentAbortSignals.set(turnId, signal);
 
     const onAbort = () => {
       this.abortControllers.get(turnId)?.abort();
@@ -4635,6 +4862,7 @@ export class AggregateHost {
       return await outcomePromise;
     } finally {
       signal.removeEventListener('abort', onAbort);
+      this.turnParentAbortSignals.delete(turnId);
     }
   }
 
@@ -4741,7 +4969,7 @@ export class AggregateHost {
     }
     const lastTurn = rs.turns[rs.turns.length - 1];
     const nodeStatus =
-      rs.status === 'running'
+      rs.status === 'running' || rs.status === 'stopping'
         ? 'running'
         : rs.status === 'awaiting_permission'
           ? 'awaiting_approval'
@@ -5250,6 +5478,50 @@ export class AggregateHost {
         }
       }
     }
+  }
+
+  private async waitForStoppedWorkContinuation(
+    workId: WorkId,
+    nodeId: NodeId,
+    turnId: TurnId,
+    runId: RunId,
+    signal: AbortSignal,
+  ): Promise<'ready' | 'aborted' | 'failed'> {
+    if (signal.aborted) {
+      return 'aborted';
+    }
+    const workMb = this.getOrCreateWorkMailbox(workId);
+    return new Promise<'ready' | 'aborted' | 'failed'>((resolve) => {
+      let settled = false;
+      const finish = (res: 'ready' | 'aborted' | 'failed') => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        this.workContinuationWaiters.delete(turnId);
+        resolve(res);
+      };
+      const onAbort = () => finish('aborted');
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.workContinuationWaiters.set(turnId, { workId, nodeId, resolve: finish });
+
+      void workMb
+        .enqueueSignal({
+          type: 'node.turn_continued',
+          nodeId,
+          turnId,
+          runId,
+        })
+        .then(() => {
+          if (settled) return;
+          const ns = workMb.getState()?.nodes[nodeId];
+          if (ns?.status === 'running' && ns.turnId === turnId) {
+            finish('ready');
+          } else if (ns?.status !== 'queued' || ns.pendingContinuation?.turnId !== turnId) {
+            finish('failed');
+          }
+        })
+        .catch(() => finish('failed'));
+    });
   }
 
   private dispatchLockSignal(sig: LockSignal): void {

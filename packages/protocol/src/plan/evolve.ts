@@ -5,6 +5,7 @@ import { assertNever } from '../kernel/result.js';
 import { initialActiveTiming, syncTimingActivity } from '../kernel/timing.js';
 import type { PlanEvent } from './events.js';
 import {
+  type AssistantRequestState,
   makeAssistantNodeRunId,
   type PlanEdge,
   type PlanNode,
@@ -58,6 +59,25 @@ function mapWorkStatusToPlanNodeStatus(ws: string | undefined): PlanNode['status
   if (ws === 'awaiting_approval') return 'awaiting_approval';
   if (ws === 'running') return 'running';
   return 'pending';
+}
+
+function clearActivePlannerProgress(state: PlanState, anchorKey: string): PlanState {
+  const isActive = (kind: string | undefined) => kind === 'planning' || kind === 'correcting';
+  const progressByAnchor = { ...state.plannerProgressByAnchor };
+  if (isActive(progressByAnchor[anchorKey]?.kind)) delete progressByAnchor[anchorKey];
+  const nodes = state.nodes.map((node) => {
+    if (node.id !== anchorKey || node.kind !== 'planner' || !isActive(node.plannerProgress?.kind)) {
+      return node;
+    }
+    const { plannerProgress: _progress, ...rest } = node;
+    return rest;
+  });
+  const { plannerProgressByAnchor: _progress, ...base } = state;
+  return {
+    ...base,
+    nodes,
+    ...(Object.keys(progressByAnchor).length > 0 ? { plannerProgressByAnchor: progressByAnchor } : {}),
+  };
 }
 
 export function evolvePlan(
@@ -1049,9 +1069,39 @@ export function evolvePlan(
     }
 
     case 'plan.timeline_appended': {
+      const entry = ev.payload.entry;
+      if (entry.kind === 'note' && entry.by === 'human') {
+        const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+        const scopeRunId = makeAssistantNodeRunId(state.id, entry.anchorNodeId, rootNodeId);
+        const anchorNode = entry.anchorNodeId
+          ? state.nodes.find((n) => n.id === entry.anchorNodeId)
+          : undefined;
+        const nextReq: AssistantRequestState = {
+          status: 'running',
+          requestSeq: envelope.seq,
+          ...(anchorNode?.kind === 'planner'
+            ? {
+                previousAnchorStatus: anchorNode.status,
+                ...(anchorNode.deliverySummary !== undefined
+                  ? { previousDeliverySummary: anchorNode.deliverySummary }
+                  : {}),
+              }
+            : {}),
+        };
+        return {
+          ...state,
+          timeline: [...state.timeline, entry],
+          assistantRequests: {
+            ...(state.assistantRequests ?? {}),
+            [scopeRunId]: nextReq,
+          },
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+        };
+      }
       return {
         ...state,
-        timeline: [...state.timeline, ev.payload.entry],
+        timeline: [...state.timeline, entry],
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
@@ -1245,6 +1295,70 @@ export function evolvePlan(
       };
     }
 
+    case 'plan.assistant_abort_requested': {
+      const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+      const scopeRunId = makeAssistantNodeRunId(state.id, ev.payload.anchorNodeId, rootNodeId);
+      const prev = state.assistantRequests?.[scopeRunId];
+      const nextReq: AssistantRequestState = {
+        ...(prev && (prev.status === 'running' || prev.status === 'stopping')
+          ? {
+              ...(prev.previousAnchorStatus !== undefined
+                ? { previousAnchorStatus: prev.previousAnchorStatus }
+                : {}),
+              ...(prev.previousDeliverySummary !== undefined
+                ? { previousDeliverySummary: prev.previousDeliverySummary }
+                : {}),
+            }
+          : {}),
+        status: 'stopping',
+        requestSeq: ev.payload.requestSeq,
+      };
+      return {
+        ...state,
+        assistantRequests: {
+          ...(state.assistantRequests ?? {}),
+          [scopeRunId]: nextReq,
+        },
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'plan.assistant_aborted': {
+      const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+      const scopeRunId = makeAssistantNodeRunId(state.id, ev.payload.anchorNodeId, rootNodeId);
+      return {
+        ...clearActivePlannerProgress(state, ev.payload.anchorNodeId ?? rootNodeId ?? 'root'),
+        assistantRequests: {
+          ...(state.assistantRequests ?? {}),
+          [scopeRunId]: {
+            status: 'aborted',
+            requestSeq: ev.payload.requestSeq,
+          },
+        },
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
+    case 'plan.assistant_completed': {
+      const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
+      const scopeRunId = makeAssistantNodeRunId(state.id, ev.payload.anchorNodeId, rootNodeId);
+      const nextRequests = { ...(state.assistantRequests ?? {}) };
+      const matchesRequest =
+        ev.payload.requestSeq === undefined || nextRequests[scopeRunId]?.requestSeq === ev.payload.requestSeq;
+      if (matchesRequest) delete nextRequests[scopeRunId];
+      const { assistantRequests: _dropReq, ...baseState } = matchesRequest
+        ? clearActivePlannerProgress(state, ev.payload.anchorNodeId ?? rootNodeId ?? 'root')
+        : state;
+      return {
+        ...baseState,
+        ...(Object.keys(nextRequests).length > 0 ? { assistantRequests: nextRequests } : {}),
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+      };
+    }
+
     case 'plan.planner_progress_changed': {
       const p = ev.payload;
       const rootNodeId = state.nodes.find((n) => n.kind === 'root')?.id;
@@ -1256,7 +1370,7 @@ export function evolvePlan(
               p.progress.kind === 'clarifying'
                 ? ('awaiting_approval' as const)
                 : p.progress.kind === 'planning' || p.progress.kind === 'correcting'
-                  ? ('running' as const)
+                  ? n.status
                   : p.progress.kind === 'succeeded'
                     ? ('completed' as const)
                     : ('failed' as const);
@@ -1321,14 +1435,18 @@ export function evolvePlan(
       const nextPendingMaterialDrafts = state.pendingMaterialDrafts?.filter(
         (b) => b.scopeRunId !== targetScopeRunId,
       );
+      const nextRequests = { ...(state.assistantRequests ?? {}) };
+      delete nextRequests[targetScopeRunId];
+      const { assistantRequests: _dropReq, ...baseState } = state;
       return {
-        ...state,
+        ...baseState,
         nodes: nextNodes,
         ...(nextProgressByAnchor !== undefined ? { plannerProgressByAnchor: nextProgressByAnchor } : {}),
         timeline: nextTimeline,
         ...(nextPendingMaterialDrafts !== undefined
           ? { pendingMaterialDrafts: nextPendingMaterialDrafts }
           : {}),
+        ...(Object.keys(nextRequests).length > 0 ? { assistantRequests: nextRequests } : {}),
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };

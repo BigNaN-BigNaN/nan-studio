@@ -1,12 +1,4 @@
-import type {
-  Attachment,
-  EngineId,
-  RunId,
-  RunState,
-  StreamFrame,
-  Transcript,
-  WorkspaceId,
-} from '@nan-studio/protocol';
+import type { Attachment, EngineId, WorkspaceId } from '@nan-studio/protocol';
 import {
   aggregateTurnsTokenUsage,
   asAgentId,
@@ -14,13 +6,12 @@ import {
   asRunId,
   getWorkspaceDisplayName,
   isStandaloneChatRun,
-  makeStreamId,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PromptComposer } from '../components/common/PromptComposer.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
-import { ConversationTranscript } from '../components/conversation/ConversationTranscript.js';
+import { ConversationPanel } from '../components/conversation/ConversationPanel.js';
+import { useConversationSession } from '../components/conversation/useConversationSession.js';
 import { IconCheck } from '../components/Icons.js';
 import { ModelSelect } from '../components/ModelSelect.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
@@ -31,15 +22,12 @@ import {
   useRegisterQuoteHandler,
 } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
-import {
-  buildUnifiedTaskItems,
-  collectUnifiedTags,
-  shouldApplyRunDetailResponse,
-} from '../studio/taskSidebarModel.js';
+import { buildUnifiedTaskItems, collectUnifiedTags } from '../studio/taskSidebarModel.js';
 
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '就绪（可续聊）',
   running: '执行中',
+  stopping: '停止中...',
   awaiting_permission: '等待授权确认',
   closed: '已关闭',
 };
@@ -75,14 +63,12 @@ export function ChatView() {
   const [newModel, setNewModel] = useState<string>('');
   const [refreshingModels, setRefreshingModels] = useState(false);
 
-  const [runDetail, setRunDetail] = useState<RunState | null>(null);
-  const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
-  const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
-  const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
   const [composerText, setComposerText] = useState('');
   const [composerImages, setComposerImages] = useState<readonly Attachment[]>([]);
   const [busyAction, setBusyAction] = useState(false);
+  const [stoppingAction, setStoppingAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pinSignal, setPinSignal] = useState(0);
 
   const chatRuns = useMemo(
     () => [...runs].filter(isStandaloneChatRun).sort((a, b) => b.updatedAtMs - a.updatedAtMs),
@@ -95,13 +81,19 @@ export function ChatView() {
   );
 
   const effectiveRunId = useMemo(() => {
-    if (activeRunId && chatRuns.some((r) => r.id === activeRunId)) {
-      return activeRunId;
+    if (activeRunId) {
+      const matched = runs.find((r) => r.id === activeRunId);
+      if (!matched || isStandaloneChatRun(matched)) {
+        return activeRunId;
+      }
     }
     return chatRuns[0]?.id ?? null;
-  }, [activeRunId, chatRuns]);
-  const runDetailFetchSeqRef = useRef(0);
-  const targetRunIdRef = useRef<RunId | null>(effectiveRunId);
+  }, [activeRunId, runs, chatRuns]);
+
+  const { runDetail, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
+    runId: effectiveRunId,
+    validateRun: isStandaloneChatRun,
+  });
   const effectiveWsId = (activeWorkspaceId || workspaces[0]?.id || '') as WorkspaceId | '';
   const resolvedNewAgentId = agents.some((a) => a.id === newAgentId)
     ? newAgentId
@@ -127,95 +119,12 @@ export function ChatView() {
     }
   }, [agents, newAgentId]);
 
-  const fetchRunDetail = useCallback(
-    async (rid: string) => {
-      const targetId = asRunId(rid);
-      const seq = ++runDetailFetchSeqRef.current;
-      targetRunIdRef.current = targetId;
-      const r = await client.getRun(targetId);
-      if (
-        r.ok &&
-        shouldApplyRunDetailResponse({
-          seq,
-          currentSeq: runDetailFetchSeqRef.current,
-          targetRunId: targetRunIdRef.current,
-          fetchedRun: r.value,
-        })
-      ) {
-        setRunDetail(r.value);
-      }
-    },
-    [client],
-  );
-
-  useEffect(() => {
+  const [prevEffectiveRunId, setPrevEffectiveRunId] = useState(effectiveRunId);
+  if (prevEffectiveRunId !== effectiveRunId) {
+    setPrevEffectiveRunId(effectiveRunId);
     setComposerImages([]);
-    if (!effectiveRunId) {
-      runDetailFetchSeqRef.current += 1;
-      targetRunIdRef.current = null;
-      setRunDetail(null);
-      return;
-    }
-    targetRunIdRef.current = effectiveRunId;
-    setRunDetail((prev) => (prev?.id === effectiveRunId ? prev : null));
-    let cancelled = false;
-    void fetchRunDetail(effectiveRunId);
-    const unsub = client.subscribe(makeStreamId('run', effectiveRunId), { afterSeq: 0 }, () => {
-      if (!cancelled) void fetchRunDetail(effectiveRunId);
-    });
-    return () => {
-      cancelled = true;
-      runDetailFetchSeqRef.current += 1;
-      unsub();
-    };
-  }, [client, effectiveRunId, fetchRunDetail]);
-
-  const activeTurnId = runDetail?.activeTurnId ?? null;
-  useEffect(() => {
-    if (!activeTurnId) return;
-    let cancelled = false;
-    const unsub = client.subscribeStream(activeTurnId, { fromOffset: 0 }, (frames) => {
-      if (cancelled || frames.length === 0) return;
-      setLiveFrames((prev) => {
-        const existing = prev[activeTurnId] ?? [];
-        const seen = new Set(existing.map((f) => f.offset));
-        const merged = [...existing];
-        for (const f of frames) {
-          if (!seen.has(f.offset)) {
-            seen.add(f.offset);
-            merged.push(f);
-          }
-        }
-        merged.sort((a, b) => a.offset - b.offset);
-        return { ...prev, [activeTurnId]: merged };
-      });
-    });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [client, activeTurnId]);
-
-  useEffect(() => {
-    if (!runDetail) return;
-    for (const turn of runDetail.turns) {
-      const sha = turn.inputRef.sha256;
-      if (sha && sha !== 'inline' && inputTexts[sha] === undefined && client.getBlobText) {
-        void client.getBlobText(sha).then((res) => {
-          if (res.ok) {
-            setInputTexts((prev) => (prev[sha] !== undefined ? prev : { ...prev, [sha]: res.value }));
-          }
-        });
-      }
-      if (turn.status !== 'running' && turn.transcriptRef && !transcripts[turn.turnId]) {
-        void client.getTranscript(turn.turnId).then((res) => {
-          if (res.ok) {
-            setTranscripts((prev) => (prev[turn.turnId] ? prev : { ...prev, [turn.turnId]: res.value }));
-          }
-        });
-      }
-    }
-  }, [client, runDetail, inputTexts, transcripts]);
+    setStoppingAction(false);
+  }
 
   const handleCreateChat = async (): Promise<ReturnType<typeof asRunId> | null> => {
     if (!effectiveWsId) {
@@ -243,7 +152,7 @@ export function ChatView() {
         return null;
       }
       selectRun(rid);
-      await fetchRunDetail(rid);
+      await refreshRun(rid);
       return rid;
     } finally {
       setBusyAction(false);
@@ -275,7 +184,8 @@ export function ChatView() {
       }
       setComposerText('');
       setComposerImages([]);
-      await fetchRunDetail(targetId);
+      setPinSignal((n) => n + 1);
+      await refreshRun(targetId);
     } finally {
       setBusyAction(false);
     }
@@ -283,16 +193,21 @@ export function ChatView() {
 
   const handleAbort = async () => {
     if (!runDetail) return;
-    setBusyAction(true);
+    setStoppingAction(true);
     setActionError(null);
     try {
-      const res = await dispatchResult({ type: 'run.abort', runId: runDetail.id, reason: '用户手动中止' });
+      const res = await dispatchResult({
+        type: 'run.abort',
+        runId: runDetail.id,
+        ...(runDetail.activeTurnId ? { turnId: runDetail.activeTurnId } : {}),
+        reason: '用户手动停止',
+      });
       if (!res.ok) {
-        setActionError(`中止失败（${res.error.code}）：${res.error.message}`);
+        setActionError(`停止失败（${res.error.code}）：${res.error.message}`);
       }
-      await fetchRunDetail(runDetail.id);
+      await refreshRun(runDetail.id);
     } finally {
-      setBusyAction(false);
+      setStoppingAction(false);
     }
   };
 
@@ -305,7 +220,7 @@ export function ChatView() {
       if (!res.ok) {
         setActionError(`关闭失败（${res.error.code}）：${res.error.message}`);
       }
-      await fetchRunDetail(runDetail.id);
+      await refreshRun(runDetail.id);
     } finally {
       setBusyAction(false);
     }
@@ -359,7 +274,7 @@ export function ChatView() {
       if (!res.ok) {
         setActionError(`授权答复失败（${res.error.code}）：${res.error.message}`);
       }
-      await fetchRunDetail(runDetail.id);
+      await refreshRun(runDetail.id);
     } finally {
       setBusyAction(false);
     }
@@ -377,10 +292,12 @@ export function ChatView() {
       ...patch,
     });
     if (!res.ok) throw new Error(res.error.message);
-    await fetchRunDetail(runDetail.id);
+    await refreshRun(runDetail.id);
   };
 
-  const isRunning = runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission';
+  const isStopping = stoppingAction || runDetail?.status === 'stopping';
+  const isRunning =
+    !isStopping && (runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission');
 
   const stepRunSelection = (delta: 1 | -1) => {
     if (chatRuns.length === 0) return;
@@ -657,11 +574,13 @@ export function ChatView() {
                     className={`pill ${
                       runDetail.status === 'running'
                         ? 'accent'
-                        : runDetail.status === 'awaiting_permission'
-                          ? 'ask'
-                          : runDetail.status === 'closed'
-                            ? 'red'
-                            : 'green'
+                        : runDetail.status === 'stopping'
+                          ? 'yellow'
+                          : runDetail.status === 'awaiting_permission'
+                            ? 'ask'
+                            : runDetail.status === 'closed'
+                              ? 'red'
+                              : 'green'
                     }`}
                     data-testid="chat-run-status"
                   >
@@ -683,7 +602,7 @@ export function ChatView() {
                     );
                   })()}
                 </div>
-                <div className="mono muted" style={{ fontSize: 11 }}>
+                <div className="mono muted chat-header-meta-line" style={{ fontSize: 11 }}>
                   目录：{runDetail.config.cwd}
                   {runDetail.sessionId ? ` · 续聊会话：${runDetail.sessionId}` : ' · 首次轮次将建立会话'}
                 </div>
@@ -702,15 +621,6 @@ export function ChatView() {
                 </button>
                 <button
                   type="button"
-                  className="danger"
-                  data-testid="chat-abort-btn"
-                  disabled={!isRunning || busyAction}
-                  onClick={() => void handleAbort()}
-                >
-                  中止本轮
-                </button>
-                <button
-                  type="button"
                   data-testid="chat-close-btn"
                   disabled={runDetail.status === 'closed' || busyAction}
                   onClick={() => void handleCloseRun()}
@@ -720,114 +630,120 @@ export function ChatView() {
               </div>
             </header>
 
-            {runDetail.lockWait && (
-              <div className="notice-banner ask" data-testid="chat-lock-wait-banner">
-                <div className="row" style={{ justifyContent: 'space-between', width: '100%', gap: 8 }}>
-                  <span>
-                    等待资源锁「<span className="mono">{runDetail.lockWait.lockId}</span>」
-                    {runDetail.lockWait.queuePosition !== undefined
-                      ? ` · 排第 ${runDetail.lockWait.queuePosition} 位`
-                      : ''}
-                    {runDetail.lockWait.holderSummary
-                      ? `（当前持有：${runDetail.lockWait.holderSummary}）`
-                      : ''}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {runDetail.pendingPermission && (
-              <div className="notice-banner ask" data-testid="chat-permission-card">
-                <div className="col" style={{ gap: 6, width: '100%' }}>
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <strong>
-                      需要权限确认（Ask）：工具{' '}
-                      <span className="mono">{runDetail.pendingPermission.tool}</span>
-                    </strong>
-                    <span className="pill ask">{runDetail.pendingPermission.category}</span>
-                  </div>
-                  <div>{runDetail.pendingPermission.summary}</div>
-                  <div className="row">
-                    <button
-                      ref={permissionAllowRef}
-                      type="button"
-                      className="btn-amber-solid"
-                      data-testid="chat-permission-allow-btn"
-                      disabled={busyAction}
-                      onClick={() => void handlePermissionDecision('allow', 'turn')}
-                    >
-                      <IconCheck /> 允许本次
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="chat-permission-allow-run-btn"
-                      disabled={busyAction}
-                      onClick={() => void handlePermissionDecision('allow', 'run')}
-                    >
-                      本对话均允许
-                    </button>
-                    <button
-                      type="button"
-                      className="danger"
-                      data-testid="chat-permission-deny-btn"
-                      disabled={busyAction}
-                      onClick={() => void handlePermissionDecision('deny')}
-                    >
-                      拒绝执行
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <ConversationTranscript
+            <ConversationPanel
+              sessionKey={runDetail.id}
               turns={runDetail.turns}
               transcripts={transcripts}
               liveFrames={liveFrames}
               inputTexts={inputTexts}
               engine={runDetail.config.engine}
+              pinSignal={pinSignal}
               getBlobUrl={(sha) => client.getBlobUrl(sha)}
               {...(client.fetchBlob ? { fetchBlob: (sha) => client.fetchBlob!(sha) } : {})}
               {...(config?.settings.engines[runDetail.config.engine]?.aliases
                 ? { aliases: config.settings.engines[runDetail.config.engine]!.aliases }
                 : {})}
-            />
+              topSlot={
+                <>
+                  {runDetail.lockWait && (
+                    <div className="notice-banner ask" data-testid="chat-lock-wait-banner">
+                      <div className="row" style={{ justifyContent: 'space-between', width: '100%', gap: 8 }}>
+                        <span>
+                          等待资源锁「<span className="mono">{runDetail.lockWait.lockId}</span>」
+                          {runDetail.lockWait.queuePosition !== undefined
+                            ? ` · 排第 ${runDetail.lockWait.queuePosition} 位`
+                            : ''}
+                          {runDetail.lockWait.holderSummary
+                            ? `（当前持有：${runDetail.lockWait.holderSummary}）`
+                            : ''}
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
-            {actionError && (
-              <div className="notice-banner error" data-testid="chat-action-error">
-                {actionError}
-              </div>
-            )}
-
-            <footer className="chat-composer-wrap">
-              <PromptComposer
-                textareaRef={composerRef}
-                value={composerText}
-                onChange={setComposerText}
-                attachments={composerImages}
-                onChangeAttachments={setComposerImages}
-                onSubmit={handleSend}
-                rows={2}
-                disabled={runDetail.status === 'closed' || isRunning}
-                submitting={busyAction}
-                allowImages={runDetail.config.capabilities.images !== 'none'}
-                testId="chat-input"
-                submitTestId="chat-send-btn"
-                submitLabel="发送"
-                placeholder={
+                  {runDetail.pendingPermission && (
+                    <div className="notice-banner ask" data-testid="chat-permission-card">
+                      <div className="col" style={{ gap: 6, width: '100%' }}>
+                        <div className="row" style={{ justifyContent: 'space-between' }}>
+                          <strong>
+                            需要权限确认（Ask）：工具{' '}
+                            <span className="mono">{runDetail.pendingPermission.tool}</span>
+                          </strong>
+                          <span className="pill ask">{runDetail.pendingPermission.category}</span>
+                        </div>
+                        <div>{runDetail.pendingPermission.summary}</div>
+                        <div className="row">
+                          <button
+                            ref={permissionAllowRef}
+                            type="button"
+                            className="btn-amber-solid"
+                            data-testid="chat-permission-allow-btn"
+                            disabled={busyAction}
+                            onClick={() => void handlePermissionDecision('allow', 'turn')}
+                          >
+                            <IconCheck /> 允许本次
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="chat-permission-allow-run-btn"
+                            disabled={busyAction}
+                            onClick={() => void handlePermissionDecision('allow', 'run')}
+                          >
+                            本对话均允许
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            data-testid="chat-permission-deny-btn"
+                            disabled={busyAction}
+                            onClick={() => void handlePermissionDecision('deny')}
+                          >
+                            拒绝执行
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              }
+              statusSlot={
+                actionError ? (
+                  <div className="notice-banner error" data-testid="chat-action-error">
+                    {actionError}
+                  </div>
+                ) : undefined
+              }
+              composer={{
+                className: 'chat-composer-wrap',
+                textareaRef: composerRef,
+                value: composerText,
+                onChange: setComposerText,
+                attachments: composerImages,
+                onChangeAttachments: setComposerImages,
+                onSubmit: handleSend,
+                onStop: handleAbort,
+                isRunning,
+                isStopping,
+                rows: 2,
+                disabled: runDetail.status === 'closed',
+                submitting: busyAction,
+                allowImages: runDetail.config.capabilities.images !== 'none',
+                testId: 'chat-input',
+                submitTestId: 'chat-send-btn',
+                stopTestId: 'chat-abort-btn',
+                submitLabel: '发送',
+                placeholder:
                   runDetail.status === 'closed'
                     ? '当前会话已关闭，可在左侧任务栏点击「+ 新建」发起新对话'
-                    : '输入消息内容（Ctrl+Enter 发送，支持 Ctrl+V 粘贴或拖拽图片）...'
-                }
-                leftSlot={
+                    : '输入消息内容（Ctrl+Enter 发送，支持 Ctrl+V 粘贴或拖拽图片）...',
+                leftSlot:
                   runDetail.config.capabilities.images === 'none' ? (
                     <span className="muted" style={{ fontSize: 11 }}>
                       当前引擎不支持图片附件
                     </span>
-                  ) : undefined
-                }
-              />
-            </footer>
+                  ) : undefined,
+              }}
+            />
           </>
         )}
       </section>

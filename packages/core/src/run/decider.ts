@@ -50,11 +50,21 @@ export type TurnOutcomePayload =
   | {
       readonly kind: 'failed';
       readonly error: StudioError;
+      readonly sessionId?: string;
       readonly usage?: TokenUsage;
       readonly logRef?: LogRef;
       readonly transcriptRef?: BlobRef;
+      readonly preserveFailureDuringStop?: boolean;
     }
-  | { readonly kind: 'aborted'; readonly usage?: TokenUsage };
+  | {
+      readonly kind: 'aborted';
+      readonly sessionId?: string;
+      readonly usage?: TokenUsage;
+      readonly transcript?: Transcript;
+      readonly logRef?: LogRef;
+      readonly transcriptRef?: BlobRef;
+      readonly cause?: 'user_stop' | 'execution_abort';
+    };
 
 export interface TurnDriveSpec {
   readonly runId: RunId;
@@ -284,6 +294,9 @@ export const runDecider: Decider<
           if (state.status === 'closed') {
             return err(makeError('RUN_CLOSED', `Run "${state.id}" is closed`));
           }
+          if (state.status === 'stopping') {
+            return err(makeError('INVALID_STATE_TRANSITION', `Run "${state.id}" is stopping`));
+          }
           if (state.activeTurnId !== null) {
             return err(makeError('RUN_BUSY', `Run "${state.id}" already has an active turn`));
           }
@@ -326,16 +339,39 @@ export const runDecider: Decider<
         }
 
         case 'run.abort': {
-          if (!state.activeTurnId) {
-            return err(makeError('INVALID_STATE_TRANSITION', 'No active turn to abort'));
+          if (cmd.turnId !== undefined && (typeof cmd.turnId !== 'string' || !cmd.turnId.trim())) {
+            return err(makeError('INVALID_COMMAND_PAYLOAD', 'turnId must be a non-empty string'));
           }
+          if (cmd.turnId !== undefined) {
+            const targetTurn = state.turns.find((t) => t.turnId === cmd.turnId);
+            if (!targetTurn) {
+              return err(makeError('INVALID_STATE_TRANSITION', `Turn "${cmd.turnId}" not found`));
+            }
+            if (targetTurn.status === 'stopping' || targetTurn.status === 'aborted') {
+              return ok([]);
+            }
+            if (
+              state.activeTurnId !== cmd.turnId ||
+              (targetTurn.status !== 'running' && state.status !== 'awaiting_permission')
+            ) {
+              return err(makeError('INVALID_STATE_TRANSITION', 'Turn is no longer active'));
+            }
+          } else {
+            if (!state.activeTurnId) {
+              return err(makeError('INVALID_STATE_TRANSITION', 'No active turn to abort'));
+            }
+            if (state.status === 'stopping') {
+              return ok([]);
+            }
+          }
+          const targetTurnId = cmd.turnId ?? state.activeTurnId!;
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
-                type: 'turn.aborted',
-                payload: { turnId: state.activeTurnId, reason: cmd.reason ?? 'user_abort' },
+                type: 'turn.abort_requested',
+                payload: { turnId: targetTurnId, reason: cmd.reason ?? 'user_abort' },
               },
               ctx,
             ),
@@ -542,6 +578,59 @@ export const runDecider: Decider<
         if (state.lastSeq === 0 || state.activeTurnId !== sig.turnId) return ok([]);
         const events: EventEnvelope<RunEvent['type'], RunEvent['payload']>[] = [];
         let seq = state.lastSeq + 1;
+        const currentTurn = state.turns.find((t) => t.turnId === sig.turnId);
+        const wasStopping = state.status === 'stopping' || currentTurn?.status === 'stopping';
+        const preserveFailureDuringStop =
+          sig.outcome.kind === 'failed' && sig.outcome.preserveFailureDuringStop === true;
+
+        if (!preserveFailureDuringStop && (wasStopping || sig.outcome.kind === 'aborted')) {
+          if (
+            'sessionId' in sig.outcome &&
+            sig.outcome.sessionId &&
+            sig.outcome.sessionId !== state.sessionId
+          ) {
+            events.push(
+              makeEnv(
+                state.id,
+                seq++,
+                {
+                  type: 'run.session_bound',
+                  payload: { turnId: sig.turnId, sessionId: sig.outcome.sessionId },
+                },
+                ctx,
+              ),
+            );
+          }
+          const abortCause = wasStopping
+            ? 'user_stop'
+            : sig.outcome.kind === 'aborted'
+              ? (sig.outcome.cause ?? 'execution_abort')
+              : 'execution_abort';
+          events.push(
+            makeEnv(
+              state.id,
+              seq++,
+              {
+                type: 'turn.aborted',
+                payload: {
+                  turnId: sig.turnId,
+                  reason: currentTurn?.abortReason ?? (wasStopping ? 'user_abort' : 'aborted'),
+                  cause: abortCause,
+                  ...(sig.outcome.usage !== undefined ? { usage: sig.outcome.usage } : {}),
+                  ...('logRef' in sig.outcome && sig.outcome.logRef !== undefined
+                    ? { logRef: sig.outcome.logRef }
+                    : {}),
+                  ...('transcriptRef' in sig.outcome && sig.outcome.transcriptRef !== undefined
+                    ? { transcriptRef: sig.outcome.transcriptRef }
+                    : {}),
+                },
+              },
+              ctx,
+            ),
+          );
+          return ok(events);
+        }
+
         if (sig.outcome.kind === 'completed') {
           if (sig.outcome.sessionId && sig.outcome.sessionId !== state.sessionId) {
             events.push(
@@ -577,7 +666,20 @@ export const runDecider: Decider<
               ctx,
             ),
           );
-        } else if (sig.outcome.kind === 'failed') {
+        } else {
+          if (sig.outcome.sessionId && sig.outcome.sessionId !== state.sessionId) {
+            events.push(
+              makeEnv(
+                state.id,
+                seq++,
+                {
+                  type: 'run.session_bound',
+                  payload: { turnId: sig.turnId, sessionId: sig.outcome.sessionId },
+                },
+                ctx,
+              ),
+            );
+          }
           events.push(
             makeEnv(
               state.id,
@@ -597,22 +699,6 @@ export const runDecider: Decider<
               ctx,
             ),
           );
-        } else {
-          events.push(
-            makeEnv(
-              state.id,
-              seq++,
-              {
-                type: 'turn.aborted',
-                payload: {
-                  turnId: sig.turnId,
-                  reason: 'aborted',
-                  ...(sig.outcome.usage !== undefined ? { usage: sig.outcome.usage } : {}),
-                },
-              },
-              ctx,
-            ),
-          );
         }
         return ok(events);
       }
@@ -624,7 +710,10 @@ export const runDecider: Decider<
             makeEnv(
               state.id,
               state.lastSeq + 1,
-              { type: 'turn.aborted', payload: { turnId: sig.turnId, reason: sig.reason } },
+              {
+                type: 'turn.aborted',
+                payload: { turnId: sig.turnId, reason: sig.reason, cause: 'execution_abort' },
+              },
               ctx,
             ),
           ]);
@@ -663,7 +752,9 @@ export const runDecider: Decider<
       }
 
       case 'permission.asked': {
-        if (state.lastSeq === 0 || state.activeTurnId !== sig.turnId) return ok([]);
+        if (state.lastSeq === 0 || state.activeTurnId !== sig.turnId || state.status === 'stopping') {
+          return ok([]);
+        }
         return ok([
           makeEnv(
             state.id,
@@ -735,6 +826,8 @@ export const runDecider: Decider<
 
     if (ev.type === 'turn.started' || ev.type === 'turn.resumed') {
       effects.push({ kind: 'drive_turn', runId: stateAfter.id, turnId: ev.payload.turnId });
+    } else if (ev.type === 'turn.abort_requested') {
+      effects.push({ kind: 'abort_drive', turnId: ev.payload.turnId, reason: ev.payload.reason });
     } else if (ev.type === 'turn.redirected') {
       effects.push({
         kind: 'forward_turn',
@@ -748,13 +841,19 @@ export const runDecider: Decider<
       } else {
         effects.push({ kind: 'abort_drive', turnId: ev.payload.turnId, reason: ev.payload.reason });
         const turn = stateAfter.turns.find((t) => t.turnId === ev.payload.turnId);
-        if (turn && turn.origin.kind === 'lease') {
+        if (turn && (turn.origin.kind === 'lease' || turn.origin.kind === 'work')) {
           effects.push({
             kind: 'report_outcome',
             origin: turn.origin,
             turnId: ev.payload.turnId,
             runId: stateAfter.id,
-            outcome: { kind: 'aborted' },
+            outcome: {
+              kind: 'aborted',
+              ...(ev.payload.cause !== undefined ? { cause: ev.payload.cause } : {}),
+              ...(ev.payload.usage !== undefined ? { usage: ev.payload.usage } : {}),
+              ...(ev.payload.logRef !== undefined ? { logRef: ev.payload.logRef } : {}),
+              ...(ev.payload.transcriptRef !== undefined ? { transcriptRef: ev.payload.transcriptRef } : {}),
+            },
           });
         }
       }

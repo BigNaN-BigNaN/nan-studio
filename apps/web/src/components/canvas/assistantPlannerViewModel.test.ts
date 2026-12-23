@@ -229,6 +229,37 @@ describe('assistantPlannerViewModel [PLAN-C02]', () => {
     expect(state.orchestratorTurnOutcomes['t3']).toBe('valid');
   });
 
+  it('[PLAN-A08] clears planning/correcting/failure banners when assistant request is stopping or aborted', () => {
+    const anchorId = asPlanNodeId('node-a');
+    const timeline: TimelineEntry[] = [
+      { kind: 'note', at: 100, text: '需求', by: 'human', anchorNodeId: anchorId },
+    ];
+    const t1 = makeTurn({ id: 't1', index: 0, status: 'aborted', sha: 'sha-1' });
+
+    const stoppingState = deriveAssistantPlannerViewState({
+      scopedTimeline: timeline,
+      turns: [t1],
+      inputTexts: { 'sha-1': '需求' },
+      anchorNode: makePlannerNode('running'),
+      assistantRequest: { status: 'stopping', requestSeq: 1 },
+      sending: true,
+    });
+    expect(stoppingState.phase).toBe('idle');
+    expect(stoppingState.failure).toBeUndefined();
+
+    const abortedState = deriveAssistantPlannerViewState({
+      scopedTimeline: timeline,
+      turns: [t1],
+      inputTexts: { 'sha-1': '需求' },
+      anchorNode: makePlannerNode('failed', '不应展示'),
+      assistantRequest: { status: 'aborted', requestSeq: 1 },
+      sending: false,
+    });
+    expect(abortedState.phase).toBe('idle');
+    expect(abortedState.failure).toBeUndefined();
+    expect(abortedState.orchestratorTurnOutcomes['t1']).toBe('invalid');
+  });
+
   it('[PLAN-B06] [PLAN-C02] surfaces clarifying question and correcting attempt from protocol plannerProgress', () => {
     const anchorId = asPlanNodeId('planner-1');
     const timeline: TimelineEntry[] = [
