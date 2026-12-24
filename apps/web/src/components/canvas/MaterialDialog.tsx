@@ -39,7 +39,7 @@ export interface MaterialAction {
   material?: CanvasMaterialNode;
   files?: File[];
   initialText?: string;
-  anchor?: { x: number; y: number };
+  anchor?: { x: number; y: number; centered?: boolean };
 }
 export function materialMenu(
   open: (v: MaterialAction) => void,
@@ -159,7 +159,9 @@ export function MaterialDialog({
   onLocate: (target: { readonly kind: 'node' | 'material'; readonly id: string }) => void;
 }) {
   const { client } = useStudio();
-  const { mode, node, step, material: m } = action;
+  const { node, step, material: m } = action;
+  const [mode, setMode] = useState(action.mode);
+  const allowTypeChange = action.mode === 'text' && !node && !m && action.initialText === undefined;
   const snap = m?.snapshot;
   const [title, setTitle] = useState(m ? formatMaterialDisplayTitle(m) : '');
   const [text, setText] = useState(m ? fullText(m) : (action.initialText ?? ''));
@@ -168,7 +170,10 @@ export function MaterialDialog({
   const [width, setWidth] = useState(m?.width ?? 280);
   const initialFields = useRef({ title: m ? formatMaterialDisplayTitle(m) : '', width: m?.width });
   const [zoom, setZoom] = useState(1);
-  const [files, setFiles] = useState<File[]>(action.files ?? []);
+  const [fileGroup, setFileGroup] = useState<File[]>(action.mode === 'files' ? (action.files ?? []) : []);
+  const [images, setImages] = useState<File[]>(action.mode === 'image' ? (action.files ?? []) : []);
+  const [files, setFiles] =
+    mode === 'image' ? ([images, setImages] as const) : ([fileGroup, setFileGroup] as const);
   const [paths, setPaths] = useState('');
   const [choices, setChoices] = useState<Choice[]>([]);
   const [choice, setChoice] = useState(0);
@@ -385,7 +390,7 @@ export function MaterialDialog({
       } else if (m) draft = m;
       else if (mode === 'files' || mode === 'image') {
         const items = [...selected];
-        for (const path of paths
+        for (const path of (mode === 'files' ? paths : '')
           .split('\n')
           .map((s) => s.trim())
           .filter(Boolean)) {
@@ -502,6 +507,30 @@ export function MaterialDialog({
         </button>
       </header>
       <section>
+        {allowTypeChange && (
+          <fieldset className="material-mode-switch" aria-label="素材类型">
+            {(
+              [
+                ['text', '文本'],
+                ['files', '文件组'],
+                ['image', '图片组'],
+              ] as const
+            ).map(([kind, label]) => (
+              <button
+                type="button"
+                key={kind}
+                aria-pressed={mode === kind}
+                disabled={busy}
+                onClick={() => {
+                  setMode(kind);
+                  setError('');
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </fieldset>
+        )}
         {node && (
           <small>
             来源 · {node.title}
@@ -767,6 +796,7 @@ export function MaterialDialog({
                     {mode === 'image' ? '最多 8 张 · 合计不超过 64 MB' : '支持多选 · 单个文件不超过 20 MB'}
                   </small>
                   <input
+                    key={mode}
                     type="file"
                     aria-label={mode === 'image' ? '选择图片' : '选择文件'}
                     multiple

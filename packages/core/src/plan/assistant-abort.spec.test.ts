@@ -59,7 +59,6 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
       ctx,
     ).state;
 
-    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
     const branchAdd = applyPlan(
       s,
       {
@@ -67,7 +66,6 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
         command: {
           type: 'plan.branch_add',
           planId: s.id,
-          parentNodeId: rootId,
           kind: 'planner',
           title: 'Planner Task',
           agentId: asAgentId('dev'),
@@ -89,7 +87,7 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
       ctx,
     );
     s = rootChat.state;
-    const rootRunId = makeAssistantNodeRunId(s.id, undefined, rootId);
+    const rootRunId = makeAssistantNodeRunId(s.id, undefined, undefined);
     const rootReqSeq = s.assistantRequests?.[rootRunId]?.requestSeq;
     expect(rootReqSeq).toBeGreaterThan(0);
     expect(s.assistantRequests?.[rootRunId]?.status).toBe('running');
@@ -110,7 +108,7 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
       ctx,
     );
     s = plannerChat.state;
-    const plannerRunId = makeAssistantNodeRunId(s.id, plannerNode.id, rootId);
+    const plannerRunId = makeAssistantNodeRunId(s.id, plannerNode.id, undefined);
     const plannerReqSeq = s.assistantRequests?.[plannerRunId]?.requestSeq;
     expect(plannerReqSeq).toBeGreaterThan(rootReqSeq!);
     expect(s.nodes.find((n) => n.id === plannerNode.id)?.status).toBe('running');
@@ -153,7 +151,6 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
     expect(rootAbortReq.effects).toContainEqual({
       kind: 'abort_assistant_planner',
       planId: s.id,
-      rootNodeId: rootId,
       requestSeq: rootReqSeq!,
     });
 
@@ -281,7 +278,6 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
       },
       ctx,
     ).state;
-    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
     s = applyPlan(
       s,
       {
@@ -289,7 +285,6 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
         command: {
           type: 'plan.branch_add',
           planId: s.id,
-          parentNodeId: rootId,
           kind: 'planner',
           title: 'P1',
           draft: false,
@@ -316,7 +311,7 @@ describe('planDecider assistant.abort [PLAN-A08]', () => {
 
     const rec = applyPlan(s, { source: 'signal', signal: { type: 'host.recovered' } }, ctx);
     s = rec.state;
-    const runId = makeAssistantNodeRunId(s.id, plannerId, rootId);
+    const runId = makeAssistantNodeRunId(s.id, plannerId, undefined);
     expect(s.assistantRequests?.[runId]?.status).toBe('aborted');
     expect(s.nodes.find((n) => n.id === plannerId)?.status).toBe('pending');
   });

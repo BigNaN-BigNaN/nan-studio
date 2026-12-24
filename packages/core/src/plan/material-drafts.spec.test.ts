@@ -181,7 +181,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
   it('[PLAN-A06] [PLAN-C02] keeps planner node status untouched across selection disambiguation, material drafts, failures, and confirmation', () => {
     const ctx = makeCtx();
     const base = createBasePlan(ctx, { branchAssist: 'off' });
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
 
     // Create a completed planner node to verify material/selection operations never touch its status
     const addPlanner = step(
@@ -191,7 +190,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         command: {
           type: 'plan.branch_add',
           planId: base.id,
-          parentNodeId: rootId,
           kind: 'planner',
           title: '已有规划节点',
           goal: '完成规划',
@@ -383,6 +381,52 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
     expect(confirm.events[0]?.type).toBe('plan.material_draft_resolved');
   });
 
+  it('[PLAN-P10] [PLAN-A07] confirms a global material batch without creating a canvas node', () => {
+    const ctx = makeCtx();
+    const empty = createBasePlan(ctx);
+    const proposed = step(
+      empty,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          proposal: {
+            summary: 'Draft',
+            steps: [{ kind: 'draft_materials', items: [{ title: 'Note', text: 'Body' }] }],
+          },
+        },
+      },
+      ctx,
+    ).state;
+    const batch = proposed.pendingMaterialDrafts![0]!;
+    expect(batch.anchorNodeId).toBeUndefined();
+    const confirmed = step(
+      proposed,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.material_draft_resolve',
+          planId: empty.id,
+          batchId: batch.batchId,
+          action: 'confirm',
+          expectedSidecarRevision: 0,
+          items: [
+            {
+              draftId: batch.drafts[0]!.draftId,
+              title: 'Note',
+              rect: { x: 0, y: 0, width: 200, height: 120 },
+            },
+          ],
+        },
+      },
+      ctx,
+    );
+    expect(confirmed.state.pendingMaterialDrafts).toEqual([]);
+    expect(confirmed.state.nodes).toEqual([]);
+    expect(confirmed.state.edges).toEqual([]);
+    expect(confirmed.events.map((event) => event.type)).toContain('plan.material_draft_resolved');
+  });
+
   it('[PLAN-A07] validates resolve command boundaries (empty selection, duplicate draft, bad rect, scope mismatch, dismiss)', () => {
     const ctx = makeCtx();
     const base = createBasePlan(ctx);
@@ -541,7 +585,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
   it('[PLAN-A06] keeps completed planner node status and deliverySummary untouched on plain-text material chat, clarify, error, and multi-turn refinement', () => {
     const ctx = makeCtx();
     const base = createBasePlan(ctx);
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
 
     const addPlanner = step(
       base,
@@ -550,7 +593,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         command: {
           type: 'plan.branch_add',
           planId: base.id,
-          parentNodeId: rootId,
           kind: 'planner',
           title: '已有规划任务',
           goal: '先做方案',
@@ -754,10 +796,9 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
     expect(confirmed.state.workIds).toEqual(frozenWorkIds);
   });
 
-  it('[PLAN-B06] creates detached derived task nodes with sourceRefs for both direct selection and clarify-then-task paths', () => {
+  it('[PLAN-P10] [PLAN-B06] creates detached derived task nodes with sourceRefs for both direct selection and clarify-then-task paths', () => {
     const ctx = makeCtx();
     const base = createBasePlan(ctx);
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
     const srcNode: PlanNode = {
       id: asPlanNodeId('src_node_1'),
       kind: 'run',
@@ -776,7 +817,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         command: {
           type: 'assistant.chat',
           planId: base.id,
-          anchorNodeId: rootId,
           entry: 'selection',
           sourceRefs: refs,
           text: '基于选中项创建规划任务并拉出分支',
@@ -798,7 +838,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          anchorNodeId: rootId,
           entry: 'selection',
           sourceRefs: refs,
           proposal: {
@@ -840,7 +879,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         command: {
           type: 'assistant.chat',
           planId: base.id,
-          anchorNodeId: rootId,
           entry: 'selection',
           sourceRefs: refs,
           text: '帮我处理选区',
@@ -854,7 +892,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          anchorNodeId: rootId,
           entry: 'selection',
           sourceRefs: refs,
           proposal: {
@@ -881,7 +918,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         command: {
           type: 'assistant.chat',
           planId: base.id,
-          anchorNodeId: rootId,
           intent: 'task',
           text: '拆分为规划任务分支',
         },
@@ -904,7 +940,6 @@ describe('planDecider material drafts [PLAN-A06] [PLAN-A07]', () => {
         source: 'signal',
         signal: {
           type: 'planner.proposed',
-          anchorNodeId: rootId,
           intent: 'task',
           entry: 'selection',
           sourceRefs: refs,

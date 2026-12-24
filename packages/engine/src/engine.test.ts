@@ -713,7 +713,7 @@ describe('StudioEngine (T1)', () => {
     const cRes = await engine.client.getPlan(cid);
     expect(cRes.ok).toBe(true);
     if (!cRes.ok) return;
-    const rootNode = cRes.value.nodes.find((n) => n.kind === 'root')!;
+    expect(cRes.value.edges).toEqual([]);
     const branchNode = cRes.value.nodes.find((n) => n.kind === 'work')!;
 
     await engine.client.dispatch({ type: 'assistant.chat', planId: cid, text: 'Root turn 1' });
@@ -724,8 +724,8 @@ describe('StudioEngine (T1)', () => {
       text: 'Branch turn 1',
     });
 
-    const rootRunId = makeAssistantNodeRunId(cid, rootNode.id, rootNode.id);
-    const branchRunId = makeAssistantNodeRunId(cid, branchNode.id, rootNode.id);
+    const rootRunId = makeAssistantNodeRunId(cid, undefined, undefined);
+    const branchRunId = makeAssistantNodeRunId(cid, branchNode.id, undefined);
     expect(rootRunId).not.toBe(branchRunId);
 
     for (let i = 0; i < 20; i++) {
@@ -1465,12 +1465,11 @@ describe('StudioEngine (T1)', () => {
     });
 
     const created = await engine.client.getPlan(cid);
-    const rootId = created.ok ? created.value.nodes.find((n) => n.kind === 'root')!.id : ('' as never);
+    expect(created).toMatchObject({ ok: true, value: { nodes: [], edges: [] } });
 
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId: cid,
-      parentNodeId: rootId,
       kind: 'work',
       title: '改动 A',
       includeGate: false,
@@ -1479,7 +1478,6 @@ describe('StudioEngine (T1)', () => {
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId: cid,
-      parentNodeId: rootId,
       kind: 'work',
       title: '改动 B',
       includeGate: false,
@@ -1704,12 +1702,11 @@ describe('StudioEngine (T1)', () => {
       canvasIsolation: 'parallel',
     });
     const initPlan = await engine.client.getPlan(cid);
-    const rootId = initPlan.ok ? initPlan.value.nodes[0]!.id : ('' as never);
+    expect(initPlan).toMatchObject({ ok: true, value: { nodes: [], edges: [] } });
 
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId: cid,
-      parentNodeId: rootId,
       kind: 'work',
       title: '发布 v0.1.6',
       flowId: 'nan-release-flow',
@@ -2633,7 +2630,7 @@ describe('StudioEngine (T1)', () => {
     expect(landCount).toBe(1);
   });
 
-  it('assistant.reset deletes the scoped assistant run, clears timeline history, aborts in-flight turns, and restarts a fresh session', async () => {
+  it('[PLAN-A01] [PLAN-P10] assistant.reset deletes the scoped assistant run, clears timeline history, aborts in-flight turns, and restarts a fresh session', async () => {
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
     const blobStore = new InMemoryBlobStore();
@@ -2748,8 +2745,8 @@ describe('StudioEngine (T1)', () => {
     const p0 = await engine.client.getPlan(cid);
     expect(p0.ok).toBe(true);
     if (!p0.ok) return;
-    const rootNode = p0.value.nodes.find((n) => n.kind === 'root')!;
-    const rootRunId = makeAssistantNodeRunId(cid, rootNode.id, rootNode.id);
+    expect(p0.value.nodes).toEqual([]);
+    const rootRunId = makeAssistantNodeRunId(cid, undefined, undefined);
 
     await engine.client.dispatch({ type: 'assistant.chat', planId: cid, text: 'Turn 1' });
     for (let i = 0; i < 20; i++) {

@@ -1,4 +1,4 @@
-import type { Attachment, IdKind, IdOf, PlanNode, PlanState } from '@nan-studio/protocol';
+import type { Attachment, IdKind, IdOf, PlanEvent, PlanNode, PlanState } from '@nan-studio/protocol';
 import {
   asAgentId,
   asFederatedNodeId,
@@ -20,10 +20,31 @@ function makeCtx(): DecideContext {
   };
 }
 
-function step(state: PlanState, input: PlanInput, ctx: DecideContext): PlanState {
+// Replay the historical creation payload for tests that exercise root-specific behavior.
+function replayLegacyCreation(state: PlanState, event: Parameters<typeof planDecider.evolve>[1]) {
+  return planDecider.evolve(
+    state,
+    event.type === 'plan.created'
+      ? {
+          ...event,
+          payload: {
+            ...(event.payload as Extract<PlanEvent, { type: 'plan.created' }>['payload']),
+            rootNodeId: asPlanNodeId('legacy-root'),
+          },
+        }
+      : event,
+  );
+}
+
+function step(
+  state: PlanState,
+  input: PlanInput,
+  ctx: DecideContext,
+  evolve = planDecider.evolve,
+): PlanState {
   const res = planDecider.decide(state, input, ctx);
   if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
-  return res.value.reduce((s, e) => planDecider.evolve(s, e), state);
+  return res.value.reduce(evolve, state);
 }
 
 describe('planDecider topological tree & latches (T0)', () => {
@@ -140,6 +161,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
 
     // Cross-workspace branch forbidden
@@ -268,6 +290,12 @@ describe('planDecider topological tree & latches (T0)', () => {
       ctx,
     );
     expect(s.workIds).toContain(asWorkId('w_draft'));
+    expect(s.edges).toContainEqual(
+      expect.objectContaining({
+        from: asPlanNodeId('legacy-root'),
+        to: s.nodes.find((n) => n.kind === 'work' && n.workId === asWorkId('w_draft'))?.id,
+      }),
+    );
   });
 
   it('forbids assistant branch_remove and join_remove by default while allowing human removal (B2) and enforces mutually exclusive work unfold (M5)', () => {
@@ -1125,6 +1153,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
 
     // Add draft branch bound to a Lite Flow template, then patch & confirm
@@ -1339,7 +1368,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     }
   });
 
-  it('resolves same-turn tempId in propose_branch + propose_join, rejects dangling dependsOn atomically, and waits for merged before firing Join', () => {
+  it('[PLAN-P10] resolves same-turn tempId in propose_branch + propose_join, rejects dangling dependsOn atomically, and waits for merged before firing Join', () => {
     const ctx = makeCtx();
     let s = step(
       planDecider.initial,
@@ -1415,6 +1444,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(b1).toBeDefined();
     expect(b2).toBeDefined();
     expect(joinNode).toBeDefined();
+    expect(s.edges.filter((edge) => edge.to === b1.id || edge.to === b2.id)).toEqual([]);
     if (joinNode.kind === 'join') {
       expect(joinNode.dependsOn).toEqual([b1.id, b2.id]);
     }
@@ -1539,6 +1569,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
     const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
     s = step(
@@ -1826,6 +1857,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
     const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
 
@@ -1995,6 +2027,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
     const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
 
@@ -2079,6 +2112,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
     const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
 
@@ -2254,6 +2288,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
     const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
     s = step(
@@ -2309,6 +2344,7 @@ describe('planDecider topological tree & latches (T0)', () => {
         },
       },
       ctx,
+      replayLegacyCreation,
     );
     const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
 

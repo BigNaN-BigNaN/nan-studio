@@ -7,7 +7,6 @@ import {
   asLeaseId,
   asNodeId,
   asPlanId,
-  asPlanNodeId,
   asRunId,
   asTurnId,
   asWorkId,
@@ -15,6 +14,26 @@ import {
 } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { type Browser, chromium, type Page } from 'playwright';
+
+async function clickBlankCanvas(page: Page, button: 'left' | 'right') {
+  // Independent starting cards can occupy the old root position, including after fit-to-view.
+  const pane = page.locator('[data-cm-type="plan-pane"]');
+  const position = await pane.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    for (let y = 70; y < rect.height - 50; y += 36) {
+      for (let x = 45; x < rect.width - 50; x += 36) {
+        const hit = document.elementFromPoint(rect.left + x, rect.top + y);
+        if (
+          hit?.closest('[data-cm-type]') === el &&
+          !hit.closest('button,.react-flow__node,.react-flow__edge')
+        )
+          return { x, y };
+      }
+    }
+    throw new Error('找不到可操作的空白画布');
+  });
+  await pane.click({ button, position });
+}
 
 async function assertNoOverlappingBoxes(page: Page, selector: string) {
   const boxes = await page.locator(selector).evaluateAll((els) =>
@@ -195,11 +214,9 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       .getByRole('button', { name: '关闭', exact: true })
       .click();
 
-    // [PLAN-C01][PLAN-C02] Tab quick-create on selected root node -> pinned Assistant -> compact planner square -> drawer
-    const rootCard = page.locator('[data-kind="root"]').first();
-    await rootCard.waitFor({ state: 'visible' });
-    await rootCard.click();
-    await page.keyboard.press('Tab');
+    // [PLAN-C01][PLAN-C02] Detached quick-create -> planner square -> drawer
+    await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 120, y: 80 } });
+    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
     await page.getByTestId('qc-item-assistant').waitFor({ state: 'visible' });
     await page.getByTestId('qc-item-assistant').click();
@@ -254,7 +271,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
 
     // [PLAN-C03] Right-click empty canvas shows clean detached node menu (no legacy 新建草稿分支)
-    await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
+    await clickBlankCanvas(page, 'right');
     await page.getByRole('menuitem', { name: '在此处新建对话节点' }).waitFor({ state: 'visible' });
     expect(await globalItems.count()).toBe(0);
     expect(await page.getByRole('menuitem', { name: '在此处新建便签' }).count()).toBe(0);
@@ -293,7 +310,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     const beforePlanner = await plannerCard.boundingBox();
     if (!beforeMaterial || !beforePlanner) throw new Error('缺少选区节点');
     const drop = { x: beforeMaterial.x + 96, y: beforeMaterial.y + 116 };
-    await page.mouse.move(beforeMaterial.x + 6, beforeMaterial.y + 6);
+    await page.mouse.move(beforeMaterial.x + 6, beforeMaterial.y + 44);
     await page.mouse.down();
     await page.mouse.move(drop.x, drop.y, { steps: 16 });
     await page.mouse.up();
@@ -335,7 +352,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     const derived = page.locator('[data-kind="planner"]').nth(1);
     await derived.waitFor({ state: 'visible' });
     expect(await derived.innerText()).toContain('基于选区规划');
-    await rootCard.click();
+    await clickBlankCanvas(page, 'left');
     await menu.waitFor({ state: 'hidden' });
     expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
     expect(await inspector.isVisible()).toBe(false);
@@ -348,10 +365,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.locator('[data-kind="planner"]').nth(2).waitFor({ state: 'visible' });
     expect(await inspector.isVisible()).toBe(false);
     await page.locator('[data-edge-kind="source_ref"]').nth(2).waitFor({ state: 'attached' });
-    await rootCard.click();
+    await clickBlankCanvas(page, 'left');
 
     for (const label of ['文本', '文件', '图片']) {
-      await page.locator('[data-cm-type="plan-pane"]').click({ button: 'right', position: { x: 80, y: 80 } });
+      await clickBlankCanvas(page, 'right');
       await page.getByRole('menuitem', { name: '新建素材' }).hover();
       await page.getByRole('menuitem', { name: label, exact: true }).click();
       const create = page.getByRole('dialog', { name: label });
@@ -531,8 +548,8 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'visible' });
           await page.getByTestId('drawer-wait-panel').waitFor({ state: 'visible' });
           // [PLAN-B08] Switch in one click without closing the inspector.
-          await page.locator('[data-kind="root"]').first().click({ timeout: 4000 });
-          await page.getByTestId('plan-overview-modal').waitFor({ state: 'visible', timeout: 3000 });
+          await page.getByTestId('plan-assistant-btn').click({ timeout: 4000 });
+          await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible', timeout: 3000 });
           expect(await page.locator('.canvas-panel').count()).toBe(1);
           await page.keyboard.press('Escape');
           await page.getByTestId('plan-wait-modal').waitFor({ state: 'hidden' });
@@ -1053,12 +1070,10 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     );
     expect(await page.getByTestId('prompt-facet-snapshot').textContent()).toContain('envTier=staging');
 
-    // Close Settings modal, then Tab-create a planner node on root and open its anchored Assistant drawer
+    // Close Settings modal, then create an independent planner node and open its anchored Assistant drawer
     await page.getByTestId('plan-modal-close-btn').click();
     await page.getByTestId('plan-settings-modal').waitFor({ state: 'hidden' });
-    const bugfixRoot = page.locator('[data-kind="root"]').first();
-    await bugfixRoot.click();
-    await page.keyboard.press('Tab');
+    await page.getByTestId('canvas-empty-guide').getByText('新建节点').click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible' });
     await page.getByTestId('qc-item-assistant').click();
     await page.getByTestId('qc-prompt-input').fill('请帮我拆解排查与验证分支');
@@ -1398,7 +1413,32 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
     if (!put.ok) throw new Error(put.error.message);
   };
   try {
+    // [PLAN-B23][PLAN-C01] A global plan does not require a worker catalog for ordinary conversations.
+    const unbound = asPlanId('global-conversation');
+    const created = await client.dispatch({
+      type: 'plan.create',
+      planId: unbound,
+      scope: { kind: 'global' },
+      title: '空画布对话',
+      goal: '验证普通对话',
+    });
+    if (!created.ok) throw Error(created.error.message);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await el(`sidebar-task-plan-${unbound}`).click();
+    await el('canvas-empty-guide').getByText('新建节点').click();
+    await el('qc-item-agent-studio-guide').click();
+    await el('qc-prompt-input').fill('先记录设计问题');
+    await el('qc-prompt-submit-btn').click();
+    await page.locator('[data-kind="run"][data-status="draft"]').waitFor();
+    const unboundPlan = await client.getPlan(unbound);
+    if (!unboundPlan.ok) throw Error(unboundPlan.error.message);
+    expect(unboundPlan.value.nodes).toMatchObject([{ kind: 'run', draft: true, agentId: 'studio-guide' }]);
+    expect(unboundPlan.value.edges).toEqual([]);
     await register('nan');
+    // [PLAN-C01] Confirm the saved conversation after a default execution directory becomes available.
+    const confirm = await client.dispatch({ type: 'plan.branch_confirm', planId: unbound });
+    if (!confirm.ok) throw Error(confirm.error.message);
+    await page.locator('[data-kind="run"][data-status="completed"]').waitFor({ timeout: 10000 });
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await el('sidebar-new-task-btn').click();
     await el('launch-mode-plan').click();
@@ -1414,8 +1454,7 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
     });
     await register('farm');
     expect((await scoped).status()).toBe(200);
-    await page.locator('[data-kind="root"]').first().click();
-    await page.keyboard.press('Tab');
+    await el('canvas-empty-guide').getByText('新建节点').click();
     await el('qc-item-agent-nan-worker').waitFor();
     expect(await el('qc-item-agent-farm-worker').count()).toBe(0);
     await el('qc-item-agent-nan-worker').click();
@@ -1520,9 +1559,7 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
     await el('branch-diff-modal-close-btn').click();
     expect(second?.baseBranch).toBe('feature/a');
     expect(plan.value.edges.filter((e) => e.to === second?.id).map((e) => e.from)).toEqual([first?.id]);
-    expect(plan.value.edges.find((e) => e.to === first?.id)?.from).toBe(
-      plan.value.nodes.find((n) => n.kind === 'root')?.id,
-    );
+    expect(plan.value.edges.filter((e) => e.to === first?.id)).toEqual([]);
   } finally {
     await page.close();
     client.dispose();
@@ -1689,7 +1726,6 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     type: 'plan.branch_add',
     planId,
     kind: 'work',
-    parentIds: [asPlanNodeId('root')],
     title: '卡片一',
     goal: '任务一',
     agent: asAgentRef('claude-code'),
@@ -1700,7 +1736,6 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     type: 'plan.branch_add',
     planId,
     kind: 'work',
-    parentIds: [asPlanNodeId('root')],
     title: '卡片二',
     goal: '任务二',
     agent: asAgentRef('claude-code'),
@@ -2073,8 +2108,45 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId(`sidebar-task-plan-${planId}`).waitFor({ state: 'visible', timeout: 10_000 });
     await page.getByTestId(`sidebar-task-plan-${planId}`).click();
-    const rootNode = page.locator('[data-kind="root"]').first();
-    await rootNode.waitFor({ state: 'visible', timeout: 10_000 });
+    // [PLAN-P01][PLAN-P10][PLAN-B23][PLAN-A01]
+    const guide = page.getByTestId('canvas-empty-guide');
+    await guide.waitFor({ state: 'visible', timeout: 10_000 });
+    expect(await page.locator('[data-kind="root"]').count()).toBe(0);
+    await guide.getByText('和助理聊聊').click();
+    await page.getByTestId('drawer-assistant-panel').waitFor();
+    await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA');
+    expect(await guide.count()).toBe(0);
+    await page.getByTestId('plan-assistant-btn').click();
+    await guide.waitFor();
+    await guide.getByText('添加素材').click();
+    await page.getByLabel('素材正文').fill('讨论前先保存资料');
+    const types = page.getByRole('group', { name: '素材类型' });
+    await types.getByText('文件组').click();
+    await page
+      .getByLabel('选择文件')
+      .setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('plan') });
+    await types.getByText('图片组').click();
+    await page.getByLabel('选择图片').waitFor();
+    expect(await page.getByText('plan.txt ×').count()).toBe(0);
+    await types.getByText('文本').click();
+    expect(await page.getByLabel('素材正文').inputValue()).toBe('讨论前先保存资料');
+    await types.getByText('文件组').click();
+    await page.getByText('plan.txt ×').waitFor();
+    await page.locator('.mat-save').click();
+    const cardBody = page.locator('[data-material-id]').first();
+    await cardBody.waitFor();
+    expect(await guide.count()).toBe(0);
+    const coords = await cardBody.boundingBox();
+    expect(coords?.x).toBeGreaterThan(390);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => {
+      const box = document.querySelector('[data-material-id]')?.getBoundingClientRect();
+      return box && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await cardBody.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除素材' }).click();
+    await guide.waitFor();
     await page.waitForFunction(
       () => !(document.body.textContent ?? '').includes('找不到画布所属工作区'),
       undefined,
@@ -2084,9 +2156,26 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     // Confirm no missing-workspace error banner
     expect(await page.getByText('找不到画布所属工作区').count()).toBe(0);
 
+    // [PLAN-B23] Confirm a dropped file and restore the guide when the last card is removed.
+    const files = await page.evaluateHandle(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(['notes'], 'start.txt', { type: 'text/plain' }));
+      return data;
+    });
+    await guide.dispatchEvent('dragover', { dataTransfer: files });
+    await page.locator('.canvas-drop-hint').waitFor();
+    await guide.dispatchEvent('drop', { dataTransfer: files, clientX: 720, clientY: 450 });
+    await files.dispose();
+    await page.locator('.mat-save').click();
+    const firstMaterial = page.locator('[data-material-id]').first();
+    await firstMaterial.waitFor();
+    expect(await guide.count()).toBe(0);
+    await firstMaterial.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除素材' }).click();
+    await guide.waitFor();
+
     // Open planner assistant drawer
-    await rootNode.click();
-    await page.keyboard.press('Tab');
+    await guide.getByText('新建节点').click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible', timeout: 5_000 });
     await page.getByTestId('qc-item-assistant').click();
     await page.getByTestId('qc-prompt-input').fill('请帮我拆解测试分支');
@@ -2125,8 +2214,12 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     await page.keyboard.press('Escape');
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'hidden', timeout: 5_000 });
 
-    await rootNode.click();
-    await page.keyboard.press('Tab');
+    expect(await guide.count()).toBe(0);
+    await page.getByTestId('plan-assistant-btn').click();
+    await page.getByTestId('drawer-assistant-panel').waitFor();
+    await page.getByTestId('plan-assistant-btn').click();
+    await clickBlankCanvas(page, 'right');
+    await page.getByRole('menuitem', { name: '在此处新建对话节点' }).click();
     await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'visible', timeout: 5_000 });
     await page.getByTestId('qc-item-agent-dev-agent').click();
     await page.getByTestId('qc-prompt-input').fill('执行节点单层滚动与停止入口验证');
@@ -2159,6 +2252,52 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
 
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shotsDir, 'node-conv-wide-light.png') });
+    // [PLAN-P01][PLAN-A01] Starting from a prompt goes straight to the plan-level conversation.
+    await page.getByTestId('nav-home').click();
+    await page.getByTestId('home-mode-launch').click();
+    await page.getByTestId('quick-chat-input').fill('先讨论验收范围');
+    await page.getByTestId('quick-chat-send-btn').click();
+    await page.getByTestId('drawer-assistant-panel').waitFor({ timeout: 10000 });
+    expect(await page.getByTestId('plan-assistant-btn').getAttribute('aria-expanded')).toBe('true');
+    expect(await guide.count()).toBe(0);
+    expect(await page.locator('[data-kind="root"]').count()).toBe(0);
+
+    // [PLAN-P10][PLAN-A01] Replay a legacy snapshot at the Web boundary without changing stored events.
+    await page.getByTestId('nav-home').click();
+    const saved = await client.getPlan(planId);
+    if (!saved.ok) throw new Error(saved.error.message);
+    const legacyId = 'original-start';
+    const legacy = {
+      ...saved.value,
+      nodes: [
+        { id: legacyId, kind: 'root', status: 'running', title: '历史规划', goal: '保留讨论', draft: false },
+      ],
+      edges: [],
+      timeline: [{ kind: 'note', by: 'human', text: '历史讨论记录', at: 1, anchorNodeId: legacyId }],
+    };
+    // [PLAN-B23] Superseded-only history remains discoverable from the blank pane.
+    const old = { ...legacy, nodes: [{ ...legacy.nodes[0], kind: 'run', status: 'superseded' }] };
+    const pattern = `**/api/plans/${planId}`;
+    await page.route(pattern, (route) => route.fulfill({ json: { state: old } }));
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await guide.waitFor();
+    await clickBlankCanvas(page, 'right');
+    await page.getByRole('menuitem', { name: /显示历史节点/ }).click();
+    await page.locator('[data-status="superseded"]').first().waitFor();
+    expect(await guide.count()).toBe(0);
+    await page.getByTestId('nav-home').click();
+    await page.unroute(pattern);
+    await page.route(pattern, (route) => route.fulfill({ json: { state: legacy } }));
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const card = page.locator('[data-kind="root"]');
+    await card.click({ timeout: 5000 });
+    const history = page.getByTestId('drawer-assistant-panel').getByText('历史讨论记录', { exact: false });
+    await history.waitFor({ timeout: 4000 });
+    expect(await guide.count()).toBe(0);
+    await page.getByTestId('plan-assistant-btn').click();
+    await history.waitFor({ state: 'hidden' });
+    await page.getByTestId('plan-assistant-btn').click();
+    await history.waitFor({ timeout: 4000 });
   } finally {
     await page.close();
     client.dispose();
@@ -2254,6 +2393,19 @@ it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges
     expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBeGreaterThanOrEqual(2);
     expect(await page.locator('[data-edge-kind="join"]').count()).toBeGreaterThanOrEqual(2);
 
+    // Independent starting nodes can move during initial layout and fit-to-view.
+    await joinCard.evaluate(async (card) => {
+      let previous = card.getBoundingClientRect();
+      let since = performance.now();
+      while (performance.now() - since < 200) {
+        await new Promise(requestAnimationFrame);
+        const next = card.getBoundingClientRect();
+        if (next.x !== previous.x || next.y !== previous.y || next.width !== previous.width) {
+          since = performance.now();
+          previous = next;
+        }
+      }
+    });
     await joinCard.dblclick();
     const joinDrawer = page.getByTestId('drawer-join-panel');
     await joinDrawer.waitFor({ state: 'visible' });
@@ -2333,13 +2485,11 @@ it('[WS-R05] [PLAN-C10] confirms the occupied generation and keeps the current c
         goal: '验证等锁入口',
       }),
     );
-    const root = value(await client.getPlan(planId)).nodes.find((node) => node.kind === 'root')!;
     for (const title of ['第一候补节点', '第二候补节点']) {
       value(
         await client.dispatch({
           type: 'plan.branch_add',
           planId,
-          parentNodeId: root.id,
           kind: 'lock_acquire',
           title,
           lockIds: ['review-seat'],

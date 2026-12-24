@@ -5,6 +5,7 @@ import {
   buildQuickCreateMenuEntries,
   type CanvasForkSource,
   computePopoverPosition,
+  forkSourceKey,
   getFirstSelectableIndex,
   moveQuickCreateSelection,
   type QuickCreateSelectableEntry,
@@ -68,6 +69,8 @@ export interface CanvasQuickCreatePopoverProps {
   readonly availableBranches?: readonly SelectableBranchOption[];
   readonly availableLocks?: readonly ResourceLockRule[];
   readonly branchesLoading?: boolean;
+  readonly centered?: boolean;
+  readonly workspaceAvailable?: boolean;
   readonly worktreeEnabled?: boolean;
   readonly resourceLocksEnabled?: boolean;
   readonly serialParallelWarning?: boolean;
@@ -90,6 +93,8 @@ export function CanvasQuickCreatePopover({
   availableBranches = [],
   availableLocks = [],
   branchesLoading = false,
+  centered = false,
+  workspaceAvailable = true,
   worktreeEnabled = true,
   resourceLocksEnabled = true,
   serialParallelWarning = false,
@@ -98,8 +103,8 @@ export function CanvasQuickCreatePopover({
   onClose,
 }: CanvasQuickCreatePopoverProps) {
   const entries = useMemo(
-    () => buildQuickCreateMenuEntries(agents, { worktreeEnabled, resourceLocksEnabled }),
-    [agents, worktreeEnabled, resourceLocksEnabled],
+    () => buildQuickCreateMenuEntries(agents, { workspaceAvailable, worktreeEnabled, resourceLocksEnabled }),
+    [agents, workspaceAvailable, worktreeEnabled, resourceLocksEnabled],
   );
   const [activeIndex, setActiveIndex] = useState<number>(() => {
     const matchIdx = initialItemType
@@ -301,7 +306,19 @@ export function CanvasQuickCreatePopover({
       tabIndex={-1}
       className={`canvas-quick-create-popover${chosen ? ' is-step-detail' : ''}`}
       data-testid="canvas-quick-create-popover"
-      style={{ left: pos.left, top: pos.top }}
+      style={
+        centered
+          ? {
+              left: Math.min(
+                anchorClient.x,
+                window.innerWidth / 2 + Math.max(0, (window.innerWidth - estSize.width) / 2 - 12),
+              ),
+              top: anchorClient.y,
+              transform: 'translate(-50%, -50%)',
+              maxHeight: 'calc(100dvh - 32px)',
+            }
+          : { left: pos.left, top: pos.top }
+      }
       onKeyDown={(ev) => {
         if (ev.key === 'Escape') {
           ev.preventDefault();
@@ -478,13 +495,15 @@ export function CanvasQuickCreatePopover({
             submitLabel={
               submitting
                 ? '创建中…'
-                : mode === 'multiselect'
-                  ? chosen.itemType === 'assistant'
-                    ? '创建规划节点'
-                    : '确认发送'
-                  : chosen.itemType === 'assistant'
-                    ? '规划草稿'
-                    : '发送执行'
+                : chosen.itemType === 'agent' && !workspaceAvailable
+                  ? '保存对话草稿'
+                  : mode === 'multiselect'
+                    ? chosen.itemType === 'assistant'
+                      ? '创建规划节点'
+                      : '确认发送'
+                    : chosen.itemType === 'assistant'
+                      ? '规划草稿'
+                      : '发送执行'
             }
             placeholder={
               mode === 'multiselect'
@@ -510,9 +529,9 @@ export function CanvasQuickCreatePopover({
             <select
               id="qc-fork-base-ctrl"
               data-testid="qc-fork-base-select"
-              value={forkSource?.parentNodeId ?? ''}
+              value={forkSource ? forkSourceKey(forkSource) : ''}
               onChange={(e) =>
-                setChosenSource(forkSources.find((s) => s.parentNodeId === e.target.value) ?? null)
+                setChosenSource(forkSources.find((s) => forkSourceKey(s) === e.target.value) ?? null)
               }
             >
               {!forkSource && (
@@ -521,13 +540,13 @@ export function CanvasQuickCreatePopover({
                 </option>
               )}
               {forkSources.map((source) => (
-                <option key={source.parentNodeId} value={source.parentNodeId}>
+                <option key={forkSourceKey(source)} value={forkSourceKey(source)}>
                   {source.label}
                 </option>
               ))}
             </select>
             <span className="muted">
-              新节点将连接到所选分支的来源节点，默认合回该分支。基线有未提交或未跟踪的文件时会暂停创建，请手动处理后重试。
+              新节点默认合回所选分支。基线有未提交或未跟踪的文件时会暂停创建，请手动处理后重试。
             </span>
           </div>
           <label className="col" style={{ gap: 4 }}>

@@ -196,10 +196,12 @@ describe('canvasQuickCreateModel', () => {
       ],
     };
 
+    // [PLAN-P10][PLAN-C05] Plan baseline exists even without a legacy card.
+    expect(canvasForkSources({ ...plan, nodes: [], edges: [] }, [], 'main')).toEqual([
+      { kind: 'plan', name: 'main', label: 'main · 当前画布根分支' },
+    ]);
     expect(canvasForkSources(plan, [], 'main').map((s) => [s.name, s.parentNodeId])).toEqual([
       ['main', rootId],
-      ['plan/a', fork1Id],
-      ['plan/b', fork2Id],
     ]);
     const lease = {
       id: asLeaseId('l'),
@@ -228,15 +230,31 @@ describe('canvasQuickCreateModel', () => {
       planMountedLeases: [lease, otherFork],
     });
     expect(canvasBranchLeases(linked, [lease]).planLease).toBeNull();
-    expect(canvasForkSources(linked, [lease], 'main').map((s) => [s.name, s.parentNodeId])).toEqual([
+    expect(
+      canvasForkSources(linked, [lease], 'main', lease.workspaceId).map((s) => [s.name, s.parentNodeId]),
+    ).toEqual([
       ['main', rootId],
       ['plan/live', fork1Id],
     ]);
-    expect(canvasForkSources(linked, [{ ...lease, status: 'released' }], 'main')).toHaveLength(1);
     expect(
-      canvasForkSources(linked, [{ ...lease, owner: { kind: 'plan', planId: asPlanId('other') } }], 'main'),
+      canvasForkSources(linked, [{ ...lease, status: 'released' }], 'main', lease.workspaceId),
+    ).toHaveLength(1);
+    expect(
+      canvasForkSources(
+        linked,
+        [{ ...lease, owner: { kind: 'plan', planId: asPlanId('other') } }],
+        'main',
+        lease.workspaceId,
+      ),
     ).toHaveLength(1);
 
+    expect(
+      canvasForkSources(linked, [{ ...lease, branchName: '  ' }], 'main', lease.workspaceId),
+    ).toHaveLength(1);
+    expect(canvasForkSources(linked, [lease], 'main', 'another')).toHaveLength(1);
+    expect(
+      canvasForkSources(plan, [lease], 'main', lease.workspaceId).filter((s) => s.kind === 'branch'),
+    ).toEqual([]);
     const fromFork2 = resolveQuickCreateBranchDefaults({
       plan,
       sourceNodeId: fork2Id,
@@ -278,10 +296,12 @@ describe('canvasQuickCreateModel', () => {
   });
 
   it('[GIT-M11] [PLAN-C05] disables branch_fork when workspace worktree is disabled and formats branchPrefix', () => {
+    // [PLAN-C01][PLAN-B23] No worker catalog is needed for the built-in conversation.
     const entries = buildQuickCreateMenuEntries([], {
       worktreeEnabled: false,
       resourceLocksEnabled: false,
     });
+    expect(entries[1]).toMatchObject({ itemType: 'agent', agentId: STUDIO_GUIDE_AGENT_ID });
     const forkEntry = entries.find((e) => e.kind === 'item' && e.itemType === 'branch_fork');
     expect(forkEntry?.kind === 'item' && forkEntry.disabled).toBe(true);
     expect(forkEntry?.kind === 'item' && forkEntry.disabledReason).toContain('未开启 Git 独立工作树');

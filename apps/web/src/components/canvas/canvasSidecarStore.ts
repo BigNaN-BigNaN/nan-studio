@@ -123,13 +123,13 @@ function normalizeSidecarState(parsed: unknown): PlanCanvasSidecarState {
   };
 }
 
+/** Layout overrides must survive persistence but do not occupy the canvas on their own. */
+export function hasSidecarContent(state: PlanCanvasSidecarState): boolean {
+  return Boolean(state.materials.length || state.strokes.length || state.annotations?.length);
+}
+
 function isSidecarEmpty(state: PlanCanvasSidecarState): boolean {
-  return (
-    state.materials.length === 0 &&
-    state.strokes.length === 0 &&
-    Object.keys(state.workOverrides).length === 0 &&
-    (state.annotations?.length ?? 0) === 0
-  );
+  return !hasSidecarContent(state) && Object.keys(state.workOverrides).length === 0;
 }
 
 export function loadCanvasSidecar(planId: string | null): PlanCanvasSidecarState {

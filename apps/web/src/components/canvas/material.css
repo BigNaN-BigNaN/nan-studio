@@ -55,6 +55,24 @@
   min-width: 100px;
   flex: 1;
 }
+.material-mode-switch {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+}
+.material-mode-switch button {
+  flex: 1;
+  min-height: 40px;
+  white-space: nowrap;
+}
+.material-dialog .material-mode-switch button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-dim);
+}
 .material-dialog section {
   display: flex;
   flex-direction: column;

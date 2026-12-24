@@ -69,6 +69,7 @@ import {
   addMaterialInSidecar,
   buildAssistantBriefFromSelection,
   deleteSidecarItems,
+  hasSidecarContent,
   loadCanvasSidecar,
   loadPlanCanvasSidecarSnapshotFromServer,
   mergeSidecarStatesOnConflict,
@@ -120,7 +121,36 @@ import {
   type CompactStageFlowModel,
 } from './stageFlowModel.js';
 
+interface GuideActions {
+  readonly onChat: () => void;
+  readonly onCreate: (x: number, y: number) => void;
+  readonly onMaterial: (x: number, y: number) => void;
+}
+
+function CanvasEmptyGuide({ actions }: { readonly actions: GuideActions }) {
+  const atCenter = (button: HTMLButtonElement, action: GuideActions['onCreate']) => {
+    const bounds = button.closest('.plan-rf-root')?.getBoundingClientRect();
+    if (bounds) action(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+  };
+  return (
+    <section className="canvas-empty-guide" data-testid="canvas-empty-guide" aria-label="空白画布">
+      <h2>想从哪里开始？</h2>
+      <button type="button" className="primary" onClick={actions.onChat}>
+        和助理聊聊
+      </button>
+      <button type="button" onClick={(e) => atCenter(e.currentTarget, actions.onCreate)}>
+        新建节点
+      </button>
+      <button type="button" onClick={(e) => atCenter(e.currentTarget, actions.onMaterial)}>
+        添加素材
+      </button>
+      <span>或直接拖入文件 / 图片到画布生成素材卡</span>
+    </section>
+  );
+}
+
 export interface PlanTopologyCanvasProps {
+  readonly emptyGuide?: GuideActions | undefined;
   readonly runs: readonly RunSummary[];
   readonly planId?: string | null;
   readonly sidecarClient?: RemoteStudioClient;
@@ -176,7 +206,7 @@ export interface PlanTopologyCanvasProps {
     readonly fitView: () => void;
     readonly addExtractedMaterial?: (
       draft: ExtractedMaterialDraft,
-      anchorClient?: { readonly x: number; readonly y: number },
+      anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
     ) => CanvasMaterialNode | null;
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
@@ -1382,6 +1412,7 @@ function collectPlanMeasured(
 }
 
 export function PlanTopologyCanvas({
+  emptyGuide,
   runs,
   planId = null,
   sidecarClient,
@@ -1429,6 +1460,40 @@ export function PlanTopologyCanvas({
   onResetManualLayout,
 }: PlanTopologyCanvasProps) {
   const rfRef = useRef<ReactFlowInstance<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>> | null>(null);
+  // Only recover a lost view on resize. Normal zoom and pan must keep their position.
+  const stageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    let previousWidth = stage.clientWidth;
+    let previousHeight = stage.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const width = stage.clientWidth;
+      const height = stage.clientHeight;
+      if (!width || !height || (width === previousWidth && height === previousHeight)) return;
+      previousWidth = width;
+      previousHeight = height;
+      const flow = rfRef.current;
+      if (!flow?.viewportInitialized) return;
+      const nodes = flow.getNodes();
+      if (!nodes.length) return;
+      const { x, y, zoom } = flow.getViewport();
+      const visible = nodes.some((node) => {
+        const left = x + node.position.x * zoom;
+        const top = y + node.position.y * zoom;
+        return (
+          !node.hidden &&
+          left < width &&
+          top < height &&
+          left + (node.measured?.width ?? node.width ?? 0) * zoom > 0 &&
+          top + (node.measured?.height ?? node.height ?? 0) * zoom > 0
+        );
+      });
+      if (!visible) void flow.fitView(getPlanFitViewOptions());
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
   const runIndex = useMemo(() => {
     const byId = new Map(runs.map((run) => [run.id, run]));
     const byWork = new Map<string, RunSummary[]>();
@@ -1448,6 +1513,7 @@ export function PlanTopologyCanvas({
   const [sidecar, setSidecar] = useState<PlanCanvasSidecarState>(() =>
     planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar(),
   );
+  const [loadedPlanId, setLoadedPlanId] = useState<string | null>(null);
   const sidecarRef = useRef(sidecar);
   const publishSidecar = useCallback((next: PlanCanvasSidecarState) => {
     sidecarRef.current = next;
@@ -1559,6 +1625,7 @@ export function PlanTopologyCanvas({
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
+    setLoadedPlanId(null);
     publishSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
     sidecarUndoRef.current = [];
     setSelectedSidecarIds([]);
@@ -1572,7 +1639,10 @@ export function PlanTopologyCanvas({
       planId,
       initial: loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId),
       publish: (state) => {
-        if (!cancelled) publishSidecar(state);
+        if (!cancelled) {
+          publishSidecar(state);
+          setLoadedPlanId(planId);
+        }
       },
       report: (message) => {
         if (!cancelled) reportSaveError.current?.(message);
@@ -1768,7 +1838,7 @@ export function PlanTopologyCanvas({
   const canOpenWorkBranchDiff = Boolean(onOpenWorkBranchDiff);
 
   const visibleNodes = useMemo(
-    () => (showArchived ? nodes : nodes.filter((n) => n.status !== 'archived')),
+    () => (showArchived ? nodes : nodes.filter((n) => n.status !== 'archived' && n.status !== 'superseded')),
     [nodes, showArchived],
   );
   const visibleIds = useMemo(() => new Set<string>(visibleNodes.map((n) => n.id)), [visibleNodes]);
@@ -2390,7 +2460,7 @@ export function PlanTopologyCanvas({
       },
       addExtractedMaterial: (
         draft: ExtractedMaterialDraft,
-        anchorClient?: { readonly x: number; readonly y: number },
+        anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
       ) => {
         const cx = anchorClient?.x ?? window.innerWidth * 0.42;
         const cy = anchorClient?.y ?? window.innerHeight * 0.42;
@@ -2442,8 +2512,8 @@ export function PlanTopologyCanvas({
         const placed = findNonOverlapPositionForNewItem({
           id: materialId,
           desired: {
-            x: createdMaterial.x,
-            y: createdMaterial.y,
+            x: createdMaterial.x - (anchorClient?.centered ? createdMaterial.width / 2 : 0),
+            y: createdMaterial.y - (anchorClient?.centered ? createdMaterial.height / 2 : 0),
             width: createdMaterial.width,
             height: createdMaterial.height,
           },
@@ -3020,7 +3090,10 @@ export function PlanTopologyCanvas({
 
   const waitingNodes = visibleNodes.filter(nodeLockWait);
   return (
-    <div className="plan-rf-root" data-testid="canvas-stage">
+    <div ref={stageRef} className="plan-rf-root" data-testid="canvas-stage">
+      {emptyGuide && loadedPlanId === planId && visibleNodes.length === 0 && !hasSidecarContent(sidecar) && (
+        <CanvasEmptyGuide actions={emptyGuide} />
+      )}
       {onOpenNodeLocks && waitingNodes.length > 0 && (
         <details className="plan-mobile-lock-waits" data-testid="plan-mobile-lock-waits">
           <summary>等待资源锁 · {waitingNodes.length}</summary>

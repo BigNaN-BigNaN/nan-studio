@@ -45,7 +45,7 @@ export type PlanEvent =
           | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
           | { readonly kind: 'global' };
         readonly brief: PlanBrief;
-        readonly rootNodeId: PlanNodeId;
+        readonly rootNodeId?: PlanNodeId;
         readonly workTypeId?: string;
         readonly settings?: WorkExecutionSettings;
         readonly canvasIsolation: CanvasIsolation;
@@ -130,7 +130,7 @@ export type PlanEvent =
         readonly originalNodeRemoteId?: FederatedNodeId;
         readonly prunedDraftIds?: readonly PlanNodeId[];
         readonly newNode: PlanNode;
-        readonly newEdge: PlanEdge;
+        readonly newEdge?: PlanEdge;
         readonly by: 'human' | 'assistant';
       };
     }
@@ -387,7 +387,7 @@ export type PlanEvent =
         readonly runId: RunId;
         readonly draftWorkId?: WorkId;
         readonly planNodeId: PlanNodeId;
-        readonly edgeId: PlanEdgeId;
+        readonly edgeId?: PlanEdgeId;
         readonly title: string;
         readonly nodeId?: FederatedNodeId;
         readonly workspaceId?: WorkspaceId;

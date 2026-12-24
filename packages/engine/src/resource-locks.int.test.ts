@@ -298,11 +298,9 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
         goal: 'test',
         scope: { kind: 'workspace', workspaceId: wsId },
       });
-      const root = engine.host.getPlan(planId)!.nodes.find((node) => node.kind === 'root')!;
       await engine.host.dispatch({
         type: 'plan.branch_add',
         planId,
-        parentNodeId: root.id,
         kind: 'lock_acquire',
         title: 'Acquire',
         lockIds: ['shared-cli', 'z-retained'],
@@ -637,11 +635,9 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       title: 'Lock Integration',
       goal: 'test lock_acquire',
     });
-    const rootId = engine.host.getPlan(planId)!.nodes.find((n) => n.kind === 'root')!.id;
     await engine.host.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'lock_acquire',
       title: '锁 shared-cli',
       lockIds: ['shared-cli'],
@@ -690,11 +686,9 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       title: 'No Worktree',
       goal: 'should block fork',
     });
-    const rootId = engine.host.getPlan(planId)!.nodes.find((n) => n.kind === 'root')!.id;
     await engine.host.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'branch_fork',
       title: '拉出分支',
       draft: false,
@@ -718,11 +712,9 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       title: 'merge',
       goal: 'merge',
     });
-    const root = engine.host.getPlan(planId)!.nodes.find((n) => n.kind === 'root')!;
     await engine.host.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeIds: [root.id],
       kind: 'branch_merge',
       title: 'merge',
       targetBranch: 'main',
@@ -990,11 +982,9 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       title: 'Amb Fork',
       goal: 'test ambiguous upstream',
     });
-    const rootId = engine.host.getPlan(planId)!.nodes.find((n) => n.kind === 'root')!.id;
     await engine.host.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'branch_fork',
       title: 'Fork A',
       branchName: 'feat/a',
@@ -1004,7 +994,6 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
     await engine.host.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'branch_fork',
       title: 'Fork B',
       branchName: 'feat/b',
@@ -1094,11 +1083,9 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       title: 'Fork Lock Release',
       goal: 'test deferred release',
     });
-    const rootId = engine.host.getPlan(planId)!.nodes.find((n) => n.kind === 'root')!.id;
     await engine.host.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'lock_acquire',
       title: '申请共享锁',
       lockIds: ['global:shared-cli'],

@@ -516,11 +516,10 @@ describe('StudioEngineHost stop-turn integration', () => {
           value: import('@nan-studio/protocol').PlanState;
         }
       ).value;
-      const rootId = initPlan.nodes.find((n) => n.kind === 'root')!.id;
+      expect(initPlan.nodes).toEqual([]);
       await engine.client.dispatch({
         type: 'plan.branch_add',
         planId,
-        parentNodeId: rootId,
         kind: 'planner',
         title: '规划子节点',
         agentId: devAgent.id,
@@ -536,7 +535,7 @@ describe('StudioEngineHost stop-turn integration', () => {
 
       // 1. Root assistant running formal turn -> stop via assistant.abort
       await engine.client.dispatch({ type: 'assistant.chat', planId, text: '先拆分三个分支' });
-      const rootRunId = makeAssistantNodeRunId(planId, undefined, rootId);
+      const rootRunId = makeAssistantNodeRunId(planId, undefined, undefined);
       const rootRunningPlan = await waitUntil(async () => {
         const p = await engine.client.getPlan!(planId);
         const r = await engine.client.getRun!(rootRunId);
@@ -551,7 +550,7 @@ describe('StudioEngineHost stop-turn integration', () => {
         return undefined;
       });
       const rootSeq = rootRunningPlan.assistantRequests![rootRunId]!.requestSeq;
-      expect(rootRunningPlan.plannerProgressByAnchor?.[rootId]?.kind).toBe('planning');
+      expect(rootRunningPlan.plannerProgressByAnchor?.['root']?.kind).toBe('planning');
       expect(
         (await engine.client.dispatch({ type: 'assistant.abort', planId, requestSeq: rootSeq })).ok,
       ).toBe(true);
@@ -560,9 +559,9 @@ describe('StudioEngineHost stop-turn integration', () => {
         return p.ok && p.value.assistantRequests?.[rootRunId]?.status === 'aborted' ? p.value : undefined;
       });
       expect(rootAbortedPlan.status).toBe('active');
-      expect(rootAbortedPlan.nodes.length).toBe(2);
+      expect(rootAbortedPlan.nodes.length).toBe(1);
       expect(rootAbortedPlan.pendingMaterialDrafts ?? []).toEqual([]);
-      expect(rootAbortedPlan.plannerProgressByAnchor?.[rootId]).toBeUndefined();
+      expect(rootAbortedPlan.plannerProgressByAnchor?.['root']).toBeUndefined();
       expect(rootAbortedPlan.timeline.some((e) => e.kind === 'note' && e.validationError)).toBe(false);
 
       // Verify assistant run preserved partial transcript & sessionId
@@ -582,7 +581,7 @@ describe('StudioEngineHost stop-turn integration', () => {
         intent: 'task',
         text: '细化子节点',
       });
-      const nodeRunId = makeAssistantNodeRunId(planId, plannerNode.id, rootId);
+      const nodeRunId = makeAssistantNodeRunId(planId, plannerNode.id, undefined);
       const nodeRunningPlan = await waitUntil(async () => {
         const p = await engine.client.getPlan!(planId);
         return p.ok &&
@@ -608,7 +607,7 @@ describe('StudioEngineHost stop-turn integration', () => {
       });
       expect(nodeAbortedPlan.nodes.find((n) => n.id === plannerNode.id)?.status).toBe('pending');
       expect(nodeAbortedPlan.plannerProgressByAnchor?.[plannerNode.id]).toBeUndefined();
-      expect(nodeAbortedPlan.nodes.length).toBe(2);
+      expect(nodeAbortedPlan.nodes.length).toBe(1);
 
       // 3. Follow-up root assistant.chat continues cleanly and resumes session
       await engine.client.dispatch({ type: 'assistant.chat', planId, text: '继续刚才的问题' });
@@ -620,7 +619,7 @@ describe('StudioEngineHost stop-turn integration', () => {
           : undefined;
       });
       expect(rootDonePlan.assistantRequests?.[rootRunId]).toBeUndefined();
-      expect(rootDonePlan.plannerProgressByAnchor?.[rootId]).toBeUndefined();
+      expect(rootDonePlan.plannerProgressByAnchor?.['root']).toBeUndefined();
       expect(seenResumes[1]).toBe('asst_sess_root');
     }
   });

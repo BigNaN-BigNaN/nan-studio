@@ -75,11 +75,11 @@ describe('T3 E2E: dogfood workspace register, idempotent rich seed, templates, w
     expect(seed1Data.data.skipped).toBe(false);
     expect(seed1Data.data.gitReady).toBe(true);
 
-    // Verify seeded Plan structure (root + 2 draft works + 1 wait + 1 draft join = 5 nodes)
+    // Verify seeded Plan structure (2 draft works + 1 wait + 1 draft join = 4 nodes)
     const cRes = await client.getPlan(asPlanId('self-host-boot'));
     expect(cRes.ok).toBe(true);
     const seededPlan: PlanState | undefined = cRes.ok ? cRes.value : undefined;
-    expect(seededPlan?.nodes.length).toBe(5);
+    expect(seededPlan?.nodes.map((n) => n.kind).sort()).toEqual(['join', 'wait', 'work', 'work']);
     expect(seededPlan?.nodes.some((n) => n.kind === 'wait')).toBe(true);
     expect(seededPlan?.nodes.some((n) => n.kind === 'join' && n.draft)).toBe(true);
 

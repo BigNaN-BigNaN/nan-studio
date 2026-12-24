@@ -152,8 +152,10 @@ import {
   collectUpstreamBranchLeasesForMerge,
   collectUpstreamHeldLockBuckets,
   findUpstreamActiveLockAcquireIds,
+  getActiveBranchFromLease,
   hasOtherActiveDownstreamPaths,
   indirectUpstreamIds,
+  mountedPlanLeases,
   resolveInheritedBranchLease,
   resolveInheritedBranchLeaseDetailed,
   resolvePlanSerialGroupKey,
@@ -3582,7 +3584,7 @@ export class AggregateHost {
           return;
         }
         const defaultBaseBranch = wsCfg?.worktree?.defaultBaseBranch ?? 'main';
-        const activeLeases = this.getActiveLeasesMap();
+        const activeLeases = mountedPlanLeases(planState, wsId, this.getActiveLeasesMap());
         const inheritedRes = resolveInheritedBranchLeaseDetailed(planState, eff.planNodeId, activeLeases);
         const explicitBase = eff.baseBranch?.trim() || undefined;
         // GIT-M03: Ambiguous upstream branch sources must block instead of guessing a parent branch
@@ -3597,27 +3599,32 @@ export class AggregateHost {
           return;
         }
         const parentInfo = inheritedRes.kind === 'single' ? inheritedRes.info : undefined;
-        const baseBranch = explicitBase || parentInfo?.branchName || defaultBaseBranch;
-        let matchedParent = explicitBase ? undefined : parentInfo;
-        if (explicitBase) {
-          if (parentInfo && parentInfo.branchName === explicitBase) {
-            matchedParent = parentInfo;
-          } else {
-            for (const lease of activeLeases.values()) {
-              if (lease.workspaceId !== wsId || lease.status !== 'mounted') continue;
-              const b = lease.branchName ?? lease.mount?.repos[0]?.branch;
-              if (b === explicitBase) {
-                matchedParent = {
-                  leaseId: lease.id,
-                  lease,
-                  branchName: b,
-                  ...(lease.targetBranch ? { targetBranch: lease.targetBranch } : {}),
-                  ...(lease.mount?.effectiveCwd ? { effectiveCwd: lease.mount.effectiveCwd } : {}),
-                };
-                break;
-              }
-            }
-          }
+        const planLease = this.findActivePlanLease(eff.planId, wsId);
+        const planSource = planLease ? getActiveBranchFromLease(activeLeases.get(planLease.id)) : undefined;
+        const rootBranch = planSource?.branchName ?? defaultBaseBranch;
+        const baseBranch = explicitBase ?? parentInfo?.branchName ?? rootBranch;
+        const matchedParent =
+          parentInfo?.branchName === baseBranch
+            ? parentInfo
+            : planSource?.branchName === baseBranch
+              ? planSource
+              : undefined;
+        const lostParent = planState.edges.some((edge) => {
+          if (edge.to !== eff.planNodeId || edge.draft) return false;
+          const source = planState.nodes.find((node) => node.id === edge.from);
+          return source?.kind === 'branch_fork' && (!source.leaseId || !activeLeases.has(source.leaseId));
+        });
+        if (
+          lostParent ||
+          (!matchedParent && (baseBranch !== defaultBaseBranch || (planLease && !planSource)))
+        ) {
+          await planMb.enqueueSignal({
+            type: 'branch_fork.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'failed',
+            errorMessage: '所选分支来源已失效，请重新选择当前画布的有效分支。',
+          });
+          return;
         }
         // GIT-M06: Apply workspace branchPrefix when generating default branch name
         const branchName =

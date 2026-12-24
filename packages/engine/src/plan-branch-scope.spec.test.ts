@@ -27,6 +27,7 @@ import {
   buildStructuredUpstreamContext,
   collectUpstreamBranchLeasesForMerge,
   indirectUpstreamIds,
+  mountedPlanLeases,
   resolveInheritedBranchLease,
 } from './plan-branch-scope.js';
 import type { EngineDriver, TurnRequest } from './ports/index.js';
@@ -95,6 +96,20 @@ function makePlanState(nodes: PlanState['nodes'], edges: PlanState['edges']): Pl
 }
 
 describe('plan-branch-scope helpers', () => {
+  it('[PLAN-C05] excludes stale and foreign mounts with identical branch names', () => {
+    const plan = makePlanState([], []);
+    const own = makeLeaseState('own', 'same', 'main');
+    const other = {
+      ...own,
+      id: asLeaseId('other'),
+      owner: { kind: 'plan', planId: asPlanId('other') } as const,
+    };
+    const released = makeLeaseState('old', 'same', 'main', { status: 'released' });
+    const elsewhere = { ...own, id: asLeaseId('elsewhere'), workspaceId: asWorkspaceId('other') };
+    const leases = new Map([other, released, elsewhere, own].map((l) => [l.id, l]));
+    expect([...mountedPlanLeases(plan, own.workspaceId, leases).keys()]).toEqual([own.id]);
+  });
+
   const rootId = asPlanNodeId('root');
   const forkA = asPlanNodeId('fork_a');
   const forkB = asPlanNodeId('fork_b');
@@ -322,7 +337,7 @@ async function waitUntil(pred: () => Promise<boolean>, timeoutMs = 1500): Promis
 }
 
 describe('EngineHost Plan Canvas v2 integration', () => {
-  function setupEngine(conflictOnce = false) {
+  function setupEngine(conflictOnce = false, defaultBaseBranch = 'main') {
     const wsId = asWorkspaceId('ws_v2');
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
@@ -396,7 +411,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
               title: 'Test Repo',
               rootPath: '/repo',
               isolation: 'worktree' as const,
-              worktree: { defaultBaseBranch: 'main' },
+              worktree: { defaultBaseBranch },
             }
           : undefined,
       getDefaultWorkspaceId: () => wsId,
@@ -549,12 +564,12 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     });
     const plan0 = await engine.client.getPlan(planId);
     if (!plan0.ok) throw new Error('plan create failed');
-    const rootId = plan0.value.nodes.find((n) => n.kind === 'root')!.id;
+    expect(plan0.value.nodes).toEqual([]);
+    expect(plan0.value.edges).toEqual([]);
 
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'run',
       title: '第一步对话',
       goal: '输出接口草稿',
@@ -622,13 +637,13 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     });
     const plan0 = await engine.client.getPlan(planId);
     if (!plan0.ok) throw new Error('plan create failed');
-    const rootId = plan0.value.nodes.find((n) => n.kind === 'root')!.id;
+    expect(plan0.value.nodes).toEqual([]);
+    expect(plan0.value.edges).toEqual([]);
 
     // Fork A and Fork B
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'branch_fork',
       title: 'Fork A',
       branchName: 'feat/a',
@@ -638,7 +653,6 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'branch_fork',
       title: 'Fork B',
       branchName: 'feat/b',
@@ -778,7 +792,6 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       await send({
         type: 'plan.branch_add',
         planId,
-        parentNodeId: nodes().find((n) => n.kind === 'root')!.id,
         kind: 'branch_fork',
         title: 'Fork',
         branchName: 'feat/retry',
@@ -792,7 +805,6 @@ describe('EngineHost Plan Canvas v2 integration', () => {
         await send({
           type: 'plan.branch_add',
           planId,
-          parentNodeId: nodes().find((n) => n.kind === 'root')!.id,
           kind: 'branch_fork',
           title: 'Second',
           branchName: 'feat/second',
@@ -860,8 +872,8 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     },
   );
 
-  it('[PLAN-C05] respects explicit baseBranch on branch_fork instead of locking back to upstream parent branch', async () => {
-    const { wsId, engine } = setupEngine();
+  it('[PLAN-P10] [PLAN-C05] respects explicit baseBranch on branch_fork instead of locking back to upstream parent branch', async () => {
+    const { wsId, engine } = setupEngine(false, 'develop');
     const planId = asPlanId('plan_explicit_base');
     await engine.client.dispatch({
       type: 'plan.create',
@@ -872,17 +884,34 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     });
     const plan0 = await engine.client.getPlan(planId);
     if (!plan0.ok) throw new Error('plan create failed');
-    const rootId = plan0.value.nodes.find((n) => n.kind === 'root')!.id;
+    expect(plan0.value.nodes).toEqual([]);
+    expect(plan0.value.edges).toEqual([]);
 
-    // Parent fork from main -> feat/parent
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
+      kind: 'branch_fork',
+      title: 'Stale',
+      branchName: 'feat/stale',
+      baseBranch: 'deleted',
+      draft: false,
+    });
+    await waitUntil(
+      async () =>
+        engine.host.getPlan(planId)?.nodes.some((n) => n.title === 'Stale' && n.status === 'failed') ?? false,
+    );
+    expect(engine.host.getPlan(planId)?.nodes.find((n) => n.title === 'Stale')).toMatchObject({
+      errorMessage: expect.stringContaining('重新选择'),
+    });
+
+    // Parent fork from the workspace baseline
+    await engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
       kind: 'branch_fork',
       title: 'Fork Parent',
       branchName: 'feat/parent',
-      baseBranch: 'main',
+      baseBranch: 'develop',
       draft: false,
     });
     await waitUntil(async () => {
@@ -896,6 +925,9 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       PlanState['nodes'][number],
       { kind: 'branch_fork' }
     >;
+
+    expect(p1.value.edges).toEqual([]);
+    expect(forkParent).toMatchObject({ baseBranch: 'develop', targetBranch: 'develop' });
 
     // Child fork explicitly targeting `develop` must NOT be locked back to `feat/parent`
     await engine.client.dispatch({
@@ -922,7 +954,14 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     await waitUntil(async () => {
       const p = await engine.client.getPlan(planId);
       const forks = p.ok ? p.value.nodes.filter((n) => n.kind === 'branch_fork') : [];
-      return forks.length === 3 && forks.every((f) => f.status === 'completed' && f.leaseId);
+      return (
+        forks.length === 4 &&
+        forks.every(
+          (f) =>
+            f.kind === 'branch_fork' &&
+            (f.title === 'Stale' ? f.status === 'failed' : f.status === 'completed' && f.leaseId),
+        )
+      );
     });
 
     const p2 = await engine.client.getPlan(planId);
@@ -937,6 +976,9 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     >;
     expect(forkDevelop.baseBranch).toBe('develop');
     expect(forkDevelop.targetBranch).toBe('develop');
+    expect(p2.value.edges).toContainEqual(
+      expect.objectContaining({ from: forkParent.id, to: forkNested.id }),
+    );
     expect(forkNested.baseBranch).toBe('feat/parent');
     expect(forkNested.targetBranch).toBe('feat/parent');
   });
@@ -966,12 +1008,11 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     });
     const plan0 = await engine.client.getPlan(planId);
     if (!plan0.ok) throw new Error('missing plan');
-    const rootId = plan0.value.nodes.find((n) => n.kind === 'root')!.id;
+    expect(plan0.value.nodes).toEqual([]);
 
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'run',
       title: '规划内对话节点',
       goal: '分析接口边界',
@@ -981,7 +1022,6 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
-      parentNodeId: rootId,
       kind: 'work',
       title: '规划内子工作',
       goal: '执行子流',

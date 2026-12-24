@@ -40,6 +40,7 @@ export type QuickCreateMenuEntry =
 export type QuickCreateSelectableEntry = Extract<QuickCreateMenuEntry, { readonly kind: 'item' }>;
 
 export interface QuickCreateMenuOptions {
+  readonly workspaceAvailable?: boolean;
   readonly worktreeEnabled?: boolean;
   readonly resourceLocksEnabled?: boolean;
 }
@@ -70,6 +71,17 @@ export function buildQuickCreateMenuEntries(
   const workerAgents = agents.filter(
     (a) => a.status === 'valid' && a.config && a.id !== STUDIO_GUIDE_AGENT_ID,
   );
+  if (!workerAgents.length) {
+    entries.push({
+      kind: 'item',
+      id: 'qc-guide-chat',
+      itemType: 'agent',
+      agentId: STUDIO_GUIDE_AGENT_ID,
+      label: '普通对话',
+      subtitle:
+        opts?.workspaceAvailable === false ? '先保存对话草稿，配置工作区后可执行' : '使用内置向导对话',
+    });
+  }
   for (const agent of workerAgents) {
     const cfg = agent.config!;
     entries.push({
@@ -418,13 +430,19 @@ export function resolveQuickCreateBranchDefaults(input: {
   };
 }
 
-export interface CanvasForkSource {
+export type CanvasForkSource = {
   readonly name: string;
-  readonly parentNodeId: PlanNodeId;
   readonly label: string;
+} & (
+  | { readonly kind: 'plan'; readonly parentNodeId?: PlanNodeId }
+  | { readonly kind: 'branch'; readonly parentNodeId: PlanNodeId }
+);
+
+export function forkSourceKey(source: CanvasForkSource): string {
+  return source.kind === 'plan' ? 'plan' : `branch:${source.parentNodeId}`;
 }
 
-/** Fork sources must identify a parent on this canvas. Repository branches are merge targets only. */
+/** A plan baseline may lack a parent card. Only local fork leases can supply other sources. */
 export function canvasBranchLeases(plan: PlanState | null | undefined, leases: readonly LeaseSummary[]) {
   if (!plan) return { planLease: null, planMountedLeases: [] };
   const workIds = new Set(plan.workIds);
@@ -451,12 +469,14 @@ export function canvasForkSources(
 ): CanvasForkSource[] {
   if (!plan) return [];
   const root = plan.nodes.find((n) => n.kind === 'root');
+  const currentWorkspaceId =
+    workspaceId ?? (plan.scope.kind === 'workspace' ? plan.scope.workspaceId : plan.defaultWorkspaceId);
   const mounted = leases.filter(
     (l) =>
       l.owner.kind === 'plan' &&
       l.owner.planId === plan.id &&
       l.status === 'mounted' &&
-      (!workspaceId || l.workspaceId === workspaceId),
+      l.workspaceId === currentWorkspaceId,
   );
   const byId = new Map(mounted.map((l) => [l.id, l]));
   const sources: CanvasForkSource[] = [];
@@ -464,14 +484,19 @@ export function canvasForkSources(
     plan.nodes.flatMap((n) => (n.kind === 'branch_fork' && n.leaseId ? [n.leaseId] : [])),
   );
   const rootName = mounted.find((l) => !forkIds.has(l.id))?.branchName?.trim() || base.trim() || 'main';
-  if (root) sources.push({ name: rootName, parentNodeId: root.id, label: `${rootName} · 画布根节点` });
+  sources.push({
+    kind: 'plan',
+    name: rootName,
+    ...(root ? { parentNodeId: root.id } : {}),
+    label: `${rootName} · 当前画布根分支`,
+  });
   for (const node of plan.nodes) {
     if (node.kind !== 'branch_fork' || node.draft || node.status !== 'completed') continue;
     const lease = node.leaseId ? byId.get(node.leaseId) : undefined;
-    if (node.leaseId && !lease) continue;
-    const name = lease?.branchName?.trim() || node.branchName?.trim();
+    if (!lease) continue;
+    const name = lease.branchName?.trim();
     if (!name) continue;
-    sources.push({ name, parentNodeId: node.id, label: `${name} · ${node.title}` });
+    sources.push({ kind: 'branch', name, parentNodeId: node.id, label: `${name} · ${node.title}` });
   }
   return sources;
 }

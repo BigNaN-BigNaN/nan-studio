@@ -1,4 +1,91 @@
 /* Shared shell and work surfaces. Theme values are supplied by themeRuntime. */
+.canvas-empty-guide {
+  position: absolute;
+  z-index: 5;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(340px, calc(100% - 32px));
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+.canvas-empty-guide h2,
+.canvas-empty-guide .primary,
+.canvas-empty-guide span {
+  grid-column: 1 / -1;
+}
+.canvas-empty-guide h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  color: var(--text);
+}
+.canvas-empty-guide span {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.canvas-empty-guide button {
+  min-height: 42px;
+  pointer-events: auto;
+  font-size: 14px;
+}
+.canvas-drop-hint {
+  position: absolute;
+  inset: 8px;
+  z-index: 20;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 56px 8px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  border: 2px dashed var(--accent);
+}
+.plan-header .plan-header-info {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.plan-header button[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.plan-assistant-short {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .plan-header .plan-header-actions button {
+    padding-inline: 8px;
+    min-height: 36px;
+  }
+  .plan-assistant-short {
+    display: inline;
+  }
+  .plan-assistant-full,
+  .plan-engineering-count {
+    display: none;
+  }
+  .plan-header .plan-header-info > :not(.ns-inline-title-wrap, button:first-child) {
+    display: none;
+  }
+  .plan-header .plan-header-info .ns-inline-title-wrap {
+    flex: 1;
+  }
+  .plan-header .plan-header-info .ns-inline-edit-btn {
+    display: none;
+  }
+}
 :root {
   --studio-shadow:
     0 5px 20px color-mix(in srgb, var(--shadow-color) 22%, transparent),

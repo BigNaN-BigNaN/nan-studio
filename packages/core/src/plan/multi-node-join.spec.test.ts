@@ -119,7 +119,7 @@ describe('Multi-node join planning core decider & validator', () => {
   it('[PLAN-A05] opens read-only join dependency whitelist only for selected nodes while rejecting unselected/mutations', () => {
     const {
       ctx,
-      state: s0,
+      state: independent,
       workA,
       workB,
       workC,
@@ -129,7 +129,15 @@ describe('Multi-node join planning core decider & validator', () => {
       joinAssist: 'auto',
       topologyEditAssist: 'auto',
     });
-    const rootId = s0.nodes.find((n) => n.kind === 'root')!.id;
+    const rootId = 'legacy-root' as PlanNodeId;
+    // A historical root is a real node but cannot be selected as a join dependency.
+    const s0: PlanState = {
+      ...independent,
+      nodes: [
+        { id: rootId, kind: 'root', title: 'Root', draft: false, status: 'completed' },
+        ...independent.nodes,
+      ],
+    };
     const countBefore = s0.nodes.length;
 
     // 1. Unselected external node in propose_join -> rejected atomically
@@ -1034,7 +1042,6 @@ describe('Multi-node join planning core decider & validator', () => {
 
     // R-5: Explicit reference prompt rejecting propose_join even without resolvedSelectionIntent
     const refPromptSetup = setupMultiSelectPlan();
-    const refRootId = refPromptSetup.state.nodes.find((n) => n.kind === 'root')!.id;
     const refWithPlannerNote = step(
       refPromptSetup.state,
       {
@@ -1042,7 +1049,6 @@ describe('Multi-node join planning core decider & validator', () => {
         command: {
           type: 'plan.branch_add',
           planId: refPromptSetup.state.id,
-          parentNodeId: refRootId,
           kind: 'planner',
           title: '仅参考总结',
           goal: '仅参考这两个节点内容起草文档，不需要等待完成',

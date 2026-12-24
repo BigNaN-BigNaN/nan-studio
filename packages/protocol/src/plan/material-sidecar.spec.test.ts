@@ -3,6 +3,7 @@ import {
   asEventId,
   asMaterialBatchId,
   asMaterialDraftId,
+  asPlanEdgeId,
   asPlanId,
   asPlanNodeId,
   asRunId,
@@ -37,6 +38,44 @@ function makePlanEnv<T extends PlanEvent['type']>(
 }
 
 describe('protocol material sidecar & pendingMaterialDrafts [PLAN-A06] [PLAN-A07]', () => {
+  it('[PLAN-P01] [PLAN-P10] [PLAN-A01] replays empty and historical plans with a shared global assistant identity', () => {
+    const planId = asPlanId('p1');
+    const rootNodeId = asPlanNodeId('original');
+    const created = {
+      planId,
+      scope: { kind: 'global' },
+      brief: { title: 'Replay', goal: 'Test', revision: 1 },
+      canvasIsolation: 'parallel',
+      branchAssist: 'propose',
+      joinAssist: 'propose',
+    } as const;
+    const empty = evolvePlan(initialPlanState, makePlanEnv(1, 1000, 'plan.created', created));
+    expect(empty.nodes).toEqual([]);
+    expect(empty.edges).toEqual([]);
+    expect(empty.brief).toEqual(created.brief);
+    const legacy = evolvePlan(
+      initialPlanState,
+      makePlanEnv(1, 1000, 'plan.created', { ...created, rootNodeId }),
+    );
+    expect(legacy.nodes).toMatchObject([{ kind: 'root', id: rootNodeId, title: 'Replay' }]);
+    const child = asPlanNodeId('child');
+    const handoff = makePlanEnv(2, 1100, 'plan.handoff_claimed', {
+      runId: asRunId('chat'),
+      title: 'Chat',
+      planNodeId: child,
+      edgeId: asPlanEdgeId('legacy-edge'),
+    });
+    expect(evolvePlan(legacy, handoff).edges).toMatchObject([
+      { from: rootNodeId, to: child, id: 'legacy-edge' },
+    ]);
+    expect(evolvePlan(empty, handoff).edges).toEqual([]);
+    expect(makeAssistantNodeRunId(planId, rootNodeId, rootNodeId)).toBe(
+      makeAssistantNodeRunId(planId, undefined, undefined),
+    );
+    expect(makeAssistantNodeRunId(planId, asPlanNodeId('child'), undefined)).not.toBe(
+      makeAssistantNodeRunId(planId, undefined, undefined),
+    );
+  });
   it('[PLAN-B19] selects the current body independently from the original full reply', () => {
     const fullContent = { sha256: 'a'.repeat(64), size: 10, mime: 'text/plain' };
     const ref = { ...fullContent, sha256: 'b'.repeat(64) };

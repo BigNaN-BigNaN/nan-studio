@@ -236,7 +236,7 @@ export function OverviewView() {
         return;
       }
       setPlanModalOpen(false);
-      openPlan(cid, { openRootChat: true });
+      openPlan(cid);
     } finally {
       setPlanSubmitting(false);
     }
@@ -319,7 +319,7 @@ export function OverviewView() {
       });
       setPromptText('');
       setAttachments([]);
-      openPlan(cid, { openRootChat: true });
+      openPlan(cid, { openAssistant: true });
     } finally {
       setBusy(false);
     }
@@ -735,7 +735,7 @@ export function OverviewView() {
             <div className="col" style={{ gap: 2 }}>
               <span className="section-title">新建规划</span>
               <span className="muted" style={{ fontSize: 12 }}>
-                创建后直接进入规划画布并自动打开 Root 助理对话
+                创建后直接进入空白规划画布
               </span>
             </div>
 

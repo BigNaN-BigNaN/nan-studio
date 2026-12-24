@@ -9,6 +9,7 @@ import {
   asRunId,
   asWorkId,
   asWorkspaceId,
+  type PlanNodeId,
 } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -147,6 +148,93 @@ describe('T3 E2E: gateway Run + fake engine, two-stage Lease diff, explicit Land
     client.dispose();
     await srv.kill();
   });
+
+  it('[PLAN-P10] [PLAN-C05] forks from an empty plan and uses the selected worktree commit and landing target', async () => {
+    const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+    sandboxes.push(sb);
+    const repo = await sb.createGitRepo('canvas-fork', { initialFiles: { 'baseline.txt': 'main' } });
+    const srv = sb.spawnServer();
+    const info = await waitForServer(sb.home);
+    const client = new RemoteStudioClient({
+      baseUrl: `http://${info.host}:${info.port}`,
+      token: info.token,
+    });
+    try {
+      const snap = await client.getConfigSnapshot();
+      if (!snap.ok) throw new Error(snap.error.message);
+      const workspaceId = asWorkspaceId('canvas_repo');
+      const planId = asPlanId('canvas_fork');
+      const config = await client.putConfig(
+        'workspaces',
+        'workspaces',
+        JSON.stringify({
+          schemaVersion: 1,
+          workspaces: [
+            {
+              id: workspaceId,
+              title: 'Canvas',
+              rootPath: repo,
+              isolation: 'worktree',
+              worktree: { baseDir: sb.worktreesDir, carry: 'none', defaultBaseBranch: 'main' },
+            },
+          ],
+        }),
+        snap.value.workspacesEtag,
+      );
+      expect(config.ok).toBe(true);
+      expect(
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'workspace', workspaceId },
+          defaultWorkspaceId: workspaceId,
+          title: 'Fork test',
+          goal: 'Verify branch origin',
+        }),
+      ).toMatchObject({ ok: true });
+      const readPlan = async () => {
+        const result = await client.getPlan(planId);
+        if (!result.ok) throw new Error(result.error.message);
+        return result.value;
+      };
+      expect(await readPlan()).toMatchObject({ nodes: [], edges: [] });
+      async function fork(branchName: string, baseBranch: string, parentNodeId?: PlanNodeId) {
+        const result = await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'branch_fork',
+          title: branchName,
+          branchName,
+          baseBranch,
+          ...(parentNodeId ? { parentNodeId } : {}),
+          draft: false,
+        });
+        if (!result.ok) throw new Error(result.error.message);
+        const readFork = async () => (await readPlan()).nodes.find((n) => n.title === branchName);
+        await expect
+          .poll(readFork, { timeout: 15000 })
+          .toMatchObject({ status: 'completed', baseBranch, targetBranch: baseBranch });
+        const node = await readFork();
+        if (node?.kind !== 'branch_fork' || !node.leaseId) throw new Error('Missing fork lease');
+        const lease = await client.getLease(node.leaseId);
+        if (!lease.ok || !lease.value.mount) throw new Error('Missing worktree');
+        expect(lease.value.targetBranch).toBe(baseBranch);
+        return { id: node.id, cwd: lease.value.mount.effectiveCwd };
+      }
+      const a = await fork('feature/a', 'main');
+      expect((await readPlan()).edges).toEqual([]);
+      writeFileSync(join(a.cwd, 'only-a.txt'), 'A');
+      expect((await sb.runGit(a.cwd, ['add', 'only-a.txt'])).code).toBe(0);
+      expect((await sb.runGit(a.cwd, ['commit', '-m', 'advance A'])).code).toBe(0);
+      const b = await fork('feature/b', 'feature/a', a.id);
+      expect((await readPlan()).edges).toMatchObject([{ from: a.id, to: b.id }]);
+      expect(readFileSync(join(b.cwd, 'only-a.txt'), 'utf8')).toBe('A');
+      expect(existsSync(join(repo, 'only-a.txt'))).toBe(false);
+    } finally {
+      client.dispose();
+      await srv.kill();
+    }
+  }, 45000);
 
   it('enforces tree branch inheritance, locks child Work targetBranch to Plan branch, allows unlocked target change, and performs ordinary merge + auto-cleanup', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });

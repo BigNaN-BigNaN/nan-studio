@@ -45,7 +45,6 @@ describe('planDecider resource lock nodes', () => {
   it('[PLAN-C06] supports lock_acquire/lock_release lifecycle, manual release, and plan.close cleanup', () => {
     const ctx = makeCtx();
     const base = createPlan(ctx);
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
 
     const added = step(
       base,
@@ -54,7 +53,6 @@ describe('planDecider resource lock nodes', () => {
         command: {
           type: 'plan.branch_add',
           planId: base.id,
-          parentNodeId: rootId,
           kind: 'lock_acquire',
           title: '申请 dev-47220',
           lockIds: ['dev-47220'],
@@ -118,7 +116,6 @@ describe('planDecider resource lock nodes', () => {
   it('[PLAN-C07] syncs implicit lockWaitBucket metadata on execution nodes', () => {
     const ctx = makeCtx();
     const base = createPlan(ctx);
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
 
     const added = step(
       base,
@@ -127,7 +124,6 @@ describe('planDecider resource lock nodes', () => {
         command: {
           type: 'plan.branch_add',
           planId: base.id,
-          parentNodeId: rootId,
           kind: 'run',
           title: '受锁保护对话',
           draft: false,

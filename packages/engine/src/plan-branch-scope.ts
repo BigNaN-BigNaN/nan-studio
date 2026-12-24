@@ -16,7 +16,7 @@ export interface ActiveBranchInfo {
   readonly effectiveCwd?: string;
 }
 
-function getActiveBranchFromLease(lease: LeaseState | undefined): ActiveBranchInfo | undefined {
+export function getActiveBranchFromLease(lease: LeaseState | undefined): ActiveBranchInfo | undefined {
   if (!lease || lease.lastSeq === 0 || lease.status === 'released') return undefined;
   const branchName = lease.branchName ?? lease.mount?.repos[0]?.branch;
   const targetBranch = lease.targetBranch ?? lease.mount?.repos[0]?.targetBranch;
@@ -28,6 +28,24 @@ function getActiveBranchFromLease(lease: LeaseState | undefined): ActiveBranchIn
     ...(targetBranch ? { targetBranch } : {}),
     ...(effectiveCwd ? { effectiveCwd } : {}),
   };
+}
+
+export function mountedPlanLeases(
+  plan: PlanState,
+  workspaceId: LeaseState['workspaceId'],
+  leases: ReadonlyMap<LeaseId, LeaseState>,
+) {
+  const mounted = new Map<LeaseId, LeaseState>();
+  for (const [id, lease] of leases) {
+    if (
+      lease.status === 'mounted' &&
+      lease.workspaceId === workspaceId &&
+      lease.owner.kind === 'plan' &&
+      lease.owner.planId === plan.id
+    )
+      mounted.set(id, lease);
+  }
+  return mounted;
 }
 
 function findActiveLeaseByBranchName(

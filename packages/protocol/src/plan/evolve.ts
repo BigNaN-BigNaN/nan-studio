@@ -1,5 +1,5 @@
 import { DEFAULT_WORK_EXECUTION_SETTINGS, type WorkExecutionSettings } from '../config/work-types.js';
-import { asPlanId, asPlanNodeId } from '../kernel/brand.js';
+import { asPlanId } from '../kernel/brand.js';
 import type { EventEnvelope } from '../kernel/envelope.js';
 import { assertNever } from '../kernel/result.js';
 import { initialActiveTiming, syncTimingActivity } from '../kernel/timing.js';
@@ -90,16 +90,18 @@ export function evolvePlan(
   switch (ev.type) {
     case 'plan.created': {
       const p = ev.payload;
-      const rootNode: PlanNode = {
-        id: p.rootNodeId,
-        kind: 'root',
-        title: p.brief.title,
-        goal: p.brief.goal,
-        draft: false,
-        status: 'running',
-        ...(p.defaultNodeId !== undefined ? { nodeId: p.defaultNodeId } : {}),
-        ...(p.defaultWorkspaceId !== undefined ? { workspaceId: p.defaultWorkspaceId } : {}),
-      };
+      const nodes: PlanNode[] = [];
+      if (p.rootNodeId)
+        nodes.push({
+          id: p.rootNodeId,
+          kind: 'root',
+          title: p.brief.title,
+          goal: p.brief.goal,
+          draft: false,
+          status: 'running',
+          ...(p.defaultNodeId !== undefined ? { nodeId: p.defaultNodeId } : {}),
+          ...(p.defaultWorkspaceId !== undefined ? { workspaceId: p.defaultWorkspaceId } : {}),
+        });
       const settings: WorkExecutionSettings = {
         ...DEFAULT_WORK_EXECUTION_SETTINGS,
         ...(p.settings ?? {}),
@@ -112,7 +114,7 @@ export function evolvePlan(
         scope: p.scope,
         brief: p.brief,
         status: 'active',
-        nodes: [rootNode],
+        nodes,
         edges: [],
         workTypeId: p.workTypeId ?? 'code-feature',
         settings,
@@ -431,7 +433,10 @@ export function evolvePlan(
         {
           ...state,
           nodes: [...nextNodes, p.newNode],
-          edges: [...state.edges.filter((e) => !prunedSet.has(e.from) && !prunedSet.has(e.to)), p.newEdge],
+          edges: [
+            ...state.edges.filter((e) => !prunedSet.has(e.from) && !prunedSet.has(e.to)),
+            ...(p.newEdge ? [p.newEdge] : []),
+          ],
           waits: nextWaits,
           timeline: [
             ...state.timeline,
@@ -1139,7 +1144,6 @@ export function evolvePlan(
           ? [...state.workIds, p.draftWorkId]
           : state.workIds;
       const root = state.nodes.find((n) => n.kind === 'root');
-      const rootId = root?.id ?? asPlanNodeId('root');
       const node: PlanNode = {
         id: p.planNodeId,
         kind: 'work',
@@ -1151,17 +1155,20 @@ export function evolvePlan(
         ...(p.nodeId !== undefined ? { nodeId: p.nodeId } : {}),
         ...(p.workspaceId !== undefined ? { workspaceId: p.workspaceId } : {}),
       };
-      const edge: PlanEdge = {
-        id: p.edgeId,
-        from: rootId,
-        to: p.planNodeId,
-        kind: 'branch',
-        draft: false,
-      };
+      const edge: PlanEdge | undefined =
+        root && p.edgeId
+          ? {
+              id: p.edgeId,
+              from: root.id,
+              to: p.planNodeId,
+              kind: 'branch',
+              draft: false,
+            }
+          : undefined;
       return {
         ...state,
         nodes: [...state.nodes, node],
-        edges: [...state.edges, edge],
+        edges: edge ? [...state.edges, edge] : state.edges,
         workIds: nextWorkIds,
         pendingHandoffs: [
           ...state.pendingHandoffs,

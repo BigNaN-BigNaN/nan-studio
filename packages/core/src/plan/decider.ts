@@ -604,7 +604,7 @@ function isAncestor(state: PlanState, maybeAncestorId: PlanNodeId, nodeId: PlanN
   return false;
 }
 
-function findParentNodeId(state: PlanState, nodeId: PlanNodeId): PlanNodeId {
+function findParentNodeId(state: PlanState, nodeId: PlanNodeId): PlanNodeId | undefined {
   const incoming = state.edges.find(
     (e) =>
       e.to === nodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land' || e.kind === 'sys'),
@@ -612,7 +612,7 @@ function findParentNodeId(state: PlanState, nodeId: PlanNodeId): PlanNodeId {
   if (incoming && state.nodes.some((n) => n.id === incoming.from)) {
     return incoming.from;
   }
-  return state.nodes.find((n) => n.kind === 'root')?.id ?? nodeId;
+  return undefined;
 }
 
 function buildDetachJoinEvents(
@@ -810,7 +810,6 @@ function buildForkAlternativeEvents(
     opts.kind ?? (target.kind === 'wait' ? 'wait' : target.kind === 'run' ? 'run' : 'work');
   const isDraft = opts.draft ?? true;
   const cnId = ctx.newId('plan_node');
-  const ceId = ctx.newId('plan_edge');
   const newTitle = opts.title?.trim() || `${target.title} (备选)`;
   const newGoal = opts.goal ?? target.goal;
   const nodeId = target.nodeId ?? state.defaultNodeId;
@@ -871,13 +870,15 @@ function buildForkAlternativeEvents(
     };
   }
 
-  const newEdge: PlanEdge = {
-    id: ceId,
-    from: parentId,
-    to: cnId,
-    kind: newKind === 'wait' ? 'wait' : 'branch',
-    draft: isDraft,
-  };
+  const newEdge: PlanEdge | undefined = parentId
+    ? {
+        id: ctx.newId('plan_edge'),
+        from: parentId,
+        to: cnId,
+        kind: newKind === 'wait' ? 'wait' : 'branch',
+        draft: isDraft,
+      }
+    : undefined;
 
   const markSuperseded = opts.cancelOriginal ?? target.status !== 'completed';
   const prunedDrafts = markSuperseded ? [...collectDraftDescendants(state, target.id)] : [];
@@ -914,7 +915,7 @@ function buildForkAlternativeEvents(
           ...(target.nodeId !== undefined ? { originalNodeRemoteId: target.nodeId } : {}),
           ...(prunedDrafts.length > 0 ? { prunedDraftIds: prunedDrafts } : {}),
           newNode,
-          newEdge,
+          ...(newEdge ? { newEdge } : {}),
           by: opts.by,
         },
       },
@@ -1326,7 +1327,6 @@ export const planDecider: Decider<
           return err(makeError('INVALID_STATE_TRANSITION', `Plan "${state.id}" already exists`));
         }
         const planId = cmd.planId ?? ctx.newId('plan');
-        const rootNodeId = ctx.newId('plan_node');
         const workTypeId = cmd.workTypeId ?? 'code-feature';
         const settings = mergeWorkExecutionSettings(DEFAULT_WORK_EXECUTION_SETTINGS, cmd.settings, {
           ...(cmd.canvasIsolation !== undefined ? { isolation: cmd.canvasIsolation } : {}),
@@ -1348,7 +1348,6 @@ export const planDecider: Decider<
                   ...(cmd.constraints !== undefined ? { constraints: cmd.constraints } : {}),
                   revision: 1,
                 },
-                rootNodeId,
                 workTypeId,
                 settings,
                 canvasIsolation: settings.isolation,
@@ -1369,9 +1368,7 @@ export const planDecider: Decider<
 
       if (cmd.type === 'plan.claim_handoff' && state.lastSeq === 0) {
         const planId = cmd.planId ?? ctx.newId('plan');
-        const rootNodeId = ctx.newId('plan_node');
         const handoffNodeId = ctx.newId('plan_node');
-        const edgeId = ctx.newId('plan_edge');
         const wsId = cmd.workspaceId;
         const created = makeEnv(
           planId,
@@ -1386,7 +1383,6 @@ export const planDecider: Decider<
                 goal: cmd.goal ?? 'Continue from chat handoff',
                 revision: 1,
               },
-              rootNodeId,
               canvasIsolation: 'parallel',
               ...(cmd.nodeId !== undefined ? { defaultNodeId: cmd.nodeId } : {}),
               ...(wsId !== undefined ? { defaultWorkspaceId: wsId } : {}),
@@ -1405,7 +1401,6 @@ export const planDecider: Decider<
               runId: cmd.runId,
               ...(cmd.draftWorkId !== undefined ? { draftWorkId: cmd.draftWorkId } : {}),
               planNodeId: handoffNodeId,
-              edgeId,
               title: cmd.title ?? 'Handoff Branch',
               ...(cmd.nodeId !== undefined ? { nodeId: cmd.nodeId } : {}),
               ...(wsId !== undefined ? { workspaceId: wsId } : {}),
@@ -1457,7 +1452,7 @@ export const planDecider: Decider<
       switch (cmd.type) {
         case 'plan.claim_handoff': {
           const planNodeId = ctx.newId('plan_node');
-          const edgeId = ctx.newId('plan_edge');
+          const root = state.nodes.find((node) => node.kind === 'root');
           return ok([
             makeEnv(
               state.id,
@@ -1468,7 +1463,7 @@ export const planDecider: Decider<
                   runId: cmd.runId,
                   ...(cmd.draftWorkId !== undefined ? { draftWorkId: cmd.draftWorkId } : {}),
                   planNodeId,
-                  edgeId,
+                  ...(root ? { edgeId: ctx.newId('plan_edge') } : {}),
                   title: cmd.title ?? 'Handoff Branch',
                   ...(cmd.nodeId !== undefined
                     ? { nodeId: cmd.nodeId }
@@ -1495,11 +1490,14 @@ export const planDecider: Decider<
             return err(makeError('FORBIDDEN', 'Assistant branchAssist is off'));
           }
           const root = state.nodes.find((n) => n.kind === 'root');
+          const parentId = cmd.parentNodeId ?? root?.id;
           const parentIds: PlanNodeId[] = cmd.detached
             ? []
             : cmd.parentNodeIds && cmd.parentNodeIds.length > 0
               ? [...new Set(cmd.parentNodeIds)]
-              : [cmd.parentNodeId ?? (root?.id as PlanNodeId)].filter(Boolean);
+              : parentId !== undefined
+                ? [parentId]
+                : [];
           for (const pid of parentIds) {
             if (!state.nodes.some((n) => n.id === pid)) {
               return err(makeError('PLAN_NODE_NOT_FOUND', `Parent plan node "${pid}" not found`));

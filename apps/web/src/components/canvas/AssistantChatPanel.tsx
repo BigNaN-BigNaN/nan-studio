@@ -116,10 +116,8 @@ export function AssistantChatPanel({
   }
 
   useEffect(() => {
-    if (anchorNode?.id) {
-      inputRef.current?.focus();
-    }
-  }, [anchorNode?.id]);
+    inputRef.current?.focus();
+  }, []);
 
   const scopedTimeline = activePlan.timeline.filter((entry) => {
     if (entry.kind !== 'note') return !isScopedSubNode;
@@ -290,9 +288,7 @@ export function AssistantChatPanel({
   const anchorProgress = anchorNode
     ? (activePlan.plannerProgressByAnchor?.[anchorNode.id] ??
       (anchorNode.kind === 'planner' ? anchorNode.plannerProgress : undefined))
-    : rootNodeId
-      ? activePlan.plannerProgressByAnchor?.[rootNodeId]
-      : undefined;
+    : activePlan.plannerProgressByAnchor?.[rootNodeId ?? 'root'];
 
   const handleConfirmBatch = async (input: {
     readonly batchId: MaterialBatchId;
@@ -392,9 +388,11 @@ export function AssistantChatPanel({
               <div className="col" style={{ gap: 4 }}>
                 <span>
                   <span className="pill mono" style={{ marginRight: 6 }}>
-                    {entry.by}
+                    {entry.by === 'human' ? '我' : '助理'}
                   </span>
-                  {entry.text}
+                  {entry.text === `Plan created: ${activePlan.brief.title}`
+                    ? `已创建规划「${activePlan.brief.title}」`
+                    : entry.text}
                 </span>
                 {entry.images && entry.images.length > 0 && (
                   <div className="ns-conv-user-images">

@@ -214,8 +214,8 @@ export interface StudioContextValue {
   readonly activeLeaseId: LeaseId | null;
   readonly activePlan: PlanState | null;
   readonly activeWork: WorkState | null;
-  readonly pendingRootChatPlanId: PlanId | null;
-  readonly consumePendingRootChatPlanId: () => void;
+  readonly pendingAssistantPlanId: PlanId | null;
+  readonly consumePendingAssistantPlanId: () => void;
   readonly activeTask: ActiveTaskSelection;
   readonly fromPlanId: PlanId | null;
   readonly settingsSubTab: SettingsSubTab;
@@ -234,7 +234,7 @@ export interface StudioContextValue {
   selectWorkspace(workspaceId: WorkspaceId | null): Promise<boolean>;
   selectRun(runId: RunId | null): void;
   openTask(task: ActiveTaskSelection): void;
-  openPlan(planId: PlanId, opts?: { readonly openRootChat?: boolean }): void;
+  openPlan(planId: PlanId, opts?: { readonly openAssistant?: boolean }): void;
   openWork(workId: WorkId, opts?: { readonly fromPlanId?: PlanId | null }): void;
   openChatRun(runId?: RunId | null): void;
   selectPlan(planId: PlanId | null): void;
@@ -316,7 +316,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [activeLeaseId, setActiveLeaseId] = useState<LeaseId | null>(null);
   const [activePlan, setActivePlan] = useState<PlanState | null>(null);
   const [activeWork, setActiveWork] = useState<WorkState | null>(null);
-  const [pendingRootChatPlanId, setPendingRootChatPlanId] = useState<PlanId | null>(null);
+  const [pendingAssistantPlanId, setPendingAssistantPlanId] = useState<PlanId | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => getSystemPrefersDark());
   const worksFetchSeqRef = useRef(0);
   const runsFetchSeqRef = useRef(0);
@@ -332,8 +332,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const refreshQueuedRef = useRef(false);
 
-  const consumePendingRootChatPlanId = useCallback(() => {
-    setPendingRootChatPlanId(null);
+  const consumePendingAssistantPlanId = useCallback(() => {
+    setPendingAssistantPlanId(null);
   }, []);
 
   const openTask = useCallback((task: ActiveTaskSelection) => {
@@ -355,9 +355,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   }, []);
 
   const openPlan = useCallback(
-    (planId: PlanId, opts?: { readonly openRootChat?: boolean }) => {
-      if (opts?.openRootChat) {
-        setPendingRootChatPlanId(planId);
+    (planId: PlanId, opts?: { readonly openAssistant?: boolean }) => {
+      if (opts?.openAssistant) {
+        setPendingAssistantPlanId(planId);
       }
       openTask({ kind: 'plan', id: planId });
     },
@@ -1092,8 +1092,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         activeLeaseId,
         activePlan,
         activeWork,
-        pendingRootChatPlanId,
-        consumePendingRootChatPlanId,
+        pendingAssistantPlanId,
+        consumePendingAssistantPlanId,
         activeTask,
         fromPlanId,
         settingsSubTab,

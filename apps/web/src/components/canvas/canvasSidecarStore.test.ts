@@ -11,6 +11,7 @@ import {
   type TurnId,
 } from '@nan-studio/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { createAnnotationRegion } from './canvasAnnotationModel.js';
 import { eraseInkStrokes } from './canvasInkModel.js';
 import {
   addMaterialInSidecar,
@@ -20,6 +21,7 @@ import {
   formatMaterialDisplayTitle,
   formatMaterialSnapshotSummary,
   getMaterialKindLabel,
+  hasSidecarContent,
   loadPlanCanvasSidecarFromServer,
   mergeSidecarStatesOnConflict,
   type PlanCanvasSidecarClient,
@@ -49,6 +51,25 @@ function makeTurnDraft(title = '方案结论'): ExtractedMaterialDraft {
 }
 
 describe('canvasSidecarStore', () => {
+  it('[PLAN-B23] keeps the guide hidden for annotations or ink until the final item is cleared', () => {
+    const empty = createEmptyCanvasSidecar();
+    expect(hasSidecarContent(empty)).toBe(false);
+    const region = createAnnotationRegion({ id: 'area', x: 0, y: 0 });
+    expect(hasSidecarContent({ ...empty, annotations: [region] })).toBe(true);
+    const ink = addStrokeInSidecar(empty, {
+      id: 'mark',
+      ownerType: 'global',
+      ownerId: null,
+      color: '#f85149',
+      points: [
+        [12, 16],
+        [22, 27],
+      ],
+    });
+    expect(hasSidecarContent(ink)).toBe(true);
+    expect(hasSidecarContent(deleteSidecarItems(ink, ['mark']))).toBe(false);
+  });
+
   it('adds, renames, and deletes pinned materials and ink strokes without area dependencies', () => {
     let s = createEmptyCanvasSidecar();
     s = addMaterialInSidecar(s, { id: 'm1', x: 40, y: 40, draft: makeTurnDraft() });

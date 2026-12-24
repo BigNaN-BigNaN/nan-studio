@@ -50,10 +50,63 @@ function createBasePlan(ctx: DecideContext): PlanState {
 }
 
 describe('planDecider Canvas v2 interactions', () => {
-  it('[PLAN-C01] creates kind:run chat node, emits spawn_run, syncs turns/summary, and cascades downstream', () => {
+  it('[PLAN-P01] [PLAN-P10] creates empty plans, claims handoffs and replaces independent starts without dangling edges', () => {
+    const ctx = makeCtx();
+    const empty = createBasePlan(ctx);
+    expect(empty.lastSeq).toBe(1);
+    expect(empty.nodes).toEqual([]);
+    expect(empty.edges).toEqual([]);
+    const invalid = planDecider.decide(
+      empty,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: empty.id,
+          parentNodeId: asPlanNodeId('missing'),
+          kind: 'work',
+          title: 'Orphan',
+        },
+      },
+      ctx,
+    );
+    expect(invalid).toMatchObject({ ok: false, error: { code: 'PLAN_NODE_NOT_FOUND' } });
+    const claim = { type: 'plan.claim_handoff', runId: asRunId('chat'), planId: empty.id } as const;
+    for (const state of [planDecider.initial, empty]) {
+      const claimed = step(state, { source: 'command', command: claim }, ctx);
+      expect(claimed.state.nodes.map((n) => n.kind)).toEqual(['work']);
+      expect(claimed.state.edges).toEqual([]);
+      expect(claimed.events.at(-1)?.payload).not.toHaveProperty('edgeId');
+    }
+    const work = step(
+      empty,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_add', planId: empty.id, kind: 'work', title: 'A', draft: true },
+      },
+      ctx,
+    ).state;
+    const fork = step(
+      work,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_fork_alternative',
+          planId: empty.id,
+          targetNodeId: work.nodes[0]!.id,
+          title: 'B',
+        },
+      },
+      ctx,
+    );
+    expect(fork.state.nodes.some((n) => n.title === 'B')).toBe(true);
+    expect(fork.state.edges).toEqual([]);
+    expect(fork.events.find((e) => e.type === 'plan.branch_forked')?.payload).not.toHaveProperty('newEdge');
+  });
+
+  it('[PLAN-P10] [PLAN-C01] creates kind:run chat node, emits spawn_run, syncs turns/summary, and cascades downstream', () => {
     const ctx = makeCtx();
     const base = createBasePlan(ctx);
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
     const sampleImg: Attachment = {
       blob: { sha256: 'abc123', size: 12, mime: 'image/png' },
       name: 'ui.png',
@@ -66,7 +119,6 @@ describe('planDecider Canvas v2 interactions', () => {
         command: {
           type: 'plan.branch_add',
           planId: base.id,
-          parentNodeId: rootId,
           kind: 'run',
           title: '实现登录',
           goal: '参考附件实现登录',
@@ -140,7 +192,6 @@ describe('planDecider Canvas v2 interactions', () => {
   it('[PLAN-C02] creates compact planner node and forces planner.proposed children to draft even with autoRun', () => {
     const ctx = makeCtx();
     const base = createBasePlan(ctx);
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
 
     const addPlanner = step(
       { ...base, branchAssist: 'auto', joinAssist: 'auto' },
@@ -149,7 +200,6 @@ describe('planDecider Canvas v2 interactions', () => {
         command: {
           type: 'plan.branch_add',
           planId: base.id,
-          parentNodeId: rootId,
           kind: 'planner',
           title: '规划任务',
           goal: '拆解后续开发任务',
@@ -285,8 +335,16 @@ describe('planDecider Canvas v2 interactions', () => {
 
   it('[PLAN-C03] supports detached rootless nodes and persists sourceRefs', () => {
     const ctx = makeCtx();
-    const base = createBasePlan(ctx);
-    const rootId = base.nodes.find((n) => n.kind === 'root')!.id;
+    const empty = createBasePlan(ctx);
+    const base = step(
+      empty,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_add', planId: empty.id, kind: 'work', title: 'Source', draft: true },
+      },
+      ctx,
+    ).state;
+    const sourceId = base.nodes[0]!.id;
 
     const addDetached = step(
       base,
@@ -300,7 +358,7 @@ describe('planDecider Canvas v2 interactions', () => {
           title: '独立汇总节点',
           goal: '汇总多节点与素材',
           agentId: asAgentId('developer'),
-          sourceRefs: { nodeIds: [rootId], materialIds: ['mat_1'] },
+          sourceRefs: { nodeIds: [sourceId], materialIds: ['mat_1'] },
           draft: false,
         },
       },
@@ -308,7 +366,7 @@ describe('planDecider Canvas v2 interactions', () => {
     );
     const detached = addDetached.state.nodes.find((n) => n.kind === 'run')!;
     expect(detached.status).toBe('pending');
-    expect(detached.sourceRefs).toEqual({ nodeIds: [rootId], materialIds: ['mat_1'] });
+    expect(detached.sourceRefs).toEqual({ nodeIds: [sourceId], materialIds: ['mat_1'] });
     expect(addDetached.state.edges.filter((e) => e.to === detached.id)).toHaveLength(0);
     expect(addDetached.effects).toEqual([
       expect.objectContaining({
@@ -321,7 +379,6 @@ describe('planDecider Canvas v2 interactions', () => {
   it('[PLAN-C04] allows multi-parent pin connections via plan.edge_add, rejects self-loops/cycles, and removes edges', () => {
     const ctx = makeCtx();
     let s = createBasePlan(ctx);
-    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
 
     const addA = step(
       s,
@@ -330,7 +387,6 @@ describe('planDecider Canvas v2 interactions', () => {
         command: {
           type: 'plan.branch_add',
           planId: s.id,
-          parentNodeId: rootId,
           kind: 'run',
           title: 'A',
           draft: true,
@@ -348,7 +404,6 @@ describe('planDecider Canvas v2 interactions', () => {
         command: {
           type: 'plan.branch_add',
           planId: s.id,
-          parentNodeId: rootId,
           kind: 'run',
           title: 'B',
           draft: true,
@@ -430,7 +485,6 @@ describe('planDecider Canvas v2 interactions', () => {
   it('[PLAN-C05] handles branch_fork and branch_merge approval vs direct sub-branch merge', () => {
     const ctx = makeCtx();
     let s = createBasePlan(ctx);
-    const rootId = s.nodes.find((n) => n.kind === 'root')!.id;
 
     const addFork = step(
       s,
@@ -439,7 +493,6 @@ describe('planDecider Canvas v2 interactions', () => {
         command: {
           type: 'plan.branch_add',
           planId: s.id,
-          parentNodeId: rootId,
           kind: 'branch_fork',
           title: '拉出 feat/a',
           branchName: 'feat/a',
