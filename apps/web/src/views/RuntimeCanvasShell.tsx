@@ -2758,10 +2758,10 @@ export function RuntimeCanvasShell() {
               workLoadErrorsById={workLoadErrorsById}
               flows={canvasConfig?.flows ?? []}
               agents={canvasConfig?.agents ?? []}
+              suspended={convModalState.open && convModalState.planNodeId === planFlowModalNode?.id}
               branchByWorkId={branchByWorkId}
               onClose={() => setPlanFlowModalState({ kind: 'closed' })}
               onOpenStepChat={(planNodeId, workId, nodeId) => {
-                setPlanFlowModalState({ kind: 'closed' });
                 openWorkNodeModal(planNodeId, workId, nodeId, 'conversation');
               }}
               onOpenGateApproval={(planNodeId, workId, nodeId) => {

@@ -304,6 +304,7 @@ export interface StudioClient {
     listener: (event: AnyEnvelope) => void,
   ): Unsubscribe;
   subscribeWorks(listener: (change: WorkSummaryChange) => void): Unsubscribe;
+  /** Subscribe starting at the given frame offset, inclusive. Start at zero to replay the whole turn. */
   subscribeStream(
     turnId: TurnId,
     opts: { readonly fromOffset: number },

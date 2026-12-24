@@ -94,7 +94,8 @@ export class StreamHub {
       this.subscribers.set(turnId, subs);
     }
 
-    let maxSent = fromOffset;
+    const afterOffset = fromOffset - 1;
+    let maxSent = afterOffset;
     let active = true;
     const buffer: StreamFrame[] = [];
     let backfilled = false;
@@ -114,7 +115,7 @@ export class StreamHub {
 
     subs.add(wrapped);
 
-    void this.store.read(turnId, fromOffset).then((hist) => {
+    void this.store.read(turnId, afterOffset).then((hist) => {
       if (!active) return;
       const initial = hist.filter((f) => f.offset > maxSent);
       if (initial.length > 0) {

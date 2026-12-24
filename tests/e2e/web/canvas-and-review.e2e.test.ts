@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type { PlanCanvasSidecarState, ServerInfo } from '@nan-studio/protocol';
@@ -620,11 +620,22 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         await cmViewFlow.click();
         await flowModal.waitFor({ state: 'visible' });
         await step.waitFor({ state: 'visible' });
-        await step.dblclick({ timeout: 5000 });
+        // [PLAN-B22] A step opens on single click and returns to the same manually zoomed viewport.
+        await assertNoOverlappingBoxes(page, '[data-subflow-node-id]');
+        await step.getByTestId('canvas-node-second-line').waitFor({ state: 'visible' });
+        const viewport = flowModal.locator('.react-flow__viewport');
+        await flowModal.getByRole('button', { name: '放大' }).click();
+        await page.waitForTimeout(220);
+        const transform = await viewport.evaluate((element) => getComputedStyle(element).transform);
+        await step.click({ timeout: 5000 });
         await flowModal.waitFor({ state: 'hidden' });
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
         await page.keyboard.press('Escape');
         await page.getByTestId('node-conversation-modal').waitFor({ state: 'hidden' });
+        await flowModal.waitFor({ state: 'visible' });
+        expect(await viewport.evaluate((element) => getComputedStyle(element).transform)).toBe(transform);
+        await page.keyboard.press('Escape');
+        await flowModal.waitFor({ state: 'hidden' });
 
         // Stage step right-click -> "查看步骤对话" & "切出素材"
         await toggle.click();
@@ -2268,3 +2279,153 @@ it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges
     client.dispose();
   }
 }, 25000);
+
+it('[PLAN-B22] shows the blueprint alias and replays a running step when opening its conversation', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const fixture = sb.createPlainDir('flow-stream', {
+    'node_modules/stream.mjs': `
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { fileURLToPath } from 'node:url';
+      if (process.argv.includes('--version')) {
+        console.log('agy 1.2.0');
+      } else if (process.argv.includes('models')) {
+        console.log('gemini-2.5-pro');
+      } else {
+        const marker = (name) => fileURLToPath(new URL('../' + name, import.meta.url));
+        const waitFor = async (name) => {
+          while (!existsSync(marker(name))) await new Promise((resolve) => setTimeout(resolve, 25));
+        };
+        const emit = (text) => console.log(JSON.stringify({
+          type: 'assistant',
+          timestamp_ms: Date.now(),
+          message: { content: [{ type: 'text', text }] },
+        }));
+        emit('第一条阶段输出。');
+        writeFileSync(marker('first-emitted'), '');
+        await waitFor('second');
+        emit('第二条阶段输出。');
+        await waitFor('third');
+        emit('第三条阶段输出。');
+        await waitFor('finish');
+        console.log(JSON.stringify({ type: 'result', subtype: 'success', result: '验收完成' }));
+      }
+    `,
+    'agy.cmd': '@echo off\nnode "%~dp0node_modules/stream.mjs" %*\n',
+    agy: '#!/bin/sh\nexec node "$(dirname "$0")/node_modules/stream.mjs" "$@"\n',
+  });
+  const engineBin = join(fixture, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+  if (process.platform !== 'win32') chmodSync(engineBin, 0o755);
+  const repoDir = await sb.createGitRepo('flow-stream-repo');
+  sb.spawnServer({ env: { NAN_AGY_BIN: engineBin } });
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    const config = await client.getConfigSnapshot();
+    if (!config.ok) throw new Error(config.error.message);
+    const workspaceId = asWorkspaceId('ws-stream');
+    expect(
+      await client.putConfig(
+        'workspaces',
+        'workspaces',
+        JSON.stringify({
+          schemaVersion: 1,
+          workspaces: [{ id: workspaceId, title: '回放验收', rootPath: repoDir, isolation: 'none' }],
+        }),
+        config.value.workspacesEtag,
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      await client.putConfig(
+        'agents',
+        'stream-agent',
+        '---\nschemaVersion: 1\nname: 回放验收员\nengine: agy\n---\n验收。\n',
+        '*',
+      ),
+    ).toMatchObject({ ok: true });
+
+    const planId = asPlanId('plan-stream-replay');
+    expect(
+      await client.dispatch({
+        type: 'plan.create',
+        planId,
+        title: '步骤回放验收',
+        goal: '核对实时输出',
+        scope: { kind: 'workspace', workspaceId },
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'work',
+        title: '核对轮次回放',
+        inlineFlow: {
+          id: 'stream-replay',
+          profile: 'lite',
+          schemaVersion: 1,
+          name: '核对轮次回放',
+          nodes: [
+            { id: 's', kind: 'start', name: '开始' },
+            {
+              id: 'step',
+              kind: 'task',
+              name: '回放实时输出',
+              executor: {
+                kind: 'agent',
+                agentRef: asAgentRef('stream-agent'),
+                prompt: { template: '输出验收记录' },
+              },
+            },
+            { id: 'e', kind: 'end', name: '结束' },
+          ],
+          edges: [
+            { from: 's', to: 'step' },
+            { from: 'step', to: 'e' },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: true });
+    const plan = await client.getPlan(planId);
+    const work = plan.ok && plan.value.nodes.find((node) => node.kind === 'work');
+    if (!work) throw new Error('未创建验收步骤');
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const openFlow = page.getByTestId(`view-flow-${work.id}`);
+    const modal = page.getByTestId('plan-flow-modal');
+    const step = modal.getByTestId('plan-flow-modal-node-step');
+    await openFlow.click();
+    await step.getByText('回放验收员', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+
+    expect(
+      await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [work.id] }),
+    ).toMatchObject({ ok: true });
+    await expect.poll(() => existsSync(join(fixture, 'first-emitted')), { timeout: 8000 }).toBe(true);
+    await openFlow.click();
+    await step.getByText('第一条阶段输出。', { exact: true }).waitFor();
+    writeFileSync(join(fixture, 'second'), '');
+    await step.getByText('第一条阶段输出。第二条阶段输出。', { exact: true }).waitFor();
+
+    await step.getByRole('button', { name: '回放实时输出' }).click();
+    expect(
+      await page
+        .getByTestId('plan-flow-modal-backdrop')
+        .evaluate((element) => getComputedStyle(element).opacity),
+    ).toBe('0');
+    const transcript = page.getByTestId('node-conversation-modal').getByTestId('chat-messages');
+    await transcript.getByText('第一条阶段输出。第二条阶段输出。', { exact: true }).waitFor();
+    writeFileSync(join(fixture, 'third'), '');
+    await transcript.getByText('第一条阶段输出。第二条阶段输出。第三条阶段输出。', { exact: true }).waitFor();
+    const shotDir = join(process.cwd(), '.ns', 'ux-shots', 'plan-flow-review-3103');
+    mkdirSync(shotDir, { recursive: true });
+    await page.screenshot({ path: join(shotDir, 'step-replay-wide-light.png') });
+    await page.keyboard.press('Escape');
+    await step.getByText('第一条阶段输出。第二条阶段输出。第三条阶段输出。', { exact: true }).waitFor();
+  } finally {
+    writeFileSync(join(fixture, 'finish'), '');
+    client.dispose();
+    await page.close();
+  }
+}, 35000);

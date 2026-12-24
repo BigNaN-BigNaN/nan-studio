@@ -304,7 +304,7 @@ describe('StudioEngine (T1)', () => {
       replayed.push(...frames),
     );
     await flushMicrotasks();
-    expect(replayed.map((f) => f.data)).toEqual(['line 2']);
+    expect(replayed.map((f) => f.data)).toEqual(['line 1', 'line 2']);
 
     unsub();
     unsubStream();
@@ -2806,7 +2806,7 @@ describe('StudioEngine (T1)', () => {
     expect(capturedSessions[2]).toEqual({ mode: 'new' });
   });
 
-  it('tracks Run/Work/Plan activeDurationMs excluding permission/pause waits and preserves stats across recoverAll()', async () => {
+  it('[WORK-W06] tracks stage runtime details and active duration across permission waits and recovery', async () => {
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
     const blobStore = new InMemoryBlobStore();
@@ -2835,8 +2835,9 @@ describe('StudioEngine (T1)', () => {
           },
         };
       },
-      async runTurn(req, _signal, _sink, hooks) {
+      async runTurn(req, _signal, sink, hooks) {
         if (req.prompt.includes('work-node')) {
+          sink.write('text', 'work in progress');
           clock.advance(2000);
           const permPromise = hooks.requestPermission?.({
             requestId: asRequestId('perm_w1'),
@@ -3045,6 +3046,37 @@ describe('StudioEngine (T1)', () => {
 
     clock.advance(25_000);
 
+    const pausedWork = await engine1.client.getWork(workId);
+    const pausedNode = pausedWork.ok
+      ? Object.values(pausedWork.value.nodes).find(
+          (node) => node.status === 'running' && node.awaitingPermission,
+        )
+      : undefined;
+    expect(pausedNode).toMatchObject({
+      status: 'running',
+      turnId: permItem?.turnId,
+      runId: permItem?.runId,
+      runtime: {
+        model: 'gpt-5.4',
+        timing: { accumulatedActiveMs: 2000, activeSegmentStartedAtMs: null },
+      },
+    });
+    expect(pausedNode?.runtime?.usage).toBeUndefined();
+    expect(pausedWork.ok && pausedWork.value.definitions.agents['codex_dev']?.name).toBe('Codex Dev');
+    expect(pausedNode?.status).toBe('running');
+    if (pausedNode?.status === 'running') {
+      const frames: StreamFrame[] = [];
+      await engine1.host.streamHub.flush(pausedNode.turnId);
+      const unsubscribe = engine1.client.subscribeStream(pausedNode.turnId, { fromOffset: 0 }, (batch) =>
+        frames.push(...batch),
+      );
+      try {
+        await expect.poll(() => frames).toMatchObject([{ kind: 'text', data: 'work in progress' }]);
+      } finally {
+        unsubscribe();
+      }
+    }
+
     if (permItem?.kind === 'permission') {
       await engine1.client.dispatch({
         type: 'permission.decide',
@@ -3086,6 +3118,17 @@ describe('StudioEngine (T1)', () => {
     clock.advance(60_000);
     const engine2 = makeEngine();
     await engine2.host.recoverAll();
+
+    const recoveredWork = await engine2.client.getWork(workId);
+    expect(recoveredWork.ok && recoveredWork.value.nodes[pausedNode!.id]).toMatchObject({
+      status: 'completed',
+      output: { summary: 'work done' },
+      runtime: {
+        model: 'gpt-5.4',
+        timing: { accumulatedActiveMs: 5000, activeSegmentStartedAtMs: null },
+        usage: { totalTokens: 200 },
+      },
+    });
 
     const recoveredPlans = await engine2.client.listPlans();
     const recoveredPlanSum = recoveredPlans.ok

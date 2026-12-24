@@ -10855,6 +10855,31 @@ button.canvas-panel-resize {
   min-width: 0;
   font-size: 12px;
 }
+.plan-subflow-node.kind-task {
+  gap: 6px;
+  padding: 9px 12px;
+}
+.plan-subflow-node.kind-task .lf-node-title {
+  flex: 1;
+}
+.plan-subflow-node .lf-node-head .plan-flow-step-title {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.plan-flow-step-preview {
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .plan-subflow-node small {
   flex-shrink: 0;
   font-size: 10px;

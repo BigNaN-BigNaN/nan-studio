@@ -7,6 +7,7 @@ import type {
   FederatedNodeSummaryDto,
   FederatedSummaryEnvelope,
   PlanCanvasSidecarState,
+  StreamFrame,
 } from '@nan-studio/protocol';
 import {
   ASSISTANT_AGENT_ID,
@@ -63,6 +64,75 @@ afterEach(async () => {
 });
 
 describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
+  it('[WORK-W06] replays frame zero and independently catches up listeners over WebSocket', async () => {
+    const started = await startStudioServer({
+      homeDir: makeTempHome('nan-srv-turn-stream-'),
+      channel: 'test',
+      port: 0,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    handles.push(started.value);
+    const { engine, baseUrl, info } = started.value;
+    const sockets: WebSocket[] = [];
+    const client = new RemoteStudioClient({
+      baseUrl,
+      token: info.token,
+      wsFactory: (url, protocols) => {
+        const socket = new WebSocket(url, protocols);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const turn = asTurnId('turn_replay');
+    const liveTurn = asTurnId('turn_live');
+    const stream = engine.host.streamHub;
+    const sink = stream.createSink(turn);
+    const card: StreamFrame[] = [];
+    const detail: StreamFrame[] = [];
+    const live: StreamFrame[] = [];
+    const poll = (frames: StreamFrame[]) => expect.poll(() => frames.map((frame) => frame.data));
+    try {
+      sink.write('text', 'first');
+      await stream.flush(turn);
+      const closeCard = client.subscribeStream(turn, { fromOffset: 0 }, (batch) => card.push(...batch));
+      await poll(card).toEqual(['first']);
+
+      sink.write('text', 'second');
+      await stream.flush(turn);
+      await poll(card).toEqual(['first', 'second']);
+      client.subscribeStream(turn, { fromOffset: 0 }, (batch) => detail.push(...batch));
+      await poll(detail).toEqual(['first', 'second']);
+      closeCard();
+
+      client.subscribeStream(liveTurn, { fromOffset: 0 }, (batch) => live.push(...batch));
+      const socket = sockets[0]!;
+      // The pong confirms the server has processed the live subscription before the first write.
+      await new Promise<void>((resolve) => {
+        const onMessage = (event: MessageEvent) => {
+          if (JSON.parse(String(event.data)).t !== 'pong') return;
+          socket.removeEventListener('message', onMessage);
+          resolve();
+        };
+        socket.addEventListener('message', onMessage);
+        socket.send(JSON.stringify({ t: 'ping' }));
+      });
+      stream.createSink(liveTurn).write('text', 'only live frame');
+      await stream.close(liveTurn);
+      await poll(live).toEqual(['only live frame']);
+
+      socket.close();
+      sink.write('text', 'third');
+      await stream.close(turn);
+      await poll(detail).toEqual(['first', 'second', 'third']);
+      expect(sockets).toHaveLength(2);
+      expect(card.map((frame) => frame.offset)).toEqual([0, 1]);
+      expect(detail.map((frame) => frame.offset)).toEqual([0, 1, 2]);
+      expect(live.map((frame) => frame.offset)).toEqual([0]);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it('starts in single-machine default mode (no federation shell, loopback only) and enforces studio.lock', async () => {
     const home = makeTempHome('nan-srv-single-');
     const started = await startStudioServer({

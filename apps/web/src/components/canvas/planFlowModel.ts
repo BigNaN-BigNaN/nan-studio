@@ -5,6 +5,8 @@ import type {
   FlowSourceEdge,
   FlowSourceNode,
   LeaseSummary,
+  NodeId,
+  NodeState,
   PlanNode,
   PlanNodeId,
   PlanNodeMergeStatus,
@@ -29,6 +31,8 @@ export const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
   pending: '待执行',
   queued: '排队中',
   running: '执行中',
+  coworking: '等待协作',
+  stopped: '已停止',
   awaiting: '待审批',
   awaiting_approval: '待审批',
   completed: '已完成',
@@ -102,7 +106,53 @@ export function getSubflowNodeSize(kind: SubflowNodeLike['kind']): {
   readonly width: number;
   readonly height: number;
 } {
+  if (kind === 'task') return { width: 280, height: 76 };
   return { width: kind === 'start' || kind === 'end' ? 100 : kind === 'gate' ? 156 : 140, height: 44 };
+}
+
+export function getStepStatus(node: NodeState): string {
+  return node.status === 'running' && node.awaitingPermission
+    ? '等待授权'
+    : (STEP_STATUS_LABELS[node.status] ?? node.status);
+}
+
+export function getStepBody(node: NodeState | undefined): string | undefined {
+  if (!node) return undefined;
+  switch (node.status) {
+    case 'failed':
+      return node.error.message;
+    case 'queued':
+      return [
+        ...new Set(node.waitingFor.map((reason) => (reason.kind === 'lock' ? '等待资源锁' : '等待工作区'))),
+      ].join(' · ');
+    case 'running':
+      return node.awaitingPermission ? '等待人工授权后继续' : undefined;
+    case 'completed':
+    case 'coworking':
+    case 'stopped':
+      return node.output?.summary;
+    default:
+      return undefined;
+  }
+}
+
+export function getSubflowFocusNodeId(nodes: readonly SubflowNodeLike[], work: WorkState | null) {
+  const executionNodes = nodes.filter((node) => node.kind === 'task');
+  return (
+    executionNodes.find(({ id }) => {
+      const state = work?.nodes[id as NodeId];
+      return state?.status === 'running' && !state.awaitingPermission;
+    }) ??
+    executionNodes.find(({ id }) => {
+      const state = work?.nodes[id as NodeId];
+      return (
+        state?.status === 'failed' ||
+        state?.status === 'queued' ||
+        state?.status === 'stopped' ||
+        (state?.status === 'running' && state.awaitingPermission)
+      );
+    })
+  )?.id;
 }
 
 export function resolvePlanFlowDisplayModel(opts: {

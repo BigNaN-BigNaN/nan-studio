@@ -16,6 +16,7 @@ import type { StudioError } from '../kernel/error.js';
 import type { JsonValue } from '../kernel/json.js';
 import type { LogRef } from '../kernel/stream.js';
 import type { ActiveTimingState } from '../kernel/timing.js';
+import type { TokenUsage } from '../run/state.js';
 
 export type WorkStatus = 'draft' | 'running' | 'awaiting_approval' | 'failed' | 'completed' | 'cancelled';
 
@@ -52,11 +53,19 @@ export interface AttemptRecord {
   readonly rejection?: { readonly reason: string; readonly targetNodeId: NodeId };
 }
 
+/** Read-side details for the node's current turn. Live output uses the turn stream. */
+export interface NodeRuntimeDetails {
+  readonly model?: string;
+  readonly usage?: TokenUsage;
+  readonly timing?: ActiveTimingState;
+}
+
 interface NodeBase {
   readonly id: NodeId;
   readonly attempt: number;
   readonly history: readonly AttemptRecord[];
   readonly stale: boolean;
+  readonly runtime?: NodeRuntimeDetails;
 }
 
 export type NodeState =

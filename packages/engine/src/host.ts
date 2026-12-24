@@ -168,6 +168,7 @@ import type {
   TurnOutcome,
 } from './ports/index.js';
 import { StreamHub } from './stream-hub.js';
+import { projectWorkRuntime } from './work-runtime.js';
 
 const DEFAULT_EXT_CAPS: EngineCapabilities = {
   resume: true,
@@ -1400,6 +1401,7 @@ export class AggregateHost {
     }
     return ok({
       id: ag.id,
+      name: ag.name,
       layer: ag.layer,
       engine: ag.engine,
       model: resolvedNodeModel ?? ag.model ?? 'default',
@@ -7069,7 +7071,9 @@ export class InProcessStudioClient implements StudioClient {
 
   async getWork(workId: WorkId): Promise<CommandResult<WorkState>> {
     const w = this.host.getWork(workId);
-    return w ? ok(w) : err(makeError('WORK_NOT_FOUND', `Work "${workId}" not found`));
+    return w
+      ? ok(projectWorkRuntime(w, (runId) => this.host.getRun(runId)))
+      : err(makeError('WORK_NOT_FOUND', `Work "${workId}" not found`));
   }
 
   async listWorks(): Promise<CommandResult<readonly WorkSummary[]>> {

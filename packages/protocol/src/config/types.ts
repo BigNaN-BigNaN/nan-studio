@@ -200,6 +200,7 @@ export interface AgentConfig {
 
 export interface FrozenAgent {
   readonly id: AgentId;
+  readonly name?: string;
   readonly layer: ConfigLayer;
   readonly engine: EngineId;
   readonly model: string;

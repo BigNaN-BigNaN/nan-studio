@@ -446,7 +446,7 @@ describe('RemoteStudioClient', () => {
     const allSubs = sock.parsedSent().filter((f) => f.t === 'sub') as Extract<WsClientFrame, { t: 'sub' }>[];
     expect(allSubs).toHaveLength(4);
     expect(allSubs[2]).toMatchObject({ t: 'sub', topic: `stream:${streamId}`, from: 2 });
-    expect(allSubs[3]).toMatchObject({ t: 'sub', topic: `turn:${turnId}`, from: 1 });
+    expect(allSubs[3]).toMatchObject({ t: 'sub', topic: `turn:${turnId}`, from: 2 });
 
     // Even if server replays boundary seq=2 / offset=1, client deduplicates
     sock.serverSend({

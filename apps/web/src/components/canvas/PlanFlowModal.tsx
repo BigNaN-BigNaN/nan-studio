@@ -3,10 +3,12 @@ import type {
   FlowCatalogEntry,
   LeaseSummary,
   NodeId,
+  NodeState,
   PlanNode,
   PlanNodeId,
   PlanNodeMergeStatus,
   RunId,
+  TurnId,
   WorkId,
   WorkState,
 } from '@nan-studio/protocol';
@@ -22,31 +24,40 @@ import {
   MarkerType,
   type Node,
   type NodeProps,
+  type OnNodesChange,
   Position,
   ReactFlow,
   ReactFlowProvider,
+  useNodesInitialized,
   useReactFlow,
   useViewport,
 } from '@xyflow/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useStudio } from '../../studio/StudioContext.js';
+import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
+import { normalizeLiveParts } from '../conversation/normalizeLiveParts.js';
+import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 import {
   createElkInstance,
   type EdgeRoute,
   type ElkLike,
   estimateLabelSize,
   type LayoutPoint,
+  layoutGenericGraphSync,
   layoutGenericGraphWithElk,
+  type NodeGeometry,
   roundedOrthogonalPath,
   routeMatches,
   SUBFLOW_ELK_OPTIONS,
 } from './elkOrthogonalLayout.js';
 import {
   buildSubflowInputs,
-  computeSubflowLayoutSync,
+  getStepBody,
+  getStepStatus,
+  getSubflowFocusNodeId,
   getSubflowNodeSize,
   resolveEffectiveMergeStatus,
   resolvePlanFlowDisplayModel,
-  STEP_STATUS_LABELS,
   type SubflowEdgeLike,
   type SubflowNodeLike,
   shouldShowVirtualMergeNode,
@@ -61,6 +72,7 @@ export interface PlanFlowModalProps {
   readonly workLoadErrorsById?: Readonly<Record<string, string | undefined>>;
   readonly flows: readonly FlowCatalogEntry[];
   readonly agents: readonly AgentCatalogEntry[];
+  readonly suspended?: boolean;
   readonly branchByWorkId?: Readonly<Record<string, LeaseSummary>>;
   readonly onClose: () => void;
   readonly onOpenStepChat: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
@@ -75,12 +87,13 @@ export interface PlanFlowModalProps {
 
 interface ModalSubflowNodeData extends Record<string, unknown> {
   readonly kindTag: 'subflowNode';
+  readonly agentAlias: string | undefined;
   readonly planNodeId: PlanNodeId;
   readonly workState: WorkState | null;
   readonly innerNode: SubflowNodeLike;
   readonly status?: string;
   readonly hasMergeTail?: boolean;
-  readonly agentLabel: string;
+  readonly onOpenStepChat: PlanFlowModalProps['onOpenStepChat'];
   readonly isHighlighted?: boolean;
   readonly onOpenGateApproval?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
 }
@@ -128,11 +141,12 @@ function getModalElk(): ElkLike {
 function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeData>>) {
   const {
     planNodeId,
+    agentAlias,
     workState,
     innerNode,
     status,
     hasMergeTail = false,
-    agentLabel,
+    onOpenStepChat,
     isHighlighted = false,
     onOpenGateApproval,
   } = data;
@@ -142,13 +156,11 @@ function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeD
   const nodeState = workState?.nodes[innerNode.id as NodeId];
   const boxSize = getSubflowNodeSize(innerNode.kind);
 
-  const tooltip = [
-    innerNode.name,
-    agentLabel,
-    nodeState?.status === 'completed' ? nodeState.output?.summary : undefined,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const isExecution = innerNode.kind === 'task';
+  const openStep =
+    isExecution && workState
+      ? () => onOpenStepChat(planNodeId, workState.id, asNodeId(innerNode.id))
+      : undefined;
 
   return (
     <div
@@ -158,7 +170,7 @@ function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeD
       data-testid={`plan-flow-modal-node-${innerNode.id}`}
       data-kind={innerNode.kind}
       data-status={status ?? 'idle'}
-      title={tooltip}
+      title={innerNode.name}
     >
       {innerNode.kind !== 'start' && (
         <Handle type="target" position={Position.Left} id="in" className="lf-rf-handle" />
@@ -168,7 +180,20 @@ function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeD
         <span
           className={`plan-status-dot st-${status === 'running' ? 'blue' : status === 'completed' ? 'green' : status === 'failed' ? 'red' : status === 'awaiting' ? 'amber' : 'muted'}`}
         />
-        <strong className="lf-node-title">{innerNode.name}</strong>
+        {openStep ? (
+          <button
+            type="button"
+            className="lf-node-title plan-flow-step-title"
+            onClick={(event) => {
+              event.stopPropagation();
+              openStep();
+            }}
+          >
+            {innerNode.name}
+          </button>
+        ) : (
+          <strong className="lf-node-title">{innerNode.name}</strong>
+        )}
         {isAwaitingGate && workState && onOpenGateApproval ? (
           <button
             type="button"
@@ -184,10 +209,14 @@ function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeD
           >
             审批
           </button>
+        ) : nodeState ? (
+          <small>{getStepStatus(nodeState)}</small>
         ) : (
-          status && <small>{STEP_STATUS_LABELS[status] ?? status}</small>
+          isExecution && <small>待执行</small>
         )}
       </div>
+
+      {isExecution && <ExecutionStepDetails node={nodeState} agentAlias={agentAlias} />}
 
       {(innerNode.kind !== 'end' || hasMergeTail) && !isGate && (
         <Handle type="source" position={Position.Right} id="out" className="lf-rf-handle" />
@@ -211,6 +240,77 @@ function ModalSubflowRfNode({ data, selected }: NodeProps<Node<ModalSubflowNodeD
         </>
       )}
     </div>
+  );
+}
+
+function LiveStepOutput({ turnId, fallback }: { readonly turnId: TurnId; readonly fallback: string }) {
+  const { client } = useStudio();
+  const [preview, setPreview] = useState('');
+  useEffect(() => {
+    let lastOffset = -1;
+    let textTail = '';
+    return client.subscribeStream(turnId, { fromOffset: 0 }, (frames) => {
+      let latest: string | undefined;
+      for (const frame of frames) {
+        if (frame.offset <= lastOffset) continue;
+        lastOffset = frame.offset;
+        if (frame.kind === 'text') {
+          textTail = (textTail + frame.data).slice(-1000);
+          latest = textTail.trim().split('\n').slice(-3).join('\n').slice(-120);
+        } else if (frame.kind === 'tool') {
+          const part = normalizeLiveParts([frame])[0];
+          if (part?.kind === 'tool' && part.name !== 'tool') latest = `工具：${part.name}`;
+        }
+      }
+      if (latest) setPreview(latest);
+    });
+  }, [client, turnId]);
+  return <div className="plan-run-preview plan-flow-step-preview">{preview || fallback}</div>;
+}
+
+function ExecutionStepDetails({
+  node,
+  agentAlias,
+}: {
+  readonly node: NodeState | undefined;
+  readonly agentAlias: string | undefined;
+}) {
+  const { usage, model, timing } = node?.runtime ?? {};
+  const body = getStepBody(node) ?? '—';
+  const totalTokens = usage?.totalTokens;
+  const reportedCounts = [
+    ['输入', usage?.inputTokens],
+    ['输出', usage?.outputTokens],
+    ['缓存读取', usage?.cacheReadTokens],
+    ['缓存写入', usage?.cacheWriteTokens],
+  ] as const;
+  const tokenBreakdown = reportedCounts
+    .flatMap(([label, count]) => (count === undefined ? [] : [`${label} ${formatExactTokens(count)}`]))
+    .join(' / ');
+  return (
+    <>
+      <CanvasNodeSecondLine
+        meta={{
+          agentAlias: agentAlias ?? '—',
+          modelTooltip: model ?? '',
+          tokenText:
+            totalTokens !== undefined
+              ? `${formatCompactTokens(totalTokens)} Token`
+              : tokenBreakdown
+                ? '部分用量'
+                : '—',
+          tokenTooltip:
+            totalTokens !== undefined ? `总计 ${formatExactTokens(totalTokens)} Token` : tokenBreakdown,
+          timing,
+          hasDurationData: timing !== undefined,
+        }}
+      />
+      {node?.status === 'running' && !node.awaitingPermission ? (
+        <LiveStepOutput key={node.turnId} turnId={node.turnId} fallback={body} />
+      ) : (
+        <div className="plan-run-preview plan-flow-step-preview">{body}</div>
+      )}
+    </>
   );
 }
 
@@ -448,15 +548,13 @@ const MODAL_NODE_TYPES = {
 const MODAL_EDGE_TYPES = { orthogonal: ModalOrthogonalEdge };
 
 function getModalFitViewOptions() {
-  const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
   return {
-    padding: 0.18,
-    ...(isNarrow ? { minZoom: 0.85 } : {}),
+    padding: 12,
     maxZoom: 1.25,
   };
 }
 
-function PlanFlowZoomBar() {
+function PlanFlowZoomBar({ onManualMove }: { readonly onManualMove: () => void }) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   return (
@@ -466,7 +564,10 @@ function PlanFlowZoomBar() {
         className="plan-flow-zoom-btn"
         aria-label="缩小"
         title="缩小"
-        onClick={() => void zoomOut({ duration: 150 })}
+        onClick={() => {
+          onManualMove();
+          void zoomOut({ duration: 150 });
+        }}
       >
         −
       </button>
@@ -478,7 +579,10 @@ function PlanFlowZoomBar() {
         className="plan-flow-zoom-btn"
         aria-label="放大"
         title="放大"
-        onClick={() => void zoomIn({ duration: 150 })}
+        onClick={() => {
+          onManualMove();
+          void zoomIn({ duration: 150 });
+        }}
       >
         +
       </button>
@@ -487,7 +591,10 @@ function PlanFlowZoomBar() {
         className="plan-flow-zoom-btn plan-flow-zoom-reset"
         data-testid="plan-flow-zoom-reset"
         title="复位"
-        onClick={() => void fitView({ ...getModalFitViewOptions(), duration: 200 })}
+        onClick={() => {
+          onManualMove();
+          void fitView({ ...getModalFitViewOptions(), duration: 200 });
+        }}
       >
         复位
       </button>
@@ -502,6 +609,7 @@ function PlanFlowGraphCanvas({
   flowNodes,
   flowEdges,
   agents,
+  suspended = false,
   branchSummary,
   onOpenStepChat,
   onOpenGateApproval,
@@ -518,6 +626,7 @@ function PlanFlowGraphCanvas({
   readonly flowNodes: readonly SubflowNodeLike[];
   readonly flowEdges: readonly SubflowEdgeLike[];
   readonly agents: readonly AgentCatalogEntry[];
+  readonly suspended?: boolean;
   readonly branchSummary?: LeaseSummary;
   readonly onOpenStepChat: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
   readonly onOpenGateApproval: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
@@ -528,102 +637,151 @@ function PlanFlowGraphCanvas({
   readonly onOpenWorkResolveProgress?: (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => void;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }) {
-  const { fitView } = useReactFlow();
   const includeMergeNode = shouldShowVirtualMergeNode(planNode, branchSummary);
-  const agentById = useMemo(() => new Map(agents.map((a) => [a.id as string, a])), [agents]);
-
-  const syncLayout = useMemo(
-    () => computeSubflowLayoutSync(flowNodes, flowEdges, includeMergeNode),
+  const { fitView, getInternalNode, setCenter } = useReactFlow();
+  const initialized = useNodesInitialized();
+  const [sizes, setSizes] = useState<ReadonlyMap<string, { width: number; height: number }>>(() => new Map());
+  const handleNodesChange = useCallback<OnNodesChange<Node<ModalCanvasNodeData>>>((changes) => {
+    const dimensions = new Map<string, { width: number; height: number }>();
+    for (const change of changes) {
+      if (change.type === 'dimensions' && change.dimensions) dimensions.set(change.id, change.dimensions);
+    }
+    if (!dimensions.size) return;
+    setSizes((previous) => {
+      const next = new Map(previous);
+      for (const [id, size] of dimensions) {
+        const existing = previous.get(id);
+        if (existing?.width !== size.width || existing?.height !== size.height) next.set(id, size);
+      }
+      return [...dimensions.keys()].some((id) => next.get(id) !== previous.get(id)) ? next : previous;
+    });
+  }, []);
+  const graph = useMemo(
+    () => buildSubflowInputs(flowNodes, flowEdges, includeMergeNode),
     [flowNodes, flowEdges, includeMergeNode],
   );
-
   const [asyncLayout, setAsyncLayout] = useState<{
     readonly key: string;
     readonly positions: Readonly<Record<string, LayoutPoint>>;
     readonly routes: Readonly<Record<string, EdgeRoute | undefined>>;
   } | null>(null);
-
-  const layoutSeqRef = useRef(0);
-  const lastFittedKeyRef = useRef<string | null>(null);
-
-  const structureKey = useMemo(
-    () =>
-      `${planNode.id}:${includeMergeNode}:${flowNodes.map((n) => n.id).join(',')}:${flowEdges
-        .map((e) => `${e.from}->${e.to}`)
-        .join(',')}`,
-    [planNode.id, includeMergeNode, flowNodes, flowEdges],
+  const manualViewport = useRef(false);
+  const markManual = () => {
+    manualViewport.current = true;
+  };
+  const layoutKey = JSON.stringify([graph, [...sizes]]);
+  const measured = useMemo(() => {
+    const result = new Map<string, NodeGeometry>();
+    for (const { id } of graph.gNodes) {
+      const node = getInternalNode(id);
+      const { width, height } = sizes.get(id) ?? {};
+      if (!width || !height) continue;
+      const handles = node?.internals.handleBounds;
+      result.set(id, {
+        width,
+        height,
+        source: handles?.source?.flatMap((handle) => (handle.id ? [{ ...handle, id: handle.id }] : [])) ?? [],
+        target: handles?.target?.flatMap((handle) => (handle.id ? [{ ...handle, id: handle.id }] : [])) ?? [],
+      });
+    }
+    return result;
+  }, [sizes, graph, getInternalNode]);
+  const syncLayout = useMemo(
+    () => layoutGenericGraphSync(graph.gNodes, graph.gEdges, measured, 0),
+    [graph, measured],
   );
 
   useEffect(() => {
-    const seq = ++layoutSeqRef.current;
-    let rafId: number | null = null;
-    const { gNodes, gEdges } = buildSubflowInputs(flowNodes, flowEdges, includeMergeNode);
-    void layoutGenericGraphWithElk(gNodes, gEdges, getModalElk(), {
+    if (!initialized) return;
+    let cancelled = false;
+    void layoutGenericGraphWithElk(graph.gNodes, graph.gEdges, getModalElk(), {
       origin: 0,
+      measured,
       layoutOptions: SUBFLOW_ELK_OPTIONS,
       measureLabel: estimateLabelSize,
-    }).then((res) => {
-      if (seq !== layoutSeqRef.current) return;
-      setAsyncLayout({
-        key: structureKey,
-        positions: res.positions,
-        routes: res.routes,
+    })
+      .then((result) => {
+        if (!cancelled)
+          setAsyncLayout({ key: layoutKey, positions: result.positions, routes: result.routes });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        console.warn('流程图布局失败，使用备用布局', error);
+        setAsyncLayout({ key: layoutKey, positions: syncLayout.positions, routes: syncLayout.routes });
       });
-      if (lastFittedKeyRef.current !== structureKey) {
-        lastFittedKeyRef.current = structureKey;
-        rafId = window.requestAnimationFrame(() => {
-          rafId = null;
-          void fitView({ ...getModalFitViewOptions(), duration: 150 });
-        });
+    return () => {
+      cancelled = true;
+    };
+  }, [graph, initialized, layoutKey, measured, syncLayout]);
+
+  const layoutReady = asyncLayout?.key === layoutKey;
+  const { positions: activePositions, routes: activeRoutes } =
+    asyncLayout?.key === layoutKey ? asyncLayout : syncLayout;
+  const focusId =
+    focusNodeId ??
+    getSubflowFocusNodeId(flowNodes, workState) ??
+    (includeMergeNode && resolveEffectiveMergeStatus(planNode, branchSummary) === 'conflict'
+      ? VIRTUAL_MERGE_NODE_ID
+      : undefined);
+  const focusPosition = focusId ? activePositions[focusId] : undefined;
+  const focusSize = focusId ? measured.get(focusId) : undefined;
+  const focusX = focusPosition && focusSize ? focusPosition.x + focusSize.width / 2 : undefined;
+  const focusY = focusPosition && focusSize ? focusPosition.y + focusSize.height / 2 : undefined;
+
+  useEffect(() => {
+    if (manualViewport.current || suspended || !layoutReady) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (manualViewport.current) return;
+      if (focusX !== undefined && focusY !== undefined) {
+        void setCenter(focusX, focusY, { zoom: 1 });
+      } else {
+        void fitView(getModalFitViewOptions());
       }
     });
-    return () => {
-      layoutSeqRef.current += 1;
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-    };
-  }, [structureKey, flowNodes, flowEdges, includeMergeNode, fitView]);
+    return () => window.cancelAnimationFrame(frame);
+  }, [fitView, focusX, focusY, layoutReady, setCenter, suspended]);
 
-  const activePositions =
-    asyncLayout && asyncLayout.key === structureKey ? asyncLayout.positions : syncLayout.positions;
-  const activeRoutes =
-    asyncLayout && asyncLayout.key === structureKey ? asyncLayout.routes : syncLayout.routes;
+  const openStepChat = useCallback<PlanFlowModalProps['onOpenStepChat']>(
+    (planId, workId, nodeId) => {
+      manualViewport.current = true;
+      onOpenStepChat(planId, workId, nodeId);
+    },
+    [onOpenStepChat],
+  );
 
+  const configuredAgentNames = useMemo(
+    () => new Map(agents.map((agent) => [String(agent.id), agent.config?.name])),
+    [agents],
+  );
   const rfNodes = useMemo<Node<ModalCanvasNodeData>[]>(() => {
     const list: Node<ModalCanvasNodeData>[] = flowNodes.map((innerNode) => {
       const pos = activePositions[innerNode.id] ?? { x: 0, y: 0 };
-      const rt = workState?.nodes[innerNode.id as NodeId];
-      const status = rt?.status;
-      const agentRef = innerNode.executor?.kind === 'agent' ? innerNode.executor.agentRef : undefined;
-      const agentEntry = agentRef ? agentById.get(agentRef) : undefined;
-      let agentLabel = '模拟执行器';
-      if (innerNode.kind === 'start') agentLabel = '入口';
-      else if (innerNode.kind === 'end') agentLabel = '终点';
-      else if (innerNode.kind === 'fork') agentLabel = '并行扇出';
-      else if (innerNode.kind === 'join') agentLabel = '分支汇合';
-      else if (innerNode.kind === 'gate') agentLabel = '人工验收 Gate';
-      else if (innerNode.kind === 'task') {
-        agentLabel =
-          innerNode.executor?.kind === 'agent'
-            ? `${agentEntry?.config?.name ?? agentRef ?? '智能体'}`
-            : innerNode.executor?.kind === 'sys_op'
-              ? `sys_op: ${innerNode.executor.op}`
-              : '模拟执行器';
-      }
+      const status = workState?.nodes[innerNode.id as NodeId]?.status;
+      const size = sizes.get(innerNode.id);
+      const executor = innerNode.executor;
+      const agentAlias =
+        executor?.kind === 'agent'
+          ? workState
+            ? workState.definitions.agents[executor.agentRef]?.name
+            : configuredAgentNames.get(executor.agentRef)
+          : undefined;
 
       return {
         id: innerNode.id,
         type: 'subflowNode',
+        ...(size ? { measured: size } : {}),
         position: { x: pos.x, y: pos.y },
         draggable: false,
         selected: focusNodeId === innerNode.id,
         data: {
           kindTag: 'subflowNode',
+          agentAlias,
           planNodeId: planNode.id,
           workState,
           innerNode,
           ...(status ? { status } : {}),
           hasMergeTail: includeMergeNode,
-          agentLabel,
+          onOpenStepChat: openStepChat,
           isHighlighted: focusNodeId === innerNode.id,
           onOpenGateApproval,
         },
@@ -640,8 +798,10 @@ function PlanFlowGraphCanvas({
       const resolveRunId = branchSummary?.conflictResolveRunId ?? planNode.mergeResolveRunId;
       const errorSummary = branchSummary?.conflictResolveError ?? planNode.mergeErrorSummary;
 
+      const size = sizes.get(VIRTUAL_MERGE_NODE_ID);
       list.push({
         id: VIRTUAL_MERGE_NODE_ID,
+        ...(size ? { measured: size } : {}),
         type: 'subflowMergeNode',
         position: { x: mergePos.x, y: mergePos.y },
         draggable: false,
@@ -667,8 +827,10 @@ function PlanFlowGraphCanvas({
   }, [
     flowNodes,
     activePositions,
+    configuredAgentNames,
+    sizes,
     workState,
-    agentById,
+    openStepChat,
     focusNodeId,
     planNode,
     includeMergeNode,
@@ -773,6 +935,7 @@ function PlanFlowGraphCanvas({
     <div className="plan-flow-modal-canvas" data-testid="plan-flow-modal-canvas">
       <ReactFlow
         nodes={rfNodes}
+        onNodesChange={handleNodesChange}
         edges={rfEdges}
         nodeTypes={MODAL_NODE_TYPES}
         edgeTypes={MODAL_EDGE_TYPES}
@@ -780,19 +943,25 @@ function PlanFlowGraphCanvas({
         nodesConnectable={false}
         elementsSelectable={true}
         zoomOnDoubleClick={false}
-        minZoom={0.25}
+        minZoom={0.05}
         maxZoom={2}
-        fitView
-        fitViewOptions={getModalFitViewOptions()}
-        onNodeDoubleClick={(_ev, rfNode) => {
-          if (!workState) return;
-          if (rfNode.data.kindTag !== 'subflowNode') return;
-          onOpenStepChat(planNode.id, workState.id, asNodeId(rfNode.data.innerNode.id));
+        onMoveStart={(event) => {
+          if (event) markManual();
+        }}
+        onNodeClick={(_event, node) => {
+          if (workState && node.data.kindTag === 'subflowNode' && node.data.innerNode.kind === 'task') {
+            openStepChat(planNode.id, workState.id, asNodeId(node.id));
+          }
+        }}
+        onNodeDoubleClick={(_event, node) => {
+          if (workState && node.data.kindTag === 'subflowNode' && node.data.innerNode.kind === 'gate') {
+            openStepChat(planNode.id, workState.id, asNodeId(node.id));
+          }
         }}
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={18} size={1} color="var(--canvas-dot)" />
-        <PlanFlowZoomBar />
+        <PlanFlowZoomBar onManualMove={markManual} />
       </ReactFlow>
     </div>
   );
@@ -806,6 +975,7 @@ export function PlanFlowModal({
   workLoadErrorsById,
   flows,
   agents,
+  suspended = false,
   branchByWorkId,
   onClose,
   onOpenStepChat,
@@ -818,10 +988,12 @@ export function PlanFlowModal({
   onOpenWorkBranchDiff,
 }: PlanFlowModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || suspended) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusTimer = window.requestAnimationFrame(() => {
       const dialog = dialogRef.current;
@@ -833,7 +1005,7 @@ export function PlanFlowModal({
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (ev.key === 'Tab') {
@@ -875,7 +1047,7 @@ export function PlanFlowModal({
       }
       previousFocusRef.current = null;
     };
-  }, [open, onClose]);
+  }, [open, suspended]);
 
   if (!open || !planNode) return null;
 
@@ -906,7 +1078,12 @@ export function PlanFlowModal({
             : 'muted';
 
   return (
-    <div className="modal-backdrop" data-testid="plan-flow-modal-backdrop">
+    <div
+      className="modal-backdrop"
+      data-testid="plan-flow-modal-backdrop"
+      inert={suspended}
+      style={suspended ? { visibility: 'hidden', opacity: 0 } : undefined}
+    >
       <button type="button" className="modal-scrim-btn" aria-label="关闭流程弹窗" onClick={onClose} />
       <div
         ref={dialogRef}
@@ -960,7 +1137,7 @@ export function PlanFlowModal({
             </div>
           )}
           {(display.kind === 'runtime' || display.kind === 'preview') && (
-            <ReactFlowProvider>
+            <ReactFlowProvider key={planNode.id}>
               <PlanFlowGraphCanvas
                 planNode={planNode}
                 focusNodeId={focusNodeId}
@@ -968,6 +1145,7 @@ export function PlanFlowModal({
                 flowNodes={display.nodes}
                 flowEdges={display.edges}
                 agents={agents}
+                suspended={suspended}
                 {...(branchSummary ? { branchSummary } : {})}
                 onOpenStepChat={onOpenStepChat}
                 onOpenGateApproval={onOpenGateApproval}

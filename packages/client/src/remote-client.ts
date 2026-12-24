@@ -127,6 +127,7 @@ type TopicKind = 'stream' | 'turn' | 'list' | 'snapshot';
 
 interface TopicEntry {
   subId: string;
+  readonly key: string;
   readonly topic: string;
   readonly kind: TopicKind;
   cursor: number | undefined;
@@ -1251,13 +1252,15 @@ export class RemoteStudioClient implements ExtendedStudioClient {
   }
 
   private getOrCreateTopic(topic: string, kind: TopicKind, initialCursor: number | undefined): TopicEntry {
-    const existing = this.topics.get(topic);
+    // Each turn listener needs its own replay cursor, including listeners joining an active turn.
+    const existing = kind === 'turn' ? undefined : this.topics.get(topic);
     if (existing) {
       return existing;
     }
     const subId = this.allocateSubId();
     const entry: TopicEntry = {
       subId,
+      key: kind === 'turn' ? subId : topic,
       topic,
       kind,
       cursor: initialCursor,
@@ -1268,7 +1271,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
       summaryListeners: new Set(),
       snapshotListeners: new Set(),
     };
-    this.topics.set(topic, entry);
+    this.topics.set(entry.key, entry);
     this.subIdToTopic.set(subId, entry);
 
     if (!this.disposed) {
@@ -1287,7 +1290,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
       entry.summaryListeners.size +
       entry.snapshotListeners.size;
     if (total > 0) return;
-    this.topics.delete(entry.topic);
+    this.topics.delete(entry.key);
     this.subIdToTopic.delete(entry.subId);
     if (this.ws && this.ws.readyState === 1 /* OPEN */) {
       this.sendWsFrame(this.ws, { t: 'unsub', id: entry.subId });
@@ -1434,8 +1437,9 @@ export class RemoteStudioClient implements ExtendedStudioClient {
         const entry = this.subIdToTopic.get(frame.sub);
         if (!entry) return;
         for (const f of frame.frames) {
-          if (entry.cursor === undefined || f.offset > entry.cursor) {
-            entry.cursor = f.offset;
+          const nextOffset = f.offset + 1;
+          if (entry.cursor === undefined || nextOffset > entry.cursor) {
+            entry.cursor = nextOffset;
           }
         }
         for (const listener of entry.turnListeners) {
@@ -1481,9 +1485,6 @@ export class RemoteStudioClient implements ExtendedStudioClient {
           entry.cursor = 0;
           for (const l of entry.streamListeners) {
             l.lastSeq = 0;
-          }
-          for (const l of entry.turnListeners) {
-            l.lastOffset = null;
           }
         }
         this.subIdToTopic.delete(entry.subId);

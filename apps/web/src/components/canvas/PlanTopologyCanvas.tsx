@@ -51,11 +51,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { formatActiveDuration, resolveEffectiveActiveDurationMs } from '../../studio/usageFormatters.js';
 import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
+import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 import {
   computeAnnotationWrapRect,
   createAnnotationRegion,
@@ -336,56 +336,6 @@ function CanvasPreview({ text }: { text: string }) {
           {expanded ? '收起' : '展开全文'}
         </button>
       )}
-    </div>
-  );
-}
-
-function CanvasNodeSecondLine({ meta }: { readonly meta: NodeSecondLineMeta }) {
-  const isActivelyRunning = Boolean(meta.timing && meta.timing.activeSegmentStartedAtMs !== null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!isActivelyRunning) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1_000);
-    return () => window.clearInterval(id);
-  }, [isActivelyRunning]);
-
-  const durationMs = meta.hasDurationData
-    ? resolveEffectiveActiveDurationMs(
-        {
-          ...(meta.activeDurationMs !== undefined ? { activeDurationMs: meta.activeDurationMs } : {}),
-          ...(meta.timing !== undefined ? { timing: meta.timing } : {}),
-        },
-        isActivelyRunning ? nowMs : Date.now(),
-      )
-    : undefined;
-
-  const durationText =
-    durationMs !== undefined && meta.hasDurationData ? formatActiveDuration(durationMs) : '—';
-
-  return (
-    <div className="canvas-usage mono" data-testid="canvas-node-second-line">
-      <span className="canvas-usage-agent" title={meta.modelTooltip}>
-        {meta.agentAlias}
-      </span>
-      <span className="canvas-usage-sep" aria-hidden="true">
-        {' · '}
-      </span>
-      <span className="canvas-usage-tokens" title={meta.tokenTooltip}>
-        {meta.tokenText}
-      </span>
-      <span className="canvas-usage-sep" aria-hidden="true">
-        {' · '}
-      </span>
-      <span
-        className="canvas-usage-duration"
-        title={meta.hasDurationData ? `有效执行时长 ${durationText}` : '尚无执行时长记录'}
-      >
-        {durationText}
-      </span>
     </div>
   );
 }

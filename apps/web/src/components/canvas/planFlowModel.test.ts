@@ -2,6 +2,7 @@ import {
   asEdgeId,
   asNodeId,
   asPlanNodeId,
+  asTurnId,
   asWorkId,
   type FlowCatalogEntry,
   type FlowEdge,
@@ -9,7 +10,13 @@ import {
   type WorkState,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { computeSubflowLayoutSync, resolvePlanFlowDisplayModel } from './planFlowModel.js';
+import {
+  computeSubflowLayoutSync,
+  getStepBody,
+  getStepStatus,
+  getSubflowFocusNodeId,
+  resolvePlanFlowDisplayModel,
+} from './planFlowModel.js';
 
 function makeWorkNode(overrides: Partial<Extract<PlanNode, { kind: 'work' }>> = {}): PlanNode {
   return {
@@ -186,4 +193,34 @@ describe('[PLAN-B11] resolvePlanFlowDisplayModel', () => {
     expect(layout.positions['t1']).toBeDefined();
     expect(layout.positions['t1']!.x).toBeGreaterThan(layout.positions['s']!.x);
   });
+});
+
+it('[PLAN-B22] prefers active steps to blocked steps and shows the recorded result or wait reason', () => {
+  const first = asNodeId('first');
+  const second = asNodeId('second');
+  const work = makeWorkState('w-focus', [
+    { id: first, kind: 'task', name: '前置步骤', executor: { kind: 'simulated' } },
+    { id: second, kind: 'task', name: '并行步骤', executor: { kind: 'simulated' } },
+  ]);
+  const finished = {
+    ...work.nodes[first]!,
+    status: 'completed' as const,
+    output: { summary: '已生成产物' },
+  };
+  const running = {
+    ...work.nodes[second]!,
+    status: 'running' as const,
+    turnId: asTurnId('turn-live'),
+    runId: null,
+    startedAtMs: 1,
+  };
+  const blocked = { ...running, id: first, awaitingPermission: true };
+  const states = { ...work, nodes: { [first]: blocked, [second]: running } };
+  expect(getSubflowFocusNodeId(work.plan.nodes, states)).toBe(second);
+  expect(getSubflowFocusNodeId(work.plan.nodes, { ...states, nodes: { [first]: blocked } })).toBe(first);
+  expect(getSubflowFocusNodeId(work.plan.nodes, work)).toBeUndefined();
+  expect(getStepStatus(blocked)).toBe('等待授权');
+  expect(getStepBody(blocked)).toBe('等待人工授权后继续');
+  expect(getStepBody(finished)).toBe('已生成产物');
+  expect(getStepBody(work.nodes[first])).toBeUndefined();
 });
