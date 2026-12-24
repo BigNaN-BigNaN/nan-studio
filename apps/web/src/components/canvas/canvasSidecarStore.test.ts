@@ -346,7 +346,8 @@ describe('canvasSidecarStore', () => {
       draft: makeTurnDraft('批量新素材'),
     });
 
-    const merged = mergeSidecarStatesOnConflict(local, remote);
+    const base = { ...remote, materials: remote.materials.slice(0, 1) };
+    const merged = mergeSidecarStatesOnConflict({ base, local, remote });
     expect(merged.materials.map((m) => m.id)).toEqual(['m_orig', 'm_batch_1']);
     expect(merged.materials.find((m) => m.id === 'm_orig')?.x).toBe(240);
     expect(merged.materials.find((m) => m.id === 'm_orig')?.title).toBe('本地改名');
@@ -356,7 +357,7 @@ describe('canvasSidecarStore', () => {
       getPlanCanvasSidecar: vi.fn(async () => ok(remote)),
       savePlanCanvasSidecar: vi.fn(async () => ok(remote)),
       savePlanCanvasSidecarSnapshot: vi.fn(async () =>
-        err(makeError('INVALID_STATE_TRANSITION', '侧车版本冲突')),
+        err(makeError('INVALID_STATE_TRANSITION', '侧车版本冲突', { reason: 'sidecar_revision_conflict' })),
       ),
     };
     const saveRes = await savePlanCanvasSidecarToServer(conflictClient, 'p_conflict', local, {

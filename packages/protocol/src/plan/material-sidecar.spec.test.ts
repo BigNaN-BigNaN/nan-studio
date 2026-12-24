@@ -8,6 +8,7 @@ import {
   asRunId,
   asStreamId,
   type CanvasMaterialNode,
+  type CanvasMaterialSnapshot,
   collectMaterialSourceRefs,
   evolvePlan,
   initialPlanState,
@@ -16,6 +17,7 @@ import {
   type PendingMaterialBatch,
   type PlanEvent,
   type PlanEventEnvelope,
+  resolveCanvasMaterialBody,
 } from '../index.js';
 
 function makePlanEnv<T extends PlanEvent['type']>(
@@ -35,6 +37,24 @@ function makePlanEnv<T extends PlanEvent['type']>(
 }
 
 describe('protocol material sidecar & pendingMaterialDrafts [PLAN-A06] [PLAN-A07]', () => {
+  it('[PLAN-B19] selects the current body independently from the original full reply', () => {
+    const fullContent = { sha256: 'a'.repeat(64), size: 10, mime: 'text/plain' };
+    const ref = { ...fullContent, sha256: 'b'.repeat(64) };
+    const original = { kind: 'blob', ref: fullContent };
+    const snap = {
+      kind: 'turn',
+      userPrompt: 'Question',
+      assistantText: 'Reply',
+      partCount: 1,
+      truncated: true,
+    } satisfies CanvasMaterialSnapshot;
+    expect(resolveCanvasMaterialBody(snap)).toEqual({ kind: 'inline', text: 'Reply' });
+    expect(resolveCanvasMaterialBody({ ...snap, fullContent })).toEqual(original);
+    const edited = { ...snap, fullContent, editedBody: { kind: 'blob' as const, ref } };
+    expect(resolveCanvasMaterialBody(edited)).toEqual({ kind: 'blob', ref });
+    expect(resolveCanvasMaterialBody(edited, 'original')).toEqual(original);
+  });
+
   it('[PLAN-A07] validates sourceRefs on CanvasMaterialNode and deduplicates legacy planNodeId in collectMaterialSourceRefs', () => {
     const nodeA = asPlanNodeId('node_a');
     const nodeB = asPlanNodeId('node_b');

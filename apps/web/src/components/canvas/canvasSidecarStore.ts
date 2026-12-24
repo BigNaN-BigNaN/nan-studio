@@ -12,6 +12,7 @@ import {
   type PlanCanvasSidecarState,
   type PlanId,
   type PlanNode,
+  resolveCanvasMaterialBody,
 } from '@nan-studio/protocol';
 
 const SIDECAR_PREFIX = 'nan-studio:canvas-sidecar:v1:';
@@ -158,13 +159,15 @@ export function saveCanvasSidecar(planId: string | null, sidecar: PlanCanvasSide
 export async function loadPlanCanvasSidecarSnapshotFromServer(
   client: PlanCanvasSidecarClient,
   planId: string,
+  opts?: { readonly strict?: boolean },
 ): Promise<{ readonly state: PlanCanvasSidecarState; readonly revision: number }> {
   const local = loadCanvasSidecar(planId);
   try {
     if (client.getPlanCanvasSidecarSnapshot) {
       const snapRes = await client.getPlanCanvasSidecarSnapshot(planId as PlanId);
-      if (!snapRes.ok) return { state: local, revision: 0 };
+      if (!snapRes.ok) throw Error(snapRes.error.message);
       const remote = normalizeSidecarState(snapRes.value.state);
+      if (opts?.strict) return { state: remote, revision: snapRes.value.revision };
       if (isSidecarEmpty(remote) && !isSidecarEmpty(local)) {
         if (client.savePlanCanvasSidecarSnapshot) {
           const saved = await client.savePlanCanvasSidecarSnapshot(planId as PlanId, local, {
@@ -182,15 +185,17 @@ export async function loadPlanCanvasSidecarSnapshotFromServer(
       return { state: remote, revision: snapRes.value.revision };
     }
     const res = await client.getPlanCanvasSidecar(planId as PlanId);
-    if (!res.ok) return { state: local, revision: 0 };
+    if (!res.ok) throw Error(res.error.message);
     const remote = normalizeSidecarState(res.value);
+    if (opts?.strict) return { state: remote, revision: 0 };
     if (isSidecarEmpty(remote) && !isSidecarEmpty(local)) {
       void client.savePlanCanvasSidecar(planId as PlanId, local);
       return { state: local, revision: 0 };
     }
     saveCanvasSidecar(planId, remote);
     return { state: remote, revision: 0 };
-  } catch {
+  } catch (error) {
+    if (opts?.strict) throw error;
     return { state: local, revision: 0 };
   }
 }
@@ -211,67 +216,82 @@ export type SavePlanCanvasSidecarResult =
  * Merge local unsaved sidecar edits on top of a newer remote snapshot after a 409 revision conflict.
  * Preserves remote additions (e.g. batch-confirmed materials) while keeping local positions/titles/edits.
  */
-export function mergeSidecarStatesOnConflict(
-  local: PlanCanvasSidecarState,
-  remote: PlanCanvasSidecarState,
-): PlanCanvasSidecarState {
-  const localMatById = new Map(local.materials.map((m) => [m.id, m]));
-  const remoteMatIds = new Set(remote.materials.map((m) => m.id));
-  const mergedMaterials: CanvasMaterialNode[] = remote.materials.map((rm) => {
-    const lm = localMatById.get(rm.id);
-    if (!lm) return rm;
-    return {
-      ...rm,
-      x: lm.x,
-      y: lm.y,
-      width: lm.width,
-      height: lm.height,
-      title: lm.title,
-    };
-  });
-  for (const lm of local.materials) {
-    if (!remoteMatIds.has(lm.id)) {
-      mergedMaterials.push(lm);
-    }
-  }
-
-  const strokeMap = new Map<string, CanvasInkStroke>();
-  for (const s of remote.strokes) strokeMap.set(s.id, s);
-  for (const s of local.strokes) strokeMap.set(s.id, s);
-
-  const localAnnoById = new Map((local.annotations ?? []).map((a) => [a.id, a]));
-  const remoteAnnoIds = new Set((remote.annotations ?? []).map((a) => a.id));
-  const mergedAnnotations: CanvasAnnotationRegion[] = (remote.annotations ?? []).map((ra) => {
-    const la = localAnnoById.get(ra.id);
-    return la ?? ra;
-  });
-  for (const la of local.annotations ?? []) {
-    if (!remoteAnnoIds.has(la.id)) mergedAnnotations.push(la);
-  }
-
+export function mergeSidecarStatesOnConflict({
+  base,
+  local,
+  remote,
+}: {
+  readonly base: PlanCanvasSidecarState;
+  readonly local: PlanCanvasSidecarState;
+  readonly remote: PlanCanvasSidecarState;
+}): PlanCanvasSidecarState {
   return {
     schemaVersion: 1,
-    materials: mergedMaterials,
-    strokes: [...strokeMap.values()],
-    workOverrides: { ...remote.workOverrides, ...local.workOverrides },
-    annotations: mergedAnnotations,
+    materials: mergeById(base.materials, local.materials, remote.materials),
+    strokes: mergeById(base.strokes, local.strokes, remote.strokes),
+    annotations: mergeById(base.annotations ?? [], local.annotations ?? [], remote.annotations ?? []),
+    workOverrides: mergeFields(base.workOverrides, local.workOverrides, remote.workOverrides),
   };
+}
+
+function equalValue(left: unknown, right: unknown) {
+  return left === right || JSON.stringify(left) === JSON.stringify(right);
+}
+
+function mergeFields<T extends object>(base: T, local: T, remote: T): T {
+  const merged = { ...remote };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(local)]) as Set<keyof T>) {
+    if (equalValue(base[key], local[key])) continue;
+    if (Object.hasOwn(local, key)) merged[key] = local[key];
+    else delete merged[key];
+  }
+  return merged;
+}
+
+function mergeById<T extends { readonly id: string }>(
+  base: readonly T[],
+  local: readonly T[],
+  remote: readonly T[],
+): T[] {
+  const before = new Map(base.map((item) => [item.id, item]));
+  const changed = new Map(local.map((item) => [item.id, item]));
+  const merged = new Map(remote.map((item) => [item.id, item]));
+  for (const [id, original] of before) {
+    const next = changed.get(id);
+    const latest = merged.get(id);
+    if (!next) merged.delete(id);
+    else if (latest) merged.set(id, mergeFields(original, next, latest));
+  }
+  for (const [id, item] of changed) {
+    if (!before.has(id) && !merged.has(id)) merged.set(id, item);
+  }
+  return [...merged.values()];
+}
+
+function isSidecarRevisionConflict(details: unknown) {
+  return (
+    !!details &&
+    typeof details === 'object' &&
+    'reason' in details &&
+    details.reason === 'sidecar_revision_conflict'
+  );
 }
 
 export async function savePlanCanvasSidecarToServer(
   client: PlanCanvasSidecarClient,
   planId: string,
   sidecar: PlanCanvasSidecarState,
-  opts?: { readonly expectedRevision?: number },
+  opts?: { readonly expectedRevision?: number; readonly cache?: boolean },
 ): Promise<SavePlanCanvasSidecarResult> {
-  saveCanvasSidecar(planId, sidecar);
+  if (opts?.cache !== false) saveCanvasSidecar(planId, sidecar);
   try {
     if (client.savePlanCanvasSidecarSnapshot) {
       const res = await client.savePlanCanvasSidecarSnapshot(planId as PlanId, sidecar, opts);
       if (res.ok) return { ok: true, revision: res.value.revision };
       return {
         ok: false,
-        conflict: res.error.code === 'INVALID_STATE_TRANSITION',
+        conflict:
+          res.error.code === 'INVALID_STATE_TRANSITION' && isSidecarRevisionConflict(res.error.details),
         message: res.error.message,
       };
     }
@@ -279,7 +299,7 @@ export async function savePlanCanvasSidecarToServer(
     if (res.ok) return { ok: true };
     return {
       ok: false,
-      conflict: res.error.code === 'INVALID_STATE_TRANSITION',
+      conflict: res.error.code === 'INVALID_STATE_TRANSITION' && isSidecarRevisionConflict(res.error.details),
       message: res.error.message,
     };
   } catch (e) {
@@ -435,6 +455,9 @@ export function formatMaterialSnapshotSummary(material: CanvasMaterialNode, maxC
   if (snap.kind === 'files' || snap.kind === 'image')
     return clip(snap.items.map((a) => a.name || a.blob.sha256.slice(0, 8)).join('\n'));
   if (snap.kind === 'turn') {
+    const current = resolveCanvasMaterialBody(snap);
+    if (snap.editedBody && current)
+      return current.kind === 'inline' ? clip(current.text) : '完整内容见只读快照';
     const reply = snap.assistantText.trim();
     if (reply) return clip(reply);
     const prompt = snap.userPrompt.trim();
@@ -466,24 +489,16 @@ export function formatMaterialSnapshotSummary(material: CanvasMaterialNode, maxC
 export function buildAssistantBriefFromSelection(input: {
   readonly selectedMaterials: readonly CanvasMaterialNode[];
   readonly selectedNodes: readonly PlanNode[];
+  readonly materialRefs?: ReadonlyMap<string, string>;
 }): string {
   const lines: string[] = ['请基于以下我在规划黑板上多选的内容，帮我拆解为待拍板的草稿预览分支：'];
   if (input.selectedMaterials.length > 0) {
     lines.push('\n### 固定版本素材');
     for (const m of input.selectedMaterials) {
       const kindLabel = getMaterialKindLabel(m.source.kind);
-      const rawMarkdown =
-        m.snapshot.kind === 'text'
-          ? m.snapshot.text.trim()
-          : m.snapshot.kind === 'turn'
-            ? m.snapshot.assistantText.trim() ||
-              (m.snapshot.userPrompt.trim() ? `提问：${m.snapshot.userPrompt.trim()}` : '')
-            : '';
-      const summary = rawMarkdown
-        ? rawMarkdown.length > 2000
-          ? `${rawMarkdown.slice(0, 2000)}…`
-          : rawMarkdown
-        : formatMaterialSnapshotSummary(m, 320).replace(/\n+/g, ' ');
+      const body = resolveCanvasMaterialBody(m.snapshot);
+      const rawMarkdown = input.materialRefs?.get(m.id) ?? (body?.kind === 'inline' ? body.text : '');
+      const summary = rawMarkdown || formatMaterialSnapshotSummary(m, 320).replace(/\n+/g, ' ');
       const hashTag = m.source.snapshotHash.slice(0, 8);
       if (rawMarkdown.includes('\n')) {
         lines.push(`- [${kindLabel} · ${m.title} #${hashTag}]\n${summary}`);

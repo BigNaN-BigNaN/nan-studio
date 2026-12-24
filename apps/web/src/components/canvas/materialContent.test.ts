@@ -1,9 +1,17 @@
 import { RemoteStudioClient } from '@nan-studio/client';
-import { asPlanId, asPlanNodeId, type CanvasMaterialNode } from '@nan-studio/protocol';
+import { asPlanId, asPlanNodeId, asRunId, asTurnId, type CanvasMaterialNode } from '@nan-studio/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { buildDerivedNodeContextPrompt } from './canvasQuickCreateModel.js';
 import { materialMenu } from './MaterialDialog.js';
-import { customDraft, materialImages, prepareMaterialContext } from './materialContent.js';
+import {
+  changeMaterialBody,
+  customDraft,
+  fullBlob,
+  fullText,
+  materialImages,
+  prepareMaterialContext,
+  saveMaterialBody,
+} from './materialContent.js';
 
 const base = { id: 'm', width: 280, height: 180, x: 0, y: 0 };
 const plan = asPlanId('plan');
@@ -51,6 +59,87 @@ describe('画布素材', () => {
     expect(new TextDecoder().decode(upload.mock.calls[0]![0])).toBe(text.repeat(15));
     expect(materialImages(selectedMaterials)).toHaveLength(1);
   });
+  it('[PLAN-B19] 保存与恢复轮次正文时保留原始全文和来源，超预算引用指向最新正文', async () => {
+    const client = new RemoteStudioClient({ baseUrl: 'http://localhost' });
+    const original = { sha256: 'a'.repeat(64), mime: 'text/plain', size: 25000 };
+    const revised = { sha256: 'b'.repeat(64), mime: 'text/plain', size: 25000 };
+    const upload = vi.spyOn(client, 'uploadBlob').mockResolvedValue({ ok: true, value: revised });
+    const reference = vi.spyOn(client, 'materialReference').mockImplementation(async (_plan, sha) => ({
+      ok: true,
+      value: { path: `/snapshot/${sha}` },
+    }));
+    const turn: CanvasMaterialNode = {
+      ...base,
+      title: '验收结论',
+      createdAtMs: 1,
+      source: {
+        kind: 'turn',
+        turnId: asTurnId('turn1'),
+        runId: asRunId('run1'),
+        turnIndex: 0,
+        snapshotHash: 'c'.repeat(64),
+      },
+      snapshot: {
+        kind: 'turn',
+        userPrompt: '任务',
+        assistantText: '原文预览',
+        truncated: true,
+        partCount: 1,
+        fullContent: original,
+      },
+    };
+    expect(() => changeMaterialBody(turn, { kind: 'text', text: '  \n' })).toThrow('请输入正文');
+    const before = await prepareMaterialContext(client, plan, [turn]);
+    const historicalGoal = buildDerivedNodeContextPrompt({
+      selectedNodes: [],
+      selectedMaterials: [turn],
+      materialRefs: before,
+      workStatesById: {},
+    });
+    const longText = `- [x] 完成\n${'新'.repeat(12000)}`;
+    const edit = changeMaterialBody(turn, { kind: 'text', text: longText });
+    const persisted = await saveMaterialBody(client, edit);
+    expect(persisted.source).toBe(turn.source);
+    expect(fullBlob(persisted, 'original')).toEqual(original);
+    expect(fullBlob(persisted)).toEqual(revised);
+    expect(new TextDecoder().decode(upload.mock.calls[0]![0])).toBe(longText);
+    const after = await prepareMaterialContext(client, plan, [persisted]);
+    expect(reference.mock.calls.map(([, hash]) => hash)).toEqual([original.sha256, revised.sha256]);
+    expect(before.get(turn.id)).toContain(original.sha256);
+    expect(after.get(turn.id)).toContain(revised.sha256);
+    const latestGoal = buildDerivedNodeContextPrompt({
+      selectedNodes: [],
+      selectedMaterials: [persisted],
+      materialRefs: after,
+      workStatesById: {},
+    });
+    expect(historicalGoal).toContain(original.sha256);
+    expect(historicalGoal).not.toContain(revised.sha256);
+    expect(latestGoal).toContain(revised.sha256);
+    expect(latestGoal).not.toContain(original.sha256);
+    expect(changeMaterialBody(persisted, { kind: 'restore' })).toEqual(turn);
+  });
+
+  it('[PLAN-B20] 带来源文本编辑保留来源关联，后续派生使用勾选后的正文', async () => {
+    const text = '- [ ] 确认';
+    const material = {
+      ...base,
+      ...(await customDraft('清单', { kind: 'text', text }, asPlanNodeId('source'))),
+    };
+    const after = changeMaterialBody(material, {
+      kind: 'check',
+      source: text,
+      item: { markerOffset: 3, checked: false },
+      checked: true,
+    });
+    const client = new RemoteStudioClient({ baseUrl: 'http://localhost' });
+    const saved = await saveMaterialBody(client, after);
+    expect(saved.source.planNodeId).toBe(material.source.planNodeId);
+    expect(saved.source.snapshotHash).not.toBe(material.source.snapshotHash);
+    expect(fullText(material)).toBe(text);
+    expect(fullText(saved)).toBe('- [x] 确认');
+  });
+
   it('[PLAN-B03] 轻度流阶段右键保留步骤来源', () => {
     const open = vi.fn();
     const menu = materialMenu(open, {

@@ -23,6 +23,10 @@ export class FsBlobStore implements BlobStore {
   }
 
   async get(sha256: string): Promise<Uint8Array | null> {
+    return this.read(sha256);
+  }
+
+  read(sha256: string): Uint8Array | null {
     if (!/^[a-f0-9]{64}$/i.test(sha256)) return null;
     const path = this.blobPath(sha256);
     if (!existsSync(path)) return null;

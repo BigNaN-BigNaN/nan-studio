@@ -1,3 +1,4 @@
+import type { RemoteStudioClient } from '@nan-studio/client';
 import type {
   AgentCatalogEntry,
   CanvasAnnotationRegion,
@@ -18,7 +19,7 @@ import type {
   WorkId,
   WorkState,
 } from '@nan-studio/protocol';
-import { collectMaterialSourceRefs, createEmptyCanvasSidecar } from '@nan-studio/protocol';
+import { asPlanId, collectMaterialSourceRefs, createEmptyCanvasSidecar } from '@nan-studio/protocol';
 import {
   Background,
   BaseEdge,
@@ -70,9 +71,7 @@ import {
   loadCanvasSidecar,
   loadPlanCanvasSidecarSnapshotFromServer,
   mergeSidecarStatesOnConflict,
-  type PlanCanvasSidecarClient,
   saveCanvasSidecar,
-  savePlanCanvasSidecarToServer,
   updateAnnotationInSidecar,
   updateMaterialTitleInSidecar,
 } from './canvasSidecarStore.js';
@@ -109,9 +108,11 @@ import {
   routeMatches,
 } from './elkOrthogonalLayout.js';
 import { computeMaterialBatchRects } from './materialBatchLayout.js';
+import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } from './materialContent.js';
 import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
+import { SidecarSaveQueue } from './sidecarSaveQueue.js';
 import {
   buildCompactStageFlow,
   buildCompactStageFlowFromFlowDoc,
@@ -121,7 +122,7 @@ import {
 export interface PlanTopologyCanvasProps {
   readonly runs: readonly RunSummary[];
   readonly planId?: string | null;
-  readonly sidecarClient?: PlanCanvasSidecarClient;
+  readonly sidecarClient?: RemoteStudioClient;
   readonly nodes: readonly PlanNode[];
   readonly edges: readonly PlanEdge[];
   readonly workStatesById: Readonly<Record<string, WorkState>>;
@@ -186,7 +187,10 @@ export interface PlanTopologyCanvasProps {
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
     readonly getNodeRect?: (nodeId: string) => CanvasRect | null;
-    readonly replaceMaterial?: (m: CanvasMaterialNode) => void;
+    readonly editMaterial?: (
+      id: string,
+      options: { edit?: MaterialBodyEdit; title?: string; width?: number },
+    ) => Promise<boolean>;
     readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
       readonly x: number;
@@ -203,6 +207,7 @@ export interface PlanTopologyCanvasProps {
     readonly flushPendingSidecarSave?: () => Promise<PlanCanvasSidecarSnapshot | null>;
     readonly reloadSidecarFromServer?: (opts?: {
       readonly clearUndo?: boolean;
+      readonly requireSaved?: boolean;
     }) => Promise<PlanCanvasSidecarSnapshot | null>;
     readonly getSidecarRevision?: () => number;
     readonly getMaterials?: () => readonly CanvasMaterialNode[];
@@ -1477,10 +1482,14 @@ export function PlanTopologyCanvas({
     planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar(),
   );
   const sidecarRef = useRef(sidecar);
-  sidecarRef.current = sidecar;
+  const publishSidecar = useCallback((next: PlanCanvasSidecarState) => {
+    sidecarRef.current = next;
+    setSidecar(next);
+  }, []);
   const sidecarUndoRef = useRef<
     Array<{
       readonly sidecar: PlanCanvasSidecarState;
+      readonly after: PlanCanvasSidecarState;
       readonly manualPositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
       readonly nodePositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
     }>
@@ -1521,78 +1530,69 @@ export function PlanTopologyCanvas({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
 
   const effectiveBbTool: BlackboardTool = spacePanning && bbTool !== 'pen' ? 'hand' : bbTool;
-  const sidecarRevisionRef = useRef<number>(0);
-  const sidecarSaveChainRef = useRef<Promise<PlanCanvasSidecarSnapshot | null>>(Promise.resolve(null));
-
-  const persistSidecarNow = useCallback(
-    (
-      targetPlanId: string,
-      snapshotState: PlanCanvasSidecarState,
-    ): Promise<PlanCanvasSidecarSnapshot | null> => {
-      if (!sidecarClient) return Promise.resolve(null);
-      const task = sidecarSaveChainRef.current.then(async (): Promise<PlanCanvasSidecarSnapshot | null> => {
-        const res = await savePlanCanvasSidecarToServer(sidecarClient, targetPlanId, snapshotState, {
-          expectedRevision: sidecarRevisionRef.current,
-        });
-        if (res.ok) {
-          if (typeof res.revision === 'number') {
-            sidecarRevisionRef.current = res.revision;
-          }
-          return { state: snapshotState, revision: sidecarRevisionRef.current };
-        }
-        if (res.conflict) {
-          const latest = await loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, targetPlanId);
-          const merged = mergeSidecarStatesOnConflict(snapshotState, latest.state);
-          sidecarRef.current = merged;
-          sidecarRevisionRef.current = latest.revision;
-          setSidecar(merged);
-          saveCanvasSidecar(targetPlanId, merged);
-          const retry = await savePlanCanvasSidecarToServer(sidecarClient, targetPlanId, merged, {
-            expectedRevision: latest.revision,
-          });
-          if (retry.ok) {
-            if (typeof retry.revision === 'number') {
-              sidecarRevisionRef.current = retry.revision;
-            }
-            return { state: merged, revision: sidecarRevisionRef.current };
-          }
-          onSidecarSaveError?.(retry.message);
-          return null;
-        }
-        onSidecarSaveError?.(res.message);
-        return null;
-      });
-      sidecarSaveChainRef.current = task.catch(() => null);
-      return task;
+  const saveQueueRef = useRef<SidecarSaveQueue | null>(null);
+  const reportSaveError = useRef(onSidecarSaveError);
+  reportSaveError.current = onSidecarSaveError;
+  const cancelScheduledSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+  const flushSidecar = useCallback(async () => {
+    cancelScheduledSave();
+    return (await saveQueueRef.current?.flush()) ?? null;
+  }, [cancelScheduledSave]);
+  const reloadSidecar = useCallback(
+    async (opts?: { clearUndo?: boolean; requireSaved?: boolean }) => {
+      cancelScheduledSave();
+      const queue = saveQueueRef.current;
+      const snapshot = await queue?.reload(opts);
+      if (queue !== saveQueueRef.current || !snapshot) return null;
+      if (opts?.clearUndo) sidecarUndoRef.current = [];
+      return snapshot;
     },
-    [sidecarClient, onSidecarSaveError],
+    [cancelScheduledSave],
   );
-
   const scheduleServerSidecarSave = useCallback(
-    (targetPlanId: string, next: PlanCanvasSidecarState) => {
-      saveCanvasSidecar(targetPlanId, next);
-      if (!sidecarClient) return;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
+    (id: string, base: PlanCanvasSidecarState, local: PlanCanvasSidecarState) => {
+      const queue = saveQueueRef.current;
+      if (!queue) {
+        saveCanvasSidecar(id, local);
+        return;
       }
+      void queue.enqueue({ project: (remote) => mergeSidecarStatesOnConflict({ base, local, remote }) });
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        void persistSidecarNow(targetPlanId, sidecarRef.current);
+        void flushSidecar();
       }, 300);
     },
-    [sidecarClient, persistSidecarNow],
+    [flushSidecar],
+  );
+
+  const editMaterial = useCallback(
+    async (id: string, options: Parameters<typeof materialSidecarChange>[2]) => {
+      const queue = saveQueueRef.current;
+      if (!queue || !sidecarClient) throw Error('画布尚未就绪');
+      const change = materialSidecarChange(sidecarClient, id, options);
+      publishSidecar(change.project(sidecarRef.current));
+      const saved = queue.enqueue(change);
+      void flushSidecar();
+      return saved;
+    },
+    [flushSidecar, publishSidecar, sidecarClient],
   );
 
   useEffect(() => {
     positionsRef.current = {};
     routesRef.current = {};
     lastTopoKeyRef.current = '';
-    sidecarRevisionRef.current = 0;
+    saveQueueRef.current = null;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    setSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
+    publishSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
     sidecarUndoRef.current = [];
     setSelectedSidecarIds([]);
     setDraftAnnotations({});
@@ -1600,16 +1600,27 @@ export function PlanTopologyCanvas({
     setPendingMultiDelete(false);
     if (!planId || !sidecarClient) return undefined;
     let cancelled = false;
-    void loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId).then((loaded) => {
-      if (!cancelled) {
-        sidecarRevisionRef.current = loaded.revision;
-        setSidecar(loaded.state);
-      }
+    const queue = new SidecarSaveQueue({
+      client: sidecarClient,
+      planId,
+      initial: loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId),
+      publish: (state) => {
+        if (!cancelled) publishSidecar(state);
+      },
+      report: (message) => {
+        if (!cancelled) reportSaveError.current?.(message);
+      },
     });
+    saveQueueRef.current = queue;
     return () => {
       cancelled = true;
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void queue.flush();
     };
-  }, [planId, sidecarClient]);
+  }, [planId, publishSidecar, sidecarClient]);
 
   const updateSidecar = useCallback(
     (
@@ -1620,41 +1631,43 @@ export function PlanTopologyCanvas({
         readonly nodePositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
       },
     ) => {
-      setSidecar((prev) => {
-        if (recordUndo) {
-          sidecarUndoRef.current = [
-            ...sidecarUndoRef.current.slice(-40),
-            {
-              sidecar: prev,
-              ...(undoPositions
-                ? {
-                    manualPositions: undoPositions.manualPositions,
-                    nodePositions: undoPositions.nodePositions,
-                  }
-                : {}),
-            },
-          ];
-        }
-        const next = updater(prev);
-        if (planId) scheduleServerSidecarSave(planId, next);
-        return next;
-      });
+      const prev = sidecarRef.current;
+      const next = updater(prev);
+      if (next === prev) return;
+      if (recordUndo) {
+        sidecarUndoRef.current = [
+          ...sidecarUndoRef.current.slice(-40),
+          {
+            sidecar: prev,
+            after: next,
+            ...(undoPositions
+              ? {
+                  manualPositions: undoPositions.manualPositions,
+                  nodePositions: undoPositions.nodePositions,
+                }
+              : {}),
+          },
+        ];
+      }
+      publishSidecar(next);
+      if (planId) scheduleServerSidecarSave(planId, prev, next);
     },
-    [planId, scheduleServerSidecarSave],
+    [planId, publishSidecar, scheduleServerSidecarSave],
   );
 
   const handleUndoBlackboard = useCallback(() => {
     const entry = sidecarUndoRef.current.pop();
     if (!entry) return;
-    setSidecar(entry.sidecar);
-    if (planId) scheduleServerSidecarSave(planId, entry.sidecar);
+    updateSidecar((remote) =>
+      mergeSidecarStatesOnConflict({ base: entry.after, local: entry.sidecar, remote }),
+    );
     if (entry.nodePositions) {
       positionsRef.current = { ...positionsRef.current, ...entry.nodePositions };
     }
     if (entry.manualPositions !== undefined) {
       onManualPositionsChange(entry.manualPositions);
     }
-  }, [planId, scheduleServerSidecarSave, onManualPositionsChange]);
+  }, [updateSidecar, onManualPositionsChange]);
 
   const totalMultiSelectedCount = multiSelectedIds.length + selectedSidecarIds.length;
   const isMultiSelectActive = totalMultiSelectedCount >= 2;
@@ -1976,6 +1989,11 @@ export function PlanTopologyCanvas({
             isMultiSelectActive,
             isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(material.id)),
             onUpdateMaterialTitle: handleUpdateMaterialTitle,
+            onChecklistChange: (id, edit) => {
+              void editMaterial(id, { edit }).catch((error: Error) =>
+                reportSaveError.current?.(error.message),
+              );
+            },
           },
         });
         visibleRectsById.set(material.id, {
@@ -2264,6 +2282,7 @@ export function PlanTopologyCanvas({
       handleToggleCardCollapsed,
       handleResizeCard,
       handleUpdateMaterialTitle,
+      editMaterial,
       mountedWorkIds,
       branchByWorkId,
       allChildWorksCompleted,
@@ -2523,14 +2542,7 @@ export function PlanTopologyCanvas({
         });
         return { x: pos.x, y: pos.y, width: sz.width, height: sz.height };
       },
-      replaceMaterial: (material) =>
-        updateSidecar(
-          (prev) => ({
-            ...prev,
-            materials: prev.materials.map((m) => (m.id === material.id ? material : m)),
-          }),
-          true,
-        ),
+      editMaterial,
       getMaterialById: (materialId: string) => sidecarRef.current.materials.find((m) => m.id === materialId),
       findFreePositionNear: (desired) => {
         const prevSidecar = sidecarRef.current;
@@ -2619,46 +2631,31 @@ export function PlanTopologyCanvas({
           existingObstacles,
         });
       },
-      flushPendingSidecarSave: async () => {
-        if (!planId || !sidecarClient) return null;
-        if (saveTimerRef.current !== null) {
-          window.clearTimeout(saveTimerRef.current);
-          saveTimerRef.current = null;
-          return persistSidecarNow(planId, sidecarRef.current);
-        }
-        await sidecarSaveChainRef.current;
-        return { state: sidecarRef.current, revision: sidecarRevisionRef.current };
-      },
-      reloadSidecarFromServer: async (opts) => {
-        if (!planId || !sidecarClient) return null;
-        if (saveTimerRef.current !== null) {
-          window.clearTimeout(saveTimerRef.current);
-          saveTimerRef.current = null;
-          await persistSidecarNow(planId, sidecarRef.current);
-        } else {
-          await sidecarSaveChainRef.current;
-        }
-        if (opts?.clearUndo) {
-          sidecarUndoRef.current = [];
-        }
-        const loaded = await loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId);
-        sidecarRef.current = loaded.state;
-        sidecarRevisionRef.current = loaded.revision;
-        setSidecar(loaded.state);
-        return loaded;
-      },
-      getSidecarRevision: () => sidecarRevisionRef.current,
+      flushPendingSidecarSave: flushSidecar,
+      reloadSidecarFromServer: reloadSidecar,
+      getSidecarRevision: () => saveQueueRef.current?.revision ?? 0,
       getMaterials: () => sidecarRef.current.materials,
       clearSidecarSelection: () => setSelectedSidecarIds([]),
       sendSidecarToAssistant: (ids: readonly string[]) => {
-        if (!onSendSelectionToAssistant) return;
-        const sc = sidecarRef.current;
+        if (!onSendSelectionToAssistant || !sidecarClient || !planId) return;
         const idSet = new Set(ids);
-        const brief = buildAssistantBriefFromSelection({
-          selectedMaterials: sc.materials.filter((m) => idSet.has(m.id)),
-          selectedNodes: nodes.filter((n) => idSet.has(n.id)),
-        });
-        onSendSelectionToAssistant(brief);
+        void (async () => {
+          const saved = await reloadSidecar({ requireSaved: true });
+          if (!saved) return;
+          const selectedMaterials = saved.state.materials.filter((m) => idSet.has(m.id));
+          const materialRefs = await prepareMaterialContext(
+            sidecarClient,
+            asPlanId(planId),
+            selectedMaterials,
+          );
+          onSendSelectionToAssistant(
+            buildAssistantBriefFromSelection({
+              selectedMaterials,
+              selectedNodes: nodes.filter((n) => idSet.has(n.id)),
+              materialRefs,
+            }),
+          );
+        })().catch((error: Error) => reportSaveError.current?.(error.message));
       },
     };
     return () => {
@@ -2678,7 +2675,9 @@ export function PlanTopologyCanvas({
     visibleNodes,
     planId,
     sidecarClient,
-    persistSidecarNow,
+    editMaterial,
+    flushSidecar,
+    reloadSidecar,
   ]);
 
   useEffect(() => {

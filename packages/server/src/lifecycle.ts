@@ -249,7 +249,7 @@ export async function startStudioServer(
     const processes = new ProcessRegistry(db);
     await processes.cleanupOrphans();
     const blobs = new FsBlobStore(runtimeDir);
-    const planCanvasSidecars = new FsPlanCanvasSidecarStore(runtimeDir);
+    const planCanvasSidecars = new FsPlanCanvasSidecarStore(runtimeDir, blobs);
     const streamStore = new JsonlStreamStore(runtimeDir, db);
     streamStore.repairUnclosedLogs();
 

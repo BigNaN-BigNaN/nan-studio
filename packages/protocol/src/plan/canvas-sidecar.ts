@@ -65,6 +65,11 @@ export type CanvasMaterialSource =
       readonly snapshotHash: string;
     };
 
+export const INLINE_MATERIAL_CHARS = 12_000;
+
+export type CanvasTurnEditedBody =
+  { readonly kind: 'inline'; readonly text: string } | { readonly kind: 'blob'; readonly ref: BlobRef };
+
 export type CanvasMaterialSnapshot =
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'files'; readonly items: readonly Attachment[] }
@@ -76,6 +81,7 @@ export type CanvasMaterialSnapshot =
       readonly fullContent?: BlobRef;
       readonly partCount: number;
       readonly truncated: boolean;
+      readonly editedBody?: CanvasTurnEditedBody;
     }
   | {
       readonly kind: 'artifact';
@@ -103,6 +109,38 @@ export interface CanvasMaterialNode {
   readonly createdAtMs: number;
   readonly source: CanvasMaterialSource;
   readonly snapshot: CanvasMaterialSnapshot;
+}
+
+export function resolveCanvasMaterialBody(
+  snapshot: CanvasMaterialSnapshot,
+  version: 'current' | 'original' = 'current',
+): CanvasTurnEditedBody | undefined {
+  if (snapshot.kind === 'text') return { kind: 'inline', text: snapshot.text };
+  if (snapshot.kind !== 'turn') return undefined;
+  if (version === 'current' && snapshot.editedBody) return snapshot.editedBody;
+  return snapshot.fullContent
+    ? { kind: 'blob', ref: snapshot.fullContent }
+    : { kind: 'inline', text: snapshot.assistantText || snapshot.userPrompt };
+}
+
+export function isCanvasTurnEditedBodyValid(body: CanvasTurnEditedBody): boolean {
+  if (!body || typeof body !== 'object') return false;
+  if (body.kind === 'inline') {
+    return typeof body.text === 'string' && body.text.length <= INLINE_MATERIAL_CHARS && !!body.text.trim();
+  }
+  return body.kind === 'blob' && isMaterialBlobRefValid(body.ref) && body.ref.mime === 'text/plain';
+}
+
+function isMaterialBlobRefValid(ref: BlobRef): boolean {
+  return (
+    !!ref &&
+    typeof ref.sha256 === 'string' &&
+    /^[a-f0-9]{64}$/.test(ref.sha256) &&
+    Number.isSafeInteger(ref.size) &&
+    ref.size > 0 &&
+    typeof ref.mime === 'string' &&
+    !!ref.mime.trim()
+  );
 }
 
 export type ExtractMaterialRequest =
@@ -262,6 +300,18 @@ export function isCanvasMaterialNodeValid(node: CanvasMaterialNode): boolean {
     if (!isPlanNodeSourceRefsValid(node.source.sourceRefs, node.id)) return false;
   }
   const snap = node.snapshot;
+  if (snap.kind === 'turn') {
+    if (
+      typeof snap.userPrompt !== 'string' ||
+      typeof snap.assistantText !== 'string' ||
+      !Number.isInteger(snap.partCount) ||
+      snap.partCount < 0 ||
+      typeof snap.truncated !== 'boolean' ||
+      (snap.fullContent !== undefined && !isMaterialBlobRefValid(snap.fullContent)) ||
+      (snap.editedBody !== undefined && !isCanvasTurnEditedBodyValid(snap.editedBody))
+    )
+      return false;
+  }
   if (snap.kind === 'text')
     return (
       typeof snap.text === 'string' &&

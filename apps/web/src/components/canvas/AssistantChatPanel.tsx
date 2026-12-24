@@ -38,6 +38,7 @@ export interface AssistantChatPanelProps {
   readonly prefillDraft?: { readonly text: string; readonly seq: number } | null;
   readonly onExtractMaterial?: (req: ExtractMaterialRequest) => Promise<boolean>;
   readonly materials?: readonly CanvasMaterialNode[];
+  readonly beforeMaterialRequest?: () => Promise<boolean>;
   readonly onConfirmMaterialBatch?: (input: {
     readonly batchId: MaterialBatchId;
     readonly anchorNodeId?: PlanNodeId;
@@ -56,6 +57,7 @@ export function AssistantChatPanel({
   prefillDraft,
   onExtractMaterial,
   materials = [],
+  beforeMaterialRequest,
   onConfirmMaterialBatch,
   onDismissMaterialBatch,
 }: AssistantChatPanelProps) {
@@ -184,6 +186,14 @@ export function AssistantChatPanel({
     setSending(true);
     setSendError(null);
     try {
+      if (
+        pendingSelectionRefs?.materialIds.length &&
+        beforeMaterialRequest &&
+        !(await beforeMaterialRequest())
+      ) {
+        setSendError('画布保存失败，请重试后再引用素材。');
+        return;
+      }
       const res = await dispatchResult({
         type: 'assistant.chat',
         planId: activePlan.id,
@@ -207,6 +217,8 @@ export function AssistantChatPanel({
       }
       setPinSignal((n) => n + 1);
       await refreshRun(assistantRunId);
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : '无法发送助理请求，请重试。');
     } finally {
       setSending(false);
     }

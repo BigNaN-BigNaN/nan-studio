@@ -16,6 +16,7 @@ import {
   type DiffSummaryFile,
   type ExtractMaterialRequest,
   type FederatedCommand,
+  isCanvasTurnEditedBodyValid,
   isPlanNodeSourceRefsValid,
   type PlanCanvasSidecarState,
   type PlanNodeSourceRefs,
@@ -565,6 +566,13 @@ export const canvasMaterialSnapshotSchema = z
       fullContent: blobRefSchema.optional(),
       partCount: z.number().int().nonnegative(),
       truncated: z.boolean(),
+      editedBody: z
+        .discriminatedUnion('kind', [
+          z.object({ kind: z.literal('inline'), text: z.string() }).strict(),
+          z.object({ kind: z.literal('blob'), ref: blobRefSchema }).strict(),
+        ])
+        .refine(isCanvasTurnEditedBodyValid)
+        .optional(),
     }),
     z.object({
       kind: z.literal('artifact'),
@@ -600,6 +608,7 @@ export const canvasMaterialSnapshotSchema = z
           partCount: v.partCount,
           truncated: v.truncated,
           ...(v.fullContent ? { fullContent: v.fullContent } : {}),
+          ...(v.editedBody !== undefined ? { editedBody: v.editedBody } : {}),
         };
       case 'artifact':
         return {

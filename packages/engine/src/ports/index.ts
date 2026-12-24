@@ -5,6 +5,7 @@ import type {
   AssistantIntent,
   AssistantInteractionMode,
   AssistantPromptPreview,
+  AssistantSourceMaterialItem,
   AssistMode,
   Attachment,
   BlobRef,
@@ -371,12 +372,7 @@ export interface AssistantSourceNodeItem {
   readonly deliverySummary?: string;
 }
 
-export interface AssistantSourceMaterialItem {
-  readonly id: string;
-  readonly title: string;
-  readonly kind: string;
-  readonly text: string;
-}
+export type { AssistantSourceMaterialItem } from '@nan-studio/protocol';
 
 export interface AssistantContext {
   readonly planId: string;

@@ -4,6 +4,7 @@ import type {
   AssistantDecisionQuestion,
   AssistantIntent,
   AssistantRequestState,
+  AssistantSourceMaterialItem,
   Attachment,
   CanvasIsolation,
   EventEnvelope,
@@ -207,7 +208,39 @@ export type PlanSignal =
     }
   | { readonly type: 'host.recovered' };
 
-export type PlanInput = AggregateInput<PlanCommand, PlanSignal>;
+type AssistantChatCommand = Extract<PlanCommand, { type: 'assistant.chat' }>;
+
+export type PlanCommandInput =
+  | Exclude<PlanCommand, AssistantChatCommand>
+  | (AssistantChatCommand & { readonly sourceMaterials?: readonly AssistantSourceMaterialItem[] });
+
+export type PlanInput = AggregateInput<PlanCommandInput, PlanSignal>;
+
+export function resolveAssistantChatSelection(state: PlanState, cmd: AssistantChatCommand) {
+  const rootId = state.nodes.find((node) => node.kind === 'root')?.id;
+  const scopeRunId = makeAssistantNodeRunId(state.id, cmd.anchorNodeId, rootId);
+  let sourceRefs = cmd.sourceRefs;
+  let entry = cmd.entry;
+  if (cmd.intent === 'task' && (sourceRefs === undefined || entry === undefined)) {
+    for (let i = state.timeline.length - 1; i >= 0; i -= 1) {
+      const previous = state.timeline[i]!;
+      if (
+        previous.kind === 'decision' &&
+        previous.actions.some((action) => action !== 'request_human' && action !== 'reply')
+      )
+        break;
+      if (previous.kind !== 'note' || previous.by !== 'human') continue;
+      if (makeAssistantNodeRunId(state.id, previous.anchorNodeId, rootId) !== scopeRunId) continue;
+      if (previous.entry === 'selection') {
+        entry ??= 'selection';
+        sourceRefs ??= previous.sourceRefs;
+        break;
+      }
+      if (previous.entry === 'conversation') break;
+    }
+  }
+  return { sourceRefs, entry, scopeRunId };
+}
 
 export type PlanEffect =
   | {
@@ -268,6 +301,7 @@ export type PlanEffect =
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
       readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly sourceMaterials?: readonly AssistantSourceMaterialItem[];
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
     }
@@ -2559,34 +2593,13 @@ export const planDecider: Decider<
           if (cmd.sourceRefs !== undefined && !isPlanNodeSourceRefsValid(cmd.sourceRefs)) {
             return err(makeError('INVALID_COMMAND_PAYLOAD', 'sourceRefs 格式无效'));
           }
-          const rootNode = state.nodes.find((n) => n.kind === 'root');
-          const targetScopeRunId = makeAssistantNodeRunId(state.id, cmd.anchorNodeId, rootNode?.id);
+          const {
+            sourceRefs: effectiveSourceRefs,
+            entry: effectiveEntry,
+            scopeRunId: targetScopeRunId,
+          } = resolveAssistantChatSelection(state, cmd);
           if (state.assistantRequests?.[targetScopeRunId]?.status === 'stopping') {
             return err(makeError('INVALID_STATE_TRANSITION', '当前助理正在停止，请等待停止完成后再发送'));
-          }
-          let effectiveSourceRefs = cmd.sourceRefs;
-          let effectiveEntry = cmd.entry;
-          if (cmd.intent === 'task' && (effectiveSourceRefs === undefined || effectiveEntry === undefined)) {
-            for (let i = state.timeline.length - 1; i >= 0; i -= 1) {
-              const tEntry = state.timeline[i]!;
-              if (
-                tEntry.kind === 'decision' &&
-                tEntry.actions.some((a) => a !== 'request_human' && a !== 'reply')
-              ) {
-                break;
-              }
-              if (tEntry.kind !== 'note' || tEntry.by !== 'human') continue;
-              const entryScope = makeAssistantNodeRunId(state.id, tEntry.anchorNodeId, rootNode?.id);
-              if (entryScope !== targetScopeRunId) continue;
-              if (tEntry.entry === 'selection') {
-                effectiveEntry ??= 'selection';
-                if (effectiveSourceRefs === undefined && tEntry.sourceRefs !== undefined) {
-                  effectiveSourceRefs = tEntry.sourceRefs;
-                }
-                break;
-              }
-              if (tEntry.entry === 'conversation') break;
-            }
           }
           const chatEv = makeEnv(
             state.id,
@@ -2605,6 +2618,7 @@ export const planDecider: Decider<
                     ? { selectionDecision: cmd.selectionDecision }
                     : {}),
                   ...(effectiveSourceRefs !== undefined ? { sourceRefs: effectiveSourceRefs } : {}),
+                  ...(cmd.sourceMaterials?.length ? { sourceMaterials: cmd.sourceMaterials } : {}),
                   ...(cmd.intent !== undefined ? { intent: cmd.intent } : {}),
                   ...(effectiveEntry !== undefined ? { entry: effectiveEntry } : {}),
                 },
@@ -4804,6 +4818,9 @@ export const planDecider: Decider<
           ? { images: ev.payload.entry.images }
           : {}),
         ...(ev.payload.entry.sourceRefs !== undefined ? { sourceRefs: ev.payload.entry.sourceRefs } : {}),
+        ...(ev.payload.entry.sourceMaterials !== undefined
+          ? { sourceMaterials: ev.payload.entry.sourceMaterials }
+          : {}),
         ...(ev.payload.entry.intent !== undefined ? { intent: ev.payload.entry.intent } : {}),
         ...(ev.payload.entry.entry !== undefined ? { entry: ev.payload.entry.entry } : {}),
       });

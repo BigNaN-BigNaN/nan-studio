@@ -1,11 +1,16 @@
-import { Fragment, type ReactNode, useState } from 'react';
+import { Fragment, type ReactNode, useMemo, useState } from 'react';
 
 export type MarkdownBlock =
   | { readonly kind: 'heading'; readonly level: 1 | 2 | 3 | 4; readonly text: string }
   | { readonly kind: 'paragraph'; readonly text: string }
   | { readonly kind: 'code'; readonly lang: string; readonly code: string; readonly unclosed: boolean }
   | { readonly kind: 'blockquote'; readonly lines: readonly string[] }
-  | { readonly kind: 'list'; readonly ordered: boolean; readonly items: readonly string[] }
+  | {
+      readonly kind: 'list';
+      readonly ordered: boolean;
+      readonly items: readonly string[];
+      readonly checklist?: ReadonlyMap<number, MarkdownChecklistItem>;
+    }
   | {
       readonly kind: 'table';
       readonly headers: readonly string[];
@@ -46,6 +51,31 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING_RE = /^(#{1,4})\s+(.+?)\s*#*$/;
 const HR_RE = /^ {0,3}(?:[-*_]\s*){3,}$/;
 const UL_RE = /^ {0,3}[-*+]\s+(.*)$/;
+const TASK_RE = /^( {0,3}[-*+][ \t]+\[)([ xX])\](?:[ \t]+|$)/;
+
+export interface MarkdownChecklistItem {
+  readonly markerOffset: number;
+  readonly checked: boolean;
+}
+
+export function parseMarkdownChecklist(text: string): readonly MarkdownChecklistItem[] {
+  return parseMarkdownBlocks(text).flatMap((block) =>
+    block.kind === 'list' && block.checklist ? [...block.checklist.values()] : [],
+  );
+}
+
+export function setMarkdownChecklistItem(
+  source: string,
+  item: MarkdownChecklistItem,
+  checked: boolean,
+): string {
+  if (!parseMarkdownChecklist(source).some((candidate) => candidate.markerOffset === item.markerOffset)) {
+    throw new Error('清单内容已变更，请重新选择。');
+  }
+  if ((source[item.markerOffset] !== ' ') === checked) return source;
+  return source.slice(0, item.markerOffset) + (checked ? 'x' : ' ') + source.slice(item.markerOffset + 1);
+}
+
 const OL_RE = /^ {0,3}\d+\.\s+(.*)$/;
 
 /**
@@ -53,8 +83,13 @@ const OL_RE = /^ {0,3}\d+\.\s+(.*)$/;
  * Does not parse or execute raw HTML; keeps unclosed streaming fences intact.
  */
 export function parseMarkdownBlocks(text: string): readonly MarkdownBlock[] {
-  const norm = text.replace(/\r\n/g, '\n');
-  const lines = norm.split('\n');
+  const offsets: number[] = [];
+  let offset = 0;
+  const lines = text.split('\n').map((raw) => {
+    offsets.push(offset);
+    offset += raw.length + 1;
+    return raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+  });
   const blocks: MarkdownBlock[] = [];
   let i = 0;
 
@@ -97,6 +132,16 @@ export function parseMarkdownBlocks(text: string): readonly MarkdownBlock[] {
       continue;
     }
 
+    if (/^(?: {4}| {0,3}\t)/.test(line)) {
+      const codeLines: string[] = [];
+      while (i < lines.length && /^(?: {4}| {0,3}\t)/.test(lines[i]!)) {
+        codeLines.push(lines[i]!.replace(/^(?: {4}| {0,3}\t)/, ''));
+        i += 1;
+      }
+      blocks.push({ kind: 'code', lang: '', code: codeLines.join('\n'), unclosed: false });
+      continue;
+    }
+
     // 2. Horizontal rule
     if (HR_RE.test(line)) {
       blocks.push({ kind: 'hr' });
@@ -117,7 +162,7 @@ export function parseMarkdownBlocks(text: string): readonly MarkdownBlock[] {
     }
 
     // 4. Pipe table
-    if (line.includes('|') && i + 1 < lines.length) {
+    if (!UL_RE.test(line) && line.includes('|') && i + 1 < lines.length) {
       const aligns = parseTableAlignments(lines[i + 1]!);
       const headers = splitTableRow(line);
       if (aligns && headers.length > 0 && aligns.length === headers.length) {
@@ -155,15 +200,24 @@ export function parseMarkdownBlocks(text: string): readonly MarkdownBlock[] {
     if (ulMatch || olMatch) {
       const ordered = Boolean(olMatch);
       const items: string[] = [];
+      const checklist = new Map<number, MarkdownChecklistItem>();
       while (i < lines.length) {
         const cur = lines[i]!;
         const m = ordered ? OL_RE.exec(cur) : UL_RE.exec(cur);
         if (m) {
-          items.push(m[1] ?? '');
+          const task = ordered ? null : TASK_RE.exec(cur);
+          if (task) {
+            checklist.set(items.length, {
+              markerOffset: offsets[i]! + task[1]!.length,
+              checked: task[2] !== ' ',
+            });
+          }
+          items.push(task ? cur.slice(task[0].length) : (m[1] ?? ''));
           i += 1;
           continue;
         }
         // Continuation indented line
+        if (FENCE_OPEN_RE.test(cur)) break;
         if (/^\s{2,}\S/.test(cur) && items.length > 0) {
           items[items.length - 1] = `${items[items.length - 1]}\n${cur.trim()}`;
           i += 1;
@@ -171,7 +225,7 @@ export function parseMarkdownBlocks(text: string): readonly MarkdownBlock[] {
         }
         break;
       }
-      blocks.push({ kind: 'list', ordered, items });
+      blocks.push({ kind: 'list', ordered, items, ...(checklist.size ? { checklist } : {}) });
       continue;
     }
 
@@ -307,6 +361,12 @@ export interface MarkdownViewProps {
   readonly text: string;
   readonly isStreaming?: boolean;
   readonly className?: string;
+  readonly checklist?: MarkdownChecklistInteraction;
+}
+
+interface MarkdownChecklistInteraction {
+  readonly disabled?: boolean;
+  readonly onChange: (item: MarkdownChecklistItem, checked: boolean) => void;
 }
 
 function nextUniqueKey(counts: Map<string, number>, raw: string): string {
@@ -315,7 +375,7 @@ function nextUniqueKey(counts: Map<string, number>, raw: string): string {
   return n === 0 ? raw : `${raw}#${n}`;
 }
 
-function renderBlock(block: MarkdownBlock, key: string): ReactNode {
+function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChecklistInteraction): ReactNode {
   switch (block.kind) {
     case 'heading': {
       const content = renderInline(block.text, key);
@@ -364,7 +424,31 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
       const itemKeys = new Map<string, number>();
       return (
         <Tag key={key} className="ns-md-list">
-          {block.items.map((item) => {
+          {block.items.map((item, index) => {
+            const task = block.checklist?.get(index);
+            if (task) {
+              const itemKey = `${key}-task-${task.markerOffset}`;
+              return (
+                <li key={itemKey} className={`ns-md-task ${task.checked ? 'is-done' : ''}`}>
+                  <label
+                    className="ns-md-task-hit nodrag nopan"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={task.checked}
+                      disabled={!checklist || checklist.disabled}
+                      onChange={(e) => checklist?.onChange(task, e.currentTarget.checked)}
+                    />
+                    <span className="ns-md-task-text">{renderInline(item, itemKey)}</span>
+                  </label>
+                </li>
+              );
+            }
             const itemKey = nextUniqueKey(itemKeys, `${key}-${item.slice(0, 24)}`);
             return (
               <li key={itemKey} className="ns-md-li">
@@ -418,15 +502,15 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
   }
 }
 
-export function MarkdownView({ text, isStreaming = false, className }: MarkdownViewProps) {
-  const blocks = parseMarkdownBlocks(text);
+export function MarkdownView({ text, isStreaming = false, className, checklist }: MarkdownViewProps) {
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   const blockKeys = new Map<string, number>();
 
   return (
     <div className={`ns-md-root ${isStreaming ? 'is-streaming' : ''} ${className ?? ''}`.trim()}>
       {blocks.map((block) => {
         const key = nextUniqueKey(blockKeys, block.kind);
-        return renderBlock(block, key);
+        return renderBlock(block, key, checklist);
       })}
     </div>
   );

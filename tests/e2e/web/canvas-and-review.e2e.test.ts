@@ -8,6 +8,8 @@ import {
   asNodeId,
   asPlanId,
   asPlanNodeId,
+  asRunId,
+  asTurnId,
   asWorkId,
   asWorkspaceId,
 } from '@nan-studio/protocol';
@@ -1080,6 +1082,280 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     client.dispose();
     await srv.kill();
   });
+});
+
+it('[PLAN-B19] [PLAN-B20] saves checklist changes and restores the immutable turn body from the canvas', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    const planId = asPlanId('material-checklist');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          title: '素材维护回归',
+          goal: '验证人工维护素材',
+          scope: { kind: 'global' },
+        })
+      ).ok,
+    ).toBe(true);
+    const original = '- [ ] 核对正文\n* [x] 核对清单\n\n```md\n- [ ] 示例\n```\n\n'.concat(
+      '补充说明。'.repeat(90),
+    );
+    expect(
+      (
+        await client.savePlanCanvasSidecarSnapshot(
+          planId,
+          {
+            schemaVersion: 1,
+            materials: [
+              {
+                id: 'turn-material',
+                title: '轮次验收记录',
+                x: 310,
+                y: 10,
+                width: 298,
+                height: 150,
+                createdAtMs: 1,
+                source: {
+                  kind: 'turn',
+                  runId: asRunId('fixture-run'),
+                  turnId: asTurnId('fixture-turn'),
+                  turnIndex: 0,
+                  snapshotHash: 'a'.repeat(64),
+                },
+                snapshot: {
+                  kind: 'turn',
+                  assistantText: original,
+                  userPrompt: '整理验收结果',
+                  partCount: 1,
+                  truncated: false,
+                },
+              },
+            ],
+            annotations: [],
+            strokes: [],
+            workOverrides: {},
+          },
+          { expectedRevision: 0 },
+        )
+      ).ok,
+    ).toBe(true);
+
+    const card = page.getByTestId('canvas-material-turn-material');
+    const progress = card.locator('.material-progress');
+    const dialog = page.getByRole('dialog', { name: '轮次结论' });
+    const openPlan = async () => {
+      await page.getByRole('button', { name: '打开任务 素材维护回归' }).click();
+      await card.waitFor();
+    };
+    const openMaterial = () => card.getByText('轮次结论', { exact: true }).dblclick();
+    const button = (name: string) => dialog.getByRole('button', { name, exact: true });
+
+    await page.goto(await mintRedeemUrl(info));
+    await openPlan();
+    await card.getByRole('button', { name: '展开预览' }).waitFor();
+    expect(await progress.textContent()).toBe('1/2');
+    expect(await card.getByRole('checkbox').count()).toBe(2);
+    await card.getByRole('checkbox', { name: '核对正文' }).click();
+    await expect.poll(() => progress.textContent()).toBe('✓ 2/2');
+    expect(await dialog.isVisible()).toBe(false);
+    await expect
+      .poll(async () => {
+        const result = await client.getPlanCanvasSidecarSnapshot(planId);
+        const snapshot = result.ok ? result.value.state.materials[0]?.snapshot : undefined;
+        return snapshot?.kind === 'turn' ? snapshot.editedBody : undefined;
+      })
+      .toEqual({ kind: 'inline', text: original.replace('- [ ] 核对正文', '- [x] 核对正文') });
+
+    await page.reload();
+    if (!(await card.isVisible())) await openPlan();
+    await expect.poll(() => progress.textContent()).toBe('✓ 2/2');
+    await openMaterial();
+    await button('原始版本').click();
+    const originalCheckbox = dialog.getByRole('checkbox', { name: '核对正文' });
+    expect(await originalCheckbox.isDisabled()).toBe(true);
+    expect(await originalCheckbox.isChecked()).toBe(false);
+    await button('当前版本').click();
+    await button('编辑正文').click();
+    await dialog.getByRole('textbox', { name: '素材正文' }).fill('   ');
+    await button('保存').click();
+    await dialog.getByText('请输入正文').waitFor();
+    await button('关闭').click();
+
+    await openMaterial();
+    await button('恢复原始版本').click();
+    await button('保存').click();
+    await dialog.waitFor({ state: 'hidden' });
+    await expect.poll(() => progress.textContent()).toBe('1/2');
+    expect(await card.getByText('已编辑').count()).toBe(0);
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+});
+
+it('[PLAN-B19] retries full-body loading and derives from the latest server revision', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const baseUrl = `http://${info.host}:${info.port}`;
+  const remote = new RemoteStudioClient({ baseUrl, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    const planId = asPlanId('material-latest');
+    expect(
+      (
+        await remote.dispatch({
+          type: 'plan.create',
+          planId,
+          title: '素材引用回归',
+          goal: '验证跨客户端素材引用',
+          scope: { kind: 'global' },
+        })
+      ).ok,
+    ).toBe(true);
+    const original = `- [ ] 完整正文\n\n${'轮次详情。'.repeat(3000)}`;
+    const uploaded = await remote.uploadBlob(new TextEncoder().encode(original), 'text/plain');
+    if (!uploaded.ok) throw Error(uploaded.error.message);
+    const originalRef = uploaded.value;
+    expect(
+      (
+        await remote.savePlanCanvasSidecarSnapshot(
+          planId,
+          {
+            schemaVersion: 1,
+            annotations: [],
+            strokes: [],
+            workOverrides: {},
+            materials: [
+              {
+                id: 'turn-latest',
+                title: '超长结论',
+                x: 310,
+                y: 10,
+                width: 298,
+                height: 150,
+                createdAtMs: 1,
+                source: {
+                  kind: 'turn',
+                  runId: asRunId('fixture-run'),
+                  turnId: asTurnId('fixture-turn'),
+                  turnIndex: 0,
+                  snapshotHash: 'b'.repeat(64),
+                },
+                snapshot: {
+                  kind: 'turn',
+                  assistantText: '截断预览',
+                  userPrompt: '整理轮次',
+                  fullContent: originalRef,
+                  partCount: 1,
+                  truncated: true,
+                },
+              },
+            ],
+          },
+          { expectedRevision: 0 },
+        )
+      ).ok,
+    ).toBe(true);
+
+    const blobUrl = remote.getBlobUrl(originalRef.sha256);
+    let failRead: (() => void) | undefined;
+    await page.route(
+      blobUrl,
+      async (route) => {
+        await new Promise<void>((resolve) => {
+          failRead = resolve;
+        });
+        await route.fulfill({ status: 200, body: Buffer.from([0]), contentType: 'application/octet-stream' });
+      },
+      { times: 1 },
+    );
+    // Persist a draft planner via the real endpoint, without starting model execution.
+    await page.route(`${baseUrl}/api/commands`, async (route) => {
+      const body = route.request().postDataJSON() as { command: { type: string } };
+      expect(body.command.type).toBe('plan.branch_add');
+      await route.continue({ postData: { ...body, command: { ...body.command, draft: true } } });
+    });
+
+    const card = page.getByTestId('canvas-material-turn-latest');
+    const dialog = page.getByRole('dialog', { name: '轮次结论' });
+    const openMaterial = () => card.getByText('轮次结论', { exact: true }).dblclick();
+    const button = (name: string) => dialog.getByRole('button', { name, exact: true });
+    const derive = async (prompt: string) => {
+      await openMaterial();
+      await button('基于此素材创建节点').click();
+      await page.getByTestId('qc-item-assistant').click();
+      await page.getByTestId('qc-prompt-input').fill(prompt);
+      await page.getByTestId('qc-prompt-submit-btn').click();
+      await page.getByTestId('canvas-quick-create-popover').waitFor({ state: 'hidden' });
+    };
+
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByRole('button', { name: '打开任务 素材引用回归' }).click();
+    await openMaterial();
+    await dialog.getByRole('status').filter({ hasText: '正在加载完整内容' }).waitFor();
+    expect(await button('编辑正文').isDisabled()).toBe(true);
+    expect(await button('保存').isDisabled()).toBe(true);
+    await expect.poll(() => typeof failRead).toBe('function');
+    failRead?.();
+    await dialog.getByRole('alert').filter({ hasText: '完整内容加载失败' }).waitFor();
+    expect(await button('编辑正文').isDisabled()).toBe(true);
+    expect(await button('保存').isDisabled()).toBe(true);
+    await button('重试').click();
+    await button('编辑正文').click();
+    const editor = dialog.getByRole('textbox', { name: '素材正文' });
+    expect(await editor.inputValue()).toBe(original);
+    await editor.fill('- [ ] 首次人工正文');
+    await button('保存').click();
+    await dialog.waitFor({ state: 'hidden' });
+
+    await derive('历史引用 A');
+    const saved = await remote.getPlanCanvasSidecarSnapshot(planId);
+    if (!saved.ok) throw Error(saved.error.message);
+    const material = saved.value.state.materials[0]!;
+    const snapshot = material.snapshot;
+    if (snapshot.kind !== 'turn') throw Error('轮次素材丢失');
+    expect(snapshot.fullContent).toEqual(originalRef);
+    expect(snapshot.editedBody).toEqual({ kind: 'inline', text: '- [ ] 首次人工正文' });
+    expect(
+      (
+        await remote.savePlanCanvasSidecarSnapshot(
+          planId,
+          {
+            ...saved.value.state,
+            materials: [
+              {
+                ...material,
+                snapshot: { ...snapshot, editedBody: { kind: 'inline', text: '- [x] 另一客户端保存的正文' } },
+              },
+            ],
+          },
+          { expectedRevision: saved.value.revision },
+        )
+      ).ok,
+    ).toBe(true);
+    expect(await card.textContent()).toContain('首次人工正文');
+    await derive('后续引用 B');
+
+    const plan = await remote.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    const history = plan.value.nodes.find((node) => node.goal?.includes('历史引用 A'));
+    const latest = plan.value.nodes.find((node) => node.goal?.includes('后续引用 B'));
+    expect(history?.goal).toContain('- [ ] 首次人工正文');
+    expect(history?.goal).not.toContain('另一客户端保存的正文');
+    expect(latest?.goal).toContain('- [x] 另一客户端保存的正文');
+  } finally {
+    await page.close();
+    remote.dispose();
+  }
 });
 
 it('[PLAN-C01] keeps the plan agent menu and execution scoped when another workspace becomes active', async () => {

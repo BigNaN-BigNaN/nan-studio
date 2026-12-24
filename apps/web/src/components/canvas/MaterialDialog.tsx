@@ -15,10 +15,20 @@ import { useEffect, useRef, useState } from 'react';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import { parseUnifiedDiffRows } from '../branch/BranchDiffView.js';
-import { MarkdownView } from '../conversation/MarkdownView.js';
+import {
+  type MarkdownChecklistItem,
+  MarkdownView,
+  setMarkdownChecklistItem,
+} from '../conversation/MarkdownView.js';
 import { formatMaterialDisplayTitle, getMaterialKindLabel } from './canvasSidecarStore.js';
 import { extractNodeArtifacts, extractNodeRunId } from './gateReviewModel.js';
-import { customDraft, fullBlob, fullText } from './materialContent.js';
+import {
+  customDraft,
+  fetchMaterialBlobText,
+  fullBlob,
+  fullText,
+  type MaterialBodyEdit,
+} from './materialContent.js';
 import './material.css';
 
 type Mode = 'text' | 'image' | 'files' | 'turn' | 'latest' | 'diff' | 'detail';
@@ -133,6 +143,7 @@ export function MaterialDialog({
   planNodes,
   onClose,
   onSave,
+  onEditMaterial,
   onDerive,
   onLocate,
 }: {
@@ -142,7 +153,8 @@ export function MaterialDialog({
   allMaterials?: readonly CanvasMaterialNode[];
   planNodes?: readonly PlanNode[];
   onClose: () => void;
-  onSave: (d: ExtractedMaterialDraft, original?: CanvasMaterialNode, width?: number) => void;
+  onSave: (d: ExtractedMaterialDraft, width?: number) => void;
+  onEditMaterial: (options: { edit?: MaterialBodyEdit; title?: string; width?: number }) => Promise<boolean>;
   onDerive: (m: CanvasMaterialNode) => void;
   onLocate: (target: { readonly kind: 'node' | 'material'; readonly id: string }) => void;
 }) {
@@ -154,6 +166,7 @@ export function MaterialDialog({
   const [preview, setPreview] = useState(false);
   const [copy, setCopy] = useState(false);
   const [width, setWidth] = useState(m?.width ?? 280);
+  const initialFields = useRef({ title: m ? formatMaterialDisplayTitle(m) : '', width: m?.width });
   const [zoom, setZoom] = useState(1);
   const [files, setFiles] = useState<File[]>(action.files ?? []);
   const [paths, setPaths] = useState('');
@@ -171,8 +184,65 @@ export function MaterialDialog({
   const runId = current?.runId;
   const workId = node?.kind === 'work' ? node.workId : undefined;
   const leaseId = node && 'leaseId' in node ? node.leaseId : undefined;
-  const isText = mode === 'text' || (snap?.kind === 'text' && !m?.source.planNodeId) || copy;
-  const source = m?.source.planNodeId;
+  const isText = mode === 'text' || copy;
+  const isEditableMaterial = !copy && (snap?.kind === 'text' || snap?.kind === 'turn');
+  const isEdited = snap?.kind === 'turn' && !!snap.editedBody;
+  const [version, setVersion] = useState<'current' | 'original'>('current');
+  const [bodyDraft, setBodyDraft] = useState<{ kind: 'edit'; text: string } | { kind: 'restore' } | null>(
+    null,
+  );
+  const [blobBody, setBlobBody] = useState<{
+    sha: string;
+    result: { ok: true; text: string } | { ok: false };
+  } | null>(null);
+  const [bodyRetry, retryBody] = useState(0);
+  const visibleVersion = bodyDraft?.kind === 'restore' ? 'original' : version;
+  const bodySha = isEditableMaterial && m ? fullBlob(m, visibleVersion)?.sha256 : undefined;
+  const bodyResult = blobBody?.sha === bodySha ? blobBody?.result : undefined;
+  const bodyPending = !!bodySha && !bodyResult;
+  const bodyFailed = !!bodySha && bodyResult?.ok === false;
+  const visibleBody = bodySha
+    ? bodyResult?.ok
+      ? bodyResult.text
+      : ''
+    : m
+      ? fullText(m, visibleVersion)
+      : '';
+  const renderedBody = bodyDraft?.kind === 'edit' ? bodyDraft.text : visibleBody;
+  const bodyBlocked = bodyPending || bodyFailed;
+  const originalView = visibleVersion === 'original';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry the same blob after a failed request.
+  useEffect(() => {
+    if (!bodySha) return;
+    let live = true;
+    void fetchMaterialBlobText(client, bodySha).then(
+      (loaded) => {
+        if (live) setBlobBody({ sha: bodySha, result: { ok: true, text: loaded } });
+      },
+      () => {
+        if (live) setBlobBody({ sha: bodySha, result: { ok: false } });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [bodyRetry, bodySha, client]);
+
+  function checkBody(item: MarkdownChecklistItem, checked: boolean) {
+    const source = renderedBody;
+    if (bodyDraft?.kind === 'edit') {
+      setBodyDraft({ kind: 'edit', text: setMarkdownChecklistItem(source, item, checked) });
+      return;
+    }
+    void onEditMaterial({
+      edit: { kind: 'check', source, item, checked, ...(bodySha ? { sourceBlobSha: bodySha } : {}) },
+    }).then(
+      (saved) => {
+        if (!saved) setError('未能保存勾选，请重试。');
+      },
+      (e: Error) => setError(e.message),
+    );
+  }
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -254,7 +324,7 @@ export function MaterialDialog({
     };
   }, [client, runId, mode]);
   useEffect(() => {
-    if (!m || copy) return;
+    if (!m || copy || isEditableMaterial) return;
     const blob = snap?.kind === 'files' ? snap.items[index]?.blob : fullBlob(m);
     if (!blob) return;
     let live = true;
@@ -281,21 +351,37 @@ export function MaterialDialog({
     return () => {
       live = false;
     };
-  }, [client, m, snap, index, copy]);
+  }, [client, m, snap, index, copy, isEditableMaterial]);
   const available = mode === 'image' ? turns.flatMap((t) => t.images ?? []) : (current?.artifacts ?? []);
   async function save() {
-    if (busy) return;
+    if (busy || bodyBlocked) return;
     setBusy(true);
     setError('');
     try {
+      if (m && !copy) {
+        if (bodyDraft?.kind === 'edit' && !bodyDraft.text.trim()) throw Error('请输入正文');
+        const edit: MaterialBodyEdit | undefined =
+          bodyDraft?.kind === 'edit'
+            ? { kind: 'text', text: bodyDraft.text }
+            : bodyDraft?.kind === 'restore'
+              ? { kind: 'restore' }
+              : undefined;
+        const saved = await onEditMaterial({
+          ...(edit ? { edit } : {}),
+          ...(title.trim() !== initialFields.current.title && title.trim() ? { title: title.trim() } : {}),
+          ...(width !== initialFields.current.width ? { width } : {}),
+        });
+        if (!saved) throw Error('未能保存素材，请重试。');
+        onClose();
+        return;
+      }
       let draft: ExtractedMaterialDraft;
       if (isText) {
         if (!text.trim()) throw Error('请输入正文');
-        draft = await customDraft(
-          title.trim() || text.split('\n')[0]?.slice(0, 40) || '文本',
-          { kind: 'text', text },
-          copy ? undefined : source,
-        );
+        draft = await customDraft(title.trim() || text.split('\n')[0]?.slice(0, 40) || '文本', {
+          kind: 'text',
+          text,
+        });
       } else if (m) draft = m;
       else if (mode === 'files' || mode === 'image') {
         const items = [...selected];
@@ -361,7 +447,7 @@ export function MaterialDialog({
         }
       }
       if (!dialog.current?.open) return;
-      onSave({ ...draft, title: title.trim() || draft.title }, copy ? undefined : m, width);
+      onSave({ ...draft, title: title.trim() || draft.title }, width);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -422,7 +508,7 @@ export function MaterialDialog({
             {!canSummary && current && current.label !== node.title ? ` / ${current.label}` : ''}
           </small>
         )}
-        {snap && 'truncated' in snap && snap.truncated && !fullBlob(m!) && (
+        {snap && 'truncated' in snap && snap.truncated && snap.kind !== 'turn' && !fullBlob(m!) && (
           <small>旧快照只包含已保存的部分内容。</small>
         )}
         <MaterialSourcesBar
@@ -431,7 +517,84 @@ export function MaterialDialog({
           planNodes={planNodes}
           onLocate={onLocate}
         />
-        {isText ? (
+        {isEditableMaterial ? (
+          <>
+            <div className="material-body-tools">
+              {isEdited && <span className="material-edited">已编辑</span>}
+              {isEdited && !bodyDraft && (
+                <fieldset aria-label="正文版本" className="material-body-tools material-versions">
+                  <button
+                    type="button"
+                    aria-pressed={version === 'current'}
+                    onClick={() => setVersion('current')}
+                  >
+                    当前版本
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={version === 'original'}
+                    onClick={() => setVersion('original')}
+                  >
+                    原始版本
+                  </button>
+                </fieldset>
+              )}
+              {!originalView && !bodyDraft && (
+                <button
+                  type="button"
+                  disabled={busy || bodyBlocked}
+                  onClick={() => {
+                    setBodyDraft({ kind: 'edit', text: visibleBody });
+                    setPreview(false);
+                  }}
+                >
+                  编辑正文
+                </button>
+              )}
+              {bodyDraft?.kind === 'edit' && (
+                <button type="button" onClick={() => setPreview(!preview)}>
+                  {preview ? '继续编辑' : '预览排版'}
+                </button>
+              )}
+              {isEdited && !bodyDraft && (
+                <button
+                  type="button"
+                  disabled={busy || bodyBlocked}
+                  onClick={() => setBodyDraft({ kind: 'restore' })}
+                >
+                  恢复原始版本
+                </button>
+              )}
+            </div>
+            {bodyPending ? (
+              <p role="status">正在加载完整内容…</p>
+            ) : bodyFailed ? (
+              <div role="alert" className="material-body-tools">
+                完整内容加载失败
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBlobBody(null);
+                    retryBody((attempt) => attempt + 1);
+                  }}
+                >
+                  重试
+                </button>
+              </div>
+            ) : bodyDraft?.kind === 'edit' && !preview ? (
+              <textarea
+                aria-label="素材正文"
+                value={bodyDraft.text}
+                onChange={(e) => setBodyDraft({ kind: 'edit', text: e.target.value })}
+              />
+            ) : (
+              <MarkdownView
+                text={renderedBody}
+                checklist={{ disabled: originalView || busy, onChange: checkBody }}
+              />
+            )}
+          </>
+        ) : isText ? (
           <>
             <button type="button" onClick={() => setPreview(!preview)}>
               {preview ? '继续编辑' : '预览排版'}
@@ -660,14 +823,24 @@ export function MaterialDialog({
               />
             </label>
             {!image && (
-              <button type="button" onClick={() => void navigator.clipboard.writeText(text)}>
+              <button
+                type="button"
+                disabled={bodyBlocked || loading}
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(isEditableMaterial ? visibleBody : text)
+                    .catch(() => setError('无法复制内容'))
+                }
+              >
                 复制内容
               </button>
             )}
-            {!isText && !image && (
+            {snap?.kind !== 'text' && !image && !originalView && (
               <button
                 type="button"
+                disabled={busy || loading || bodyBlocked}
                 onClick={() => {
+                  if (isEditableMaterial) setText(visibleBody);
                   setCopy(true);
                   setLoading(false);
                   setTitle(`副本 · ${title}`);
@@ -676,12 +849,17 @@ export function MaterialDialog({
                 复制为文本
               </button>
             )}
-            <button type="button" disabled={busy || loading} onClick={() => onDerive(m)}>
+            <button type="button" disabled={busy || loading || bodyBlocked} onClick={() => onDerive(m)}>
               基于此素材创建节点
             </button>
           </>
         )}
-        <button className="mat-save" type="button" disabled={busy || loading} onClick={() => void save()}>
+        <button
+          className="mat-save"
+          type="button"
+          disabled={busy || loading || bodyBlocked}
+          onClick={() => void save()}
+        >
           {busy ? '保存中…' : m && !copy ? '保存' : '放到画布'}
         </button>
       </footer>

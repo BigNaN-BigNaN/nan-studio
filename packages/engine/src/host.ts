@@ -4,6 +4,7 @@ import type {
   LeaseSignal,
   LockEffect,
   LockSignal,
+  PlanCommandInput,
   PlanEffect,
   PlanSignal,
   PreprocessedLeaseResolveConflict,
@@ -28,6 +29,7 @@ import {
   lockSchedulerDecider,
   ownerKeyOf,
   planDecider,
+  resolveAssistantChatSelection,
   runDecider,
   sortLockSpecsDeterministically,
   validateResolveMaterialDraftCommand,
@@ -122,7 +124,9 @@ import {
   computeWorkStepProgress,
   err,
   formatWorkspaceBranchName,
+  INLINE_MATERIAL_CHARS,
   initialActiveTiming,
+  isPlanNodeSourceRefsValid,
   isWorkspaceResourceLocksEnabled,
   makeAssistantNodeRunId,
   makeError,
@@ -131,6 +135,7 @@ import {
   parseStreamId,
   recoverTurnText,
   resolveActiveTimingMs,
+  resolveCanvasMaterialBody,
   resolveResourceLockSpec,
   resolveResourceLockSpecStrict,
   routeCommand,
@@ -256,7 +261,7 @@ export class AggregateHost {
   >();
   private readonly planMailboxes = new Map<
     PlanId,
-    Mailbox<PlanState, PlanCommand, PlanSignal, AnyEnvelope, PlanEffect>
+    Mailbox<PlanState, PlanCommandInput, PlanSignal, AnyEnvelope, PlanEffect>
   >();
 
   private lockState: LockSnapshot = initialLockSnapshot;
@@ -645,24 +650,48 @@ export class AggregateHost {
   private async preprocessPlanCommand(
     state: PlanState,
     cmd: PlanCommand,
-  ): Promise<Result<PlanCommand, StudioError>> {
-    if (cmd.type === 'assistant.chat' && cmd.sourceRefs) {
-      for (const nid of cmd.sourceRefs.nodeIds) {
+  ): Promise<Result<PlanCommandInput, StudioError>> {
+    if (cmd.type === 'assistant.chat') {
+      if (cmd.sourceRefs !== undefined && !isPlanNodeSourceRefsValid(cmd.sourceRefs)) {
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '来源引用格式无效'));
+      }
+      for (const nid of cmd.sourceRefs?.nodeIds ?? []) {
         if (!state.nodes.some((n) => n.id === nid)) {
           return err(makeError('PLAN_NODE_NOT_FOUND', `来源节点 "${nid}" 不存在`));
         }
       }
-      if (this.ports.planCanvasSidecar && cmd.sourceRefs.materialIds.length > 0) {
+      const { sourceRefs, scopeRunId } = resolveAssistantChatSelection(state, cmd);
+      const pending = state.pendingMaterialDrafts?.find((batch) => batch.scopeRunId === scopeRunId);
+      const materialIds = (sourceRefs ?? pending?.sourceRefs)?.materialIds ?? [];
+      const sourceMaterials: AssistantSourceMaterialItem[] = [];
+      if (this.ports.planCanvasSidecar && materialIds.length > 0) {
         const sidecarRes = this.ports.planCanvasSidecar.readWithRevision(state.id);
         if (!sidecarRes.ok) return sidecarRes;
-        const materialSet = new Set(sidecarRes.value.state.materials.map((m) => m.id));
-        for (const mid of cmd.sourceRefs.materialIds) {
-          if (!materialSet.has(mid)) {
-            return err(makeError('INVALID_COMMAND_PAYLOAD', `来源素材 "${mid}" 不属于当前规划或已被移除`));
+        const materials = new Map(
+          sidecarRes.value.state.materials.map((material) => [material.id, material]),
+        );
+        const fitBudget = deliveryBudget(this.ports.blobStore, 0, INLINE_MATERIAL_CHARS);
+        for (const id of materialIds) {
+          const material = materials.get(id);
+          if (!material) {
+            if (!cmd.sourceRefs) continue;
+            return err(makeError('INVALID_COMMAND_PAYLOAD', `来源素材 "${id}" 不属于当前规划或已被移除`));
+          }
+          try {
+            const body = await this.extractMaterialTextForAssistant(material);
+            if (!body.ok) return body;
+            sourceMaterials.push({
+              id,
+              title: material.title,
+              kind: material.snapshot.kind,
+              text: await fitBudget(body.value),
+            });
+          } catch {
+            return err(makeError('STORE_UNAVAILABLE', `无法读取或保存素材「${material.title}」的正文快照`));
           }
         }
       }
-      return ok(cmd);
+      return ok({ ...cmd, sourceMaterials });
     }
 
     if (cmd.type === 'plan.material_draft_resolve' && cmd.action === 'confirm') {
@@ -692,26 +721,37 @@ export class AggregateHost {
     return ok(cmd);
   }
 
-  private extractMaterialTextForAssistant(mat: CanvasMaterialNode): string {
+  private async extractMaterialTextForAssistant(
+    mat: CanvasMaterialNode,
+  ): Promise<Result<string, StudioError>> {
     const snap = mat.snapshot;
+    const body = resolveCanvasMaterialBody(snap);
+    if (body?.kind === 'inline') return ok(body.text);
+    if (body?.kind === 'blob') {
+      const bytes = await this.ports.blobStore.get(body.ref.sha256);
+      if (!bytes) return err(makeError('BLOB_NOT_FOUND', `找不到素材「${mat.title}」的完整正文`));
+      if (bytes.byteLength !== body.ref.size) {
+        return err(makeError('STORE_UNAVAILABLE', `素材「${mat.title}」的完整正文大小不符`));
+      }
+      return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+    }
     switch (snap.kind) {
       case 'text':
-        return snap.text;
       case 'turn':
-        return `[提问]\n${snap.userPrompt}\n\n[回复]\n${snap.assistantText}`;
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '素材正文不可用'));
       case 'artifact':
-        return (
+        return ok(
           snap.text ??
-          `[产物] ${mat.source.kind === 'artifact' ? (mat.source.path ?? mat.source.sha256) : mat.title}`
+            `[产物] ${mat.source.kind === 'artifact' ? (mat.source.path ?? mat.source.sha256) : mat.title}`,
         );
       case 'diff':
-        return (
+        return ok(
           snap.patch ??
-          snap.files.map((f) => `${f.status}: ${f.path} (+${f.insertions}/-${f.deletions})`).join('\n')
+            snap.files.map((f) => `${f.status}: ${f.path} (+${f.insertions}/-${f.deletions})`).join('\n'),
         );
       case 'files':
       case 'image':
-        return snap.items.map((item) => item.name ?? item.blob.sha256).join(', ');
+        return ok(snap.items.map((item) => item.name ?? item.blob.sha256).join(', '));
     }
   }
 
@@ -4266,7 +4306,6 @@ export class AggregateHost {
         );
         const effectiveSourceRefs = eff.sourceRefs ?? activePendingMaterialBatch?.sourceRefs;
         const sourceNodes: AssistantSourceNodeItem[] = [];
-        const sourceMaterials: AssistantSourceMaterialItem[] = [];
         if (effectiveSourceRefs) {
           for (const nid of effectiveSourceRefs.nodeIds) {
             const node = state.nodes.find((n) => n.id === nid);
@@ -4278,22 +4317,6 @@ export class AggregateHost {
                 ...(node.goal !== undefined ? { goal: node.goal } : {}),
                 ...(node.deliverySummary !== undefined ? { deliverySummary: node.deliverySummary } : {}),
               });
-            }
-          }
-          if (this.ports.planCanvasSidecar && effectiveSourceRefs.materialIds.length > 0) {
-            const sidecarRes = this.ports.planCanvasSidecar.readWithRevision(eff.planId);
-            if (sidecarRes.ok) {
-              for (const mid of effectiveSourceRefs.materialIds) {
-                const mat = sidecarRes.value.state.materials.find((m) => m.id === mid);
-                if (mat) {
-                  sourceMaterials.push({
-                    id: mat.id,
-                    title: mat.title,
-                    kind: mat.snapshot.kind,
-                    text: this.extractMaterialTextForAssistant(mat),
-                  });
-                }
-              }
             }
           }
         }
@@ -4348,7 +4371,7 @@ export class AggregateHost {
               ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
               ...(anchorNode ? { anchorNode } : {}),
               ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
-              ...(sourceMaterials.length > 0 ? { sourceMaterials } : {}),
+              ...(eff.sourceMaterials?.length ? { sourceMaterials: eff.sourceMaterials } : {}),
               ...(activePendingMaterialBatch ? { pendingMaterialBatch: activePendingMaterialBatch } : {}),
               ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
               ...(eff.entry !== undefined ? { entry: eff.entry } : {}),

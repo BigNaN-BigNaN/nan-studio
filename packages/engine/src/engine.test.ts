@@ -1,4 +1,4 @@
-import type { AnyEnvelope, StreamFrame } from '@nan-studio/protocol';
+import type { AnyEnvelope, CanvasMaterialNode, PlanEvent, StreamFrame } from '@nan-studio/protocol';
 import {
   ASSISTANT_AGENT_ID,
   asAgentId,
@@ -11,12 +11,14 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  createEmptyCanvasSidecar,
   evolveWork,
   type InboxItem,
   initialWorkState,
   makeAssistantNodeRunId,
   makeError,
   makeStreamId,
+  ok,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
@@ -25,6 +27,7 @@ import type {
   CompileEnvReader,
   EngineDriver,
   StreamSink,
+  StudioEnginePorts,
   TurnHooks,
   TurnOutcome,
   TurnRequest,
@@ -43,10 +46,13 @@ import {
   SimulatedNodeRunner,
 } from './testing/index.js';
 
-function createTestHarness(script = {}) {
+function createTestHarness(
+  script = {},
+  opts: Partial<Pick<StudioEnginePorts, 'assistantPlanner' | 'planCanvasSidecar' | 'blobStore'>> = {},
+) {
   const eventStore = new InMemoryEventStore();
   const streamStore = new InMemoryStreamStore();
-  const blobStore = new InMemoryBlobStore();
+  const blobStore = opts.blobStore ?? new InMemoryBlobStore();
   const clock = new FakeClock(1000);
   const timer = new FakeTimer(true);
   const ids = new SequentialIds();
@@ -86,6 +92,8 @@ function createTestHarness(script = {}) {
     compileEnv,
     promptAssembler: new SimplePromptAssembler(blobStore),
     credentials: new NoopTurnCredentialIssuer(),
+    ...(opts.assistantPlanner ? { assistantPlanner: opts.assistantPlanner } : {}),
+    ...(opts.planCanvasSidecar ? { planCanvasSidecar: opts.planCanvasSidecar } : {}),
   });
   return { engine, eventStore, streamStore, clock, timer, registry };
 }
@@ -97,6 +105,116 @@ async function flushMicrotasks(n = 8) {
 }
 
 describe('StudioEngine (T1)', () => {
+  it('[PLAN-B19] [PLAN-B20] freezes the assistant input and references the latest complete edited checklist', async () => {
+    const blobs = Object.assign(new InMemoryBlobStore(), {
+      localTextPath: (sha256: string) => `/blobs/${sha256}`,
+    });
+    const originalRef = await blobs.put(new TextEncoder().encode('- [ ] Original'), 'text/plain');
+    const latest = `- [x] Edited\n${'正文'.repeat(7_000)}`;
+    const editedRef = await blobs.put(new TextEncoder().encode(latest), 'text/plain');
+    const snapshot = {
+      kind: 'turn' as const,
+      userPrompt: 'Question',
+      assistantText: '- [ ] Ori',
+      fullContent: originalRef,
+      partCount: 1,
+      truncated: true,
+    };
+    let material: CanvasMaterialNode = {
+      id: 'material',
+      title: 'Turn',
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 100,
+      createdAtMs: 0,
+      source: {
+        kind: 'turn',
+        runId: asRunId('run'),
+        turnId: asTurnId('turn'),
+        turnIndex: 1,
+        snapshotHash: 'a'.repeat(64),
+      },
+      snapshot,
+    };
+    const captured: string[] = [];
+    const unexpectedWrite = () => {
+      throw new Error('Unexpected sidecar write');
+    };
+    const { engine } = createTestHarness(
+      {},
+      {
+        blobStore: blobs,
+        planCanvasSidecar: {
+          readWithRevision: () =>
+            ok({
+              state: { ...createEmptyCanvasSidecar(), materials: [material] },
+              revision: 1,
+            }),
+          writeChecked: unexpectedWrite,
+          commitMaterialBatch: unexpectedWrite,
+          listMaterialBatchReceipts: () => [],
+          isMatchingConfirmReceipt: () => false,
+        },
+        assistantPlanner: {
+          async propose(ctx) {
+            captured.push(ctx.sourceMaterials?.[0]?.text ?? '');
+            return ok({ summary: 'Reply', steps: [{ kind: 'reply', markdown: 'Reply' }] });
+          },
+        },
+      },
+    );
+    const planId = asPlanId('plan_material_version');
+    expect(
+      await engine.client.dispatch({
+        type: 'plan.create',
+        planId,
+        scope: { kind: 'global' },
+        title: 'Versions',
+        goal: 'Check snapshots',
+      }),
+    ).toMatchObject({ ok: true });
+    const request = {
+      type: 'assistant.chat' as const,
+      planId,
+      text: 'Read selected material',
+      sourceRefs: { nodeIds: [], materialIds: [material.id] },
+    };
+    const stop = engine.client.subscribe(makeStreamId('plan', planId), { afterSeq: 0 }, (event) => {
+      if (event.type !== 'plan.timeline_appended') return;
+      const { entry } = event.payload as Extract<PlanEvent, { type: 'plan.timeline_appended' }>['payload'];
+      if (entry.kind === 'note' && entry.by === 'human' && entry.text === request.text) {
+        material = { ...material, snapshot: { ...snapshot, editedBody: { kind: 'blob', ref: editedRef } } };
+      }
+    });
+    expect(await engine.client.dispatch(request)).toMatchObject({ ok: true });
+    expect(await engine.client.dispatch(request)).toMatchObject({ ok: true });
+    await flushMicrotasks();
+    expect(captured[0]).toBe('- [ ] Original');
+    expect(captured[1]).toContain('- [x] Edited');
+    const blobId = /\/blobs\/([^\]]+)/.exec(captured[1] ?? '')?.[1];
+    expect(blobId).toBeDefined();
+    expect(new TextDecoder().decode((await blobs.get(blobId!))!)).toBe(latest);
+    const plan = await engine.client.getPlan(planId);
+    expect(
+      plan.ok &&
+        plan.value.timeline.flatMap((entry) =>
+          entry.kind === 'note' && entry.by === 'human' && entry.text === request.text
+            ? [entry.sourceMaterials?.[0]?.text]
+            : [],
+        ),
+    ).toEqual(captured);
+    stop();
+    material = {
+      ...material,
+      snapshot: { ...snapshot, editedBody: { kind: 'blob', ref: { ...editedRef, sha256: 'missing' } } },
+    };
+    expect(await engine.client.dispatch(request)).toMatchObject({
+      ok: false,
+      error: { code: 'BLOB_NOT_FOUND' },
+    });
+  });
+
   it('enforces persist-before-broadcast and leaves state unchanged on append failure (AC-10)', async () => {
     const { engine, eventStore } = createTestHarness();
     const wid = asWorkId('w_fail');

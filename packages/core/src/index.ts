@@ -7,6 +7,7 @@ export * from './lease/decider.js';
 export * from './locks/decider.js';
 export * from './plan/decider.js';
 export * from './plan/material-drafts.js';
+export * from './plan/material-original.js';
 export * from './plan/proposal-validation.js';
 export * from './run/decider.js';
 export * from './work/decider.js';

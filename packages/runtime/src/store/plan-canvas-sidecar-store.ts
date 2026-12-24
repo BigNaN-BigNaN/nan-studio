@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { preservesMaterialOriginal } from '@nan-studio/core';
 import type {
   CommitMaterialBatchRequest,
   CommitMaterialBatchResult,
@@ -27,6 +28,7 @@ import {
   makeError,
   ok,
 } from '@nan-studio/protocol';
+import { FsBlobStore } from './blob-store.js';
 
 function encodeSidecarFileName(planId: string): string {
   const encoded = encodeURIComponent(planId).replace(/\./g, '%2E').replace(/\*/g, '%2A');
@@ -56,6 +58,13 @@ function isValidSidecarSnapshot(value: unknown): value is Record<string, unknown
 function isMaterialCandidate(value: unknown): value is CanvasMaterialNode {
   if (!isPlainRecord(value)) return false;
   if (!isPlainRecord(value['source']) || !isPlainRecord(value['snapshot'])) return false;
+  if (
+    value['snapshot']['kind'] === 'turn' &&
+    !isCanvasMaterialNodeValid(value as unknown as CanvasMaterialNode)
+  ) {
+    // Keep the stored original recoverable and block writes over the damaged record.
+    throw new Error(`Invalid persisted turn material "${String(value['id'])}"`);
+  }
   return isCanvasMaterialNodeValid(value as unknown as CanvasMaterialNode);
 }
 
@@ -177,7 +186,10 @@ export class FsPlanCanvasSidecarStore implements PlanCanvasSidecarPort {
   private readonly resolvedSidecarsDir: string;
   private tmpSeq = 0;
 
-  constructor(runtimeDir: string) {
+  constructor(
+    runtimeDir: string,
+    private readonly blobs = new FsBlobStore(runtimeDir),
+  ) {
     this.sidecarsDir = join(runtimeDir, 'plan-canvas-sidecars');
     mkdirSync(this.sidecarsDir, { recursive: true });
     this.resolvedSidecarsDir = resolve(this.sidecarsDir);
@@ -255,8 +267,9 @@ export class FsPlanCanvasSidecarStore implements PlanCanvasSidecarPort {
     expectedRevision: number | undefined,
     allowUnchecked: boolean,
   ): Result<{ readonly state: PlanCanvasSidecarState; readonly revision: number }, StudioError> {
+    const materialIds = new Set<string>();
     for (const material of state.materials) {
-      if (!isCanvasMaterialNodeValid(material)) {
+      if (!isCanvasMaterialNodeValid(material) || materialIds.has(material.id)) {
         return err(
           makeError(
             'INVALID_COMMAND_PAYLOAD',
@@ -264,6 +277,7 @@ export class FsPlanCanvasSidecarStore implements PlanCanvasSidecarPort {
           ),
         );
       }
+      materialIds.add(material.id);
     }
     if (state.annotations !== undefined) {
       for (const annotation of state.annotations) {
@@ -297,6 +311,25 @@ export class FsPlanCanvasSidecarStore implements PlanCanvasSidecarPort {
         }),
       );
     }
+    const previousMaterials = new Map(
+      existingRes.value?.state.materials.map((material) => [material.id, material]),
+    );
+    for (const material of state.materials) {
+      const previous = previousMaterials.get(material.id);
+      if (previous && !preservesMaterialOriginal(previous, material)) {
+        return err(
+          makeError('INVALID_STATE_TRANSITION', '轮次结论的原始版本不可修改', {
+            reason: 'material_original_immutable',
+            materialId: material.id,
+          }),
+        );
+      }
+      const body = material.snapshot.kind === 'turn' ? material.snapshot.editedBody : undefined;
+      if (body?.kind === 'blob') {
+        const valid = this.validateEditedBlob(body.ref);
+        if (!valid.ok) return valid;
+      }
+    }
     const nextRevision = currentRevision + 1;
     const writeRes = this.writeInternalRecord(planId, {
       state,
@@ -305,6 +338,27 @@ export class FsPlanCanvasSidecarStore implements PlanCanvasSidecarPort {
     });
     if (!writeRes.ok) return writeRes;
     return ok({ state, revision: nextRevision });
+  }
+
+  private validateEditedBlob(ref: {
+    readonly sha256: string;
+    readonly size: number;
+  }): Result<void, StudioError> {
+    let bytes: Uint8Array | null;
+    try {
+      bytes = this.blobs.read(ref.sha256);
+    } catch {
+      return err(makeError('STORE_UNAVAILABLE', '无法读取素材编辑正文'));
+    }
+    if (!bytes) return err(makeError('BLOB_NOT_FOUND', '找不到素材编辑正文'));
+    try {
+      if (bytes.byteLength === ref.size && new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim()) {
+        return ok(undefined);
+      }
+    } catch (cause) {
+      if (!(cause instanceof TypeError)) throw cause;
+    }
+    return err(makeError('INVALID_COMMAND_PAYLOAD', '素材编辑正文必须是有效的非空文本'));
   }
 
   commitMaterialBatch(req: CommitMaterialBatchRequest): Result<CommitMaterialBatchResult, StudioError> {

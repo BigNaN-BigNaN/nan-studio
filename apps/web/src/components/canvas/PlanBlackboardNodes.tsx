@@ -1,8 +1,8 @@
 import type { CanvasMaterialNode } from '@nan-studio/protocol';
 import { Handle, type Node, type NodeProps, Position } from '@xyflow/react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { MarkdownView } from '../conversation/MarkdownView.js';
+import { MarkdownView, parseMarkdownChecklist } from '../conversation/MarkdownView.js';
 import { IconDocument, IconGitBranch } from '../Icons.js';
 import {
   formatMaterialDisplayTitle,
@@ -10,7 +10,7 @@ import {
   getMaterialKindLabel,
 } from './canvasSidecarStore.js';
 import { isMarkdownMaterialBodyOverLimit, isMaterialBodyOverLimit } from './canvasViewModel.js';
-import { fetchMaterialBlobText, fullBlob } from './materialContent.js';
+import { fetchMaterialBlobText, fullBlob, fullText, type MaterialBodyEdit } from './materialContent.js';
 
 export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbMaterial';
@@ -18,6 +18,7 @@ export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly isChecked: boolean;
   readonly isMultiSelectActive: boolean;
   readonly isDimmed?: boolean;
+  readonly onChecklistChange?: (id: string, edit: Extract<MaterialBodyEdit, { kind: 'check' }>) => void;
   readonly onUpdateMaterialTitle: (materialId: string, title: string) => void;
 }
 
@@ -80,19 +81,18 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
     };
   }, [client, contentBlobSha]);
 
-  const inlineMarkdownText =
-    material.snapshot.kind === 'text'
-      ? material.snapshot.text
-      : material.snapshot.kind === 'turn'
-        ? material.snapshot.assistantText.trim() ||
-          (material.snapshot.userPrompt.trim()
-            ? `提问：${material.snapshot.userPrompt.trim()}`
-            : '（空轮次快照）')
-        : '';
+  const inlineMarkdownText = isMarkdownMaterial ? fullText(material) : '';
+  const waitingForBody = !!contentBlobSha && loadedFullText?.sha256 !== contentBlobSha;
+  const edited = material.snapshot.kind === 'turn' && !!material.snapshot.editedBody;
 
   const resolvedMarkdownText =
     contentBlobSha && loadedFullText?.sha256 === contentBlobSha ? loadedFullText.text : inlineMarkdownText;
 
+  const tasks = useMemo(
+    () => (isMarkdownMaterial && !waitingForBody ? parseMarkdownChecklist(resolvedMarkdownText) : []),
+    [isMarkdownMaterial, resolvedMarkdownText, waitingForBody],
+  );
+  const completed = tasks.filter((task) => task.checked).length;
   const summaryText = isMarkdownMaterial
     ? resolvedMarkdownText
     : formatMaterialSnapshotSummary(material, 600);
@@ -174,6 +174,16 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
           {material.source.kind === 'diff' ? <IconGitBranch /> : <IconDocument />}
           {kindLabel}
         </span>
+        {edited && <span className="material-edited">已编辑</span>}
+        {!!tasks.length && (
+          <span
+            className={`material-progress ${completed === tasks.length ? 'is-complete' : ''}`}
+            title={`已完成 ${completed} 项，共 ${tasks.length} 项`}
+          >
+            {completed === tasks.length ? '✓ ' : ''}
+            {completed}/{tasks.length}
+          </span>
+        )}
         <span className="bb-material-hash mono" title={`固定版本快照 ${material.source.snapshotHash}`}>
           #{hashShort}
         </span>
@@ -248,7 +258,25 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
             </div>
           ))
         ) : isMarkdownMaterial ? (
-          <MarkdownView text={resolvedMarkdownText} className="bb-material-md" />
+          waitingForBody && !fullLoadError ? (
+            '正在加载完整内容…'
+          ) : (
+            <MarkdownView
+              text={resolvedMarkdownText}
+              className="bb-material-md"
+              checklist={{
+                disabled: waitingForBody || !data.onChecklistChange,
+                onChange: (item, checked) =>
+                  data.onChecklistChange?.(material.id, {
+                    kind: 'check',
+                    source: resolvedMarkdownText,
+                    ...(contentBlobSha ? { sourceBlobSha: contentBlobSha } : {}),
+                    item,
+                    checked,
+                  }),
+              }}
+            />
+          )
         ) : (
           summaryText
         )}

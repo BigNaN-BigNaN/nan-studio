@@ -314,6 +314,13 @@ export interface PlanEdge {
   readonly draft: boolean;
 }
 
+export interface AssistantSourceMaterialItem {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly text: string;
+}
+
 export type TimelineEntry =
   | {
       readonly kind: 'note';
@@ -328,6 +335,7 @@ export type TimelineEntry =
       readonly questions?: readonly AssistantDecisionQuestion[];
       readonly selectionDecision?: SelectionDecision;
       readonly sourceRefs?: PlanNodeSourceRefs;
+      readonly sourceMaterials?: readonly AssistantSourceMaterialItem[];
       readonly intent?: AssistantIntent;
       readonly entry?: 'conversation' | 'selection';
       readonly decisionOptions?: readonly AssistantDecisionOption[];

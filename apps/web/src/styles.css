@@ -1956,6 +1956,32 @@ samp {
   gap: 3px;
 }
 
+.ns-md-task {
+  list-style: none;
+}
+
+.ns-md-task-hit {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 36px;
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+}
+
+.ns-md-task-hit input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.ns-md-task.is-done .ns-md-task-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
 .ns-md-li {
   white-space: pre-wrap;
 }
@@ -9338,6 +9364,21 @@ button.canvas-stage-toggle {
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent),
     0 8px 20px rgba(0, 0, 0, 0.22);
+}
+
+.material-progress,
+.material-edited {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.material-progress {
+  font-variant-numeric: tabular-nums;
+}
+
+.material-progress.is-complete {
+  color: var(--ok);
 }
 
 .bb-material-top {

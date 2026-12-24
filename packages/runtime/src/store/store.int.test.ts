@@ -8,9 +8,11 @@ import {
   asMaterialDraftId,
   asPlanId,
   asPlanNodeId,
+  asRunId,
   asStreamId,
   asTurnId,
   asWorkId,
+  createEmptyCanvasSidecar,
   evolvePlan,
   initialPlanState,
   makeStreamId,
@@ -42,6 +44,108 @@ afterEach(() => {
 });
 
 describe('runtime persistence & recovery (T2)', () => {
+  it('[PLAN-B19] persists and restores a turn edit while protecting the complete original', async () => {
+    const dir = makeTempDir();
+    const store = new FsPlanCanvasSidecarStore(dir);
+    const blobs = new FsBlobStore(dir);
+    const planId = asPlanId('turn-edit');
+    const originalRef = await blobs.put(new TextEncoder().encode('- [ ] Original'), 'text/plain');
+    const snapshot = {
+      kind: 'turn' as const,
+      userPrompt: 'Original prompt',
+      assistantText: '- [ ] Ori',
+      fullContent: originalRef,
+      partCount: 1,
+      truncated: true,
+    };
+    const material = {
+      id: 'turn-1',
+      title: 'Turn',
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 100,
+      createdAtMs: 10,
+      source: {
+        kind: 'turn' as const,
+        runId: asRunId('run'),
+        turnId: asTurnId('turn'),
+        turnIndex: 1,
+        planNodeId: asPlanNodeId('source'),
+        snapshotHash: '1'.repeat(64),
+      },
+      snapshot,
+    };
+    const state = { ...createEmptyCanvasSidecar(), materials: [material] };
+    expect(store.writeChecked(planId, state, 0)).toEqual({ ok: true, value: { state, revision: 1 } });
+    const editedRef = await blobs.put(new TextEncoder().encode(`- [x] ${'改'.repeat(12_000)}`), 'text/plain');
+    const edited = {
+      ...material,
+      snapshot: { ...snapshot, editedBody: { kind: 'blob' as const, ref: editedRef } },
+    };
+    const editedState = { ...state, materials: [edited] };
+    expect(store.writeChecked(planId, editedState, 1)).toEqual({
+      ok: true,
+      value: { state: editedState, revision: 2 },
+    });
+    const reopened = new FsPlanCanvasSidecarStore(dir);
+    expect(reopened.readWithRevision(planId)).toEqual({
+      ok: true,
+      value: { state: editedState, revision: 2 },
+    });
+    const blankRef = await blobs.put(new TextEncoder().encode(' \n'), 'text/plain');
+    const missingRef = { ...editedRef, sha256: 'a'.repeat(64) };
+    for (const [ref, code] of [
+      [blankRef, 'INVALID_COMMAND_PAYLOAD'],
+      [missingRef, 'BLOB_NOT_FOUND'],
+    ] as const) {
+      expect(
+        reopened.writeChecked(
+          planId,
+          {
+            ...state,
+            materials: [{ ...edited, snapshot: { ...snapshot, editedBody: { kind: 'blob', ref } } }],
+          },
+          2,
+        ),
+      ).toMatchObject({ ok: false, error: { code } });
+    }
+    expect(
+      reopened.writeChecked(
+        planId,
+        {
+          ...state,
+          materials: [{ ...edited, snapshot: { ...edited.snapshot, fullContent: editedRef } }],
+        },
+        2,
+      ),
+    ).toMatchObject({ ok: false, error: { details: { reason: 'material_original_immutable' } } });
+    expect(reopened.writeChecked(planId, state, 1)).toMatchObject({
+      ok: false,
+      error: { details: { reason: 'sidecar_revision_conflict' } },
+    });
+    expect(reopened.writeChecked(planId, state, 2)).toEqual({ ok: true, value: { state, revision: 3 } });
+    expect(await blobs.get(editedRef.sha256)).not.toBeNull();
+    expect(new TextDecoder().decode((await blobs.get(originalRef.sha256))!)).toBe('- [ ] Original');
+
+    const diskPath = join(dir, 'plan-canvas-sidecars', `${planId}.json`);
+    const damaged = JSON.stringify({
+      ...state,
+      revision: 3,
+      materials: [{ ...material, snapshot: { ...snapshot, editedBody: { kind: 'inline', text: '' } } }],
+    });
+    writeFileSync(diskPath, damaged, 'utf8');
+    expect(reopened.readWithRevision(planId)).toMatchObject({
+      ok: false,
+      error: { code: 'STORE_UNAVAILABLE' },
+    });
+    expect(reopened.writeChecked(planId, state, 3)).toMatchObject({
+      ok: false,
+      error: { code: 'STORE_UNAVAILABLE' },
+    });
+    expect(readFileSync(diskPath, 'utf8')).toBe(damaged);
+  });
+
   it('enforces atomic append rollback, Upcaster read, projection rebuild, and migration backup (AC-P1, P6, P7, P9)', async () => {
     const dir = makeTempDir();
     const driver = new NodeSqliteDriver();

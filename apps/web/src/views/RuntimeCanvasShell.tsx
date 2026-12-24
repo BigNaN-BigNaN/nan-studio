@@ -63,7 +63,11 @@ import {
 } from '../components/canvas/canvasViewModel.js';
 import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
 import { type MaterialAction, MaterialDialog, materialMenu } from '../components/canvas/MaterialDialog.js';
-import { materialImages, prepareMaterialContext } from '../components/canvas/materialContent.js';
+import {
+  type MaterialBodyEdit,
+  materialImages,
+  prepareMaterialContext,
+} from '../components/canvas/materialContent.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
@@ -408,7 +412,10 @@ export function RuntimeCanvasShell() {
       readonly width: number;
       readonly height: number;
     } | null;
-    readonly replaceMaterial?: (m: CanvasMaterialNode) => void;
+    readonly editMaterial?: (
+      id: string,
+      options: { edit?: MaterialBodyEdit; title?: string; width?: number },
+    ) => Promise<boolean>;
     readonly getMaterialById?: (materialId: string) => CanvasMaterialNode | undefined;
     readonly findFreePositionNear?: (desired: {
       readonly x: number;
@@ -425,6 +432,7 @@ export function RuntimeCanvasShell() {
     readonly flushPendingSidecarSave?: () => Promise<PlanCanvasSidecarSnapshot | null>;
     readonly reloadSidecarFromServer?: (opts?: {
       readonly clearUndo?: boolean;
+      readonly requireSaved?: boolean;
     }) => Promise<PlanCanvasSidecarSnapshot | null>;
     readonly getSidecarRevision?: () => number;
     readonly getMaterials?: () => readonly CanvasMaterialNode[];
@@ -1520,13 +1528,21 @@ export function RuntimeCanvasShell() {
       const isTab = quickCreate.mode === 'tab' && quickCreate.sourceNodeId;
       const isMultiselect = quickCreate.mode === 'multiselect';
       const srcNodes = quickCreate.selectedNodes ?? [];
-      const srcMaterials = quickCreate.selectedMaterials ?? [];
+      let srcMaterials = quickCreate.selectedMaterials ?? [];
       let context = quickCreate.contextPreviewText ?? '';
       // Execution resolves selected nodes by id. Keep the clipped preview out of the task.
       const resolveAtDispatch = isMultiselect && payload.kind === 'agent';
       if (resolveAtDispatch) context = '';
       if (srcMaterials.length) {
         try {
+          const saved = await canvasActionsRef.current?.reloadSidecarFromServer?.({ requireSaved: true });
+          if (!saved) throw Error('画布保存失败，请重试');
+          const latest = new Map(saved.state.materials.map((material) => [material.id, material]));
+          srcMaterials = srcMaterials.map(({ id }) => {
+            const material = latest.get(id);
+            if (!material) throw Error('所选素材已移除');
+            return material;
+          });
           const materialRefs = await prepareMaterialContext(client, activePlan.id, srcMaterials);
           context = buildDerivedNodeContextPrompt({
             selectedMaterials: srcMaterials,
@@ -2432,21 +2448,32 @@ export function RuntimeCanvasShell() {
             setMaterialAction(null);
             openQuickCreateMultiselect([], [m], { x: window.innerWidth / 2, y: window.innerHeight / 2 });
           }}
-          onSave={(draft, original, width) => {
+          onEditMaterial={async (options) => {
             const api = canvasActionsRef.current;
-            if (original) {
-              api?.replaceMaterial?.({
-                ...original,
-                ...draft,
-                createdAtMs: original.createdAtMs,
-                width: width ?? original.width,
-              });
-            } else {
-              const anchor = draft.source.planNodeId
-                ? api?.screenPosForNodeRight?.(draft.source.planNodeId)
-                : materialAction.anchor;
-              if (!api?.addExtractedMaterial?.(draft, anchor)) throw Error('画布尚未就绪');
+            const id = materialAction.material?.id;
+            if (!id || !api?.editMaterial) throw Error('画布尚未就绪');
+            const syncMaterial = () => {
+              const material = api.getMaterialById?.(id);
+              if (material) {
+                setMaterialAction((current) =>
+                  current && current.material?.id === id ? { ...current, material } : current,
+                );
+              }
+            };
+            const pending = api.editMaterial(id, options);
+            syncMaterial();
+            try {
+              return await pending;
+            } finally {
+              syncMaterial();
             }
+          }}
+          onSave={(draft) => {
+            const api = canvasActionsRef.current;
+            const anchor = draft.source.planNodeId
+              ? api?.screenPosForNodeRight?.(draft.source.planNodeId)
+              : materialAction.anchor;
+            if (!api?.addExtractedMaterial?.(draft, anchor)) throw Error('画布尚未就绪');
             setMaterialAction(null);
           }}
         />
@@ -4219,6 +4246,11 @@ export function RuntimeCanvasShell() {
                     onClearAnchor={() => setPlannerDrawerNodeId(null)}
                     onExtractMaterial={handleExtractMaterial}
                     materials={canvasActionsRef.current?.getMaterials?.() ?? []}
+                    beforeMaterialRequest={async () =>
+                      Boolean(
+                        await canvasActionsRef.current?.reloadSidecarFromServer?.({ requireSaved: true }),
+                      )
+                    }
                     onConfirmMaterialBatch={async (input) => {
                       const rootId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
                       const scopeRunId = makeAssistantNodeRunId(
