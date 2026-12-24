@@ -248,6 +248,7 @@ export interface PermissionRequest {
 }
 
 export interface RunLockWaitInfo {
+  readonly ownerKey?: string;
   readonly bucket: LockBucketId;
   readonly lockId: string;
   readonly queuePosition?: number;

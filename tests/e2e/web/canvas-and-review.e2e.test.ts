@@ -2280,6 +2280,140 @@ it('[PLAN-B17] renders join progress, block badge, distinct reference/join edges
   }
 }, 25000);
 
+it('[WS-R05] [PLAN-C10] confirms the occupied generation and keeps the current canvas when a destination disappears', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const rootPath = await sb.createGitRepo('lock-review');
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const browser = await getBrowser();
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const value = <T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T => {
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  };
+
+  try {
+    const workspaceId = asWorkspaceId('lock-review');
+    const planId = asPlanId('lock-review-plan');
+    const config = value(await client.getConfigSnapshot());
+    value(
+      await client.putConfig(
+        'workspaces',
+        'workspaces',
+        JSON.stringify({
+          schemaVersion: 1,
+          activeWorkspaceId: workspaceId,
+          workspaces: [
+            {
+              id: workspaceId,
+              title: '锁定位验证',
+              rootPath,
+              isolation: 'direct',
+              resourceLocksEnabled: true,
+              resourceLocks: [{ id: 'review-seat', label: '联调席位', capacity: 1 }],
+            },
+          ],
+        }),
+        config.workspacesEtag,
+      ),
+    );
+    const held = value(
+      await client.acquireExternalLock({ workspaceId, lockId: 'review-seat', label: '沙箱外部进程' }),
+    );
+    expect(held.granted).toBe(true);
+    value(
+      await client.dispatch({
+        type: 'plan.create',
+        planId,
+        scope: { kind: 'workspace', workspaceId },
+        title: '资源锁定位',
+        goal: '验证等锁入口',
+      }),
+    );
+    const root = value(await client.getPlan(planId)).nodes.find((node) => node.kind === 'root')!;
+    for (const title of ['第一候补节点', '第二候补节点']) {
+      value(
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          parentNodeId: root.id,
+          kind: 'lock_acquire',
+          title,
+          lockIds: ['review-seat'],
+          draft: false,
+        }),
+      );
+    }
+    await expect
+      .poll(async () => value(await client.getLocks()).buckets[held.bucket]?.waiters.length)
+      .toBe(2);
+    const snapshot = value(await client.getLocks()).buckets[held.bucket]!;
+    const holder = snapshot.holders[0]!;
+    const nodes = value(await client.getPlan(planId)).nodes.filter((node) => node.kind === 'lock_acquire');
+
+    const entry = new URL(await mintRedeemUrl(info));
+    entry.searchParams.set('next', `/?view=work&plan=${planId}`);
+    await page.goto(entry.toString());
+    const mobileWaits = page.getByTestId('plan-mobile-lock-waits');
+    await mobileWaits.waitFor();
+    await page.getByTestId('plan-fit-view-btn').click();
+    await mobileWaits.locator('summary').click();
+    const firstWait = page.getByTestId(`mobile-lock-wait-${nodes[0]!.id}`);
+    expect((await firstWait.boundingBox())?.height).toBeGreaterThanOrEqual(36);
+    await firstWait.click();
+    const drawer = page.getByTestId('drawer-lock-node-panel');
+    await drawer.waitFor();
+    const loadTime = await page.evaluate(() => performance.timeOrigin);
+    await drawer.getByRole('button', { name: '资源锁定位 / 第二候补节点' }).click();
+    await page.locator(`.react-flow__node.selected[data-id="${nodes[1]!.id}"]`).waitFor();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(loadTime);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByTestId('canvas-engineering-status-btn').click();
+    await page.getByTestId('engineering-tab-locks').click();
+    const panel = page.getByTestId('engineering-panel-locks');
+    await page.route(`**/api/plans/${planId}`, (route) =>
+      route.fulfill({
+        status: 404,
+        json: { code: 'PLAN_NOT_FOUND', message: '目标已删除' },
+      }),
+    );
+    await panel.getByRole('button', { name: '资源锁定位 / 第一候补节点' }).click();
+    await panel.getByRole('alert').filter({ hasText: '目标任务或节点已不存在' }).waitFor();
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(loadTime);
+    expect(await page.locator(`.react-flow__node.selected[data-id="${nodes[1]!.id}"]`).count()).toBe(1);
+    await page.unroute(`**/api/plans/${planId}`);
+
+    const forceRequests: unknown[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/locks/force-release')
+        forceRequests.push(request.postDataJSON());
+    });
+    await panel.getByRole('button', { name: '强行释放', exact: true }).click();
+    const confirm = page.getByTestId('lock-release-confirmation');
+    await confirm.waitFor();
+    expect(forceRequests).toHaveLength(0);
+    expect(await confirm.innerText()).toContain('沙箱外部进程');
+    await confirm.getByRole('button', { name: '取消', exact: true }).click();
+    expect(forceRequests).toHaveLength(0);
+    await panel.getByRole('button', { name: '强行释放', exact: true }).click();
+    await confirm.getByTestId('lock-release-confirm-btn').click();
+    await panel.getByText('已强行释放资源锁', { exact: true }).waitFor();
+    expect(forceRequests).toEqual([
+      { bucket: held.bucket, ownerKey: holder.ownerKey, expectedGeneration: holder.generation },
+    ]);
+    const linkedHolder = panel.getByRole('button', { name: '资源锁定位 / 第一候补节点' });
+    await linkedHolder.click();
+    await page.locator(`.react-flow__node.selected[data-id="${nodes[0]!.id}"]`).waitFor();
+  } finally {
+    await context.close();
+    client.dispose();
+  }
+});
+
 it('[PLAN-B22] shows the blueprint alias and replays a running step when opening its conversation', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);

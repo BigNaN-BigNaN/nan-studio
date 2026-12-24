@@ -1,3 +1,4 @@
+import { ResourceLockMonitor } from '../components/locks/ResourceLockStatus.js';
 import { WorkspaceMcp } from './WorkspaceMcp.js';
 import './workspaces.css';
 import {
@@ -35,8 +36,6 @@ export function WorkspacesView() {
   const {
     client,
     config,
-    locks,
-    forceReleaseLock,
     activeWorkspaceId,
     selectWorkspace,
     setView,
@@ -1473,6 +1472,10 @@ export function WorkspacesView() {
                                         </div>
                                       </div>
                                     )}
+                                    <section className="resource-lock-list">
+                                      <strong>当前工作区实时占用与排队</strong>
+                                      <ResourceLockMonitor workspace={w} />
+                                    </section>
                                   </div>
                                 </>
                               )}
@@ -1590,77 +1593,8 @@ export function WorkspacesView() {
           </section>
 
           <section className="card col" style={{ gap: 8, marginTop: 12 }} data-testid="live-locks-panel">
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="section-title">实时资源锁监控</span>
-              <span className="muted" style={{ fontSize: 12 }}>
-                {locks ? Object.keys(locks.buckets).length : 0} 个活跃锁桶
-              </span>
-            </div>
-            {!locks ||
-            Object.values(locks.buckets).filter((b) => b.holders.length > 0 || b.waiters.length > 0)
-              .length === 0 ? (
-              <div className="muted" style={{ fontSize: 12 }}>
-                当前无资源锁被占用或排队。
-              </div>
-            ) : (
-              <div className="col" style={{ gap: 6 }}>
-                {Object.values(locks.buckets)
-                  .filter((b) => b.holders.length > 0 || b.waiters.length > 0)
-                  .map((bucket) => (
-                    <div key={bucket.bucket} className="card-subtle col" style={{ gap: 4, fontSize: 12 }}>
-                      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                        <span className="mono">
-                          <strong>{bucket.bucket}</strong>
-                        </span>
-                        <span className="pill mono">
-                          {bucket.holders.length}/{bucket.capacity} · 排队 {bucket.waiters.length}
-                        </span>
-                      </div>
-                      {bucket.holders.map((h) => (
-                        <div
-                          key={h.ownerKey}
-                          className="row"
-                          style={{ justifyContent: 'space-between', gap: 6 }}
-                        >
-                          <span className="mono">
-                            持有：{h.owner.kind === 'external' ? (h.owner.label ?? h.ownerKey) : h.ownerKey}
-                          </span>
-                          <button
-                            type="button"
-                            className="danger"
-                            data-testid={`lock-force-release-${bucket.bucket}-${h.ownerKey}`}
-                            onClick={() => {
-                              if (
-                                !window.confirm(
-                                  `确认强行释放锁「${bucket.bucket}」的持有者「${h.ownerKey}」？`,
-                                )
-                              ) {
-                                return;
-                              }
-                              void forceReleaseLock({ bucket: bucket.bucket, ownerKey: h.ownerKey }).then(
-                                (r) => {
-                                  if (r.ok) {
-                                    setFeedback({ kind: 'ok', text: `已强行释放 ${h.ownerKey}` });
-                                  } else {
-                                    setFeedback({ kind: 'err', text: `强行释放失败：${r.error.message}` });
-                                  }
-                                },
-                              );
-                            }}
-                          >
-                            强行释放
-                          </button>
-                        </div>
-                      ))}
-                      {bucket.waiters.length > 0 && (
-                        <div className="muted mono">
-                          等待队列：{bucket.waiters.map((w, i) => `#${i + 1} ${w.ownerKey}`).join(' · ')}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-              </div>
-            )}
+            <span className="section-title">实时资源锁监控</span>
+            <ResourceLockMonitor />
           </section>
         </>
       )}

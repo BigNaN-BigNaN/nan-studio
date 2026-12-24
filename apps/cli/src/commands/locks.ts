@@ -20,9 +20,12 @@ export async function runLocksCommand(
         if (entries.length === 0) return '(no active locks)';
         return entries
           .map((b) => {
-            const holders = b.holders.map((h) => h.ownerKey).join(', ') || '-';
-            const waiters = b.waiters.map((w) => w.ownerKey).join(', ') || '-';
-            return `${b.bucket}  ${b.holders.length}/${b.capacity}  holders=[${holders}]  waiters=[${waiters}]`;
+            const holders = b.holders.map((h) => h.participant?.title ?? '任务').join('、') || '无';
+            const waiters =
+              b.waiters.map((w, index) => `#${index + 1} ${w.participant?.title ?? '任务'}`).join('、') ||
+              '无';
+            const scope = b.resource?.scope === 'global' ? '全局' : '工作区';
+            return `${b.resource?.name ?? '资源锁'} (${b.resource?.id ?? b.bucket}) [${scope}] 占用 ${b.holders.length}/${b.capacity} · 持有 ${holders} · 排队 ${waiters}`;
           })
           .join('\n');
       });
@@ -47,12 +50,12 @@ export async function runLocksCommand(
       const wait = boolFlag(args, 'wait');
       const timeoutMs = numFlag(args, 'timeout');
       const ttlMs = numFlag(args, 'ttl');
-      const pid = numFlag(args, 'pid') ?? process.pid;
+      const pid = numFlag(args, 'pid');
       const res = await client.acquireExternalLock({
         lockId,
         ...(wsRaw ? { workspaceId: asWorkspaceId(wsRaw) } : {}),
         ...(label ? { label } : {}),
-        pid,
+        ...(pid !== undefined ? { pid } : {}),
         ...(ttlMs !== undefined ? { ttlMs } : {}),
         ...(wait ? { wait: true } : {}),
         ...(timeoutMs !== undefined ? { waitTimeoutMs: timeoutMs } : {}),
@@ -86,16 +89,23 @@ export async function runLocksCommand(
     if (action === 'force-release') {
       const bucketRaw = args.positionals[2] ?? strFlag(args, 'bucket');
       const ownerKey = args.positionals[3] ?? strFlag(args, 'owner');
-      if (!bucketRaw || !ownerKey) {
+      const expectedGeneration = numFlag(args, 'generation');
+      if (!bucketRaw || !ownerKey || expectedGeneration === undefined) {
         return emitResult(
           'locks.force-release',
-          err(makeError('INVALID_COMMAND_PAYLOAD', 'Usage: nan locks force-release <bucket> <ownerKey>')),
+          err(
+            makeError(
+              'INVALID_COMMAND_PAYLOAD',
+              'Usage: nan locks force-release <bucket> <ownerKey> --generation <generation> (see locks list --json)',
+            ),
+          ),
           json,
         );
       }
       const res = await client.forceReleaseLock({
         bucket: asLockBucketId(bucketRaw),
         ownerKey,
+        expectedGeneration,
       });
       return emitResult(
         'locks.force-release',

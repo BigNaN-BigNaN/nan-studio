@@ -13,6 +13,7 @@ import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { ConversationPanel } from '../components/conversation/ConversationPanel.js';
 import { useConversationSession } from '../components/conversation/useConversationSession.js';
 import { IconCheck } from '../components/Icons.js';
+import { ResourceLockWait } from '../components/locks/ResourceLockStatus.js';
 import { ModelSelect } from '../components/ModelSelect.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import {
@@ -541,7 +542,7 @@ export function ChatView() {
           </div>
         ) : (
           <>
-            <header className="stage-header-bar">
+            <header className="stage-header-bar chat-stage-header">
               <div className="col" style={{ gap: 3, flex: 1, minWidth: 0 }}>
                 <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
                   <span className="pill accent">对话</span>
@@ -572,19 +573,23 @@ export function ChatView() {
                   {runDetail.config.model && <span className="pill mono">{runDetail.config.model}</span>}
                   <span
                     className={`pill ${
-                      runDetail.status === 'running'
-                        ? 'accent'
-                        : runDetail.status === 'stopping'
-                          ? 'yellow'
-                          : runDetail.status === 'awaiting_permission'
-                            ? 'ask'
-                            : runDetail.status === 'closed'
-                              ? 'red'
-                              : 'green'
+                      runDetail.lockWait
+                        ? 'wait'
+                        : runDetail.status === 'running'
+                          ? 'accent'
+                          : runDetail.status === 'stopping'
+                            ? 'yellow'
+                            : runDetail.status === 'awaiting_permission'
+                              ? 'ask'
+                              : runDetail.status === 'closed'
+                                ? 'red'
+                                : 'green'
                     }`}
                     data-testid="chat-run-status"
                   >
-                    {RUN_STATUS_LABELS[runDetail.status] ?? runDetail.status}
+                    {runDetail.lockWait
+                      ? '等待资源锁'
+                      : (RUN_STATUS_LABELS[runDetail.status] ?? runDetail.status)}
                   </span>
                   {(() => {
                     const runSummary = runs.find((r) => r.id === runDetail.id);
@@ -633,6 +638,7 @@ export function ChatView() {
             <ConversationPanel
               sessionKey={runDetail.id}
               turns={runDetail.turns}
+              waitingTurnId={runDetail.lockWait ? runDetail.activeTurnId : null}
               transcripts={transcripts}
               liveFrames={liveFrames}
               inputTexts={inputTexts}
@@ -646,19 +652,16 @@ export function ChatView() {
               topSlot={
                 <>
                   {runDetail.lockWait && (
-                    <div className="notice-banner ask" data-testid="chat-lock-wait-banner">
-                      <div className="row" style={{ justifyContent: 'space-between', width: '100%', gap: 8 }}>
-                        <span>
-                          等待资源锁「<span className="mono">{runDetail.lockWait.lockId}</span>」
-                          {runDetail.lockWait.queuePosition !== undefined
-                            ? ` · 排第 ${runDetail.lockWait.queuePosition} 位`
-                            : ''}
-                          {runDetail.lockWait.holderSummary
-                            ? `（当前持有：${runDetail.lockWait.holderSummary}）`
-                            : ''}
-                        </span>
-                      </div>
-                    </div>
+                    <section
+                      className="notice-banner ask chat-lock-wait-banner"
+                      aria-label="资源锁等待详情"
+                      data-testid="chat-lock-wait-banner"
+                    >
+                      <ResourceLockWait
+                        bucketId={runDetail.lockWait.bucket}
+                        ownerKey={runDetail.lockWait.ownerKey}
+                      />
+                    </section>
                   )}
 
                   {runDetail.pendingPermission && (

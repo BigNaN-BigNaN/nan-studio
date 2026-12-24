@@ -11039,3 +11039,135 @@ button.canvas-panel-resize {
 .plan-subflow-node .canvas-preview-full {
   max-height: 58px;
 }
+
+.resource-lock-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.resource-lock-status {
+  border-block-start: 1px solid var(--border);
+  padding-block: 10px;
+}
+.resource-lock-choice,
+.resource-lock-owner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.resource-lock-ellipsis {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.resource-lock-participant {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+button.resource-lock-link {
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+  text-align: left;
+}
+.resource-lock-list button:is(:enabled, :disabled),
+button.resource-lock-wait-badge:is(:enabled, :disabled),
+label.resource-lock-choice {
+  min-height: 36px;
+}
+.chat-lock-wait-banner {
+  flex: 0 1 auto;
+  max-block-size: min(42dvh, 22rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 720px) {
+  .chat-stage-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat-stage-header > .row > button {
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 540px) {
+  .agent-config-modal .nan-asset-picker-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-config-modal .nan-check-row {
+    flex-wrap: wrap;
+  }
+  .agent-config-modal .nan-check-row .pill {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.resource-lock-queue-entry {
+  display: grid;
+  grid-template-columns: 4ch minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+.resource-lock-queue-entry button.resource-lock-link {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.resource-lock-queue-entry > .pill {
+  align-self: start;
+  margin-top: 6px;
+  justify-self: start;
+}
+.plan-mobile-lock-label,
+.plan-mobile-lock-waits {
+  display: none;
+}
+@media (max-width: 540px) {
+  .plan-mobile-lock-waits {
+    display: block;
+    position: absolute;
+    z-index: 5;
+    inset-block-start: 48px;
+    inset-inline-start: 8px;
+    max-width: calc(100% - 16px);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+  }
+  .plan-mobile-lock-waits[open] {
+    width: min(300px, calc(100% - 16px));
+  }
+  .plan-mobile-lock-waits summary {
+    min-height: 36px;
+    padding: 8px;
+    cursor: pointer;
+  }
+  .plan-mobile-lock-waits > .resource-lock-list {
+    padding: 0 8px 8px;
+    max-height: 35dvh;
+    overflow: auto;
+  }
+  .plan-mobile-lock-waits .resource-lock-wait-badge {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 6px 8px;
+    text-align: left;
+  }
+  span.plan-mobile-lock-label {
+    display: inline-block;
+  }
+  .plan-rf-root .resource-lock-wait-badge:not(.is-detached) {
+    display: none;
+  }
+}

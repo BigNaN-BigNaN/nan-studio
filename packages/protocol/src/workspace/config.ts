@@ -27,6 +27,7 @@ export const BUILTIN_RESOURCE_LOCK_RULES: readonly ResourceLockRule[] = [];
 export interface ResolvedResourceLockSpec {
   readonly id: string;
   readonly bucket: LockBucketId;
+  readonly enabled?: false;
   readonly scope: 'global' | 'workspace';
   readonly capacity: number;
 }
@@ -164,7 +165,7 @@ export function resolveResourceLockSpecStrict(
   const privateRule = ws?.resourceLocks?.find((r) => r.id.trim() === cleanId && r.scope !== 'global');
 
   if (hasGlobalPrefix) {
-    if (!globalDef) {
+    if (!globalDef || (ws && !globalRefSet.has(cleanId))) {
       return err(makeError('CONFIG_INVALID', `全局资源锁「${cleanId}」未在当前通道全局设置中定义`));
     }
     const capacity = Math.max(1, Math.floor(globalDef.capacity ?? 1));
@@ -172,6 +173,7 @@ export function resolveResourceLockSpecStrict(
       id: cleanId,
       bucket: asLockBucketId(`res:global:${cleanId}`),
       scope: 'global',
+      ...(globalDef.enabled === false ? { enabled: false as const } : {}),
       capacity,
     });
   }
@@ -185,6 +187,7 @@ export function resolveResourceLockSpecStrict(
       id: cleanId,
       bucket: asLockBucketId(`res:${ws.id}:${cleanId}`),
       scope: 'workspace',
+      ...(privateRule?.enabled === false ? { enabled: false as const } : {}),
       capacity,
     });
   }
@@ -205,6 +208,7 @@ export function resolveResourceLockSpecStrict(
       id: cleanId,
       bucket: asLockBucketId(`res:global:${cleanId}`),
       scope: 'global',
+      ...(globalDef.enabled === false ? { enabled: false as const } : {}),
       capacity: Math.max(1, Math.floor(globalDef.capacity ?? 1)),
     });
   }
@@ -219,7 +223,13 @@ export function resolveResourceLockSpecStrict(
   const scope: 'global' | 'workspace' = ws ? 'workspace' : 'global';
   const capacity = Math.max(1, Math.floor(privateRule?.capacity ?? 1));
   const bucket = asLockBucketId(scope === 'global' ? `res:global:${cleanId}` : `res:${ws!.id}:${cleanId}`);
-  return ok({ id: cleanId, bucket, scope, capacity });
+  return ok({
+    id: cleanId,
+    bucket,
+    scope,
+    capacity,
+    ...(privateRule?.enabled === false ? { enabled: false as const } : {}),
+  });
 }
 
 /**

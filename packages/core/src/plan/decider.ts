@@ -182,6 +182,7 @@ export type PlanSignal =
       readonly planNodeId: PlanNodeId;
       readonly nodeStatus: PlanNodeStatus;
       readonly acquiredBuckets?: readonly LockBucketId[];
+      readonly waitingOwnerKey?: string | null;
       readonly waitingBucket?: LockBucketId | null;
       readonly queuePosition?: number | null;
       readonly holderSummary?: string | null;
@@ -203,6 +204,7 @@ export type PlanSignal =
       readonly type: 'node.lock_wait';
       readonly planNodeId: PlanNodeId;
       readonly lockWaitBucket: LockBucketId | null;
+      readonly lockWaitOwnerKey?: string | null;
       readonly lockQueuePosition?: number | null;
       readonly lockHolderSummary?: string | null;
     }
@@ -3020,6 +3022,7 @@ export const planDecider: Decider<
               planNodeId: sig.planNodeId,
               nodeStatus: sig.nodeStatus,
               ...(sig.acquiredBuckets !== undefined ? { acquiredBuckets: sig.acquiredBuckets } : {}),
+              ...(sig.waitingOwnerKey !== undefined ? { waitingOwnerKey: sig.waitingOwnerKey } : {}),
               ...(sig.waitingBucket !== undefined ? { waitingBucket: sig.waitingBucket } : {}),
               ...(sig.queuePosition !== undefined ? { queuePosition: sig.queuePosition } : {}),
               ...(sig.holderSummary !== undefined ? { holderSummary: sig.holderSummary } : {}),
@@ -3089,6 +3092,7 @@ export const planDecider: Decider<
               payload: {
                 planNodeId: sig.planNodeId,
                 lockWaitBucket: sig.lockWaitBucket,
+                ...(sig.lockWaitOwnerKey !== undefined ? { lockWaitOwnerKey: sig.lockWaitOwnerKey } : {}),
                 lockQueuePosition: sig.lockQueuePosition ?? null,
                 lockHolderSummary: sig.lockHolderSummary ?? null,
               },

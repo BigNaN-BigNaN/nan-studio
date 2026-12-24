@@ -9,15 +9,11 @@ import type {
   ResolvedEngineDefaults,
   SettingsConfig,
 } from '@nan-studio/protocol';
-import {
-  findDynamicPromptRefs,
-  getEffectiveWorkspaceResourceLocks,
-  isWorkspaceResourceLocksEnabled,
-  type WorkspaceConfig,
-} from '@nan-studio/protocol';
+import { findDynamicPromptRefs, type WorkspaceConfig } from '@nan-studio/protocol';
 import { useMemo, useRef, useState } from 'react';
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import { ModelSelect } from '../ModelSelect.js';
+import { AgentResourceLocks } from './AgentResourceLocks.js';
 import type { AgentDraft, DetailTab } from './agentWorkbenchState.js';
 import { getAssetTitle, isSystemStrategyPrompt, LAYER_SHORT } from './assetFormatters.js';
 import {
@@ -83,7 +79,6 @@ export function AgentConfigTabs({
   targetLayerHasConflict,
 }: AgentConfigTabsProps) {
   const [showRaw, setShowRaw] = useState(false);
-  const [customLockInput, setCustomLockInput] = useState('');
   const [insertModal, setInsertModal] = useState<{
     mode: 'insert' | 'edit';
     initialRef?: string;
@@ -93,11 +88,6 @@ export function AgentConfigTabs({
   const editorRef = useRef<PromptCapsuleEditorHandle | null>(null);
 
   const userAssets = useMemo(() => allAssets.filter((a) => !isSystemStrategyPrompt(a)), [allAssets]);
-  const availableLockRules = useMemo(
-    () => getEffectiveWorkspaceResourceLocks(activeWorkspace, { includeDisabled: true }),
-    [activeWorkspace],
-  );
-  const locksEnabled = isWorkspaceResourceLocksEnabled(activeWorkspace);
 
   const mountedCount =
     mode === 'edit' && draft
@@ -212,15 +202,8 @@ export function AgentConfigTabs({
               <span className="muted">工具权限</span>
               <span>{PERM_LABELS[agent.config?.permission.mode ?? 'read_only']}</span>
             </div>
-            <div className="agent-kv-item">
-              <span className="muted">所需资源锁</span>
-              <span>
-                {agent.config?.requiredLocks && agent.config.requiredLocks.length > 0
-                  ? agent.config.requiredLocks.join('、')
-                  : '无'}
-              </span>
-            </div>
           </div>
+          <AgentResourceLocks workspace={activeWorkspace} selected={agent.config?.requiredLocks ?? []} />
         </div>
       )}
 
@@ -307,78 +290,11 @@ export function AgentConfigTabs({
             />
           </label>
 
-          <div className="col" style={{ gap: 6 }} data-testid="agent-required-locks-section">
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="muted">执行前所需资源锁</span>
-              <span className={`pill ${locksEnabled ? 'green' : ''}`}>
-                {locksEnabled ? '工作区已开启锁' : '工作区未开启锁'}
-              </span>
-            </div>
-            <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-              {availableLockRules.map((rule) => {
-                const checked = draft.requiredLocks.includes(rule.id);
-                return (
-                  <label key={rule.id} className="row" style={{ gap: 4, fontSize: 12, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      data-testid={`agent-lock-check-${rule.id}`}
-                      checked={checked}
-                      onChange={() =>
-                        onDraftChange({
-                          requiredLocks: checked
-                            ? draft.requiredLocks.filter((x) => x !== rule.id)
-                            : [...draft.requiredLocks, rule.id],
-                        })
-                      }
-                    />
-                    <span>{rule.label ?? rule.id}</span>
-                    <span className="pill mono">{rule.id}</span>
-                  </label>
-                );
-              })}
-              {draft.requiredLocks
-                .filter((rid) => !availableLockRules.some((r) => r.id === rid))
-                .map((rid) => (
-                  <span key={rid} className="pill mono">
-                    {rid}
-                    <button
-                      type="button"
-                      style={{ marginLeft: 4, padding: '0 4px', fontSize: 10 }}
-                      onClick={() =>
-                        onDraftChange({
-                          requiredLocks: draft.requiredLocks.filter((x) => x !== rid),
-                        })
-                      }
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-            </div>
-            <div className="row" style={{ gap: 6 }}>
-              <input
-                data-testid="agent-custom-lock-input"
-                placeholder="添加自定义锁标识（如 db-migrate）"
-                value={customLockInput}
-                onChange={(e) => setCustomLockInput(e.target.value)}
-                style={{ maxWidth: 240 }}
-              />
-              <button
-                type="button"
-                data-testid="agent-custom-lock-add-btn"
-                onClick={() => {
-                  const clean = customLockInput.trim();
-                  if (!clean) return;
-                  if (!draft.requiredLocks.includes(clean)) {
-                    onDraftChange({ requiredLocks: [...draft.requiredLocks, clean] });
-                  }
-                  setCustomLockInput('');
-                }}
-              >
-                添加
-              </button>
-            </div>
-          </div>
+          <AgentResourceLocks
+            workspace={activeWorkspace}
+            selected={draft.requiredLocks}
+            onChange={(requiredLocks) => onDraftChange({ requiredLocks })}
+          />
         </div>
       )}
 

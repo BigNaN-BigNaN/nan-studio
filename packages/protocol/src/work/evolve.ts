@@ -190,6 +190,7 @@ export function evolveWork(
           status: 'queued',
           since: now,
           waitingFor: p.waitingFor,
+          ...(p.pendingRecovery ? { pendingRecovery: p.pendingRecovery } : {}),
           ...(pendingContinuation !== undefined ? { pendingContinuation } : {}),
         },
       };
@@ -797,7 +798,7 @@ export function evolveWork(
         ...state,
         workspaces: {
           ...state.workspaces,
-          [p.workspaceId]: { leaseId: p.leaseId, cwd: p.cwd },
+          [p.workspaceId]: { ...state.workspaces[p.workspaceId], leaseId: p.leaseId, cwd: p.cwd },
         },
         lastSeq: envelope.seq,
         updatedAtMs: now,
@@ -811,7 +812,7 @@ export function evolveWork(
         ...state,
         workspaces: {
           ...state.workspaces,
-          [p.workspaceId]: { leaseId: null, cwd: cur?.cwd ?? p.cwd },
+          [p.workspaceId]: { ...cur, leaseId: null, cwd: cur?.cwd ?? p.cwd },
         },
         lastSeq: envelope.seq,
         updatedAtMs: now,

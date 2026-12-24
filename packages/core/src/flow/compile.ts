@@ -207,12 +207,7 @@ function validateExecutorAndAgent(
     );
   }
 
-  // Resource locks: agent requiredLocks + workspace rule pattern match
-  if (agent.requiredLocks) {
-    for (const l of agent.requiredLocks) {
-      if (!resolveWorkspaceLocks.includes(l)) resolveWorkspaceLocks.push(l);
-    }
-  }
+  // Workspace pattern rules remain explicit work locks.
   const wsId = node.workspace ?? env.defaultWorkspaceId;
   if (wsId) {
     const ws = env.workspaces[wsId];

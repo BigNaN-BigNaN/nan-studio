@@ -306,7 +306,7 @@ describe('FlowIR compiler (T0)', () => {
     expect(rLk.ok).toBe(true);
     if (rLk.ok) {
       const t1 = rLk.value.nodes.find((n) => n.id === 't1');
-      expect(t1?.locks).toEqual(expect.arrayContaining(['build', 'unity']));
+      expect(t1?.locks).toEqual(['unity']);
     }
   });
 

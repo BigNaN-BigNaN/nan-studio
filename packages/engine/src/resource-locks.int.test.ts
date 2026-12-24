@@ -1,7 +1,12 @@
 import {
   type AgentConfig,
   asAgentId,
+  asAgentRef,
+  asLockBucketId,
+  asNodeId,
   asPlanId,
+  asRunId,
+  asWorkId,
   asWorkspaceId,
   type EngineStatus,
   type ResourceLockRule,
@@ -9,7 +14,13 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import { createStudioEngine } from './factory.js';
-import type { EngineDriver, TurnOutcome, TurnRequest } from './ports/index.js';
+import type {
+  EngineDriver,
+  ExternalLockLeaseRecord,
+  ExternalLockLeaseStore,
+  TurnOutcome,
+  TurnRequest,
+} from './ports/index.js';
 import {
   FakeClock,
   FakeTimer,
@@ -33,7 +44,10 @@ function createLockTestEngine(opts: {
   readonly branchPrefix?: string;
   readonly agentRequiredLocks?: readonly string[];
   readonly alivePids?: Set<number>;
-  readonly onTurnStart?: (req: TurnRequest) => Promise<TurnOutcome>;
+  readonly externalLockLeases?: ExternalLockLeaseStore;
+  readonly events?: InMemoryEventStore;
+  readonly ids?: SequentialIds;
+  readonly onTurnStart?: (req: TurnRequest, signal: AbortSignal) => Promise<TurnOutcome>;
 }) {
   const wsId = asWorkspaceId('ws_lock');
   const wsId2 = asWorkspaceId('ws_lock_2');
@@ -78,7 +92,7 @@ function createLockTestEngine(opts: {
     permissionModes: ['auto'] as const,
     toolFilter: 'none' as const,
     systemPrompt: 'native' as const,
-    images: 'none' as const,
+    images: 'via_file' as const,
     mcp: 'native' as const,
   };
   const status: EngineStatus = {
@@ -90,8 +104,8 @@ function createLockTestEngine(opts: {
   const driver: EngineDriver = {
     id: 'native',
     probe: async () => status,
-    runTurn: async (req) => {
-      if (opts.onTurnStart) return opts.onTurnStart(req);
+    runTurn: async (req, signal) => {
+      if (opts.onTurnStart) return opts.onTurnStart(req, signal);
       return { kind: 'completed', finalText: 'ok', transcript: { turnId: req.turnId, parts: [] } };
     },
   };
@@ -127,17 +141,18 @@ function createLockTestEngine(opts: {
   const timer = new FakeTimer(true);
   const blobStore = new InMemoryBlobStore();
   const engine = createStudioEngine({
-    eventStore: new InMemoryEventStore(),
+    eventStore: opts.events ?? new InMemoryEventStore(),
     streamStore: new InMemoryStreamStore(),
     blobStore,
     clock,
-    ids: new SequentialIds(),
+    ids: opts.ids ?? new SequentialIds(),
     timer,
     nodeRunner: new SimulatedNodeRunner(timer, {}),
     engines,
     compileEnv,
     promptAssembler: new SimplePromptAssembler(blobStore),
     credentials: new NoopTurnCredentialIssuer(),
+    ...(opts.externalLockLeases ? { externalLockLeases: opts.externalLockLeases } : {}),
     isPidAlive: (pid) => (opts.alivePids ? opts.alivePids.has(pid) : true),
   });
 
@@ -155,6 +170,373 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
 }
 
 describe('EngineHost resource lock scheduling and workspace strategy integration', () => {
+  it('[WS-R03] [CHAT-T12] releases a partial acquisition on abort and exposes current queue participants', async () => {
+    const { engine, wsId, agentId } = createLockTestEngine({
+      resourceLocksEnabled: true,
+      agentRequiredLocks: ['ws-only', 'z-legacy'],
+    });
+    const held = await engine.host.acquireExternalLock({ workspaceId: wsId, lockId: 'z-legacy', pid: 123 });
+    const runId = asRunId('partial');
+    await engine.host.dispatch({
+      type: 'run.create',
+      runId,
+      workspaceId: wsId,
+      agentId,
+      title: 'Waiting chat',
+    });
+    await engine.host.dispatch({ type: 'run.send', runId, text: 'wait' });
+    await waitFor(() => Boolean(engine.host.getRun(runId)?.lockWait));
+    const queried = await engine.client.getLocks();
+    if (!queried.ok) throw new Error(queried.error.message);
+    const snapshot = queried.value;
+    const queued = snapshot.buckets[held.bucket]?.waiters[0];
+    expect(queued?.ownerKey).toBe(engine.host.getRun(runId)?.lockWait?.ownerKey);
+    expect(queued?.participant?.target).toEqual({ kind: 'chat', workspaceId: wsId, runId });
+    expect(snapshot.buckets[held.bucket]?.holders[0]?.participant?.target).toEqual({
+      kind: 'external',
+      pid: 123,
+    });
+    const partial = asLockBucketId(`res:${wsId}:ws-only`);
+    expect(snapshot.buckets[partial]?.holders).toHaveLength(1);
+    await engine.host.dispatch({ type: 'run.abort', runId });
+    await waitFor(() => engine.host.getRun(runId)?.turns[0]?.status === 'aborted');
+    const after = engine.host.getLocks();
+    expect(after.revision).toBeGreaterThan(snapshot.revision!);
+    expect(after.buckets[partial]?.holders).toEqual([]);
+    expect(after.buckets[held.bucket]?.waiters).toEqual([]);
+  });
+
+  it('[GIT-Q05] runs each flow agent step with a fresh acquisition and reuses explicit work locks', async () => {
+    const acquired: string[] = [];
+    const { engine, wsId, agentId } = createLockTestEngine({
+      resourceLocksEnabled: true,
+      agentRequiredLocks: ['ws-only', 'z-legacy'],
+      onTurnStart: async (req) => {
+        const snapshot = engine.host.getLocks();
+        const workBucket = snapshot.buckets[asLockBucketId(`res:${wsId}:ws-only`)];
+        const turnBucket = snapshot.buckets[asLockBucketId(`res:${wsId}:z-legacy`)];
+        expect(workBucket?.holders.map((holder) => holder.owner.kind)).toEqual(['work']);
+        expect(turnBucket?.holders).toHaveLength(1);
+        expect(turnBucket?.holders[0]?.owner).toMatchObject({ kind: 'run', turnId: req.turnId });
+        acquired.push(turnBucket!.holders[0]!.ownerKey);
+        return { kind: 'completed', finalText: 'done', transcript: { turnId: req.turnId, parts: [] } };
+      },
+    });
+    const workId = asWorkId('lock-steps');
+    const executor = { kind: 'agent', agentRef: asAgentRef(agentId), prompt: { template: 'test' } } as const;
+    const created = await engine.host.dispatch({
+      type: 'work.create',
+      workId,
+      title: 'Lock steps',
+      goal: 'Test',
+      workspaceId: wsId,
+      source: {
+        kind: 'linear',
+        steps: [
+          { kind: 'task', id: asNodeId('first'), name: 'first', executor, locks: ['ws-only'] },
+          { kind: 'task', id: asNodeId('second'), name: 'second', executor, locks: ['ws-only'] },
+        ],
+      },
+    });
+    expect(created.ok ? true : created.error).toBe(true);
+    expect((await engine.host.dispatch({ type: 'work.start', workId })).ok).toBe(true);
+    await waitFor(() => ['completed', 'failed'].includes(engine.host.getWork(workId)?.status ?? ''));
+    expect(engine.host.getWork(workId)?.nodes).toEqual(
+      expect.objectContaining({
+        first: expect.objectContaining({ status: 'completed' }),
+        second: expect.objectContaining({ status: 'completed' }),
+      }),
+    );
+    expect(new Set(acquired).size).toBe(2);
+    expect(Object.values(engine.host.getLocks().buckets).every((bucket) => !bucket.holders.length)).toBe(
+      true,
+    );
+  });
+
+  it.each([false, true])(
+    '[PLAN-C06] [PLAN-C07] [PLAN-C09] preserves unrelated explicit locks (force release: %s)',
+    async (force) => {
+      let started = false;
+      let aborted = false;
+      let finish!: () => void;
+      const { engine, wsId, agentId } = createLockTestEngine({
+        resourceLocksEnabled: true,
+        agentRequiredLocks: ['shared-cli', 'ws-only'],
+        onTurnStart: async (request, signal) => {
+          const snapshot = engine.host.getLocks();
+          const shared = snapshot.buckets[asLockBucketId('res:global:shared-cli')];
+          expect(shared?.holders.map((holder) => holder.owner.kind)).toEqual(['plan_node']);
+          expect(shared?.waiters).toEqual([]);
+          const local = snapshot.buckets[asLockBucketId(`res:${wsId}:ws-only`)];
+          expect(local?.holders[0]?.participant?.target).toMatchObject({
+            kind: 'plan_node',
+            workspaceId: wsId,
+          });
+          started = true;
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          const transcript = { turnId: request.turnId, parts: [] };
+          return aborted
+            ? { kind: 'aborted', transcript }
+            : { kind: 'completed', finalText: 'ok', transcript };
+        },
+      });
+      const planId = asPlanId('plan-work-lock');
+      await engine.host.dispatch({
+        type: 'plan.create',
+        planId,
+        title: 'Lock plan',
+        goal: 'test',
+        scope: { kind: 'workspace', workspaceId: wsId },
+      });
+      const root = engine.host.getPlan(planId)!.nodes.find((node) => node.kind === 'root')!;
+      await engine.host.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        parentNodeId: root.id,
+        kind: 'lock_acquire',
+        title: 'Acquire',
+        lockIds: ['shared-cli', 'z-retained'],
+        draft: false,
+      });
+      await waitFor(
+        () =>
+          engine.host
+            .getPlan(planId)
+            ?.nodes.some((node) => node.kind === 'lock_acquire' && node.status === 'completed') === true,
+      );
+      const acquire = engine.host.getPlan(planId)!.nodes.find((node) => node.kind === 'lock_acquire')!;
+      const created = await engine.host.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        parentNodeId: acquire.id,
+        kind: 'work',
+        title: 'Work child',
+        goal: 'Execute',
+        agentId,
+        draft: false,
+        includeGate: false,
+      });
+      expect(created.ok).toBe(true);
+      await waitFor(() => started);
+      const bucket = asLockBucketId('res:global:shared-cli');
+      const holder = engine.host.getLocks().buckets[bucket]!.holders[0]!;
+      const retained = await engine.host.acquireExternalLock({ workspaceId: wsId, lockId: 'z-retained' });
+      expect(retained.queuePosition).toBe(1);
+      if (force) {
+        expect(
+          engine.host.forceReleaseLock({
+            bucket,
+            ownerKey: holder.ownerKey,
+            expectedGeneration: holder.generation!,
+          }).ok,
+        ).toBe(true);
+        await waitFor(
+          () =>
+            engine.host
+              .getPlan(planId)
+              ?.nodes.some(
+                (node) =>
+                  node.kind === 'lock_acquire' &&
+                  node.revokedByForceRelease &&
+                  !node.released &&
+                  node.acquiredBuckets?.length === 1 &&
+                  node.acquiredBuckets[0] === retained.bucket,
+              ) === true,
+        );
+        expect(aborted).toBe(true);
+        expect(engine.host.getLocks().buckets[bucket]?.holders).toEqual([]);
+      } else {
+        finish();
+        const workNode = engine.host.getPlan(planId)!.nodes.find((node) => node.kind === 'work');
+        if (workNode?.kind !== 'work' || !workNode.workId) throw new Error('Missing work');
+        await waitFor(() => engine.host.getWork(workNode.workId!)?.status === 'completed');
+        expect(engine.host.getLocks().buckets[bucket]?.holders).toHaveLength(1);
+      }
+      const local = asLockBucketId(`res:${wsId}:ws-only`);
+      await waitFor(() => engine.host.getLocks().buckets[local]?.holders.length === 0);
+      const other = engine.host.getLocks().buckets[retained.bucket]!;
+      expect(other.holders.map((entry) => entry.owner.kind)).toEqual(['plan_node']);
+      expect(other.waiters).toHaveLength(1);
+    },
+  );
+
+  it('[GIT-Q05] rejects a cycle through a work owner and returns the partial turn locks', async () => {
+    const { engine, wsId, agentId } = createLockTestEngine({
+      resourceLocksEnabled: true,
+      agentRequiredLocks: ['a-gate', 'x', 'y'],
+    });
+    const gate = await engine.host.acquireExternalLock({ workspaceId: wsId, lockId: 'a-gate' });
+    for (const lock of ['x', 'y']) {
+      const workId = asWorkId(lock);
+      expect(
+        (
+          await engine.host.dispatch({
+            type: 'work.create',
+            workId,
+            title: lock,
+            goal: 'test',
+            workspaceId: wsId,
+            source: {
+              kind: 'linear',
+              steps: [
+                {
+                  kind: 'task',
+                  id: asNodeId('step'),
+                  name: lock,
+                  locks: [lock],
+                  executor: { kind: 'agent', agentRef: asAgentRef(agentId), prompt: { template: 'test' } },
+                },
+              ],
+            },
+          })
+        ).ok,
+      ).toBe(true);
+      expect((await engine.host.dispatch({ type: 'work.start', workId })).ok).toBe(true);
+      await waitFor(
+        () => engine.host.getLocks().buckets[gate.bucket]?.waiters.length === (lock === 'x' ? 1 : 2),
+      );
+    }
+    engine.host.releaseExternalLock({ bucket: gate.bucket, leaseToken: gate.leaseToken });
+    await waitFor(
+      () =>
+        engine.host.getWork(asWorkId('x'))?.status === 'failed' &&
+        engine.host.getWork(asWorkId('y'))?.status === 'completed',
+    );
+    expect(engine.host.getWork(asWorkId('x'))?.nodes[asNodeId('step')]).toMatchObject({
+      error: { code: 'INVALID_STATE_TRANSITION' },
+    });
+    expect(
+      Object.values(engine.host.getLocks().buckets).every(
+        (entry) => !entry.holders.length && !entry.waiters.length,
+      ),
+    ).toBe(true);
+  });
+
+  it('[GIT-Q06] waits for explicit work locks before running a recovered attempt', async () => {
+    const events = new InMemoryEventStore();
+    const ids = new SequentialIds();
+    let firstStarted = false;
+    const first = createLockTestEngine({
+      resourceLocksEnabled: true,
+      events,
+      ids,
+      onTurnStart: () => {
+        firstStarted = true;
+        return new Promise(() => {});
+      },
+    });
+    const workId = asWorkId('recover-lock');
+    expect(
+      (
+        await first.engine.host.dispatch({
+          type: 'work.create',
+          workId,
+          title: 'Recover',
+          goal: 'test',
+          workspaceId: first.wsId,
+          source: {
+            kind: 'linear',
+            steps: [
+              {
+                kind: 'task',
+                id: asNodeId('step'),
+                name: 'recover',
+                onInterrupt: 'rerun',
+                locks: ['ws-only'],
+                executor: {
+                  kind: 'agent',
+                  agentRef: asAgentRef(first.agentId),
+                  prompt: { template: 'test' },
+                },
+              },
+            ],
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    await first.engine.host.dispatch({ type: 'work.start', workId });
+    await waitFor(() => firstStarted);
+    const bucket = asLockBucketId(`res:${first.wsId}:ws-only`);
+    let newStarts = 0;
+    const after = createLockTestEngine({
+      resourceLocksEnabled: true,
+      events,
+      ids,
+      externalLockLeases: {
+        load: () => [{ bucket, owner: { kind: 'external', leaseToken: 'survivor' }, expiresAtMs: 10_000 }],
+        save: () => {},
+      },
+      onTurnStart: async (req) => {
+        newStarts++;
+        return { kind: 'completed', finalText: 'ok', transcript: { turnId: req.turnId, parts: [] } };
+      },
+    });
+    await after.engine.host.recoverAll();
+    expect(after.engine.host.getWork(workId)?.nodes[asNodeId('step')]?.status).toBe('queued');
+    expect(after.engine.host.getLocks().buckets[bucket]?.waiters).toHaveLength(1);
+    expect(newStarts).toBe(0);
+    after.engine.host.releaseExternalLock({ bucket, leaseToken: 'survivor' });
+    await waitFor(() => after.engine.host.getWork(workId)?.status === 'completed');
+    expect(newStarts).toBe(1);
+    expect(after.engine.host.getWork(workId)?.nodes[asNodeId('step')]).toMatchObject({ attempt: 2 });
+  });
+
+  it('[GIT-Q06] recovers live external leases, prunes dead ones, and rejects stale or queued force release', async () => {
+    let records: readonly ExternalLockLeaseRecord[] = [];
+    const store = {
+      load: () => records,
+      save: (next: readonly ExternalLockLeaseRecord[]) => {
+        records = next;
+      },
+    };
+    const alivePids = new Set([10, 11]);
+    const opts = { resourceLocksEnabled: true, alivePids, externalLockLeases: store };
+    const first = createLockTestEngine(opts);
+    const live = await first.engine.host.acquireExternalLock({
+      workspaceId: first.wsId,
+      lockId: 'shared-cli',
+      pid: 10,
+    });
+    await first.engine.host.acquireExternalLock({ workspaceId: first.wsId, lockId: 'ws-only', pid: 11 });
+    expect(records).toHaveLength(2);
+    alivePids.delete(11);
+    const second = createLockTestEngine(opts);
+    await second.engine.host.recoverAll();
+    expect(records.map((record) => record.owner.pid)).toEqual([10]);
+    const waiter = await second.engine.host.acquireExternalLock({
+      workspaceId: second.wsId2,
+      lockId: 'shared-cli',
+      leaseToken: 'queued-new',
+    });
+    expect(waiter.queuePosition).toBe(1);
+    const bucket = second.engine.host.getLocks().buckets[live.bucket]!;
+    const holder = bucket.holders[0]!;
+    const req = { bucket: live.bucket, ownerKey: holder.ownerKey };
+    expect(
+      second.engine.host.forceReleaseLock({ ...req, expectedGeneration: holder.generation! + 1 }).ok,
+    ).toBe(false);
+    expect(second.engine.host.forceReleaseLock({ ...req, ownerKey: bucket.waiters[0]!.ownerKey }).ok).toBe(
+      false,
+    );
+    expect(second.engine.host.forceReleaseLock({ ...req, expectedGeneration: holder.generation! }).ok).toBe(
+      true,
+    );
+    expect(second.engine.host.getLocks().buckets[live.bucket]?.holders[0]?.ownerKey).toBe(
+      bucket.waiters[0]!.ownerKey,
+    );
+    expect(records.map((record) => record.owner.leaseToken)).toEqual([waiter.leaseToken]);
+  });
+
   it('[WS-R01] skips lock queueing when workspace resourceLocksEnabled is false', async () => {
     const { engine, wsId, agentId } = createLockTestEngine({
       resourceLocksEnabled: false,

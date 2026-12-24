@@ -890,6 +890,7 @@ export const forceReleaseLockBodySchema = z
   .object({
     bucket: z.string().min(1),
     ownerKey: z.string().min(1),
+    expectedGeneration: z.number().int().positive().optional(),
   })
   .readonly();
 

@@ -26,6 +26,8 @@ import type {
   LeaseId,
   LeaseMount,
   LeaseOwner,
+  LockBucketId,
+  LockOwner,
   LogRef,
   MaterialBatchId,
   MaterialDraftId,
@@ -527,7 +529,19 @@ export interface LeaseConflictResolver {
   buildConflictPrompt(opts: LeaseConflictPromptInput): Result<LeaseConflictPromptOutput, StudioError>;
 }
 
+export interface ExternalLockLeaseRecord {
+  readonly bucket: LockBucketId;
+  readonly owner: Extract<LockOwner, { kind: 'external' }>;
+  readonly expiresAtMs: number;
+}
+
+export interface ExternalLockLeaseStore {
+  load(): readonly ExternalLockLeaseRecord[];
+  save(records: readonly ExternalLockLeaseRecord[]): void;
+}
+
 export interface StudioEnginePorts {
+  readonly externalLockLeases?: ExternalLockLeaseStore;
   readonly eventStore: EventStore;
   readonly streamStore: StreamStore;
   readonly blobStore: BlobStore;

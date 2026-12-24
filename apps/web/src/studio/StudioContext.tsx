@@ -13,8 +13,10 @@ import type {
   InboxItem,
   LeaseId,
   LeaseSummary,
+  LockNavigationTarget,
   LockSnapshot,
   PlanId,
+  PlanNodeId,
   PlanState,
   PlanSummary,
   RunId,
@@ -45,6 +47,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { validateLockDestination } from './lockNavigation.js';
 import {
   exchangeTokenForBrowserSession,
   runProgressiveSnapshot,
@@ -196,6 +199,10 @@ export interface StudioContextValue {
   readonly plans: readonly PlanSummary[];
   readonly inbox: readonly InboxItem[];
   readonly locks: LockSnapshot | null;
+  readonly locksError: string | null;
+  readonly pendingLockFocus: { readonly planId: PlanId; readonly nodeId: PlanNodeId } | null;
+  consumeLockFocus(): void;
+  navigateToLockParticipant(target: LockNavigationTarget): Promise<string | null>;
   readonly config: ConfigSnapshotPublic | null;
   readonly engines: readonly EngineStatus[];
   readonly enginesLoading: boolean;
@@ -278,6 +285,9 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [plans, setPlans] = useState<readonly PlanSummary[]>([]);
   const [inbox, setInbox] = useState<readonly InboxItem[]>([]);
   const [locks, setLocks] = useState<LockSnapshot | null>(null);
+  const [locksError, setLocksError] = useState<string | null>(null);
+  const [pendingLockFocus, setPendingLockFocus] = useState<StudioContextValue['pendingLockFocus']>(null);
+  const consumeLockFocus = useCallback(() => setPendingLockFocus(null), []);
   const [config, setConfig] = useState<ConfigSnapshotPublic | null>(null);
   const [engines, setEngines] = useState<readonly EngineStatus[]>([]);
   const [enginesLoading, setEnginesLoading] = useState(false);
@@ -764,12 +774,25 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           if (!cancelled) setInbox(items);
         }),
       );
-      void c.getLocks().then((r) => {
-        if (!cancelled && r.ok) setLocks(r.value);
-      });
+      let receivedLockSubscription = false;
+      setLocks(null);
+      setLocksError(null);
+      void c
+        .getLocks()
+        .then((r) => {
+          if (cancelled || receivedLockSubscription) return;
+          if (r.ok) setLocks(r.value);
+          else setLocksError('资源锁状态加载失败');
+        })
+        .catch(() => {
+          if (!cancelled && !receivedLockSubscription) setLocksError('资源锁状态加载失败');
+        });
       unsubs.push(
         c.subscribeLocks((snap) => {
-          if (!cancelled) setLocks(snap);
+          if (cancelled) return;
+          receivedLockSubscription = true;
+          setLocksError(null);
+          setLocks(snap);
         }),
       );
       unsubs.push(
@@ -1016,6 +1039,48 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         plans,
         inbox,
         locks,
+        locksError,
+        pendingLockFocus,
+        consumeLockFocus,
+        navigateToLockParticipant: async (target) => {
+          const missing = '目标任务或节点已不存在';
+          const failed = '无法加载目标，请重试';
+          if (target.kind === 'external') return null;
+          if (target.kind === 'unavailable') return target.reason === 'deleted' ? missing : failed;
+          const c = clientRef.current;
+          if (!c) return failed;
+          try {
+            const isCurrentCanvas =
+              target.kind === 'plan_node' &&
+              viewState === 'work' &&
+              activeTask?.kind === 'plan' &&
+              activeTask.id === target.planId;
+            const validated = await validateLockDestination(c, target);
+            if (validated) return validated;
+            if (!config?.workspaces.some((workspace) => workspace.id === target.workspaceId)) return missing;
+            if (
+              !isCurrentCanvas &&
+              target.workspaceId !== activeWorkspaceId &&
+              !(await selectWorkspace(target.workspaceId))
+            )
+              return '无法切换到目标工作区，请重试';
+            switch (target.kind) {
+              case 'plan_node':
+                if (!isCurrentCanvas) openPlan(target.planId);
+                setPendingLockFocus({ planId: target.planId, nodeId: target.planNodeId });
+                break;
+              case 'chat':
+                openChatRun(target.runId);
+                break;
+              case 'work':
+                openWork(target.workId);
+                break;
+            }
+            return null;
+          } catch {
+            return failed;
+          }
+        },
         config,
         engines,
         enginesLoading,
@@ -1069,10 +1134,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
               error: { code: 'STORE_UNAVAILABLE', message: '客户端未就绪', retryable: true },
             };
           }
-          const res = await c.forceReleaseLock(req);
-          const snapRes = await c.getLocks();
-          if (snapRes.ok) setLocks(snapRes.value);
-          return res;
+          return c.forceReleaseLock(req);
         },
         probeEngines,
         refreshEngineModels,

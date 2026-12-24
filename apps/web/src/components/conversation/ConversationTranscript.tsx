@@ -11,6 +11,7 @@ export interface ConversationTranscriptProps {
   readonly sessionKey?: string;
   readonly pinSignal?: number;
   readonly turns: readonly TurnRecord[];
+  readonly waitingTurnId?: TurnRecord['turnId'] | null | undefined;
   readonly transcripts: Readonly<Record<string, Transcript>>;
   readonly liveFrames: Readonly<Record<string, readonly StreamFrame[]>>;
   readonly inputTexts: Readonly<Record<string, string>>;
@@ -30,6 +31,7 @@ export function ConversationTranscript({
   sessionKey = 'default',
   pinSignal = 0,
   turns,
+  waitingTurnId,
   transcripts,
   liveFrames,
   inputTexts,
@@ -90,21 +92,23 @@ export function ConversationTranscript({
                   {...(userText !== undefined ? { text: userText } : {})}
                   {...(turn.images && turn.images.length > 0 ? { images: turn.images } : {})}
                 />
-                <AssistantTurn
-                  turn={turn}
-                  engine={engine}
-                  parts={parts}
-                  compact={compact}
-                  isLatestTurn={isLatestTurn}
-                  {...(nextUserReply !== undefined ? { nextUserReply } : {})}
-                  {...(onQuickReply ? { onQuickReply } : {})}
-                  {...(onExtractTurnMaterial ? { onExtractTurnMaterial } : {})}
-                  {...(aliases ? { aliases } : {})}
-                  {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
-                  {...(orchestratorTurnOutcomes?.[turn.turnId]
-                    ? { orchestratorTurnOutcome: orchestratorTurnOutcomes[turn.turnId] }
-                    : {})}
-                />
+                {waitingTurnId !== turn.turnId && (
+                  <AssistantTurn
+                    turn={turn}
+                    engine={engine}
+                    parts={parts}
+                    compact={compact}
+                    isLatestTurn={isLatestTurn}
+                    {...(nextUserReply !== undefined ? { nextUserReply } : {})}
+                    {...(onQuickReply ? { onQuickReply } : {})}
+                    {...(onExtractTurnMaterial ? { onExtractTurnMaterial } : {})}
+                    {...(aliases ? { aliases } : {})}
+                    {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
+                    {...(orchestratorTurnOutcomes?.[turn.turnId]
+                      ? { orchestratorTurnOutcome: orchestratorTurnOutcomes[turn.turnId] }
+                      : {})}
+                  />
+                )}
               </div>
             );
           })}

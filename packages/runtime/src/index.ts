@@ -27,6 +27,7 @@ export * from './review/service.js';
 export * from './sqlite/driver.js';
 export * from './store/blob-store.js';
 export * from './store/event-store.js';
+export * from './store/external-lock-leases.js';
 export * from './store/lock.js';
 export * from './store/plan-canvas-sidecar-store.js';
 export * from './store/process-registry.js';

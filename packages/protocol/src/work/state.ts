@@ -53,6 +53,9 @@ export interface AttemptRecord {
   readonly rejection?: { readonly reason: string; readonly targetNodeId: NodeId };
 }
 
+export type PendingWorkRecovery =
+  { readonly kind: 'rerun' } | { readonly kind: 'resume'; readonly turnId: TurnId; readonly runId: RunId };
+
 /** Read-side details for the node's current turn. Live output uses the turn stream. */
 export interface NodeRuntimeDetails {
   readonly model?: string;
@@ -74,6 +77,7 @@ export type NodeState =
       readonly status: 'queued';
       readonly since: number;
       readonly waitingFor: readonly WaitReason[];
+      readonly pendingRecovery?: PendingWorkRecovery;
       readonly pendingContinuation?: {
         readonly turnId: TurnId;
         readonly runId: RunId;
@@ -169,6 +173,7 @@ export interface RunNodeInput {
 }
 
 export interface WorkWorkspaceBinding {
+  readonly serial?: boolean;
   readonly leaseId: LeaseId | null;
   readonly cwd: string;
 }

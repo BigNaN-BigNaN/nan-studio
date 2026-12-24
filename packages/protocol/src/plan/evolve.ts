@@ -799,6 +799,7 @@ export function evolvePlan(
               mergeResolveRunId: _dropRunId,
               mergeErrorSummary: _dropErr,
               lockWaitBucket: _dropLockWaitB,
+              lockWaitOwnerKey: _dropWaitOwner,
               lockQueuePosition: _dropLockQPos,
               lockHolderSummary: _dropLockHolder,
               ...restNode
@@ -807,6 +808,8 @@ export function evolvePlan(
               p.deliverySummary === null ? undefined : (p.deliverySummary ?? n.deliverySummary);
             const nextLockWaitBucket =
               p.lockWaitBucket === null ? undefined : (p.lockWaitBucket ?? n.lockWaitBucket);
+            const waitOwner =
+              p.lockWaitOwnerKey === null ? undefined : (p.lockWaitOwnerKey ?? n.lockWaitOwnerKey);
             const nextLockQueuePosition =
               p.lockQueuePosition === null ? undefined : (p.lockQueuePosition ?? n.lockQueuePosition);
             const nextLockHolderSummary =
@@ -823,6 +826,7 @@ export function evolvePlan(
               ...(nextMergeResolveRunId !== undefined ? { mergeResolveRunId: nextMergeResolveRunId } : {}),
               ...(nextMergeErrorSummary !== undefined ? { mergeErrorSummary: nextMergeErrorSummary } : {}),
               ...(nextLockWaitBucket !== undefined ? { lockWaitBucket: nextLockWaitBucket } : {}),
+              ...(nextLockWaitBucket && waitOwner ? { lockWaitOwnerKey: waitOwner } : {}),
               ...(nextLockQueuePosition !== undefined ? { lockQueuePosition: nextLockQueuePosition } : {}),
               ...(nextLockHolderSummary !== undefined ? { lockHolderSummary: nextLockHolderSummary } : {}),
             };
@@ -873,6 +877,7 @@ export function evolvePlan(
             if (base.kind === 'lock_acquire') {
               const {
                 waitingBucket: _dropWaitB,
+                waitingOwnerKey: _dropExplicitWaitOwner,
                 queuePosition: _dropQPos,
                 holderSummary: _dropHolder,
                 errorMessage: _dropLockErr,
@@ -880,6 +885,8 @@ export function evolvePlan(
               } = base;
               const nextWaitB =
                 p.waitingBucket === null ? undefined : (p.waitingBucket ?? base.waitingBucket);
+              const explicitWaitOwner =
+                p.waitingOwnerKey === null ? undefined : (p.waitingOwnerKey ?? base.waitingOwnerKey);
               const nextQPos = p.queuePosition === null ? undefined : (p.queuePosition ?? base.queuePosition);
               const nextHolder =
                 p.holderSummary === null ? undefined : (p.holderSummary ?? base.holderSummary);
@@ -895,6 +902,7 @@ export function evolvePlan(
                   ? { revokedByForceRelease: p.revokedByForceRelease }
                   : {}),
                 ...(nextWaitB !== undefined ? { waitingBucket: nextWaitB } : {}),
+                ...(nextWaitB && explicitWaitOwner ? { waitingOwnerKey: explicitWaitOwner } : {}),
                 ...(nextQPos !== undefined ? { queuePosition: nextQPos } : {}),
                 ...(nextHolder !== undefined ? { holderSummary: nextHolder } : {}),
                 ...(nextLockErr !== undefined ? { errorMessage: nextLockErr } : {}),

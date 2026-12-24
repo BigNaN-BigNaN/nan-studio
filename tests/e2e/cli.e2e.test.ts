@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, engine probe, agent cred guard', () => {
-  it('enforces exit codes, config optimistic lock, IM channels diagnostic, and credential guardrails', async () => {
+  it('[GIT-Q06] enforces exit codes, external lease lifetime, config optimistic lock, IM channels diagnostic, and credential guardrails', async () => {
     const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -42,6 +42,21 @@ describe('T3 E2E: CLI --json envelopes, exit codes, Doc 21 IM channels error, en
 
     const srv = sb.spawnServer();
     await waitForServer(sb.home);
+
+    const lease = await sb.spawnCli(['locks', 'acquire', 'cli-lifetime', '--ttl', '10000', '--json']).wait();
+    expect(lease.code).toBe(0);
+    const acquired = JSON.parse(lease.stdout).data as {
+      granted: boolean;
+      leaseToken: string;
+      bucket: string;
+    };
+    expect(acquired.granted).toBe(true);
+    // The acquiring CLI has exited. Let the periodic sweep observe that before checking the holder.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const listed = await sb.spawnCli(['locks', 'list', '--json']).wait();
+    expect(listed.code).toBe(0);
+    expect(JSON.parse(listed.stdout).data.buckets[acquired.bucket].holders).toHaveLength(1);
+    expect((await sb.spawnCli(['locks', 'release', acquired.leaseToken, '--json']).wait()).code).toBe(0);
 
     const engRes = await sb.spawnCli(['engine', 'probe', '--json']).wait();
     expect(engRes.code).toBe(0);

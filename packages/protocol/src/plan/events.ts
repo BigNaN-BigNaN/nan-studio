@@ -266,6 +266,7 @@ export type PlanEvent =
         readonly mergeErrorSummary?: string | null;
         readonly acquiredBuckets?: readonly LockBucketId[];
         readonly releasedBuckets?: readonly LockBucketId[];
+        readonly waitingOwnerKey?: string | null;
         readonly waitingBucket?: LockBucketId | null;
         readonly queuePosition?: number | null;
         readonly holderSummary?: string | null;
@@ -275,6 +276,7 @@ export type PlanEvent =
         readonly lockGeneration?: number;
         readonly revokedByForceRelease?: boolean;
         readonly lockWaitBucket?: LockBucketId | null;
+        readonly lockWaitOwnerKey?: string | null;
         readonly lockQueuePosition?: number | null;
         readonly lockHolderSummary?: string | null;
         readonly plannerProgress?: PlannerProgress;

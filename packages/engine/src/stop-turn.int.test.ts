@@ -986,10 +986,7 @@ describe('StudioEngineHost stop-turn integration', () => {
       return n?.status === 'queued' ? n : undefined;
     });
     expect(driverRunCount).toBe(runsBeforeQueue);
-    expect(aQueued.waitingFor).toEqual([
-      { kind: 'lock', bucket: 'res:ws1:db' },
-      { kind: 'lock', bucket: 'serial:ws1' },
-    ]);
+    expect(aQueued.waitingFor).toEqual([{ kind: 'lock', bucket: 'res:ws1:db' }]);
 
     // Aborting queued continuation returns A to stopped and cancels queued lock waiter cleanly
     const aWaitRun = ((await engine.client.getRun!(aRunning.runId)) as { ok: true; value: RunState }).value;

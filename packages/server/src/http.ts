@@ -1102,14 +1102,21 @@ export class StudioHttpServer {
       const rel = this.deps.engine.host.forceReleaseLock({
         bucket: asLockBucketId(parsed.data.bucket),
         ownerKey: parsed.data.ownerKey,
+        ...(parsed.data.expectedGeneration !== undefined
+          ? { expectedGeneration: parsed.data.expectedGeneration }
+          : {}),
       });
+      if (!rel.ok) {
+        sendError(res, 409, rel.error);
+        return;
+      }
       this.deps.onAuditLog({
         kind: 'locks.force_release',
         bucket: parsed.data.bucket,
         ownerKey: parsed.data.ownerKey,
         by: subject.subjectId,
       });
-      sendJson(res, 200, rel);
+      sendJson(res, 200, rel.value);
       return;
     }
 
@@ -1440,9 +1447,6 @@ export class StudioHttpServer {
           ...(parsed.data.layer ? { layer: parsed.data.layer } : {}),
           by: subject.subjectId,
         });
-        if (putRes.ok && (kind === 'settings' || kind === 'workspaces')) {
-          this.deps.engine.host.syncLockCapacities();
-        }
         sendResult(res, putRes);
         return;
       }

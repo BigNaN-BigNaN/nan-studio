@@ -54,6 +54,7 @@ import {
 import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
+import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 import {
@@ -139,6 +140,7 @@ export interface PlanTopologyCanvasProps {
   readonly planStatus?: PlanStatus;
   readonly anchoredChatNodeId?: string | null;
   readonly onOpenNodeChat?: (nodeId: PlanNodeId) => void;
+  readonly onOpenNodeLocks?: (nodeId: PlanNodeId) => void;
   readonly onSelectNode: (nodeId: string | null) => void;
   readonly onDoubleClickPlanNode?: (nodeId: PlanNodeId) => void;
   readonly onMaterialOpen?: (m: CanvasMaterialNode) => void;
@@ -281,6 +283,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly pendingGates?: readonly PendingGateEntry[];
   readonly onConfirmDraftNode?: (nodeId: PlanNodeId) => void | Promise<void>;
   readonly onOpenNodeChat?: (nodeId: PlanNodeId) => void;
+  readonly onOpenNodeLocks?: (nodeId: PlanNodeId) => void;
   readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) => void;
   readonly onOpenFlowModal: (nodeId: string) => void;
   readonly onOpenLandGate?: (nodeId: PlanNodeId) => void;
@@ -424,6 +427,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     isDimmed = false,
     pendingGates = [],
     onConfirmDraftNode,
+    onOpenNodeLocks,
     onOpenSubGateModal,
     onOpenFlowModal,
     onOpenLandGate,
@@ -704,16 +708,10 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             {!isCardCollapsed && node.kind === 'branch_merge' && node.mergeStatus === 'merged' && (
               <span className="pill green mono">已合回</span>
             )}
-            {!isCardCollapsed && node.lockWaitBucket && (
-              <span
-                className="pill wait mono"
-                data-testid={`node-lock-wait-badge-${node.id}`}
-                title={node.lockHolderSummary ? `持有方：${node.lockHolderSummary}` : '等待资源锁'}
-              >
-                等锁{node.lockQueuePosition !== undefined ? ` #${node.lockQueuePosition}` : ''}
-              </span>
+            {!isCardCollapsed && nodeLockWait(node) && (
+              <ResourceLockWaitBadge node={node} onOpen={onOpenNodeLocks} />
             )}
-            {!isCardCollapsed && node.kind === 'lock_acquire' && (
+            {!isCardCollapsed && node.kind === 'lock_acquire' && !nodeLockWait(node) && (
               <span
                 className={`pill mono ${
                   node.released
@@ -729,16 +727,34 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 {node.released
                   ? '已释放'
                   : node.status === 'waiting'
-                    ? `排队中${node.queuePosition !== undefined ? ` #${node.queuePosition}` : ''}`
+                    ? '排队中'
                     : node.status === 'completed'
                       ? '已持有'
                       : '待申请'}
               </span>
             )}
             {!isCardCollapsed && node.kind === 'lock_release' && (
-              <span className={`pill mono ${node.status === 'completed' ? 'green' : ''}`}>
-                {node.status === 'completed' ? '已释放' : '待释放'}
-              </span>
+              <button
+                type="button"
+                className="pill mono nodrag nopan resource-lock-release-badge"
+                data-testid={`node-lock-release-badge-${node.id}`}
+                title="查看资源锁归还详情"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenNodeLocks?.(node.id);
+                }}
+                onDoubleClick={(event) => event.stopPropagation()}
+              >
+                {node.status === 'completed'
+                  ? node.errorMessage
+                    ? node.releasedBuckets?.length
+                      ? '部分已归还'
+                      : '待归还'
+                    : node.releasedBuckets?.length
+                      ? '已归还'
+                      : '本节点未归还'
+                  : '查看归还详情'}
+              </button>
             )}
             {!isCardCollapsed && node.kind === 'join' && joinPresentation?.badgeLabel && (
               <span
@@ -1388,6 +1404,7 @@ export function PlanTopologyCanvas({
   onSelectNode,
   onSidecarSaveError,
   onDoubleClickPlanNode,
+  onOpenNodeLocks,
   onMaterialOpen,
   onOpenSubGateModal,
   onToggleMultiSelect,
@@ -2073,6 +2090,7 @@ export function PlanTopologyCanvas({
             isChatAnchored: anchoredChatNodeId === node.id,
             isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(node.id)),
             pendingGates: pendingGatesByPlanNodeId.get(node.id) ?? [],
+            ...(onOpenNodeLocks ? { onOpenNodeLocks } : {}),
             ...(canConfirmDraftNode ? { onConfirmDraftNode: stableConfirmDraftNode } : {}),
             ...(canOpenNodeChat ? { onOpenNodeChat: stableOpenNodeChat } : {}),
             ...(canOpenSubGateModal ? { onOpenSubGateModal: stableOpenSubGateModal } : {}),
@@ -2240,6 +2258,7 @@ export function PlanTopologyCanvas({
       anchoredChatNodeId,
       pendingGatesByPlanNodeId,
       canConfirmDraftNode,
+      onOpenNodeLocks,
       stableConfirmDraftNode,
       canOpenNodeChat,
       stableOpenNodeChat,
@@ -2999,8 +3018,19 @@ export function PlanTopologyCanvas({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [onRequestTabCreate, selectedNodeId, visibleNodes, canvasActionsRef]);
 
+  const waitingNodes = visibleNodes.filter(nodeLockWait);
   return (
     <div className="plan-rf-root" data-testid="canvas-stage">
+      {onOpenNodeLocks && waitingNodes.length > 0 && (
+        <details className="plan-mobile-lock-waits" data-testid="plan-mobile-lock-waits">
+          <summary>等待资源锁 · {waitingNodes.length}</summary>
+          <div className="resource-lock-list">
+            {waitingNodes.map((node) => (
+              <ResourceLockWaitBadge key={node.id} node={node} onOpen={onOpenNodeLocks} detached />
+            ))}
+          </div>
+        </details>
+      )}
       <div className="plan-rf-floating-controls">
         <button
           type="button"

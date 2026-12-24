@@ -70,6 +70,7 @@ import type {
   LinearSource,
   LockBucketId,
   LockOwner,
+  LockParticipantView,
   LockSnapshot,
   LogRef,
   NodeId,
@@ -142,6 +143,7 @@ import {
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { deliveryBudget } from './delivery.js';
+import { projectResourceLocks } from './lock-projection.js';
 import { Mailbox } from './mailbox.js';
 import {
   branchSourceNodeIds,
@@ -162,6 +164,7 @@ import type {
   AssistantSelectedNodeItem,
   AssistantSourceMaterialItem,
   AssistantSourceNodeItem,
+  ExternalLockLeaseRecord,
   LandingCommitContext,
   LeaseConflictPromptInput,
   StudioEnginePorts,
@@ -266,6 +269,7 @@ export class AggregateHost {
   >();
 
   private lockState: LockSnapshot = initialLockSnapshot;
+  private lockRevision = 0;
 
   private readonly abortControllers = new Map<TurnId, AbortController>();
   private readonly pendingTurnSpecs = new Map<TurnId, Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'>>();
@@ -338,14 +342,7 @@ export class AggregateHost {
     { readonly bucket: LockBucketId; readonly owner: LockOwner; count: number }
   >();
   private readonly lockGrantWaiters = new Map<string, Set<() => void>>();
-  private readonly externalLockMeta = new Map<
-    string,
-    {
-      readonly bucket: LockBucketId;
-      readonly owner: Extract<LockOwner, { kind: 'external' }>;
-      expiresAtMs: number;
-    }
-  >();
+  private readonly externalLockMeta = new Map<string, ExternalLockLeaseRecord>();
 
   private readonly streamListeners = new Map<StreamId, Set<(env: AnyEnvelope) => void>>();
   private readonly listListeners = new Map<
@@ -1502,7 +1499,7 @@ export class AggregateHost {
       }
       workspaceBinding = {
         workspaceId: cmd.workspace,
-        binding: { leaseId: null, cwd: wsCfg?.rootPath ?? '.' },
+        binding: { leaseId: null, cwd: wsCfg?.rootPath ?? '.', serial: wsCfg?.isolation === 'serial' },
       };
     }
 
@@ -1581,12 +1578,20 @@ export class AggregateHost {
     const workspaces: Record<WorkspaceId, WorkWorkspaceBinding> = {};
     if (resolvedWsId) {
       const wsCfg = this.ports.compileEnv.getWorkspace(resolvedWsId);
-      workspaces[resolvedWsId] = { leaseId: null, cwd: wsCfg?.rootPath ?? '.' };
+      workspaces[resolvedWsId] = {
+        leaseId: null,
+        cwd: wsCfg?.rootPath ?? '.',
+        serial: wsCfg?.isolation === 'serial',
+      };
     }
     for (const n of compiled.value.nodes) {
       if (n.workspace && !workspaces[n.workspace]) {
         const wsCfg = this.ports.compileEnv.getWorkspace(n.workspace);
-        workspaces[n.workspace] = { leaseId: null, cwd: wsCfg?.rootPath ?? '.' };
+        workspaces[n.workspace] = {
+          leaseId: null,
+          cwd: wsCfg?.rootPath ?? '.',
+          serial: wsCfg?.isolation === 'serial',
+        };
       }
       if (n.executor?.kind === 'agent') {
         const ag = this.ports.compileEnv.getAgent(n.executor.agentRef, n.workspace ?? resolvedWsId);
@@ -1677,10 +1682,6 @@ export class AggregateHost {
             : [],
         );
         const rawIds = new Set<string>(updated.locks ?? []);
-        if (updated.executor?.kind === 'agent') {
-          const ag = this.ports.compileEnv.getAgent(updated.executor.agentRef, nodeWsId);
-          for (const id of ag?.requiredLocks ?? []) rawIds.add(id);
-        }
         for (const id of parentPlanState?.settings.requiredLocks ?? []) rawIds.add(id);
         const resolvedBuckets: string[] = [];
         for (const rawId of rawIds) {
@@ -1688,13 +1689,13 @@ export class AggregateHost {
           if (!specRes.ok) {
             return err(specRes.error);
           }
-          if (!upstreamHeld.has(specRes.value.bucket)) {
+          if (specRes.value.enabled !== false && !upstreamHeld.has(specRes.value.bucket)) {
             resolvedBuckets.push(specRes.value.bucket);
           }
         }
-        if (resolvedBuckets.length > 0) {
-          updated = { ...updated, locks: [...new Set(resolvedBuckets)].sort() };
-        }
+        updated = { ...updated, locks: [...new Set(resolvedBuckets)].sort() };
+      } else if (wsCfg) {
+        updated = { ...updated, locks: [] };
       }
       nextNodes.push(updated);
     }
@@ -1882,16 +1883,16 @@ export class AggregateHost {
       state.origin.kind === 'chat' || state.origin.kind === 'lease' ? (state.origin.agentId ?? '') : '';
     let workFrozenAgent: FrozenAgent | undefined;
     let workWorkspaceId: WorkspaceId | undefined;
-    let workTurnOrigin: TurnOrigin | undefined;
+    let workTurnOrigin: Extract<TurnOrigin, { kind: 'work' }> | undefined;
     if (state.origin.kind === 'work') {
       const workState = this.getWork(state.origin.workId);
       if (workState) {
-        workWorkspaceId = workState.workspaceId;
         const activeWorkNodeState = Object.values(workState.nodes).find(
           (n) => (n.status === 'coworking' || n.status === 'stopped') && n.runId === state.id,
         );
         const targetNodeId = activeWorkNodeState?.id ?? state.origin.nodeId;
         const targetNodeDef = workState.plan.nodes.find((n) => n.id === targetNodeId);
+        workWorkspaceId = targetNodeDef?.workspace ?? workState.workspaceId;
         if (targetNodeDef?.executor?.kind === 'agent') {
           agentId = targetNodeDef.executor.agentRef;
           workFrozenAgent = workState.definitions.agents[agentId];
@@ -1908,7 +1909,9 @@ export class AggregateHost {
     }
 
     const wsId =
-      state.config.workspaceId ?? (state.origin.kind === 'chat' ? state.origin.workspaceId : workWorkspaceId);
+      workWorkspaceId ??
+      state.config.workspaceId ??
+      (state.origin.kind === 'chat' ? state.origin.workspaceId : undefined);
     const ag = agentId ? this.ports.compileEnv.getAgent(agentId, wsId) : undefined;
     const resolvedModel = state.config.model ?? workFrozenAgent?.model ?? ag?.model ?? 'default';
     const fallbackPermission = state.config.permission ??
@@ -1946,7 +1949,7 @@ export class AggregateHost {
             ? effectiveTimeouts.hardSec * 1000
             : null,
       },
-      origin: state.origin,
+      origin: workTurnOrigin ?? state.origin,
       studioAccess: workFrozenAgent?.studioAccess ?? ag?.studioAccess ?? [],
     };
     this.pendingRunSendSpecs.set(state.id, driveSpec);
@@ -2072,6 +2075,7 @@ export class AggregateHost {
         const permission = frozen?.permission ?? ag?.permission ?? { mode: 'read_only' };
         const timeouts = frozen?.timeouts ?? ag?.timeouts ?? { idleSec: 1800, hardSec: null };
         const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
+          agentId: asAgentId(eff.agentRef),
           cwd,
           engine: frozen?.engine ?? ag?.engine ?? 'codex',
           model,
@@ -2177,6 +2181,7 @@ export class AggregateHost {
             for (const acqId of findUpstreamActiveLockAcquireIds(planState, link.planNodeId)) {
               const usage = this.planLockUsage.get(`${planState.id}:${acqId}`);
               if (usage?.revoked) {
+                this.stopRevokedWork(eff.owner.workId);
                 return;
               }
               if (usage) {
@@ -2204,6 +2209,7 @@ export class AggregateHost {
                 type: 'node.lock_wait',
                 planNodeId: link.planNodeId,
                 lockWaitBucket: eff.bucket,
+                lockWaitOwnerKey: ownerKeyOf(eff.owner),
                 lockQueuePosition: waitInfo.queuePosition,
                 lockHolderSummary: waitInfo.holderSummary,
               });
@@ -2406,32 +2412,46 @@ export class AggregateHost {
           scopes: ['read', 'config.validate', ...(spec.studioAccess as never[])],
         });
 
-        const agentCfg = spec.agentId
-          ? this.ports.compileEnv.getAgent(spec.agentId, runState.config.workspaceId)
-          : undefined;
+        const originWork = spec.origin.kind === 'work' ? this.getWork(spec.origin.workId) : undefined;
+        const originNodeId = spec.origin.kind === 'work' ? spec.origin.nodeId : undefined;
+        const runWsId =
+          originWork?.plan.nodes.find((node) => node.id === originNodeId)?.workspace ??
+          originWork?.workspaceId ??
+          runState.config.workspaceId ??
+          (spec.origin.kind === 'chat' ? spec.origin.workspaceId : undefined);
+        const agentCfg = spec.agentId ? this.ports.compileEnv.getAgent(spec.agentId, runWsId) : undefined;
         let runLockOwner: LockOwner | undefined;
-        let runLocksAcquired = false;
+        const releaseTurnLocks = () => {
+          if (runLockOwner) this.dispatchLockSignal({ type: 'lock.cancel', owner: runLockOwner });
+          runLockOwner = undefined;
+        };
         let serialGroupKey: string | undefined;
         let serialPermitAcquired = false;
         const enteredPlanAcquireKeys: string[] = [];
         let planLinkForLock: { readonly planId: PlanId; readonly planNodeId: PlanNodeId } | undefined;
         try {
-          const runWsId =
-            runState.config.workspaceId ??
-            (spec.origin.kind === 'chat' ? spec.origin.workspaceId : undefined);
           const runWsCfg = runWsId ? this.ports.compileEnv.getWorkspace(runWsId) : undefined;
           const globalLocks = this.ports.compileEnv.getGlobalResourceLocks?.() ?? [];
-          const planLink = this.planRunLinks.get(eff.runId);
+          const association = this.resolveRunPlanLink(runState);
+          const planLink =
+            association.planId && association.planNodeId
+              ? { planId: association.planId, planNodeId: association.planNodeId }
+              : undefined;
           planLinkForLock = planLink;
           const linkedPlan = planLink ? this.planMailboxes.get(planLink.planId)?.getState() : undefined;
 
           // PLAN-C08 / PLAN-C09: Register usage on upstream explicit lock_acquire nodes & block if revoked
           if (linkedPlan && planLink) {
+            const revoked = [...indirectUpstreamIds(linkedPlan, planLink.planNodeId)].some((id) =>
+              linkedPlan.nodes.some(
+                (node) => node.id === id && node.kind === 'lock_acquire' && node.revokedByForceRelease,
+              ),
+            );
             const upstreamAcqIds = findUpstreamActiveLockAcquireIds(linkedPlan, planLink.planNodeId);
-            for (const acqId of upstreamAcqIds) {
+            for (const acqId of revoked ? [planLink.planNodeId] : upstreamAcqIds) {
               const uKey = `${linkedPlan.id}:${acqId}`;
               const usage = this.planLockUsage.get(uKey);
-              if (usage?.revoked) {
+              if (revoked || usage?.revoked) {
                 const revokedErr = makeError(
                   'INVALID_STATE_TRANSITION',
                   `上游资源锁（节点 ${acqId}）已被强行释放，已阻止无锁续跑`,
@@ -2445,9 +2465,9 @@ export class AggregateHost {
                 });
                 return;
               }
-              if (usage) {
+              if (usage && !usage.activeUsers.has(planLink.planNodeId)) {
                 usage.activeUsers.add(planLink.planNodeId);
-                enteredPlanAcquireKeys.push(uKey);
+                if (spec.origin.kind !== 'work') enteredPlanAcquireKeys.push(uKey);
                 this.syncPlanLockHolderMeta(usage, linkedPlan);
               }
             }
@@ -2490,6 +2510,10 @@ export class AggregateHost {
             const upstreamHeld = new Set<LockBucketId>(
               linkedPlan && planLink ? collectUpstreamHeldLockBuckets(linkedPlan, planLink.planNodeId) : [],
             );
+            const workOwner =
+              spec.origin.kind === 'work'
+                ? ownerKeyOf({ kind: 'work', workId: spec.origin.workId })
+                : undefined;
             const rawLockIds = new Set<string>(agentCfg?.requiredLocks ?? []);
             for (const id of linkedPlan?.settings.requiredLocks ?? []) rawLockIds.add(id);
             const specs: ResolvedResourceLockSpec[] = [];
@@ -2505,12 +2529,15 @@ export class AggregateHost {
                 });
                 return;
               }
-              if (!upstreamHeld.has(specRes.value.bucket)) {
-                specs.push(specRes.value);
+              if (specRes.value.enabled === false) continue;
+              if (workOwner && this.isLockHeldBy(specRes.value.bucket, workOwner)) {
+                upstreamHeld.add(specRes.value.bucket);
               }
+              if (!upstreamHeld.has(specRes.value.bucket)) specs.push(specRes.value);
             }
             if (specs.length > 0) {
-              runLockOwner = { kind: 'run', runId: eff.turnId.startsWith('turn_') ? eff.runId : eff.runId };
+              runLockOwner = { kind: 'run', runId: eff.runId, turnId: eff.turnId };
+              const waitOwnerKey = ownerKeyOf(runLockOwner);
               let notifiedRunWait = false;
               const chainOwnerKeys =
                 linkedPlan && planLink
@@ -2518,6 +2545,7 @@ export class AggregateHost {
                       ownerKeyOf({ kind: 'plan_node', planId: linkedPlan.id, planNodeId: id }),
                     )
                   : [];
+              if (workOwner) chainOwnerKeys.push(workOwner);
               const acqRes = await this.acquireLocksSequentially(runLockOwner, specs, {
                 signal: ac.signal,
                 heldBuckets: [...upstreamHeld],
@@ -2527,13 +2555,14 @@ export class AggregateHost {
                   const lockId = bucket.split(':').slice(2).join(':') || bucket;
                   void runMb.enqueueSignal({
                     type: 'run.lock_wait_updated',
-                    lockWait: { bucket, lockId, queuePosition, holderSummary },
+                    lockWait: { bucket, lockId, ownerKey: waitOwnerKey, queuePosition, holderSummary },
                   });
                   if (planLink) {
                     void this.getOrCreatePlanMailbox(planLink.planId).enqueueSignal({
                       type: 'node.lock_wait',
                       planNodeId: planLink.planNodeId,
                       lockWaitBucket: bucket,
+                      lockWaitOwnerKey: waitOwnerKey,
                       lockQueuePosition: queuePosition,
                       lockHolderSummary: holderSummary,
                     });
@@ -2576,7 +2605,6 @@ export class AggregateHost {
                 });
                 return;
               }
-              runLocksAcquired = true;
             }
           }
 
@@ -2641,6 +2669,7 @@ export class AggregateHost {
                 },
               );
 
+          releaseTurnLocks();
           let logRef: LogRef | undefined;
           let transcriptRef: BlobRef | undefined;
           const transcript = outcome.transcript ?? { turnId: eff.turnId, parts: [] };
@@ -2721,6 +2750,7 @@ export class AggregateHost {
             });
           }
         } catch (cause) {
+          releaseTurnLocks();
           await this.streamHub.close(eff.turnId).catch(() => {});
           const crashErr = makeError(
             'RUNNER_CRASHED',
@@ -2736,9 +2766,7 @@ export class AggregateHost {
             },
           });
         } finally {
-          if (runLockOwner && runLocksAcquired) {
-            this.dispatchLockSignal({ type: 'lock.cancel', owner: runLockOwner });
-          }
+          releaseTurnLocks();
           if (serialGroupKey && serialPermitAcquired) {
             this.releaseSerialPermit(serialGroupKey);
           }
@@ -4538,7 +4566,7 @@ export class AggregateHost {
             });
             return;
           }
-          if (!upstreamHeld.has(resolvedRes.value.bucket)) {
+          if (resolvedRes.value.enabled !== false && !upstreamHeld.has(resolvedRes.value.bucket)) {
             specs.push(resolvedRes.value);
           }
         }
@@ -4584,6 +4612,7 @@ export class AggregateHost {
                 planNodeId: eff.planNodeId,
                 nodeStatus: 'waiting',
                 waitingBucket: bucket,
+                waitingOwnerKey: ownerKeyOf(owner),
                 queuePosition,
                 holderSummary,
               });
@@ -5561,8 +5590,20 @@ export class AggregateHost {
       next = lockSchedulerDecider.evolve(next, ev);
       effects.push(...lockSchedulerDecider.react(next, ev));
     }
+    if (
+      res.value.some(
+        (event) => event.bucket.startsWith('res:') && 'owner' in event && event.owner.kind === 'external',
+      )
+    ) {
+      this.saveExternalLockLeases(next);
+    }
     this.lockState = next;
-    for (const fn of this.lockListeners) fn(this.lockState);
+    for (const event of res.value) {
+      if (event.type !== 'lock.released') continue;
+      const key = `${event.bucket}|${ownerKeyOf(event.owner)}`;
+      for (const wake of this.lockGrantWaiters.get(key) ?? []) wake();
+    }
+    this.notifyLocks();
 
     for (const eff of effects) {
       if (eff.kind === 'notify_lock_granted') {
@@ -5641,6 +5682,7 @@ export class AggregateHost {
         }
       }
     }
+    this.notifyLocks();
   }
 
   private findActiveLeaseByCwd(cwd: string): LeaseState | undefined {
@@ -5772,7 +5814,7 @@ export class AggregateHost {
     const planMb = this.planMailboxes.get(usage.planId);
     const planState = planMb?.getState();
     this.syncPlanLockHolderMeta(usage, planState);
-    if (!usage.pendingRelease || usage.revoked) return;
+    if (!usage.pendingRelease) return;
     const stillActive =
       planState &&
       hasOtherActiveDownstreamPaths(planState, usage.acquireNodeId, exitingNodeId, usage.activeUsers);
@@ -5814,22 +5856,88 @@ export class AggregateHost {
   }
 
   private describeLockOwner(owner: LockOwner): string {
-    switch (owner.kind) {
-      case 'external':
-        return owner.label?.trim() || (owner.pid ? `外部进程 (PID ${owner.pid})` : owner.leaseToken);
-      case 'plan_node':
-        return `规划节点 ${owner.planNodeId}`;
-      case 'run': {
-        const rs = this.runMailboxes.get(owner.runId)?.getState();
-        return rs?.title?.trim() || `对话 ${owner.runId}`;
-      }
-      case 'work': {
-        const ws = this.workMailboxes.get(owner.workId)?.getState();
-        return ws?.title?.trim() || `工作 ${owner.workId}`;
-      }
-      case 'lease':
-        return `分支租约 ${owner.leaseId}`;
+    return this.resolveLockParticipant(owner).title;
+  }
+
+  private resolveLockParticipant(owner: LockOwner): LockParticipantView {
+    const unavailable = (title: string, reason: 'deleted' | 'unresolved'): LockParticipantView => ({
+      title,
+      target: { kind: 'unavailable', reason },
+    });
+    if (owner.kind === 'external') {
+      const label = owner.label?.trim();
+      const suffix = label || (owner.pid !== undefined ? `PID ${owner.pid}` : undefined);
+      return {
+        title: suffix ? `外部进程 · ${suffix}` : '外部进程',
+        target: {
+          kind: 'external',
+          ...(label ? { label } : {}),
+          ...(owner.pid !== undefined ? { pid: owner.pid } : {}),
+        },
+      };
     }
+
+    const lease = owner.kind === 'lease' ? this.getLease(owner.leaseId) : undefined;
+    const workId =
+      owner.kind === 'work' ? owner.workId : lease?.owner.kind === 'work' ? lease.owner.workId : undefined;
+    const runId =
+      owner.kind === 'run' ? owner.runId : lease?.owner.kind === 'run' ? lease.owner.runId : undefined;
+    const run = runId ? this.getRun(runId) : undefined;
+    const work = workId ? this.getWork(workId) : undefined;
+    if ((runId && !run) || (workId && !work) || (owner.kind === 'lease' && !lease)) {
+      return unavailable('目标任务或节点已不存在', 'deleted');
+    }
+    const associatedWorkId = run?.origin.kind === 'work' ? run.origin.workId : workId;
+    const link =
+      owner.kind === 'plan_node'
+        ? owner
+        : run
+          ? this.resolveRunPlanLink(run)
+          : associatedWorkId
+            ? this.resolveWorkPlanLink(associatedWorkId)
+            : lease?.owner.kind === 'plan'
+              ? { planId: lease.owner.planId }
+              : undefined;
+    const workspaceId =
+      run?.config.workspaceId ??
+      (run?.origin.kind === 'chat' ? run.origin.workspaceId : undefined) ??
+      work?.workspaceId ??
+      lease?.workspaceId;
+    if (link?.planId) {
+      const plan = this.getPlan(link.planId);
+      const node = plan?.nodes.find((candidate) => candidate.id === link.planNodeId);
+      if (!plan || (link.planNodeId && !node)) return unavailable('目标任务或节点已不存在', 'deleted');
+      const planWorkspace =
+        plan.scope.kind === 'workspace' ? plan.scope.workspaceId : (plan.defaultWorkspaceId ?? workspaceId);
+      if (node && planWorkspace) {
+        const workspaceName = this.ports.compileEnv.getWorkspace(planWorkspace)?.title;
+        return {
+          title: `${plan.brief.title} / ${node.title}`,
+          ...(workspaceName ? { workspaceName } : {}),
+          planTitle: plan.brief.title,
+          nodeTitle: node.title,
+          target: {
+            kind: 'plan_node',
+            workspaceId: planWorkspace,
+            planId: plan.id,
+            planNodeId: node.id,
+            ...(associatedWorkId ? { workId: associatedWorkId } : {}),
+            ...(runId ? { runId } : {}),
+          },
+        };
+      }
+      return unavailable(node?.title ?? plan.brief.title, 'unresolved');
+    }
+    const title = run?.title?.trim() || work?.title.trim() || (run ? '单聊' : work ? '工作' : '分支租约');
+    if (workspaceId && (runId || workId)) {
+      const workspaceName = this.ports.compileEnv.getWorkspace(workspaceId)?.title;
+      return {
+        title,
+        ...(workspaceName ? { workspaceName } : {}),
+        target: workId ? { kind: 'work', workspaceId, workId } : { kind: 'chat', workspaceId, runId: runId! },
+      };
+    }
+    return unavailable(title, 'unresolved');
   }
 
   private getLockWaitInfo(
@@ -5874,7 +5982,7 @@ export class AggregateHost {
         if (settled) return;
         settled = true;
         cleanup();
-        resolve({ ok: true });
+        resolve(this.isLockHeldBy(bucket, ownerKey) ? { ok: true } : { ok: false, reason: 'aborted' });
       };
       const onAbort = () => {
         if (settled) return;
@@ -5916,7 +6024,9 @@ export class AggregateHost {
     | { readonly ok: false; readonly reason: 'deadlock'; readonly cycleChain: readonly string[] }
   > {
     this.sweepStaleExternalLocks();
-    const sorted = sortLockSpecsDeterministically(specs);
+    const sorted = sortLockSpecsDeterministically([
+      ...new Map(specs.map((spec) => [spec.bucket, spec])).values(),
+    ]);
     const ownerKey = ownerKeyOf(owner);
     const acquired: LockBucketId[] = [];
     for (const spec of sorted) {
@@ -5932,6 +6042,11 @@ export class AggregateHost {
         spec.bucket,
         heldSoFar,
         opts?.chainOwnerKeys ?? [],
+        (waiter) => {
+          if (waiter.kind !== 'run') return [];
+          const run = this.getRun(waiter.runId);
+          return run?.origin.kind === 'work' ? [ownerKeyOf({ kind: 'work', workId: run.origin.workId })] : [];
+        },
       );
       if (cycle) {
         if (acquired.length > 0) this.dispatchLockSignal({ type: 'lock.cancel', owner });
@@ -5960,10 +6075,22 @@ export class AggregateHost {
       }
       acquired.push(spec.bucket);
     }
+    if (opts?.signal?.aborted) {
+      this.dispatchLockSignal({ type: 'lock.cancel', owner });
+      return { ok: false, reason: 'aborted' };
+    }
     return { ok: true, buckets: acquired };
   }
 
-  private sweepStaleExternalLocks(): void {
+  private saveExternalLockLeases(state = this.lockState): void {
+    this.ports.externalLockLeases?.save(
+      [...this.externalLockMeta.values()].filter(({ bucket, owner }) =>
+        state.buckets[bucket]?.holders.some((holder) => holder.ownerKey === ownerKeyOf(owner)),
+      ),
+    );
+  }
+
+  sweepStaleExternalLocks(): void {
     const now = this.ports.clock.nowMs();
     const toRelease: { bucket: LockBucketId; owner: LockOwner; metaKey: string }[] = [];
     for (const [metaKey, entry] of this.externalLockMeta.entries()) {
@@ -5977,8 +6104,8 @@ export class AggregateHost {
       }
     }
     for (const item of toRelease) {
-      this.externalLockMeta.delete(item.metaKey);
       this.dispatchLockSignal({ type: 'lock.release', bucket: item.bucket, owner: item.owner });
+      this.externalLockMeta.delete(item.metaKey);
     }
   }
 
@@ -5997,13 +6124,21 @@ export class AggregateHost {
     };
     const ownerKey = ownerKeyOf(owner);
     const metaKey = `${spec.bucket}|${leaseToken}`;
-
-    this.dispatchLockSignal({
-      type: 'lock.request',
-      bucket: spec.bucket,
-      owner,
-      capacity: spec.capacity,
-    });
+    const expiresAtMs = this.ports.clock.nowMs() + ttlMs;
+    const previous = this.externalLockMeta.get(metaKey);
+    this.externalLockMeta.set(metaKey, { bucket: spec.bucket, owner, expiresAtMs });
+    try {
+      this.dispatchLockSignal({
+        type: 'lock.request',
+        bucket: spec.bucket,
+        owner,
+        capacity: spec.capacity,
+      });
+    } catch (cause) {
+      if (previous) this.externalLockMeta.set(metaKey, previous);
+      else this.externalLockMeta.delete(metaKey);
+      throw cause;
+    }
 
     let granted = this.isLockHeldBy(spec.bucket, ownerKey);
     if (!granted && req.wait) {
@@ -6012,13 +6147,9 @@ export class AggregateHost {
       });
       granted = waitRes.ok;
       if (!granted) {
-        this.dispatchLockSignal({ type: 'lock.cancel', owner });
+        this.dispatchLockSignal({ type: 'lock.release', bucket: spec.bucket, owner });
+        this.externalLockMeta.delete(metaKey);
       }
-    }
-
-    const expiresAtMs = this.ports.clock.nowMs() + ttlMs;
-    if (granted) {
-      this.externalLockMeta.set(metaKey, { bucket: spec.bucket, owner, expiresAtMs });
     }
     const bucketState = this.lockState.buckets[spec.bucket];
     const qIdx = bucketState?.waiters.findIndex((w) => w.ownerKey === ownerKey) ?? -1;
@@ -6039,24 +6170,31 @@ export class AggregateHost {
     this.sweepStaleExternalLocks();
     const metaKey = `${req.bucket}|${req.leaseToken}`;
     const entry = this.externalLockMeta.get(metaKey);
-    if (!entry) return { ok: false };
+    if (!entry || !this.isLockHeldBy(req.bucket, ownerKeyOf(entry.owner))) return { ok: false };
     const ttlMs = Math.max(1000, req.ttlMs ?? 5 * 60 * 1000);
-    entry.expiresAtMs = this.ports.clock.nowMs() + ttlMs;
-    return { ok: true, expiresAtMs: entry.expiresAtMs };
+    const expiresAtMs = this.ports.clock.nowMs() + ttlMs;
+    this.externalLockMeta.set(metaKey, { ...entry, expiresAtMs });
+    try {
+      this.saveExternalLockLeases();
+    } catch (cause) {
+      this.externalLockMeta.set(metaKey, entry);
+      throw cause;
+    }
+    return { ok: true, expiresAtMs };
   }
 
   releaseExternalLock(req: ExternalLockReleaseRequest): { readonly ok: true } {
     if (req.bucket) {
       const metaKey = `${req.bucket}|${req.leaseToken}`;
       const entry = this.externalLockMeta.get(metaKey);
-      this.externalLockMeta.delete(metaKey);
       const owner: LockOwner = entry?.owner ?? { kind: 'external', leaseToken: req.leaseToken };
       this.dispatchLockSignal({ type: 'lock.release', bucket: req.bucket, owner });
+      this.externalLockMeta.delete(metaKey);
     } else {
       for (const [k, entry] of [...this.externalLockMeta.entries()]) {
         if (entry.owner.leaseToken === req.leaseToken) {
-          this.externalLockMeta.delete(k);
           this.dispatchLockSignal({ type: 'lock.release', bucket: entry.bucket, owner: entry.owner });
+          this.externalLockMeta.delete(k);
         }
       }
       this.dispatchLockSignal({
@@ -6067,35 +6205,61 @@ export class AggregateHost {
     return { ok: true };
   }
 
-  forceReleaseLock(req: ForceReleaseLockRequest): { readonly ok: true } {
-    const bucket = this.lockState.buckets[req.bucket];
-    const target =
-      bucket?.holders.find((h) => h.ownerKey === req.ownerKey)?.owner ??
-      bucket?.waiters.find((w) => w.ownerKey === req.ownerKey)?.owner;
-    if (target?.kind === 'external') {
-      this.externalLockMeta.delete(`${req.bucket}|${target.leaseToken}`);
+  forceReleaseLock(req: ForceReleaseLockRequest): CommandResult<{ readonly ok: true }> {
+    const holder = this.lockState.buckets[req.bucket]?.holders.find((h) => h.ownerKey === req.ownerKey);
+    if (!holder || (req.expectedGeneration !== undefined && req.expectedGeneration !== holder.generation)) {
+      return err(
+        makeError('INVALID_STATE_TRANSITION', '资源锁持有方已变化，请刷新后重新确认', {
+          reason: holder ? 'LOCK_HOLDER_CHANGED' : 'LOCK_HOLDER_NOT_FOUND',
+        }),
+      );
     }
-    if (target?.kind === 'plan_node') {
+    const target = holder.owner;
+    if (target.kind === 'run') {
+      const turnId = target.turnId ?? this.getRun(target.runId)?.activeTurnId;
+      if (turnId) this.abortControllers.get(turnId)?.abort();
+    }
+    if (target.kind === 'work') this.stopRevokedWork(target.workId);
+    if (target.kind === 'plan_node') {
       const uKey = `${target.planId}:${target.planNodeId}`;
-      this.planLockAcquireAborts.get(uKey)?.abort();
       const usage = this.planLockUsage.get(uKey);
-      if (usage) {
-        usage.revoked = true;
-        usage.pendingRelease = false;
+      if (!usage) {
+        return err(
+          makeError('INVALID_STATE_TRANSITION', '该申请节点尚未集齐资源锁，请取消节点或等待申请完成', {
+            reason: 'LOCK_HOLDER_CHANGED',
+          }),
+        );
       }
-    }
-    this.dispatchLockSignal({
-      type: 'lock.force_release',
-      bucket: req.bucket,
-      ownerKey: req.ownerKey,
-    });
-    if (target?.kind === 'plan_node') {
-      void this.getOrCreatePlanMailbox(target.planId).enqueueSignal({
+      const planMb = this.getOrCreatePlanMailbox(target.planId);
+      const remaining = usage.buckets.filter((bucket) => bucket !== req.bucket);
+      usage.revoked = true;
+      usage.buckets.splice(0, usage.buckets.length, ...remaining);
+      usage.generationByBucket.delete(req.bucket);
+      const plan = this.getPlan(target.planId);
+      for (const nodeId of usage.activeUsers) {
+        const node = plan?.nodes.find((candidate) => candidate.id === nodeId);
+        if (node?.kind === 'work' && node.workId) this.stopRevokedWork(node.workId);
+      }
+      for (const run of this.runMailboxes.values()) {
+        const state = run.getState();
+        const link = this.resolveRunPlanLink(state);
+        if (
+          link.planId === target.planId &&
+          link.planNodeId &&
+          usage.activeUsers.has(link.planNodeId) &&
+          state.activeTurnId
+        ) {
+          this.abortControllers.get(state.activeTurnId)?.abort();
+        }
+      }
+      this.dispatchLockSignal({ type: 'lock.force_release', bucket: req.bucket, ownerKey: req.ownerKey });
+      void planMb.enqueueSignal({
         type: 'lock_acquire.synced',
         planNodeId: target.planNodeId,
-        nodeStatus: 'cancelled',
-        released: true,
-        pendingRelease: false,
+        nodeStatus: remaining.length === 0 ? 'cancelled' : 'completed',
+        acquiredBuckets: remaining,
+        released: remaining.length === 0,
+        pendingRelease: remaining.length > 0 && usage.pendingRelease,
         revokedByForceRelease: true,
         activeUserPaths: [],
         waitingBucket: null,
@@ -6103,11 +6267,54 @@ export class AggregateHost {
         holderSummary: null,
         errorMessage: '已由管理员强行释放（使用权已撤销，阻止无锁续跑）',
       });
+    } else {
+      this.dispatchLockSignal({ type: 'lock.force_release', bucket: req.bucket, ownerKey: req.ownerKey });
+      if (target.kind === 'external') this.externalLockMeta.delete(`${req.bucket}|${target.leaseToken}`);
     }
-    return { ok: true };
+    return ok({ ok: true });
+  }
+
+  private stopRevokedWork(workId: WorkId): void {
+    for (const run of this.collectRunsForWork(workId)) {
+      if (run.activeTurnId) this.abortControllers.get(run.activeTurnId)?.abort();
+    }
+    void this.dispatch({ type: 'work.cancel', workId, reason: '资源锁已被强行释放' });
   }
 
   async recoverAll(): Promise<void> {
+    const externalRecords = this.ports.externalLockLeases?.load();
+    if (externalRecords) {
+      for (const record of externalRecords) {
+        if (record.expiresAtMs <= this.ports.clock.nowMs()) continue;
+        if (
+          record.owner.pid !== undefined &&
+          this.ports.isPidAlive &&
+          !this.ports.isPidAlive(record.owner.pid)
+        )
+          continue;
+        this.externalLockMeta.set(`${record.bucket}|${record.owner.leaseToken}`, record);
+      }
+      let restored = this.lockState;
+      for (const record of this.externalLockMeta.values()) {
+        const result = lockSchedulerDecider.decide(
+          restored,
+          {
+            type: 'lock.request',
+            bucket: record.bucket,
+            owner: record.owner,
+            capacity: this.resolveBucketCapacity(record.bucket),
+            reclaim: true,
+          },
+          { nowMs: this.ports.clock.nowMs(), newId: (kind) => this.ports.ids.next(kind) },
+        );
+        if (result.ok)
+          for (const event of result.value) restored = lockSchedulerDecider.evolve(restored, event);
+      }
+      this.saveExternalLockLeases(restored);
+      this.lockState = restored;
+    }
+    const recoveredWorkIds: WorkId[] = [];
+    const recoveredPlanEffects: PlanEffect[] = [];
     const prefixes = ['work:', 'run:', 'lease:', 'plan:'] as const;
     for (const prefix of prefixes) {
       const streams = await this.ports.eventStore.listStreams(prefix);
@@ -6121,9 +6328,7 @@ export class AggregateHost {
           let st = workDecider.initial;
           for (const ev of events) st = workDecider.evolve(st, ev as never);
           mb.setState(st);
-          if (st.status !== 'completed' && st.status !== 'cancelled') {
-            await mb.enqueueSignalFront({ type: 'host.recovered' });
-          }
+          recoveredWorkIds.push(st.id);
         } else if (parsed.kind === 'run') {
           const mb = this.getOrCreateRunMailbox(parsed.id as RunId);
           let st = runDecider.initial;
@@ -6236,6 +6441,12 @@ export class AggregateHost {
             const recoveredPlan = mb.getState();
             // PLAN-C09: Reconcile explicit lock_acquire nodes against surviving downstream paths on restart
             for (const n of recoveredPlan.nodes) {
+              if (n.lockWaitBucket)
+                await mb.enqueueSignal({
+                  type: 'node.lock_wait',
+                  planNodeId: n.id,
+                  lockWaitBucket: null,
+                });
               if (n.kind !== 'lock_acquire' || n.released || (n.acquiredBuckets?.length ?? 0) === 0) {
                 continue;
               }
@@ -6283,9 +6494,7 @@ export class AggregateHost {
               }
             }
             const rehydrateEffects = planDecider.rehydrate?.(mb.getState()) ?? [];
-            for (const eff of rehydrateEffects) {
-              void this.executePlanEffect(eff);
-            }
+            recoveredPlanEffects.push(...rehydrateEffects);
             if (this.ports.planCanvasSidecar && (recoveredPlan.pendingMaterialDrafts?.length ?? 0) > 0) {
               const receipts = this.ports.planCanvasSidecar.listMaterialBatchReceipts(recoveredPlan.id);
               if (receipts.length > 0) {
@@ -6306,6 +6515,30 @@ export class AggregateHost {
         }
       }
     }
+    for (const workId of recoveredWorkIds) {
+      const work = this.getOrCreateWorkMailbox(workId);
+      await work.enqueueSignalFront({ type: 'host.recovered' });
+      const state = work.getState();
+      if (state.status !== 'running') continue;
+      const buckets = new Set<LockBucketId>();
+      for (const node of Object.values(state.nodes)) {
+        if (node.status !== 'queued') continue;
+        for (const reason of node.waitingFor) if (reason.kind === 'lock') buckets.add(reason.bucket);
+      }
+      const owner: LockOwner = { kind: 'work', workId };
+      const key = ownerKeyOf(owner);
+      for (const bucket of buckets) {
+        if (this.isLockHeldBy(bucket, key) || this.getLockWaitInfo(bucket, key)) continue;
+        void this.executeWorkEffect({
+          kind: 'lock_request',
+          owner,
+          bucket,
+          capacity: 1,
+        });
+      }
+    }
+    for (const effect of recoveredPlanEffects) void this.executePlanEffect(effect);
+    this.notifyLocks();
   }
 
   getWork(workId: WorkId): WorkState | undefined {
@@ -6628,7 +6861,20 @@ export class AggregateHost {
 
   getLocks(): LockSnapshot {
     this.sweepStaleExternalLocks();
-    return this.lockState;
+    return this.projectLocks();
+  }
+
+  private projectLocks(): LockSnapshot {
+    return projectResourceLocks(this.lockState, this.lockRevision, this.ports.compileEnv, (owner) =>
+      this.resolveLockParticipant(owner),
+    );
+  }
+
+  private notifyLocks(): void {
+    this.lockRevision++;
+    if (this.lockListeners.size === 0) return;
+    const snapshot = this.projectLocks();
+    for (const listener of this.lockListeners) listener(snapshot);
   }
 
   getBusyReport(): BusyReport {
@@ -6739,8 +6985,9 @@ export class AggregateHost {
   }
 
   subscribeLocks(listener: (snapshot: LockSnapshot) => void): Unsubscribe {
+    this.sweepStaleExternalLocks();
     this.lockListeners.add(listener);
-    listener(this.lockState);
+    listener(this.projectLocks());
     return () => {
       this.lockListeners.delete(listener);
     };
@@ -6759,6 +7006,12 @@ export class AggregateHost {
     changeKind: string,
     items: readonly unknown[],
   ): void {
+    if (
+      this.lockListeners.size > 0 &&
+      Object.values(this.lockState.buckets).some((bucket) => bucket.holders.length || bucket.waiters.length)
+    ) {
+      this.notifyLocks();
+    }
     const set = this.listListeners.get(kind);
     if (!set) return;
     for (const fn of set) fn({ kind: changeKind, items });
@@ -6877,6 +7130,21 @@ export class AggregateHost {
     };
   }
 
+  private resolveWorkPlanLink(workId: WorkId): {
+    readonly planId?: PlanId;
+    readonly planNodeId?: PlanNodeId;
+  } {
+    const link = this.planWorkLinks.get(workId);
+    if (link) return link;
+    const planId = this.findPlanIdForWork(workId);
+    if (!planId) return {};
+    const node = this.getPlan(planId)?.nodes.find(
+      (n) =>
+        (n.kind === 'work' && n.workId === workId) || (n.kind === 'join' && n.integrateWorkId === workId),
+    );
+    return { planId, ...(node ? { planNodeId: node.id } : {}) };
+  }
+
   private resolveRunPlanLink(rs: RunState): { readonly planId?: PlanId; readonly planNodeId?: PlanNodeId } {
     if (rs.origin.kind === 'assistant') {
       return { planId: rs.origin.planId };
@@ -6890,14 +7158,7 @@ export class AggregateHost {
         ...(planNodeId !== undefined ? { planNodeId } : {}),
       };
     }
-    if (rs.origin.kind === 'work') {
-      const link = this.planWorkLinks.get(rs.origin.workId);
-      const planId = link?.planId ?? this.findPlanIdForWork(rs.origin.workId);
-      return {
-        ...(planId !== undefined ? { planId } : {}),
-        ...(link?.planNodeId !== undefined ? { planNodeId: link.planNodeId } : {}),
-      };
-    }
+    if (rs.origin.kind === 'work') return this.resolveWorkPlanLink(rs.origin.workId);
     const lease = this.getLease(rs.origin.leaseId);
     if (lease) {
       if (lease.owner.kind === 'plan') {
@@ -7168,5 +7429,13 @@ export class InProcessStudioClient implements StudioClient {
 
   subscribeLocks(listener: (snapshot: LockSnapshot) => void): Unsubscribe {
     return this.host.subscribeLocks(listener);
+  }
+
+  async getLocks(): Promise<CommandResult<LockSnapshot>> {
+    return ok(this.host.getLocks());
+  }
+
+  async forceReleaseLock(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>> {
+    return this.host.forceReleaseLock(req);
   }
 }

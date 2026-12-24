@@ -15,6 +15,7 @@ import type {
   LogRef,
   NodeId,
   NodeOutput,
+  PendingWorkRecovery,
   PlanSource,
   RequestId,
   ResolvedInput,
@@ -337,7 +338,7 @@ function getRequiredLocksForNode(
   if (node.workspace) {
     const binding = state.workspaces[node.workspace];
     // Serial lock bucket if no lease mounted and node does not opt out
-    if (binding && !binding.leaseId) {
+    if (binding && binding.serial !== false && !binding.leaseId) {
       out.push({ bucket: asLockBucketId(`serial:${node.workspace}`), capacity: 1 });
     }
   }
@@ -371,6 +372,46 @@ function collectMissingWaits(state: WorkState, node: FlowNode): WaitReason[] {
     }
   }
   return missingWaits;
+}
+
+function recoverWorkNode(
+  state: WorkState,
+  node: FlowNode,
+  opts: { readonly recovery: PendingWorkRecovery; readonly seq: number; readonly ctx: DecideContext },
+): EventEnvelope<WorkEvent['type'], WorkEvent['payload']> {
+  const { recovery, seq, ctx } = opts;
+  const attempt = state.nodes[node.id]!.attempt;
+  if (recovery.kind === 'resume') {
+    return makeEnvelope(
+      state,
+      seq,
+      {
+        type: 'node.resumed',
+        payload: { nodeId: node.id, attempt, turnId: recovery.turnId, runId: recovery.runId },
+      },
+      ctx,
+    );
+  }
+  const turnId = ctx.newId('turn');
+  const session = resolveSessionTarget(state, node, 'recovered', ctx);
+  return makeEnvelope(
+    state,
+    seq,
+    {
+      type: 'node.started',
+      payload: {
+        nodeId: node.id,
+        attempt: attempt + 1,
+        cause: 'recovered',
+        turnId,
+        runId: session.runId,
+        ...(node.executor?.kind === 'agent'
+          ? { session: { mode: session.mode, ...(session.reason ? { reason: session.reason } : {}) } }
+          : {}),
+      },
+    },
+    ctx,
+  );
 }
 
 function isBucketNeededByActiveNode(state: WorkState, bucket: LockBucketId, excludeNodeId?: NodeId): boolean {
@@ -753,7 +794,7 @@ function releaseSerialLocksIfIdle(
   );
   if (!stillRunningOrQueued && cur.heldLocks.length > 0) {
     for (const bucket of cur.heldLocks) {
-      if (bucket.startsWith('serial:')) {
+      if (cur.status === 'completed' || bucket.startsWith('serial:')) {
         const relEv = makeEnvelope(
           cur,
           seq++,
@@ -1685,7 +1726,10 @@ export const workDecider: Decider<
 
     // Signals
     const sig = input.signal;
-    if (state.lastSeq === 0 || state.status === 'completed' || state.status === 'cancelled') {
+    if (
+      state.lastSeq === 0 ||
+      (sig.type !== 'host.recovered' && (state.status === 'completed' || state.status === 'cancelled'))
+    ) {
       return ok([]);
     }
 
@@ -1993,7 +2037,11 @@ export const workDecider: Decider<
             (nDef.autoMount && nDef.workspace && !cur.workspaces[nDef.workspace]?.leaseId) ||
             reqLocks.some((l) => !cur.heldLocks.includes(l.bucket));
           if (!stillMissing) {
-            if (ns.pendingContinuation) {
+            if (ns.pendingRecovery) {
+              const event = recoverWorkNode(cur, nDef, { recovery: ns.pendingRecovery, seq: seq++, ctx });
+              events.push(event);
+              cur = evolveWork(cur, event);
+            } else if (ns.pendingContinuation) {
               const cEv = makeEnvelope(
                 cur,
                 seq++,
@@ -2077,7 +2125,11 @@ export const workDecider: Decider<
             (nDef.autoMount && nDef.workspace && !cur.workspaces[nDef.workspace]?.leaseId) ||
             getRequiredLocksForNode(cur, nDef).some((l) => !cur.heldLocks.includes(l.bucket));
           if (!stillMissing) {
-            if (ns.pendingContinuation) {
+            if (ns.pendingRecovery) {
+              const event = recoverWorkNode(cur, nDef, { recovery: ns.pendingRecovery, seq: seq++, ctx });
+              events.push(event);
+              cur = evolveWork(cur, event);
+            } else if (ns.pendingContinuation) {
               const cEv = makeEnvelope(
                 cur,
                 seq++,
@@ -2184,67 +2236,26 @@ export const workDecider: Decider<
           const nDef = cur.plan.nodes.find((n) => n.id === ns.id);
           if (nDef?.kind !== 'task') continue;
           const policy = nDef.onInterrupt ?? 'fail';
-          if (policy === 'fail') {
-            const fEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'node.failed',
-                payload: {
-                  nodeId: ns.id,
-                  turnId: ns.turnId,
-                  runId: ns.runId,
-                  attempt: ns.attempt,
-                  error: makeError('NODE_INTERRUPTED', 'Node interrupted by server restart'),
-                },
-              },
-              ctx,
-            );
-            events.push(fEv);
-            cur = evolveWork(cur, fEv);
-          } else if (policy === 'rerun') {
-            const turnId = ctx.newId('turn');
-            const session = resolveSessionTarget(cur, nDef, 'recovered', ctx);
-            const sEv = makeEnvelope(
-              cur,
-              seq++,
-              {
-                type: 'node.started',
-                payload: {
-                  nodeId: ns.id,
-                  attempt: ns.attempt + 1,
-                  cause: 'recovered',
-                  turnId,
-                  runId: session.runId,
-                  ...(nDef.executor?.kind === 'agent'
-                    ? {
-                        session: {
-                          mode: session.mode,
-                          ...(session.reason ? { reason: session.reason } : {}),
-                        },
-                      }
-                    : {}),
-                },
-              },
-              ctx,
-            );
-            events.push(sEv);
-            cur = evolveWork(cur, sEv);
-          } else if (policy === 'resume') {
-            if (ns.runId) {
-              const resEv = makeEnvelope(
-                cur,
-                seq++,
-                {
-                  type: 'node.resumed',
-                  payload: { nodeId: ns.id, attempt: ns.attempt, turnId: ns.turnId, runId: ns.runId },
-                },
-                ctx,
-              );
-              events.push(resEv);
-              cur = evolveWork(cur, resEv);
-            } else {
-              const fEv = makeEnvelope(
+          const recovery: PendingWorkRecovery | undefined =
+            policy === 'rerun'
+              ? { kind: 'rerun' }
+              : policy === 'resume' && ns.runId && ns.turnId
+                ? { kind: 'resume', turnId: ns.turnId, runId: ns.runId }
+                : undefined;
+          const waits = recovery ? collectMissingWaits(cur, nDef) : [];
+          const event = recovery
+            ? waits.length
+              ? makeEnvelope(
+                  cur,
+                  seq++,
+                  {
+                    type: 'node.queued',
+                    payload: { nodeId: ns.id, waitingFor: waits, pendingRecovery: recovery },
+                  },
+                  ctx,
+                )
+              : recoverWorkNode(cur, nDef, { recovery, seq: seq++, ctx })
+            : makeEnvelope(
                 cur,
                 seq++,
                 {
@@ -2254,15 +2265,13 @@ export const workDecider: Decider<
                     turnId: ns.turnId,
                     runId: ns.runId,
                     attempt: ns.attempt,
-                    error: makeError('NODE_INTERRUPTED', 'Non-resumable runner interrupted'),
+                    error: makeError('NODE_INTERRUPTED', 'Node interrupted by server restart'),
                   },
                 },
                 ctx,
               );
-              events.push(fEv);
-              cur = evolveWork(cur, fEv);
-            }
-          }
+          events.push(event);
+          cur = evolveWork(cur, event);
         }
         return ok(events);
       }

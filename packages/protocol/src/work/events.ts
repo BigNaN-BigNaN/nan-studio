@@ -20,6 +20,7 @@ import type {
   FileVersionRef,
   GateContext,
   NodeOutput,
+  PendingWorkRecovery,
   StartCause,
   WaitReason,
   WorkDefinitions,
@@ -53,6 +54,7 @@ export type WorkEvent =
       readonly payload: {
         readonly nodeId: NodeId;
         readonly waitingFor: readonly WaitReason[];
+        readonly pendingRecovery?: PendingWorkRecovery;
         readonly pendingContinuation?: {
           readonly turnId: TurnId;
           readonly runId: RunId;

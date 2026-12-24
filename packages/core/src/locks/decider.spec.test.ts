@@ -3,6 +3,7 @@ import {
   asPlanId,
   asPlanNodeId,
   asRunId,
+  asTurnId,
   asWorkspaceId,
   BUILTIN_RESOURCE_LOCK_RULES,
   formatWorkspaceBranchName,
@@ -41,6 +42,33 @@ function applySignals(signals: readonly Parameters<typeof lockSchedulerDecider.d
 }
 
 describe('lockSchedulerDecider and resource lock specs', () => {
+  it('[GIT-Q05] keeps the next turn independent of late cancel and respects capacity after shrink', () => {
+    const bucket = asLockBucketId('res:ws:quota');
+    const first = { kind: 'run', runId: asRunId('r'), turnId: asTurnId('first') } as const;
+    const second = { ...first, turnId: asTurnId('second') };
+    const other = { ...first, runId: asRunId('other') };
+    const waiting = { ...first, runId: asRunId('waiting') };
+    const signals = [first, second, other, waiting].map(
+      (owner) => ({ type: 'lock.request', bucket, owner, capacity: 3 }) as const,
+    );
+    const shrunk = [
+      ...signals,
+      { type: 'lock.set_capacity', bucket, capacity: 1 } as const,
+      { type: 'lock.cancel', owner: first } as const,
+      { type: 'lock.cancel', owner: first } as const,
+    ];
+    const after = applySignals(shrunk).state.buckets[bucket];
+    expect(after?.holders.map((holder) => holder.owner)).toEqual([second, other]);
+    expect(after?.waiters.map((waiter) => waiter.owner)).toEqual([waiting]);
+    const advanced = applySignals([
+      ...shrunk,
+      { type: 'lock.cancel', owner: other },
+      { type: 'lock.cancel', owner: second },
+    ]).state.buckets[bucket];
+    expect(advanced?.holders.map((holder) => holder.owner)).toEqual([waiting]);
+    expect(advanced?.waiters).toEqual([]);
+  });
+
   it('[WS-R02] keeps core free of hardcoded project locks and allows free workspace/global rules', () => {
     expect(BUILTIN_RESOURCE_LOCK_RULES).toEqual([]);
     const globalLocks: readonly ResourceLockRule[] = [

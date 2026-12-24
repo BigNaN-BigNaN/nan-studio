@@ -47,6 +47,7 @@ import {
   resolveStudioHome,
   SnapshotCompileEnvReader,
   SqliteEventStore,
+  SqliteExternalLockLeaseStore,
   SystemClock,
 } from '@nan-studio/runtime';
 import { AuthManager, InMemoryTurnCredentialIssuer } from './auth.js';
@@ -344,6 +345,7 @@ export async function startStudioServer(
       assistantPlanner,
       planCanvasSidecar: planCanvasSidecars,
       isPidAlive: defaultIsPidAlive,
+      externalLockLeases: new SqliteExternalLockLeaseStore(db),
       federationRouter: {
         isRemoteNode: (nodeId) =>
           Boolean(nodeId && fedRef?.isEnabled() && nodeId !== fedRef.directory.getConfig().nodeId),
@@ -365,6 +367,20 @@ export async function startStudioServer(
 
     // 7. Recover aggregates
     await engine.host.recoverAll();
+    unsubs.push(
+      configManager.subscribe((change) => {
+        if (change.kind === 'settings' || change.kind === 'workspaces') engine.host.syncLockCapacities();
+      }),
+    );
+    const externalLockSweep = setInterval(() => {
+      try {
+        engine.host.sweepStaleExternalLocks();
+      } catch (cause) {
+        writeServerLog(homeDir, { kind: 'locks.sweep_failed', message: String(cause) });
+      }
+    }, 1000);
+    externalLockSweep.unref();
+    unsubs.push(() => clearInterval(externalLockSweep));
 
     // 8. Bind HTTP & WS server
     const requestedPort =

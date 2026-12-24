@@ -140,6 +140,7 @@ interface PlanNodeBase {
   readonly initialImages?: readonly Attachment[];
   readonly requiredLocks?: readonly string[];
   readonly lockWaitBucket?: LockBucketId;
+  readonly lockWaitOwnerKey?: string;
   readonly lockQueuePosition?: number;
   readonly lockHolderSummary?: string;
   readonly dispatchKey?: string;
@@ -268,6 +269,7 @@ export type PlanNode =
       readonly kind: 'lock_acquire';
       readonly lockIds: readonly string[];
       readonly acquiredBuckets?: readonly LockBucketId[];
+      readonly waitingOwnerKey?: string;
       readonly waitingBucket?: LockBucketId;
       readonly queuePosition?: number;
       readonly holderSummary?: string;

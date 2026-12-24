@@ -9,6 +9,7 @@ import type { DecisionSubmitMeta } from './DecisionCard.js';
 export interface ConversationPanelProps {
   readonly sessionKey: string;
   readonly turns: readonly TurnRecord[];
+  readonly waitingTurnId?: TurnRecord['turnId'] | null | undefined;
   readonly transcripts: Readonly<Record<string, Transcript>>;
   readonly liveFrames: Readonly<Record<string, readonly StreamFrame[]>>;
   readonly inputTexts: Readonly<Record<string, string>>;
@@ -65,6 +66,7 @@ export interface ConversationPanelProps {
 export function ConversationPanel({
   sessionKey,
   turns,
+  waitingTurnId,
   transcripts,
   liveFrames,
   inputTexts,
@@ -96,6 +98,7 @@ export function ConversationPanel({
           <ConversationTranscript
             sessionKey={sessionKey}
             turns={turns}
+            waitingTurnId={waitingTurnId}
             transcripts={transcripts}
             liveFrames={liveFrames}
             inputTexts={inputTexts}

@@ -4,13 +4,14 @@ import type {
   PlanId,
   PlanNodeId,
   RunId,
+  TurnId,
   WorkId,
   WorkspaceId,
 } from '../kernel/brand.js';
 
 export type LockOwner =
   | { readonly kind: 'work'; readonly workId: WorkId }
-  | { readonly kind: 'run'; readonly runId: RunId }
+  | { readonly kind: 'run'; readonly runId: RunId; readonly turnId?: TurnId }
   | { readonly kind: 'lease'; readonly leaseId: LeaseId }
   | { readonly kind: 'plan_node'; readonly planId: PlanId; readonly planNodeId: PlanNodeId }
   | {
@@ -20,15 +21,52 @@ export type LockOwner =
       readonly pid?: number;
     };
 
+export type LockNavigationTarget =
+  | {
+      readonly kind: 'plan_node';
+      readonly workspaceId: WorkspaceId;
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
+      readonly workId?: WorkId;
+      readonly runId?: RunId;
+    }
+  | { readonly kind: 'chat'; readonly workspaceId: WorkspaceId; readonly runId: RunId }
+  | { readonly kind: 'work'; readonly workspaceId: WorkspaceId; readonly workId: WorkId }
+  | { readonly kind: 'external'; readonly label?: string; readonly pid?: number }
+  | { readonly kind: 'unavailable'; readonly reason: 'deleted' | 'unresolved' };
+
+export interface LockParticipantView {
+  readonly title: string;
+  readonly workspaceName?: string;
+  readonly planTitle?: string;
+  readonly nodeTitle?: string;
+  readonly target: LockNavigationTarget;
+}
+
+export interface ResourceLockView {
+  readonly id: string;
+  readonly name: string;
+  readonly scope: 'global' | 'workspace';
+  readonly workspaceId?: WorkspaceId;
+  readonly definition: 'configured' | 'disabled' | 'legacy';
+}
+
+export interface LockWaitRef {
+  readonly bucket: LockBucketId;
+  readonly ownerKey: string;
+}
+
 export interface LockHolderActiveUser {
   readonly kind: string;
   readonly id: string;
   readonly label: string;
+  readonly participant?: LockParticipantView;
 }
 
 export interface LockHolder {
   readonly ownerKey: string;
   readonly owner: LockOwner;
+  readonly participant?: LockParticipantView;
   readonly acquiredAtMs: number;
   readonly generation?: number;
   readonly activeUsers?: readonly LockHolderActiveUser[];
@@ -38,12 +76,14 @@ export interface LockHolder {
 export interface LockWaiter {
   readonly ownerKey: string;
   readonly owner: LockOwner;
+  readonly participant?: LockParticipantView;
   readonly enqueuedAtMs: number;
 }
 
 export interface LockBucketState {
   readonly bucket: LockBucketId;
   readonly capacity: number;
+  readonly resource?: ResourceLockView;
   readonly nextGeneration?: number;
   readonly scope?: 'global' | 'workspace';
   readonly holders: readonly LockHolder[];
@@ -53,6 +93,7 @@ export interface LockBucketState {
 export interface LockSnapshot {
   readonly buckets: Readonly<Record<LockBucketId, LockBucketState>>;
   readonly updatedAtMs: number;
+  readonly revision?: number;
 }
 
 export interface ExternalLockAcquireRequest {
@@ -88,6 +129,7 @@ export interface ExternalLockReleaseRequest {
 }
 
 export interface ForceReleaseLockRequest {
+  readonly expectedGeneration?: number;
   readonly bucket: LockBucketId;
   readonly ownerKey: string;
 }

@@ -97,7 +97,7 @@ export function ownerKeyOf(owner: LockOwner): string {
     case 'work':
       return `work:${owner.workId}`;
     case 'run':
-      return `run:${owner.runId}`;
+      return owner.turnId ? `run:${owner.runId}:${owner.turnId}` : `run:${owner.runId}`;
     case 'lease':
       return `lease:${owner.leaseId}`;
     case 'plan_node':
@@ -129,6 +129,7 @@ export function detectLockWaitCycle(
   requestedBucket: LockBucketId,
   requesterHeldBuckets: readonly LockBucketId[] = [],
   requesterChainOwnerKeys: readonly string[] = [],
+  ownersWaitingFor?: (owner: LockOwner) => readonly string[],
 ): readonly string[] | null {
   const targetBucket = state.buckets[requestedBucket];
   if (!targetBucket) return null;
@@ -152,6 +153,7 @@ export function detectLockWaitCycle(
 
   for (const bucket of Object.values(state.buckets)) {
     for (const waiter of bucket.waiters) {
+      for (const parent of ownersWaitingFor?.(waiter.owner) ?? []) addEdge(parent, waiter.ownerKey);
       for (const holder of bucket.holders) {
         addEdge(waiter.ownerKey, holder.ownerKey);
       }
@@ -206,6 +208,24 @@ export function detectLockWaitCycle(
   return null;
 }
 
+function advanceQueue(
+  bucket: LockBucketState,
+  capacity: number,
+  atMs: number,
+  removedKey?: string,
+): LockEvent[] {
+  const holders = new Set(bucket.holders.map((holder) => holder.ownerKey));
+  if (removedKey !== undefined) holders.delete(removedKey);
+  const grants: LockEvent[] = [];
+  for (const waiter of bucket.waiters) {
+    if (capacity !== 0 && holders.size >= capacity) break;
+    if (waiter.ownerKey === removedKey || holders.has(waiter.ownerKey)) continue;
+    holders.add(waiter.ownerKey);
+    grants.push({ type: 'lock.granted', bucket: bucket.bucket, owner: waiter.owner, capacity, atMs });
+  }
+  return grants;
+}
+
 export const initialLockSnapshot: LockSnapshot = {
   buckets: {},
   updatedAtMs: 0,
@@ -232,11 +252,16 @@ export const lockSchedulerDecider: Decider<LockSnapshot, LockSignal, LockEvent, 
         }
         const cap = signal.capacity;
         const holdersCount = bucket?.holders.length ?? 0;
-        const canGrant = signal.reclaim || cap === 0 || holdersCount < cap;
+        const grants = bucket && !signal.reclaim ? advanceQueue(bucket, cap, ctx.nowMs) : [];
+        if (grants.some((event) => event.type === 'lock.granted' && ownerKeyOf(event.owner) === key)) {
+          return ok(grants);
+        }
+        const canGrant = signal.reclaim || cap === 0 || holdersCount + grants.length < cap;
         const resolvedScope =
           signal.scope ?? (signal.bucket.startsWith('res:global:') ? 'global' : undefined);
         if (canGrant) {
           return ok([
+            ...grants,
             {
               type: 'lock.granted',
               bucket: signal.bucket,
@@ -248,9 +273,10 @@ export const lockSchedulerDecider: Decider<LockSnapshot, LockSignal, LockEvent, 
           ]);
         }
         if (bucket?.waiters.some((w) => w.ownerKey === key)) {
-          return ok([]);
+          return ok(grants);
         }
         return ok([
+          ...grants,
           {
             type: 'lock.queued',
             bucket: signal.bucket,
@@ -267,40 +293,14 @@ export const lockSchedulerDecider: Decider<LockSnapshot, LockSignal, LockEvent, 
         const bucket = state.buckets[signal.bucket];
         if (!bucket) return ok([]);
         const holder = bucket.holders.find((h) => h.ownerKey === key);
-        // Guard against late release from a revoked/stale generation (PLAN-C09)
-        if (
-          signal.expectedGeneration !== undefined &&
-          holder?.generation !== undefined &&
-          holder.generation !== signal.expectedGeneration
-        ) {
+        if (signal.expectedGeneration !== undefined && holder?.generation !== signal.expectedGeneration) {
           return ok([]);
         }
-        if (
-          signal.expectedGeneration !== undefined &&
-          !holder &&
-          bucket.waiters.every((w) => w.ownerKey !== key)
-        ) {
-          return ok([]);
-        }
-        const wasHolder = Boolean(holder);
-        const events: LockEvent[] = [
+        if (!holder && !bucket.waiters.some((w) => w.ownerKey === key)) return ok([]);
+        return ok([
           { type: 'lock.released', bucket: signal.bucket, owner: signal.owner, atMs: ctx.nowMs },
-        ];
-        if (wasHolder) {
-          const remainingHolders = bucket.holders.filter((h) => h.ownerKey !== key).length;
-          const cap = bucket.capacity;
-          const nextWaiter = bucket.waiters.find((w) => w.ownerKey !== key);
-          if (nextWaiter && (cap === 0 || remainingHolders < cap)) {
-            events.push({
-              type: 'lock.granted',
-              bucket: signal.bucket,
-              owner: nextWaiter.owner,
-              capacity: cap,
-              atMs: ctx.nowMs,
-            });
-          }
-        }
-        return ok(events);
+          ...advanceQueue(bucket, bucket.capacity, ctx.nowMs, key),
+        ]);
       }
 
       case 'lock.cancel': {
@@ -316,18 +316,7 @@ export const lockSchedulerDecider: Decider<LockSnapshot, LockSignal, LockEvent, 
             owner: signal.owner,
             atMs: ctx.nowMs,
           });
-          if (wasHolder && bucket.waiters.length > 0) {
-            const nextWaiter = bucket.waiters[0]!;
-            if (nextWaiter.ownerKey !== key) {
-              events.push({
-                type: 'lock.granted',
-                bucket: bId as LockBucketId,
-                owner: nextWaiter.owner,
-                capacity: bucket.capacity,
-                atMs: ctx.nowMs,
-              });
-            }
-          }
+          events.push(...advanceQueue(bucket, bucket.capacity, ctx.nowMs, key));
         }
         return ok(events);
       }
@@ -336,26 +325,11 @@ export const lockSchedulerDecider: Decider<LockSnapshot, LockSignal, LockEvent, 
         const bucket = state.buckets[signal.bucket];
         if (!bucket) return ok([]);
         const holder = bucket.holders.find((h) => h.ownerKey === signal.ownerKey);
-        const waiter = bucket.waiters.find((w) => w.ownerKey === signal.ownerKey);
-        const targetOwner = holder?.owner ?? waiter?.owner;
-        if (!targetOwner) return ok([]);
-        const events: LockEvent[] = [
-          { type: 'lock.released', bucket: signal.bucket, owner: targetOwner, atMs: ctx.nowMs },
-        ];
-        if (holder) {
-          const remainingHolders = bucket.holders.filter((h) => h.ownerKey !== signal.ownerKey).length;
-          const nextWaiter = bucket.waiters.find((w) => w.ownerKey !== signal.ownerKey);
-          if (nextWaiter && (bucket.capacity === 0 || remainingHolders < bucket.capacity)) {
-            events.push({
-              type: 'lock.granted',
-              bucket: signal.bucket,
-              owner: nextWaiter.owner,
-              capacity: bucket.capacity,
-              atMs: ctx.nowMs,
-            });
-          }
-        }
-        return ok(events);
+        if (!holder) return ok([]);
+        return ok([
+          { type: 'lock.released', bucket: signal.bucket, owner: holder.owner, atMs: ctx.nowMs },
+          ...advanceQueue(bucket, bucket.capacity, ctx.nowMs, signal.ownerKey),
+        ]);
       }
 
       case 'lock.set_capacity': {
@@ -371,22 +345,7 @@ export const lockSchedulerDecider: Decider<LockSnapshot, LockSignal, LockEvent, 
             atMs: ctx.nowMs,
           },
         ];
-        // On scale-up, wake FIFO waiters up to the new capacity; on scale-down, keep all existing holders (WS-R04)
-        let projectedHolders = bucket.holders.length;
-        if (nextCap === 0 || projectedHolders < nextCap) {
-          for (const w of bucket.waiters) {
-            if (nextCap !== 0 && projectedHolders >= nextCap) break;
-            if (bucket.holders.some((h) => h.ownerKey === w.ownerKey)) continue;
-            events.push({
-              type: 'lock.granted',
-              bucket: signal.bucket,
-              owner: w.owner,
-              capacity: nextCap,
-              atMs: ctx.nowMs,
-            });
-            projectedHolders++;
-          }
-        }
+        events.push(...advanceQueue(bucket, nextCap, ctx.nowMs));
         return ok(events);
       }
 

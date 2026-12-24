@@ -79,6 +79,8 @@ import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { parseFlowDocumentSafe } from '../components/flows/flowGraphLayout.js';
 import { LiteFlowEditorModal } from '../components/flows/LiteFlowEditorModal.js';
 import { LiteFlowRunModal } from '../components/flows/LiteFlowRunModal.js';
+import { PlanNodeLocks } from '../components/locks/PlanNodeLocks.js';
+import { workspaceLockBuckets } from '../components/locks/ResourceLockStatus.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import type { ContextMenuItem } from '../interaction/contextMenuModel.js';
 import { useRegisterContextMenuProvider } from '../interaction/InteractionContext.js';
@@ -277,6 +279,8 @@ export function RuntimeCanvasShell() {
     activeLeaseId,
     activePlan,
     activeWork,
+    pendingLockFocus,
+    consumeLockFocus,
     pendingRootChatPlanId,
     consumePendingRootChatPlanId,
     openPlan,
@@ -598,6 +602,28 @@ export function RuntimeCanvasShell() {
       seq: (prev?.seq ?? 0) + 1,
     }));
     setPlanModal(null);
+  }, []);
+
+  useEffect(() => {
+    if (
+      !pendingLockFocus ||
+      activePlan?.id !== pendingLockFocus.planId ||
+      activePlanId !== pendingLockFocus.planId
+    )
+      return;
+    setShowArchived(
+      (current) =>
+        current ||
+        activePlan.nodes.some((node) => node.id === pendingLockFocus.nodeId && node.status === 'archived'),
+    );
+    handleLocatePlanNode(pendingLockFocus.nodeId);
+    setEngineeringStatusOpen(false);
+    consumeLockFocus();
+  }, [pendingLockFocus, activePlan, activePlanId, handleLocatePlanNode, consumeLockFocus]);
+
+  const handleOpenNodeLocks = useCallback((nodeId: PlanNodeId) => {
+    setSelectedPlanNodeId(nodeId);
+    setPlanModal('lock_node');
   }, []);
 
   // Esc closes planner drawer when no modal is open
@@ -2555,17 +2581,9 @@ export function RuntimeCanvasShell() {
             const hasLeaseAlert = [...(planLease ? [planLease] : []), ...planMountedLeases].some(
               (l) => l.status === 'conflict' || l.status === 'blocked',
             );
-            const activeLockCount = locks
-              ? Object.values(locks.buckets).filter((b) => {
-                  if (!b.bucket.startsWith('res:')) return false;
-                  if (b.holders.length === 0 && b.waiters.length === 0) return false;
-                  if (defaultMountWorkspace && b.bucket.startsWith(`res:${defaultMountWorkspace.id}:`)) {
-                    return true;
-                  }
-                  if (b.bucket.startsWith('res:global:')) return true;
-                  return false;
-                }).length
-              : 0;
+            const activeLockCount = workspaceLockBuckets(locks, defaultMountWorkspace ?? undefined).filter(
+              (bucket) => bucket.holders.length > 0 || bucket.waiters.length > 0,
+            ).length;
             return (
               <button
                 type="button"
@@ -2689,6 +2707,7 @@ export function RuntimeCanvasShell() {
               anchoredChatNodeId={plannerDrawerNodeId}
               onOpenNodeChat={handleOpenNodeChat}
               onSelectNode={handleSelectCanvasNode}
+              onOpenNodeLocks={handleOpenNodeLocks}
               onSidecarSaveError={(message) => setCanvasOpError({ message })}
               onDoubleClickPlanNode={handleDoubleClickPlanNode}
               onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
@@ -3732,44 +3751,23 @@ export function RuntimeCanvasShell() {
                     </div>
                   )}
 
-                  {planModal === 'lock_node' &&
-                    (selectedPlanNode?.kind === 'lock_acquire' ||
-                      selectedPlanNode?.kind === 'lock_release') && (
-                      <div className="card-subtle col drawer-panel" data-testid="drawer-lock-node-panel">
-                        <strong>
-                          {selectedPlanNode.kind === 'lock_acquire' ? '申请资源锁' : '释放资源锁'}：
-                          {selectedPlanNode.title}
-                        </strong>
-                        <div className="col" style={{ gap: 4, fontSize: 12 }}>
-                          <span className="muted">
-                            目标锁：
-                            {selectedPlanNode.lockIds && selectedPlanNode.lockIds.length > 0
-                              ? selectedPlanNode.lockIds.join('、')
-                              : '释放上游全部已持锁'}
-                          </span>
-                          {selectedPlanNode.kind === 'lock_acquire' &&
-                            selectedPlanNode.status === 'waiting' && (
-                              <span className="pill wait">
-                                排队中
-                                {selectedPlanNode.queuePosition !== undefined
-                                  ? ` · 第 ${selectedPlanNode.queuePosition} 位`
-                                  : ''}
-                                {selectedPlanNode.holderSummary
-                                  ? `（持有：${selectedPlanNode.holderSummary}）`
-                                  : ''}
-                              </span>
-                            )}
-                          {selectedPlanNode.kind === 'lock_acquire' &&
-                            (selectedPlanNode.acquiredBuckets?.length ?? 0) > 0 &&
-                            !selectedPlanNode.released && (
-                              <span className="mono muted">
-                                已持桶：{selectedPlanNode.acquiredBuckets!.join(', ')}
-                              </span>
-                            )}
-                          {selectedPlanNode.errorMessage && (
-                            <span className="pill red">{selectedPlanNode.errorMessage}</span>
-                          )}
-                        </div>
+                  {planModal === 'lock_node' && selectedPlanNode && (
+                    <div className="card-subtle col drawer-panel" data-testid="drawer-lock-node-panel">
+                      <strong className="resource-lock-ellipsis" title={selectedPlanNode.title}>
+                        资源锁 · {selectedPlanNode.title}
+                      </strong>
+                      <PlanNodeLocks
+                        node={selectedPlanNode}
+                        workspace={
+                          config?.workspaces.find(
+                            (workspace) => workspace.id === selectedPlanNode.workspaceId,
+                          ) ??
+                          defaultMountWorkspace ??
+                          undefined
+                        }
+                      />
+                      {(selectedPlanNode.kind === 'lock_acquire' ||
+                        selectedPlanNode.kind === 'lock_release') && (
                         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                           {selectedPlanNode.kind === 'lock_acquire' && !selectedPlanNode.released && (
                             <button
@@ -3804,8 +3802,9 @@ export function RuntimeCanvasShell() {
                             {selectedPlanNode.draft ? '删除草稿' : '移除节点'}
                           </button>
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
+                  )}
 
                   {planModal === 'land' &&
                     (selectedPlanNode?.kind === 'land' || selectedPlanNode?.kind === 'branch_merge') && (
