@@ -145,6 +145,11 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
   };
 
   const showClamp = isLongContent && !expandedLong;
+  const expandedPreview = isMarkdownMaterial && expandedLong;
+
+  useLayoutEffect(() => {
+    if (!expandedPreview && bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [expandedPreview]);
 
   return (
     <div
@@ -239,7 +244,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
 
       <div
         ref={bodyRef}
-        className={`bb-material-body ${isMarkdownMaterial ? 'is-markdown' : ''} ${showClamp ? 'is-clamped' : ''}`.trim()}
+        className={`bb-material-body ${isMarkdownMaterial ? 'is-markdown' : ''} ${showClamp ? 'is-clamped' : ''} ${expandedPreview ? 'is-expanded nowheel nodrag nopan' : ''}`.trim()}
         data-testid={`material-body-${material.id}`}
       >
         {material.snapshot.kind === 'image' ? (

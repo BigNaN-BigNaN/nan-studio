@@ -1110,6 +1110,119 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
   });
 });
 
+it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scrolling', async (kind) => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    const planId = asPlanId('material-preview');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          title: '素材维护回归',
+          goal: '验证人工维护素材',
+          scope: { kind: 'global' },
+        })
+      ).ok,
+    ).toBe(true);
+    const text = '## 正文\n\n'.concat('检查预览内容。\n\n'.repeat(60), '全文末尾');
+    const snapshotHash = 'a'.repeat(64);
+    const content =
+      kind === 'text'
+        ? { source: { kind, snapshotHash }, snapshot: { kind, text } }
+        : {
+            source: {
+              kind,
+              runId: asRunId('fixture-run'),
+              turnId: asTurnId('fixture-turn'),
+              turnIndex: 0,
+              snapshotHash,
+            },
+            snapshot: {
+              kind,
+              assistantText: text,
+              userPrompt: '整理验收结果',
+              partCount: 1,
+              truncated: false,
+            },
+          };
+    const saved = await client.savePlanCanvasSidecarSnapshot(
+      planId,
+      {
+        schemaVersion: 1,
+        materials: [
+          {
+            id: 'preview',
+            title: '验收记录',
+            x: 310,
+            y: 10,
+            width: 298,
+            height: 150,
+            createdAtMs: 1,
+            ...content,
+          },
+        ],
+        annotations: [],
+        strokes: [],
+        workOverrides: {},
+      },
+      { expectedRevision: 0 },
+    );
+    expect(saved.ok).toBe(true);
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByRole('button', { name: '打开任务 素材维护回归' }).click();
+    const card = page.getByTestId('canvas-material-preview');
+    const body = page.getByTestId('material-body-preview');
+    const toggle = page.getByTestId('material-expand-preview');
+    await toggle.waitFor();
+    // Let the initial automatic canvas fit finish before measuring screen coordinates.
+    await page.waitForTimeout(500);
+    const geometry = () =>
+      card.evaluate((el) => {
+        const { x, y, width } = el.getBoundingClientRect();
+        return { x, y, width };
+      });
+    const initial = await geometry();
+    const summaryHeight = await body.evaluate((el) => el.clientHeight);
+    await toggle.click();
+    expect(await body.evaluate((el) => el.clientHeight)).toBe(400);
+    expect(await body.textContent()).toContain('全文末尾');
+    await body.hover();
+    const top = () => body.evaluate((el) => el.scrollTop);
+    await page.mouse.wheel(0, -500);
+    await page.mouse.wheel(0, 10000);
+    await expect.poll(top).toBe(await body.evaluate((el) => el.scrollHeight - el.clientHeight));
+    await page.mouse.wheel(0, 500);
+    await page.mouse.wheel(80, 20);
+    const rect = await body.evaluate((el) => {
+      const { right, top } = el.getBoundingClientRect();
+      return { right, top };
+    });
+    await page.mouse.move(rect.right - 5, rect.top + 8);
+    await page.mouse.down();
+    await page.mouse.move(rect.right - 5, rect.top + 120, { steps: 8 });
+    await page.mouse.up();
+    expect(await geometry()).toEqual(initial);
+    await toggle.click();
+    expect(await body.evaluate((el) => el.clientHeight)).toBe(summaryHeight);
+    expect(await top()).toBe(0);
+    await toggle.click();
+    expect(await top()).toBe(0);
+    expect(await geometry()).toEqual(initial);
+    await card.locator('.bb-material-title-btn').hover();
+    await page.mouse.wheel(0, -100);
+    await expect.poll(async () => (await geometry()).width).not.toBe(initial.width);
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+});
+
 it('[PLAN-B19] [PLAN-B20] saves checklist changes and restores the immutable turn body from the canvas', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);

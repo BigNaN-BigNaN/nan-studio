@@ -9495,6 +9495,13 @@ button.canvas-stage-toggle {
   mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
 }
 
+.bb-material-body.is-expanded {
+  max-height: 400px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  cursor: auto;
+}
+
 .bb-material-md {
   font-size: 11.5px;
   line-height: 1.5;
