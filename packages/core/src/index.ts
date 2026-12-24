@@ -3,6 +3,7 @@ export * from './flow/compile.js';
 export * from './flow/dominance.js';
 export * from './flow/expr.js';
 export * from './kernel/decider.js';
+export * from './kernel/model.js';
 export * from './lease/decider.js';
 export * from './locks/decider.js';
 export * from './plan/decider.js';

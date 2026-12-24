@@ -61,6 +61,7 @@ export type LeaseCommand =
       readonly agentId?: AgentId;
       readonly runId?: RunId;
       readonly engine?: EngineId;
+      readonly modelConfig?: import('../config/model.js').ModelConfig;
       readonly model?: string;
       readonly prompt?: string;
       readonly autoContinue?: boolean;
@@ -149,6 +150,7 @@ export type LeaseEvent =
         readonly effectiveCwd: string;
         readonly conflictFiles: readonly string[];
         readonly engine?: EngineId;
+        readonly modelConfig?: import('../config/model.js').ModelConfig;
         readonly model?: string;
         readonly prompt?: string;
         readonly autoContinue?: boolean;

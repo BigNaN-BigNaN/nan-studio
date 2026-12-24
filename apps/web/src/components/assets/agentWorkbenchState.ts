@@ -51,6 +51,7 @@ export type DetailMode =
     };
 
 export interface ChatLaunchDraft {
+  readonly modelConfig?: import('@nan-studio/protocol').ModelConfig;
   readonly open: boolean;
   readonly workspaceId: string;
   readonly engine: EngineId | '';
@@ -68,6 +69,7 @@ export type ChatLaunchIntent =
       readonly workspaceId: WorkspaceId;
       readonly agentId: AgentId;
       readonly engine?: EngineId;
+      readonly modelConfig?: import('@nan-studio/protocol').ModelConfig;
       readonly model?: string;
     };
 
@@ -168,7 +170,15 @@ export function filterWorkbenchAgents(
   const q = query.trim().toLowerCase();
   if (!q) return agents;
   return agents.filter((a) =>
-    [a.id, a.config?.name ?? '', a.config?.engine ?? '', a.config?.description ?? '']
+    [
+      a.id,
+      a.config?.name ?? '',
+      a.config?.engine ?? '',
+      a.config?.description ?? '',
+      a.config?.model,
+      ...(a.config?.modelProfiles?.profiles.map((p) => [p.name, p.engine, p.modelConfig.model].join(' ')) ??
+        []),
+    ]
       .join(' ')
       .toLowerCase()
       .includes(q),
@@ -207,6 +217,7 @@ export function buildChatLaunchIntent(opts: {
     workspaceId: opts.workspaceId,
     agentId: opts.agentId,
     ...(opts.tempLaunch.engine ? { engine: opts.tempLaunch.engine } : {}),
+    ...(opts.tempLaunch.modelConfig ? { modelConfig: opts.tempLaunch.modelConfig } : {}),
     ...(opts.tempLaunch.model.trim() ? { model: opts.tempLaunch.model.trim() } : {}),
   };
 }
@@ -254,6 +265,7 @@ export type AgentWorkbenchAction =
   | { readonly type: 'toggle_temp_launch'; readonly open?: boolean }
   | { readonly type: 'set_temp_workspace'; readonly workspaceId: string }
   | { readonly type: 'set_temp_engine'; readonly engine: EngineId | '' }
+  | { readonly type: 'set_temp_config'; readonly value: import('@nan-studio/protocol').ModelConfig }
   | { readonly type: 'set_temp_model'; readonly model: string }
   | { readonly type: 'select_asset_key'; readonly key: string | null }
   | { readonly type: 'set_mobile_pane'; readonly pane: MobilePane };
@@ -401,7 +413,7 @@ export function agentWorkbenchReducer(
         tempLaunch: {
           ...state.tempLaunch,
           workspaceId: action.workspaceId,
-          ...(action.workspaceId !== state.tempLaunch.workspaceId ? { model: '' } : {}),
+          ...(action.workspaceId !== state.tempLaunch.workspaceId ? { model: '', modelConfig: {} } : {}),
         },
       };
     case 'set_temp_engine':
@@ -411,12 +423,22 @@ export function agentWorkbenchReducer(
           ...state.tempLaunch,
           engine: action.engine,
           model: '',
+          modelConfig: {},
         },
+      };
+    case 'set_temp_config':
+      return {
+        ...state,
+        tempLaunch: { ...state.tempLaunch, model: action.value.model ?? '', modelConfig: action.value },
       };
     case 'set_temp_model':
       return {
         ...state,
-        tempLaunch: { ...state.tempLaunch, model: action.model },
+        tempLaunch: {
+          ...state.tempLaunch,
+          model: action.model,
+          modelConfig: action.model ? { model: action.model } : {},
+        },
       };
     case 'select_asset_key':
       return { ...state, selectedAssetKey: action.key };

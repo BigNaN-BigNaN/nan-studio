@@ -958,9 +958,8 @@
     width: 100%;
     justify-content: flex-end;
   }
-  .agent-detail-actions button,
-  .agent-detail-tablist .nan-seg-btn,
-  .agent-roster-controls select,
+  .studio-root .directory-actions button,
+  .studio-root .directory-controls select,
   .agent-roster-controls input {
     min-height: 36px;
   }
@@ -1100,4 +1099,408 @@
 .studio-rail .ns-task-row .ns-pin-btn {
   width: 22px;
   padding: 2px;
+}
+
+.agent-directory {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.directory-controls {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.directory-controls input {
+  min-width: 120px;
+  flex: 1;
+}
+.directory-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.directory-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) auto minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  padding: 14px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.directory-identity,
+.directory-model {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  text-align: left;
+}
+.directory-identity {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  height: auto;
+  white-space: normal;
+}
+.directory-row :is(strong, .muted, select) {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  min-width: 0;
+}
+.directory-actions {
+  flex-wrap: wrap;
+}
+.directory-row .agent-launch-popover {
+  max-height: 65dvh;
+  overflow: auto;
+}
+.modal-dialog.agent-config-modal {
+  width: min(860px, 94vw);
+  max-height: 88dvh;
+}
+.agent-config-modal .modal-body {
+  overflow-y: auto;
+  min-width: 0;
+}
+.agent-config-modal section:not([hidden]),
+.profile-section,
+.profile-section fieldset {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.profile-section {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.profile-section fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.profile-tabs {
+  display: flex;
+  align-self: stretch;
+  margin: 4px 16px;
+  flex-shrink: 0;
+}
+.profile-tabs button {
+  flex: 1;
+  white-space: nowrap;
+  min-width: 0;
+}
+.profile-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.profile-row button:first-child {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  text-align: left;
+  white-space: nowrap;
+}
+.profile-row button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--studio-tint);
+}
+@media (max-width: 1050px) {
+  .directory-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+}
+@media (max-width: 720px) {
+  .directory-row {
+    padding: 14px 0;
+  }
+  .directory-actions,
+  .directory-model {
+    grid-column: 1 / -1;
+  }
+  .directory-actions {
+    justify-content: flex-start;
+  }
+  .directory-row .agent-launch-popover {
+    position: fixed;
+    inset: auto 12px 12px;
+    width: auto;
+    z-index: 120;
+  }
+  .modal-dialog.agent-config-modal {
+    width: 100%;
+    max-width: 100vw;
+    height: 98dvh;
+    max-height: 98dvh;
+  }
+  .agent-config-modal .grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-config-modal .modal-header,
+  .agent-config-modal .modal-footer,
+  .agent-config-modal .modal-title-group {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+    gap: 6px;
+  }
+  .agent-config-modal .modal-header,
+  .agent-config-modal .modal-footer {
+    padding: 10px 12px;
+  }
+  .agent-config-modal .modal-body {
+    padding: 12px;
+  }
+  .agent-config-modal .modal-footer > .muted {
+    display: none;
+  }
+  .agent-config-modal .modal-footer .row {
+    flex-wrap: wrap;
+  }
+  .agent-config-modal .pill {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .profile-tabs {
+    margin: 2px 6px;
+  }
+  .profile-tabs button {
+    font-size: 12px;
+    padding-inline: 3px;
+  }
+  .profile-tabs button:first-child {
+    flex: 1.55;
+  }
+  .agent-config-modal :is(button, input, select),
+  .agent-directory :is(button, input, select) {
+    min-height: 36px;
+  }
+}
+
+.directory-identity {
+  justify-items: start;
+}
+.directory-identity .muted {
+  font-weight: 400;
+}
+.directory-identity:hover strong {
+  color: var(--accent);
+}
+.profile-section fieldset:disabled {
+  opacity: 1;
+}
+.profile-section .model-field {
+  margin-top: 6px;
+}
+.agent-config-modal .model-field {
+  padding-bottom: 4px;
+}
+@media (max-width: 760px) {
+  .lf-editor-modal .lf-editor-body {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .lf-editor-body .lf-editor-main {
+    flex: 0 0 clamp(260px, 40dvh, 360px);
+  }
+  .lf-editor-body .lf-editor-drawer {
+    min-width: 0;
+    width: 100%;
+    overflow: visible;
+    flex: none;
+  }
+  .lf-editor-drawer :is(label, .row, .col) {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .lf-editor-drawer :is(input, select, textarea, button) {
+    max-width: 100%;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .lf-editor-modal .lf-editor-head {
+    flex-wrap: wrap;
+  }
+  .modal-backdrop:has(.agent-config-modal) {
+    padding: 5px;
+  }
+  .agent-config-modal .modal-title-group .mono {
+    display: none;
+  }
+  .agent-config-modal .modal-header > .row {
+    margin-left: auto;
+  }
+  .agent-config-modal .modal-header .pill.accent {
+    display: none;
+  }
+  .profile-row button {
+    max-width: 100%;
+    padding-inline: 6px;
+  }
+}
+
+.global-model-row {
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.global-model-row .model-field {
+  flex: 1 1 260px;
+}
+.agent-config-modal .profile-section .model-field {
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .global-model-row {
+    width: 100%;
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .global-model-row .model-field {
+    flex: none;
+  }
+  .global-model-row .model-fields {
+    grid-template-columns: 1fr 1fr;
+  }
+  .global-model-row :is(select, button, input) {
+    max-width: 100%;
+    min-height: 36px;
+  }
+}
+
+.engine-catalog-grid {
+  align-items: start;
+}
+.engine-catalog-grid > .card-subtle,
+.engine-defaults-box {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.engine-defaults-box .row:has(> .model-field) {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.engine-defaults-box .model-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+}
+@media (max-width: 960px) {
+  .grid-2.engine-catalog-grid {
+    grid-template-columns: minmax(0, 1fr);
+    display: grid;
+  }
+  .engine-catalog-grid :is(select, input, button, .row, .col) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .engine-catalog-grid .row {
+    flex-wrap: wrap;
+  }
+  .engine-catalog-grid .model-field {
+    width: 100%;
+  }
+}
+@media (max-width: 440px) {
+  .engine-defaults-box .model-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.studio-root .directory-row .directory-identity {
+  justify-content: flex-start;
+  align-items: start;
+  justify-items: start;
+  text-align: left;
+  display: grid;
+}
+.studio-root .directory-row .directory-identity > * {
+  text-align: left;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-root .directory-row > .pill {
+  justify-self: start;
+}
+@media (min-width: 1051px) {
+  .directory-row {
+    grid-template-columns: minmax(0, 1.5fr) minmax(80px, auto) minmax(0, 1.15fr) minmax(220px, auto);
+  }
+  .directory-row .directory-actions {
+    justify-content: flex-start;
+  }
+}
+.studio-root .global-model-row .model-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+}
+.studio-root .global-model-row > button {
+  align-self: flex-end;
+}
+@media (max-width: 720px) {
+  .studio-root .global-model-row > button {
+    align-self: stretch;
+  }
+}
+
+.studio-root .profile-row button:first-child {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  justify-content: flex-start;
+  line-height: 1.5;
+  height: auto;
+  padding-block: 7px;
+}
+.agent-config-modal .modal-body {
+  scroll-padding-block: 18px;
+}
+.agent-config-modal .model-field small {
+  line-height: 1.55;
+}
+.studio-root .directory-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.studio-root .directory-row {
+  position: relative;
+}
+.studio-root .directory-row:has(.agent-launch-popover) {
+  z-index: 42;
+}
+@media (min-width: 721px) and (max-width: 1050px) {
+  .directory-row .directory-model {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  .model-field .model-picker-row {
+    flex-wrap: wrap;
+  }
+
+  .model-field .model-picker-row input[type="search"] {
+    flex: 1 0 100%;
+  }
+}
+
+.studio-root .pill.config-home-path {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+  height: auto;
 }

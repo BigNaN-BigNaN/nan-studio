@@ -37,6 +37,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
 import { normalizeLiveParts } from '../conversation/normalizeLiveParts.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
+import { projectionLabel } from './canvasViewModel.js';
 import {
   createElkInstance,
   type EdgeRoute,
@@ -292,7 +293,7 @@ function ExecutionStepDetails({
       <CanvasNodeSecondLine
         meta={{
           agentAlias: agentAlias ?? '—',
-          modelTooltip: model ?? '',
+          modelTooltip: projectionLabel(node?.runtime?.modelProjection, model),
           tokenText:
             totalTokens !== undefined
               ? `${formatCompactTokens(totalTokens)} Token`
@@ -305,6 +306,11 @@ function ExecutionStepDetails({
           hasDurationData: timing !== undefined,
         }}
       />
+      {node?.runtime?.modelProjection && (
+        <small className="muted" style={{ overflowWrap: 'anywhere' }}>
+          {projectionLabel(node.runtime.modelProjection, model)}
+        </small>
+      )}
       {node?.status === 'running' && !node.awaitingPermission ? (
         <LiveStepOutput key={node.turnId} turnId={node.turnId} fallback={body} />
       ) : (

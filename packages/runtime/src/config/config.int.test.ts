@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { buildModelCatalog } from '@nan-studio/core';
 import { asAgentId, asWorkspaceId, BUILTIN_THEMES, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompt-assembler.js';
@@ -12,6 +13,7 @@ import {
 import {
   computeEngineDefaultsMap,
   loadConfigSnapshot,
+  parseAgentMarkdown,
   resolveAssetsForAgent,
   resolveModelForEngine,
   SnapshotCompileEnvReader,
@@ -805,4 +807,109 @@ describe('config, builtin parity & assets (T2)', () => {
       true,
     );
   });
+});
+
+it('[WS-C04] [CHAT-A08] loads ten legacy agents, persists manual profile switches and rejects broken aliases', () => {
+  const home = makeHome();
+  const manager = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
+  const agents = resolve(import.meta.dirname, '../../../../.ns/agents');
+  const files = readdirSync(agents).filter((f) => f.endsWith('.md'));
+  expect(files).toHaveLength(10);
+  for (const file of files) {
+    const entry = parseAgentMarkdown(
+      file.slice(0, -3),
+      readFileSync(join(agents, file), 'utf8'),
+      'workspace',
+      manager.getSnapshot().settings,
+      { homeDir: home, channel: 'test', generation: 1, nowMs: 1 },
+    );
+    expect(entry.config?.modelProfiles?.profiles, JSON.stringify(entry.diagnostics)).toHaveLength(1);
+    expect(entry.config?.modelProfiles?.profiles[0].modelConfig.model).toBe(entry.config?.rawModel);
+  }
+  expect(
+    manager.putConfig({
+      kind: 'settings',
+      id: 'settings',
+      content: JSON.stringify({ defaultModel: 'a', defaultModelConfig: { model: 'b' } }),
+    }),
+  ).toMatchObject({ ok: false, error: { code: 'CONFIG_CONFLICT' } });
+  const first = { id: 'first', name: '主用', engine: 'codex', modelConfig: { model: 'gpt-6.3-astra' } };
+  const second = {
+    id: 'second',
+    name: '验证',
+    engine: 'agy',
+    modelConfig: { model: 'gemini-4-neon-medium' },
+  };
+  const save = (activeProfileId: string, model: string) =>
+    manager.putConfig({
+      kind: 'agents',
+      id: 'sample',
+      content:
+        '---\nschemaVersion: 1\nname: sample\nengine: codex\nmodel: old\nmodelProfiles: ' +
+        JSON.stringify({ activeProfileId, profiles: [first, { ...second, modelConfig: { model } }] }) +
+        '\n---\nPersona\n',
+    });
+  expect(
+    manager.putConfig({
+      kind: 'agents',
+      id: 'sample',
+      content:
+        '---\nschemaVersion: 1\nname: sample\nengine: codex\nmodel: old\ntimeouts: {idleSec: 123, hardSec: 456}\n---\nPersona\n',
+    }).ok,
+  ).toBe(true);
+  expect(save('first', second.modelConfig.model).ok).toBe(true);
+  expect(save('second', second.modelConfig.model).ok).toBe(true);
+  const current = () => manager.getSnapshot().agentsById.get(asAgentId('sample'))?.config;
+  expect(current()).toMatchObject({
+    engine: 'agy',
+    timeouts: { idleSec: 123, hardSec: 456 },
+    rawModel: second.modelConfig.model,
+    modelProfiles: { activeProfileId: 'second' },
+  });
+  expect(readFileSync(join(home, 'config', 'agents', 'sample.md'), 'utf8')).toContain('engine: agy');
+  expect(save('first', '@missing')).toMatchObject({ ok: false, error: { code: 'MODEL_ALIAS_NOT_FOUND' } });
+  expect(save('missing', second.modelConfig.model).ok).toBe(false);
+  expect(current()?.modelProfiles?.activeProfileId).toBe('second');
+});
+
+it('[CHAT-E07] rejects unsupported parameters before writing settings or an inactive profile', () => {
+  const home = makeHome();
+  const manager = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
+  const catalog = buildModelCatalog({
+    engine: 'codex',
+    source: { kind: 'live', origin: 'dynamic' },
+    options: [{ id: 'known', label: 'known', capabilities: { reasoningEfforts: ['low'] } }],
+  });
+  manager.setModelCatalogProvider((engine) => (engine === 'codex' ? catalog : undefined));
+  const modelConfig = { model: 'known', reasoningEffort: 'high' };
+  for (const data of [
+    { defaultEngine: 'codex', defaultModelConfig: modelConfig },
+    { engines: { codex: { defaultModelConfig: modelConfig } } },
+    { assistant: { engine: 'codex', modelConfig } },
+  ]) {
+    expect(
+      manager.putConfig({ kind: 'settings', id: 'settings', content: JSON.stringify(data) }),
+    ).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_UNSUPPORTED' } });
+    expect(existsSync(join(home, 'config', 'settings.json'))).toBe(false);
+  }
+  const profiles = {
+    activeProfileId: 'one',
+    profiles: [
+      { id: 'one', name: 'one', engine: 'codex', modelConfig: { model: 'legacy' } },
+      { id: 'two', name: 'two', engine: 'codex', modelConfig },
+    ],
+  };
+  const save = () =>
+    manager.putConfig({
+      kind: 'agents',
+      id: 'user',
+      content: `---\nschemaVersion: 1\nname: user\nmodelProfiles: ${JSON.stringify(profiles)}\n---\nPersona\n`,
+    });
+  modelConfig.reasoningEffort = 'low';
+  expect(save().ok).toBe(true);
+  const file = join(home, 'config', 'agents', 'user.md');
+  const before = readFileSync(file, 'utf8');
+  modelConfig.reasoningEffort = 'high';
+  expect(save()).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_UNSUPPORTED' } });
+  expect(readFileSync(file, 'utf8')).toBe(before);
 });

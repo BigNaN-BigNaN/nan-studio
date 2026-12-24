@@ -126,7 +126,7 @@ describe('engine stream parser fixtures & external dialects (T2)', () => {
 });
 
 describe('M1 external 4 engines & native driver integration', () => {
-  it('[CHAT-E04] discovers the Codex model catalog after CLI login and supports refresh', async () => {
+  it('[CHAT-E06] [CHAT-E04] discovers the Codex model catalog after CLI login and supports refresh', async () => {
     const home = makeTmpDir();
     const cli = resolve(import.meta.dirname, '../../../../tests/fakes/engines/codex.mjs');
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
@@ -146,9 +146,24 @@ describe('M1 external 4 engines & native driver integration', () => {
       vi.stubEnv('NAN_FAKE_SCRIPT', 'happy');
       expect(await driver.getModels()).toEqual({
         engine: 'codex',
+        catalog: expect.objectContaining({
+          engine: 'codex',
+          source: { kind: 'live', origin: 'dynamic' },
+          recommendedModel: 'codex-default',
+          effectiveDefault: expect.objectContaining({ target: { kind: 'cli_default' } }),
+        }),
         models: ['codex-fast', 'codex-default'],
         modelOptions: [
-          { id: 'codex-fast', label: '快速模型' },
+          {
+            id: 'codex-fast',
+            label: '快速模型',
+            capabilities: {
+              reasoningEfforts: ['ultra', 'persistent'],
+              fast: { modes: ['on', 'off'] },
+              contextWindow: { kind: 'configurable', defaultValue: 272000, max: 872000, min: 1 },
+              autoCompact: { supportsAuto: false, min: 1, max: 872000, defaultValue: 240000 },
+            },
+          },
           { id: 'codex-default', label: '默认模型' },
         ],
         defaultModel: 'codex-default',
@@ -158,14 +173,22 @@ describe('M1 external 4 engines & native driver integration', () => {
       expect((await driver.getModels(true)).defaultModel).toBe('codex-new');
 
       vi.stubEnv('NAN_FAKE_SCRIPT', 'models_error');
-      expect((await driver.getModels(true)).models).toEqual(codexAdapter.fallbackModels);
+      expect(await driver.getModels(true)).toMatchObject({
+        models: ['codex-fast', 'codex-new'],
+        catalog: { source: { kind: 'cache', origin: 'dynamic' } },
+      });
+      driver.invalidateProbeCache();
+      expect(await driver.getModels(true)).toMatchObject({
+        models: codexAdapter.fallbackModels,
+        catalog: { source: { origin: 'builtin' } },
+      });
       expect((await driver.probe()).auth?.status).toBe('authenticated');
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it('runs probe, 2-turn resume, auth_error (zh), crash, and abort across agy/cursor/codebuddy/codex fakes', async () => {
+  it('[CHAT-E07] runs probe, 2-turn resume, auth_error (zh), crash, and abort across agy/cursor/codebuddy/codex fakes', async () => {
     const root = resolve(import.meta.dirname, '../../../..');
     const fakesDir = join(root, 'tests', 'fakes', 'engines');
     const origPath = process.env['PATH'] ?? '';
@@ -191,11 +214,25 @@ describe('M1 external 4 engines & native driver integration', () => {
         expect(probeRes.available).toBe(true);
         expect(probeRes.models.length).toBeGreaterThan(0);
 
+        const trace = join(cwd, `${adapter.id}-args.jsonl`);
+        process.env['NAN_ARGV_TRACE'] = trace;
         const baseReq: TurnRequest = {
           runId: asRunId(`run_${adapter.id}`),
           turnId: asTurnId(`turn_${adapter.id}_1`),
           cwd,
-          model: 'default',
+          model: 'real-model',
+          resolvedModelConfig: {
+            engine: adapter.id,
+            target: { kind: 'model', id: 'real-model' },
+            sources: { model: 'explicit' },
+            ...(adapter.id === 'codex'
+              ? { fast: 'off' as const, reasoningEffort: 'high', contextWindow: 500000 }
+              : {}),
+            ...(adapter.id === 'codebuddy'
+              ? { reasoningEffort: 'high', autoCompact: { kind: 'tokens' as const, tokens: 400000 } }
+              : {}),
+          },
+
           prompt: '第一轮测试指令',
           systemPrompt: '你是中文助手',
           session: { mode: 'new' },
@@ -231,6 +268,35 @@ describe('M1 external 4 engines & native driver integration', () => {
           { write: () => {} },
           { onSession: () => {} },
         );
+        delete process.env['NAN_ARGV_TRACE'];
+        const calls = readFileSync(trace, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .map((line): string[] => JSON.parse(line));
+        expect(calls).toHaveLength(2);
+        if (adapter.id === 'codex') {
+          // Codex 0.179.0, isolated home with service_tier=priority, loopback Responses stub.
+          // exec -c service_tier="default" and exec resume with the same setting both
+          // omitted service_tier from POST /v1/responses. Control with priority sent priority.
+          expect(calls[0]).not.toContain('resume');
+          expect(calls[1]).toContain('resume');
+        }
+
+        for (const argv of calls) {
+          expect(argv).toEqual(
+            expect.arrayContaining([adapter.id === 'codex' ? '-m' : '--model', 'real-model']),
+          );
+          if (adapter.id === 'codebuddy')
+            expect(argv).toEqual(expect.arrayContaining(['--effort', 'high', '--autocompact', '400000']));
+          if (adapter.id === 'codex')
+            expect(argv).toEqual(
+              expect.arrayContaining([
+                'model_context_window=500000',
+                'model_reasoning_effort="high"',
+                'service_tier="default"',
+              ]),
+            );
+        }
         expect(out2.kind).toBe('completed');
         if (out2.kind === 'completed') {
           expect(out2.finalText.toLowerCase()).toContain('resumed');
@@ -264,6 +330,7 @@ describe('M1 external 4 engines & native driver integration', () => {
       }
     } finally {
       process.env['PATH'] = origPath;
+      delete process.env['NAN_ARGV_TRACE'];
       if (origFakeScript === undefined) {
         delete process.env['NAN_FAKE_SCRIPT'];
       } else {
@@ -342,7 +409,7 @@ describe('M1 external 4 engines & native driver integration', () => {
     }
   });
 
-  it('enforces read-only CLI flags (--mode plan / -s read-only) when permission.mode is read_only', () => {
+  it('[CHAT-E07] enforces read-only CLI flags (--mode plan / -s read-only) when permission.mode is read_only', () => {
     const mkReq = (
       mode: 'read_only' | 'auto',
       session: TurnRequest['session'] = { mode: 'new' },
@@ -356,6 +423,48 @@ describe('M1 external 4 engines & native driver integration', () => {
       permission: { mode },
       timeouts: { idleMs: 5000, hardMs: 10000 },
     });
+
+    for (const session of [{ mode: 'new' }, { mode: 'resume', sessionId: 'saved' }] as const) {
+      const request = mkReq('read_only', session);
+      for (const adapter of [agyAdapter, cursorAdapter]) {
+        const id = adapter.id === 'agy' ? 'gemini-4-neon-medium' : 'gpt-6.2-sol-high-fast';
+        const invocation = adapter.buildInvocation({ ...request, model: id }, 'test', [], '/runtime');
+        expect(invocation.args).toEqual(expect.arrayContaining(['--model', id]));
+      }
+      const common = {
+        target: { kind: 'model', id: 'gpt-6.2-sol' },
+        sources: {},
+        reasoningEffort: 'high',
+        autoCompact: { kind: 'tokens', tokens: 400000 },
+      } as const;
+      const buddy = codebuddyAdapter.buildInvocation(
+        { ...request, model: common.target.id, resolvedModelConfig: { engine: 'codebuddy', ...common } },
+        'test',
+        [],
+        '/runtime',
+      );
+      expect(buddy.args).toEqual(expect.arrayContaining(['--effort', 'high', '--autocompact', '400000']));
+      for (const fast of ['on', 'off'] as const) {
+        const codex = codexAdapter.buildInvocation(
+          {
+            ...request,
+            model: common.target.id,
+            resolvedModelConfig: { engine: 'codex', ...common, fast, contextWindow: 500000 },
+          },
+          'test',
+          [],
+          '/runtime',
+        );
+        expect(codex.args).toEqual(
+          expect.arrayContaining([
+            'model_reasoning_effort="high"',
+            'model_context_window=500000',
+            'model_auto_compact_token_limit=400000',
+            `service_tier=${JSON.stringify(fast === 'on' ? 'priority' : 'default')}`,
+          ]),
+        );
+      }
+    }
 
     const agyRo = agyAdapter.buildInvocation(mkReq('read_only'), 'analyze bug', [], '/runtime');
     expect(agyRo.args).toContain('--settings');
@@ -1126,4 +1235,17 @@ setTimeout(() => {}, 60000);
       }
     }
   }, 30_000);
+});
+
+it('[CHAT-E06] reads the offline CLI help catalog without dropping product suffixes', () => {
+  const help = readFileSync(resolve(import.meta.dirname, 'external/codebuddy-help.fixture.txt'), 'utf8');
+  const ids = codebuddyAdapter.parseModels?.(help);
+  expect(ids).toHaveLength(42);
+  expect(ids).toEqual(
+    help
+      .slice(help.indexOf('(') + 1, help.indexOf(')'))
+      .split(',')
+      .map((id) => id.trim()),
+  );
+  expect(codebuddyAdapter.parseModels?.('Error: --model failed (invalid input)')).toEqual([]);
 });

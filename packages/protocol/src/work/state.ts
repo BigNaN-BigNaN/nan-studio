@@ -58,6 +58,8 @@ export type PendingWorkRecovery =
 
 /** Read-side details for the node's current turn. Live output uses the turn stream. */
 export interface NodeRuntimeDetails {
+  readonly modelProjection?: import('../config/model.js').ModelProjection;
+  readonly resolvedModelConfig?: import('../config/model.js').ResolvedModelConfig;
   readonly model?: string;
   readonly usage?: TokenUsage;
   readonly timing?: ActiveTimingState;
@@ -180,6 +182,8 @@ export interface WorkWorkspaceBinding {
 
 export interface WorkDefinitions {
   readonly configGeneration: number;
+  readonly nodeAgents?: Readonly<Record<string, FrozenAgent>>;
+  readonly nodeModelConfigs?: Readonly<Record<string, import('../config/model.js').ResolvedModelConfig>>;
   readonly agents: Readonly<Record<string, FrozenAgent>>;
 }
 

@@ -1,6 +1,7 @@
 import { type EngineId, isTokenUsageReported, type Part, type TurnRecord } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
 import { IconAlertTriangle } from '../Icons.js';
+import { describeModel } from '../ModelSelect.js';
 import { DecisionCard, type DecisionSubmitMeta } from './DecisionCard.js';
 import { extractFallbackDecisionOptions } from './decisionReply.js';
 import { coalesceParts, groupTurnParts } from './groupTurnParts.js';
@@ -313,7 +314,7 @@ export function AssistantTurn({
             <strong>智能体</strong>
             <span className="pill accent mono">{engine}</span>
             <span className="pill mono" title={aliasHint ? `✦ ${aliasHint} → ${turn.model}` : turn.model}>
-              {turn.model}
+              {turn.resolvedModelConfig ? `已记录 · ${describeModel(turn.resolvedModelConfig)}` : turn.model}
             </span>
           </div>
 
@@ -383,7 +384,9 @@ export function AssistantTurn({
         <div className="ns-conv-compact-detail" data-testid={`conv-compact-detail-${turn.turnId}`}>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             <span className="pill accent mono">{engine}</span>
-            <span className="pill mono">{turn.model}</span>
+            <span className="pill mono">
+              {turn.resolvedModelConfig ? `已记录 · ${describeModel(turn.resolvedModelConfig)}` : turn.model}
+            </span>
             <span className="pill">{TURN_STATUS_LABELS[turn.status] ?? turn.status}</span>
             {turn.usage && (
               <span className="mono muted" style={{ fontSize: 11 }}>

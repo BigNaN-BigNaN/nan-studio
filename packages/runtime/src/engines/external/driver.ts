@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
+import { buildModelCatalog } from '@nan-studio/core';
 import type {
   BlobStore,
   EngineDriver,
@@ -221,10 +222,22 @@ export class ExternalCliDriver implements EngineDriver {
   }
 
   async getModels(refresh = false): Promise<EngineModelsResult> {
+    const previous = this.cachedProbe?.status;
     const st = await this.probe(refresh);
     const modelOptions = st.modelOptions ?? st.models.map((id) => ({ id, label: id }));
     return {
       engine: st.id,
+      ...(st.catalog
+        ? {
+            catalog: buildModelCatalog({
+              engine: st.id,
+              options: modelOptions,
+              source: { ...st.catalog.source, kind: previous === st ? 'cache' : st.catalog.source.kind },
+              ...(st.defaultModel ? { recommendedModel: st.defaultModel } : {}),
+              settings: this.opts.getSnapshot().settings,
+            }),
+          }
+        : {}),
       models: st.models,
       modelOptions,
       ...(st.defaultModel !== undefined ? { defaultModel: st.defaultModel } : {}),
@@ -251,7 +264,12 @@ export class ExternalCliDriver implements EngineDriver {
         available: false,
         models: [...this.adapter.fallbackModels],
         modelOptions: [...this.adapter.fallbackModelOptions],
-        defaultModel: this.adapter.fallbackModels[0] ?? 'default',
+        catalog: buildModelCatalog({
+          engine: this.id,
+          options: this.adapter.fallbackModelOptions,
+          source: { kind: 'live', origin: 'builtin' },
+          settings: this.opts.getSnapshot().settings,
+        }),
         capabilities: this.adapter.capabilities,
         reason: `未在 PATH 或默认安装目录找到 ${this.adapter.label} 可执行文件`,
         auth: {
@@ -272,8 +290,12 @@ export class ExternalCliDriver implements EngineDriver {
     if (modelArgs) {
       const modelTimeout = this.adapter.id === 'codebuddy' ? 12_000 : 15_000;
       modelRes = await execProbeCmd(launch, modelArgs, modelTimeout);
-      if (modelRes.code === 0) {
-        const combinedModelOut = `${modelRes.stdout}\n${modelRes.stderr}`;
+      // Some CLI versions print complete help, then exit with an error during shutdown.
+      const combinedModelOut = `${modelRes.stdout}\n${modelRes.stderr}`;
+      const hasHelp =
+        this.id === 'codebuddy' &&
+        /--model\s+<model>.*?Currently supported:\s*\([\w., +:/-]+\)/is.test(combinedModelOut);
+      if (modelRes.code === 0 || hasHelp) {
         if (this.adapter.parseModelOptions) {
           modelOptions = this.adapter.parseModelOptions(combinedModelOut);
         } else if (this.adapter.parseModels) {
@@ -299,9 +321,24 @@ export class ExternalCliDriver implements EngineDriver {
     const catalog =
       this.id === 'codex' && auth?.status === 'authenticated' ? await listCodexModels(launch) : null;
     if (catalog?.options.length) modelOptions = catalog.options;
-    if (modelOptions.length === 0) modelOptions = this.adapter.fallbackModelOptions;
+    const previous = this.cachedProbe?.status;
+    const cached =
+      !modelOptions.length && previous?.catalog && previous.catalog.source.origin !== 'builtin'
+        ? previous
+        : undefined;
+    const origin = modelOptions.length === 0 ? 'builtin' : this.id === 'codebuddy' ? 'help' : 'dynamic';
+    if (modelOptions.length === 0) modelOptions = cached?.modelOptions ?? this.adapter.fallbackModelOptions;
     const models = modelOptions.map((m) => m.id);
-    const defaultModel = catalog?.defaultModel ?? models[0];
+    const defaultModel =
+      catalog?.defaultModel ??
+      cached?.defaultModel ??
+      (this.id === 'cursor' && modelRes
+        ? modelOptions.find((option) =>
+            modelRes.stdout
+              .split(/\r?\n/)
+              .some((line) => line.trim().startsWith(`${option.id} - `) && /\(default\)\s*$/.test(line)),
+          )?.id
+        : undefined);
 
     const status: EngineStatus = {
       id: this.id,
@@ -311,6 +348,15 @@ export class ExternalCliDriver implements EngineDriver {
       hasUpdate,
       path: launch.displayPath,
       models,
+      catalog: buildModelCatalog({
+        engine: this.id,
+        options: modelOptions,
+        source: cached?.catalog
+          ? { kind: 'cache', origin: cached.catalog.source.origin }
+          : { kind: 'live', origin },
+        ...(defaultModel ? { recommendedModel: defaultModel } : {}),
+        settings: this.opts.getSnapshot().settings,
+      }),
       modelOptions,
       ...(defaultModel ? { defaultModel } : {}),
       capabilities: this.adapter.capabilities,

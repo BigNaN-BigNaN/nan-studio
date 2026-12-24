@@ -27,7 +27,7 @@ import {
 import { PromptInsertModal } from '../components/assets/PromptInsertModal.js';
 import { AssistantPromptNodeEditor } from '../components/assistant/AssistantPromptNodeEditor.js';
 import { AssistantPromptPreviewPane } from '../components/assistant/AssistantPromptPreviewPane.js';
-import { ModelSelect } from '../components/ModelSelect.js';
+import { ModelConfigField, modelPayload } from '../components/ModelSelect.js';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 
@@ -89,7 +89,8 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
   const [engine, setEngine] = useState<EngineId>(
     curAssistant?.engine ?? config?.settings.defaultEngine ?? 'codex',
   );
-  const [model, setModel] = useState(curAssistant?.model ?? '');
+  const [invalidModel, setInvalidModel] = useState(false);
+  const [model, setModel] = useState<import('@nan-studio/protocol').ModelConfig>({});
   const [branchAssist, setBranchAssist] = useState<AssistMode>(curAssistant?.branchAssist ?? 'propose');
   const [joinAssist, setJoinAssist] = useState<AssistMode>(curAssistant?.joinAssist ?? 'propose');
   const [persona, setPersona] = useState(curAssistant?.persona ?? '');
@@ -102,7 +103,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
     const a = config?.settings.assistant;
     setName(a?.name ?? '统筹助理');
     setEngine(a?.engine ?? config?.settings.defaultEngine ?? 'codex');
-    setModel(a?.model ?? '');
+    setModel(a?.modelConfig ?? (a?.model ? { model: a.model } : {}));
     setBranchAssist(a?.branchAssist ?? 'propose');
     setJoinAssist(a?.joinAssist ?? 'propose');
     setPersona(a?.persona ?? '');
@@ -187,7 +188,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
       const nextAssistant: AssistantSettings = {
         name: name.trim() || '统筹助理',
         engine,
-        ...(model.trim() ? { model: model.trim() } : {}),
+        ...modelPayload(model),
         permission: 'read_only',
         persona,
         branchAssist,
@@ -426,7 +427,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
               type="button"
               className="btn-amber-solid"
               data-testid="assistant-save-settings-btn"
-              disabled={savingSettings || !config}
+              disabled={invalidModel || savingSettings || !config}
               onClick={() => void handleSaveAssistantSettings()}
             >
               {savingSettings ? '保存中...' : '保存助理配置'}
@@ -450,7 +451,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
               value={engine}
               onChange={(e) => {
                 setEngine(e.target.value as EngineId);
-                setModel('');
+                setModel({});
               }}
             >
               {(engines.length > 0
@@ -465,7 +466,10 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
           </label>
           <div className="col" style={{ gap: 3, minWidth: 230, flex: 1 }}>
             <span className="muted">默认模型 / 假名</span>
-            <ModelSelect
+            <ModelConfigField
+              agentRef={ASSISTANT_AGENT_ID}
+              onInvalidChange={setInvalidModel}
+              full
               testId="assistant-model-select"
               {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
               {...(effectiveAliases ? { aliases: effectiveAliases } : {})}

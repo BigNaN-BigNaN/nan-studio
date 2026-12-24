@@ -869,6 +869,12 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
+  previewModelConfig(
+    request: import('@nan-studio/protocol').ModelPreviewRequest,
+  ): Promise<CommandResult<import('@nan-studio/protocol').ResolvedModelConfig>> {
+    return this.requestJson('POST', '/api/engines/model-preview', { json: request });
+  }
+
   getEngineModels(engine: EngineId, refresh?: boolean): Promise<CommandResult<EngineModelsResult>> {
     const q = buildQuery({ refresh });
     return this.requestJson('GET', `/api/engines/${encodeURIComponent(engine)}/models${q}`);

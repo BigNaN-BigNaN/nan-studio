@@ -213,7 +213,14 @@ export async function runEngineCommand(
         const next: EngineSettingsEntry = {
           ...(prev.aliases ? { aliases: prev.aliases } : {}),
           ...(prev.provider ? { provider: prev.provider } : {}),
-          ...(nextModel !== undefined ? { defaultModel: nextModel } : {}),
+          ...(nextModel !== undefined
+            ? {
+                defaultModel: nextModel,
+                ...(prev.defaultModelConfig?.model === nextModel
+                  ? { defaultModelConfig: prev.defaultModelConfig }
+                  : {}),
+              }
+            : {}),
         };
         return next;
       });
@@ -393,6 +400,30 @@ export async function runEngineCommand(
       );
     }
 
+    if (act === 'preview') {
+      const raw = strFlag(args, 'model-config');
+      if (!engineArg || !raw)
+        return emitResult(
+          'engine.preview',
+          err(makeError('INVALID_COMMAND_PAYLOAD', '请指定引擎和模型配置')),
+          json,
+        );
+      let modelConfig: unknown;
+      try {
+        modelConfig = JSON.parse(raw);
+      } catch {
+        return emitResult(
+          'engine.preview',
+          err(makeError('INVALID_COMMAND_PAYLOAD', '模型配置需要有效的 JSON')),
+          json,
+        );
+      }
+      const preview = await conn.value.previewModelConfig({
+        engine: engineArg as EngineId,
+        modelConfig: modelConfig as import('@nan-studio/protocol').ModelConfig,
+      });
+      return emitResult('engine.preview', preview, json, (value) => JSON.stringify(value, null, 2));
+    }
     if (act === 'models') {
       if (!engineArg) {
         return emitResult(
@@ -404,7 +435,18 @@ export async function runEngineCommand(
       const refresh = boolFlag(args, 'refresh');
       const res = await conn.value.getEngineModels(engineArg as EngineId, refresh);
       return emitResult('engine.models', res, json, (data) =>
-        data.modelOptions.map((m) => (m.label && m.label !== m.id ? `${m.id}\t${m.label}` : m.id)).join('\n'),
+        data.catalog
+          ? [
+              `来源 ${data.catalog.source.kind}/${data.catalog.source.origin}`,
+              `推荐 ${data.catalog.recommendedModel ?? '—'}`,
+              `生效 ${JSON.stringify(data.catalog.effectiveDefault)}`,
+              ...data.catalog.groups.map(
+                (g) => `${g.variants.map((v) => v.id).join(', ')}\t${JSON.stringify(g.capabilities)}`,
+              ),
+            ].join('\n')
+          : data.modelOptions
+              .map((m) => (m.label && m.label !== m.id ? `${m.id}\t${m.label}` : m.id))
+              .join('\n'),
       );
     }
 

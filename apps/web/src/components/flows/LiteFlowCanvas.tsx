@@ -349,6 +349,9 @@ function collectMeasured(
   return map;
 }
 
+// The viewport API measures numeric padding in CSS pixels.
+const fitOptions = { padding: 12, maxZoom: 1.05 };
+
 export function LiteFlowCanvas({
   nodes,
   edges,
@@ -370,6 +373,23 @@ export function LiteFlowCanvas({
   onAutoLayout,
 }: LiteFlowCanvasProps) {
   const rfRef = useRef<ReactFlowInstance<Node<LfRfNodeData>, Edge<LfRfEdgeData>> | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (stage.clientWidth && stage.clientHeight) void rfRef.current?.fitView(fitOptions);
+      });
+    });
+    observer.observe(stage);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, []);
   const [rfNodes, setRfNodes, onRfNodesChange] = useNodesState<Node<LfRfNodeData>>([]);
   const [rfEdges, setRfEdges] = useState<Array<Edge<LfRfEdgeData>>>([]);
   const [layouting, setLayouting] = useState(false);
@@ -582,7 +602,7 @@ export function LiteFlowCanvas({
         if (fitAfter) {
           const doFit = () => {
             try {
-              rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 150 });
+              rfRef.current?.fitView({ ...fitOptions, duration: 150 });
             } catch {
               // ignore in headless/unmounted
             }
@@ -701,7 +721,7 @@ export function LiteFlowCanvas({
           id: 'lf-fit-view',
           label: '适应画布',
           onSelect: () => {
-            rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 });
+            rfRef.current?.fitView({ ...fitOptions, duration: 160 });
           },
         },
       );
@@ -783,16 +803,18 @@ export function LiteFlowCanvas({
           >
             {layouting ? '整理中…' : '自动整理布局'}
           </button>
-          <button
-            type="button"
-            onClick={() => rfRef.current?.fitView({ padding: 0.14, maxZoom: 1.05, duration: 160 })}
-          >
+          <button type="button" onClick={() => rfRef.current?.fitView({ ...fitOptions, duration: 160 })}>
             适应画布
           </button>
         </div>
       </div>
 
-      <div className="lf-rf-stage" data-cm-type="flow-pane" data-cm-editable={editable ? 'true' : 'false'}>
+      <div
+        ref={stageRef}
+        className="lf-rf-stage"
+        data-cm-type="flow-pane"
+        data-cm-editable={editable ? 'true' : 'false'}
+      >
         <ReactFlow<Node<LfRfNodeData>, Edge<LfRfEdgeData>>
           nodes={rfNodes}
           edges={rfEdges}
@@ -831,8 +853,8 @@ export function LiteFlowCanvas({
           zoomOnDoubleClick={false}
           deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
           fitView
-          fitViewOptions={{ padding: 0.14, maxZoom: 1.05 }}
-          minZoom={0.18}
+          fitViewOptions={fitOptions}
+          minZoom={0.12}
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}
         >

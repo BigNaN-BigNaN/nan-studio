@@ -24,6 +24,7 @@ export const EXTERNAL_CLI_ENGINES: readonly ExternalCliEngineId[] = ['agy', 'cur
 
 export interface EngineModelOption {
   readonly id: string;
+  readonly capabilities?: import('../config/model.js').ModelCapabilities;
   readonly label: string;
 }
 
@@ -66,6 +67,7 @@ export interface EngineModelsResult {
   readonly engine: EngineId;
   readonly models: readonly string[];
   readonly modelOptions: readonly EngineModelOption[];
+  readonly catalog?: import('../config/model.js').ModelCatalog;
   readonly defaultModel?: string;
 }
 
@@ -109,6 +111,7 @@ export interface EngineStatus {
   readonly path?: string;
   readonly models: readonly string[];
   readonly modelOptions?: readonly EngineModelOption[];
+  readonly catalog?: import('../config/model.js').ModelCatalog;
   readonly defaultModel?: string;
   readonly configuredDefaultModel?: string;
   readonly resolvedDefaultModel?: string;
@@ -143,6 +146,7 @@ export interface RunConfig {
   readonly systemPrompt?: BlobRef;
   readonly workspaceId?: WorkspaceId;
   readonly leaseId?: LeaseId | null;
+  readonly resolvedModelConfig?: import('../config/model.js').ResolvedModelConfig;
   readonly model?: string;
   readonly permission?: PermissionPolicy;
 }
@@ -215,6 +219,7 @@ export interface TurnRecord {
   readonly origin: TurnOrigin;
   readonly status: TurnStatus;
   readonly session: 'new' | 'resumed';
+  readonly resolvedModelConfig?: import('../config/model.js').ResolvedModelConfig;
   readonly model: string;
   readonly permission: PermissionPolicy;
   readonly inputRef: BlobRef & {
@@ -290,6 +295,7 @@ export interface RunSummary {
   readonly planNodeId?: PlanNodeId;
   readonly status: RunStatus;
   readonly engine: EngineId;
+  readonly resolvedModelConfig?: import('../config/model.js').ResolvedModelConfig;
   readonly model?: string;
   readonly turnCount: number;
   readonly lastSeq: number;

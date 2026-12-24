@@ -1,0 +1,26 @@
+.model-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.model-field summary {
+  cursor: pointer;
+}
+.model-fields {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+}
+.model-fields label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  align-content: start;
+}
+.model-field :is(select, input) {
+  min-width: 0;
+  max-width: 100%;
+}

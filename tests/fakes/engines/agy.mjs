@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync as captureArgs, readFileSync } from 'node:fs';
 
 const scenario = process.env['NAN_FAKE_SCRIPT'] ?? 'happy';
+if (process.env['NAN_ARGV_TRACE'])
+  captureArgs(process.env['NAN_ARGV_TRACE'], `${JSON.stringify(process.argv.slice(2))}\n`);
 const args = process.argv.slice(2);
 
 function emit(obj) {

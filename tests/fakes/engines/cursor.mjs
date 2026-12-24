@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { appendFileSync as captureArgs, readFileSync } from 'node:fs';
 
 const scenario = process.env['NAN_FAKE_SCRIPT'] ?? 'happy';
+if (process.env['NAN_ARGV_TRACE'])
+  captureArgs(process.env['NAN_ARGV_TRACE'], `${JSON.stringify(process.argv.slice(2))}\n`);
 const args = process.argv.slice(2);
 
 function readAllStdin() {
@@ -19,6 +21,10 @@ function emit(obj) {
 
 async function run() {
   if (args.includes('--list-models')) {
+    if (process.env['NAN_FAKE_SCRIPT'] === 'advanced_catalog') {
+      process.stdout.write('gpt-6.2-sol-high - Test High\n');
+      return;
+    }
     process.stdout.write('composer-1 - Composer 1 (default)\ngpt-5 - GPT-5\n');
     return;
   }

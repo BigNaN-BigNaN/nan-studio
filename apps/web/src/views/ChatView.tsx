@@ -14,7 +14,7 @@ import { ConversationPanel } from '../components/conversation/ConversationPanel.
 import { useConversationSession } from '../components/conversation/useConversationSession.js';
 import { IconCheck } from '../components/Icons.js';
 import { ResourceLockWait } from '../components/locks/ResourceLockStatus.js';
-import { ModelSelect } from '../components/ModelSelect.js';
+import { describeModel, ModelConfigField, modelPayload } from '../components/ModelSelect.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import {
   useInteraction,
@@ -61,7 +61,8 @@ export function ChatView() {
 
   const [newAgentId, setNewAgentId] = useState<string>(STUDIO_GUIDE_AGENT_ID);
   const [newEngine, setNewEngine] = useState<EngineId | ''>('');
-  const [newModel, setNewModel] = useState<string>('');
+  const [invalidModel, setInvalidModel] = useState(false);
+  const [newModel, setNewModel] = useState<import('@nan-studio/protocol').ModelConfig>({});
   const [refreshingModels, setRefreshingModels] = useState(false);
 
   const [composerText, setComposerText] = useState('');
@@ -128,6 +129,7 @@ export function ChatView() {
   }
 
   const handleCreateChat = async (): Promise<ReturnType<typeof asRunId> | null> => {
+    if (invalidModel) return null;
     if (!effectiveWsId) {
       setActionError('尚未配置工作区，请先到「工作区」添加并初始化一个本地目录。');
       return null;
@@ -146,7 +148,7 @@ export function ChatView() {
         workspaceId: effectiveWsId,
         title,
         ...(newEngine ? { engine: newEngine } : {}),
-        ...(newModel.trim() ? { model: newModel.trim() } : {}),
+        ...modelPayload(newModel),
       });
       if (!res.ok) {
         setActionError(`创建对话失败（${res.error.code}）：${res.error.message}`);
@@ -483,7 +485,7 @@ export function ChatView() {
                       value={resolvedNewAgentId}
                       onChange={(e) => {
                         setNewAgentId(e.target.value);
-                        setNewModel('');
+                        setNewModel({});
                       }}
                     >
                       {agents.length === 0 && (
@@ -503,7 +505,7 @@ export function ChatView() {
                       value={newEngine}
                       onChange={(e) => {
                         setNewEngine(e.target.value as EngineId | '');
-                        setNewModel('');
+                        setNewModel({});
                       }}
                     >
                       <option value="">跟随智能体默认</option>
@@ -515,7 +517,9 @@ export function ChatView() {
                     </select>
                   </label>
                 </div>
-                <ModelSelect
+                <ModelConfigField
+                  onInvalidChange={setInvalidModel}
+                  agentRef={resolvedNewAgentId}
                   testId="chat-new-model-input"
                   {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
                   {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
@@ -532,7 +536,7 @@ export function ChatView() {
                   type="button"
                   className="btn-amber-solid"
                   data-testid="chat-new-btn"
-                  disabled={busyAction}
+                  disabled={busyAction || invalidModel}
                   onClick={() => void handleCreateChat()}
                 >
                   新建单聊会话
@@ -570,7 +574,13 @@ export function ChatView() {
                     </span>
                   )}
                   <span className="pill accent mono">{runDetail.config.engine}</span>
-                  {runDetail.config.model && <span className="pill mono">{runDetail.config.model}</span>}
+                  {runDetail.config.model && (
+                    <span className="pill mono">
+                      {runDetail.config.resolvedModelConfig
+                        ? `已记录 · ${describeModel(runDetail.config.resolvedModelConfig)}`
+                        : runDetail.config.model}
+                    </span>
+                  )}
                   <span
                     className={`pill ${
                       runDetail.lockWait

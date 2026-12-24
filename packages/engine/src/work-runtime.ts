@@ -18,7 +18,12 @@ export function projectWorkRuntime(work: WorkState, getRun: (id: RunId) => RunSt
   const projected: Record<string, NodeState> = {};
   for (const node of Object.values(work.nodes)) {
     const ref = currentTurnReference(node);
-    if (!ref?.runId || !ref.turnId) continue;
+    if (!ref?.runId || !ref.turnId) {
+      const frozen = work.definitions.nodeModelConfigs?.[node.id];
+      if (frozen && node.attempt === 0)
+        projected[node.id] = { ...node, runtime: { modelProjection: { kind: 'expected', config: frozen } } };
+      continue;
+    }
     const turn = getRun(ref.runId)?.turns.find((entry) => entry.turnId === ref.turnId);
     if (!turn) continue;
 
@@ -28,11 +33,17 @@ export function projectWorkRuntime(work: WorkState, getRun: (id: RunId) => RunSt
       'endedAtMs' in ref && turn.timing?.activeSegmentStartedAtMs != null
         ? pauseTimingSegment(turn.timing, ref.endedAtMs)
         : turn.timing;
-    if (!model && !usage && !timing) continue;
+    if (!turn.resolvedModelConfig && !model && !usage && !timing) continue;
     projected[node.id] = {
       ...node,
       runtime: {
+        ...(turn.resolvedModelConfig
+          ? { modelProjection: { kind: 'recorded' as const, config: turn.resolvedModelConfig } }
+          : model
+            ? { modelProjection: { kind: 'unknown' as const, legacyModel: model } }
+            : {}),
         ...(model ? { model } : {}),
+        ...(turn.resolvedModelConfig ? { resolvedModelConfig: turn.resolvedModelConfig } : {}),
         ...(usage ? { usage } : {}),
         ...(timing ? { timing } : {}),
       },

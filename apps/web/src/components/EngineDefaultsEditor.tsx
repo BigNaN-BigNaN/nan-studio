@@ -7,7 +7,7 @@ import type {
   SettingsConfig,
 } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
-import { ModelSelect } from './ModelSelect.js';
+import { ModelConfigField } from './ModelSelect.js';
 
 export interface EngineDefaultsEditorProps {
   readonly client: RemoteStudioClient;
@@ -54,7 +54,9 @@ export function EngineDefaultsEditor({
     return (engineMeta?.models ?? []).map((id) => ({ id, label: id }));
   }, [engineMeta]);
 
-  const rawDefaultModel = engineSettings?.defaultModel ?? '';
+  const [draft, setDraft] = useState<import('@nan-studio/protocol').ModelConfig>();
+  const [invalid, setInvalid] = useState(false);
+  const rawDefaultModel = engineSettings?.defaultModelConfig?.model ?? engineSettings?.defaultModel ?? '';
 
   const persistSettings = async (nextEntry: EngineSettingsEntry, okMsg: string): Promise<boolean> => {
     setSaving(true);
@@ -85,7 +87,8 @@ export function EngineDefaultsEditor({
     }
   };
 
-  const handleDefaultModelChange = async (nextVal: string) => {
+  const handleDefaultModelChange = async (nextConfig: import('@nan-studio/protocol').ModelConfig) => {
+    const nextVal = nextConfig.model ?? '';
     const trimmed = nextVal.trim();
     if (trimmed.startsWith('alias:')) {
       setErrorMsg('不支持旧版 "alias:" 语法，请使用 "@假名" 或具体模型 ID。');
@@ -102,11 +105,13 @@ export function EngineDefaultsEditor({
       ...(engineSettings?.aliases ? { aliases: engineSettings.aliases } : {}),
       ...(engineSettings?.provider ? { provider: engineSettings.provider } : {}),
       ...(trimmed ? { defaultModel: trimmed } : {}),
+      ...(Object.keys(nextConfig).length ? { defaultModelConfig: nextConfig } : {}),
     };
-    await persistSettings(
+    const ok = await persistSettings(
       nextEntry,
       trimmed ? `已更新 ${engineId} 默认模型为 ${trimmed}` : `已清除 ${engineId} 引擎默认模型`,
     );
+    if (ok) setDraft(undefined);
   };
 
   const handleStarAlias = async (name: string) => {
@@ -115,6 +120,7 @@ export function EngineDefaultsEditor({
       ...(engineSettings?.aliases ? { aliases: engineSettings.aliases } : {}),
       ...(engineSettings?.provider ? { provider: engineSettings.provider } : {}),
       defaultModel: nextDefault,
+      defaultModelConfig: { model: nextDefault },
     };
     await persistSettings(nextEntry, `已将 ${engineId} 默认模型设为 ${nextDefault}`);
   };
@@ -124,6 +130,9 @@ export function EngineDefaultsEditor({
     delete nextAliases[name];
     // Never silently rewrite defaultModel when deleting an alias
     const nextEntry: EngineSettingsEntry = {
+      ...(engineSettings?.defaultModelConfig
+        ? { defaultModelConfig: engineSettings.defaultModelConfig }
+        : {}),
       ...(engineSettings?.defaultModel !== undefined ? { defaultModel: engineSettings.defaultModel } : {}),
       ...(engineSettings?.provider ? { provider: engineSettings.provider } : {}),
       aliases: nextAliases,
@@ -166,6 +175,9 @@ export function EngineDefaultsEditor({
     nextAliases[cleanName] = cleanTarget;
 
     const nextEntry: EngineSettingsEntry = {
+      ...(engineSettings?.defaultModelConfig
+        ? { defaultModelConfig: engineSettings.defaultModelConfig }
+        : {}),
       ...(engineSettings?.defaultModel !== undefined ? { defaultModel: engineSettings.defaultModel } : {}),
       ...(engineSettings?.provider ? { provider: engineSettings.provider } : {}),
       aliases: nextAliases,
@@ -201,25 +213,38 @@ export function EngineDefaultsEditor({
           </span>
         ) : (
           <span className="pill yellow" data-testid={`engine-default-status-${engineId}`}>
-            未配置（兜底 default）
+            未配置，由引擎选择
           </span>
         )}
       </div>
 
-      <div className="row" style={{ gap: 6 }}>
-        <ModelSelect
+      <div className="row global-model-row" style={{ gap: 6 }}>
+        <ModelConfigField
+          full
+          onInvalidChange={setInvalid}
           testId={`engine-default-model-${engineId}`}
           style={{ flex: 1 }}
           {...(engineMeta ? { engineMeta } : {})}
           aliases={aliases}
           {...(resolvedDefaults ? { configuredDefault: resolvedDefaults } : {})}
-          value={rawDefaultModel}
+          value={
+            draft ?? engineSettings?.defaultModelConfig ?? (rawDefaultModel ? { model: rawDefaultModel } : {})
+          }
           commitMode="confirm"
           disabled={saving}
-          placeholder="未配置引擎默认（按全局兜底或 default）"
-          onChange={(val) => void handleDefaultModelChange(val)}
+          placeholder="继承全局默认"
+          onChange={setDraft}
           {...(onRefreshModels ? { onRefreshModels, refreshing: refreshingModels } : {})}
         />
+        {draft && (
+          <button
+            type="button"
+            disabled={saving || invalid}
+            onClick={() => void handleDefaultModelChange(draft)}
+          >
+            保存默认
+          </button>
+        )}
       </div>
 
       {resolvedDefaults?.error && (

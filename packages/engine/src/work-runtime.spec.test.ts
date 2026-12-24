@@ -11,7 +11,7 @@ import {
 import { expect, it } from 'vitest';
 import { projectWorkRuntime } from './work-runtime.js';
 
-it('[WORK-W06] keeps reported zero and leaves missing or previous-turn details absent', () => {
+it('[WORK-W07] [WORK-W06] keeps reported zero and leaves missing or previous-turn details absent', () => {
   const workId = asWorkId('work');
   const nodeId = asNodeId('step');
   const runId = asRunId('run');
@@ -51,6 +51,19 @@ it('[WORK-W06] keeps reported zero and leaves missing or previous-turn details a
   const project = (...turns: TurnRecord[]) =>
     projectWorkRuntime(work, () => ({ ...initialRunState, id: runId, turns })).nodes[nodeId];
 
+  const frozen = {
+    engine: 'codex',
+    target: { kind: 'model', id: 'frozen' },
+    sources: { model: 'node_override' },
+  } as const;
+  expect(project({ ...currentTurn, resolvedModelConfig: frozen })?.runtime?.modelProjection).toEqual({
+    kind: 'recorded',
+    config: frozen,
+  });
+  expect(project({ ...currentTurn, model: 'legacy' })?.runtime?.modelProjection).toEqual({
+    kind: 'unknown',
+    legacyModel: 'legacy',
+  });
   expect(project(otherTurn)).toBe(node);
   expect(project(otherTurn, { ...currentTurn, usage: { source: 'unreported' } })).toBe(node);
   expect(project(otherTurn, currentTurn)).toEqual({

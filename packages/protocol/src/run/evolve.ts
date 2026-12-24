@@ -80,6 +80,7 @@ export function evolveRun(
         status: 'running',
         session: p.session,
         model: p.model,
+        ...(p.resolvedModelConfig ? { resolvedModelConfig: p.resolvedModelConfig } : {}),
         permission: p.permission,
         inputRef: p.inputRef,
         ...(p.images !== undefined ? { images: p.images } : {}),

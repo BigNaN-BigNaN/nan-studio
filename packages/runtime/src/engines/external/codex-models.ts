@@ -18,12 +18,66 @@ interface CatalogResponse {
       readonly model?: unknown;
       readonly displayName?: unknown;
       readonly hidden?: boolean;
+      readonly supportedReasoningEfforts?: readonly { readonly reasoningEffort?: string }[];
+      readonly additionalSpeedTiers?: readonly string[];
+      readonly serviceTiers?: readonly { readonly id: string }[];
+      readonly contextWindow?: number;
+      readonly maxContextWindow?: number;
+      readonly autoCompactTokenLimit?: number;
       readonly isDefault?: boolean;
     }>;
     readonly nextCursor?: unknown;
   };
 }
 
+type ModelEntry = NonNullable<NonNullable<CatalogResponse['result']>['data']>[number];
+export function readCodexModelOption(model: ModelEntry): EngineModelOption | undefined {
+  if (typeof model?.model !== 'string' || !model.model.trim() || model.hidden === true) return undefined;
+  const id = model.model;
+  const label = typeof model.displayName === 'string' ? model.displayName.trim() || id : id;
+  const reasoningEfforts = Array.isArray(model.supportedReasoningEfforts)
+    ? model.supportedReasoningEfforts.flatMap((v) =>
+        typeof v?.reasoningEffort === 'string' ? [v.reasoningEffort] : [],
+      )
+    : [];
+  const fast =
+    (Array.isArray(model.serviceTiers) && model.serviceTiers.some((t) => t?.id === 'priority')) ||
+    (Array.isArray(model.additionalSpeedTiers) && model.additionalSpeedTiers.includes('fast'));
+  const size = model.contextWindow;
+  const max =
+    typeof model.maxContextWindow === 'number' && Number.isSafeInteger(model.maxContextWindow)
+      ? model.maxContextWindow
+      : undefined;
+  const limit =
+    typeof model.autoCompactTokenLimit === 'number' &&
+    Number.isSafeInteger(model.autoCompactTokenLimit) &&
+    model.autoCompactTokenLimit > 0
+      ? model.autoCompactTokenLimit
+      : undefined;
+  const capabilities: import('@nan-studio/protocol').ModelCapabilities = {
+    ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
+    ...(fast ? { fast: { modes: ['on', 'off'] } } : {}),
+    ...(typeof size === 'number' && Number.isSafeInteger(size) && size > 0
+      ? {
+          contextWindow:
+            max && max > size
+              ? { kind: 'configurable', defaultValue: size, max, min: 1 }
+              : { kind: 'readonly', value: size },
+        }
+      : {}),
+    ...(typeof size === 'number' && Number.isSafeInteger(size) && size > 0
+      ? {
+          autoCompact: {
+            supportsAuto: false,
+            min: 1,
+            max: max ?? size,
+            ...(limit ? { defaultValue: limit } : {}),
+          },
+        }
+      : {}),
+  };
+  return { id, label, ...(Object.keys(capabilities).length ? { capabilities } : {}) };
+}
 export function listCodexModels(launch: LaunchSpec): Promise<CodexModelCatalog | null> {
   const options = new Map<string, EngineModelOption>();
   const cursors = new Set<string>();
@@ -38,10 +92,10 @@ export function listCodexModels(launch: LaunchSpec): Promise<CodexModelCatalog |
         return;
       }
       for (const model of result.data) {
-        if (typeof model?.model !== 'string' || !model.model.trim() || model.hidden === true) continue;
-        const id = model.model;
-        const label = typeof model.displayName === 'string' ? model.displayName.trim() || id : id;
-        options.set(id, { id, label });
+        const option = readCodexModelOption(model);
+        if (!option) continue;
+        const id = option.id;
+        options.set(id, option);
         if (model.isDefault === true) defaultModel = id;
       }
       const cursor = result.nextCursor;

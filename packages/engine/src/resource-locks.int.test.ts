@@ -36,6 +36,8 @@ import {
 } from './testing/index.js';
 
 function createLockTestEngine(opts: {
+  readonly missingAgent?: boolean;
+  readonly unavailableBuiltin?: boolean;
   readonly resourceLocksEnabled: boolean;
   readonly isolation?: WorkspaceConfig['isolation'];
   readonly globalLocks?: readonly ResourceLockRule[];
@@ -84,7 +86,7 @@ function createLockTestEngine(opts: {
     requiredLocks: opts.agentRequiredLocks ?? [],
     persona: 'Test',
     personaRef: { sha256: 'x', size: 4, mime: 'text/plain' },
-    layer: 'workspace',
+    layer: opts.unavailableBuiltin ? 'builtin' : 'workspace',
   };
 
   const caps = {
@@ -97,7 +99,7 @@ function createLockTestEngine(opts: {
   };
   const status: EngineStatus = {
     id: 'native',
-    available: true,
+    available: !opts.unavailableBuiltin,
     models: ['fake'],
     capabilities: caps,
   };
@@ -111,27 +113,36 @@ function createLockTestEngine(opts: {
   };
   const engines = new InMemoryEngineRegistry();
   engines.register(driver);
-
+  if (opts.unavailableBuiltin)
+    engines.register({
+      ...driver,
+      id: 'codex',
+      probe: async () => ({ ...status, id: 'codex', available: true }),
+    });
   const compileEnv = {
     getCompileEnv: () => ({
       configGeneration: 1,
       defaultWorkspaceId: wsId,
       agents: {
-        [agentId]: {
-          id: agentId as never,
-          status: 'valid',
-          engine: 'native',
-          model: 'fake',
-          permission: { mode: 'auto' },
-          capabilities: caps,
-          requiredLocks: agent.requiredLocks,
-        },
+        ...(opts.missingAgent
+          ? {}
+          : {
+              [agentId]: {
+                id: agentId as never,
+                status: 'valid',
+                engine: 'native',
+                model: 'fake',
+                permission: { mode: 'auto' },
+                capabilities: caps,
+                requiredLocks: agent.requiredLocks,
+              },
+            }),
       },
       workspaces: { [wsId]: { id: wsId }, [wsId2]: { id: wsId2 } },
       modelAliases: {},
       allowedSysOps: [],
     }),
-    getAgent: (id: string) => (id === agentId ? agent : undefined),
+    getAgent: (id: string) => (id === agentId && !opts.missingAgent ? agent : undefined),
     getWorkspace: (id: string) => (id === wsId ? ws : id === wsId2 ? ws2 : undefined),
     getDefaultWorkspaceId: () => wsId,
     getGlobalResourceLocks: () => globalLocks,
@@ -1134,4 +1145,106 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       return n?.kind === 'lock_acquire' && n.released === true;
     });
   });
+});
+
+it('[WORK-W07] freezes distinct model overrides on two stages for one agent', async () => {
+  const events = new InMemoryEventStore();
+  const ids = new SequentialIds();
+  const first = createLockTestEngine({ resourceLocksEnabled: true, agentRequiredLocks: [], events, ids });
+  const { engine, wsId, agentId } = first;
+  const workId = asWorkId('two-models');
+  const res = await engine.host.dispatch({
+    type: 'work.create',
+    workId,
+    title: 'models',
+    goal: 'test',
+    workspaceId: wsId,
+    source: {
+      kind: 'linear',
+      steps: ['first', 'second'].map((model) => ({
+        kind: 'task',
+        id: asNodeId(model),
+        name: model,
+        executor: {
+          kind: 'agent',
+          agentRef: asAgentRef(agentId),
+          prompt: { template: 'test' },
+          overrides: { modelConfig: { model } },
+        },
+      })),
+    },
+  });
+  expect(res).toMatchObject({ ok: true });
+  const appended = await engine.host.dispatch({
+    type: 'work.stage_append',
+    workId,
+    nodeId: asNodeId('third'),
+    name: 'third',
+    afterNodeId: asNodeId('second'),
+    executor: {
+      kind: 'agent',
+      agentRef: asAgentRef(agentId),
+      prompt: { template: 'test' },
+      overrides: { modelConfig: { model: 'third' } },
+    },
+  });
+  expect(appended).toMatchObject({ ok: true });
+  const calls: TurnRequest[] = [];
+  const restored = createLockTestEngine({
+    resourceLocksEnabled: true,
+    events,
+    ids,
+    missingAgent: true,
+    agentRequiredLocks: [],
+    onTurnStart: async (req) => {
+      calls.push(req);
+      return { kind: 'completed', finalText: 'ok', transcript: { turnId: req.turnId, parts: [] } };
+    },
+  });
+  await restored.engine.host.recoverAll();
+  const rejected = await restored.engine.host.dispatch({
+    type: 'work.stage_append',
+    workId,
+    nodeId: asNodeId('fourth'),
+    name: 'fourth',
+    afterNodeId: asNodeId('third'),
+    executor: {
+      kind: 'agent',
+      agentRef: asAgentRef(agentId),
+      prompt: { template: 'test' },
+      overrides: { modelConfig: { model: 'fourth' } },
+    },
+  });
+  expect(rejected).toMatchObject({ ok: false, error: { code: 'AGENT_UNAVAILABLE' } });
+  const work = restored.engine.host.getWork(workId);
+  expect(work?.definitions.nodeAgents?.['fourth']).toBeUndefined();
+  expect(work?.definitions.agents[agentId]?.model).toBe('fake');
+  expect(await restored.engine.host.dispatch({ type: 'work.start', workId })).toMatchObject({ ok: true });
+  await waitFor(() => calls.length === 3);
+  expect(calls.map((call) => call.model)).toEqual(['first', 'second', 'third']);
+  expect(calls.map((call) => call.resolvedModelConfig?.target)).toEqual(
+    ['first', 'second', 'third'].map((id) => ({ kind: 'model', id })),
+  );
+  expect(work?.definitions.nodeModelConfigs).toMatchObject({
+    first: { target: { kind: 'model', id: 'first' }, sources: { model: 'node_override' } },
+    third: { target: { kind: 'model', id: 'third' } },
+    second: { target: { kind: 'model', id: 'second' } },
+  });
+});
+
+it('[CHAT-A08] rejects the unavailable active builtin engine even with another available driver', async () => {
+  const { engine, agentId, wsId } = createLockTestEngine({
+    resourceLocksEnabled: false,
+    unavailableBuiltin: true,
+  });
+  const runId = asRunId('no-fallback');
+  const result = await engine.host.dispatch({
+    type: 'run.create',
+    runId,
+    workspaceId: wsId,
+    agentId,
+    title: 'test',
+  });
+  expect(result).toMatchObject({ ok: false, error: { code: 'ENGINE_UNAVAILABLE' } });
+  expect(engine.host.getRun(runId)?.config.engine).not.toBe('codex');
 });

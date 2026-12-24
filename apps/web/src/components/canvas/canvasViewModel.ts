@@ -15,6 +15,7 @@ import {
   resolveNodesNonOverlap,
 } from '@nan-studio/protocol';
 import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
+import { describeModel } from '../ModelSelect.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
 
 export interface SelectableCanvasNodeSummary {
@@ -781,6 +782,42 @@ export function reconcilePlanNodePositions(input: {
   return out;
 }
 
+type PreviewRequest = import('@nan-studio/protocol').ModelPreviewRequest;
+export function plannedModelRequest(
+  agentRef: string,
+  engine: PreviewRequest['engine'],
+  opts: { workspaceId?: PreviewRequest['workspaceId']; override?: PreviewRequest['nodeOverride'] },
+) {
+  const request: PreviewRequest = {
+    agentRef,
+    engine,
+    ...(opts.workspaceId ? { workspaceId: opts.workspaceId } : {}),
+    ...(opts.override ? { nodeOverride: opts.override } : {}),
+  };
+  return { key: JSON.stringify(request), request };
+}
+
+export function expectedModelLabel(
+  previews: ReadonlyMap<string, string>,
+  key: string,
+  snapshot?: import('@nan-studio/protocol').ResolvedModelConfig,
+) {
+  return (
+    previews.get(key) ?? (snapshot ? projectionLabel({ kind: 'expected', config: snapshot }) : '预计使用 · —')
+  );
+}
+
+export function projectionLabel(
+  projection?: import('@nan-studio/protocol').ModelProjection,
+  legacy?: string,
+) {
+  if (!projection || projection.kind === 'unknown') {
+    const id = projection?.legacyModel ?? legacy;
+    return id ? `已记录 · ${id}` : '—';
+  }
+  return `${projection.kind === 'expected' ? '预计使用' : '已记录'} · ${describeModel(projection.config)}`;
+}
+
 export interface NodeSecondLineMeta {
   readonly agentAlias: string;
   readonly modelTooltip: string;
@@ -794,7 +831,10 @@ export interface NodeSecondLineMeta {
 export interface BuildNodeSecondLineInput {
   readonly agentNames: readonly (string | undefined)[];
   readonly models: readonly (string | undefined)[];
-  readonly runs: readonly Pick<RunSummary, 'model' | 'usage' | 'timing' | 'activeDurationMs'>[];
+  readonly runs: readonly Pick<
+    RunSummary,
+    'resolvedModelConfig' | 'model' | 'usage' | 'timing' | 'activeDurationMs'
+  >[];
   readonly timing?: ActiveTimingState | undefined;
   readonly activeDurationMs?: number | undefined;
   readonly isTerminal?: boolean;
@@ -849,8 +889,19 @@ export function buildNodeSecondLineMeta(input: BuildNodeSecondLineInput): NodeSe
   const uniqueNames = dedupeStrings(input.agentNames);
   const agentAlias = uniqueNames.length > 0 ? uniqueNames.join(' / ') : '—';
 
-  const uniqueRunModels = dedupeStrings(input.runs.map((r) => r.model));
-  const uniqueModels = uniqueRunModels.length > 0 ? uniqueRunModels : dedupeStrings(input.models);
+  const uniqueModels = input.models.some((m) => m?.startsWith('预计使用') || m?.startsWith('已记录'))
+    ? dedupeStrings(input.models)
+    : input.runs.length
+      ? dedupeStrings(
+          input.runs.map((r) =>
+            r.resolvedModelConfig
+              ? `已记录 · ${describeModel(r.resolvedModelConfig)}`
+              : r.model
+                ? `已记录 · ${r.model}`
+                : undefined,
+          ),
+        )
+      : dedupeStrings(input.models);
   const modelTooltip = uniqueModels.length > 0 ? `模型：${uniqueModels.join(' / ')}` : '模型：—';
 
   const runsWithUsage = input.runs.filter((r) => r.usage && r.usage.turnCount > 0);

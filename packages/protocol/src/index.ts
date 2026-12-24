@@ -2,6 +2,7 @@ export const PROTOCOL_VERSION = { major: 1, minor: 0 } as const;
 
 export * from './channels/types.js';
 export * from './client.js';
+export * from './config/model.js';
 export * from './config/prompt-format.js';
 export * from './config/prompt-tree-helpers.js';
 export * from './config/stage-contract.js';

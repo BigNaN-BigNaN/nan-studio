@@ -496,6 +496,7 @@ export function AgentCenterView() {
       {config && (
         <AgentEditModal
           open={createAgentOpen}
+          onPreviewAsset={(asset) => setAssetModal({ asset, mode: 'preview' })}
           agent={null}
           initialMode="edit"
           allAssets={mergedAssets}
@@ -507,9 +508,10 @@ export function AgentCenterView() {
           {...(activeWsObj?.rootPath ? { workspacePath: activeWsObj.rootPath } : {})}
           {...(activeWsObj ? { workspaceTitle: getWorkspaceDisplayName(activeWsObj) } : {})}
           onClose={() => setCreateAgentOpen(false)}
+          onDirtyChange={setWorkbenchDirty}
           onSaved={(savedId) => {
             setCreateAgentOpen(false);
-            setExternalSelectAgentId(savedId);
+            setExternalSelectAgentId(null);
             flashToast(`已保存智能体 ${savedId}.md`);
           }}
         />

@@ -31,6 +31,7 @@ export interface ProviderProfile {
 }
 
 export interface EngineSettingsEntry {
+  readonly defaultModelConfig?: import('./model.js').ModelConfig;
   readonly defaultModel?: string;
   readonly aliases?: Readonly<Record<string, string>>;
   readonly provider?: string;
@@ -41,6 +42,7 @@ export type AssistMode = 'off' | 'propose' | 'auto';
 export interface AssistantSettings {
   readonly name?: string;
   readonly engine?: EngineId;
+  readonly modelConfig?: import('./model.js').ModelConfig;
   readonly model?: string;
   readonly permission?: PermissionMode;
   readonly persona?: string;
@@ -66,6 +68,7 @@ export interface ResolvedEngineDefaults {
 export interface SettingsConfig {
   readonly schemaVersion: number;
   readonly defaultEngine?: EngineId;
+  readonly defaultModelConfig?: import('./model.js').ModelConfig;
   readonly defaultModel?: string;
   readonly server?: {
     readonly port?: number;
@@ -179,7 +182,10 @@ export interface AgentConfig {
   readonly id: AgentId;
   readonly name: string;
   readonly engine: EngineId;
+  readonly modelConfig?: import('./model.js').ModelConfig;
   readonly model?: string;
+  readonly resolvedModelConfig?: import('./model.js').ResolvedModelConfig;
+  readonly modelProfiles?: import('./model.js').AgentModelProfiles;
   readonly rawModel?: string;
   readonly modelSource?: ModelResolutionSource;
   readonly modelAlias?: string;
@@ -203,6 +209,7 @@ export interface FrozenAgent {
   readonly name?: string;
   readonly layer: ConfigLayer;
   readonly engine: EngineId;
+  readonly resolvedModelConfig?: import('./model.js').ResolvedModelConfig;
   readonly model: string;
   readonly permission: PermissionPolicy;
   readonly timeouts: {

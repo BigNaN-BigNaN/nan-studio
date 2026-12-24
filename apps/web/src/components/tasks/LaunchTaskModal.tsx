@@ -35,7 +35,7 @@ import {
   parseFlowDocumentSafe,
   summarizeFlowDocument,
 } from '../flows/flowGraphLayout.js';
-import { ModelSelect } from '../ModelSelect.js';
+import { ModelConfigField, modelPayload } from '../ModelSelect.js';
 import { TagPickerPopover } from './WorkMetaControls.js';
 
 export type LaunchMode = 'chat' | 'work' | 'plan';
@@ -93,7 +93,8 @@ export function LaunchTaskModal({
   // Chat state
   const [agentId, setAgentId] = useState('researcher');
   const [engine, setEngine] = useState<EngineId | ''>('');
-  const [model, setModel] = useState('');
+  const [invalidModel, setInvalidModel] = useState(false);
+  const [model, setModel] = useState<import('@nan-studio/protocol').ModelConfig>({});
   const [chatFirstPrompt, setChatFirstPrompt] = useState('');
   const [chatImages, setChatImages] = useState<readonly Attachment[]>([]);
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -127,7 +128,7 @@ export function LaunchTaskModal({
     const firstAgent = agents[0]?.id ?? STUDIO_GUIDE_AGENT_ID;
     setAgentId((prev) => (agents.some((a) => a.id === prev) ? prev : firstAgent));
     setEngine('');
-    setModel('');
+    setModel({});
     setChatFirstPrompt('');
     setChatImages([]);
 
@@ -198,6 +199,7 @@ export function LaunchTaskModal({
   const effectiveEngineDefaults = config?.engineDefaults?.[effectiveEngine];
 
   const handleSubmitChat = async () => {
+    if (invalidModel) return;
     if (!workspaceId) {
       setErrorMsg('请先添加一个本地工作区目录。');
       return;
@@ -214,7 +216,7 @@ export function LaunchTaskModal({
         workspaceId: workspaceId as WorkspaceId,
         title: cleanTitle,
         ...(engine ? { engine } : {}),
-        ...(model.trim() ? { model: model.trim() } : {}),
+        ...modelPayload(model),
       });
       if (!res.ok) {
         setErrorMsg(`创建对话失败：${res.error.message}`);
@@ -516,7 +518,7 @@ export function LaunchTaskModal({
                   value={agentId}
                   onChange={(e) => {
                     setAgentId(e.target.value);
-                    setModel('');
+                    setModel({});
                   }}
                 >
                   {agents.length === 0 && (
@@ -536,7 +538,7 @@ export function LaunchTaskModal({
                   value={engine}
                   onChange={(e) => {
                     setEngine(e.target.value as EngineId | '');
-                    setModel('');
+                    setModel({});
                   }}
                 >
                   <option value="">跟随智能体默认</option>
@@ -551,7 +553,9 @@ export function LaunchTaskModal({
 
             <div className="col" style={{ gap: 4 }}>
               <span className="muted">模型（可选覆写）</span>
-              <ModelSelect
+              <ModelConfigField
+                onInvalidChange={setInvalidModel}
+                agentRef={agentId}
                 testId="launch-chat-model-input"
                 {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
                 {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
@@ -725,7 +729,7 @@ export function LaunchTaskModal({
             type="button"
             className="btn-amber-solid"
             data-testid="launch-submit-btn"
-            disabled={submitting || (mode !== 'plan' && !workspaceId)}
+            disabled={submitting || (mode === 'chat' && invalidModel) || (mode !== 'plan' && !workspaceId)}
             onClick={() => {
               if (mode === 'chat') void handleSubmitChat();
               else if (mode === 'work') void handleSubmitWork();

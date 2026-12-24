@@ -1,5 +1,7 @@
 import {
+  modelIdOf,
   type ProposalIntegrityNode,
+  resolveModelConfig,
   validateMaterialDraftProposalSteps,
   validatePlanProposalIntegrity,
   validateTaskFlow,
@@ -54,7 +56,7 @@ import {
   normalizeWorkExecutionSettings,
 } from '../assets/assistant-prompt-assembler.js';
 import type { ConfigSnapshot } from '../config/loader.js';
-import { resolveModelForEngine, snapshotToCompileEnv, VALID_ENGINE_IDS } from '../config/loader.js';
+import { snapshotToCompileEnv, VALID_ENGINE_IDS } from '../config/loader.js';
 
 export interface AssistantPlannerPorts {
   readonly clock: Clock;
@@ -1336,6 +1338,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   async resolveRuntimeConfig(opts?: {
     readonly workspaceId?: WorkspaceId;
     readonly engineOverride?: EngineId;
+    readonly modelConfig?: import('@nan-studio/protocol').ModelConfig;
+    readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
     readonly modelOverride?: string;
     readonly permissionOverride?: PermissionPolicy;
   }): Promise<Result<AssistantRuntimeConfig, StudioError>> {
@@ -1360,22 +1364,29 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
     }
 
-    const explicitModel =
-      opts?.modelOverride?.trim() ||
-      (!opts?.engineOverride || opts.engineOverride === asst?.engine ? asst?.model?.trim() : undefined) ||
-      (!opts?.engineOverride || opts.engineOverride === customOrch?.engine
-        ? customOrch?.rawModel
-        : undefined);
-
-    const modelRes = resolveModelForEngine({
-      engine,
-      ...(explicitModel ? { explicitModel } : {}),
-      settings: snap.settings,
-    });
-    if (!modelRes.ok) {
-      return err(makeError(modelRes.error.code, modelRes.error.message));
-    }
-
+    const catalog = listed.find((st) => st.id === engine)?.catalog;
+    const modelRes = opts?.frozenModelConfig
+      ? ok(opts.frozenModelConfig)
+      : resolveModelConfig({
+          engine,
+          settings: snap.settings,
+          ...(opts?.modelOverride ? { legacyModel: opts.modelOverride } : {}),
+          ...(opts?.modelConfig ? { explicit: opts.modelConfig } : {}),
+          ...(asst && (!asst.engine || asst.engine === engine)
+            ? { assistant: { ...(asst.model ? { model: asst.model } : {}), ...asst.modelConfig } }
+            : {}),
+          ...(customOrch?.engine === engine
+            ? {
+                profile: {
+                  engine,
+                  modelConfig:
+                    customOrch.modelConfig ?? (customOrch.rawModel ? { model: customOrch.rawModel } : {}),
+                },
+              }
+            : {}),
+          ...(catalog ? { catalog } : {}),
+        });
+    if (!modelRes.ok) return modelRes;
     // Assistant (__assistant__) is strictly a read-only coordinator/dispatcher across all entrypoints:
     // it never modifies workspace files or .ns configs directly.
     const permission: PermissionPolicy = { mode: 'read_only' };
@@ -1383,7 +1394,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     return ok({
       name: asst?.name?.trim() || customOrch?.name || '统筹助理',
       engine,
-      model: modelRes.resolved,
+      model: modelIdOf(modelRes.value),
+      resolvedModelConfig: modelRes.value,
       permission,
       timeouts: customOrch?.timeouts ?? snap.settings.timeouts,
       studioAccess: [],
@@ -1529,6 +1541,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             cwd,
             engine: cfg.engine,
             model: cfg.model,
+            ...(cfg.resolvedModelConfig ? { resolvedModelConfig: cfg.resolvedModelConfig } : {}),
             prompt,
             displayPrompt: attempt ? `正在纠正规划（第${attempt}次）` : ctx.prompt,
             systemPrompt,
@@ -1546,6 +1559,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             turnId: this.ports.ids.next('turn'),
             cwd,
             model: cfg.model,
+            ...(cfg.resolvedModelConfig ? { resolvedModelConfig: cfg.resolvedModelConfig } : {}),
             prompt,
             systemPrompt,
             ...(ctx.images && ctx.images.length > 0 ? { images: ctx.images } : {}),

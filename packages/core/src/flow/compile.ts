@@ -14,6 +14,7 @@ import type {
   Result,
 } from '@nan-studio/protocol';
 import { asEdgeId, asNodeId, asWorkspaceId, err, ok } from '@nan-studio/protocol';
+import { isModelConfig } from '../kernel/model.js';
 import {
   computeDominators,
   computeForkScopes,
@@ -99,7 +100,7 @@ function validateExecutorAndAgent(
   if (exec.overrides) {
     const rawOverrides = exec.overrides as Record<string, unknown>;
     for (const k of Object.keys(rawOverrides)) {
-      if (k !== 'model' && k !== 'permission' && k !== 'timeouts') {
+      if (k !== 'modelConfig' && k !== 'model' && k !== 'permission' && k !== 'timeouts') {
         diags.push(
           diag('error', 'OVERRIDE_NOT_ALLOWED', `Node override "${k}" is not allowed`, {
             nodeId: node.id,
@@ -107,20 +108,29 @@ function validateExecutorAndAgent(
         );
       }
     }
-    if (exec.overrides.model?.startsWith('alias:')) {
+    const overrideModel = exec.overrides.modelConfig?.model ?? exec.overrides.model;
+    if (exec.overrides.modelConfig !== undefined && !isModelConfig(exec.overrides.modelConfig))
+      diags.push(diag('error', 'MODEL_PARAMETER_UNSUPPORTED', '模型参数格式错误', { nodeId: node.id }));
+    if (
+      exec.overrides.model &&
+      exec.overrides.modelConfig?.model &&
+      exec.overrides.model !== exec.overrides.modelConfig.model
+    )
+      diags.push(diag('error', 'CONFIG_CONFLICT', '模型覆盖冲突', { nodeId: node.id }));
+    if (overrideModel?.startsWith('alias:')) {
       diags.push(
         diag(
           'error',
           'CONFIG_LEGACY_FORMAT',
-          `Model override "${exec.overrides.model}" uses legacy "alias:" syntax; use "@name"`,
+          `Model override "${overrideModel}" uses legacy "alias:" syntax; use "@name"`,
           { nodeId: node.id },
         ),
       );
-    } else if (exec.overrides.model?.startsWith('@') && agent.engine) {
-      const alias = exec.overrides.model.slice(1).trim();
+    } else if (overrideModel?.startsWith('@') && agent.engine) {
+      const alias = overrideModel.slice(1).trim();
       if (!alias) {
         diags.push(
-          diag('error', 'MODEL_ALIAS_INVALID', `Model alias "${exec.overrides.model}" is invalid`, {
+          diag('error', 'MODEL_ALIAS_INVALID', `Model alias "${overrideModel}" is invalid`, {
             nodeId: node.id,
           }),
         );
@@ -128,7 +138,7 @@ function validateExecutorAndAgent(
         const resolved = env.modelAliases?.[agent.engine]?.[alias];
         if (!resolved) {
           diags.push(
-            diag('error', 'MODEL_ALIAS_NOT_FOUND', `Model alias "${exec.overrides.model}" not found`, {
+            diag('error', 'MODEL_ALIAS_NOT_FOUND', `Model alias "${overrideModel}" not found`, {
               nodeId: node.id,
             }),
           );
@@ -137,7 +147,7 @@ function validateExecutorAndAgent(
             diag(
               'error',
               'MODEL_ALIAS_INVALID',
-              `Model alias "${exec.overrides.model}" target "${resolved}" cannot be another @alias`,
+              `Model alias "${overrideModel}" target "${resolved}" cannot be another @alias`,
               { nodeId: node.id },
             ),
           );
@@ -146,7 +156,7 @@ function validateExecutorAndAgent(
             diag(
               'error',
               'CONFIG_LEGACY_FORMAT',
-              `Model alias "${exec.overrides.model}" target "${resolved}" uses legacy "alias:" syntax`,
+              `Model alias "${overrideModel}" target "${resolved}" uses legacy "alias:" syntax`,
               { nodeId: node.id },
             ),
           );

@@ -190,7 +190,7 @@ export async function workspaceMcp(
         } else {
           const out = await runMcp(bin, ws, ['list-tools', id]);
           row.tools = cursorToolNames(out);
-          if (row.tools.length || out.includes('Tools for ' + id + ' (0)')) row.connection = '已连接';
+          if (row.tools.length || out.includes(`Tools for ${id} (0)`)) row.connection = '已连接';
         }
       } else if (action === 'check' && codex) {
         try {

@@ -355,7 +355,18 @@ export function evolveWork(
           ? {
               definitions: {
                 ...state.definitions,
-                agents: { ...state.definitions.agents, [p.agent.id]: p.agent },
+                nodeAgents: { ...state.definitions.nodeAgents, [p.node.id]: p.agent },
+                ...(p.agent.resolvedModelConfig
+                  ? {
+                      nodeModelConfigs: {
+                        ...state.definitions.nodeModelConfigs,
+                        [p.node.id]: p.agent.resolvedModelConfig,
+                      },
+                    }
+                  : {}),
+                agents: Object.hasOwn(state.definitions.agents, p.agent.id)
+                  ? state.definitions.agents
+                  : { ...state.definitions.agents, [p.agent.id]: p.agent },
               },
             }
           : {}),

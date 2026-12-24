@@ -29,6 +29,7 @@ import type {
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
+  ASSISTANT_AGENT_ID,
   asAgentId,
   asLeaseId,
   asLockBucketId,
@@ -70,6 +71,7 @@ import {
 } from '@nan-studio/runtime';
 import type { AuthManager, AuthSubject } from './auth.js';
 import { type HubFederationService, httpStatusFromResult, readLocalTranscript } from './federation/index.js';
+import { modelPreviewSchema } from './schema/index.js';
 import { checkSelfUpdate, compareSemverVersions, triggerSelfUpdate } from './self-update.js';
 
 export { compareSemverVersions };
@@ -756,6 +758,9 @@ export class StudioHttpServer {
         ...(parsed.data.agentId ? { agentId: asAgentId(parsed.data.agentId) } : {}),
         ...(parsed.data.engine ? { engine: parsed.data.engine } : {}),
         ...(parsed.data.model ? { model: parsed.data.model } : {}),
+        ...(parsed.data.modelConfig
+          ? { modelConfig: parsed.data.modelConfig as import('@nan-studio/protocol').ModelConfig }
+          : {}),
         ...(parsed.data.prompt ? { prompt: parsed.data.prompt } : {}),
         ...(parsed.data.autoContinue !== undefined ? { autoContinue: parsed.data.autoContinue } : {}),
       });
@@ -1331,6 +1336,8 @@ export class StudioHttpServer {
         sendError(res, 404, makeError('WORKSPACE_NOT_FOUND', '找不到画布所属工作区'));
         return;
       }
+      const scope = this.deps.configManager.getSnapshot(workspaceId);
+      await this.deps.engines.prepareModelCatalogs({ settings: scope.settings, agents: scope.agents });
       sendJson(res, 200, this.toPublicConfigSnapshot(workspaceId));
       return;
     }
@@ -1439,6 +1446,12 @@ export class StudioHttpServer {
             }
           }
         }
+        if (kind === 'agents' || kind === 'settings')
+          await this.deps.engines.prepareModelCatalogs({
+            settings: this.deps.configManager.getSnapshot().settings,
+            kind,
+            content: parsed.data.content,
+          });
         const putRes = this.deps.configManager.putConfig({
           kind,
           id,
@@ -1908,6 +1921,36 @@ export class StudioHttpServer {
       return;
     }
 
+    if (method === 'POST' && path === '/api/engines/model-preview') {
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const parsed = modelPreviewSchema.safeParse(body);
+      if (!parsed.success) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '模型预览请求格式错误'));
+        return;
+      }
+      const { workspaceId, agentRef } = parsed.data;
+      const ws = workspaceId ? asWorkspaceId(workspaceId) : undefined;
+      const snap = this.deps.configManager.getSnapshot(ws);
+      if (ws && !snap.workspacesById.has(ws)) {
+        sendError(res, 400, makeError('WORKSPACE_NOT_FOUND', '工作区不存在'));
+        return;
+      }
+      const agent = agentRef ? snap.agentsById.get(asAgentId(agentRef))?.config : undefined;
+      if (agentRef && agentRef !== ASSISTANT_AGENT_ID && !agent) {
+        sendError(res, 400, makeError('AGENT_UNAVAILABLE', '智能体配置不可用'));
+        return;
+      }
+      sendResult(
+        res,
+        await this.deps.engines.previewModelConfig({
+          request: parsed.data as import('@nan-studio/protocol').ModelPreviewRequest,
+          settings: snap.settings,
+          ...(agent ? { agent } : {}),
+        }),
+      );
+      return;
+    }
     const engModelsMatch = /^\/api\/engines\/([^/]+)\/models$/.exec(path);
     if (method === 'GET' && engModelsMatch) {
       const eng = decodeURIComponent(engModelsMatch[1]!) as EngineId;
@@ -2654,7 +2697,7 @@ export class StudioHttpServer {
       ...(a.overridesLayers ? { overridesLayers: a.overridesLayers } : {}),
       status: a.status,
       etag: a.etag,
-      ...(a.config ? { config: a.config } : {}),
+      ...(a.config ? { config: this.deps.engines.projectAgentModel(a.config, snap.settings) } : {}),
       ...(a.rawMarkdown ? { rawMarkdown: a.rawMarkdown } : {}),
       diagnostics: a.diagnostics,
     });

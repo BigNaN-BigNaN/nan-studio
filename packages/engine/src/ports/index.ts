@@ -89,6 +89,7 @@ export interface StreamSink {
 }
 
 export interface RunNodeRequest {
+  readonly frozenAgent?: import('@nan-studio/protocol').FrozenAgent;
   readonly workspaceId?: WorkspaceId;
   readonly workId: WorkId;
   readonly nodeId: NodeId;
@@ -111,6 +112,7 @@ export interface TurnRequest {
   readonly runId: RunId;
   readonly turnId: TurnId;
   readonly cwd: string;
+  readonly resolvedModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
   readonly model: string;
   readonly prompt: string;
   readonly systemPrompt?: string;
@@ -191,6 +193,7 @@ export interface CompileEnvReader {
   getWorkspace(workspaceId: WorkspaceId): WorkspaceConfig | undefined;
   getDefaultWorkspaceId(): WorkspaceId | undefined;
   getGlobalResourceLocks?(): readonly ResourceLockRule[];
+  getModelSettings?(workspaceId?: WorkspaceId): import('@nan-studio/protocol').SettingsConfig;
   resolveModel?(engine: EngineId, explicitModel?: string): Result<string, StudioError>;
 }
 
@@ -313,6 +316,7 @@ export interface WorkspaceOps {
 export interface AssistantFormalTurnSpec {
   readonly cwd: string;
   readonly engine: EngineId;
+  readonly resolvedModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
   readonly model: string;
   readonly prompt: string;
   readonly displayPrompt?: string;
@@ -466,6 +470,7 @@ export interface PlanCanvasSidecarPort {
 export interface AssistantRuntimeConfig {
   readonly name: string;
   readonly engine: EngineId;
+  readonly resolvedModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
   readonly model: string;
   readonly permission: PermissionPolicy;
   readonly timeouts: { readonly idleSec: number; readonly hardSec: number | null };
@@ -478,6 +483,8 @@ export interface AssistantPlanner {
   resolveRuntimeConfig?(opts?: {
     readonly workspaceId?: WorkspaceId;
     readonly engineOverride?: EngineId;
+    readonly modelConfig?: import('@nan-studio/protocol').ModelConfig;
+    readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
     readonly modelOverride?: string;
     readonly permissionOverride?: PermissionPolicy;
   }): Promise<Result<AssistantRuntimeConfig, StudioError>>;

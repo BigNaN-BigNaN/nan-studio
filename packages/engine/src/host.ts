@@ -21,15 +21,18 @@ import type {
   WorkSignal,
 } from '@nan-studio/core';
 import {
+  activeModelProfile,
   canonicalMaterialConfirmDigestInput,
   compile,
   detectLockWaitCycle,
   initialLockSnapshot,
   leaseDecider,
   lockSchedulerDecider,
+  modelIdOf,
   ownerKeyOf,
   planDecider,
   resolveAssistantChatSelection,
+  resolveModelConfig,
   runDecider,
   sortLockSpecsDeterministically,
   validateResolveMaterialDraftCommand,
@@ -73,6 +76,7 @@ import type {
   LockParticipantView,
   LockSnapshot,
   LogRef,
+  ModelConfig,
   NodeId,
   PermissionPolicy,
   PlanCommand,
@@ -86,6 +90,7 @@ import type {
   PlanSummary,
   ProposalValidationIssue,
   RequestId,
+  ResolvedModelConfig,
   ResolvedResourceLockSpec,
   Result,
   RunConfig,
@@ -1251,44 +1256,29 @@ export class AggregateHost {
     if (!agRes.ok) return agRes;
     const ag = agRes.value;
 
-    let engine: EngineId = cmd.engine ?? ag.engine;
-    let driver = this.ports.engines.get(engine);
+    const engine: EngineId = cmd.engine ?? ag.engine;
+    const driver = this.ports.engines.get(engine);
     if (!driver) {
       return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
     }
-    let status = await driver.probe();
-    if (!cmd.engine && ag.layer === 'builtin' && status && !status.available) {
-      const listed = await this.ports.engines.list(false).catch(() => []);
-      const firstAvail = listed.find(
-        (e) => e.available && e.capabilities.permissionModes.includes('auto') && this.ports.engines.get(e.id),
-      );
-      if (firstAvail) {
-        const fallbackDriver = this.ports.engines.get(firstAvail.id);
-        if (fallbackDriver) {
-          engine = firstAvail.id;
-          driver = fallbackDriver;
-          status = await fallbackDriver.probe();
-        }
-      }
-    }
+    const status = await driver.probe();
+    if (status && !status.available)
+      return err(makeError('ENGINE_UNAVAILABLE', '所选引擎不可用', { engine }));
     const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
     if (!caps.permissionModes.includes('auto')) {
       return err(makeError('PERMISSION_UNSUPPORTED', `引擎 "${engine}" 不支持解冲突所需的 auto 权限模式`));
     }
 
-    const explicitForTarget = cmd.model?.trim()
-      ? cmd.model.trim()
-      : engine === ag.engine
-        ? ag.rawModel
-        : undefined;
-    let resolvedModel: string;
-    if (this.ports.compileEnv.resolveModel) {
-      const res = this.ports.compileEnv.resolveModel(engine, explicitForTarget);
-      if (!res.ok) return err(res.error);
-      resolvedModel = res.value;
-    } else {
-      resolvedModel = explicitForTarget ?? (engine === ag.engine ? ag.model : undefined) ?? 'default';
-    }
+    const resolution = await this.resolveAgentModel({
+      agent: ag,
+      engine,
+      workspaceId: state.workspaceId,
+      ...(status?.catalog ? { catalog: status.catalog } : {}),
+      ...(cmd.model?.trim() ? { legacyModel: cmd.model.trim() } : {}),
+      ...(cmd.modelConfig !== undefined ? { explicit: cmd.modelConfig } : {}),
+    });
+    if (!resolution.ok) return resolution;
+    const resolvedModel = modelIdOf(resolution.value);
 
     const fallbackFiles = state.landing?.conflictFiles ?? [];
     const conflictFiles = this.ports.leaseConflictResolver
@@ -1336,6 +1326,7 @@ export class AggregateHost {
       workspaceId: state.workspaceId,
       leaseId: state.id,
       model: resolvedModel,
+      resolvedModelConfig: resolution.value,
       permission: { mode: 'auto' },
     };
     const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
@@ -1343,6 +1334,7 @@ export class AggregateHost {
       cwd: effectiveCwd,
       engine,
       model: resolvedModel,
+      resolvedModelConfig: resolution.value,
       prompt: built.value.prompt,
       ...(built.value.systemPrompt ? { systemPrompt: built.value.systemPrompt } : {}),
       permission: { mode: 'auto' },
@@ -1378,32 +1370,62 @@ export class AggregateHost {
     if (p) await p;
   }
 
-  private freezeAgentConfig(
+  private async resolveAgentModel(opts: {
+    agent: Pick<AgentConfig, 'engine' | 'modelProfiles' | 'modelConfig' | 'rawModel' | 'model'>;
+    engine: AgentConfig['engine'];
+    workspaceId?: WorkspaceId;
+    explicit?: ModelConfig;
+    legacyModel?: string;
+    nodeOverride?: ModelConfig;
+    catalog?: import('@nan-studio/protocol').ModelCatalog;
+  }) {
+    const { agent, engine, workspaceId, catalog, ...overrides } = opts;
+    const settings = this.ports.compileEnv.getModelSettings?.(workspaceId);
+    const profile = agent.modelProfiles && activeModelProfile(agent.modelProfiles);
+    const model = agent.rawModel ?? (!settings ? agent.model : undefined);
+    const input = {
+      engine,
+      ...overrides,
+      ...(settings ? { settings } : {}),
+      profile: profile ?? {
+        engine: agent.engine,
+        modelConfig: agent.modelConfig ?? (model ? { model } : {}),
+      },
+    };
+    const result = resolveModelConfig({ ...input, ...(catalog ? { catalog } : {}) });
+    if (!result.ok && !catalog && result.error.code === 'MODEL_CATALOG_UNAVAILABLE') {
+      const status = await this.ports.engines.get(engine)?.probe();
+      if (status?.catalog) return resolveModelConfig({ ...input, catalog: status.catalog });
+    }
+    return result;
+  }
+
+  private async freezeAgentConfig(
     ag: AgentConfig,
+    workspaceId: WorkspaceId | undefined,
     overrides?: {
+      readonly modelConfig?: ModelConfig;
       readonly model?: string;
       readonly permission?: PermissionPolicy;
       readonly timeouts?: { readonly idleSec?: number; readonly hardSec?: number | null };
     },
-  ): Result<FrozenAgent, StudioError> {
-    let resolvedNodeModel: string | undefined;
-    if (overrides?.model) {
-      const modRes = this.ports.compileEnv.resolveModel?.(ag.engine, overrides.model);
-      if (modRes) {
-        if (!modRes.ok) {
-          return err(modRes.error);
-        }
-        resolvedNodeModel = modRes.value;
-      } else {
-        resolvedNodeModel = overrides.model;
-      }
-    }
+  ): Promise<Result<FrozenAgent, StudioError>> {
+    if (overrides?.model && overrides.modelConfig?.model && overrides.model !== overrides.modelConfig.model)
+      return err(makeError('CONFIG_CONFLICT', '节点模型配置不一致'));
+    const result = await this.resolveAgentModel({
+      agent: ag,
+      engine: ag.engine,
+      ...(workspaceId ? { workspaceId } : {}),
+      nodeOverride: { ...overrides?.modelConfig, ...(overrides?.model ? { model: overrides.model } : {}) },
+    });
+    if (!result.ok) return result;
     return ok({
       id: ag.id,
       name: ag.name,
       layer: ag.layer,
       engine: ag.engine,
-      model: resolvedNodeModel ?? ag.model ?? 'default',
+      model: modelIdOf(result.value),
+      resolvedModelConfig: result.value,
       permission: overrides?.permission ?? ag.permission,
       timeouts: {
         idleSec: overrides?.timeouts?.idleSec ?? ag.timeouts.idleSec,
@@ -1460,34 +1482,13 @@ export class AggregateHost {
       }
       const ag = this.ports.compileEnv.getAgent(executor.agentRef, wsId);
       if (ag) {
-        const frozenRes = this.freezeAgentConfig(ag, executor.overrides);
+        const frozenRes = await this.freezeAgentConfig(ag, wsId, executor.overrides);
         if (!frozenRes.ok) return frozenRes;
         frozenAgent = frozenRes.value;
-      } else if (envAgent?.status === 'valid') {
-        const engine = envAgent.engine ?? 'codex';
-        let model = executor.overrides?.model ?? envAgent.model ?? 'default';
-        if (executor.overrides?.model) {
-          const modRes = this.ports.compileEnv.resolveModel?.(engine, executor.overrides.model);
-          if (modRes) {
-            if (!modRes.ok) return modRes;
-            model = modRes.value;
-          }
-        }
-        frozenAgent = {
-          id: asAgentId(executor.agentRef),
-          layer: 'workspace',
-          engine,
-          model,
-          permission: executor.overrides?.permission ?? envAgent.permission ?? { mode: 'read_only' },
-          timeouts: {
-            idleSec: executor.overrides?.timeouts?.idleSec ?? 1800,
-            hardSec: executor.overrides?.timeouts?.hardSec ?? null,
-          },
-          personaRef: { sha256: '', size: 0, mime: 'text/plain' },
-          studioAccess: [],
-        };
       } else if (state.definitions.agents[executor.agentRef]) {
-        frozenAgent = state.definitions.agents[executor.agentRef];
+        return err(
+          makeError('AGENT_UNAVAILABLE', '追加阶段需要可用的智能体定义', { agentRef: executor.agentRef }),
+        );
       } else {
         return err(makeError('AGENT_NOT_FOUND', `未找到智能体 "${executor.agentRef}"`));
       }
@@ -1586,6 +1587,8 @@ export class AggregateHost {
         serial: wsCfg?.isolation === 'serial',
       };
     }
+    const nodeAgents: Record<string, FrozenAgent> = {};
+    const nodeModelConfigs: Record<string, ResolvedModelConfig> = {};
     for (const n of compiled.value.nodes) {
       if (n.workspace && !workspaces[n.workspace]) {
         const wsCfg = this.ports.compileEnv.getWorkspace(n.workspace);
@@ -1598,9 +1601,26 @@ export class AggregateHost {
       if (n.executor?.kind === 'agent') {
         const ag = this.ports.compileEnv.getAgent(n.executor.agentRef, n.workspace ?? resolvedWsId);
         if (ag) {
-          const frozenRes = this.freezeAgentConfig(ag, n.executor.overrides);
+          const frozenRes = await this.freezeAgentConfig(
+            ag,
+            n.workspace ?? resolvedWsId,
+            n.executor.overrides,
+          );
           if (!frozenRes.ok) return frozenRes;
-          agents[ag.id] = frozenRes.value;
+          // The agent index is only a legacy fallback. Keep node overrides out of it.
+          if (!Object.hasOwn(agents, ag.id)) {
+            const { resolvedModelConfig: ignored, ...base } = frozenRes.value;
+            agents[ag.id] = {
+              ...base,
+              model: ag.model ?? 'default',
+              permission: ag.permission,
+              timeouts: ag.timeouts,
+              ...(ag.resolvedModelConfig ? { resolvedModelConfig: ag.resolvedModelConfig } : {}),
+            };
+          }
+          nodeAgents[n.id] = frozenRes.value;
+          if (frozenRes.value.resolvedModelConfig)
+            nodeModelConfigs[n.id] = frozenRes.value.resolvedModelConfig;
         }
       }
     }
@@ -1618,6 +1638,8 @@ export class AggregateHost {
     const definitions: WorkDefinitions = {
       configGeneration: env.configGeneration,
       agents,
+      nodeAgents,
+      nodeModelConfigs,
     };
 
     const parentPlanId = cmd.workId ? this.findPlanIdForWork(cmd.workId) : undefined;
@@ -1733,6 +1755,7 @@ export class AggregateHost {
       const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
         workspaceId: cmd.workspaceId,
         ...(cmd.engine ? { engineOverride: cmd.engine } : {}),
+        ...(cmd.modelConfig ? { modelConfig: cmd.modelConfig } : {}),
         ...(cmd.model?.trim() ? { modelOverride: cmd.model.trim() } : {}),
       });
       if (!cfgRes.ok) return cfgRes;
@@ -1742,6 +1765,8 @@ export class AggregateHost {
         return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${cfg.engine}"`));
       }
       const status = await driver.probe();
+      if (!status.available)
+        return err(makeError('ENGINE_UNAVAILABLE', '助理主用引擎不可用', { engine: cfg.engine }));
       const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
       return ok({
         ...cmd,
@@ -1752,6 +1777,7 @@ export class AggregateHost {
           systemPrompt: { sha256: 'assistant-tree', size: 0, mime: 'text/markdown' },
           workspaceId: cmd.workspaceId,
           ...(cmd.leaseId !== undefined ? { leaseId: cmd.leaseId } : {}),
+          ...(cfg.resolvedModelConfig ? { resolvedModelConfig: cfg.resolvedModelConfig } : {}),
           model: cfg.model,
           permission: { mode: 'read_only' },
         },
@@ -1771,24 +1797,14 @@ export class AggregateHost {
       }
       return err(makeError('AGENT_NOT_FOUND', `未找到智能体 "${cmd.agentId}"`));
     }
-    let engine = cmd.engine ?? ag.engine;
-    let driver = this.ports.engines.get(engine);
+    const engine = cmd.engine ?? ag.engine;
+    const driver = this.ports.engines.get(engine);
     if (!driver) {
       return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
     }
-    let status = await driver.probe();
-    if (!cmd.engine && ag.layer === 'builtin' && status && !status.available) {
-      const listed = await this.ports.engines.list(false).catch(() => []);
-      const firstAvail = listed.find((e) => e.available && this.ports.engines.get(e.id));
-      if (firstAvail) {
-        const fallbackDriver = this.ports.engines.get(firstAvail.id);
-        if (fallbackDriver) {
-          engine = firstAvail.id;
-          driver = fallbackDriver;
-          status = await fallbackDriver.probe();
-        }
-      }
-    }
+    const status = await driver.probe();
+    if (status && !status.available)
+      return err(makeError('ENGINE_UNAVAILABLE', '所选引擎不可用', { engine }));
     const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
     let permission: PermissionPolicy = cmd.permission ?? ag.permission;
     if (cmd.permission && !caps.permissionModes.includes(cmd.permission.mode)) {
@@ -1799,21 +1815,16 @@ export class AggregateHost {
     if (!cmd.permission && !caps.permissionModes.includes(permission.mode)) {
       permission = { mode: 'read_only' };
     }
-    const explicitForTarget = cmd.model?.trim()
-      ? cmd.model.trim()
-      : engine === ag.engine
-        ? ag.rawModel
-        : undefined;
-    let resolvedModel: string;
-    if (this.ports.compileEnv.resolveModel) {
-      const res = this.ports.compileEnv.resolveModel(engine, explicitForTarget);
-      if (!res.ok) {
-        return err(res.error);
-      }
-      resolvedModel = res.value;
-    } else {
-      resolvedModel = explicitForTarget ?? (engine === ag.engine ? ag.model : undefined) ?? 'default';
-    }
+    const resolution = await this.resolveAgentModel({
+      agent: ag,
+      engine,
+      workspaceId: cmd.workspaceId,
+      ...(status?.catalog ? { catalog: status.catalog } : {}),
+      ...(cmd.model?.trim() ? { legacyModel: cmd.model.trim() } : {}),
+      ...(cmd.modelConfig !== undefined ? { explicit: cmd.modelConfig } : {}),
+    });
+    if (!resolution.ok) return resolution;
+    const resolvedModel = modelIdOf(resolution.value);
     return ok({
       ...cmd,
       openConfig: {
@@ -1824,6 +1835,7 @@ export class AggregateHost {
         workspaceId: cmd.workspaceId,
         ...(cmd.leaseId !== undefined ? { leaseId: cmd.leaseId } : {}),
         model: resolvedModel,
+        resolvedModelConfig: resolution.value,
         permission,
       },
     });
@@ -1844,7 +1856,11 @@ export class AggregateHost {
       const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
         ...(wsId ? { workspaceId: wsId } : {}),
         engineOverride: state.config.engine,
-        ...(state.config.model ? { modelOverride: state.config.model } : {}),
+        ...(state.config.resolvedModelConfig
+          ? { frozenModelConfig: state.config.resolvedModelConfig }
+          : state.config.model
+            ? { modelOverride: state.config.model }
+            : {}),
       });
       if (!cfgRes.ok) return cfgRes;
       const cfg = cfgRes.value;
@@ -1859,6 +1875,9 @@ export class AggregateHost {
         agentId: ASSISTANT_AGENT_ID,
         cwd: state.config.cwd,
         engine: state.config.engine,
+        ...(state.config.resolvedModelConfig
+          ? { resolvedModelConfig: state.config.resolvedModelConfig }
+          : {}),
         model: state.config.model ?? cfg.model,
         prompt: cmd.text,
         ...(preview.systemPrompt ? { systemPrompt: preview.systemPrompt } : {}),
@@ -1875,6 +1894,7 @@ export class AggregateHost {
       return ok({
         ...cmd,
         inputRef,
+        ...(driveSpec.resolvedModelConfig ? { resolvedModelConfig: driveSpec.resolvedModelConfig } : {}),
         model: driveSpec.model,
         permission: driveSpec.permission,
         drive: driveSpec,
@@ -1897,7 +1917,8 @@ export class AggregateHost {
         workWorkspaceId = targetNodeDef?.workspace ?? workState.workspaceId;
         if (targetNodeDef?.executor?.kind === 'agent') {
           agentId = targetNodeDef.executor.agentRef;
-          workFrozenAgent = workState.definitions.agents[agentId];
+          workFrozenAgent =
+            workState.definitions.nodeAgents?.[targetNodeId] ?? workState.definitions.agents[agentId];
         }
         if (activeWorkNodeState) {
           workTurnOrigin = {
@@ -1938,6 +1959,7 @@ export class AggregateHost {
     const driveSpec: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
       ...(agentId ? { agentId: asAgentId(agentId) } : {}),
       cwd: state.config.cwd,
+      ...(state.config.resolvedModelConfig ? { resolvedModelConfig: state.config.resolvedModelConfig } : {}),
       engine: state.config.engine,
       model: resolvedModel,
       prompt: cmd.text,
@@ -1958,6 +1980,7 @@ export class AggregateHost {
     return ok({
       ...cmd,
       inputRef,
+      ...(driveSpec.resolvedModelConfig ? { resolvedModelConfig: driveSpec.resolvedModelConfig } : {}),
       model: driveSpec.model,
       permission: driveSpec.permission,
       ...(workTurnOrigin ? { turnOrigin: workTurnOrigin } : {}),
@@ -1978,6 +2001,7 @@ export class AggregateHost {
           (wsId ? workState?.workspaces[wsId]?.cwd : undefined) ??
           (workState ? Object.values(workState.workspaces)[0]?.cwd : undefined);
         try {
+          const frozenAgent = workState?.definitions.nodeAgents?.[eff.nodeId];
           const outcome = await this.ports.nodeRunner.execute(
             {
               workId: eff.workId,
@@ -1985,6 +2009,7 @@ export class AggregateHost {
               turnId: eff.turnId,
               attempt: eff.attempt,
               input: eff.input,
+              ...(frozenAgent ? { frozenAgent } : {}),
               ...(cwd ? { cwd } : {}),
               ...(wsId ? { workspaceId: wsId } : {}),
             },
@@ -2045,7 +2070,8 @@ export class AggregateHost {
         const wsId =
           workState?.plan.nodes.find((n) => n.id === eff.nodeId)?.workspace ?? workState?.workspaceId;
         const ag = this.ports.compileEnv.getAgent(eff.agentRef, wsId);
-        const frozen = workState?.definitions.agents[eff.agentRef];
+        const frozen =
+          workState?.definitions.nodeAgents?.[eff.nodeId] ?? workState?.definitions.agents[eff.agentRef];
         const targetEngine = frozen?.engine ?? ag?.engine;
         const driver = targetEngine ? this.ports.engines.get(targetEngine) : undefined;
         const status = driver ? await driver.probe() : undefined;
@@ -2080,6 +2106,7 @@ export class AggregateHost {
           agentId: asAgentId(eff.agentRef),
           cwd,
           engine: frozen?.engine ?? ag?.engine ?? 'codex',
+          ...(frozen?.resolvedModelConfig ? { resolvedModelConfig: frozen.resolvedModelConfig } : {}),
           model,
           prompt: assembled.prompt,
           ...(assembled.systemPrompt ? { systemPrompt: assembled.systemPrompt } : {}),
@@ -2106,6 +2133,8 @@ export class AggregateHost {
           runOrigin: { kind: 'work', workId: eff.workId, nodeId: eff.nodeId },
           open: {
             engine: drive.engine,
+            model,
+            ...(frozen?.resolvedModelConfig ? { resolvedModelConfig: frozen.resolvedModelConfig } : {}),
             cwd,
             capabilities: caps,
             ...(frozen?.personaRef ? { systemPrompt: frozen.personaRef } : {}),
@@ -2617,6 +2646,7 @@ export class AggregateHost {
                   runId: eff.runId,
                   turnId: eff.turnId,
                   cwd: spec.cwd,
+                  ...(spec.resolvedModelConfig ? { resolvedModelConfig: spec.resolvedModelConfig } : {}),
                   model: spec.model,
                   prompt: spec.prompt,
                   ...(spec.systemPrompt ? { systemPrompt: spec.systemPrompt } : {}),
@@ -4873,6 +4903,7 @@ export class AggregateHost {
     const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
       cwd: spec.cwd,
       engine: spec.engine,
+      ...(spec.resolvedModelConfig ? { resolvedModelConfig: spec.resolvedModelConfig } : {}),
       model: spec.model,
       prompt: spec.prompt,
       ...(spec.systemPrompt ? { systemPrompt: spec.systemPrompt } : {}),
@@ -4896,9 +4927,12 @@ export class AggregateHost {
       runOrigin: origin,
       open: {
         engine: spec.engine,
+        model: spec.model,
+        ...(spec.resolvedModelConfig ? { resolvedModelConfig: spec.resolvedModelConfig } : {}),
         cwd: spec.cwd,
         capabilities: caps,
       },
+      ...(spec.resolvedModelConfig ? { resolvedModelConfig: spec.resolvedModelConfig } : {}),
       model: spec.model,
       permission: spec.permission,
       inputRef,
@@ -7213,6 +7247,7 @@ export class AggregateHost {
       ...(planLink.planNodeId !== undefined ? { planNodeId: planLink.planNodeId } : {}),
       status: rs.status,
       engine: rs.config.engine,
+      ...(rs.config.resolvedModelConfig ? { resolvedModelConfig: rs.config.resolvedModelConfig } : {}),
       ...(rs.config.model !== undefined ? { model: rs.config.model } : {}),
       turnCount: rs.turns.length,
       lastSeq: rs.lastSeq,

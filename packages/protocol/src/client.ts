@@ -100,6 +100,7 @@ export interface DispatchAck {
 export interface ResolveLeaseConflictInput {
   readonly agentId?: AgentId;
   readonly engine?: EngineId;
+  readonly modelConfig?: import('./config/model.js').ModelConfig;
   readonly model?: string;
   readonly prompt?: string;
   readonly autoContinue?: boolean;
@@ -424,6 +425,9 @@ export interface ExtendedStudioClient extends StudioClient {
   }): Promise<CommandResult<{ readonly importedCount: number }>>;
   previewAssistantPrompt?(req: AssistantPromptPreviewRequest): Promise<CommandResult<AssistantPromptPreview>>;
   listEngines(probe?: boolean): Promise<CommandResult<readonly EngineStatus[]>>;
+  previewModelConfig?(
+    request: import('./config/model.js').ModelPreviewRequest,
+  ): Promise<CommandResult<import('./config/model.js').ResolvedModelConfig>>;
   getEngineModels?(engine: EngineId, refresh?: boolean): Promise<CommandResult<EngineModelsResult>>;
   getEngineAuth?(engine: ExternalCliEngineId, refresh?: boolean): Promise<CommandResult<EngineAuthStatus>>;
   startEngineToolJob?(engine: ExternalCliEngineId, action: CliToolAction): Promise<CommandResult<CliJob>>;

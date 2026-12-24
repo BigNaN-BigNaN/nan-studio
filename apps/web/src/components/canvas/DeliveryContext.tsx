@@ -3,6 +3,7 @@ import { recoverTurnText } from '@nan-studio/protocol';
 import { useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
+import { describeModel } from '../ModelSelect.js';
 
 export function ReviewBody({ summary, transcript }: { summary: string; transcript: Transcript | undefined }) {
   const full = recoverTurnText(summary, transcript);
@@ -49,8 +50,11 @@ export function DeliveryContext({ run, texts }: { run: RunState | null; texts: R
           return (
             <details key={turn.turnId} open={i === 0} style={{ padding: '12px 0' }}>
               <summary>
-                第 {run.turns.length - i} 轮 · {turn.model} ·{' '}
-                {text === undefined ? '暂无正文' : `${text.length.toLocaleString()} 字符`}
+                第 {run.turns.length - i} 轮 ·{' '}
+                {turn.resolvedModelConfig
+                  ? `已记录 · ${describeModel(turn.resolvedModelConfig)}`
+                  : turn.model}{' '}
+                · {text === undefined ? '暂无正文' : `${text.length.toLocaleString()} 字符`}
               </summary>
               {!!input.systemChars && <p>另有系统提示词 {input.systemChars} 字符</p>}
               {input.deliveries?.map((item) => (

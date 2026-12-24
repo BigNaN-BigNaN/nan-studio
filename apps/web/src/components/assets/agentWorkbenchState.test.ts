@@ -1,5 +1,6 @@
 import type { AgentCatalogEntry, AgentId, WorkspaceId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
+import { initialProfiles } from './AgentEditModal.js';
 import {
   agentWorkbenchReducer,
   buildChatLaunchIntent,
@@ -8,6 +9,7 @@ import {
   isDetailModeDirty,
   resolveSelectedAgent,
 } from './agentWorkbenchState.js';
+import { serializeAgentMarkdown } from './assetFormatters.js';
 
 function makeAgent(
   id: string,
@@ -171,4 +173,94 @@ describe('agentWorkbenchState', () => {
     expect(state.sourceFilter).toBe('effective');
     expect(state.selected).toEqual({ id: 'studio-guide', layer: 'workspace' });
   });
+});
+
+it('[CHAT-A06] [FLOW-W07] temporary structured settings only travel in the temporary intent', () => {
+  const agent = makeAgent('developer', 'workspace');
+  const config = {
+    model: '@fast',
+    reasoningEffort: 'high',
+    fast: 'off',
+    autoCompact: { kind: 'tokens', tokens: 100000 },
+  } as const;
+  const state = agentWorkbenchReducer(createInitialWorkbenchState(agent), {
+    type: 'set_temp_config',
+    value: config,
+  });
+  const opts = {
+    agentId: 'developer' as AgentId,
+    workspaceId: 'demo' as WorkspaceId,
+    tempLaunch: state.tempLaunch,
+  };
+  expect(buildChatLaunchIntent({ ...opts, mode: 'temporary' })).toMatchObject({
+    modelConfig: config,
+    model: '@fast',
+  });
+  expect(buildChatLaunchIntent({ ...opts, mode: 'default' })).not.toHaveProperty('modelConfig');
+  expect(
+    agentWorkbenchReducer(state, { type: 'set_temp_engine', engine: 'agy' }).tempLaunch.modelConfig,
+  ).toEqual({});
+  expect(
+    agentWorkbenchReducer(state, { type: 'set_temp_workspace', workspaceId: 'another' }).tempLaunch
+      .modelConfig,
+  ).toEqual({});
+});
+
+it('[CHAT-A05] [CHAT-A08] [WS-C04] preserves opaque profile ids, explicit off, and the raw alias in overrides', () => {
+  const agent = makeAgent('agent', 'builtin');
+  if (!agent.config) throw Error('missing fixture');
+  const original = initialProfiles({ ...agent, config: { ...agent.config, rawModel: '@fast' } });
+  const plan = original.profiles[0];
+  expect(plan.modelConfig.model).toBe('@fast');
+  const second = {
+    ...plan,
+    id: 'second' as typeof plan.id,
+    name: '快速',
+    engine: 'agy' as const,
+    modelConfig: { model: 'neon' },
+  };
+  const profiles = {
+    activeProfileId: second.id,
+    profiles: [{ ...plan, modelConfig: { model: '@fast', fast: 'off' } }, second],
+  } as const;
+  const md = serializeAgentMarkdown({
+    schemaVersion: 1,
+    name: '测试',
+    engine: second.engine,
+    model: second.modelConfig.model,
+    permission: 'read_only',
+    persona: '正文',
+    modelProfiles: profiles,
+  });
+  expect(md).toContain('engine: agy');
+  expect(md).toContain('model: "neon"');
+  expect(md).toContain(`modelProfiles: ${JSON.stringify(profiles)}`);
+  expect(initialProfiles({ ...agent, config: { ...agent.config, modelProfiles: profiles } })).toEqual(
+    profiles,
+  );
+  expect(agent.config.modelProfiles).toBeUndefined();
+});
+
+it('[CHAT-A05] [CHAT-A08] filters all profile names and overrides without mutating the original definition', () => {
+  const item = makeAgent('developer', 'workspace');
+  if (!item.config) throw Error('missing fixture');
+  const start = initialProfiles(item);
+  const first = start.profiles[0];
+  const more = {
+    ...first,
+    id: 'extra' as typeof first.id,
+    name: '性能对比',
+    engine: 'cursor' as const,
+    modelConfig: { model: '@swift' },
+  };
+  const candidate = {
+    ...item,
+    config: {
+      ...item.config,
+      modelProfiles: { activeProfileId: first.id, profiles: [first, more] as const },
+    },
+  };
+  for (const term of ['性能对比', 'CURSOR', '@swift'])
+    expect(filterWorkbenchAgents([candidate], term)).toEqual([candidate]);
+  expect(initialProfiles(item).profiles).toHaveLength(1);
 });

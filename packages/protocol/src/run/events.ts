@@ -14,7 +14,13 @@ import type {
 } from './state.js';
 
 export type RunRedirectReason =
-  'engine_no_resume' | 'engine_mismatch' | 'cwd_changed' | 'no_session' | 'run_busy' | 'run_closed';
+  | 'engine_no_resume'
+  | 'engine_mismatch'
+  | 'model_mismatch'
+  | 'cwd_changed'
+  | 'no_session'
+  | 'run_busy'
+  | 'run_closed';
 
 export type RunEvent =
   | {
@@ -41,6 +47,7 @@ export type RunEvent =
         readonly index: number;
         readonly origin: TurnOrigin;
         readonly session: 'new' | 'resumed';
+        readonly resolvedModelConfig?: import('../config/model.js').ResolvedModelConfig;
         readonly model: string;
         readonly permission: PermissionPolicy;
         readonly inputRef: BlobRef;

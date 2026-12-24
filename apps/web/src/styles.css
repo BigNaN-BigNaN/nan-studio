@@ -5152,7 +5152,7 @@ body.is-resizing-col {
 .lf-rf-stage {
   width: 100%;
   flex: 1;
-  min-height: 360px;
+  min-height: 0;
   position: relative;
   background: var(--canvas-bg);
 }
@@ -7104,6 +7104,10 @@ body.is-resizing-col {
   border-bottom: 1px solid var(--border);
   color: var(--text);
   fill: var(--text);
+}
+
+.lf-rf-stage .react-flow__controls-button {
+  padding: 4px;
 }
 
 .react-flow__controls-button:hover {

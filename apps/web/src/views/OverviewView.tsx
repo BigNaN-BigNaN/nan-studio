@@ -16,7 +16,7 @@ import {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PromptComposer } from '../components/common/PromptComposer.js';
-import { ModelSelect } from '../components/ModelSelect.js';
+import { ModelConfigField, modelPayload } from '../components/ModelSelect.js';
 import { Horizon, StudioIcon } from '../components/StudioVisuals.js';
 import { LaunchTaskModal } from '../components/tasks/LaunchTaskModal.js';
 import { PinToggleButton } from '../components/tasks/WorkMetaControls.js';
@@ -96,7 +96,8 @@ export function OverviewView() {
   const [attachments, setAttachments] = useState<readonly Attachment[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(STUDIO_GUIDE_AGENT_ID);
   const [selectedEngine, setSelectedEngine] = useState<EngineId | ''>('');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [invalidModel, setInvalidModel] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<import('@nan-studio/protocol').ModelConfig>({});
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -243,6 +244,7 @@ export function OverviewView() {
   };
 
   const handleSubmit = async () => {
+    if (mode === 'chat' && invalidModel) return;
     const cleanText = promptText.trim();
     if (!cleanText && attachments.length === 0) return;
     if (mode === 'chat' && !effectiveWsId) {
@@ -256,7 +258,7 @@ export function OverviewView() {
       if (mode === 'chat') {
         const rid = asRunId(`chat-${Date.now().toString(36)}`);
         const titleSource = cleanText || attachments[0]?.name || '图片对话';
-        const cleanModel = selectedModel.trim();
+
         const createRes = await dispatchResult({
           type: 'run.create',
           runId: rid,
@@ -264,7 +266,7 @@ export function OverviewView() {
           workspaceId: effectiveWsId as WorkspaceId,
           title: titleSource.slice(0, 48),
           ...(selectedEngine ? { engine: selectedEngine } : {}),
-          ...(cleanModel ? { model: cleanModel } : {}),
+          ...modelPayload(selectedModel),
         });
         if (!createRes.ok) {
           setErrorMsg(`创建单聊失败：${createRes.error.message}`);
@@ -425,7 +427,7 @@ export function OverviewView() {
               onChangeAttachments={setAttachments}
               onSubmit={handleSubmit}
               rows={3}
-              disabled={busy || needsWorkspaceForMode}
+              disabled={busy || needsWorkspaceForMode || (mode === 'chat' && invalidModel)}
               submitting={busy}
               testId="quick-chat-input"
               submitTestId="quick-chat-send-btn"
@@ -541,7 +543,7 @@ export function OverviewView() {
                       onChange={(e) => {
                         setSelectedAgentId(e.target.value);
                         setSelectedEngine('');
-                        setSelectedModel('');
+                        setSelectedModel({});
                       }}
                     >
                       {agents.length === 0 && (
@@ -559,7 +561,7 @@ export function OverviewView() {
                       value={selectedEngine}
                       onChange={(e) => {
                         setSelectedEngine(e.target.value as EngineId | '');
-                        setSelectedModel('');
+                        setSelectedModel({});
                       }}
                     >
                       <option value="">默认引擎（{defaultEngineForAgent}）</option>
@@ -570,7 +572,9 @@ export function OverviewView() {
                       ))}
                     </select>
                     <div className="home-model-select-wrap">
-                      <ModelSelect
+                      <ModelConfigField
+                        onInvalidChange={setInvalidModel}
+                        agentRef={resolvedAgentId}
                         testId="home-chat-model-select"
                         {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
                         {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}

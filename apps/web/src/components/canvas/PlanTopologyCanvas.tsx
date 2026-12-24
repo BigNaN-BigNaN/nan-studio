@@ -55,6 +55,7 @@ import { collectPendingGates, type PendingGateEntry } from '../../views/pendingG
 import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
+import { describeModel } from '../ModelSelect.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 import {
@@ -83,12 +84,15 @@ import {
   canvasContent,
   computePlanEdgeFlowState,
   estimatePlanNodeDefaultSize,
+  expectedModelLabel,
   findNonOverlapPositionForNewItem,
   formatMultiDeleteConfirmMessage,
   isCanvasNodeDraggable,
   isValidMeasuredNodeBox,
   type JoinCardPresentation,
   type NodeSecondLineMeta,
+  plannedModelRequest,
+  projectionLabel,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
   resolvePlanEdgeLinePattern,
@@ -154,6 +158,7 @@ export interface PlanTopologyCanvasProps {
   readonly runs: readonly RunSummary[];
   readonly planId?: string | null;
   readonly sidecarClient?: RemoteStudioClient;
+  readonly previewWorkspaceId?: import('@nan-studio/protocol').WorkspaceId | undefined;
   readonly nodes: readonly PlanNode[];
   readonly edges: readonly PlanEdge[];
   readonly workStatesById: Readonly<Record<string, WorkState>>;
@@ -1416,6 +1421,7 @@ export function PlanTopologyCanvas({
   runs,
   planId = null,
   sidecarClient,
+  previewWorkspaceId,
   nodes,
   edges,
   workStatesById,
@@ -1737,6 +1743,61 @@ export function PlanTopologyCanvas({
 
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id as string, a])), [agents]);
 
+  const previewRequests = useMemo(() => {
+    const requests = new Map<string, import('@nan-studio/protocol').ModelPreviewRequest>();
+    for (const node of nodes) {
+      if (node.kind !== 'work' || node.workId) continue;
+      const flow = node.flowId ? flows.find((f) => f.id === node.flowId && f.status === 'valid') : undefined;
+      const doc = node.inlineFlow ?? (flow ? parseFlowDocumentSafe(flow.rawJson) : null);
+      const plans = [];
+      for (const task of doc?.nodes ?? []) {
+        if (task.kind !== 'task' || task.executor?.kind !== 'agent') continue;
+        const { agentRef, overrides } = task.executor;
+        plans.push({
+          agentRef,
+          override: overrides?.modelConfig ?? (overrides?.model ? { model: overrides.model } : undefined),
+        });
+      }
+      if (!plans.length && node.agentId) plans.push({ agentRef: node.agentId, override: undefined });
+      for (const { agentRef, override } of plans) {
+        const engine = agentById.get(agentRef)?.config?.engine;
+        if (!engine) continue;
+        const { key, request } = plannedModelRequest(agentRef, engine, {
+          workspaceId: previewWorkspaceId,
+          override,
+        });
+        requests.set(key, request);
+      }
+    }
+    return requests;
+  }, [nodes, flows, agentById, previewWorkspaceId]);
+  const [modelPreviews, setModelPreviews] = useState<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    setModelPreviews((prev) => (prev.size ? new Map() : prev));
+    if (!sidecarClient?.previewModelConfig || !previewRequests.size) return;
+    let stale = false;
+    const timer = window.setTimeout(() => {
+      void Promise.all(
+        [...previewRequests].map(async ([id, request]) => {
+          const result = await sidecarClient.previewModelConfig?.(request).catch(() => undefined);
+          return [
+            id,
+            result?.ok ? `预计使用 · ${describeModel(result.value)}` : '预计使用 · 无法解析',
+          ] as const;
+        }),
+      )
+        .then((entries) => {
+          if (!stale) setModelPreviews(new Map(entries));
+        })
+        .catch(() => {
+          if (!stale) setModelPreviews(new Map());
+        });
+    }, 300);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [previewRequests, sidecarClient]);
   const pendingGatesByPlanNodeId = useMemo(() => {
     const map = new Map<string, PendingGateEntry[]>();
     for (const gate of collectPendingGates(nodes, workStatesById)) {
@@ -2090,7 +2151,15 @@ export function PlanTopologyCanvas({
           const runAgent = runAgentId ? agentById.get(runAgentId) : undefined;
           secondLineMeta = buildNodeSecondLineMeta({
             agentNames: [runAgent?.config?.name ?? runAgentId],
-            models: [runAgent?.config?.model ?? runAgent?.config?.rawModel ?? runAgent?.config?.modelAlias],
+            models: [
+              linkedRun
+                ? linkedRun.resolvedModelConfig
+                  ? `已记录 · ${describeModel(linkedRun.resolvedModelConfig)}`
+                  : projectionLabel(undefined, linkedRun.model)
+                : !node.runId && runAgent?.config?.resolvedModelConfig
+                  ? `预计使用 · ${describeModel(runAgent.config.resolvedModelConfig)}`
+                  : undefined,
+            ],
             runs: linkedRun ? [linkedRun] : [],
             ...(linkedRun?.timing !== undefined ? { timing: linkedRun.timing } : {}),
             ...(linkedRun?.activeDurationMs !== undefined
@@ -2115,12 +2184,43 @@ export function PlanTopologyCanvas({
           const workAgentNames = workAgentRefs.map((ref) =>
             ref ? (agentById.get(ref)?.config?.name ?? ref) : undefined,
           );
-          const workModels = workAgentRefs.map((ref) => {
-            if (!ref) return undefined;
-            const frozen = workStateForNode?.definitions.agents[ref];
-            const catalog = agentById.get(ref)?.config;
-            return frozen?.model ?? catalog?.model ?? catalog?.rawModel ?? catalog?.modelAlias;
-          });
+          const workModels = workStateForNode
+            ? workStateForNode.plan.nodes
+                .filter((n) => n.kind === 'task' && n.executor?.kind === 'agent')
+                .map((n) => {
+                  const runtime = workStateForNode.nodes[n.id]?.runtime;
+                  return projectionLabel(runtime?.modelProjection, runtime?.model);
+                })
+            : node.workId
+              ? []
+              : flowDoc?.nodes.some((n) => n.executor?.kind === 'agent')
+                ? flowDoc.nodes
+                    .filter((n) => n.kind === 'task' && n.executor?.kind === 'agent')
+                    .map((n) => {
+                      if (n.executor?.kind !== 'agent') return undefined;
+                      const { agentRef, overrides } = n.executor;
+                      const config = agentById.get(agentRef)?.config;
+                      const nodeOverride =
+                        overrides?.modelConfig ?? (overrides?.model ? { model: overrides.model } : undefined);
+                      if (!config) return undefined;
+                      const { key } = plannedModelRequest(agentRef, config.engine, {
+                        workspaceId: previewWorkspaceId,
+                        override: nodeOverride,
+                      });
+                      return expectedModelLabel(
+                        modelPreviews,
+                        key,
+                        nodeOverride ? undefined : config.resolvedModelConfig,
+                      );
+                    })
+                : workAgentRefs.map((ref) => {
+                    const config = ref ? agentById.get(ref)?.config : undefined;
+                    if (!ref || !config) return undefined;
+                    const { key } = plannedModelRequest(ref, config.engine, {
+                      workspaceId: previewWorkspaceId,
+                    });
+                    return expectedModelLabel(modelPreviews, key, config.resolvedModelConfig);
+                  });
           secondLineMeta = buildNodeSecondLineMeta({
             agentNames: workAgentNames,
             models: workModels,
@@ -2351,6 +2451,8 @@ export function PlanTopologyCanvas({
       stableOpenWorkBranchDiff,
       outgoingNodeIdSet,
       agentById,
+      modelPreviews,
+      previewWorkspaceId,
     ],
   );
 

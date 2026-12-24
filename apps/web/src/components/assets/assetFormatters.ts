@@ -101,6 +101,7 @@ export function serializeAgentMarkdown(opts: {
   readonly schemaVersion: number;
   readonly name: string;
   readonly engine: EngineId;
+  readonly modelProfiles?: import('@nan-studio/protocol').AgentModelProfiles;
   readonly model?: string;
   readonly permission: PermissionMode;
   readonly description?: string;
@@ -124,6 +125,7 @@ export function serializeAgentMarkdown(opts: {
   if (opts.model?.trim()) {
     lines.push(`model: ${JSON.stringify(opts.model.trim())}`);
   }
+  if (opts.modelProfiles) lines.push(`modelProfiles: ${JSON.stringify(opts.modelProfiles)}`);
   lines.push(`permission: ${opts.permission}`);
   if (opts.description?.trim()) {
     lines.push(`description: ${JSON.stringify(opts.description.trim())}`);

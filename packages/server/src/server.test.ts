@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
 import type {
   FederatedNodeSummaryDto,
@@ -421,6 +421,102 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     hubClient.dispose();
   });
 
+  it('[CHAT-E07] previews model sources, rejects unsafe input and reports structured errors over HTTP', async () => {
+    const started = await startStudioServer({
+      homeDir: makeTempHome('model-preview-'),
+      channel: 'test',
+      port: 0,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    handles.push(started.value);
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+    expect(
+      await client.previewModelConfig({ engine: 'native', modelConfig: { model: 'temporary' } }),
+    ).toMatchObject({ ok: true, value: { target: { id: 'temporary' }, sources: { model: 'explicit' } } });
+    expect(
+      await client.previewModelConfig({ engine: 'native', modelConfig: { model: '@missing' } }),
+    ).toMatchObject({ ok: false, error: { code: 'MODEL_ALIAS_NOT_FOUND' } });
+    expect(await client.previewModelConfig({ engine: 'native', modelConfig: { fast: 'on' } })).toMatchObject({
+      ok: false,
+      error: { code: 'MODEL_PARAMETER_UNSUPPORTED' },
+    });
+    expect(
+      await client.previewModelConfig({ engine: 'native', modelConfig: { contextWindow: -2 } }),
+    ).toMatchObject({ ok: false, error: { code: 'INVALID_COMMAND_PAYLOAD' } });
+  });
+  it('[PLAN-B24] projects advanced agent defaults in a fresh snapshot without a node override', async () => {
+    const homeDir = makeTempHome('expected-agent-');
+    const start = await startStudioServer({ homeDir, channel: 'test', port: 0 });
+    if (!start.ok) throw new Error(start.error.message);
+    handles.push(start.value);
+    const client = new RemoteStudioClient({ baseUrl: start.value.baseUrl, token: start.value.info.token });
+    vi.stubEnv('NAN_FAKE_SCRIPT', 'advanced_catalog');
+    vi.stubEnv(
+      'PATH',
+      join(import.meta.dirname, '../../../tests/fakes/engines') + delimiter + process.env['PATH'],
+    );
+    try {
+      const config =
+        '---\nschemaVersion: 1\nname: projected\nengine: cursor\nmodelConfig: {model: gpt-6.2-sol, reasoningEffort: high}\n---\nPersona\n';
+      const put = await client.putConfig('agents', 'projected', config, '*');
+      expect(put).toMatchObject({ ok: true });
+      const unsupported = config.replace('reasoningEffort: high', 'reasoningEffort: low');
+      expect(
+        await client.putConfig('agents', 'projected', unsupported, put.ok ? put.value.etag : '*'),
+      ).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_UNSUPPORTED' } });
+      const snapshot = await client.getConfigSnapshot();
+      expect(
+        snapshot.ok && snapshot.value.agents.find((a) => a.id === 'projected')?.config?.resolvedModelConfig,
+      ).toMatchObject({ target: { id: 'gpt-6.2-sol-high' }, reasoningEffort: 'high' });
+    } finally {
+      client.dispose();
+    }
+  });
+  it('[CHAT-E07] rejects advanced HTTP saves before persisting defaults, assistant and agent profiles', async () => {
+    const started = await startStudioServer({
+      homeDir: makeTempHome('invalid-effort-'),
+      channel: 'test',
+      port: 0,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    handles.push(started.value);
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+    const before = await client.getConfigSnapshot();
+    if (!before.ok) throw new Error(before.error.message);
+    const modelConfig = { model: 'legacy-custom', reasoningEffort: 'unknown' };
+    for (const data of [
+      { defaultEngine: 'native', defaultModelConfig: modelConfig },
+      { assistant: { engine: 'native', modelConfig } },
+      { engines: { native: { defaultModelConfig: modelConfig } } },
+    ]) {
+      const result = await client.putConfig('settings', 'settings', JSON.stringify(data), '*');
+      expect(result).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_UNSUPPORTED' } });
+    }
+    const profiles = {
+      activeProfileId: 'a',
+      profiles: [
+        { id: 'a', name: 'primary', engine: 'native', modelConfig: {} },
+        { id: 'b', name: 'invalid', engine: 'native', modelConfig },
+      ],
+    };
+    const bad = await client.putConfig(
+      'agents',
+      'invalid-option',
+      `---\nschemaVersion: 1\nname: sample\nmodelProfiles: ${JSON.stringify(profiles)}\n---\nPersona\n`,
+      '*',
+    );
+    expect(bad).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_UNSUPPORTED' } });
+    const after = await client.getConfigSnapshot();
+    expect(after.ok && after.value.settings).toEqual(before.value.settings);
+    expect(after.ok && after.value.agents).toEqual(before.value.agents);
+    client.dispose();
+  });
   it('serves /api/engines models, auth, tool validation, cli-jobs 404, and enforces 403 for agent tokens', async () => {
     const home = makeTempHome('nan-srv-cli-');
     const started = await startStudioServer({

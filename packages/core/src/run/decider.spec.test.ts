@@ -95,7 +95,7 @@ describe('runDecider (T0)', () => {
     expect(s.status).toBe('closed');
   });
 
-  it('redirects on cwd_changed or engine_mismatch (AC-R2) and handles permission ask/decide', () => {
+  it('[WORK-W07] redirects on cwd_changed or engine_mismatch (AC-R2) and handles permission ask/decide', () => {
     const ctx = makeCtx();
     const s1 = step(
       runDecider.initial,
@@ -177,6 +177,57 @@ describe('runDecider (T0)', () => {
       ctx,
     );
 
+    const switched = runDecider.decide(
+      {
+        ...sDone,
+        config: {
+          ...sDone.config,
+          model: 'gpt-5',
+          resolvedModelConfig: {
+            engine: 'codex',
+            target: { kind: 'model', id: 'gpt-5' },
+            sources: {},
+            fast: 'off',
+          },
+        },
+      },
+      {
+        source: 'signal',
+        signal: {
+          type: 'turn.requested',
+          turnId: asTurnId('t2'),
+          title: 'Task',
+          origin: { kind: 'work', workId: asWorkId('w1'), nodeId: asNodeId('n1'), attempt: 2 },
+          runOrigin: { kind: 'work', workId: asWorkId('w1'), nodeId: asNodeId('n1') },
+          open: { ...codexConfig, cwd: '/repo' },
+          model: 'gpt-5',
+          permission: { mode: 'auto' },
+          inputRef: { sha256: 'in2', size: 5, mime: 'text/plain' },
+          mode: 'continue',
+          drive: {
+            resolvedModelConfig: {
+              engine: 'codex',
+              target: { kind: 'model', id: 'gpt-5' },
+              sources: {},
+              fast: 'on',
+            },
+            cwd: '/repo',
+            engine: 'codex',
+            model: 'gpt-5',
+            prompt: 'go2',
+            permission: { mode: 'auto' },
+            timeouts: { idleMs: 1000, hardMs: null },
+            origin: { kind: 'work', workId: asWorkId('w1'), nodeId: asNodeId('n1') },
+            studioAccess: [],
+          },
+        },
+      },
+      ctx,
+    );
+    expect(switched).toMatchObject({
+      ok: true,
+      value: [{ type: 'turn.redirected', payload: { reason: 'model_mismatch' } }],
+    });
     const redirRes = runDecider.decide(
       sDone,
       {

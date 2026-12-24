@@ -12,6 +12,7 @@ import type {
 import { asAgentRef, asNodeId } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { ModelConfigField, modelPayload } from '../ModelSelect.js';
 import {
   type ClientFlowDiagnostic,
   createBlankLiteFlow,
@@ -55,7 +56,7 @@ export function LiteFlowEditorModal({
   onRunFlow,
   onAskOrchestrator,
 }: LiteFlowEditorModalProps) {
-  const { client, config, refresh } = useStudio();
+  const { client, config, engines, refresh } = useStudio();
 
   const agents: readonly AgentCatalogEntry[] = useMemo(
     () => (config?.agents ?? []).filter((a) => a.status === 'valid'),
@@ -70,6 +71,7 @@ export function LiteFlowEditorModal({
   const [layer, setLayer] = useState<'workspace' | 'global'>('workspace');
   const [positions, setPositions] = useState<Record<string, FlowPoint>>({});
   const [hasCustomLayout, setHasCustomLayout] = useState(false);
+  const [invalidNodes, setInvalidNodes] = useState<ReadonlySet<string>>(new Set());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<'node' | 'meta' | 'inputs'>('node');
@@ -111,6 +113,7 @@ export function LiteFlowEditorModal({
       setHasCustomLayout(false);
       setLayer(initialLayer ?? (config?.activeWorkspaceId ? 'workspace' : 'global'));
     }
+    setInvalidNodes(new Set());
     setDoc(initDoc);
     setJsonText(JSON.stringify(initDoc, null, 2));
     setJsonParseErr(null);
@@ -144,6 +147,10 @@ export function LiteFlowEditorModal({
   const selectedNode = useMemo(
     () => doc.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [doc.nodes, selectedNodeId],
+  );
+  const selectedRef = selectedNode?.executor?.kind === 'agent' ? selectedNode.executor.agentRef : undefined;
+  const nodeEngine = engines.find(
+    (e) => e.id === agents.find((a) => String(a.id) === selectedRef)?.config?.engine,
   );
 
   const upstreamAncestors = useMemo(() => {
@@ -397,6 +404,11 @@ export function LiteFlowEditorModal({
   };
 
   const handleSave = async (runAfter = false) => {
+    if (doc.nodes.some((n) => invalidNodes.has(n.id))) {
+      setErrorMsg('节点模型参数有误，请修正后再保存');
+      return;
+    }
+
     let targetDoc = doc;
     if (jsonMode) {
       const parsed = parseFlowDocumentSafe(jsonText);
@@ -612,7 +624,7 @@ export function LiteFlowEditorModal({
               type="button"
               className="btn-amber-solid"
               data-testid="lf-editor-save-btn"
-              disabled={saving}
+              disabled={saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
               onClick={() => void handleSave(false)}
             >
               {saving ? '保存中...' : onSaveLocal ? '保存到草稿' : '保存'}
@@ -621,7 +633,7 @@ export function LiteFlowEditorModal({
               <button
                 type="button"
                 data-testid="lf-editor-save-run-btn"
-                disabled={saving}
+                disabled={saving || doc.nodes.some((n) => invalidNodes.has(n.id))}
                 onClick={() => void handleSave(true)}
               >
                 保存并运行
@@ -853,7 +865,7 @@ export function LiteFlowEditorModal({
             {drawerTab === 'node' && selectedNode && (
               <div className="col" style={{ gap: 10 }}>
                 <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <strong className="section-title">节点配置 · {selectedNode.kind}</strong>
+                  <strong className="section-title">节点配置 · {selectedNode.name ?? selectedNode.id}</strong>
                   {selectedNode.kind !== 'start' && selectedNode.kind !== 'end' && (
                     <button
                       type="button"
@@ -904,16 +916,16 @@ export function LiteFlowEditorModal({
                           }));
                         }}
                       >
-                        <option value="agent">智能体 (agent)</option>
-                        <option value="sys_op">系统原子指令 (sys_op)</option>
-                        <option value="simulated">模拟执行器 (simulated)</option>
+                        <option value="agent">智能体</option>
+                        <option value="sys_op">系统原子指令</option>
+                        <option value="simulated">模拟执行器</option>
                       </select>
                     </label>
 
                     {selectedNode.executor?.kind === 'agent' && (
                       <>
                         <label className="col" style={{ gap: 3 }}>
-                          <span className="muted">执行智能体 (Agent)</span>
+                          <span className="muted">执行智能体</span>
                           <select
                             data-testid="lf-node-agent-select"
                             value={selectedNode.executor.agentRef}
@@ -922,7 +934,15 @@ export function LiteFlowEditorModal({
                                 n.executor?.kind === 'agent'
                                   ? {
                                       ...n,
-                                      executor: { ...n.executor, agentRef: asAgentRef(e.target.value) },
+                                      executor: {
+                                        ...n.executor,
+                                        agentRef: asAgentRef(e.target.value),
+                                        overrides: Object.fromEntries(
+                                          Object.entries(n.executor.overrides ?? {}).filter(
+                                            ([name]) => name !== 'model' && name !== 'modelConfig',
+                                          ),
+                                        ),
+                                      },
                                     }
                                   : n,
                               )
@@ -998,19 +1018,43 @@ export function LiteFlowEditorModal({
                         {/* Overrides */}
                         <div className="card-subtle col" style={{ gap: 6 }}>
                           <span className="muted" style={{ fontSize: 12 }}>
-                            节点级覆写（可选，留空沿用 Agent 定义）
+                            节点模型（留空继承智能体方案）
                           </span>
-                          <input
-                            placeholder="模型覆写（如 @fast 或具体模型 ID）"
-                            className="mono"
-                            value={selectedNode.executor.overrides?.model ?? ''}
-                            onChange={(e) => {
-                              const val = e.target.value.trim();
+                          <ModelConfigField
+                            key={selectedNode.id + selectedRef}
+                            onInvalidChange={(invalid) =>
+                              setInvalidNodes((prev) => {
+                                if (prev.has(selectedNode.id) === invalid) return prev;
+                                const next = new Set(prev);
+                                if (invalid) next.add(selectedNode.id);
+                                else next.delete(selectedNode.id);
+                                return next;
+                              })
+                            }
+                            testId="node-model-config"
+                            nodeOverride
+                            agentRef={selectedNode.executor.agentRef}
+                            {...(nodeEngine
+                              ? {
+                                  engineMeta: nodeEngine,
+                                  aliases: config?.settings.engines[nodeEngine.id]?.aliases ?? {},
+                                }
+                              : {})}
+                            value={
+                              selectedNode.executor.overrides?.modelConfig ??
+                              (selectedNode.executor.overrides?.model
+                                ? { model: selectedNode.executor.overrides.model }
+                                : {})
+                            }
+                            onChange={(value) => {
                               updateNode(selectedNode.id, (n) => {
                                 if (n.executor?.kind !== 'agent') return n;
-                                const curOv = n.executor.overrides ?? {};
-                                const { model: _m, ...restOv } = curOv;
-                                const nextOv = val ? { ...restOv, model: val } : restOv;
+                                const {
+                                  model: _m,
+                                  modelConfig: _cfg,
+                                  ...restOv
+                                } = n.executor.overrides ?? {};
+                                const nextOv = { ...restOv, ...modelPayload(value) };
                                 const { overrides: _o, ...restExec } = n.executor;
                                 return {
                                   ...n,
@@ -1042,10 +1086,10 @@ export function LiteFlowEditorModal({
                               });
                             }}
                           >
-                            <option value="">权限：沿用 Agent 默认</option>
-                            <option value="read_only">read_only（只读）</option>
-                            <option value="auto">auto（全自动）</option>
-                            <option value="ask">ask（逐次询问）</option>
+                            <option value="">权限：沿用智能体默认</option>
+                            <option value="read_only">只读</option>
+                            <option value="auto">全自动</option>
+                            <option value="ask">逐次询问</option>
                           </select>
                         </div>
                       </>
@@ -1076,7 +1120,7 @@ export function LiteFlowEditorModal({
                     {/* ContextFrom Upstream Picker */}
                     <div className="card-subtle col" style={{ gap: 6 }}>
                       <span className="muted" style={{ fontSize: 12 }}>
-                        显式上下文来源 (contextFrom)
+                        显式上下文来源
                       </span>
                       {upstreamTasks.length === 0 ? (
                         <span className="muted" style={{ fontSize: 11.5 }}>
@@ -1122,7 +1166,7 @@ export function LiteFlowEditorModal({
                     {/* Session Continuity */}
                     <div className="card-subtle col" style={{ gap: 6 }}>
                       <span className="muted" style={{ fontSize: 12 }}>
-                        会话续接 (Session)
+                        首次执行
                       </span>
                       <select
                         value={
@@ -1149,13 +1193,16 @@ export function LiteFlowEditorModal({
                           });
                         }}
                       >
-                        <option value="">首次执行：新开会话 (new)</option>
+                        <option value="">新开会话</option>
                         {upstreamTasks.map((up) => (
                           <option key={up.id} value={up.id}>
                             续接上游：{up.name} ({up.id})
                           </option>
                         ))}
                       </select>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        打回或重试时
+                      </span>
                       <select
                         value={selectedNode.session?.onRestart ?? 'continue'}
                         onChange={(e) => {
@@ -1169,8 +1216,8 @@ export function LiteFlowEditorModal({
                           }));
                         }}
                       >
-                        <option value="continue">打回/重试时：续接原会话 (continue)</option>
-                        <option value="new">打回/重试时：新开会话 (new)</option>
+                        <option value="continue">续接原会话</option>
+                        <option value="new">新开会话</option>
                       </select>
                     </div>
 
@@ -1238,10 +1285,10 @@ export function LiteFlowEditorModal({
                           }))
                         }
                       >
-                        <option value="both">报告 + Diff (both)</option>
-                        <option value="diff">仅 Diff (diff)</option>
-                        <option value="report">仅报告 (report)</option>
-                        <option value="plain">纯文本确认 (plain)</option>
+                        <option value="both">报告与差异</option>
+                        <option value="diff">仅差异</option>
+                        <option value="report">仅报告</option>
+                        <option value="plain">纯文本确认</option>
                       </select>
                     </label>
                     <div className="card-subtle col" style={{ gap: 6 }}>

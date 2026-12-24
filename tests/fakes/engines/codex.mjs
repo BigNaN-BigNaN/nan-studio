@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { appendFileSync as captureArgs, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const scenario = process.env['NAN_FAKE_SCRIPT'] ?? 'happy';
+if (process.env['NAN_ARGV_TRACE'])
+  captureArgs(process.env['NAN_ARGV_TRACE'], `${JSON.stringify(process.argv.slice(2))}\n`);
 const args = process.argv.slice(2);
 
 function readAllStdin() {
@@ -41,7 +43,16 @@ async function serveModels() {
           id,
           result: {
             data: [
-              { id: 'catalog-entry', model: 'codex-fast', displayName: '快速模型' },
+              {
+                id: 'catalog-entry',
+                model: 'codex-fast',
+                supportedReasoningEfforts: [{ reasoningEffort: 'ultra' }, { reasoningEffort: 'persistent' }],
+                additionalSpeedTiers: ['fast'],
+                contextWindow: 272000,
+                maxContextWindow: 872000,
+                autoCompactTokenLimit: 240000,
+                displayName: '快速模型',
+              },
               { model: 'codex-hidden', hidden: true },
             ],
             nextCursor: 'next',

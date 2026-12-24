@@ -2766,6 +2766,7 @@ export function RuntimeCanvasShell() {
                   : undefined
               }
               sidecarClient={client}
+              previewWorkspaceId={planWorkspaceId}
               nodes={activePlan.nodes}
               edges={activePlan.edges}
               workStatesById={mergedWorkStatesById}

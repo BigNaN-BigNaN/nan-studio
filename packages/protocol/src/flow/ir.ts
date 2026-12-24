@@ -23,6 +23,7 @@ export type ExprAst =
   | { readonly op: 'exists'; readonly ref: BindingRef };
 
 export interface AgentOverrides {
+  readonly modelConfig?: import('../config/model.js').ModelConfig;
   readonly model?: string;
   readonly permission?: PermissionPolicy;
   readonly timeouts?: { readonly idleSec?: number; readonly hardSec?: number | null };

@@ -7,8 +7,8 @@ import type {
   WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { getWorkspaceDisplayName } from '@nan-studio/protocol';
-import { useEffect, useRef } from 'react';
-import { ModelSelect } from '../ModelSelect.js';
+import { useEffect, useRef, useState } from 'react';
+import { ModelConfigField } from '../ModelSelect.js';
 import type { ChatLaunchDraft } from './agentWorkbenchState.js';
 
 export interface AgentChatLauncherProps {
@@ -27,7 +27,7 @@ export interface AgentChatLauncherProps {
   readonly onToggleOpen: (open?: boolean) => void;
   readonly onChangeWorkspace: (workspaceId: string) => void;
   readonly onChangeEngine: (engine: EngineId | '') => void;
-  readonly onChangeModel: (model: string) => void;
+  readonly onChangeModel: (model: import('@nan-studio/protocol').ModelConfig) => void;
   readonly onRefreshModels: (engine: EngineId) => void;
   readonly onLaunchDefault: () => void;
   readonly onLaunchTemporary: () => void;
@@ -54,6 +54,7 @@ export function AgentChatLauncher({
   onLaunchDefault,
   onLaunchTemporary,
 }: AgentChatLauncherProps) {
+  const [invalidModel, setInvalidModel] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -168,12 +169,15 @@ export function AgentChatLauncher({
 
           <div className="col" style={{ gap: 4 }}>
             <span className="muted">临时模型</span>
-            <ModelSelect
+            <ModelConfigField
+              agentRef={resolvedTempAgent.id}
+              workspaceId={tempWsId || undefined}
+              onInvalidChange={setInvalidModel}
               testId="agent-chat-model-input"
               {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
               {...(effectiveEngineAliases ? { aliases: effectiveEngineAliases } : {})}
               {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
-              value={tempLaunch.model}
+              value={tempLaunch.modelConfig ?? {}}
               onChange={onChangeModel}
               refreshing={refreshingModels}
               onRefreshModels={() => onRefreshModels(effectiveEngine)}
@@ -188,7 +192,9 @@ export function AgentChatLauncher({
               type="button"
               className="btn-amber-solid"
               data-testid="agent-start-temp-chat-btn"
-              disabled={busy || targetWorkspaceStatus !== 'ok' || resolvedTempAgent.status !== 'valid'}
+              disabled={
+                busy || invalidModel || targetWorkspaceStatus !== 'ok' || resolvedTempAgent.status !== 'valid'
+              }
               onClick={onLaunchTemporary}
             >
               {busy ? '创建中…' : '使用以上配置发起'}

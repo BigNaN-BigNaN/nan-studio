@@ -10,12 +10,17 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { isModelConfig, resolveModelConfig } from '@nan-studio/core';
 import type {
   ConfigChangeNotification,
   ConfigDiagnostic,
   ConfigKind,
+  EngineId,
+  ModelCatalog,
+  ModelConfig,
   Result,
   RuntimeChannel,
+  SettingsConfig,
   StudioError,
   Unsubscribe,
   WorkspaceId,
@@ -28,9 +33,12 @@ import {
   THEME_ID_RE,
   validateThemeConfig,
 } from '@nan-studio/protocol';
+import { parseDocument } from 'yaml';
+import { parseMarkdownFrontmatter } from './frontmatter.js';
 import {
   type ConfigSnapshot,
   loadConfigSnapshot,
+  parseAgentMarkdown,
   resolveWorkspaceConfigDir,
   sha256Hex,
   snapshotToCompileEnv,
@@ -427,6 +435,27 @@ export class ConfigManager {
     return undefined;
   }
 
+  private catalogFor: (engine: EngineId) => ModelCatalog | undefined = () => undefined;
+
+  setModelCatalogProvider(provider: (engine: EngineId) => ModelCatalog | undefined) {
+    this.catalogFor = provider;
+  }
+
+  private validateModel(engine: EngineId, config: ModelConfig, settings: SettingsConfig) {
+    const catalog = this.catalogFor(engine);
+    const check = resolveModelConfig({ engine, settings, explicit: config, ...(catalog ? { catalog } : {}) });
+    if (!check.ok) return check;
+    if (
+      (!catalog || (catalog.source.origin === 'builtin' && engine !== 'native')) &&
+      (check.value.reasoningEffort ||
+        check.value.fast ||
+        check.value.contextWindow ||
+        check.value.autoCompact)
+    )
+      return err(makeError('MODEL_CATALOG_UNAVAILABLE', '保存高级参数前请刷新引擎目录', { engine }));
+    return check;
+  }
+
   putConfig(opts: {
     readonly kind: ConfigKind;
     readonly id: string;
@@ -534,6 +563,140 @@ export class ConfigManager {
       }
     }
 
+    let content = opts.content;
+    if (opts.kind === 'settings') {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(content);
+      } catch {
+        return err(makeError('CONFIG_INVALID', '设置文件必须是有效的 JSON'));
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        return err(makeError('CONFIG_INVALID', '设置文件必须是对象'));
+      const data = raw as Record<string, unknown>;
+      const engines = data['engines'];
+      if (engines !== undefined && (!engines || typeof engines !== 'object' || Array.isArray(engines)))
+        return err(makeError('CONFIG_INVALID', '引擎设置必须是对象'));
+      const candidate = { ...this.snapshot.settings, ...data, engines: engines ?? {} } as SettingsConfig;
+      if (!candidate.engines || typeof candidate.engines !== 'object')
+        return err(makeError('CONFIG_INVALID', 'Invalid engine settings'));
+      const fallback = candidate.defaultEngine ?? candidate.assistant?.engine ?? 'codex';
+      const entries = engines && typeof engines === 'object' ? Object.entries(engines) : [];
+      for (const [engine, entry] of [['global', data], ...entries] as const) {
+        if (!entry || typeof entry !== 'object' || !('defaultModelConfig' in entry)) continue;
+        if (!isModelConfig(entry.defaultModelConfig))
+          return err(makeError('MODEL_PARAMETER_UNSUPPORTED', '默认模型参数格式错误', { engine }));
+        if (
+          'defaultModel' in entry &&
+          entry.defaultModel &&
+          entry.defaultModelConfig.model &&
+          entry.defaultModel !== entry.defaultModelConfig.model
+        )
+          return err(makeError('CONFIG_CONFLICT', '新旧默认模型冲突', { engine }));
+        const model =
+          'defaultModel' in entry && typeof entry.defaultModel === 'string' ? entry.defaultModel : undefined;
+        const check = this.validateModel(
+          engine === 'global' ? fallback : (engine as EngineId),
+          { ...(model ? { model } : {}), ...entry.defaultModelConfig },
+          candidate,
+        );
+        if (!check.ok) return check;
+      }
+      const assistant = data['assistant'];
+      if (assistant && typeof assistant === 'object' && 'modelConfig' in assistant) {
+        if (!isModelConfig(assistant.modelConfig))
+          return err(makeError('MODEL_PARAMETER_UNSUPPORTED', '助理模型参数无效'));
+        if (
+          'model' in assistant &&
+          assistant.model &&
+          assistant.modelConfig.model &&
+          assistant.model !== assistant.modelConfig.model
+        )
+          return err(makeError('CONFIG_CONFLICT', '新旧助理模型冲突'));
+        const selected = candidate.assistant;
+        const check = this.validateModel(
+          selected?.engine ?? fallback,
+          { ...(selected?.model ? { model: selected.model } : {}), ...assistant.modelConfig },
+          candidate,
+        );
+        if (!check.ok) return check;
+      }
+    }
+    if (opts.kind === 'agents') {
+      const fm = parseMarkdownFrontmatter(content);
+      if (
+        fm.ok &&
+        (fm.value.data['modelProfiles'] !== undefined || fm.value.data['modelConfig'] !== undefined)
+      ) {
+        const entry = parseAgentMarkdown(opts.id, content, opts.layer ?? 'global', this.snapshot.settings, {
+          homeDir: this.opts.homeDir,
+          channel: this.opts.channel,
+          generation: this.generation,
+          modelCatalogFor: this.catalogFor,
+          nowMs: Date.now(),
+        });
+        if (!entry.config) {
+          const problem = entry.diagnostics.find((d) => d.severity === 'error');
+          return err(
+            makeError(
+              (problem?.code as StudioError['code']) ?? 'MODEL_PROFILE_INVALID',
+              problem?.message ?? '模型方案无效',
+            ),
+          );
+        }
+        for (const profile of entry.config.modelProfiles?.profiles ?? []) {
+          const check = this.validateModel(profile.engine, profile.modelConfig, this.snapshot.settings);
+          if (!check.ok) return check;
+        }
+        if (fm.value.data['modelProfiles'] !== undefined) {
+          const normalized = content.replace(/\r\n/g, '\n');
+          const end = normalized.indexOf('\n---', 4);
+          const doc = parseDocument(normalized.slice(4, end));
+          const layers = this.snapshot.agentLayers;
+          const layer = opts.layer ?? 'global';
+          const previous =
+            layers?.[layer]?.find((a) => a.id === opts.id) ??
+            (layer === 'workspace' ? layers?.global.find((a) => a.id === opts.id) : undefined) ??
+            layers?.builtin.find((a) => a.id === opts.id);
+          if (previous?.rawMarkdown) {
+            const old = parseMarkdownFrontmatter(previous.rawMarkdown);
+            if (old.ok) {
+              // Profile switches and modal saves both serialize a fresh frontmatter block.
+              const timeouts = old.value.data['timeouts'];
+              if (timeouts && typeof timeouts === 'object') {
+                for (const key of ['idleSec', 'hardSec']) {
+                  if (key in timeouts && !doc.hasIn(['timeouts', key]))
+                    doc.setIn(['timeouts', key], Reflect.get(timeouts, key));
+                }
+              }
+              for (const [key, value] of Object.entries(old.value.data)) {
+                if (
+                  !doc.has(key) &&
+                  ![
+                    'engine',
+                    'model',
+                    'modelConfig',
+                    'modelProfiles',
+                    'description',
+                    'tags',
+                    'studioAccess',
+                    'requiredLocks',
+                    'assets',
+                    'timeouts',
+                  ].includes(key)
+                )
+                  doc.set(key, value);
+              }
+            }
+          }
+          doc.delete('modelConfig');
+          doc.set('engine', entry.config.engine);
+          if (entry.config.rawModel) doc.set('model', entry.config.rawModel);
+          else doc.delete('model');
+          content = `---\n${doc.toString().trimEnd()}${normalized.slice(end)}`;
+        }
+      }
+    }
     const curEtag = this.getCurrentEtag(opts.kind, opts.id, opts.layer);
     if (
       opts.ifMatch !== undefined &&
@@ -553,10 +716,10 @@ export class ConfigManager {
     const targetPath = targetRes.value;
     mkdirSync(dirname(targetPath), { recursive: true });
     const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-    writeFileSync(tmpPath, opts.content, 'utf8');
+    writeFileSync(tmpPath, content, 'utf8');
     renameSync(tmpPath, targetPath);
 
-    const newEtag = sha256Hex(opts.content);
+    const newEtag = sha256Hex(content);
     this.writeAudit('put', opts.kind, opts.id, opts.by);
     this.reload({ kind: opts.kind, id: opts.id, etag: newEtag, change: 'put' });
     return ok({ etag: newEtag });
@@ -616,6 +779,16 @@ export class ConfigManager {
   }
 
   validateConfigContent(kind?: ConfigKind, content?: string): readonly ConfigDiagnostic[] {
+    if (kind === 'agents' && content !== undefined) {
+      const fm = parseMarkdownFrontmatter(content);
+      const id = fm.ok && typeof fm.value.data['id'] === 'string' ? fm.value.data['id'] : 'preview';
+      return parseAgentMarkdown(id, content, 'workspace', this.snapshot.settings, {
+        homeDir: this.opts.homeDir,
+        channel: this.opts.channel,
+        generation: this.generation,
+        nowMs: Date.now(),
+      }).diagnostics;
+    }
     if (kind === 'flows' && content !== undefined) {
       return validateFlowJsonContent({
         content,

@@ -76,6 +76,19 @@ export async function runRunCommand(
         );
       }
       const model = strFlag(args, 'model');
+      const rawConfig = strFlag(args, 'model-config');
+      let modelConfig: import('@nan-studio/protocol').ModelConfig | undefined;
+      if (rawConfig !== undefined) {
+        try {
+          modelConfig = JSON.parse(rawConfig);
+        } catch {
+          return emitResult(
+            'run.create',
+            err(makeError('INVALID_COMMAND_PAYLOAD', '模型配置需要有效的 JSON')),
+            json,
+          );
+        }
+      }
       return emitResult(
         'run.create',
         await client.dispatch({
@@ -86,6 +99,7 @@ export async function runRunCommand(
           ...(title ? { title } : {}),
           ...(engine ? { engine } : {}),
           ...(model ? { model } : {}),
+          ...(modelConfig !== undefined ? { modelConfig } : {}),
         }),
         json,
       );

@@ -72,6 +72,7 @@ export interface TurnDriveSpec {
   readonly agentId?: AgentId;
   readonly cwd: string;
   readonly engine: RunConfig['engine'];
+  readonly resolvedModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
   readonly model: string;
   readonly prompt: string;
   readonly systemPrompt?: string;
@@ -122,6 +123,7 @@ export type RunSignal =
       readonly origin: TurnOrigin;
       readonly runOrigin: RunOrigin;
       readonly open: RunConfig;
+      readonly resolvedModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
       readonly model: string;
       readonly permission: PermissionPolicy;
       readonly inputRef: BlobRef;
@@ -219,6 +221,22 @@ function detectRedirectReason(
     if (!state.config.capabilities.resume) return 'engine_no_resume';
     if (sig.open.engine !== state.config.engine) return 'engine_mismatch';
     if (sig.open.cwd !== state.config.cwd) return 'cwd_changed';
+    const frozen = state.config.resolvedModelConfig;
+    const requested = sig.drive.resolvedModelConfig;
+    // Continuing the same agent is safe only while both stages use the same CLI settings.
+    if (
+      frozen &&
+      requested &&
+      (state.config.model !== sig.model ||
+        frozen.reasoningEffort !== requested.reasoningEffort ||
+        frozen.fast !== requested.fast ||
+        frozen.contextWindow !== requested.contextWindow ||
+        frozen.autoCompact?.kind !== requested.autoCompact?.kind ||
+        (frozen.autoCompact?.kind === 'tokens' &&
+          requested.autoCompact?.kind === 'tokens' &&
+          frozen.autoCompact.tokens !== requested.autoCompact.tokens))
+    )
+      return 'model_mismatch';
     if (!state.sessionId) return 'no_session';
   }
   return null;
@@ -327,6 +345,9 @@ export const runDecider: Decider<
                   index: state.turns.length + 1,
                   origin: pre.turnOrigin ?? defaultTurnOrigin,
                   session,
+                  ...(state.config.resolvedModelConfig
+                    ? { resolvedModelConfig: state.config.resolvedModelConfig }
+                    : {}),
                   model: pre.model ?? 'default',
                   permission: pre.permission ?? { mode: 'read_only' },
                   inputRef,
@@ -511,6 +532,9 @@ export const runDecider: Decider<
                 index: 1,
                 origin: sig.origin,
                 session: 'new',
+                ...(sig.drive.resolvedModelConfig
+                  ? { resolvedModelConfig: sig.drive.resolvedModelConfig }
+                  : {}),
                 model: sig.model,
                 permission: sig.permission,
                 inputRef: sig.inputRef,
@@ -550,6 +574,9 @@ export const runDecider: Decider<
                 index: state.turns.length + 1,
                 origin: sig.origin,
                 session,
+                ...(sig.drive.resolvedModelConfig
+                  ? { resolvedModelConfig: sig.drive.resolvedModelConfig }
+                  : {}),
                 model: sig.model,
                 permission: sig.permission,
                 inputRef: sig.inputRef,

@@ -1,5 +1,8 @@
-import { asPlanNodeId, asRunId, type PlanNodeId } from '@nan-studio/protocol';
+import { asPlanNodeId, asRunId, asWorkspaceId, type PlanNodeId } from '@nan-studio/protocol';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 import {
   buildJoinCardPresentation,
   buildNodeSecondLineMeta,
@@ -7,6 +10,7 @@ import {
   canvasUsage,
   computePlanEdgeFlowState,
   estimatePlanNodeDefaultSize,
+  expectedModelLabel,
   findNonOverlapPositionForNewItem,
   formatMultiDeleteConfirmMessage,
   isCanvasNodeDraggable,
@@ -14,6 +18,8 @@ import {
   isMaterialBodyOverLimit,
   isValidMeasuredNodeBox,
   partitionPlanNodesForDelete,
+  plannedModelRequest,
+  projectionLabel,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
   resolvePlanEdgeLinePattern,
@@ -572,7 +578,7 @@ it('[PLAN-B11] buildNodeSecondLineMeta formats agent alias, model tooltip, token
     ],
   });
   expect(running.agentAlias).toBe('前端开发');
-  expect(running.modelTooltip).toBe('模型：gpt-6.3-astra');
+  expect(running.modelTooltip).toBe('模型：已记录 · gpt-6.3-astra');
   expect(running.tokenText).toBe('1.5k Token');
   expect(running.timing).toEqual({ accumulatedActiveMs: 5_000, activeSegmentStartedAtMs: 10_000 });
   expect(running.hasDurationData).toBe(true);
@@ -749,4 +755,54 @@ describe('multi-select annotation reconciliation & unified delete [PLAN-B06] [PL
     expect(emptyPres.badgeLabel).toBe('暂无上游依赖');
     expect(emptyPres.progressText).toBe('暂无上游依赖');
   });
+});
+
+it('[PLAN-B24] distinguishes frozen projections and never fills missing history from a profile', () => {
+  const config = {
+    engine: 'codex',
+    target: { kind: 'model', id: 'stored' },
+    sources: {},
+    fast: 'off',
+    reasoningEffort: 'high',
+    autoCompact: { kind: 'tokens', tokens: 340000 },
+  } as const;
+  expect(projectionLabel({ kind: 'expected', config })).toContain('预计使用 · stored');
+  expect(projectionLabel({ kind: 'recorded', config })).toBe(
+    '已记录 · stored · 推理 高 · 高速关闭 · 压缩 340000',
+  );
+  expect(projectionLabel({ kind: 'unknown', legacyModel: 'legacy' })).toBe('已记录 · legacy');
+  expect(projectionLabel({ kind: 'unknown' })).toBe('—');
+  expect(
+    buildNodeSecondLineMeta({ runs: [{}], models: ['current'], agentNames: [], isTerminal: true })
+      .modelTooltip,
+  ).toBe('模型：—');
+});
+
+it('[PLAN-B24] renders an unmodified active profile for a pending task and isolates node previews by workspace', () => {
+  const ws = asWorkspaceId('here');
+  const base = plannedModelRequest('developer', 'codex', { workspaceId: ws });
+  const other = plannedModelRequest('developer', 'codex', { workspaceId: asWorkspaceId('other') });
+  const custom = plannedModelRequest('developer', 'codex', { workspaceId: ws, override: { model: 'other' } });
+  expect(base.request).toEqual({ engine: 'codex', agentRef: 'developer', workspaceId: ws });
+  expect(new Set([base.key, other.key, custom.key]).size).toBe(3);
+  const config = {
+    engine: 'codex',
+    target: { kind: 'model', id: 'main' },
+    sources: {},
+    reasoningEffort: 'high',
+    fast: 'off',
+  } as const;
+  const label = expectedModelLabel(new Map(), base.key, config);
+  expect(label).toContain('预计使用 · main');
+  expect(label).toContain('高速关闭');
+  expect(expectedModelLabel(new Map([[base.key, label]]), custom.key)).toBe('预计使用 · —');
+  const meta = buildNodeSecondLineMeta({
+    runs: [],
+    models: [expectedModelLabel(new Map([[base.key, label]]), base.key)],
+    agentNames: ['开发'],
+    isTerminal: false,
+  });
+  expect(renderToStaticMarkup(createElement(CanvasNodeSecondLine, { meta }))).toContain(
+    `title="模型：${label}"`,
+  );
 });

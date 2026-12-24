@@ -19,6 +19,7 @@ export type RunCommand =
       readonly workspaceId: WorkspaceId;
       readonly title?: string;
       readonly engine?: EngineId;
+      readonly modelConfig?: import('../config/model.js').ModelConfig;
       readonly model?: string;
       readonly permission?: PermissionPolicy;
       readonly cwd?: string;

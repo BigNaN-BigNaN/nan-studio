@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { compile, validateCanvasSidecar } from '@nan-studio/core';
+import {
+  activeModelProfile,
+  compile,
+  defaultModelProfiles,
+  isModelConfig,
+  resolveModelConfig,
+  validateCanvasSidecar,
+  validateModelProfiles,
+} from '@nan-studio/core';
 import type { CompileEnvReader } from '@nan-studio/engine';
 import type {
   AgentCatalogEntry,
@@ -85,6 +93,8 @@ const KNOWN_AGENT_KEYS = new Set([
   'name',
   'engine',
   'model',
+  'modelProfiles',
+  'modelConfig',
   'permission',
   'timeouts',
   'studioAccess',
@@ -97,6 +107,7 @@ const KNOWN_SETTINGS_KEYS = new Set([
   'schemaVersion',
   'defaultEngine',
   'defaultModel',
+  'defaultModelConfig',
   'server',
   'timeouts',
   'engines',
@@ -230,8 +241,13 @@ export function resolveModelForEngine(opts: {
   readonly listedModels?: readonly string[];
 }): ModelResolutionResult {
   const explicitTrimmed = opts.explicitModel?.trim() || undefined;
-  const engineDefaultTrimmed = opts.settings.engines[opts.engine]?.defaultModel?.trim() || undefined;
-  const globalDefaultTrimmed = opts.settings.defaultModel?.trim() || undefined;
+  const engineDefaultTrimmed =
+    (
+      opts.settings.engines[opts.engine]?.defaultModelConfig?.model ??
+      opts.settings.engines[opts.engine]?.defaultModel
+    )?.trim() || undefined;
+  const globalDefaultTrimmed =
+    (opts.settings.defaultModelConfig?.model ?? opts.settings.defaultModel)?.trim() || undefined;
 
   let raw: string | undefined;
   let source: ModelResolutionSource;
@@ -395,6 +411,8 @@ export interface ConfigSnapshot extends ConfigSnapshotPublic {
 }
 
 export interface LoadConfigOptions {
+  readonly modelCatalogFor?: (engine: EngineId) => import('@nan-studio/protocol').ModelCatalog | undefined;
+
   readonly homeDir: string;
   readonly channel: RuntimeChannel;
   readonly generation: number;
@@ -525,6 +543,21 @@ function parseSettingsFile(
       ? (data['engines'] as Record<string, unknown>)
       : {};
   const engines = rawEngines as SettingsConfig['engines'];
+  for (const entry of [data, ...Object.values(rawEngines)]) {
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      'defaultModelConfig' in entry &&
+      !isModelConfig(entry.defaultModelConfig)
+    )
+      diags.push({
+        severity: 'error',
+        code: 'CONFIG_SCHEMA_INVALID',
+        kind: 'settings',
+        path,
+        message: '默认模型配置格式错误',
+      });
+  }
 
   let defaultEngine: EngineId | undefined;
   if (data['defaultEngine'] !== undefined) {
@@ -712,7 +745,16 @@ function parseSettingsFile(
       const asstStudioAccess = Array.isArray(rawAsst['studioAccess'])
         ? rawAsst['studioAccess'].filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : undefined;
+      if (rawAsst['modelConfig'] !== undefined && !isModelConfig(rawAsst['modelConfig']))
+        diags.push({
+          severity: 'error',
+          code: 'CONFIG_SCHEMA_INVALID',
+          kind: 'settings',
+          path,
+          message: '助理模型配置格式错误',
+        });
       assistantSettings = {
+        ...(isModelConfig(rawAsst['modelConfig']) ? { modelConfig: rawAsst['modelConfig'] } : {}),
         ...(asstName !== undefined ? { name: asstName } : {}),
         ...(asstEngine !== undefined ? { engine: asstEngine } : {}),
         ...(asstModel !== undefined ? { model: asstModel } : {}),
@@ -763,6 +805,7 @@ function parseSettingsFile(
   }
 
   const settings: SettingsConfig = {
+    ...(isModelConfig(data['defaultModelConfig']) ? { defaultModelConfig: data['defaultModelConfig'] } : {}),
     schemaVersion: (data['schemaVersion'] as number) ?? 1,
     ...(defaultEngine !== undefined ? { defaultEngine } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
@@ -991,7 +1034,7 @@ function parseWorkspacesFile(
   return { workspaces: valid, ...(activeWorkspaceId ? { activeWorkspaceId } : {}), etag };
 }
 
-function parseAgentMarkdown(
+export function parseAgentMarkdown(
   id: string,
   rawText: string,
   layer: ConfigLayer,
@@ -1040,7 +1083,74 @@ function parseAgentMarkdown(
     return { id: asAgentId(id), status: 'invalid', layer, etag, rawMarkdown: rawText, diagnostics: diags };
   }
 
-  const data = mig.data;
+  const data = { ...mig.data };
+  if (data['modelConfig'] !== undefined && data['modelProfiles'] === undefined) {
+    const cfg = data['modelConfig'];
+    if (!isModelConfig(cfg))
+      diags.push({
+        severity: 'error',
+        code: 'CONFIG_SCHEMA_INVALID',
+        kind: 'agents',
+        id,
+        message: '模型配置格式错误',
+      });
+    else if (cfg.model && data['model'] && cfg.model !== data['model'])
+      diags.push({
+        severity: 'error',
+        code: 'CONFIG_CONFLICT',
+        kind: 'agents',
+        id,
+        message: '新旧模型配置冲突',
+      });
+    else if (cfg.model) data['model'] = cfg.model;
+  }
+  let profiles: import('@nan-studio/protocol').AgentModelProfiles | undefined;
+  if (data['modelProfiles'] !== undefined) {
+    const res = validateModelProfiles(data['modelProfiles']);
+    if (!res.ok) {
+      diags.push({ severity: 'error', code: res.error.code, kind: 'agents', id, message: res.error.message });
+    } else {
+      profiles = res.value;
+      const active = activeModelProfile(profiles);
+      data['engine'] = active?.engine;
+      data['model'] = active?.modelConfig.model;
+      for (const profile of profiles.profiles) {
+        const alias = resolveModelForEngine({
+          engine: profile.engine,
+          settings,
+          ...(profile.modelConfig.model ? { explicitModel: profile.modelConfig.model } : {}),
+        });
+        if (!alias.ok)
+          diags.push({
+            severity: 'error',
+            code: alias.error.code,
+            kind: 'agents',
+            id,
+            message: `${profile.name}: ${alias.error.message}`,
+          });
+        // Offline scans may lack a capability catalog. Saving and launching require authoritative validation.
+        const catalog = opts.modelCatalogFor?.(profile.engine);
+        const validation = resolveModelConfig({
+          engine: profile.engine,
+          settings,
+          profile,
+          ...(catalog ? { catalog } : {}),
+        });
+        if (
+          !validation.ok &&
+          (opts.modelCatalogFor || validation.error.code !== 'MODEL_CATALOG_UNAVAILABLE') &&
+          alias.ok
+        )
+          diags.push({
+            severity: 'error',
+            code: validation.error.code,
+            kind: 'agents',
+            id,
+            message: validation.error.message,
+          });
+      }
+    }
+  }
   if (data['id'] !== undefined && data['id'] !== id) {
     diags.push({
       severity: 'error',
@@ -1212,7 +1322,33 @@ function parseAgentMarkdown(
   };
 
   const personaBytes = new TextEncoder().encode(fm.value.body);
+  if (!engine)
+    return { id: asAgentId(id), status: 'invalid', layer, etag, rawMarkdown: rawText, diagnostics: diags };
+  const current = profiles && activeModelProfile(profiles);
+  const modelConfig =
+    current?.modelConfig ?? (isModelConfig(data['modelConfig']) ? data['modelConfig'] : undefined);
+  const profileConfig = { ...(rawFrontmatterModel ? { model: rawFrontmatterModel } : {}), ...modelConfig };
+  const catalog = opts.modelCatalogFor?.(engine);
+  const selection = resolveModelConfig({
+    engine,
+    ...(catalog ? { catalog } : {}),
+    settings,
+    profile: current ?? { engine, modelConfig: profileConfig },
+  });
+  if (!selection.ok && (opts.modelCatalogFor || selection.error.code !== 'MODEL_CATALOG_UNAVAILABLE')) {
+    diags.push({
+      severity: 'error',
+      code: selection.error.code,
+      kind: 'agents',
+      id,
+      message: selection.error.message,
+    });
+    return { id: asAgentId(id), status: 'invalid', layer, etag, rawMarkdown: rawText, diagnostics: diags };
+  }
   const config: AgentConfig = {
+    ...(selection.ok ? { resolvedModelConfig: selection.value } : {}),
+    modelProfiles: profiles ?? defaultModelProfiles(engine, profileConfig),
+    ...(modelConfig ? { modelConfig } : {}),
     schemaVersion: (data['schemaVersion'] as number) ?? 1,
     id: asAgentId(id),
     name: data['name'] as string,
@@ -2637,6 +2773,9 @@ export class SnapshotCompileEnvReader implements CompileEnvReader {
     return this.getSnapshot().settings.globalResourceLocks ?? [];
   }
 
+  getModelSettings(workspaceId?: WorkspaceId) {
+    return this.getSnapshot(workspaceId).settings;
+  }
   resolveModel(engine: EngineId, explicitModel?: string): Result<string, StudioError> {
     const snap = this.getSnapshot();
     const res = resolveModelForEngine({

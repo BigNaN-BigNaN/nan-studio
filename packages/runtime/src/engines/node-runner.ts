@@ -113,7 +113,7 @@ export class DefaultNodeRunner implements NodeRunner {
 
     // exec.kind === 'agent'
     const agent: AgentConfig | undefined = this.opts.compileEnv.getAgent(exec.agentRef, req.workspaceId);
-    const engineId = agent?.engine ?? 'native';
+    const engineId = req.frozenAgent?.engine ?? agent?.engine ?? 'native';
     const driver = this.opts.engines.get(engineId);
     if (!driver) {
       return {
@@ -133,7 +133,17 @@ export class DefaultNodeRunner implements NodeRunner {
     });
 
     const cwd = this.resolveCwd(req.cwd);
-    const model = exec.overrides?.model ?? agent?.model ?? 'default';
+    const resolvedModelConfig = req.frozenAgent?.resolvedModelConfig;
+    if (!resolvedModelConfig && exec.overrides?.modelConfig)
+      return {
+        kind: 'failed',
+        error: makeError('MODEL_CATALOG_UNAVAILABLE', '工作节点缺少已固定的模型配置'),
+      };
+    const model = resolvedModelConfig
+      ? resolvedModelConfig.target.kind === 'model'
+        ? resolvedModelConfig.target.id
+        : 'default'
+      : (req.frozenAgent?.model ?? exec.overrides?.model ?? agent?.model ?? 'default');
     const permission: PermissionPolicy = exec.overrides?.permission ?? agent?.permission ?? { mode: 'auto' };
     const idleSec = exec.overrides?.timeouts?.idleSec ?? agent?.timeouts.idleSec ?? 1800;
     const hardSec =
@@ -156,6 +166,7 @@ export class DefaultNodeRunner implements NodeRunner {
           turnId: req.turnId,
           cwd,
           model,
+          ...(resolvedModelConfig ? { resolvedModelConfig } : {}),
           prompt: assembled.prompt,
           ...(assembled.systemPrompt ? { systemPrompt: assembled.systemPrompt } : {}),
           session: { mode: 'new' },

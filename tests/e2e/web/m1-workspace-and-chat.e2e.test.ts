@@ -270,6 +270,57 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // 3. Agents Center -> verify 0 builtin agents (only pre-seeded native-asker), create custom developer agent -> unconfigured default warning + assets viewer + override guide -> click "新对话"
     await page.getByTestId('nav-agents').click();
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
+    // [WORK-W07] Cold entry, a breakpoint change and manual fit must use the visible stage.
+    const desktop = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId('hub-tab-flows').click();
+    const openEditor = async () => {
+      await page.getByTestId('lf-create-btn').click();
+      await page.locator('.lf-rf-stage .react-flow__node').first().waitFor();
+    };
+    const checkFit = async () => {
+      await page.waitForFunction(() => {
+        const rect = document.querySelector('.lf-rf-stage')?.getBoundingClientRect();
+        const nodes = [
+          ...document.querySelectorAll('.lf-rf-stage .react-flow__node, .lf-rf-stage .react-flow__controls'),
+        ];
+        return (
+          rect &&
+          nodes.length >= 5 &&
+          nodes.every((n) => {
+            const r = n.getBoundingClientRect();
+            return (
+              r.width > 0 &&
+              r.height > 0 &&
+              r.left >= rect.left + 4 &&
+              r.right <= rect.right - 4 &&
+              r.top >= rect.top - 1 &&
+              r.bottom <= rect.bottom + 1
+            );
+          })
+        );
+      });
+    };
+    await openEditor();
+    await checkFit();
+    const editor = page.getByTestId('lite-flow-editor-modal');
+    await editor.getByRole('button', { name: '关闭', exact: true }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openEditor();
+    await checkFit();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkFit();
+    await editor.getByRole('button', { name: '适应画布', exact: true }).click();
+    await page.getByTestId('lf-node-step_1').click();
+    const modelInput = page.getByTestId('node-model-config');
+    await modelInput.focus();
+    expect(await modelInput.evaluate((e) => document.activeElement === e)).toBe(true);
+    await checkFit();
+    await modelInput.selectOption('codex-fast');
+    expect(await modelInput.inputValue()).toBe('codex-fast');
+    await editor.getByRole('button', { name: '关闭', exact: true }).click();
+    if (desktop) await page.setViewportSize(desktop);
+    await page.getByTestId('hub-tab-agents').click();
     for (const id of ['researcher', 'developer', 'reviewer', 'orchestrator']) {
       expect(await page.getByTestId(`agent-item-${id}`).count()).toBe(0);
     }
@@ -282,7 +333,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('agent-item-developer').waitFor({ state: 'visible' });
 
-    // Newly created agent is automatically selected without manual click [AC-5]
+    // [CHAT-A05] Creation returns to the directory. Inspect the saved entry in the shared dialog.
+    await page.getByTestId('agent-item-developer').click();
     await page.waitForFunction(
       () =>
         document.querySelector('[data-testid="agent-detail-card"]')?.textContent?.includes('自建工程师') ??
@@ -293,9 +345,10 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-detail-tab-assets').click();
     await page.getByTestId('asset-content-viewer').waitFor({ state: 'visible' });
     await page.getByTestId('agent-detail-tab-basic').click();
+    await page.getByTestId('agent-edit-cancel-btn').click();
 
     // Launch a new chat overriding engine to agy via temporary launch popover [CHAT-A06]
-    await page.getByTestId('agent-chat-options-btn').click();
+    await page.getByTestId('agent-row-developer').getByTestId('agent-chat-options-btn').click();
     await page.getByTestId('agent-chat-options-popover').waitFor({ state: 'visible' });
     await page.getByTestId('agent-chat-engine-select').selectOption('agy');
     await page.getByTestId('agent-start-temp-chat-btn').click();
@@ -442,9 +495,39 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('asset-detail-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('asset-row-prompts-e2e-review').waitFor({ state: 'visible' });
 
-    // Switch to Agents tab, inline edit developer [CHAT-A05], insert Prompt reference capsule with args, and verify expanded preview
+    // Switch to Agents tab, edit developer in the shared modal [CHAT-A05], insert Prompt reference capsule with args, and verify expanded preview
     await page.getByTestId('hub-tab-agents').click();
-    await page.getByTestId('agent-item-developer').click();
+    // [CHAT-A08] Seed a pre-profile definition with custom timeouts in this sandbox.
+    const currentConfig = await client.getConfigSnapshot();
+    if (!currentConfig.ok) throw Error(currentConfig.error.message);
+    const scope = currentConfig.value.workspaces.find((w) => w.rootPath === plainDir);
+    if (!scope) throw Error('missing workspace');
+    const readDeveloper = async () => {
+      const config = await client.getConfigSnapshot(scope.id);
+      if (!config.ok) throw Error(config.error.message);
+      const entry = config.value.agents.find((a) => a.id === 'developer');
+      if (!entry?.config) throw Error('missing developer');
+      return entry;
+    };
+    const original = await readDeveloper();
+    const legacy = [
+      '---',
+      'schemaVersion: 1',
+      'name: 自建工程师',
+      'engine: codex',
+      'permission: read_only',
+      'timeouts: { idleSec: 123, hardSec: 456 }',
+      '---',
+      '请按要求完成 {{input}}',
+      '',
+    ].join('\n');
+    const updated = await client.putConfig('agents', 'developer', legacy, original.etag, 'workspace');
+    if (!updated.ok) throw Error(updated.error.message);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('nav-agents').click();
+    await page.getByTestId('hub-tab-agents').click();
+    const customTimeouts = { idleSec: 123, hardSec: 456 };
+    expect((await readDeveloper()).config?.timeouts).toEqual(customTimeouts);
     await page.getByTestId('agent-edit-btn-developer').click();
     await page.getByTestId('agent-detail-tab-persona').click();
     await page.getByTestId('agent-insert-prompt-btn').click();
@@ -454,15 +537,47 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('prompt-arg-input-1').fill('鉴权与边界');
     await page.getByTestId('prompt-insert-confirm-btn').click();
     await page.getByTestId('prompt-insert-modal').waitFor({ state: 'hidden' });
+    // [CHAT-A05] [CHAT-A08] Preserve the prompt draft while adding a named profile.
+    await page.getByTestId('agent-detail-tab-basic').click();
+    await page.getByTestId('agent-profile-add').click();
+    await page.getByTestId('agent-profile-name').fill('快速校验');
+    await page.getByTestId('agent-edit-engine-select').selectOption('agy');
+    await page.getByTestId('agent-detail-tab-assets').click();
+    await page.getByTestId('agent-detail-tab-basic').click();
+    expect(await page.getByTestId('agent-profile-name').inputValue()).toBe('快速校验');
     await page.getByTestId('agent-edit-save-btn').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
 
+    await page.getByTestId('agent-item-developer').click();
+    await page.getByTestId('agent-detail-tab-persona').click();
     const expandedPreviewText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
     expect(expandedPreviewText).toContain('安全架构师');
     expect(expandedPreviewText).toContain('鉴权与边界');
-    const devRowText = await page.getByTestId('agent-item-developer').textContent();
+    await page.getByTestId('agent-edit-cancel-btn').click();
+    const devRowText = await page.getByTestId('agent-row-developer').textContent();
     expect(devRowText).toContain('工作区');
 
+    expect((await readDeveloper()).config?.timeouts).toEqual(customTimeouts);
+    const profileSelect = page.getByTestId('agent-profile-active-developer');
+    const [oldId, newId] = await profileSelect
+      .locator('option')
+      .evaluateAll((options) => options.map((opt) => opt.getAttribute('value') ?? ''));
+    if (!oldId || !newId) throw new Error('Expected two saved model profiles');
+    await profileSelect.selectOption(newId);
+    await page.getByTestId('hub-toast').filter({ hasText: '快速校验' }).waitFor();
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('nav-assets').click();
+    await page.getByTestId('hub-tab-agents').click();
+    expect(await profileSelect.inputValue()).toBe(newId);
+    expect((await readDeveloper()).config?.timeouts).toEqual(customTimeouts);
+    await profileSelect.selectOption(oldId);
+    await page.waitForFunction(
+      (original) =>
+        document.querySelector<HTMLSelectElement>('[data-testid="agent-profile-active-developer"]')?.value ===
+        original,
+      oldId,
+    );
     // Open CLI Asset Sync modal, generate Unified Diff preview, and apply
     await page.getByTestId('hub-tab-assets').click();
     await page.getByTestId('asset-kind-tab-all').click();
@@ -492,7 +607,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     expect(previewSectionsText).not.toContain('智能体与 Prompt 资产规划规范');
 
     await page.getByTestId('assistant-open-studio-guide-btn').click();
-    await page.getByTestId('agent-item-studio-guide').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('agent-edit-cancel-btn').click();
     // Builtin customize -> dirty cancel confirm -> save override -> lineage restore default [CHAT-A04][CHAT-A05]
     await page.getByTestId('agent-edit-btn-studio-guide').click();
     await page.getByTestId('agent-edit-desc-input').fill('临时自定义描述');
@@ -502,21 +618,26 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-edit-btn-studio-guide').click();
     await page.getByTestId('agent-edit-desc-input').fill('已保存工作区自定义描述');
     await page.getByTestId('agent-edit-save-btn').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('hub-toast').waitFor({ state: 'visible' });
-    expect(await page.getByTestId('agent-item-studio-guide').textContent()).toContain('工作区');
-    await page.getByTestId('agent-lineage-toggle').click();
-    await page.getByTestId('agent-reset-or-delete-btn').click();
+    await page.getByTestId('agent-row-studio-guide').filter({ hasText: '已保存工作区自定义描述' }).waitFor();
+    expect(await page.getByTestId('agent-row-studio-guide').textContent()).toContain('工作区');
+    expect(await page.getByTestId('agent-row-studio-guide').textContent()).toContain('覆盖');
+    await page.getByTestId('agent-remove-studio-guide').click();
+    await page.getByTestId('agent-confirm-remove').click();
     await page.waitForFunction(
       () =>
-        document.querySelector('[data-testid="agent-item-studio-guide"]')?.textContent?.includes('内置') ??
+        document.querySelector('[data-testid="agent-row-studio-guide"]')?.textContent?.includes('内置') ??
         false,
     );
 
+    await page.getByTestId('agent-item-studio-guide').click();
     await page.getByTestId('agent-detail-tab-persona').click();
     const guideExpandedText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
     expect(guideExpandedText).toContain('智能体与 Prompt 资产规划规范');
     expect(guideExpandedText).toContain('轻量流');
-    await page.getByTestId('agent-start-chat-btn').click();
+    await page.getByTestId('agent-edit-cancel-btn').click();
+    await page.getByTestId('agent-row-studio-guide').getByTestId('agent-start-chat-btn').click();
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
     const activeChatRow = page.locator('[data-testid^="sidebar-task-chat-"][data-active="true"]');
     expect(await activeChatRow.evaluate((row) => getComputedStyle(row).boxShadow)).toBe('none');
@@ -971,7 +1092,7 @@ it('[WEB-N06] shows reported tokens and independent subscription quotas', async 
     await page.getByText(/暂时无法获取额度/).waitFor();
     await el('stats-refresh-btn').click();
     await page.getByText('剩余 72%').waitFor();
-    await page.getByRole('tab', { name: 'Token 用量' }).click();
+    await page.getByRole('tab', { name: '令牌用量' }).click();
     expect(await el('stats-range-today').getAttribute('class')).toContain('active');
   } finally {
     await page.close();

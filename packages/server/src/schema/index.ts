@@ -87,6 +87,29 @@ export const selectionDecisionSchema = z
   })
   .readonly();
 
+export const modelConfigSchema = z
+  .object({
+    model: z.string().trim().min(1).optional(),
+    reasoningEffort: z.string().trim().min(1).optional(),
+    fast: z.enum(['inherit', 'on', 'off']).optional(),
+    contextWindow: z.number().int().positive().safe().optional(),
+    autoCompact: z
+      .discriminatedUnion('kind', [
+        z.object({ kind: z.literal('auto') }).strict(),
+        z.object({ kind: z.literal('tokens'), tokens: z.number().int().positive().safe() }).strict(),
+      ])
+      .optional(),
+  })
+  .strict();
+export const modelPreviewSchema = z
+  .object({
+    engine: z.enum(['agy', 'cursor', 'codebuddy', 'codex', 'native']),
+    workspaceId: z.string().min(1).optional(),
+    agentRef: z.string().min(1).optional(),
+    nodeOverride: modelConfigSchema.optional(),
+    modelConfig: modelConfigSchema.optional(),
+  })
+  .strict();
 export const dispatchCommandSchema = z
   .object({
     type: z.enum([
@@ -152,6 +175,11 @@ export const dispatchCommandSchema = z
   .passthrough()
   .superRefine((cmd, ctx) => {
     const rec = cmd as Record<string, unknown>;
+    if (
+      rec['modelConfig'] !== undefined &&
+      (cmd.type !== 'run.create' || !modelConfigSchema.safeParse(rec['modelConfig']).success)
+    )
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: '模型配置无效或当前会话已冻结' });
     if (cmd.type === 'assistant.abort') {
       if (typeof rec['planId'] !== 'string' || !rec['planId'].trim()) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'assistant.abort requires planId' });
@@ -281,6 +309,7 @@ export const resolveLeaseConflictBodySchema = z
     agentId: z.string().min(1).optional(),
     engine: z.enum(['agy', 'cursor', 'codebuddy', 'codex', 'native']).optional(),
     model: z.string().min(1).optional(),
+    modelConfig: modelConfigSchema.optional(),
     prompt: z.string().optional(),
     autoContinue: z.boolean().optional(),
     seenSeq: z.number().int().nonnegative().optional(),

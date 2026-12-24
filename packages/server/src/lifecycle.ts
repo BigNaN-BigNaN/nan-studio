@@ -298,6 +298,9 @@ export async function startStudioServer(
       processes,
       ...(options.fakeNativeProvider ? { fakeNativeProvider: options.fakeNativeProvider } : {}),
     });
+    configManager.setModelCatalogProvider(
+      (id) => engines.listCached().find((item) => item.id === id)?.catalog,
+    );
     cliManager = new CliManager({
       onEngineChange: (eng) => engines.invalidate(eng),
     });

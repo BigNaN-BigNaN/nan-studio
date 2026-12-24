@@ -956,6 +956,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         e.id === engineId
           ? {
               ...e,
+              ...(data.catalog ? { catalog: data.catalog } : {}),
               models: data.models,
               modelOptions: data.modelOptions,
               ...(data.defaultModel !== undefined ? { defaultModel: data.defaultModel } : {}),

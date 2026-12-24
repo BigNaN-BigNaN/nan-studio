@@ -14,6 +14,7 @@ import { CliJobPanel } from '../components/CliJobPanel.js';
 import { EngineDefaultsEditor } from '../components/EngineDefaultsEditor.js';
 import { IconRefresh } from '../components/Icons.js';
 import { KeymapSettingsPanel } from '../components/interaction/KeymapSettingsPanel.js';
+import { catalogLabel, effortName, ModelConfigField } from '../components/ModelSelect.js';
 import { ThemeSettingsPanel } from '../components/ThemeSettingsPanel.js';
 import { useInteraction, useRegisterActionHandlers } from '../interaction/InteractionContext.js';
 import { type SettingsSubTab, useStudio } from '../studio/StudioContext.js';
@@ -87,7 +88,12 @@ export function SettingsView() {
     setSettingsSubTab,
   } = useStudio();
 
-  const [globalDefaultModel, setGlobalDefaultModel] = useState('');
+  const [globalDefaultModel, setGlobalDefaultModel] = useState<import('@nan-studio/protocol').ModelConfig>(
+    {},
+  );
+  const [invalidDefault, setInvalidDefault] = useState(false);
+  const [catalogEngine, setCatalogEngine] = useState<EngineId>('codex');
+  const globalMeta = engines.find((e) => e.id === catalogEngine);
   const [savingGlobalDefault, setSavingGlobalDefault] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const { focusKeymapCounter, showToast } = useInteraction();
@@ -133,7 +139,10 @@ export function SettingsView() {
 
   useEffect(() => {
     if (!config) return;
-    setGlobalDefaultModel(config.settings.defaultModel ?? '');
+    setGlobalDefaultModel(
+      config.settings.defaultModelConfig ??
+        (config.settings.defaultModel ? { model: config.settings.defaultModel } : {}),
+    );
   }, [config]);
 
   const fetchAuth = useCallback(
@@ -368,9 +377,10 @@ export function SettingsView() {
     [probeEngines, fetchAuth],
   );
 
-  const saveGlobalDefaultModel = async (nextRaw: string) => {
+  const saveGlobalDefaultModel = async (nextRaw: import('@nan-studio/protocol').ModelConfig) => {
     if (!config) return;
-    const trimmed = nextRaw.trim();
+    const trimmed = nextRaw.model?.trim() ?? '';
+    if (invalidDefault && Object.keys(nextRaw).length) return;
     if (trimmed.startsWith('alias:')) {
       setStatusMsg('全局默认不支持旧版 "alias:" 语法，请填写具体模型 ID 或 @假名');
       return;
@@ -379,8 +389,10 @@ export function SettingsView() {
     try {
       const nextSettings = {
         ...config.settings,
+        defaultModelConfig: nextRaw,
         ...(trimmed ? { defaultModel: trimmed } : {}),
       };
+      if (!Object.keys(nextRaw).length) Reflect.deleteProperty(nextSettings, 'defaultModelConfig');
       if (!trimmed) {
         delete (nextSettings as { defaultModel?: string }).defaultModel;
       }
@@ -406,7 +418,14 @@ export function SettingsView() {
   useRegisterActionHandlers({
     'settings.saveActive': async () => {
       if (!config) return;
-      if (settingsSubTab === 'engines' && globalDefaultModel !== (config.settings.defaultModel ?? '')) {
+      if (
+        settingsSubTab === 'engines' &&
+        JSON.stringify(globalDefaultModel) !==
+          JSON.stringify(
+            config.settings.defaultModelConfig ??
+              (config.settings.defaultModel ? { model: config.settings.defaultModel } : {}),
+          )
+      ) {
         await saveGlobalDefaultModel(globalDefaultModel);
         showToast('已保存全局默认模型');
       } else {
@@ -418,8 +437,8 @@ export function SettingsView() {
   const enginePage = ['engines', 'stats', 'quota'].includes(settingsSubTab);
   const tabs: readonly { id: SettingsSubTab; label: string }[] = enginePage
     ? [
-        { id: 'engines', label: 'CLI 引擎' },
-        { id: 'stats', label: 'Token 用量' },
+        { id: 'engines', label: '命令行引擎' },
+        { id: 'stats', label: '令牌用量' },
         { id: 'quota', label: '订阅额度' },
       ]
     : [
@@ -501,7 +520,9 @@ export function SettingsView() {
               <span className="pill accent">
                 当前通道：<span className="mono">{hello?.build.channel ?? 'dev'}</span>
               </span>
-              <span className="pill mono">主配置目录：{config?.paths?.homeDir ?? '~/.ns-dev'}</span>
+              <span className="pill mono config-home-path" title={config?.paths?.homeDir}>
+                主配置目录：{config?.paths?.homeDir ?? '~/.ns-dev'}
+              </span>
               <span className="pill">默认策略：绝不静默合并分支</span>
             </div>
             <div className="muted">
@@ -529,31 +550,49 @@ export function SettingsView() {
             </div>
 
             {config && (
-              <div
-                className="card-subtle row"
-                style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
-              >
+              <div className="card-subtle col" style={{ gap: 12 }}>
                 <div className="col" style={{ gap: 2 }}>
                   <span style={{ fontWeight: 600, fontSize: 12 }}>全局兜底默认模型（可选）</span>
                   <span className="muted" style={{ fontSize: 11.5 }}>
-                    仅当智能体与对应引擎均未配置默认模型时生效；留空则按字面量{' '}
-                    <span className="mono">default</span> 交给引擎自身策略。
+                    仅当智能体与对应引擎均未配置默认模型时生效；留空交由引擎选择。
                   </span>
                 </div>
-                <div className="row" style={{ gap: 6 }}>
-                  <input
-                    className="mono"
-                    style={{ width: 220 }}
-                    data-testid="settings-global-default-model-input"
-                    placeholder="留空（兜底 default）"
-                    disabled={savingGlobalDefault}
+                <div className="row global-model-row" style={{ gap: 8 }}>
+                  <label className="col" style={{ gap: 4 }}>
+                    能力参考引擎
+                    <select
+                      aria-label="全局默认的能力参考引擎"
+                      title="仅浏览引擎能力，设置全局生效"
+                      value={catalogEngine}
+                      onChange={(e) => {
+                        setCatalogEngine(e.target.value as EngineId);
+                      }}
+                    >
+                      {engines.map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <ModelConfigField
+                    testId="settings-global-default-model-input"
+                    full
+                    {...(globalMeta
+                      ? {
+                          engineMeta: globalMeta,
+                          aliases: config?.settings.engines[catalogEngine]?.aliases ?? {},
+                        }
+                      : {})}
                     value={globalDefaultModel}
-                    onChange={(ev) => setGlobalDefaultModel(ev.target.value)}
+                    onChange={setGlobalDefaultModel}
+                    onInvalidChange={setInvalidDefault}
+                    disabled={savingGlobalDefault}
                   />
                   <button
                     type="button"
                     data-testid="settings-global-default-save-btn"
-                    disabled={savingGlobalDefault}
+                    disabled={savingGlobalDefault || invalidDefault}
                     onClick={() => void saveGlobalDefaultModel(globalDefaultModel)}
                   >
                     保存全局默认
@@ -562,7 +601,7 @@ export function SettingsView() {
                     <button
                       type="button"
                       disabled={savingGlobalDefault}
-                      onClick={() => void saveGlobalDefaultModel('')}
+                      onClick={() => void saveGlobalDefaultModel({})}
                     >
                       清除
                     </button>
@@ -571,7 +610,7 @@ export function SettingsView() {
               </div>
             )}
 
-            <div className="grid-2">
+            <div className="grid-2 engine-catalog-grid">
               {engines.map((e) => {
                 if (!isExternalEngine(e.id)) {
                   const authStatus = e.auth?.status ?? 'unknown';
@@ -606,7 +645,44 @@ export function SettingsView() {
                           )}
                         </div>
                       </div>
-                      {e.models.length > 0 && (
+                      {e.catalog && (
+                        <details>
+                          <summary>模型组与能力（{e.catalog.groups.length}）</summary>
+                          <p className="muted">{catalogLabel(e.catalog)}</p>
+                          {e.catalog.groups.map((g) => (
+                            <details key={g.id}>
+                              <summary>
+                                {g.purpose === 'diagnostic' ? '诊断 · ' : ''}
+                                {g.label}（{g.variants.length}）
+                              </summary>
+                              <p>
+                                {[
+                                  g.capabilities.reasoningEfforts?.map(effortName).join(' / '),
+                                  g.capabilities.fast && '高速模式',
+                                  g.capabilities.contextWindow &&
+                                    (g.capabilities.contextWindow.kind === 'readonly'
+                                      ? `上下文 ${g.capabilities.contextWindow.value}`
+                                      : '上下文默认 ' +
+                                        (g.capabilities.contextWindow.defaultValue ?? '未声明') +
+                                        '，最大 ' +
+                                        (g.capabilities.contextWindow.max ?? '未知')),
+                                  g.capabilities.autoCompact &&
+                                    '自动压缩 ' +
+                                      (g.capabilities.autoCompact.min ?? '未声明') +
+                                      ' 至 ' +
+                                      (g.capabilities.autoCompact.max ?? '未声明'),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                              <div style={{ overflowWrap: 'anywhere' }}>
+                                {g.variants.map((v) => v.id).join('、')}
+                              </div>
+                            </details>
+                          ))}
+                        </details>
+                      )}
+                      {!e.catalog && e.models.length > 0 && (
                         <div className="muted" style={{ fontSize: 12 }}>
                           模型（{e.models.length}）：
                           <span className="mono">{e.models.slice(0, 4).join(', ')}</span>
@@ -995,11 +1071,48 @@ export function SettingsView() {
                     )}
 
                     {/* Detected Models Preview + Expandable Full List */}
-                    {modelOpts.length > 0 && (
+                    {e.catalog && (
+                      <details data-testid={`engine-models-details-${extId}`}>
+                        <summary>模型组与能力（{e.catalog.groups.length}）</summary>
+                        <p className="muted">{catalogLabel(e.catalog)}</p>
+                        {e.catalog.groups.map((g) => (
+                          <details key={g.id}>
+                            <summary>
+                              {g.purpose === 'diagnostic' ? '诊断 · ' : ''}
+                              {g.label}（{g.variants.length}）
+                            </summary>
+                            <p>
+                              {[
+                                g.capabilities.reasoningEfforts?.map(effortName).join(' / '),
+                                g.capabilities.fast && '高速模式',
+                                g.capabilities.contextWindow &&
+                                  (g.capabilities.contextWindow.kind === 'readonly'
+                                    ? `上下文 ${g.capabilities.contextWindow.value}`
+                                    : '上下文默认 ' +
+                                      (g.capabilities.contextWindow.defaultValue ?? '未声明') +
+                                      '，最大 ' +
+                                      (g.capabilities.contextWindow.max ?? '未知')),
+                                g.capabilities.autoCompact &&
+                                  '自动压缩 ' +
+                                    (g.capabilities.autoCompact.min ?? '未声明') +
+                                    ' 至 ' +
+                                    (g.capabilities.autoCompact.max ?? '未声明'),
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                            <div style={{ overflowWrap: 'anywhere' }}>
+                              {g.variants.map((v) => v.id).join('、')}
+                            </div>
+                          </details>
+                        ))}
+                      </details>
+                    )}
+                    {!e.catalog && modelOpts.length > 0 && (
                       <details data-testid={`engine-models-details-${extId}`}>
                         <summary className="muted" style={{ cursor: 'pointer', fontSize: 12 }}>
-                          查看全部已探测模型（{modelOpts.length}）· 探测首选：
-                          <span className="mono">{e.defaultModel ?? modelOpts[0]?.id}</span>
+                          查看全部已探测模型（{modelOpts.length}）· 推荐模型：
+                          <span className="mono">{e.defaultModel ?? '未声明'}</span>
                         </summary>
                         <div className="col" style={{ gap: 6, marginTop: 6 }}>
                           {modelOpts.length > 12 && (

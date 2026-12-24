@@ -427,7 +427,7 @@ export function parseAgyModelOptions(raw: string): readonly EngineModelOption[] 
     if (!line.includes('\t')) continue;
     const [id, label] = line.split('\t');
     const cleanId = id?.trim();
-    if (!cleanId || seen.has(cleanId)) continue;
+    if (!cleanId || !BARE_MODEL_ID_RE.test(cleanId) || seen.has(cleanId)) continue;
     seen.add(cleanId);
     out.push({ id: cleanId, label: label?.trim() || cleanId });
   }
@@ -473,13 +473,14 @@ export function parseCursorModelOptions(raw: string): readonly EngineModelOption
 export function parseCodebuddyModelOptions(raw: string): readonly EngineModelOption[] {
   const flat = stripAnsi(raw).replace(/\r?\n\s*/g, ' ');
   const curMatch = /Currently supported:\s*\(([^)]+)\)/i.exec(flat);
-  const fallbackMatch = /--model[^\n]*\((?:default:\s*)?([^)]+)\)/i.exec(flat);
+  const fallbackMatch = /--model\s+<model>\s+\((?:default:\s*)?([^)]+)\)/i.exec(flat);
   const matched = curMatch?.[1] ?? fallbackMatch?.[1];
   if (!matched) return [];
   const seen = new Set<string>();
   const out: EngineModelOption[] = [];
   for (const part of matched.split(',')) {
     const id = part.trim();
+    if (!BARE_MODEL_ID_RE.test(id)) return [];
     if (!id || seen.has(id)) continue;
     seen.add(id);
     out.push({ id, label: id });
@@ -836,6 +837,13 @@ export const codebuddyAdapter: ExternalCliAdapter = {
     }
     args.push('--output-format', 'stream-json', '--include-partial-messages');
     if (req.model && req.model !== 'default') args.push('--model', req.model);
+    const config = req.resolvedModelConfig;
+    if (config?.reasoningEffort) args.push('--effort', config.reasoningEffort);
+    if (config?.autoCompact)
+      args.push(
+        '--autocompact',
+        config.autoCompact.kind === 'auto' ? 'auto' : String(config.autoCompact.tokens),
+      );
     if (req.session.mode === 'resume') args.push('--resume', req.session.sessionId);
     return {
       args,
@@ -912,6 +920,16 @@ export const codexAdapter: ExternalCliAdapter = {
   },
   buildInvocation(req, prompt, imagePaths) {
     const args: string[] = ['exec'];
+    const config = req.resolvedModelConfig;
+    if (config?.reasoningEffort)
+      args.push('-c', `model_reasoning_effort=${JSON.stringify(config.reasoningEffort)}`);
+    if (config?.contextWindow) args.push('-c', `model_context_window=${config.contextWindow}`);
+    if (config?.autoCompact?.kind === 'tokens')
+      args.push('-c', `model_auto_compact_token_limit=${config.autoCompact.tokens}`);
+    // Offline exec + resume capture against a priority-configured local mock: default omits
+    // the field on the wire. Resume reuses the session tier, so the engine freezes it at creation.
+    if (config?.fast)
+      args.push('-c', `service_tier=${JSON.stringify(config.fast === 'on' ? 'priority' : 'default')}`);
     const wtGit = resolveWorktreeGitDirs(req.cwd);
     if (req.session.mode === 'resume') {
       args.push('resume', '--json', '--skip-git-repo-check');
