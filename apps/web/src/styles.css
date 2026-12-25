@@ -5257,9 +5257,9 @@ body.is-resizing-col {
 /* Clean Work Card: NO left vertical colored bar, NO redundant footer */
 .plan-rf-node.canvas-node-card {
   position: relative;
-  width: 328px;
-  padding: 14px 16px;
-  border-radius: 14px;
+  width: 260px;
+  padding: 8px 12px;
+  border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.085);
   background: var(--surface-card, rgba(22, 27, 34, 0.92));
   backdrop-filter: blur(12px);
@@ -5269,7 +5269,7 @@ body.is-resizing-col {
     0 1px 2px rgba(0, 0, 0, 0.3);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   cursor: grab;
   transition:
     box-shadow 0.18s ease,
@@ -5284,13 +5284,13 @@ body.is-resizing-col {
 }
 
 .plan-rf-node.canvas-node-card[data-kind="root"] {
-  width: 220px;
+  width: 260px;
   border-color: rgba(255, 255, 255, 0.1);
 }
 
 .plan-rf-node.canvas-node-card[data-kind="join"],
 .plan-rf-node.canvas-node-card[data-kind="land"] {
-  width: 280px;
+  width: 260px;
 }
 
 .plan-rf-node.canvas-node-card.selected {
@@ -5359,7 +5359,7 @@ body.is-resizing-col {
 .plan-rf-node-inner-head {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .plan-flow-modal {
@@ -8093,12 +8093,26 @@ body.is-resizing-col {
 }
 
 @media (max-width: 640px) {
-  .plan-zoom-bar {
-    bottom: 64px;
+  .plan-rf-stage {
+    padding-bottom: 108px;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+  .plan-rf-stage > .react-flow {
+    overflow: visible !important;
+  }
+  .plan-rf-stage .bb-overlay-root {
+    overflow: visible;
+  }
+  .plan-rf-stage .react-flow__renderer {
+    overflow: hidden;
+  }
+  .plan-rf-stage .plan-zoom-bar {
+    bottom: -44px;
     left: 12px;
   }
-  .bb-dock-wrap {
-    bottom: 12px;
+  .plan-rf-stage .bb-dock-wrap {
+    bottom: -96px;
   }
 }
 
@@ -8988,10 +9002,6 @@ button.canvas-stage-toggle {
    ========================================================================= */
 
 .plan-rf-node.canvas-node-card.plan-planner-square {
-  width: 200px;
-  min-height: 84px;
-  padding: 10px 12px;
-  gap: 6px;
   cursor: pointer;
 }
 .plan-planner-square-inner {
@@ -9007,17 +9017,8 @@ button.canvas-stage-toggle {
   font-weight: 400;
 }
 .plan-rf-node.canvas-node-card.plan-system-node {
-  width: 252px;
-  min-height: 90px;
-  padding: 10px 12px;
-  border-radius: 12px;
   border-color: color-mix(in srgb, var(--accent-info, #38bdf8) 42%, var(--border-strong));
   background: color-mix(in srgb, var(--accent-info, #38bdf8) 8%, var(--surface));
-}
-
-.plan-rf-node.canvas-node-card[data-kind="run"] {
-  width: 300px;
-  min-height: 118px;
 }
 
 .plan-run-preview {
@@ -10050,19 +10051,6 @@ button.canvas-panel-resize {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.canvas-preview .plan-run-preview {
-  -webkit-line-clamp: 3;
-  font-size: inherit;
-  line-height: inherit;
-}
-.canvas-preview-toggle {
-  padding: 2px 0;
-  color: var(--accent);
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: 11px;
-}
 .canvas-preview-full {
   max-height: 300px;
   overflow: auto;
@@ -10300,7 +10288,7 @@ label.resource-lock-choice {
   font-size: 14px;
 }
 .react-flow__node-canvasGroup .canvas-group.expanded {
-  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
   background: color-mix(in srgb, var(--accent) 5%, transparent);
   pointer-events: none;
 }
@@ -10347,16 +10335,11 @@ label.resource-lock-choice {
   color: var(--muted);
   cursor: default;
 }
-.react-flow__node-canvasGroup .canvas-group header button:not(.group-name)::after,
-.react-flow__node-canvasGroup .canvas-group .group-alert::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+.react-flow__node-canvasGroup .canvas-group header button:not(.group-name) {
   min-width: var(--group-hit);
-  min-height: min(var(--group-hit), 64px);
-  width: 100%;
+  height: var(--group-hit);
+  border-radius: 4px;
+  margin-block: calc((36px - var(--group-hit)) / 2);
 }
 .react-flow__node-canvasGroup .canvas-group progress {
   display: block;
@@ -10372,10 +10355,32 @@ label.resource-lock-choice {
 }
 .react-flow__node-canvasGroup .canvas-group .group-alert {
   color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
-  margin: 7px 16px;
+  margin: 0 calc(16px + var(--group-hit)) 0;
+  max-width: calc(100% - 32px - 2 * var(--group-hit));
+  border-radius: 0;
+  display: block;
+  min-height: 0;
+  height: 24px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 0 12px;
+  padding: 0;
+}
+.react-flow__node-canvasGroup .canvas-group .group-alert span {
+  display: block;
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  border-radius: 8px;
+  padding: 0 6px;
+  line-height: 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Extend the alert hit target downward below the header so it never covers .group-name. */
+.react-flow__node-canvasGroup .canvas-group .group-alert::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--group-hit);
 }
 .react-flow__node-canvasGroup .canvas-group .group-menu {
   position: absolute;
@@ -10407,7 +10412,15 @@ label.resource-lock-choice {
   background: var(--accent);
 }
 .react-flow__node-canvasGroup .canvas-group.compact {
-  box-shadow: 0 3px 12px color-mix(in srgb, var(--shadow-color) 45%, transparent);
+  box-shadow:
+    0 4px 0 -1px var(--surface),
+    0 5px 0 -1px var(--border-strong),
+    0 8px 0 -2px var(--surface),
+    0 9px 0 -2px var(--border-strong);
+}
+.react-flow__node-canvasGroup .canvas-group header .group-complete {
+  color: var(--ok-text);
+  font-weight: 600;
 }
 .react-flow__node-canvasGroup .canvas-group header .group-name {
   font-size: 15px;
@@ -10496,4 +10509,289 @@ button.canvas-region {
   font-weight: 600;
   color: var(--accent);
   background: var(--surface-hover);
+}
+
+/* Keep the measured box independent of viewport scale. */
+.plan-rf-stage .canvas-node-card.plan-rf-node:not(.is-card-collapsed) {
+  min-height: 44px;
+  box-sizing: border-box;
+  box-shadow: none;
+  justify-content: center;
+  border-color: var(--border);
+}
+.plan-rf-stage .canvas-node-card.plan-rf-node:hover {
+  border-color: var(--border-strong);
+}
+.plan-rf-stage .canvas-node-card.plan-rf-node:is(.selected, .is-multi-selected) {
+  border-color: var(--accent);
+  outline: 1px solid var(--accent);
+}
+.plan-rf-node .plan-node-head-row,
+.plan-planner-square-inner {
+  min-height: 26px;
+}
+.plan-rf-node .plan-rf-node-title,
+.plan-planner-square-inner,
+.plan-rf-node .plan-planner-goal {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 650;
+  color: var(--text);
+}
+.plan-rf-node .plan-rf-node-title,
+.plan-rf-node .plan-planner-goal {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.plan-rf-node .canvas-kind {
+  flex: none;
+  color: var(--muted);
+}
+.canvas-state {
+  margin-left: auto;
+  text-align: center;
+  width: 16px;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.canvas-state.st-blue {
+  color: var(--ask);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-state.st-blue {
+    animation: canvas-running 1.8s ease-in-out infinite;
+  }
+}
+@keyframes canvas-running {
+  50% {
+    opacity: 0.48;
+  }
+}
+
+.canvas-state.st-green {
+  color: var(--ok-text);
+}
+.canvas-state.st-amber {
+  color: var(--gate);
+}
+.canvas-state.st-red {
+  color: var(--danger-text);
+}
+.canvas-secondary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.canvas-secondary:not(:empty) {
+  min-height: 20px;
+}
+.canvas-secondary:empty {
+  display: none;
+}
+.canvas-secondary .canvas-usage {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 2px;
+  font-size: 12px;
+}
+.canvas-secondary .canvas-stage-toggle {
+  white-space: nowrap;
+  color: var(--text-secondary);
+  padding: 0 2px;
+  line-height: 20px;
+  background: transparent;
+}
+.canvas-body-toggle {
+  position: relative;
+  flex: none;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  margin-left: auto;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  cursor: pointer;
+}
+.canvas-body-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.canvas-body-toggle:hover {
+  color: var(--accent);
+  background: var(--surface-hover);
+}
+.plan-planner-square .canvas-body-toggle {
+  position: absolute;
+  bottom: 8px;
+  right: 12px;
+}
+.plan-planner-square:has(.canvas-body-toggle) .plan-planner-goal {
+  padding-right: 24px;
+}
+.plan-planner-square .plan-planner-goal[data-expanded="true"] {
+  white-space: pre-wrap;
+}
+.plan-rf-node-inner-head > .plan-rf-node-meta:has(> div:empty) {
+  display: none;
+}
+
+.plan-rf-node .plan-rf-node-inner-head {
+  gap: 4px;
+  min-width: 0;
+}
+.plan-rf-node .plan-node-head-main {
+  flex-wrap: nowrap;
+}
+
+.plan-rf-node .plan-node-head-main > .pill {
+  max-width: 40%;
+  min-width: 0;
+}
+.canvas-secondary .canvas-usage-tokens {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+}
+.canvas-secondary .canvas-usage-agent {
+  min-width: 0;
+}
+.canvas-secondary .canvas-usage-sep {
+  margin-inline: 1px;
+}
+
+.react-flow__node-canvasGroup .canvas-group.compact header {
+  padding: 4px 8px;
+}
+.react-flow__node-canvasGroup .canvas-group .group-alert {
+  color: var(--danger-text);
+}
+
+.plan-rf-node:has(.canvas-body-toggle) .bb-resize-handle {
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+}
+
+.plan-rf-stage:has([data-density="compact"]) .plan-rf-node.canvas-node-card:not(.is-card-collapsed) {
+  background: transparent;
+  border-color: transparent;
+  outline: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: none;
+}
+.plan-rf-stage:has([data-density="compact"])
+  .plan-rf-node.canvas-node-card:not(.is-card-collapsed)
+  :is(.plan-node-head-row, .plan-planner-square-inner) {
+  position: relative;
+  z-index: 0;
+}
+.plan-rf-stage:has([data-density="compact"])
+  .plan-rf-node.canvas-node-card:not(.is-card-collapsed)
+  :is(.plan-node-head-row, .plan-planner-square-inner)::before {
+  content: "";
+  position: absolute;
+  inset: -9px -13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-card, var(--surface));
+  z-index: -1;
+  pointer-events: none;
+}
+.plan-rf-stage:has([data-density="compact"])
+  .plan-rf-node.canvas-node-card:not(.is-card-collapsed):hover
+  :is(.plan-node-head-row, .plan-planner-square-inner)::before {
+  border-color: var(--border-strong);
+}
+.plan-rf-stage:has([data-density="compact"])
+  .plan-rf-node.canvas-node-card:not(.is-card-collapsed).draft
+  :is(.plan-node-head-row, .plan-planner-square-inner)::before {
+  background: var(--surface-draft, var(--surface-card, var(--surface)));
+  border-style: dashed;
+}
+.plan-rf-stage:has([data-density="compact"])
+  .plan-rf-node.canvas-node-card:not(.is-card-collapsed):is(.selected, .is-multi-selected)
+  :is(.plan-node-head-row, .plan-planner-square-inner)::before {
+  border-color: var(--accent);
+  outline: 1px solid var(--accent);
+}
+.plan-rf-stage:has([data-density="compact"]) .plan-rf-node-inner-head > :not(.plan-node-head-row),
+.plan-rf-stage:has([data-density="compact"])
+  .plan-rf-node
+  > :not(.plan-rf-node-inner-head, .plan-planner-square-inner, .react-flow__handle),
+.plan-rf-stage:has([data-density="compact"]) .plan-node-head-main > :not(.canvas-kind, .plan-rf-node-title),
+.plan-rf-stage:has([data-density="compact"]) .plan-node-head-right > :not(.canvas-state),
+.plan-rf-stage:has([data-density="compact"]) .plan-planner-square-inner .bb-collapse-btn {
+  visibility: hidden;
+}
+
+.canvas-secondary .canvas-flow-toggle {
+  width: 48px;
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+.canvas-flow-label {
+  position: absolute;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.canvas-current-stage {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.canvas-current-stage:empty {
+  display: none;
+}
+.plan-rf-stage:has([data-density="detail"]) .canvas-body-toggle {
+  color: var(--accent);
+}
+.plan-rf-stage:has([data-density="detail"]) .canvas-flow-label {
+  position: absolute;
+  clip-path: none;
+}
+.plan-rf-stage:has([data-density="detail"]) .canvas-flow-toggle svg {
+  visibility: hidden;
+}
+
+@media (max-width: 680px), (pointer: coarse) {
+  .plan-rf-node .bb-collapse-btn {
+    margin: -5px -4px;
+  }
+  .canvas-body-toggle::after {
+    content: "";
+    position: absolute;
+    width: max(100%, var(--body-hit));
+    height: max(100%, var(--body-hit));
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+  }
+  .canvas-secondary .canvas-flow-toggle {
+    margin-left: 12px;
+  }
+  .canvas-body-toggle {
+    width: 36px;
+    height: 36px;
+    margin-block: -8px;
+  }
+  .canvas-secondary .canvas-stage-toggle {
+    min-width: 36px;
+    min-height: 36px;
+    margin-block: -8px;
+  }
 }

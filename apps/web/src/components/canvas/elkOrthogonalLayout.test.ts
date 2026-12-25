@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   checkGenericLayoutOverlap,
   createElkInstance,
+  ELK_ORTHOGONAL_OPTIONS,
   estimateNodeGeometry,
   type GenericGraphEdgeInput,
   type GenericGraphNodeInput,
+  layoutGenericGraphSync,
   layoutGenericGraphWithElk,
   type NodeGeometry,
+  PLAN_ELK_SPACING,
+  PLAN_SPACING,
   roundedOrthogonalPath,
   SUBFLOW_ELK_OPTIONS,
 } from './elkOrthogonalLayout.js';
@@ -110,4 +114,22 @@ describe('elkOrthogonalLayout', () => {
     const outerLaid = await layoutGenericGraphWithElk(outerNodes, outerEdges, elk);
     expect(checkGenericLayoutOverlap(outerNodes, outerEdges, outerLaid).issues).toEqual([]);
   });
+});
+
+it('[PLAN-B11] 紧凑画布层距与行距', () => {
+  const nodes = ['a', 'b', 'c'].map((id) => ({ id, defaultWidth: 260, defaultHeight: 68 }));
+  const edges = [
+    { id: 'ab', source: 'a', target: 'b' },
+    { id: 'ac', source: 'a', target: 'c' },
+  ];
+  for (const [spacing, options, horizontal, vertical] of [
+    [undefined, ELK_ORTHOGONAL_OPTIONS, 86, 48],
+    [PLAN_SPACING, PLAN_ELK_SPACING, 56, 24],
+  ] as const) {
+    expect(options['elk.layered.spacing.nodeNodeBetweenLayers']).toBe(String(horizontal));
+    expect(options['elk.spacing.nodeNode']).toBe(String(vertical));
+    const { a, b, c } = layoutGenericGraphSync(nodes, edges, undefined, 0, spacing).positions;
+    expect(b!.x - a!.x).toBe(260 + horizontal);
+    expect(c!.y - b!.y).toBe(68 + vertical);
+  }
 });

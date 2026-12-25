@@ -7,6 +7,7 @@ import {
   buildJoinCardPresentation,
   buildNodeSecondLineMeta,
   canvasContent,
+  canvasDensity,
   canvasUsage,
   computePlanEdgeFlowState,
   estimatePlanNodeDefaultSize,
@@ -342,10 +343,10 @@ describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]
     // Historical nodes remain untouched
     expect(result['root']).toEqual({ x: 36, y: 36 });
     expect(result['planner-1']).toEqual({ x: 900, y: 600 });
-    // Serial draft-a right of planner-1 (900 + 200 + 86 = 1186), vertically centered (600 + 42 - 59 = 583)
-    expect(result['draft-a']).toEqual({ x: 1186, y: 583 });
-    // Serial draft-b right of draft-a (1186 + 300 + 86 = 1572), vertically centered with draft-a
-    expect(result['draft-b']).toEqual({ x: 1572, y: 583 });
+    // Serial draft-a right of planner-1 (900 + 200 + 56 = 1156), vertically centered (600 + 42 - 59 = 583)
+    expect(result['draft-a']).toEqual({ x: 1156, y: 583 });
+    // Serial draft-b right of draft-a (1156 + 300 + 56 = 1512), vertically centered with draft-a
+    expect(result['draft-b']).toEqual({ x: 1512, y: 583 });
   });
 
   it('aligns parallel draft nodes in the same column centered vertically, and centers join node to the right [PLAN-B10][PLAN-C02]', () => {
@@ -381,14 +382,14 @@ describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]
     });
 
     expect(result['planner-1']).toEqual({ x: 500, y: 400 });
-    // Parallel p-1 and p-2 share same column x = 500 + 200 + 86 = 786, centered around planner centerY = 442
+    // Parallel p-1 and p-2 share same column x = 500 + 200 + 56 = 756, centered around planner centerY = 442
     // totalH = 118 + 48 + 118 = 284 => startY = 442 - 142 = 300
-    expect(result['p-1']).toEqual({ x: 786, y: 300 });
-    expect(result['p-2']).toEqual({ x: 786, y: 466 });
-    // p-1-next is in col 1 (x = 786 + 300 + 86 = 1172) aligned with p-1
-    expect(result['p-1-next']).toEqual({ x: 1172, y: 300 });
-    // join-1 is in col 2 (x = 1172 + 300 + 86 = 1558) centered vertically between p-1-next (300..418) and p-2 (466..584) => center 442 => y = 385
-    expect(result['join-1']).toEqual({ x: 1558, y: 385 });
+    expect(result['p-1']).toEqual({ x: 756, y: 300 });
+    expect(result['p-2']).toEqual({ x: 756, y: 466 });
+    // p-1-next is in col 1 (x = 756 + 300 + 56 = 1112) aligned with p-1
+    expect(result['p-1-next']).toEqual({ x: 1112, y: 300 });
+    // join-1 is in col 2 (x = 1112 + 300 + 56 = 1468) centered vertically between p-1-next (300..418) and p-2 (466..584) => center 442 => y = 385
+    expect(result['join-1']).toEqual({ x: 1468, y: 385 });
   });
 
   it('avoids nearby historical nodes and materials without moving them, and supports negative pan/zoom coordinates [PLAN-B10][PLAN-C02]', () => {
@@ -439,25 +440,25 @@ describe('Canvas free drag & non-overlap new item placement [PLAN-B09][PLAN-B10]
 
 describe('Plan node sizing, measurement validation, and handle visibility [PLAN-B11]', () => {
   it('returns unified default widths and heights aligned with CSS card specs', () => {
-    expect(estimatePlanNodeDefaultSize({ kind: 'root' })).toEqual({ width: 220, height: 112 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'join' })).toEqual({ width: 280, height: 114 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'land' })).toEqual({ width: 280, height: 114 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'run' })).toEqual({ width: 300, height: 118 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'planner' })).toEqual({ width: 200, height: 84 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'branch_fork' })).toEqual({ width: 252, height: 90 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'branch_merge' })).toEqual({ width: 252, height: 90 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'wait' })).toEqual({ width: 328, height: 114 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'work' })).toEqual({ width: 328, height: 114 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'work', workId: 'w-1' })).toEqual({ width: 328, height: 148 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'work', flowId: 'f-1' })).toEqual({ width: 328, height: 148 });
-    expect(estimatePlanNodeDefaultSize({ kind: 'work', workId: 'w-1' }, { isCollapsed: true })).toEqual({
-      width: 328,
-      height: 46,
-    });
-    expect(estimatePlanNodeDefaultSize({ kind: 'work', workId: 'w-1' })).toEqual({
-      width: 328,
-      height: 148,
-    });
+    for (const kind of ['root', 'land', 'wait'] as const) {
+      expect(estimatePlanNodeDefaultSize({ kind })).toEqual({ width: 260, height: 44 });
+    }
+    for (const kind of [
+      'planner',
+      'work',
+      'run',
+      'join',
+      'branch_fork',
+      'branch_merge',
+      'lock_acquire',
+      'lock_release',
+    ] as const) {
+      expect(estimatePlanNodeDefaultSize({ kind })).toEqual({ width: 260, height: 68 });
+      expect(estimatePlanNodeDefaultSize({ kind }, { isCollapsed: true })).toEqual({
+        width: 260,
+        height: 46,
+      });
+    }
   });
 
   it('resolves rect sizes consistently with override > measured > default priority', () => {
@@ -482,7 +483,7 @@ describe('Plan node sizing, measurement validation, and handle visibility [PLAN-
           measuredHeight: 46,
         },
       ),
-    ).toEqual({ width: 328, height: 46 });
+    ).toEqual({ width: 260, height: 46 });
   });
 
   it('accepts tall measured cards (> defaultHeight + 80) while rejecting degenerate measurements', () => {
@@ -539,6 +540,7 @@ it('[PLAN-B11] buildNodeSecondLineMeta formats agent alias, model tooltip, token
     models: [],
     runs: [],
   });
+  expect(renderToStaticMarkup(createElement(CanvasNodeSecondLine, { meta: empty }))).toBe('');
   expect(empty).toEqual({
     agentAlias: '—',
     modelTooltip: '模型：—',
@@ -874,4 +876,10 @@ it('[PLAN-B29] renders an unmodified active profile for a pending task and isola
   expect(renderToStaticMarkup(createElement(CanvasNodeSecondLine, { meta }))).toContain(
     `title="模型：${label}"`,
   );
+});
+
+it('[PLAN-B30] 缩放分档仅改变信息密度，保留手动尺寸', () => {
+  const size = { overrideWidth: 362, overrideHeight: 218 };
+  expect([0.59, 0.6, 1, 1.01].map(canvasDensity)).toEqual(['compact', 'normal', 'normal', 'detail']);
+  expect(resolvePlanNodeRectSize({ kind: 'work' }, size)).toEqual({ width: 362, height: 218 });
 });

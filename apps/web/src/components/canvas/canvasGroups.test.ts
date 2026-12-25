@@ -7,6 +7,7 @@ import {
   editGroups,
   groupBounds,
   groupKey,
+  groupSize,
   groupSummary,
   measuredCenter,
   memberPositions,
@@ -212,4 +213,31 @@ it('[PLAN-B26] 同端点汇聚只改变可见端点，展开后依赖、来源�
   ]);
   expect(projectEdges(frozen, new Map())).toEqual(edges);
   expect(group.members.map((m) => m.nodeId)).toEqual([a, b]);
+});
+
+it('[PLAN-B25] 完成、推进与混合异常共用折叠外框，异常计数与首项独立', () => {
+  expect(groupSize.height).toBeGreaterThanOrEqual(64);
+  expect(groupSize.height).toBeLessThanOrEqual(76);
+  const done = { id: a, status: 'completed' } as const;
+  const active = { id: b, status: 'running' } as const;
+  const mixed = groupSummary(
+    [done, { id: b, status: 'failed' }, { id: c, status: 'awaiting_approval' }, { ...active, id: d }],
+    (node) => {
+      if (node.status === 'failed') return '失败';
+      if (node.status === 'awaiting_approval') return '待审批';
+      return undefined;
+    },
+  );
+  expect(mixed).toEqual({ total: 4, done: 1, count: 2, first: { id: c, label: '待审批' } });
+  expect(groupSummary([done, active], () => undefined)).toEqual({
+    total: 2,
+    done: 1,
+    count: 0,
+    first: undefined,
+  });
+  expect(groupSummary([done, { ...active, status: 'completed' }], () => undefined)).toMatchObject({
+    total: 2,
+    done: 2,
+    count: 0,
+  });
 });

@@ -9,6 +9,8 @@ import {
 } from '@nan-studio/protocol';
 import type { DisplaySidecar as State } from './canvasSidecarStore.js';
 
+import { defaultCardSize } from './canvasViewModel.js';
+
 export const groupKey = (g: Group) => `canvas-group:${g.id}`;
 export const groupSize = { width: 300, height: 74 };
 export function memberPositions(g: Group) {
@@ -19,8 +21,7 @@ export function memberPositions(g: Group) {
 export function groupBounds(g: Group, rects: ReadonlyMap<string, CanvasRect>) {
   const positions = memberPositions(g);
   const boxes = g.members.map((m) => ({
-    width: 328,
-    height: 148,
+    ...defaultCardSize,
     ...rects.get(m.nodeId),
     ...(positions[m.nodeId] ?? g.anchor),
   }));
@@ -163,8 +164,7 @@ export function editGroups(
         const released = g.members.filter((m) => !members.includes(m) && action.kind === 'remove');
         for (const m of released) {
           const box = {
-            width: 328,
-            height: 148,
+            ...defaultCardSize,
             ...rects.get(m.nodeId),
             ...(positions[m.nodeId] ?? g.anchor),
           };
@@ -309,8 +309,7 @@ export function restoreSurvivors(
       if (!eligible.has(m.nodeId)) continue;
       occupied.delete(m.nodeId);
       const box = {
-        width: 328,
-        height: 148,
+        ...defaultCardSize,
         ...rects.get(m.nodeId),
         ...(positions[m.nodeId] ?? original.anchor),
       };

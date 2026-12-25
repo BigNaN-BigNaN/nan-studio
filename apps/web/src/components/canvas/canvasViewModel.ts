@@ -320,6 +320,8 @@ export interface PlanNodeSizeInput {
   readonly flowId?: string | undefined;
 }
 
+export const defaultCardSize = { width: 260, height: 68 } as const;
+
 /**
  * Default width and initial estimated height for each plan node kind,
  * aligned with the CSS card widths in styles.css.
@@ -330,29 +332,15 @@ export function estimatePlanNodeDefaultSize(
     readonly isCollapsed?: boolean;
   },
 ): CanvasSize {
-  if (opts?.isCollapsed) {
-    return { width: estimatePlanNodeDefaultSize(node).width, height: 46 };
-  }
-  switch (node.kind) {
-    case 'root':
-      return { width: 220, height: 112 };
-    case 'planner':
-      return { width: 200, height: 84 };
-    case 'branch_fork':
-    case 'branch_merge':
-    case 'lock_acquire':
-    case 'lock_release':
-      return { width: 252, height: 90 };
-    case 'join':
-    case 'land':
-      return { width: 280, height: 114 };
-    case 'work':
-      return { width: 328, height: node.workId || node.flowId || node.inlineFlow ? 148 : 114 };
-    case 'run':
-      return { width: 300, height: 118 };
-    case 'wait':
-      return { width: 328, height: 114 };
-  }
+  if (opts?.isCollapsed) return { width: defaultCardSize.width, height: 46 };
+  return node.kind === 'root' || node.kind === 'land' || node.kind === 'wait'
+    ? { width: defaultCardSize.width, height: 44 }
+    : defaultCardSize;
+}
+
+export function canvasDensity(zoom: number) {
+  if (zoom < 0.6) return 'compact';
+  return zoom > 1 ? 'detail' : 'normal';
 }
 
 /**
@@ -411,7 +399,7 @@ export interface PlanLayoutEdge {
   readonly to: string;
 }
 
-const DEFAULT_LAYER_GAP = 86;
+const DEFAULT_LAYER_GAP = 56;
 
 function buildAdjacency(
   nodeIds: readonly string[],
@@ -569,8 +557,8 @@ export function reconcilePlanNodePositions(input: {
     return initialOut;
   }
 
-  const getSize = (id: string): CanvasSize => input.nodeSizes[id] ?? { width: 328, height: 148 };
-  const rowGap = input.gap ?? DEFAULT_NODE_GAP;
+  const getSize = (id: string): CanvasSize => input.nodeSizes[id] ?? defaultCardSize;
+  const rowGap = input.gap ?? 24;
 
   const obstacles: CanvasRect[] = [...input.materialRects];
   for (const [id, pos] of Object.entries(fixedPositions)) {

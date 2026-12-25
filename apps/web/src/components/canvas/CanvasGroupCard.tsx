@@ -38,6 +38,7 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
   const add = selectedIds.filter((id) => !group.members.some((m) => m.nodeId === id));
   const candidates = Array.from(names).filter(([id]) => !group.members.some((m) => m.nodeId === id));
   const toggle = () => edit({ kind: 'toggle', group });
+  const complete = !summary.first && summary.total === summary.done;
   const title = collapsed ? '展开分组' : '折叠分组';
   return (
     <fieldset
@@ -47,7 +48,7 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setMenu(false);
       }}
       className={`canvas-group ${collapsed ? 'compact' : 'expanded'}`}
-      style={{ '--group-hit': `${Math.max(36, 36 / zoom)}px` } as React.CSSProperties}
+      style={{ '--group-hit': `${Math.min(80, Math.max(38, 38 / zoom))}px` } as React.CSSProperties}
     >
       {collapsed && (
         <>
@@ -60,9 +61,13 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
           type="button"
           title={title}
           aria-label={title}
-          className="nodrag"
+          className="nodrag nopan"
           disabled={!!data.pending}
-          onClick={toggle}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.detail < 2) toggle();
+          }}
         >
           {collapsed ? '▸' : '▾'}
         </button>
@@ -98,9 +103,9 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
             {group.name}
           </button>
         )}
-        <span>
+        <span className={collapsed && complete ? 'group-complete' : undefined}>
           {collapsed
-            ? `${(summary.total === summary.done ? '已完成 ' : '') + summary.done}/${summary.total}`
+            ? `${complete ? '✓ 全部完成 ' : ''}${summary.done}/${summary.total}`
             : `${summary.total} 个节点`}
         </span>
         <button
@@ -108,7 +113,9 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
           className="nodrag"
           aria-label="分组更多"
           aria-expanded={menu}
+          onDoubleClick={(e) => e.stopPropagation()}
           onClick={(e) => {
+            e.stopPropagation();
             e.currentTarget.focus();
             openMenu();
           }}
@@ -116,7 +123,7 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
           •••
         </button>
       </header>
-      {collapsed && summary.done < summary.total && (
+      {collapsed && !summary.first && summary.done < summary.total && (
         <progress aria-label="分组进度" value={summary.done} max={summary.total} />
       )}
       {collapsed && data.pending && (
@@ -132,10 +139,16 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
       {collapsed && summary.first && (
         <button
           type="button"
-          className="group-alert nodrag"
-          onClick={() => edit({ kind: 'toggle', group }, summary.first?.id)}
+          className="group-alert nodrag nopan"
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.detail < 2) edit({ kind: 'toggle', group }, summary.first?.id);
+          }}
         >
-          {summary.first.label} {summary.count} ›
+          <span>
+            {summary.count} 项异常 · {summary.first.label} ›
+          </span>
         </button>
       )}
       {menu && (

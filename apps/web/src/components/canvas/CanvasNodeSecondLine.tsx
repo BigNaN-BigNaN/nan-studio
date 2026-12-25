@@ -28,6 +28,8 @@ export function CanvasNodeSecondLine({ meta }: { readonly meta: NodeSecondLineMe
   const durationText =
     durationMs !== undefined && meta.hasDurationData ? formatActiveDuration(durationMs) : '—';
 
+  if (meta.agentAlias === '—' && meta.tokenText === '—' && !meta.hasDurationData) return null;
+
   return (
     <div className="canvas-usage mono" data-testid="canvas-node-second-line">
       <span className="canvas-usage-agent" title={meta.modelTooltip}>

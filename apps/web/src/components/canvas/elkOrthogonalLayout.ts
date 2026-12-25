@@ -84,6 +84,12 @@ export const ELK_ORTHOGONAL_OPTIONS: Readonly<Record<string, string>> = {
   'elk.layered.spacing.edgeEdgeBetweenLayers': '14',
 };
 
+export const PLAN_SPACING = { horizontal: 56, vertical: 24 };
+export const PLAN_ELK_SPACING = {
+  'elk.layered.spacing.nodeNodeBetweenLayers': String(PLAN_SPACING.horizontal),
+  'elk.spacing.nodeNode': String(PLAN_SPACING.vertical),
+};
+
 export const SUBFLOW_ELK_OPTIONS: Readonly<Record<string, string>> = {
   ...ELK_ORTHOGONAL_OPTIONS,
   'elk.layered.spacing.nodeNodeBetweenLayers': '58',
@@ -211,6 +217,7 @@ export function layoutGenericGraphSync(
   edges: readonly GenericGraphEdgeInput[],
   measured?: ReadonlyMap<string, NodeGeometry>,
   origin = ORIGIN,
+  spacing = { horizontal: 86, vertical: 48 },
 ): GenericLayoutResult {
   const geometry = resolveGraphGeometry(nodes, measured);
   const nodeIds = new Set(nodes.map((n) => n.id));
@@ -281,7 +288,7 @@ export function layoutGenericGraphSync(
   let curX = origin;
   for (const l of sortedLayers) {
     colX.set(l, curX);
-    curX += (colWidth.get(l) ?? 232) + 86;
+    curX += (colWidth.get(l) ?? 232) + spacing.horizontal;
   }
 
   const positions: Record<string, LayoutPoint> = {};
@@ -296,7 +303,7 @@ export function layoutGenericGraphSync(
       positions[n.id] = { x, y: curY };
       maxX = Math.max(maxX, x + w);
       maxY = Math.max(maxY, curY + h);
-      curY += h + 48;
+      curY += h + spacing.vertical;
     }
   }
 

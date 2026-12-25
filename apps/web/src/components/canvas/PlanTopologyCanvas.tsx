@@ -62,6 +62,7 @@ import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
 import { describeModel } from '../ModelSelect.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
+import { CardStatus, NODE_KIND_LABELS, NodeKindIcon } from './CanvasCardIcons.js';
 import { CanvasGroupCard, type GroupData } from './CanvasGroupCard.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 import {
@@ -107,7 +108,9 @@ import {
   buildJoinCardPresentation,
   buildNodeSecondLineMeta,
   canvasContent,
+  canvasDensity,
   computePlanEdgeFlowState,
+  defaultCardSize,
   estimatePlanNodeDefaultSize,
   expectedModelLabel,
   findNonOverlapPositionForNewItem,
@@ -137,6 +140,8 @@ import {
   layoutGenericGraphSync,
   layoutGenericGraphWithElk,
   type NodeGeometry,
+  PLAN_ELK_SPACING,
+  PLAN_SPACING,
   roundedOrthogonalPath,
   routeMatches,
 } from './elkOrthogonalLayout.js';
@@ -286,20 +291,6 @@ export interface PlanTopologyCanvasProps {
 const EMPTY_FLOWS: readonly FlowCatalogEntry[] = [];
 const EMPTY_AGENTS: readonly AgentCatalogEntry[] = [];
 
-const NODE_KIND_LABELS: Readonly<Record<PlanNode['kind'], string>> = {
-  root: '规划',
-  work: '轻度流',
-  run: '对话',
-  planner: '规划任务',
-  branch_fork: '拉出分支',
-  branch_merge: '合回分支',
-  lock_acquire: '申请资源锁',
-  lock_release: '释放资源锁',
-  wait: '等待',
-  join: '汇合',
-  land: '合入主线',
-};
-
 function PlanInputHandle({ node }: { readonly node: CanvasNode }) {
   const reason = incomingEdgeReason(node);
   return (
@@ -370,50 +361,6 @@ function materialSize(
 ) {
   if (state.materialOverrides?.[m.id]?.collapsed) return { width: Math.min(288, m.width), height: 46 };
   return { width: measured?.width ?? m.width, height: measured?.height ?? m.height };
-}
-
-function CanvasPreview({
-  text,
-  expanded,
-  onToggle,
-}: {
-  text: string;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-
-  const [overflow, setOverflow] = useState(false);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!text || !el || expanded) return;
-    const measure = () => setOverflow(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [text, expanded]);
-  return (
-    <div className="canvas-preview">
-      <div ref={ref} className={expanded ? 'nowheel nodrag nopan canvas-preview-full' : 'plan-run-preview'}>
-        {text}
-      </div>
-      {(overflow || expanded) && (
-        <button
-          type="button"
-          className="canvas-preview-toggle nodrag nopan"
-          aria-expanded={expanded}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggle();
-          }}
-          onDoubleClick={(e) => e.stopPropagation()}
-        >
-          {expanded ? '收起' : '展开全文'}
-        </button>
-      )}
-    </div>
-  );
 }
 
 function StagePreview({
@@ -523,6 +470,38 @@ function LoadHint({
   ) : null;
 }
 
+function CardBodyToggle({
+  expanded,
+  onToggle,
+}: {
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  const { zoom } = useViewport();
+  const bodyLabel = expanded ? '收起正文' : '展开正文';
+  return (
+    <button
+      type="button"
+      className="canvas-body-toggle nodrag nopan"
+      style={{ '--body-hit': `${Math.min(60, 36 / zoom)}px` } as React.CSSProperties}
+      aria-label={bodyLabel}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      title={bodyLabel}
+      aria-expanded={!!expanded}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.detail < 2) onToggle();
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3 6l5 5 5-5" stroke="currentColor" strokeWidth="1.6" fill="none" />
+      </svg>
+    </button>
+  );
+}
+
 function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
   const {
     node,
@@ -612,9 +591,12 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
 
   const statusTone = isDraftPending
     ? 'draft'
-    : effectiveMergeStatus === 'conflict' || node.status === 'failed'
+    : effectiveMergeStatus === 'conflict' ||
+        node.status === 'failed' ||
+        data.attention === 'failed' ||
+        data.attention === 'conflict'
       ? 'red'
-      : (node.status === 'awaiting_approval' && !isLanding(node)) || node.status === 'waiting'
+      : node.status === 'awaiting_approval' || node.status === 'waiting' || data.attention
         ? 'amber'
         : node.status === 'running'
           ? 'blue'
@@ -626,19 +608,17 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     node.kind === 'work' && (data.projected ? data.attention === 'approval' : pendingGates.length > 0);
   const firstPendingGate = pendingGates[0];
 
-  const compactStatus = !isCardCollapsed
-    ? undefined
-    : data.attention
-      ? attentionLabels[data.attention]
-      : hasPendingGate
-        ? '待审批'
-        : effectiveMergeStatus === 'conflict'
-          ? '合入冲突'
-          : node.kind === 'join' && joinPresentation?.badgeTone === 'red'
-            ? joinPresentation.badgeLabel
-            : nodeLockWait(node)
-              ? '等待资源'
-              : undefined;
+  const attention = data.attention
+    ? attentionLabels[data.attention]
+    : hasPendingGate
+      ? '待审批'
+      : effectiveMergeStatus === 'conflict'
+        ? '合入冲突'
+        : node.kind === 'join' && joinPresentation?.badgeTone === 'red'
+          ? joinPresentation.badgeLabel
+          : nodeLockWait(node)
+            ? '等待资源'
+            : undefined;
   const collapseButton = (
     <CardCollapseButton
       testId={`work-card-collapse-${node.id}`}
@@ -647,13 +627,19 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       onToggle={() => onDisplay(node.id, { collapsed: !isCardCollapsed })}
     />
   );
+  const workProgress = node.kind === 'work' ? node.stepProgress : undefined;
+  const bodyToggle = (
+    <CardBodyToggle
+      expanded={!!display.bodyExpanded}
+      onToggle={() => onDisplay(node.id, { bodyExpanded: !display.bodyExpanded })}
+    />
+  );
   if (!isCardCollapsed && node.kind === 'planner') {
     const goal = node.goal?.trim() ?? '';
     const prompt = goal.startsWith('### 引用')
       ? goal.split('\n\n---\n').slice(1).join('\n\n---\n').trim()
       : goal;
     const summary =
-      (node.title !== '规划任务' ? node.title.trim() : '') ||
       (data.projected && !display.bodyExpanded ? '规划目标已收起' : '') ||
       prompt ||
       (goal ? '根据引用内容规划' : '点击补充规划目标');
@@ -692,36 +678,22 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         <PlanInputHandle node={node} />
         <div className="plan-planner-square-inner">
           {collapseButton}
-          <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M8 1.5l1.6 3.7L13.5 6.8l-3.9 1.6L8 12.1 6.4 8.4 2.5 6.8l3.9-1.6L8 1.5z"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span>规划任务</span>
-          <span className="muted">{plannerStatusText}</span>
+          <NodeKindIcon kind={node.kind} />
+          <span className="plan-rf-node-title" title={node.title}>
+            {node.title}
+          </span>
+          <CardStatus cancelled={node.status === 'cancelled'} tone={statusTone} label={plannerStatusText} />
         </div>
-        <strong className="plan-planner-goal">{summary}</strong>
+        <strong className="plan-planner-goal" data-expanded={!!display.bodyExpanded} title={summary}>
+          {summary}
+        </strong>
         {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
         <FailureActions node={node} />
         {data.projected && (
           <>
             <LoadHint region={region} area="card" />
             <LoadHint region={region} area="body" />
-            <button
-              type="button"
-              className="canvas-stage-toggle nodrag nopan"
-              aria-expanded={!!display.bodyExpanded}
-              onClick={(e) => {
-                e.stopPropagation();
-                onDisplay(node.id, { bodyExpanded: !display.bodyExpanded });
-              }}
-            >
-              {display.bodyExpanded ? '收起正文' : '展开正文'}
-            </button>
+            {bodyToggle}
           </>
         )}
         {shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
@@ -732,8 +704,10 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   }
 
   const detail = region?.values.get('card');
+  const currentStages = detail?.kind === 'card' && !stagesOpen ? detail.currentStages.join('、') : '';
   const stageDetails = region?.values.get('stages');
-  const content = data.projected && !display.bodyExpanded ? undefined : (canvasContent(node) ?? node.goal);
+  const content = display.bodyExpanded || !data.projected ? (canvasContent(node) ?? node.goal) : undefined;
+
   const stages =
     !isCardCollapsed &&
     node.kind === 'work' &&
@@ -792,42 +766,12 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
 
       <div className="plan-rf-node-inner-head">
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
-          <div
-            className="row plan-node-head-main"
-            style={{ gap: 6, flexWrap: !isCardCollapsed && isSystemNode ? 'wrap' : 'nowrap' }}
-          >
+          <div className="row plan-node-head-main" style={{ gap: 6 }}>
             {collapseButton}
-            {!isCardCollapsed && node.kind !== 'work' && (
-              <span className="canvas-kind">
-                <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
-                {NODE_KIND_LABELS[node.kind]}
-              </span>
-            )}
-            {(node.kind === 'work' || isCardCollapsed) && (
-              <span className="plan-status-indicator">
-                <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
-                {!isCardCollapsed && node.kind === 'work' && (
-                  <span className="plan-status-label" title={node.inlineFlow?.name}>
-                    {node.inlineFlow && node.draft
-                      ? `临时流草稿 · ${node.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 步`
-                      : statusText}
-                  </span>
-                )}
-              </span>
-            )}
-            {!isCardCollapsed && !branch && (
-              <div className="plan-rf-node-title" title={node.title}>
-                {node.title}
-              </div>
-            )}
-            {!isCardCollapsed && node.kind === 'work' && !stages && node.stepProgress && (
-              <span className="mono muted">{node.stepProgress}</span>
-            )}
-            {isCardCollapsed && (
-              <span className="plan-work-collapsed-title" title={node.title}>
-                {node.title}
-              </span>
-            )}
+            <NodeKindIcon kind={node.kind} />
+            <div className="plan-rf-node-title" title={node.title}>
+              {branch && !customBranchTitle ? NODE_KIND_LABELS[node.kind] : node.title}
+            </div>
             {!isCardCollapsed && nodeLockWait(node) && (
               <ResourceLockWaitBadge node={node} onOpen={onOpenNodeLocks} />
             )}
@@ -927,73 +871,19 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               </span>
             )}
           </div>
-          <div className="row plan-node-head-right" style={{ gap: 4 }}>
-            {' '}
-            {!isCardCollapsed &&
-              node.kind === 'work' &&
-              (data.projected || node.flowId || node.inlineFlow || node.workId) && (
-                <button
-                  type="button"
-                  className="canvas-stage-toggle nodrag nopan"
-                  data-testid={`view-flow-${node.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenFlowModal(node.id);
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                >
-                  查看流程
-                </button>
-              )}
-            {!isCardCollapsed &&
-              (stages || (data.projected && node.kind === 'work' && node.workId)) &&
-              node.kind === 'work' && (
-                <button
-                  type="button"
-                  className="canvas-stage-toggle nodrag nopan"
-                  aria-expanded={stagesOpen}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDisplay(node.id, { stagesOpen: !stagesOpen });
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                >
-                  {node.stepProgress} 阶段 {stagesOpen ? '▴' : '▾'}
-                </button>
-              )}
-            {!isCardCollapsed && node.draft && onConfirmDraftNode && (
-              <button
-                type="button"
-                className="plan-draft-confirm-btn nodrag nopan"
-                data-testid={`draft-confirm-${node.id}`}
-                disabled={confirmDraftBusy}
-                title="拍板启动该草稿分支"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfirmDraftBusy(true);
-                  void Promise.resolve(onConfirmDraftNode(node.id)).finally(() => setConfirmDraftBusy(false));
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                {confirmDraftBusy ? '提交中…' : node.repairId ? '确认整组修复草稿' : '确认草稿'}
-              </button>
-            )}
-            {isCardCollapsed && !compactStatus && node.kind === 'work' && node.stepProgress && (
-              <span className="mono muted compact-step-progress" title={node.stepProgress}>
-                {node.stepProgress}
+          <div className="row plan-node-head-right">
+            {node.kind === 'work' && workProgress && (isCardCollapsed || !(node.workId || stages)) && (
+              <span className="mono muted compact-step-progress" title={workProgress}>
+                {workProgress}
               </span>
             )}
-            {(isCardCollapsed || node.kind !== 'work') && (
-              <span
-                className={`pill ${isDraftPending ? 'draft' : node.kind === 'root' && rootSettlingHint ? 'green' : ''}`}
-              >
-                {isLanding(node) && node.status !== 'failed'
-                  ? landingLabel(node)
-                  : isCardCollapsed
-                    ? (compactStatus ?? statusText)
-                    : statusText}
-              </span>
-            )}
+            <CardStatus
+              cancelled={node.status === 'cancelled'}
+              tone={statusTone}
+              label={
+                isLanding(node) && node.status !== 'failed' ? landingLabel(node) : (attention ?? statusText)
+              }
+            />
           </div>
         </div>
 
@@ -1001,9 +891,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           <>
             <LoadHint region={region} area="card" />
             <LoadHint region={region} area="body" />
-            {detail?.kind === 'card' && !stagesOpen && detail.currentStages.length > 0 && (
-              <div className="muted canvas-region">{detail.currentStages.join('、')}</div>
-            )}
+
             {stagesOpen && <LoadHint region={region} area="stages" />}
             {stagesOpen && stageDetails?.kind === 'stages' && (
               <div
@@ -1105,10 +993,84 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         )}
         {!isCardCollapsed && (
           <>
-            {(node.kind === 'run' || node.kind === 'work') && data.secondLineMeta && (
-              <CanvasNodeSecondLine meta={data.secondLineMeta} />
-            )}
-            {customBranchTitle && <strong className="plan-planner-goal">{node.title}</strong>}
+            <div className="canvas-secondary">
+              {node.kind === 'work' && node.inlineFlow && node.draft && (
+                <span className="muted" title={node.inlineFlow.name}>
+                  临时流草稿 · {node.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 步
+                </span>
+              )}
+              {(node.kind === 'run' || node.kind === 'work') && data.secondLineMeta && (
+                <CanvasNodeSecondLine meta={data.secondLineMeta} />
+              )}
+
+              {node.kind === 'work' && (data.projected || node.flowId || node.inlineFlow || node.workId) && (
+                <button
+                  type="button"
+                  className="canvas-stage-toggle canvas-flow-toggle nodrag nopan"
+                  title="查看流程"
+                  data-testid={`view-flow-${node.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenFlowModal(node.id);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <span className="canvas-flow-label">查看流程</span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 5h5v5M2 3h4v4H2zM9 10h4v4H9z" />
+                  </svg>
+                </button>
+              )}
+              {(stages || (data.projected && node.kind === 'work' && node.workId)) &&
+                node.kind === 'work' && (
+                  <button
+                    type="button"
+                    className="canvas-stage-toggle nodrag nopan"
+                    title={currentStages || undefined}
+                    aria-expanded={stagesOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDisplay(node.id, { stagesOpen: !stagesOpen });
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    <span className="canvas-current-stage">{node.stepProgress || currentStages}</span> 阶段{' '}
+                    {stagesOpen ? '▴' : '▾'}
+                  </button>
+                )}
+              {node.draft && onConfirmDraftNode && (
+                <button
+                  type="button"
+                  className="plan-draft-confirm-btn nodrag nopan"
+                  data-testid={`draft-confirm-${node.id}`}
+                  disabled={confirmDraftBusy}
+                  title="拍板启动该草稿分支"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConfirmDraftBusy(true);
+                    void Promise.resolve(onConfirmDraftNode(node.id)).finally(() =>
+                      setConfirmDraftBusy(false),
+                    );
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  {confirmDraftBusy ? '提交中…' : node.repairId ? '确认整组修复草稿' : '确认草稿'}
+                </button>
+              )}
+              {!branch &&
+                node.kind !== 'join' &&
+                (content ||
+                  display.bodyExpanded ||
+                  (data.projected && ['work', 'run', 'wait'].includes(node.kind))) &&
+                bodyToggle}
+            </div>
             {node.kind === 'branch_fork' ? (
               <div className="canvas-branch">
                 {node.errorMessage && node.status !== 'failed' ? (
@@ -1161,31 +1123,11 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                   </div>
                 )}
               </div>
-            ) : data.projected && !content ? (
-              <button
-                type="button"
-                className="canvas-stage-toggle nodrag nopan"
-                aria-expanded={!!display.bodyExpanded}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDisplay(node.id, { bodyExpanded: !display.bodyExpanded });
-                }}
-              >
-                {display.bodyExpanded
-                  ? region?.pending.has('body')
-                    ? '收起正文'
-                    : '暂无正文，点击收起'
-                  : '展开正文'}
-              </button>
-            ) : (
-              content && (
-                <CanvasPreview
-                  text={content}
-                  expanded={!!display.bodyExpanded}
-                  onToggle={() => onDisplay(node.id, { bodyExpanded: !display.bodyExpanded })}
-                />
-              )
-            )}
+            ) : display.bodyExpanded && content ? (
+              <div className="canvas-preview nowheel nodrag nopan canvas-preview-full">{content}</div>
+            ) : display.bodyExpanded && data.projected && !region?.pending.has('body') ? (
+              <span className="muted">暂无正文</span>
+            ) : null}
           </>
         )}
         {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
@@ -1356,7 +1298,7 @@ function PlanZoomBar() {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   return (
-    <div className="plan-zoom-bar" data-testid="canvas-zoom-bar">
+    <div className="plan-zoom-bar" data-density={canvasDensity(zoom)} data-testid="canvas-zoom-bar">
       <button
         type="button"
         className="plan-zoom-btn"
@@ -1940,8 +1882,8 @@ export function PlanTopologyCanvas({
           continue;
         result.set(n.id, {
           ...n.position,
-          width: n.measured?.width ?? n.width ?? 328,
-          height: n.measured?.height ?? n.height ?? 148,
+          width: n.measured?.width ?? n.width ?? defaultCardSize.width,
+          height: n.measured?.height ?? n.height ?? defaultCardSize.height,
         });
       }
       const byId = new Map(rfNodesRef.current.map((n) => [n.id, n]));
@@ -2252,7 +2194,7 @@ export function PlanTopologyCanvas({
             ...prev.workOverrides,
             [nodeId]: {
               ...prev.workOverrides[nodeId],
-              width: Math.max(260, Math.round(width)),
+              width: Math.max(defaultCardSize.width, Math.round(width)),
               height: Math.max(120, Math.round(height)),
             },
           },
@@ -2277,7 +2219,13 @@ export function PlanTopologyCanvas({
       opts?: { readonly ignoreManual?: boolean },
     ) => {
       const outerInputs = buildOuterInputs();
-      const rawSyncFallback = layoutGenericGraphSync(outerInputs.gNodes, outerInputs.gEdges).positions;
+      const rawSyncFallback = layoutGenericGraphSync(
+        outerInputs.gNodes,
+        outerInputs.gEdges,
+        undefined,
+        undefined,
+        PLAN_SPACING,
+      ).positions;
       const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
       const hasFixedBase =
         Object.keys(posMap).length > 0 || (!opts?.ignoreManual && Object.keys(manualPositions).length > 0);
@@ -2291,10 +2239,12 @@ export function PlanTopologyCanvas({
               outerInputs.gNodes.map((gn) => [
                 gn.id,
                 {
-                  width: measuredById.get(gn.id)?.measured?.width ?? gn.defaultWidth ?? 328,
+                  width: measuredById.get(gn.id)?.measured?.width ?? gn.defaultWidth ?? defaultCardSize.width,
                   height: sidecarRef.current.workOverrides[gn.id]?.collapsed
                     ? (gn.defaultHeight ?? 46)
-                    : (measuredById.get(gn.id)?.measured?.height ?? gn.defaultHeight ?? 148),
+                    : (measuredById.get(gn.id)?.measured?.height ??
+                      gn.defaultHeight ??
+                      defaultCardSize.height),
                 },
               ]),
             ),
@@ -2304,7 +2254,7 @@ export function PlanTopologyCanvas({
               ...materialSize(m, sidecarRef.current, measuredById.get(m.id)?.measured),
             })),
             edges: outerInputs.gEdges.map((e) => ({ from: e.source, to: e.target })),
-            gap: 48,
+            gap: 24,
           })
         : rawSyncFallback;
 
@@ -2594,10 +2544,6 @@ export function PlanTopologyCanvas({
               if (nodeLockWait(n)) return '等待资源锁';
               return n.status === 'waiting' ? '等待输入' : undefined;
             });
-        if (collapsed && summary.first) {
-          box.height = 114;
-          visibleRectsById.set(id, box);
-        }
         if (collapsed && expansion?.id === group.id) box.height += 46;
         groupNodes.push({
           id,
@@ -2831,6 +2777,7 @@ export function PlanTopologyCanvas({
         const measured = collectPlanMeasured(rfRef.current, outerInputs.gNodes);
         const laid = await layoutGenericGraphWithElk(outerInputs.gNodes, outerInputs.gEdges, getPlanElk(), {
           measured,
+          layoutOptions: PLAN_ELK_SPACING,
           measureLabel: estimateLabelSize,
         });
         if (seq !== layoutSeqRef.current) return;
@@ -2841,10 +2788,10 @@ export function PlanTopologyCanvas({
           const m = measured.get(gn.id);
           const card = sidecarRef.current.workOverrides[gn.id];
           nodeSizes[gn.id] = card?.collapsed
-            ? { width: gn.defaultWidth ?? 328, height: gn.defaultHeight ?? 46 }
+            ? { width: gn.defaultWidth ?? defaultCardSize.width, height: gn.defaultHeight ?? 46 }
             : {
-                width: Math.max(m?.width ?? 0, gn.defaultWidth ?? 328),
-                height: Math.max(m?.height ?? 0, gn.defaultHeight ?? 148),
+                width: Math.max(m?.width ?? 0, gn.defaultWidth ?? defaultCardSize.width),
+                height: Math.max(m?.height ?? 0, gn.defaultHeight ?? defaultCardSize.height),
               };
         }
         const materialRects: CanvasRect[] = sidecarRef.current.materials.map((m) => {
@@ -2864,7 +2811,7 @@ export function PlanTopologyCanvas({
           materialRects,
           edges: outerInputs.gEdges.map((e) => ({ from: e.source, to: e.target })),
           forceReset,
-          gap: 48,
+          gap: 24,
         });
 
         // Keep expanded groups rigid during explicit layout.
@@ -2872,7 +2819,7 @@ export function PlanTopologyCanvas({
           const reserved = new Map(materialRects.map((r, i) => [`material:${i}`, r]));
           const memberIds = new Set(groups.flatMap((g) => g.members.map((m) => String(m.nodeId))));
           for (const [id, point] of Object.entries(finalPositions))
-            if (!memberIds.has(id)) reserved.set(id, { width: 328, height: 148, ...nodeSizes[id], ...point });
+            if (!memberIds.has(id)) reserved.set(id, { ...defaultCardSize, ...nodeSizes[id], ...point });
           for (const g of groups) {
             if (sidecarRef.current.groupOverrides?.[g.id]?.collapsed) continue;
             const first = g.members.find((m) => finalPositions[m.nodeId]);
@@ -3184,28 +3131,7 @@ export function PlanTopologyCanvas({
     if (!viewportSet.current && sidecarRef.current.viewport) {
       viewportSet.current = true;
       const viewport = sidecarRef.current.viewport;
-      // Desktop coordinates are persisted without the mobile zoom and tool strips.
-      const stage = document.querySelector('[data-testid="canvas-stage"] .react-flow');
-      let restored = viewport;
-      if (window.innerWidth <= 640 && stage) {
-        const bottom = stage.clientHeight - 120;
-        const groups =
-          sidecarRef.current.groups?.filter((g) => sidecarRef.current.groupOverrides?.[g.id]?.collapsed) ??
-          [];
-        const visible = groups.filter(
-          ({ anchor }) =>
-            anchor.x * viewport.zoom + viewport.x >= 0 &&
-            (anchor.x + groupSize.width) * viewport.zoom + viewport.x <= stage.clientWidth &&
-            anchor.y * viewport.zoom + viewport.y >= 0 &&
-            anchor.y * viewport.zoom + viewport.y < stage.clientHeight,
-        );
-        const last = Math.max(...visible.map(({ anchor }) => anchor.y));
-        if (Number.isFinite(last) && viewport.y + (last + 132) * viewport.zoom > bottom) {
-          const zoom = Math.max(0.18, Math.min(viewport.zoom, (bottom - 10) / (last + 132)));
-          restored = { ...viewport, zoom, y: Math.min(viewport.y, bottom - (last + 132) * zoom) };
-        }
-      }
-      void rfRef.current?.setViewport(restored).finally(() => setViewInitialized(true));
+      void rfRef.current?.setViewport(viewport).finally(() => setViewInitialized(true));
     }
     if (topologyKey === lastTopoKeyRef.current) return undefined;
     const timer = window.setTimeout(() => {
@@ -3765,8 +3691,10 @@ export function PlanTopologyCanvas({
                   rect: {
                     x: n.position.x,
                     y: n.position.y,
-                    width: n.measured?.width ?? (n.data.kindTag === 'bbMaterial' ? 280 : 328),
-                    height: n.measured?.height ?? (n.data.kindTag === 'bbMaterial' ? 160 : 148),
+                    width:
+                      n.measured?.width ?? (n.data.kindTag === 'bbMaterial' ? 280 : defaultCardSize.width),
+                    height:
+                      n.measured?.height ?? (n.data.kindTag === 'bbMaterial' ? 160 : defaultCardSize.height),
                   },
                 }));
               const { nextPlanIds, nextMaterialIds } = selectForegroundInMarquee(

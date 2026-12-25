@@ -4,6 +4,7 @@ import { RemoteStudioClient } from '@nan-studio/client';
 import type { PlanCanvasSidecarState, ServerInfo } from '@nan-studio/protocol';
 import {
   asAgentRef,
+  asCanvasGroupId,
   asLeaseId,
   asNodeId,
   asPlanId,
@@ -1947,17 +1948,39 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
     await page.getByTestId(`sidebar-task-plan-${planId}`).click();
     const card = (id: string) => page.getByTestId(`plan-node-${id}`);
     const path = (id: string) => page.locator(`[data-cm-id="${id}"] .react-flow__edge-interaction`);
+    // A horizontal dependency has a zero-height SVG box but its stroke is clickable.
+    const openEdgeMenu = async (id: string) => {
+      await expect
+        .poll(() =>
+          path(id).evaluate((el) => {
+            const curve = el as SVGPathElement;
+            const point = curve
+              .getPointAtLength(curve.getTotalLength() / 2)
+              .matrixTransform(curve.getScreenCTM());
+            return document.elementFromPoint(point.x, point.y) === curve;
+          }),
+        )
+        .toBe(true);
+      const point = await path(id).evaluate((el) => {
+        const curve = el as SVGPathElement;
+        const screen = curve.getScreenCTM();
+        if (!screen) throw new Error('连线尚未挂载');
+        const { x, y } = curve.getPointAtLength(curve.getTotalLength() / 2).matrixTransform(screen);
+        return { x, y };
+      });
+      await page.mouse.click(point.x, point.y, { button: 'right' });
+    };
     const menu = page.getByTestId('cm-item-plan-edge-remove');
     const input = card(locked.to).locator('.target');
     await input.waitFor();
     expect(await input.getAttribute('aria-disabled')).toBe('true');
     expect(await input.evaluate((el) => el.classList.contains('connectable'))).toBe(false);
-    await path(locked.id).click({ button: 'right' });
+    await openEdgeMenu(locked.id);
     await menu.waitFor();
     expect(await menu.isDisabled()).toBe(true);
     expect(await menu.innerText()).toContain('等待');
     await page.keyboard.press('Escape');
-    await path(editable.id).click({ button: 'right' });
+    await openEdgeMenu(editable.id);
     await menu.click();
     await path(editable.id).waitFor({ state: 'detached' });
     expect((await readPlan()).edges.map((edge) => edge.id)).toEqual([locked.id]);
@@ -1977,7 +2000,7 @@ it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再�
     await page.keyboard.press('Escape');
     const replaced = (await readPlan()).edges.find((edge) => edge.to === editable.to);
     if (!replaced) throw new Error('换父后缺少依赖');
-    await path(replaced.id).click({ button: 'right' });
+    await openEdgeMenu(replaced.id);
     await menu.click();
     await path(replaced.id).waitFor({ state: 'detached' });
     await openParentEditor();
@@ -3361,3 +3384,352 @@ it('[PLAN-B22] shows the blueprint alias and replays a running step when opening
     await page.close();
   }
 }, 35000);
+
+it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、分组和拖动位置', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  const planId = asPlanId('zoom-restore');
+  try {
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: '缩放恢复',
+      goal: '检查视野',
+    });
+    for (const title of ['上游', '下游', '甲', '乙']) {
+      const result = await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'work',
+        draft: true,
+        title,
+        goal: '正文'.repeat(150),
+      });
+      expect(result.ok).toBe(true);
+    }
+    const plan = await client.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    const [first, second, ...rest] = plan.value.nodes;
+    if (!first || !second) throw Error('缺少节点');
+    const groupId = asCanvasGroupId('g1');
+    const saved = await client.savePlanCanvasSidecar(planId, {
+      schemaVersion: 1,
+      materials: [],
+      strokes: [],
+      viewport: { x: 20, y: 20, zoom: 0.7 },
+      workOverrides: {
+        [first.id]: { position: { x: 40, y: 40 } },
+        [second.id]: { position: { x: 500, y: 40 } },
+      },
+      groups: [
+        {
+          id: groupId,
+          name: '回归组',
+          anchor: { x: 40, y: 400 },
+          members: rest.map((node, i) => ({ nodeId: node.id, offset: { x: i * 360, y: 0 } })),
+        },
+      ],
+      groupOverrides: { [groupId]: { collapsed: true } },
+    });
+    expect(saved.ok).toBe(true);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const card = page.getByTestId(`plan-node-${first.id}`);
+    const body = card.locator('.canvas-body-toggle');
+    await page.getByRole('button', { name: '展开分组' }).waitFor();
+    await body.click();
+    await expect.poll(() => body.getAttribute('aria-expanded')).toBe('true');
+    const geometry = () =>
+      card.evaluate((el) => {
+        const viewport = el.closest('.react-flow__viewport')!;
+        const matrix = new DOMMatrix(getComputedStyle(viewport).transform);
+        const origin = viewport.getBoundingClientRect();
+        return [el, ...el.querySelectorAll('.react-flow__handle')].map((item) => {
+          const r = item.getBoundingClientRect();
+          return [
+            Math.round((r.left - origin.x) / matrix.a),
+            Math.round((r.top - origin.y) / matrix.a),
+            (item as HTMLElement).offsetWidth,
+            (item as HTMLElement).offsetHeight,
+          ];
+        });
+      });
+    await expect.poll(() => card.evaluate((el) => el.offsetHeight)).toBeGreaterThan(100);
+    const before = await geometry();
+    expect(before.length).toBeGreaterThan(1);
+    for (const [zoom, density] of [
+      ['58%', 'compact'],
+      ['70%', 'normal'],
+      ['84%', 'normal'],
+      ['101%', 'detail'],
+    ] as const) {
+      await page.getByRole('button', { name: zoom === '58%' ? '缩小画布' : '放大画布' }).click();
+      await expect.poll(() => page.getByTestId('canvas-zoom-value').innerText()).toBe(zoom);
+      await expect.poll(() => page.getByTestId('canvas-zoom-bar').getAttribute('data-density')).toBe(density);
+      expect(await geometry()).toEqual(before);
+      expect(await body.getAttribute('aria-expanded')).toBe('true');
+      if (density === 'compact') {
+        const compactVisual = await card.evaluate((el) => {
+          const head = el.querySelector('.plan-node-head-row');
+          return {
+            outerBg: getComputedStyle(el).backgroundColor,
+            faceHeight: head ? Math.round(Number.parseFloat(getComputedStyle(head, '::before').height)) : 0,
+            outerHeight: (el as HTMLElement).offsetHeight,
+          };
+        });
+        expect(compactVisual.outerBg).toBe('rgba(0, 0, 0, 0)');
+        expect(compactVisual.faceHeight).toBeGreaterThanOrEqual(40);
+        expect(compactVisual.faceHeight).toBeLessThanOrEqual(52);
+        expect(compactVisual.outerHeight).toBeGreaterThan(100);
+      }
+    }
+    for (const zoom of ['84%', '70%']) {
+      await page.locator('.plan-zoom-btn').first().click();
+      await expect.poll(() => page.getByTestId('canvas-zoom-value').innerText()).toBe(zoom);
+    }
+    const box = (await card.boundingBox())!;
+    await page.mouse.move(box.x + 70, box.y + 18);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 120, box.y + 78, { steps: 10 });
+    await page.mouse.up();
+    const moved = await geometry();
+    expect(moved[0]![0]).toBeGreaterThan(before[0]![0]! + 30);
+    await page.getByLabel('分组更多').click();
+    await page.getByText('重命名', { exact: true }).click();
+    await page.getByLabel('分组名称').fill('复核组');
+    await page.keyboard.press('Enter');
+    await expect
+      .poll(async () => {
+        const result = await client.getPlanCanvasSidecar(planId);
+        if (!result.ok) return undefined;
+        return result.value;
+      })
+      .toMatchObject({ groups: [{ name: '复核组' }], workOverrides: { [first.id]: { bodyExpanded: true } } });
+    await page.reload({ waitUntil: 'networkidle' });
+    if (!(await card.count())) await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await page.getByRole('group', { name: '复核组' }).waitFor();
+    await expect.poll(() => body.getAttribute('aria-expanded')).toBe('true');
+    await expect.poll(geometry).toEqual(moved);
+    await page.getByLabel('展开分组').click();
+    await page.getByLabel('折叠分组').waitFor();
+    await page.getByLabel('折叠分组').click();
+    await page.getByLabel('展开分组').waitFor();
+    expect(errors).toEqual([]);
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+});
+
+it('[PLAN-B25] [PLAN-B30] 低倍率异常分组名称命中与放大定位及成员增删解散回归', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(5000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  const planId = asPlanId('group-hit-edit');
+  try {
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: '异常组回归',
+      goal: '检查低倍率组名命中与成员编辑',
+    });
+    for (const title of ['候选甲', '候选乙']) {
+      const result = await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'work',
+        draft: true,
+        title,
+        goal: '候选成员',
+      });
+      expect(result.ok).toBe(true);
+    }
+    const waitAdded = await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'wait',
+      draft: false,
+      title: '待输入节点',
+      waitReason: '等待人工补充',
+      blocks: [],
+    });
+    expect(waitAdded.ok).toBe(true);
+    const memberAdded = await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      draft: true,
+      title: '组内工作',
+      goal: '组内任务',
+    });
+    expect(memberAdded.ok).toBe(true);
+
+    const plan = await client.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    const [candA, candB, waitNode, memberNode] = plan.value.nodes;
+    if (!candA || !candB || !waitNode || !memberNode) throw Error('缺少节点');
+    const groupId = asCanvasGroupId('g-alert');
+    const saveViewport = async (zoom: number) => {
+      const res = await client.savePlanCanvasSidecar(planId, {
+        schemaVersion: 1,
+        materials: [],
+        strokes: [],
+        viewport: { x: 40, y: 120, zoom },
+        workOverrides: {
+          [candA.id]: { position: { x: 40, y: 40 } },
+          [candB.id]: { position: { x: 420, y: 40 } },
+        },
+        groups: [
+          {
+            id: groupId,
+            name: '异常组',
+            anchor: { x: 40, y: 220 },
+            members: [
+              { nodeId: waitNode.id, offset: { x: 0, y: 0 } },
+              { nodeId: memberNode.id, offset: { x: 340, y: 0 } },
+            ],
+          },
+        ],
+        groupOverrides: { [groupId]: { collapsed: true } },
+      });
+      expect(res.ok).toBe(true);
+    };
+
+    const assertGroupNameHitAndZoom = async (maxZoomPercent: number, checkAlertTarget: boolean) => {
+      await expect
+        .poll(async () => Number.parseInt(await page.getByTestId('canvas-zoom-value').innerText(), 10))
+        .toBeLessThanOrEqual(maxZoomPercent);
+      const groupName = page.locator('.canvas-group .group-name');
+      const alertBtn = page.locator('.canvas-group .group-alert');
+      await groupName.waitFor();
+      await alertBtn.waitFor();
+      const hitCheck = await page.evaluate(() => {
+        const nameEl = document.querySelector('.canvas-group .group-name') as HTMLElement | null;
+        const alertEl = document.querySelector('.canvas-group .group-alert') as HTMLElement | null;
+        const expandEl = document.querySelector(
+          '.canvas-group button[aria-label="展开分组"]',
+        ) as HTMLElement | null;
+        const moreEl = document.querySelector(
+          '.canvas-group button[aria-label="分组更多"]',
+        ) as HTMLElement | null;
+        if (!nameEl || !alertEl || !expandEl || !moreEl) return null;
+        const centerOf = (el: HTMLElement) => {
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, width: r.width, height: r.height };
+        };
+        const n = centerOf(nameEl);
+        const a = centerOf(alertEl);
+        const e = centerOf(expandEl);
+        const m = centerOf(moreEl);
+        const hitName = document.elementFromPoint(n.x, n.y);
+        const hitAlert = document.elementFromPoint(a.x, a.y);
+        const hitExpand = document.elementFromPoint(e.x, e.y);
+        const hitMore = document.elementFromPoint(m.x, m.y);
+        const alertAfterHeight = Number.parseFloat(getComputedStyle(alertEl, '::after').height);
+        const viewport = alertEl.closest('.react-flow__viewport');
+        const scale = viewport ? new DOMMatrix(getComputedStyle(viewport).transform).a : 1;
+        return {
+          nameCenter: { x: n.x, y: n.y },
+          nameHitsSelf: hitName === nameEl || nameEl.contains(hitName),
+          alertHitsSelf: hitAlert === alertEl || alertEl.contains(hitAlert),
+          expandHitsSelf: hitExpand === expandEl || expandEl.contains(hitExpand),
+          moreHitsSelf: hitMore === moreEl || moreEl.contains(hitMore),
+          alertHitScreenHeight: alertAfterHeight * scale,
+          alertScreenWidth: a.width,
+        };
+      });
+      expect(hitCheck).not.toBeNull();
+      expect(hitCheck!.nameHitsSelf).toBe(true);
+      expect(hitCheck!.alertHitsSelf).toBe(true);
+      expect(hitCheck!.expandHitsSelf).toBe(true);
+      expect(hitCheck!.moreHitsSelf).toBe(true);
+      if (checkAlertTarget) {
+        expect(hitCheck!.alertHitScreenHeight).toBeGreaterThanOrEqual(36);
+        expect(hitCheck!.alertScreenWidth).toBeGreaterThanOrEqual(36);
+      }
+      await page.mouse.click(hitCheck!.nameCenter.x, hitCheck!.nameCenter.y);
+      await expect.poll(() => page.getByTestId('canvas-zoom-value').innerText()).toBe('94%');
+      await expect.poll(() => page.getByRole('button', { name: '展开分组' }).isVisible()).toBe(true);
+    };
+
+    const openPlanOnMobile = async () => {
+      if (await page.locator('.canvas-group .group-name').count()) return;
+      const taskRow = page.getByTestId(`sidebar-task-plan-${planId}`);
+      if (!(await taskRow.isVisible())) {
+        await page.getByRole('button', { name: '任务列表' }).click();
+      }
+      await taskRow.click();
+    };
+
+    await saveViewport(0.58);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await openPlanOnMobile();
+    await expect.poll(() => page.getByTestId('canvas-zoom-value').innerText()).toBe('58%');
+    await assertGroupNameHitAndZoom(58, true);
+
+    for (let i = 0; i < 7; i += 1) {
+      await page.getByRole('button', { name: '缩小画布' }).click();
+      await page.waitForTimeout(180);
+    }
+    await assertGroupNameHitAndZoom(29, false);
+
+    // Complete group member add / remove / dissolve interactive regression
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByLabel('分组更多').click();
+    await page.getByRole('button', { name: '添加成员', exact: true }).click();
+    await page.getByRole('button', { name: '候选甲', exact: true }).click();
+    await expect
+      .poll(async () => {
+        const res = await client.getPlanCanvasSidecar(planId);
+        return res.ok ? res.value.groups?.[0]?.members.map((m) => m.nodeId) : undefined;
+      })
+      .toEqual([waitNode.id, memberNode.id, candA.id]);
+
+    await page.getByLabel('分组更多').click();
+    await page.getByRole('button', { name: '移出分组 · 候选甲', exact: true }).click();
+    await expect
+      .poll(async () => {
+        const res = await client.getPlanCanvasSidecar(planId);
+        return res.ok ? res.value.groups?.[0]?.members.map((m) => m.nodeId) : undefined;
+      })
+      .toEqual([waitNode.id, memberNode.id]);
+    await expect.poll(() => page.getByTestId(`plan-node-${candA.id}`).isVisible()).toBe(true);
+
+    await page.getByLabel('分组更多').click();
+    await page.getByRole('button', { name: '解散分组', exact: true }).click();
+    await expect
+      .poll(async () => {
+        const res = await client.getPlanCanvasSidecar(planId);
+        return res.ok ? res.value.groups : undefined;
+      })
+      .toEqual([]);
+    await expect.poll(() => page.getByRole('group', { name: '异常组' }).count()).toBe(0);
+    await expect.poll(() => page.getByTestId(`plan-node-${waitNode.id}`).isVisible()).toBe(true);
+    await expect.poll(() => page.getByTestId(`plan-node-${memberNode.id}`).isVisible()).toBe(true);
+    expect(errors).toEqual([]);
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+}, 40000);
