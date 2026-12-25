@@ -1,6 +1,7 @@
-import type { FlowDocument, FlowEdge, FlowNode, NodeId, WorkState } from '@nan-studio/protocol';
+import type { FlowDocument, FlowEdge, FlowNode, WorkState } from '@nan-studio/protocol';
 
-export type CompactStageStatus = 'done' | 'running' | 'gate' | 'rejected' | 'conflict' | 'pending';
+export type CompactStageStatus =
+  'done' | 'queued' | 'stopped' | 'running' | 'gate' | 'rejected' | 'conflict' | 'pending';
 
 export interface CompactStageStep {
   readonly id: string;
@@ -17,14 +18,22 @@ export interface CompactStageFlowModel {
   readonly activeItems: readonly CompactStageFlowItem[];
 }
 
-function mapNodeStatus(work: WorkState, nodeId: NodeId, nodeKind: FlowNode['kind']): CompactStageStatus {
-  const ns = work.nodes[nodeId];
-  if (!ns) return 'pending';
-  switch (ns.status) {
+export const stageLabels: Record<CompactStageStatus, string> = {
+  done: '已完成',
+  running: '执行中',
+  queued: '排队中',
+  gate: '待确认',
+  conflict: '失败',
+  rejected: '已取消',
+  pending: '待执行',
+  stopped: '已停止',
+};
+
+export function stageStatus(status: import('@nan-studio/protocol').NodeState['status']): CompactStageStatus {
+  switch (status) {
     case 'completed':
       return 'done';
-    case 'running':
-    case 'queued':
+    case 'coworking':
       return 'running';
     case 'awaiting':
       return 'gate';
@@ -33,7 +42,7 @@ function mapNodeStatus(work: WorkState, nodeId: NodeId, nodeKind: FlowNode['kind
     case 'cancelled':
       return 'rejected';
     default:
-      return nodeKind === 'gate' ? 'pending' : 'pending';
+      return status;
   }
 }
 
@@ -181,7 +190,7 @@ export function buildCompactStageFlow(work: WorkState, maxTailItems = 3): Compac
   return buildCompactStageFlowFromGraph(
     work.plan.nodes,
     work.plan.edges as readonly FlowEdge[],
-    (node) => mapNodeStatus(work, node.id, node.kind),
+    (node) => stageStatus(work.nodes[node.id]?.status ?? 'pending'),
     maxTailItems,
   );
 }

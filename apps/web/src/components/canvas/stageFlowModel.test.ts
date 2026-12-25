@@ -7,7 +7,12 @@ import {
   type WorkState,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { buildCompactStageFlow, buildCompactStageFlowFromFlowDoc } from './stageFlowModel.js';
+import {
+  buildCompactStageFlow,
+  buildCompactStageFlowFromFlowDoc,
+  stageLabels,
+  stageStatus,
+} from './stageFlowModel.js';
 
 function makeWork(): WorkState {
   const nStart = asNodeId('start');
@@ -149,4 +154,22 @@ describe('buildCompactStageFlowFromFlowDoc', () => {
     });
     expect(model).toEqual({ historyItems: [], activeItems: [] });
   });
+});
+
+it('[PLAN-B11] 两种阶段列表区分排队、运行、审批与终态', () => {
+  expect(
+    (
+      [
+        'pending',
+        'queued',
+        'running',
+        'coworking',
+        'awaiting',
+        'completed',
+        'failed',
+        'cancelled',
+        'stopped',
+      ] as const
+    ).map((s) => stageLabels[stageStatus(s)]),
+  ).toEqual(['待执行', '排队中', '执行中', '执行中', '待确认', '已完成', '失败', '已取消', '已停止']);
 });

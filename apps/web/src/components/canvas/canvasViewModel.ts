@@ -805,6 +805,7 @@ export function projectionLabel(
 export interface NodeSecondLineMeta {
   readonly agentAlias: string;
   readonly modelTooltip: string;
+  readonly modelLabel?: string;
   readonly tokenText: string;
   readonly tokenTooltip: string;
   readonly timing?: ActiveTimingState | undefined;
@@ -943,6 +944,7 @@ export function buildNodeSecondLineMeta(input: BuildNodeSecondLineInput): NodeSe
   return {
     agentAlias,
     modelTooltip,
+    ...(uniqueModels.length ? { modelLabel: uniqueModels.join(' / ') } : {}),
     tokenText,
     tokenTooltip,
     ...(timing !== undefined ? { timing } : {}),

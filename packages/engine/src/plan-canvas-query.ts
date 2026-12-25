@@ -310,6 +310,19 @@ export function canvasDetails(
         case 'card':
           return loaded({
             kind: 'card',
+            ...(n.kind === 'work'
+              ? {
+                  agentRefs: n.agentId
+                    ? [n.agentId]
+                    : [
+                        ...new Set(
+                          work?.plan.nodes.flatMap((s) =>
+                            s.kind === 'task' && s.executor?.kind === 'agent' ? [s.executor.agentRef] : [],
+                          ) ?? [],
+                        ),
+                      ],
+                }
+              : {}),
             currentStages: work
               ? work.plan.nodes
                   .filter((s) =>

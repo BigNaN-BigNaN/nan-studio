@@ -114,6 +114,7 @@ export interface CanvasDetailQuery {
 export type CanvasDetailValue =
   | {
       readonly kind: 'card';
+      readonly agentRefs?: readonly string[];
       readonly currentStages: readonly string[];
       readonly executionMode?: string;
       readonly branchName?: string;

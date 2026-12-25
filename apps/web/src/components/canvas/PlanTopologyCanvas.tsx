@@ -158,6 +158,8 @@ import {
   buildCompactStageFlow,
   buildCompactStageFlowFromFlowDoc,
   type CompactStageFlowModel,
+  stageLabels,
+  stageStatus,
 } from './stageFlowModel.js';
 
 interface GuideActions {
@@ -377,14 +379,6 @@ function StagePreview({
   workId: string | undefined;
 }) {
   const items = history ? [...flow.historyItems, ...flow.activeItems] : flow.activeItems;
-  const labels = {
-    done: '完成',
-    running: '执行中',
-    gate: '待确认',
-    conflict: '失败',
-    rejected: '已取消',
-    pending: '待执行',
-  };
   return (
     <fieldset
       className="canvas-stage-list nodrag nopan nowheel"
@@ -409,6 +403,7 @@ function StagePreview({
             {(item.kind === 'step' ? [item.step] : item.branches).map((step) => (
               <div
                 className="canvas-stage-step"
+                data-stage={step.status}
                 data-cm-type="plan-subnode"
                 data-cm-plan-node-id={nodeId}
                 data-cm-work-id={workId}
@@ -416,7 +411,7 @@ function StagePreview({
                 key={step.id}
               >
                 <span>{step.label}</span>
-                <small data-state={step.status}>{labels[step.status]}</small>
+                <small data-state={step.status}>{stageLabels[step.status]}</small>
               </div>
             ))}
           </div>
@@ -535,6 +530,25 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   const [confirmDraftBusy, setConfirmDraftBusy] = useState(false);
   const region = data.region;
   const stagesOpen = !!display.stagesOpen;
+  const stageDetails = region?.values.get('stages');
+  const activeStage =
+    stagesOpen && !isCardCollapsed && stageDetails?.kind === 'stages'
+      ? stageDetails.stages.find((s) => ['running', 'coworking', 'awaiting'].includes(s.status))?.id
+      : undefined;
+  useEffect(() => {
+    if (!activeStage) return;
+    const list = cardRef.current?.querySelector<HTMLElement>('.canvas-stage-list');
+    const current = list?.querySelector<HTMLElement>('[data-stage="running"],[data-stage="gate"]');
+    if (!list || !current) return;
+    // Keep scrolling inside the stage list, including when touch controls change row heights.
+    const center = () => {
+      list.scrollTop = current.offsetTop - list.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+    };
+    center();
+    const touchLayout = window.matchMedia('(max-width: 680px), (pointer: coarse)');
+    touchLayout.addEventListener('change', center);
+    return () => touchLayout.removeEventListener('change', center);
+  }, [activeStage]);
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
@@ -704,8 +718,16 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   }
 
   const detail = region?.values.get('card');
-  const currentStages = detail?.kind === 'card' && !stagesOpen ? detail.currentStages.join('、') : '';
-  const stageDetails = region?.values.get('stages');
+  const currentStages =
+    stagesOpen || isCardCollapsed
+      ? ''
+      : detail?.kind === 'card'
+        ? detail.currentStages.join('、')
+        : compactStageFlow?.activeItems
+            .flatMap((item) => (item.kind === 'step' ? [item.step] : item.branches))
+            .filter((s) => s.status === 'running' || s.status === 'gate' || s.status === 'queued')
+            .map((s) => s.label)
+            .join('、');
   const content = display.bodyExpanded || !data.projected ? (canvasContent(node) ?? node.goal) : undefined;
 
   const stages =
@@ -768,7 +790,15 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
           <div className="row plan-node-head-main" style={{ gap: 6 }}>
             {collapseButton}
-            <NodeKindIcon kind={node.kind} />
+            {node.kind === 'work' ? (
+              <CardStatus
+                cancelled={node.status === 'cancelled'}
+                tone={statusTone}
+                label={attention ?? statusText}
+              />
+            ) : (
+              <NodeKindIcon kind={node.kind} />
+            )}
             <div className="plan-rf-node-title" title={node.title}>
               {branch && !customBranchTitle ? NODE_KIND_LABELS[node.kind] : node.title}
             </div>
@@ -872,21 +902,33 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             )}
           </div>
           <div className="row plan-node-head-right">
-            {node.kind === 'work' && workProgress && (isCardCollapsed || !(node.workId || stages)) && (
-              <span className="mono muted compact-step-progress" title={workProgress}>
-                {workProgress}
+            {node.kind === 'work' ? (
+              <span className="work-progress">
+                {workProgress && <>{workProgress} 阶段 · </>}
+                {attention ?? statusText}
               </span>
+            ) : (
+              <CardStatus
+                cancelled={node.status === 'cancelled'}
+                tone={statusTone}
+                label={
+                  isLanding(node) && node.status !== 'failed' ? landingLabel(node) : (attention ?? statusText)
+                }
+              />
             )}
-            <CardStatus
-              cancelled={node.status === 'cancelled'}
-              tone={statusTone}
-              label={
-                isLanding(node) && node.status !== 'failed' ? landingLabel(node) : (attention ?? statusText)
-              }
-            />
           </div>
         </div>
 
+        {!isCardCollapsed && node.kind === 'work' && (
+          <>
+            {data.secondLineMeta && <CanvasNodeSecondLine meta={data.secondLineMeta} work />}
+            {currentStages && (
+              <div className="work-current" title={currentStages}>
+                {currentStages}
+              </div>
+            )}
+          </>
+        )}
         {!isCardCollapsed && data.projected && (
           <>
             <LoadHint region={region} area="card" />
@@ -898,41 +940,48 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 className="canvas-stage-list nodrag nopan nowheel"
                 data-testid={`work-stage-flow-${node.id}`}
               >
-                {stageDetails.stages.map((stage) => {
+                {stageDetails.stages.map((stage, index) => {
+                  const status = stageStatus(stage.status);
                   const key = JSON.stringify([node.id, stage.id]);
                   const records = region?.values.get(key);
                   const open = region?.history.has(key);
                   return (
-                    <div
-                      key={stage.id}
-                      className="canvas-region canvas-stage-step"
-                      data-cm-type="plan-subnode"
-                      data-cm-plan-node-id={node.id}
-                      data-cm-work-id={node.kind === 'work' ? node.workId : undefined}
-                      data-cm-node-id={stage.id}
-                    >
-                      {stage.name} · 第 {stage.attempt} 次
-                      {!!stage.historyCount && (
-                        <button
-                          type="button"
-                          className="canvas-history"
-                          aria-expanded={!!open}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            region?.toggleHistory(key);
-                          }}
+                    <div key={stage.id} className="canvas-stage-line">
+                      <span className="mono muted">{String(index + 1).padStart(2, '0')}</span>
+                      <div>
+                        <div
+                          className="canvas-stage-step"
+                          data-stage={status}
+                          data-cm-type="plan-subnode"
+                          data-cm-plan-node-id={node.id}
+                          data-cm-work-id={node.kind === 'work' ? node.workId : undefined}
+                          data-cm-node-id={stage.id}
                         >
-                          {open ? '收起' : '展开'}历史（{stage.historyCount}）
-                        </button>
-                      )}
-                      {open && <LoadHint region={region} area={key} />}
-                      {open &&
-                        records?.kind === 'history' &&
-                        records.history.map((h) => (
-                          <div key={h.attempt}>
-                            第 {h.attempt} 次 · {h.comment || historyLabels[h.result]}
-                          </div>
-                        ))}
+                          <span>{stage.name}</span>
+                          <small data-state={status}>{stageLabels[status]}</small>
+                        </div>
+                        {!!stage.historyCount && (
+                          <button
+                            type="button"
+                            className="canvas-history"
+                            aria-expanded={!!open}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              region?.toggleHistory(key);
+                            }}
+                          >
+                            {open ? `收起历史（${stage.historyCount}）` : '展开历史'}
+                          </button>
+                        )}
+                        {open && <LoadHint region={region} area={key} />}
+                        {open &&
+                          records?.kind === 'history' &&
+                          records.history.map((h) => (
+                            <div key={h.attempt}>
+                              第 {h.attempt} 次 · {h.comment || historyLabels[h.result]}
+                            </div>
+                          ))}
+                      </div>
                     </div>
                   );
                 })}
@@ -999,7 +1048,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                   临时流草稿 · {node.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 步
                 </span>
               )}
-              {(node.kind === 'run' || node.kind === 'work') && data.secondLineMeta && (
+              {node.kind === 'run' && data.secondLineMeta && (
                 <CanvasNodeSecondLine meta={data.secondLineMeta} />
               )}
 
@@ -1016,16 +1065,6 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                   onDoubleClick={(e) => e.stopPropagation()}
                 >
                   <span className="canvas-flow-label">查看流程</span>
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path d="M6 5h5v5M2 3h4v4H2zM9 10h4v4H9z" />
-                  </svg>
                 </button>
               )}
               {(stages || (data.projected && node.kind === 'work' && node.workId)) &&
@@ -1041,8 +1080,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                     }}
                     onDoubleClick={(e) => e.stopPropagation()}
                   >
-                    <span className="canvas-current-stage">{node.stepProgress || currentStages}</span> 阶段{' '}
-                    {stagesOpen ? '▴' : '▾'}
+                    阶段 {stagesOpen ? '▴' : '▾'}
                   </button>
                 )}
               {node.draft && onConfirmDraftNode && (
@@ -2397,11 +2435,15 @@ export function PlanTopologyCanvas({
             node.inlineFlow ??
             (!workStateForNode && flowEntry ? parseFlowDocumentSafe(flowEntry.rawJson) : null);
           const flowTaskNodes = workStateForNode ? workStateForNode.plan.nodes : (flowDoc?.nodes ?? []);
-          const workAgentRefs = node.agentId
-            ? [node.agentId]
-            : flowTaskNodes
-                .filter((n) => n.kind === 'task' && n.executor?.kind === 'agent')
-                .map((n) => (n.executor?.kind === 'agent' ? n.executor.agentRef : undefined));
+          const card = session?.regions.get(node.id)?.values.get('card');
+          const workAgentRefs =
+            card?.kind === 'card' && card.agentRefs?.length
+              ? card.agentRefs
+              : node.agentId
+                ? [node.agentId]
+                : flowTaskNodes
+                    .filter((n) => n.kind === 'task' && n.executor?.kind === 'agent')
+                    .map((n) => (n.executor?.kind === 'agent' ? n.executor.agentRef : undefined));
           const workAgentNames = workAgentRefs.map((ref) =>
             ref ? (agentById.get(ref)?.config?.name ?? ref) : undefined,
           );

@@ -554,6 +554,13 @@ it('[PLAN-B11] buildNodeSecondLineMeta formats agent alias, model tooltip, token
     models: ['gpt-6.3-astra'],
     runs: [],
   });
+  expect(renderToStaticMarkup(createElement(CanvasNodeSecondLine, { meta: empty, work: true }))).toBe('');
+  const workInfo = renderToStaticMarkup(
+    createElement(CanvasNodeSecondLine, { meta: draftWithAgent, work: true }),
+  );
+  expect(workInfo).toContain('class="work-agent">前端开发</span>');
+  expect(workInfo).toContain('class="work-model">gpt-6.3-astra</span>');
+  expect(workInfo).not.toContain('work-metrics');
   expect(draftWithAgent.agentAlias).toBe('前端开发');
   expect(draftWithAgent.modelTooltip).toBe('模型：gpt-6.3-astra');
   expect(draftWithAgent.tokenText).toBe('—');

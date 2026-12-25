@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 import { formatActiveDuration, resolveEffectiveActiveDurationMs } from '../../studio/usageFormatters.js';
 import type { NodeSecondLineMeta } from './canvasViewModel.js';
 
-export function CanvasNodeSecondLine({ meta }: { readonly meta: NodeSecondLineMeta }) {
+export function CanvasNodeSecondLine({
+  meta,
+  work,
+}: {
+  readonly meta: NodeSecondLineMeta;
+  readonly work?: boolean;
+}) {
   const isActivelyRunning = Boolean(meta.timing && meta.timing.activeSegmentStartedAtMs !== null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -28,6 +34,29 @@ export function CanvasNodeSecondLine({ meta }: { readonly meta: NodeSecondLineMe
   const durationText =
     durationMs !== undefined && meta.hasDurationData ? formatActiveDuration(durationMs) : '—';
 
+  if (work) {
+    const identity = [meta.agentAlias === '—' ? undefined : meta.agentAlias, meta.modelLabel]
+      .filter(Boolean)
+      .join(' · ');
+    const usage = meta.tokenText !== '—' || meta.hasDurationData;
+    if (!identity && !usage) return null;
+    return (
+      <div className="work-info" data-testid="canvas-node-second-line">
+        {identity && (
+          <div className="work-identity" title={identity}>
+            {meta.agentAlias !== '—' && <span className="work-agent">{meta.agentAlias}</span>}
+            {meta.agentAlias !== '—' && meta.modelLabel && ' · '}
+            {meta.modelLabel && <span className="work-model">{meta.modelLabel}</span>}
+          </div>
+        )}
+        {usage && (
+          <span className="work-metrics" title={meta.tokenTooltip}>
+            {meta.tokenText} · {durationText}
+          </span>
+        )}
+      </div>
+    );
+  }
   if (meta.agentAlias === '—' && meta.tokenText === '—' && !meta.hasDurationData) return null;
 
   return (
