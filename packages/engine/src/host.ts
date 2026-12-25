@@ -30,6 +30,7 @@ import {
   lockSchedulerDecider,
   modelIdOf,
   ownerKeyOf,
+  planAttentionNodes,
   planDecider,
   resolveAssistantChatSelection,
   resolveModelConfig,
@@ -38,6 +39,7 @@ import {
   validateResolveMaterialDraftCommand,
   validateTaskFlow,
   workDecider,
+  workFailureReason,
 } from '@nan-studio/core';
 import type {
   AgentConfig,
@@ -1754,6 +1756,7 @@ export class AggregateHost {
       }
       const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
         workspaceId: cmd.workspaceId,
+        interactionMode: 'chat',
         ...(cmd.engine ? { engineOverride: cmd.engine } : {}),
         ...(cmd.modelConfig ? { modelConfig: cmd.modelConfig } : {}),
         ...(cmd.model?.trim() ? { modelOverride: cmd.model.trim() } : {}),
@@ -1855,6 +1858,7 @@ export class AggregateHost {
       const wsId = state.config.workspaceId ?? state.origin.workspaceId;
       const cfgRes = await this.ports.assistantPlanner.resolveRuntimeConfig({
         ...(wsId ? { workspaceId: wsId } : {}),
+        interactionMode: 'chat',
         engineOverride: state.config.engine,
         ...(state.config.resolvedModelConfig
           ? { frozenModelConfig: state.config.resolvedModelConfig }
@@ -1867,6 +1871,7 @@ export class AggregateHost {
       const preview = this.ports.assistantPlanner.previewPrompt({
         planId: state.id,
         prompt: cmd.text,
+        engineOverride: cfg.engine,
         scope: wsId ? { kind: 'workspace', workspaceId: wsId } : { kind: 'global' },
         interactionMode: 'chat',
         cwd: state.config.cwd,
@@ -4367,7 +4372,8 @@ export class AggregateHost {
         const targetAssistantRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, rootNodeId);
         const plannerRoundId = String(state.lastSeq);
         const existingAssistantRun = this.getOrCreateRunMailbox(targetAssistantRunId).getState();
-        const isContinuation = existingAssistantRun.lastSeq > 0 && Boolean(existingAssistantRun.sessionId);
+        const frozen = existingAssistantRun.lastSeq > 0 ? existingAssistantRun.config : undefined;
+        const isContinuation = Boolean(frozen && existingAssistantRun.sessionId);
         const activePendingMaterialBatch = state.pendingMaterialDrafts?.find(
           (b) => b.scopeRunId === targetAssistantRunId,
         );
@@ -4416,6 +4422,12 @@ export class AggregateHost {
               scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
               interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
               ...(rootNodeId ? { rootNodeId } : {}),
+              ...(frozen ? { engineOverride: frozen.engine } : {}),
+              ...(frozen?.resolvedModelConfig
+                ? { frozenModelConfig: frozen.resolvedModelConfig }
+                : frozen?.model
+                  ? { modelOverride: frozen.model }
+                  : {}),
               sessionKey: targetAssistantRunId,
               isContinuation,
               workTypeId: state.workTypeId,
@@ -4898,7 +4910,12 @@ export class AggregateHost {
     if (signal.aborted) {
       return { kind: 'aborted' };
     }
-    const origin = { kind: 'assistant' as const, planId, agentId: asAgentId('orchestrator') };
+    const origin = {
+      kind: 'assistant' as const,
+      planId,
+      agentId: asAgentId('orchestrator'),
+      ...(anchorNodeId && anchorNodeId !== rootNodeId ? { planNodeId: anchorNodeId } : {}),
+    };
 
     const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
       cwd: spec.cwd,
@@ -6836,6 +6853,7 @@ export class AggregateHost {
       items.push({
         kind: 'permission',
         id: `perm:${rs.id}:${rs.pendingPermission.requestId}`,
+        ...(rs.origin.kind === 'lease' ? { leaseId: rs.origin.leaseId, ...this.resolveRunPlanLink(rs) } : {}),
         runId: rs.id,
         turnId: rs.pendingPermission.turnId,
         requestId: rs.pendingPermission.requestId,
@@ -7148,7 +7166,8 @@ export class AggregateHost {
       })
       .map((n) => n.name);
     const workspaceId = ws.workspaceId ?? (Object.keys(ws.workspaces)[0] as WorkspaceId | undefined);
-    const planId = this.planWorkLinks.get(ws.id)?.planId;
+    const link = this.resolveWorkPlanLink(ws.id);
+    const failureReason = workFailureReason(ws);
     const timing = ws.timing ?? initialActiveTiming();
     const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
     const usage = aggregateTurnsTokenUsage(this.collectRunsForWork(ws.id).flatMap((r) => r.turns));
@@ -7157,7 +7176,8 @@ export class AggregateHost {
       title: ws.title,
       status: ws.status,
       ...(workspaceId !== undefined ? { workspaceId } : {}),
-      ...(planId !== undefined ? { planId } : {}),
+      ...link,
+      ...(failureReason ? { failureReason } : {}),
       flowProfile: ws.plan.profile,
       ...(ws.pinned !== undefined ? { pinned: ws.pinned } : {}),
       ...(ws.pinnedAtMs !== undefined ? { pinnedAtMs: ws.pinnedAtMs } : {}),
@@ -7188,7 +7208,12 @@ export class AggregateHost {
 
   private resolveRunPlanLink(rs: RunState): { readonly planId?: PlanId; readonly planNodeId?: PlanNodeId } {
     if (rs.origin.kind === 'assistant') {
-      return { planId: rs.origin.planId };
+      const { planId, planNodeId } = rs.origin;
+      if (planNodeId) return { planId, planNodeId };
+      if (rs.id === makeAssistantNodeRunId(planId)) return { planId };
+      // Older sessions persisted only the plan. Match the canonical id without splitting user ids.
+      const node = this.getPlan(planId)?.nodes.find((n) => makeAssistantNodeRunId(planId, n.id) === rs.id);
+      return { planId, ...(node ? { planNodeId: node.id } : {}) };
     }
     if (rs.origin.kind === 'chat') {
       const link = this.planRunLinks.get(rs.id);
@@ -7203,15 +7228,18 @@ export class AggregateHost {
     const lease = this.getLease(rs.origin.leaseId);
     if (lease) {
       if (lease.owner.kind === 'plan') {
-        return { planId: lease.owner.planId };
+        const planId = lease.owner.planId;
+        const node = this.getPlan(planId)?.nodes.find(
+          (n) =>
+            n.mergeResolveRunId === rs.id ||
+            (n.kind === 'branch_merge' &&
+              n.mergeStatus === 'conflict' &&
+              n.sourceLeaseIds?.includes(lease.id)),
+        );
+        return { planId, ...(node ? { planNodeId: node.id } : {}) };
       }
       if (lease.owner.kind === 'work') {
-        const link = this.planWorkLinks.get(lease.owner.workId);
-        const planId = link?.planId ?? this.findPlanIdForWork(lease.owner.workId);
-        return {
-          ...(planId !== undefined ? { planId } : {}),
-          ...(link?.planNodeId !== undefined ? { planNodeId: link.planNodeId } : {}),
-        };
+        return this.resolveWorkPlanLink(lease.owner.workId);
       }
       if (lease.owner.kind === 'run' && lease.owner.runId !== rs.id) {
         const ownerRun = this.getRun(lease.owner.runId);
@@ -7236,9 +7264,17 @@ export class AggregateHost {
     const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
     const usage = aggregateTurnsTokenUsage(rs.turns);
     const planLink = this.resolveRunPlanLink(rs);
+    const plan = planLink.planId ? this.getPlan(planLink.planId) : undefined;
+    const planNodeTitle = planLink.planNodeId
+      ? plan?.nodes.find((n) => n.id === planLink.planNodeId)?.title
+      : rs.origin.kind === 'assistant'
+        ? plan?.brief.title
+        : undefined;
     return {
+      ...(planNodeTitle ? { planNodeTitle } : {}),
+      ...(rs.origin.kind === 'lease' ? { leaseId: rs.origin.leaseId } : {}),
       id: rs.id,
-      title: rs.title,
+      title: rs.origin.kind === 'assistant' ? (planNodeTitle ?? '规划助理') : rs.title,
       ...(rs.pinned !== undefined ? { pinned: rs.pinned } : {}),
       ...(rs.pinnedAtMs !== undefined ? { pinnedAtMs: rs.pinnedAtMs } : {}),
       ...(rs.tags !== undefined ? { tags: rs.tags } : {}),
@@ -7246,6 +7282,7 @@ export class AggregateHost {
       ...(planLink.planId !== undefined ? { planId: planLink.planId } : {}),
       ...(planLink.planNodeId !== undefined ? { planNodeId: planLink.planNodeId } : {}),
       status: rs.status,
+      ...(rs.lockWait ? { lockWait: rs.lockWait } : {}),
       engine: rs.config.engine,
       ...(rs.config.resolvedModelConfig ? { resolvedModelConfig: rs.config.resolvedModelConfig } : {}),
       ...(rs.config.model !== undefined ? { model: rs.config.model } : {}),
@@ -7353,6 +7390,15 @@ export class AggregateHost {
       nodeCount: cs.nodes.length,
       draftCount: cs.nodes.filter((n) => n.draft).length,
       pendingAttentionCount,
+      attentionNodes: planAttentionNodes(cs, (node) => {
+        if (node.kind === 'run' && node.runId) {
+          const turn = this.getRun(node.runId)?.turns.at(-1);
+          return turn?.status === 'failed' ? turn.error?.message : undefined;
+        }
+        const workId =
+          node.kind === 'work' ? node.workId : node.kind === 'join' ? node.integrateWorkId : undefined;
+        return workId ? workFailureReason(this.getWork(workId)) : undefined;
+      }),
       ...(cs.pinned !== undefined ? { pinned: cs.pinned } : {}),
       ...(cs.pinnedAtMs !== undefined ? { pinnedAtMs: cs.pinnedAtMs } : {}),
       ...(cs.tags !== undefined ? { tags: cs.tags } : {}),

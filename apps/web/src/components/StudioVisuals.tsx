@@ -31,30 +31,3 @@ export function StudioIcon({ name }: { readonly name: keyof typeof shapes }) {
     </svg>
   );
 }
-
-export function Horizon() {
-  return (
-    <svg className="home-horizon" viewBox="0 0 480 138" preserveAspectRatio="none" aria-hidden="true">
-      <circle cx="324" cy="65" r="31" fill="#ffb470" opacity=".85" />
-      {[0, 1, 2].map((j) => {
-        const curve = (i: number) =>
-          `M0 ${92 + i} C100 ${120 + i} 140 ${25 + j * 39 + i} 226 ${83 + j * 14 + i} S360 ${12 + j * 26 + i} 480 ${79 + j * 19 + i}`;
-        const fill = `${curve(0)} V145H0Z`;
-        return (
-          <g key={j}>
-            <path d={fill} fill="var(--bg)" />
-            <path d={fill} fill="currentColor" opacity=".075" />
-            <path
-              d={Array.from({ length: 18 }, (_, i) => curve(i * 4)).join(' ')}
-              stroke="currentColor"
-              strokeWidth=".75"
-              fill="none"
-              opacity=".42"
-            />
-          </g>
-        );
-      })}
-      <path d="M202 36q7 0 10 5q3-6 10-7m9-11q5 0 8 4q2-5 8-6" stroke="currentColor" fill="none" />
-    </svg>
-  );
-}

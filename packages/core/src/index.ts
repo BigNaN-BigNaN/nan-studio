@@ -1,4 +1,6 @@
 export * from '@nan-studio/protocol';
+export * from './assistant-engine.js';
+export * from './attention.js';
 export * from './flow/compile.js';
 export * from './flow/dominance.js';
 export * from './flow/expr.js';

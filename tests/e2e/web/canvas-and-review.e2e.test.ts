@@ -177,9 +177,8 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(await page.getByTestId('nav-federation').count()).toBe(0);
 
     // Scenario 2: Launch Chat C0 -> send prompt -> upgrade to Plan Canvas -> draft branch editing
-    await page.getByTestId('sidebar-new-task-btn').click();
+    await page.getByTestId('sidebar-new-chat-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('launch-mode-chat').click();
     await page.getByTestId('launch-submit-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
@@ -858,7 +857,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await devSrv.kill();
   });
 
-  it('supports empty-state Web Seed CTA, auto-routing to Canvas when active Plan exists, and Studio light design tokens', async () => {
+  it('supports navigating to draft and wait panels from home, auto-routing to Canvas when active Plan exists, and Studio light design tokens', async () => {
     const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -935,12 +934,55 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(tokens.fontUi).toContain('Microsoft YaHei');
     expect(tokens.fontMono).toContain('IBM Plex Mono');
 
-    // Launch self-host-boot seed via LaunchTaskModal -> jumps straight to RuntimeCanvasShell
-    await page.getByTestId('sidebar-new-task-btn').click();
-    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('launch-mode-plan').click();
-    await page.getByTestId('launch-seed-self-host-btn').click();
-
+    // [WEB-N07] Create the approval fixture through the test client.
+    const planId = asPlanId('self-host-boot');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: '检查草稿',
+          goal: '检查草稿',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          draft: true,
+          title: '检查提交',
+          goal: '检查代码',
+        })
+      ).ok,
+    ).toBe(true);
+    const current = await client.getPlan(planId);
+    if (!current.ok) throw new Error(current.error.message);
+    const draft = current.value.nodes.find((n) => n.draft);
+    if (!draft) throw new Error('缺少待确认节点');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'wait',
+          draft: false,
+          title: '等待验收',
+          waitReason: '检查验收环境',
+          blocks: [draft.id],
+        })
+      ).ok,
+    ).toBe(true);
+    await page.getByTestId('nav-home').click();
+    await page.locator('.desk-row').filter({ hasText: '检查提交' }).first().click();
+    await page.getByTestId('drawer-draft-panel').waitFor();
+    await page.getByTestId('nav-home').click();
+    await page.locator('.desk-row').filter({ hasText: '等待验收' }).click();
+    await page.getByTestId('drawer-wait-panel').waitFor();
+    await page.keyboard.press('Escape');
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
     await page.locator('[data-draft="true"]').first().waitFor({ state: 'visible' });
     expect(await page.getByTestId('isolation-latch').count()).toBe(0);
@@ -948,6 +990,74 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('canvas-draft-bar').waitFor({ state: 'visible' });
     expect(await page.getByTestId('confirm-all-drafts-btn').isVisible()).toBe(true);
 
+    // [WEB-N07] Open the current attempt directly from the workbench.
+    const gatePlan = asPlanId('home-approval');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId: gatePlan,
+          scope: { kind: 'global' },
+          title: '规划内审批',
+          goal: '定位门禁',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId: gatePlan,
+          kind: 'work',
+          draft: false,
+          title: '二次核对',
+          goal: '入口复核',
+          includeGate: true,
+        })
+      ).ok,
+    ).toBe(true);
+    await page.getByTestId('nav-home').click();
+    const row = page.locator('.desk-row').filter({ hasText: '二次核对' });
+    await row.click();
+    await page.getByTestId('node-conv-gate-approve-btn').waitFor({ timeout: 10000 });
+    const inbox = await client.getInbox();
+    if (!inbox.ok) throw new Error(inbox.error.message);
+    const gate = inbox.value.find((i) => i.kind === 'gate' && i.workTitle === '二次核对');
+    if (gate?.kind !== 'gate') throw new Error('缺少首次审批');
+    expect(
+      (
+        await client.dispatch({
+          type: 'node.reject',
+          workId: gate.workId,
+          nodeId: gate.nodeId,
+          attempt: gate.attempt,
+          reason: '请补充验证',
+        })
+      ).ok,
+    ).toBe(true);
+    await page.getByTestId('nav-home').click();
+    await expect
+      .poll(async () => {
+        const curr = await client.getInbox();
+        return (
+          curr.ok &&
+          curr.value.some(
+            (i) =>
+              i.kind === 'gate' &&
+              i.workId === gate.workId &&
+              i.nodeId === gate.nodeId &&
+              i.attempt === gate.attempt + 1,
+          )
+        );
+      })
+      .toBe(true);
+    await row.click();
+    await page.getByTestId('node-conv-gate-approve-btn').waitFor({ timeout: 10000 });
+    await page
+      .getByTestId('gate-review-view')
+      .getByText(/第\s*2\s*轮/)
+      .first()
+      .waitFor();
     // Navigate to work shell (newest waiting task active + self-host-boot in sidebar)
     const autoCtx = await b.newContext();
     const autoPage = await autoCtx.newPage();
@@ -968,7 +1078,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await srv.kill();
   });
 
-  it('supports WorkType creation via LaunchTaskModal, live settings & prompt trace inspection, and assistant planning drawer', async () => {
+  it('supports default plan creation via LaunchTaskModal, live settings & prompt trace inspection, and assistant planning drawer', async () => {
     const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
     sandboxes.push(sb);
 
@@ -1009,21 +1119,18 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
 
-    // Open LaunchTaskModal -> 规划图 -> choose bugfix preset -> create plan
-    await page.getByTestId('sidebar-new-task-btn').click();
+    // Open LaunchTaskModal -> 规划图 -> use defaults -> create plan
+    await page.getByTestId('sidebar-new-plan-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('launch-mode-plan').click();
-    await page.getByTestId('launch-worktype-bugfix').click();
     await page.getByTestId('launch-title-input').fill('修复构建竞态');
-    await page.getByTestId('launch-plan-goal-input').fill('修复多任务构建锁冲突并补充回归测试');
     await page.getByTestId('launch-submit-btn').click();
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
 
-    // Active Plan reflects bugfix work type (assistant drawer opens only via planner node)
+    // Active Plan reflects the default work type (assistant drawer opens only via planner node)
     const header = page.getByTestId('plan-header');
     await header.waitFor();
-    expect(await header.getByTestId('plan-settings-btn').getAttribute('title')).toContain('缺陷排查与修复');
+    expect(await header.getByTestId('plan-settings-btn').getAttribute('title')).toContain('功能研发');
     expect(await page.locator('.canvas-toolbar').count()).toBe(0);
     expect(await page.getByTestId('runtime-canvas-shell').getByTestId('branch-status-bar').count()).toBe(0);
     expect(await header.evaluate((el) => getComputedStyle(el).flexWrap)).toBe('nowrap');
@@ -1041,7 +1148,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     }
     expect(await page.getByTestId('drawer-assistant-panel').count()).toBe(0);
 
-    // Open Settings & Prompt Trace modal via Plan badge -> verify bugfix facets & trace hit, add extraFacet & save
+    // Open Settings & Prompt Trace modal via Plan badge -> verify default facets & trace hit, add extraFacet & save
     await header.getByTestId('plan-settings-btn').click();
     await page.getByTestId('plan-settings-modal').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-settings-panel').waitFor({ state: 'visible' });
@@ -1050,7 +1157,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
       'hit',
     );
     expect(
-      await page.getByTestId('prompt-trace-item-worktype.worktype-bugfix').getAttribute('data-status'),
+      await page.getByTestId('prompt-trace-item-worktype.worktype-code-feature').getAttribute('data-status'),
     ).toBe('hit');
 
     // GIT-M08: Plan settings modal no longer exposes an isolation selector; it delegates to workspace settings.
@@ -1553,10 +1660,8 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
     if (!confirm.ok) throw Error(confirm.error.message);
     await page.locator('[data-kind="run"][data-status="completed"]').waitFor({ timeout: 10000 });
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
-    await el('sidebar-new-task-btn').click();
-    await el('launch-mode-plan').click();
+    await el('sidebar-new-plan-btn').click();
     await el('launch-title-input').fill('NaN');
-    await el('launch-plan-goal-input').fill('测试工作区隔离');
     await el('launch-submit-btn').click();
     await el('runtime-canvas-shell').waitFor();
     const plans = await client.listPlans();
@@ -1622,10 +1727,8 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
     );
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     const el = (id: string) => page.getByTestId(id);
-    await el('sidebar-new-task-btn').click();
-    await el('launch-mode-plan').click();
+    await el('sidebar-new-plan-btn').click();
     await el('launch-title-input').fill('画布分支');
-    await el('launch-plan-goal-input').fill('验证画布分支');
     await el('launch-submit-btn').click();
     await el('runtime-canvas-shell').waitFor();
     const plans = await client.listPlans();
@@ -2365,11 +2468,12 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
 
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shotsDir, 'node-conv-wide-light.png') });
-    // [PLAN-P01][PLAN-A01] Starting from a prompt goes straight to the plan-level conversation.
+    // [PLAN-P01][PLAN-A01] A new plan starts blank and opens the global assistant on demand.
     await page.getByTestId('nav-home').click();
-    await page.getByTestId('home-mode-launch').click();
-    await page.getByTestId('quick-chat-input').fill('先讨论验收范围');
-    await page.getByTestId('quick-chat-send-btn').click();
+    await page.getByTestId('sidebar-new-plan-btn').click();
+    await page.getByTestId('launch-title-input').fill('先讨论验收范围');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('canvas-empty-guide').getByText('和助理聊聊').click();
     await page.getByTestId('drawer-assistant-panel').waitFor({ timeout: 10000 });
     expect(await page.getByTestId('plan-assistant-btn').getAttribute('aria-expanded')).toBe('true');
     expect(await guide.count()).toBe(0);

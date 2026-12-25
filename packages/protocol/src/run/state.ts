@@ -137,7 +137,12 @@ export type RunOrigin =
       readonly planId?: PlanId;
       readonly planNodeId?: PlanNodeId;
     }
-  | { readonly kind: 'assistant'; readonly planId: PlanId; readonly agentId: AgentId };
+  | {
+      readonly kind: 'assistant';
+      readonly planId: PlanId;
+      readonly agentId: AgentId;
+      readonly planNodeId?: PlanNodeId;
+    };
 
 export interface RunConfig {
   readonly engine: EngineId;
@@ -285,6 +290,9 @@ export interface RunState {
 }
 
 export interface RunSummary {
+  readonly planNodeTitle?: string;
+  readonly leaseId?: LeaseId;
+  readonly lockWait?: RunLockWaitInfo | null;
   readonly id: RunId;
   readonly title: string;
   readonly pinned?: boolean;
@@ -336,6 +344,9 @@ export type InboxItem =
     }
   | {
       readonly kind: 'permission';
+      readonly leaseId?: LeaseId;
+      readonly planId?: PlanId;
+      readonly planNodeId?: PlanNodeId;
       readonly id: string;
       readonly runId: RunId;
       readonly turnId: TurnId;

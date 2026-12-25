@@ -197,6 +197,11 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
     });
     await engine.host.dispatch({ type: 'run.send', runId, text: 'wait' });
     await waitFor(() => Boolean(engine.host.getRun(runId)?.lockWait));
+    const updates: unknown[] = [];
+    const unsubscribe = engine.host.subscribeList('runs', (change) => updates.push(...change.items));
+    const waiting = engine.host.listRuns().find((run) => run.id === runId);
+    expect(waiting?.lockWait).toEqual(engine.host.getRun(runId)?.lockWait);
+    expect(updates).toContainEqual(waiting);
     const queried = await engine.client.getLocks();
     if (!queried.ok) throw new Error(queried.error.message);
     const snapshot = queried.value;
@@ -211,6 +216,10 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
     expect(snapshot.buckets[partial]?.holders).toHaveLength(1);
     await engine.host.dispatch({ type: 'run.abort', runId });
     await waitFor(() => engine.host.getRun(runId)?.turns[0]?.status === 'aborted');
+    const released = engine.host.listRuns().find((run) => run.id === runId);
+    expect(released?.lockWait).toBeUndefined();
+    expect(updates.slice(1)).toContainEqual(released);
+    unsubscribe();
     const after = engine.host.getLocks();
     expect(after.revision).toBeGreaterThan(snapshot.revision!);
     expect(after.buckets[partial]?.holders).toEqual([]);
@@ -415,12 +424,21 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
         () => engine.host.getLocks().buckets[gate.bucket]?.waiters.length === (lock === 'x' ? 1 : 2),
       );
     }
+    const changes: unknown[] = [];
+    const unsubscribe = engine.host.subscribeList('works', (change) => {
+      if (change.kind === 'upsert') changes.push(...change.items);
+    });
     engine.host.releaseExternalLock({ bucket: gate.bucket, leaseToken: gate.leaseToken });
     await waitFor(
       () =>
         engine.host.getWork(asWorkId('x'))?.status === 'failed' &&
         engine.host.getWork(asWorkId('y'))?.status === 'completed',
     );
+    unsubscribe();
+    const failed = engine.host.listWorks().find((w) => w.id === 'x');
+    expect(failed?.failureReason).toBeTruthy();
+    expect(changes).toContainEqual(failed);
+    expect(engine.host.listWorks().find((w) => w.id === 'y')?.failureReason).toBeUndefined();
     expect(engine.host.getWork(asWorkId('x'))?.nodes[asNodeId('step')]).toMatchObject({
       error: { code: 'INVALID_STATE_TRANSITION' },
     });

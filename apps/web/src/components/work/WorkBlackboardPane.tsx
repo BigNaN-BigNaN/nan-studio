@@ -17,6 +17,7 @@ import {
   buildBlackboardViewModel,
   matchStageContract,
   type ParsedStageContractEntry,
+  STAGE_MODE_LABELS,
   STEP_STATUS_LABELS,
 } from './workWorkbenchModel.js';
 
@@ -218,7 +219,7 @@ export function WorkBlackboardPane({
               <div className="work-bb-card col" style={{ gap: 8, borderColor: 'var(--accent-border)' }}>
                 <div className="work-bb-card-head">
                   <strong>当前阶段契约 · {matchedContract.contract.name}</strong>
-                  <span className="pill accent mono">mode: {matchedContract.contract.mode}</span>
+                  <span className="pill accent mono">{STAGE_MODE_LABELS[matchedContract.contract.mode]}</span>
                 </div>
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
                   <span className="muted">输入：{matchedContract.contract.inputs.join(', ') || '无'}</span>
@@ -239,7 +240,7 @@ export function WorkBlackboardPane({
                       <strong>{contract.name}</strong>
                       <div className="row" style={{ gap: 6 }}>
                         <span className={`pill mono ${contract.mode === 'cowork' ? 'accent' : 'green'}`}>
-                          mode: {contract.mode}
+                          {STAGE_MODE_LABELS[contract.mode]}
                         </span>
                         <span className="pill mono">{contract.stage}</span>
                       </div>

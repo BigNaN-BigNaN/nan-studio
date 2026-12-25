@@ -129,6 +129,34 @@ it('[PLAN-C02] [PLAN-C05] checks actual branch ancestry, explicit new work and r
   expect(check([{ ...work, parentNodeId: 'other' }], '不需要拉分支，只分析')).toEqual([]);
 });
 
+function makePlannerDriver(): EngineDriver {
+  return {
+    id: 'codex',
+    async probe(): Promise<EngineStatus> {
+      return {
+        id: 'codex',
+        available: true,
+        models: ['default'],
+        capabilities: {
+          resume: true,
+          permissionModes: ['read_only', 'auto'],
+          toolFilter: 'none',
+          systemPrompt: 'fold_into_prompt',
+          images: 'via_file',
+          mcp: 'via_assets_sync',
+        },
+      };
+    },
+    async runTurn(req) {
+      return {
+        kind: 'completed',
+        finalText: 'ok',
+        transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'ok' }] },
+      };
+    },
+  };
+}
+
 describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
   it('[PLAN-C02] parses valid fenced JSON atomically, rejects invalid/disabled steps without partial leakage, and handles plain replies', () => {
     const validRaw = [
@@ -354,37 +382,59 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     }
   });
 
+  it('[WEB-N01] skips offline orchestration and logged-out defaults while preserving explicit and frozen engines', async () => {
+    const snap = makeSnapshot();
+    const settings = { ...snap.settings, defaultEngine: 'cursor' as const, defaultModel: 'cursor-only' };
+    const fakeDriver = makePlannerDriver();
+    const agy: EngineDriver = { ...fakeDriver, id: 'agy' };
+    const base = await fakeDriver.probe();
+    const statuses: EngineStatus[] = [
+      { ...base, available: false },
+      { ...base, id: 'cursor', auth: { status: 'unauthenticated', detail: 'login' } },
+      { ...base, id: 'agy' },
+    ];
+    const planner = new DefaultAssistantPlanner(
+      () => ({ ...snap, settings }),
+      { get: (id) => (id === 'agy' ? agy : { ...fakeDriver, id }), list: async () => statuses },
+      {
+        clock: { nowMs: () => 1000 },
+        ids: { next: <K extends IdKind>(k: K) => `${k}_test` as IdOf<K> },
+        defaultCwd: '/fallback',
+      },
+    );
+    const resolved = await planner.resolveRuntimeConfig();
+    expect(resolved).toMatchObject({
+      ok: true,
+      value: { engine: 'agy', resolvedModelConfig: { engine: 'agy' } },
+    });
+    if (!resolved.ok) throw new Error(resolved.error.message);
+    expect(resolved.value.model).not.toBe('cursor-only');
+    expect(await planner.resolveRuntimeConfig({ engineOverride: 'codex' })).toMatchObject({
+      ok: false,
+      error: { code: 'ENGINE_UNAVAILABLE' },
+    });
+    expect(await planner.resolveRuntimeConfig({ engineOverride: 'cursor' })).toMatchObject({
+      ok: false,
+      error: { code: 'ENGINE_UNAVAILABLE' },
+    });
+    expect(
+      await planner.resolveRuntimeConfig({ engineOverride: 'cursor', interactionMode: 'chat' }),
+    ).toMatchObject({ ok: true, value: { engine: 'cursor' } });
+    if (!resolved.value.resolvedModelConfig) throw new Error('缺少冻结配置');
+    statuses.splice(0, statuses.length, base);
+    expect(
+      await planner.resolveRuntimeConfig({ frozenModelConfig: resolved.value.resolvedModelConfig }),
+    ).toMatchObject({ ok: false, error: { code: 'ENGINE_UNAVAILABLE' } });
+    expect(await planner.resolveRuntimeConfig()).toMatchObject({ ok: true, value: { engine: 'codex' } });
+  });
+
   it('resolves runtime config and runs planner even when config.agents is completely empty', async () => {
     const emptySnap: ConfigSnapshot = {
       ...makeSnapshot(),
       agents: [],
       agentsById: new Map(),
     };
-    const fakeDriver: EngineDriver = {
-      id: 'codex',
-      async probe(): Promise<EngineStatus> {
-        return {
-          id: 'codex',
-          available: true,
-          models: ['default'],
-          capabilities: {
-            resume: true,
-            permissionModes: ['read_only', 'auto'],
-            toolFilter: 'none',
-            systemPrompt: 'fold_into_prompt',
-            images: 'via_file',
-            mcp: 'via_assets_sync',
-          },
-        };
-      },
-      async runTurn(req) {
-        return {
-          kind: 'completed',
-          finalText: 'ok',
-          transcript: { turnId: req.turnId, parts: [{ kind: 'text', text: 'ok' }] },
-        };
-      },
-    };
+    const fakeDriver = makePlannerDriver();
     let seqId = 0;
     const ids = { next: <K extends IdKind>(k: K): IdOf<K> => `${k}_${++seqId}` as IdOf<K> };
     const planner = new DefaultAssistantPlanner(

@@ -101,6 +101,7 @@ import {
   buildUnifiedTaskItems,
   collectUnifiedTags,
 } from '../studio/taskSidebarModel.js';
+import { resolveFocusNode } from './overviewModel.js';
 import { collectPendingGates, type PendingGateEntry } from './pendingGates.js';
 
 type PlanModalKind =
@@ -262,6 +263,8 @@ export function RuntimeCanvasShell() {
     activeWorkId,
     activeLeaseId,
     activeWork,
+    homeFocus,
+    consumeHomeFocus,
     pendingLockFocus,
     consumeLockFocus,
     pendingAssistantPlanId,
@@ -1307,6 +1310,65 @@ export function RuntimeCanvasShell() {
     },
     [activePlan, closePanels, openWorkNodeModal, runPlanCommand],
   );
+
+  useEffect(() => {
+    if (
+      homeFocus?.kind !== 'plan' ||
+      activePlan?.id !== homeFocus.planId ||
+      activePlanId !== homeFocus.planId
+    )
+      return;
+    const node = resolveFocusNode(activePlan, homeFocus);
+    if (node) handleLocatePlanNode(node.id);
+    if (homeFocus.globalAssistant) {
+      setAssistant({ kind: 'global' });
+    } else if (homeFocus.leaseId) {
+      selectLease(homeFocus.leaseId);
+      if (homeFocus.runId) {
+        const lease = leases.find((l) => l.id === homeFocus.leaseId);
+        setConflictProgressModal({
+          runId: homeFocus.runId,
+          title: '解决分支冲突',
+          ...(lease ? { lease } : {}),
+          subtitle: lease?.branchName ?? node?.title ?? activePlan.brief.title,
+        });
+      } else setPlanModal('leases');
+    } else if (homeFocus.branch && node?.kind !== 'branch_merge' && node?.kind !== 'land') {
+      setEngineeringStatusOpen(true);
+    } else if (node) {
+      const item = homeFocus.item;
+      if (item?.kind === 'gate') {
+        openWorkNodeModal(node.id, item.workId, item.nodeId, 'conversation');
+      } else if (homeFocus.workId && node.kind === 'work') {
+        const origin = runs.find(
+          (r) =>
+            r.origin.kind === 'work' &&
+            r.origin.workId === homeFocus.workId &&
+            (item?.kind === 'permission' ? r.id === item.runId : r.status === 'running' || r.lockWait),
+        )?.origin;
+        openWorkNodeModal(
+          node.id,
+          homeFocus.workId,
+          origin?.kind === 'work' ? origin.nodeId : null,
+          'conversation',
+        );
+      } else if (homeFocus.runId && node.kind !== 'run') {
+        setAssistant(node.kind === 'root' ? { kind: 'global' } : { kind: 'node', id: node.id });
+      } else handleDoubleClickPlanNode(node.id);
+    }
+    consumeHomeFocus();
+  }, [
+    activePlan,
+    activePlanId,
+    homeFocus,
+    consumeHomeFocus,
+    handleLocatePlanNode,
+    handleDoubleClickPlanNode,
+    openWorkNodeModal,
+    selectLease,
+    leases,
+    runs,
+  ]);
 
   const panelOpen = Boolean(
     assistant.kind !== 'closed' || convModalState.open || planModal || planFlowModalState.kind === 'open',
@@ -2441,7 +2503,7 @@ export function RuntimeCanvasShell() {
         <div className="empty-state-box" style={{ margin: 'auto', maxWidth: 520 }}>
           <strong>尚未选择规划图 (Plan)</strong>
           <p className="muted" style={{ margin: '6px 0 12px' }}>
-            可从左侧任务栏点击「+ 新建」创建规划图，或直接灌入自研示例模板体验活树拓扑画布。
+            可从侧栏点击「新建规划」进入画布，或直接灌入自研示例模板体验活树拓扑画布。
           </p>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <button
@@ -3116,7 +3178,14 @@ export function RuntimeCanvasShell() {
                     <div className="card-subtle col drawer-panel" data-testid="drawer-wait-panel">
                       <strong>等待交付 · {selectedPlanNode.waitArm.label}</strong>
                       <div className="muted">{selectedPlanNode.waitArm.reason}</div>
-                      <div className="muted mono">状态: {selectedPlanNode.waitArm.status}</div>
+                      <div className="muted mono">
+                        状态：
+                        {
+                          { armed: '等待交付', fired: '已触发', fed: '已补充', cancelled: '已取消' }[
+                            selectedPlanNode.waitArm.status
+                          ]
+                        }
+                      </div>
                       {selectedPlanNode.waitArm.status === 'fed' &&
                         selectedPlanNode.waitArm.attachments &&
                         selectedPlanNode.waitArm.attachments.length > 0 && (

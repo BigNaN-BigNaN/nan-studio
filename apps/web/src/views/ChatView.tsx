@@ -24,6 +24,7 @@ import {
 } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 import { buildUnifiedTaskItems, collectUnifiedTags } from '../studio/taskSidebarModel.js';
+import { toolCategoryLabel } from '../studio/toolCategoryLabel.js';
 
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '就绪（可续聊）',
@@ -679,10 +680,12 @@ export function ChatView() {
                       <div className="col" style={{ gap: 6, width: '100%' }}>
                         <div className="row" style={{ justifyContent: 'space-between' }}>
                           <strong>
-                            需要权限确认（Ask）：工具{' '}
+                            需要权限确认：工具{' '}
                             <span className="mono">{runDetail.pendingPermission.tool}</span>
                           </strong>
-                          <span className="pill ask">{runDetail.pendingPermission.category}</span>
+                          <span className="pill ask">
+                            {toolCategoryLabel[runDetail.pendingPermission.category]}
+                          </span>
                         </div>
                         <div>{runDetail.pendingPermission.summary}</div>
                         <div className="row">

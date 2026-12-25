@@ -127,11 +127,20 @@
         "packages/protocol/src/plan/**",
         "packages/protocol/src/channels/**",
         "packages/core/src/plan/**",
+        "packages/core/src/assistant-engine.ts",
+        "packages/core/src/attention.ts",
         "packages/runtime/src/assistant/**",
         "packages/runtime/src/plan/**"
       ],
-      "tests": ["tests/e2e/chat-and-plan.e2e.test.ts"],
-      "specs": ["docs/specs/04-plan-and-canvas.md"]
+      "tests": [
+        "packages/core/src/assistant-engine.test.ts",
+        "packages/core/src/attention.test.ts",
+        "packages/runtime/src/assistant/planner.spec.test.ts",
+        "packages/engine/src/engine.test.ts",
+        "packages/server/src/server.test.ts",
+        "tests/e2e/chat-and-plan.e2e.test.ts"
+      ],
+      "specs": ["docs/specs/04-plan-and-canvas.md", "docs/specs/06-web-shell-and-auth.md"]
     },
     "federation": {
       "sources": [

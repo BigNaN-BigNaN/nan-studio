@@ -1,6 +1,7 @@
 import {
   modelIdOf,
   type ProposalIntegrityNode,
+  resolveAssistantEngine,
   resolveModelConfig,
   validateMaterialDraftProposalSteps,
   validatePlanProposalIntegrity,
@@ -20,6 +21,7 @@ import type {
 import type {
   AssistantDecisionOption,
   AssistantDecisionQuestion,
+  AssistantEngineResolution,
   AssistantIntent,
   AssistantInteractionMode,
   AssistantPromptPreview,
@@ -56,7 +58,7 @@ import {
   normalizeWorkExecutionSettings,
 } from '../assets/assistant-prompt-assembler.js';
 import type { ConfigSnapshot } from '../config/loader.js';
-import { snapshotToCompileEnv, VALID_ENGINE_IDS } from '../config/loader.js';
+import { snapshotToCompileEnv } from '../config/loader.js';
 
 export interface AssistantPlannerPorts {
   readonly clock: Clock;
@@ -1132,6 +1134,21 @@ interface SessionContextDigest {
   readonly nodesSummaryText: string;
 }
 
+export function assistantEngineResolution(
+  snap: ConfigSnapshot,
+  registry: EngineRegistry,
+  statuses: readonly EngineStatus[] | undefined,
+  override?: EngineId,
+): AssistantEngineResolution {
+  const entry = snap.agentsById.get(asAgentId('orchestrator'));
+  return resolveAssistantEngine({
+    explicit: override ?? snap.settings.assistant?.engine,
+    orchestrator: entry?.status === 'valid' ? entry.config?.engine : undefined,
+    defaultEngine: snap.settings.defaultEngine,
+    statuses: statuses?.filter((st) => registry.get(st.id)),
+  });
+}
+
 export class DefaultAssistantPlanner implements AssistantPlanner {
   private cachedEngines: readonly EngineStatus[] | undefined;
   private readonly lastSessionDigestByKey = new Map<string, SessionContextDigest>();
@@ -1338,6 +1355,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   async resolveRuntimeConfig(opts?: {
     readonly workspaceId?: WorkspaceId;
     readonly engineOverride?: EngineId;
+    readonly interactionMode?: AssistantInteractionMode;
     readonly modelConfig?: import('@nan-studio/protocol').ModelConfig;
     readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
     readonly modelOverride?: string;
@@ -1348,31 +1366,39 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const customOrch = customOrchEntry?.status === 'valid' ? customOrchEntry.config : undefined;
     const asst = snap.settings.assistant;
 
-    let engine: EngineId | undefined =
-      opts?.engineOverride ?? asst?.engine ?? customOrch?.engine ?? snap.settings.defaultEngine;
-    const listed = await this.engines.list(false).catch(() => []);
-    if (listed.length > 0) {
-      this.cachedEngines = listed;
+    const explicit = opts?.engineOverride ?? opts?.frozenModelConfig?.engine ?? asst?.engine;
+    if (explicit && !this.engines.get(explicit)) {
+      return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${explicit}"`));
     }
-    if (!engine) {
-      const firstAvail = listed.find((e) => e.available && this.engines.get(e.id));
-      engine = firstAvail?.id ?? VALID_ENGINE_IDS.find((id) => Boolean(this.engines.get(id))) ?? 'codex';
+    if (opts?.frozenModelConfig && opts.frozenModelConfig.engine !== explicit) {
+      return err(makeError('ENGINE_UNAVAILABLE', '冻结的模型配置与指定引擎不匹配'));
     }
-
-    const driver = this.engines.get(engine);
-    if (!driver) {
-      return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
+    const listed = await this.engines.list(false).catch(() => undefined);
+    this.cachedEngines = listed;
+    // A pinned standalone chat reports login errors on its turn, preserving the conversation for retry.
+    const pinnedChat = opts?.interactionMode === 'chat' && opts.engineOverride;
+    const resolution =
+      pinnedChat && listed?.some((st) => st.id === pinnedChat && st.available)
+        ? { kind: 'ready' as const, engine: pinnedChat }
+        : assistantEngineResolution(snap, this.engines, listed, explicit);
+    if (!listed || resolution.kind === 'pending') {
+      return err(makeError('ENGINE_UNAVAILABLE', '引擎探测失败，请重试'));
     }
+    if (resolution.kind === 'unavailable') return err(makeError('ENGINE_UNAVAILABLE', resolution.reason));
+    const engine = resolution.engine;
 
     const catalog = listed.find((st) => st.id === engine)?.catalog;
     const modelRes = opts?.frozenModelConfig
       ? ok(opts.frozenModelConfig)
       : resolveModelConfig({
           engine,
-          settings: snap.settings,
+          settings:
+            snap.settings.defaultEngine && snap.settings.defaultEngine !== engine
+              ? { engines: snap.settings.engines }
+              : snap.settings,
           ...(opts?.modelOverride ? { legacyModel: opts.modelOverride } : {}),
           ...(opts?.modelConfig ? { explicit: opts.modelConfig } : {}),
-          ...(asst && (!asst.engine || asst.engine === engine)
+          ...(asst && (asst.engine ?? customOrch?.engine ?? snap.settings.defaultEngine ?? engine) === engine
             ? { assistant: { ...(asst.model ? { model: asst.model } : {}), ...asst.modelConfig } }
             : {}),
           ...(customOrch?.engine === engine
@@ -1407,14 +1433,16 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const orchestrator = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
     const asst = snap.settings.assistant;
-    const effectiveEngine = asst?.engine ?? orchestrator?.engine ?? snap.settings.defaultEngine;
+    const knownEngines = this.engines.listCached?.() ?? this.cachedEngines;
+    const resolution = assistantEngineResolution(snap, this.engines, knownEngines, ctx.engineOverride);
+    const effectiveEngine =
+      ctx.engineOverride ?? (resolution.kind === 'ready' ? resolution.engine : undefined);
     const interactionMode = this.resolveInteractionMode(ctx);
     const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
     const workTypeEntry = snap.workTypesById.get(workTypeId);
     const workType =
       interactionMode === 'plan_root' && workTypeEntry?.status === 'valid' ? workTypeEntry.config : undefined;
 
-    const knownEngines = this.engines.listCached?.() ?? this.cachedEngines;
     const runtimeSlots = buildAssistantRuntimeSlots(
       snap,
       ctx.scope,
@@ -1480,6 +1508,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const orchestratorEntry = snap.agentsById.get(asAgentId('orchestrator'));
     const customOrch = orchestratorEntry?.status === 'valid' ? orchestratorEntry.config : undefined;
     const cfgRes = await this.resolveRuntimeConfig({
+      ...(ctx.engineOverride ? { engineOverride: ctx.engineOverride } : {}),
+      ...(ctx.frozenModelConfig ? { frozenModelConfig: ctx.frozenModelConfig } : {}),
+      ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
       ...(ctx.scope.kind === 'workspace' ? { workspaceId: ctx.scope.workspaceId } : {}),
     });
 
@@ -1497,7 +1528,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
 
     const interactionMode = this.resolveInteractionMode(ctx);
     const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
-    const preview = this.previewPrompt({ ...ctx, interactionMode });
+    const preview = this.previewPrompt({ ...ctx, interactionMode, engineOverride: cfg.engine });
     const systemPrompt = preview.systemPrompt;
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;

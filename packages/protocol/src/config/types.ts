@@ -270,7 +270,17 @@ export interface ConfigPathsInfo {
   readonly activeWorkspaceConfigDir?: string;
 }
 
+export type AssistantEngineResolution =
+  | {
+      readonly kind: 'ready';
+      readonly engine: EngineId;
+      readonly source: 'explicit' | 'orchestrator' | 'default' | 'available';
+    }
+  | { readonly kind: 'unavailable'; readonly engine?: EngineId; readonly reason: string }
+  | { readonly kind: 'pending' };
+
 export interface ConfigSnapshotPublic {
+  readonly assistantEngineResolution?: AssistantEngineResolution;
   readonly generation: number;
   readonly loadedAtMs: number;
   readonly settings: SettingsConfig;

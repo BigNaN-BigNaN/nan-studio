@@ -41,6 +41,7 @@ export interface ProgressiveSnapshotHandlers {
   readonly onConfig: (config: ConfigSnapshotPublic) => void;
   readonly onEnginesStart?: () => void;
   readonly onEngines: (engines: readonly EngineStatus[]) => void;
+  readonly onEnginesError?: () => void;
   readonly onEnginesEnd?: () => void;
   readonly onFederation: (status: FederationStatus | null) => void;
 }
@@ -53,6 +54,7 @@ export interface CoreSnapshotResult {
   readonly leases: readonly LeaseSummary[];
   readonly plans: readonly PlanSummary[];
   readonly inbox: readonly InboxItem[];
+  readonly incomplete?: boolean;
   readonly config: ConfigSnapshotPublic | null;
 }
 
@@ -130,11 +132,13 @@ export async function runProgressiveSnapshot(
 
   handlers.onHello(h.value);
 
+  let incomplete = false;
   const worksPromise = client.listWorks().then((res) => {
     if (!cancelled() && res.ok) {
       handlers.onWorks(res.value);
       return res.value;
     }
+    incomplete = true;
     return [] as readonly WorkSummary[];
   });
 
@@ -143,6 +147,7 @@ export async function runProgressiveSnapshot(
       handlers.onRuns(res.value);
       return res.value;
     }
+    incomplete = true;
     return [] as readonly RunSummary[];
   });
 
@@ -151,6 +156,7 @@ export async function runProgressiveSnapshot(
       handlers.onLeases(res.value);
       return res.value;
     }
+    incomplete = true;
     return [] as readonly LeaseSummary[];
   });
 
@@ -159,6 +165,7 @@ export async function runProgressiveSnapshot(
       handlers.onPlans(res.value);
       return res.value;
     }
+    incomplete = true;
     return [] as readonly PlanSummary[];
   });
 
@@ -167,6 +174,7 @@ export async function runProgressiveSnapshot(
       handlers.onInbox(res.value);
       return res.value;
     }
+    incomplete = true;
     return [] as readonly InboxItem[];
   });
 
@@ -175,6 +183,7 @@ export async function runProgressiveSnapshot(
       handlers.onConfig(res.value);
       return res.value;
     }
+    incomplete = true;
     return null;
   });
 
@@ -182,11 +191,18 @@ export async function runProgressiveSnapshot(
   handlers.onEnginesStart?.();
   void client
     .listEngines(false)
-    .then((res) => {
-      if (!cancelled() && res.ok) {
-        handlers.onEngines(res.value);
-      }
-    })
+    .then(
+      (res) => {
+        if (!cancelled() && res.ok) {
+          handlers.onEngines(res.value);
+        } else if (!cancelled()) {
+          handlers.onEnginesError?.();
+        }
+      },
+      () => {
+        if (!cancelled()) handlers.onEnginesError?.();
+      },
+    )
     .finally(() => {
       if (!cancelled()) {
         handlers.onEnginesEnd?.();
@@ -214,6 +230,7 @@ export async function runProgressiveSnapshot(
 
   return {
     ok: true,
+    ...(incomplete ? { incomplete } : {}),
     hello: h.value,
     works,
     runs,

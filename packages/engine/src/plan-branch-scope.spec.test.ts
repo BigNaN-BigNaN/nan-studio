@@ -369,8 +369,15 @@ describe('EngineHost Plan Canvas v2 integration', () => {
           },
         };
       },
-      async runTurn(req) {
+      async runTurn(req, _signal, _sink, hooks) {
         turnRequests.push(req);
+        if (conflictOnce && landCalls.length === 1)
+          await hooks.requestPermission?.({
+            requestId: 'resolve_plan' as never,
+            tool: 'edit_file',
+            category: 'edit',
+            summary: 'Resolve conflict',
+          });
         const reply = `turn-${++turnSeq}:${req.prompt.slice(0, 40)}`;
         return {
           kind: 'completed',
@@ -848,6 +855,29 @@ describe('EngineHost Plan Canvas v2 integration', () => {
           autoContinue: entry === 'auto',
         }),
       ).toMatchObject({ ok: true });
+      await waitUntil(async () =>
+        engine.host.getInbox().some((item) => item.kind === 'permission' && item.leaseId === leaseId),
+      );
+      const permission = engine.host
+        .getInbox()
+        .find((item) => item.kind === 'permission' && item.leaseId === leaseId);
+      if (permission?.kind !== 'permission') throw new Error('missing plan approval');
+      expect(permission).toMatchObject({ planId, leaseId });
+      expect(engine.host.getLease(leaseId)?.owner).toEqual({ kind: 'plan', planId });
+      expect(engine.host.listRuns().find((r) => r.id === permission.runId)).toMatchObject({
+        planId,
+        leaseId,
+        status: 'awaiting_permission',
+        origin: { kind: 'lease', leaseId },
+      });
+      expect(
+        await send({
+          type: 'permission.decide',
+          runId: permission.runId,
+          requestId: permission.requestId,
+          decision: 'allow',
+        }),
+      ).toMatchObject({ ok: true });
       if (entry !== 'auto') {
         await waitUntil(async () => merge().mergeStatus === 'resolved');
         expect(merge().status).toBe('awaiting_approval');
@@ -903,6 +933,15 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     expect(engine.host.getPlan(planId)?.nodes.find((n) => n.title === 'Stale')).toMatchObject({
       errorMessage: expect.stringContaining('重新选择'),
     });
+
+    expect(engine.host.listPlans().find((plan) => plan.id === planId)?.attentionNodes).toContainEqual(
+      expect.objectContaining({
+        kind: 'failed',
+        nodeId: engine.host.getPlan(planId)?.nodes.find((n) => n.title === 'Stale')?.id,
+        title: 'Stale',
+        reason: expect.stringContaining('重新选择'),
+      }),
+    );
 
     // Parent fork from the workspace baseline
     await engine.client.dispatch({

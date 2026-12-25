@@ -7,6 +7,7 @@ import {
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
+import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { UsageMetricPill } from '../components/common/UsageMetricPill.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import { StageAppendModal, type StageAppendPrefill } from '../components/work/StageAppendModal.js';
@@ -46,9 +47,12 @@ export function WorkStageView() {
     selectLease,
     dispatchResult,
     refresh,
+    homeFocus,
+    consumeHomeFocus,
   } = useStudio();
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [conflictRun, setConflictRun] = useState<Extract<typeof homeFocus, { kind: 'work' }> | null>(null);
   const [bbTab, setBbTab] = useState<BlackboardTab>('blackboard');
   const [mobilePane, setMobilePane] = useState<'left' | 'right'>('right');
   const [appendModal, setAppendModal] = useState<{
@@ -63,6 +67,7 @@ export function WorkStageView() {
     if (prevWorkIdRef.current === activeWorkId) return;
     prevWorkIdRef.current = activeWorkId;
     setSelectedNodeId(null);
+    setConflictRun(null);
     setBbTab('blackboard');
     setAppendModal({ open: false, prefill: null });
   }, [activeWorkId]);
@@ -128,6 +133,18 @@ export function WorkStageView() {
 
   const timelineItems = useMemo(() => (activeWork ? buildWorkTimelineItems(activeWork) : []), [activeWork]);
 
+  useEffect(() => {
+    if (homeFocus?.kind !== 'work' || homeFocus.workId !== activeWork?.id) return;
+    const item = homeFocus.item;
+    if (homeFocus.leaseId && homeFocus.runId) setConflictRun(homeFocus);
+    if (item?.kind === 'gate') setSelectedNodeId(item.nodeId);
+    if (item?.kind === 'permission' && !homeFocus.leaseId) {
+      const node = Object.values(activeWork.nodes).find((n) => 'runId' in n && n.runId === item.runId);
+      if (node) setSelectedNodeId(node.id);
+    }
+    setMobilePane('right');
+    consumeHomeFocus();
+  }, [activeWork, homeFocus, consumeHomeFocus]);
   const effectiveSelectedNodeId = useMemo(() => {
     if (selectedNodeId && timelineItems.some((i) => i.nodeId === selectedNodeId)) {
       return selectedNodeId;
@@ -270,6 +287,15 @@ export function WorkStageView() {
         </div>
       </header>
 
+      {conflictRun?.workId === activeWork.id && conflictRun.runId && (
+        <NodeConversationModal
+          open
+          title="解决分支冲突"
+          directRunId={conflictRun.runId}
+          lease={leases.find((l) => l.id === conflictRun.leaseId) ?? null}
+          onClose={() => setConflictRun(null)}
+        />
+      )}
       <BranchStatusBar
         lease={workLease}
         workspace={boundWorkspace ?? config?.workspaces[0] ?? null}

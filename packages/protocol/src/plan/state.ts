@@ -607,7 +607,25 @@ export interface PlanState {
   readonly timing?: ActiveTimingState;
 }
 
+export type PlanAttentionNode =
+  | {
+      readonly kind: 'failed';
+      readonly nodeId: PlanNodeId;
+      readonly title: string;
+      readonly reason: string;
+      readonly workId?: WorkId;
+      readonly runId?: RunId;
+    }
+  | {
+      readonly kind: 'merge-blocked';
+      readonly nodeId: PlanNodeId;
+      readonly title: string;
+      readonly reason: string;
+      readonly leaseId?: LeaseId;
+    };
+
 export interface PlanSummary {
+  readonly attentionNodes?: readonly PlanAttentionNode[];
   readonly id: PlanId;
   readonly title: string;
   readonly status: PlanStatus;

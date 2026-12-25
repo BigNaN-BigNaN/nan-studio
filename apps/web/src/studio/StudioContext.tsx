@@ -47,6 +47,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { type HomeTarget, resolveFocusNode } from '../views/overviewModel.js';
 import { validateLockDestination } from './lockNavigation.js';
 import {
   exchangeTokenForBrowserSession,
@@ -200,11 +201,16 @@ export interface StudioContextValue {
   readonly inbox: readonly InboxItem[];
   readonly locks: LockSnapshot | null;
   readonly locksError: string | null;
+  readonly homeFocus: HomeTarget | null;
+  consumeHomeFocus(): void;
+  openHomeTarget(target: HomeTarget): Promise<void>;
+  readonly snapshotError: boolean;
   readonly pendingLockFocus: { readonly planId: PlanId; readonly nodeId: PlanNodeId } | null;
   consumeLockFocus(): void;
   navigateToLockParticipant(target: LockNavigationTarget): Promise<string | null>;
   readonly config: ConfigSnapshotPublic | null;
   readonly engines: readonly EngineStatus[];
+  readonly engineError: boolean;
   readonly enginesLoading: boolean;
   readonly federation: FederationStatus | null;
   readonly activeWorkspaceId: WorkspaceId | null;
@@ -286,10 +292,15 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const [inbox, setInbox] = useState<readonly InboxItem[]>([]);
   const [locks, setLocks] = useState<LockSnapshot | null>(null);
   const [locksError, setLocksError] = useState<string | null>(null);
+  const navigationSequence = useRef(0);
+  const [homeFocus, setHomeFocus] = useState<HomeTarget | null>(null);
+  const consumeHomeFocus = useCallback(() => setHomeFocus(null), []);
+  const [snapshotError, setSnapshotError] = useState(false);
   const [pendingLockFocus, setPendingLockFocus] = useState<StudioContextValue['pendingLockFocus']>(null);
   const consumeLockFocus = useCallback(() => setPendingLockFocus(null), []);
   const [config, setConfig] = useState<ConfigSnapshotPublic | null>(null);
   const [engines, setEngines] = useState<readonly EngineStatus[]>([]);
+  const [engineError, setEngineError] = useState(false);
   const [enginesLoading, setEnginesLoading] = useState(false);
   const [federation, setFederation] = useState<FederationStatus | null>(null);
 
@@ -337,6 +348,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   }, []);
 
   const openTask = useCallback((task: ActiveTaskSelection) => {
+    navigationSequence.current++;
+    setHomeFocus(null);
     explicitRouteRef.current = true;
     setActiveTask(task);
     setFromPlanId(null);
@@ -366,6 +379,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
   const openWork = useCallback((workId: WorkId, opts?: { readonly fromPlanId?: PlanId | null }) => {
     explicitRouteRef.current = true;
+    navigationSequence.current++;
+    setHomeFocus(null);
     activeWorkIdRef.current = workId;
     activeWorkFetchSeqRef.current += 1;
     setActiveWorkId(workId);
@@ -460,6 +475,8 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
   const setView = useCallback(
     (target: StudioNavTarget) => {
       explicitRouteRef.current = true;
+      navigationSequence.current++;
+      setHomeFocus(null);
       if (target === 'home' || target === 'overview') {
         setViewState('home');
         return;
@@ -569,11 +586,13 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
           });
         },
         onEnginesStart: () => {
+          setEngineError(false);
           setEnginesLoading(true);
         },
         onEngines: (nextEngines) => {
           setEngines(nextEngines);
         },
+        onEnginesError: () => setEngineError(true),
         onEnginesEnd: () => {
           setEnginesLoading(false);
         },
@@ -588,6 +607,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       });
 
       if (isCancelled?.()) return false;
+      setSnapshotError(!result.ok || result.incomplete === true);
       if (!result.ok) {
         setInitialLoading(false);
         setTasksLoading(false);
@@ -607,37 +627,29 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
       } = result;
 
       if (nextConfig) {
-        // Default landing route:
-        // 1. No workspaces -> Settings -> 工作区 onboarding
-        // 2. Otherwise -> Home (工作台), while pre-selecting top waiting/active task for 工作 view
         if (!explicitRouteRef.current) {
           explicitRouteRef.current = true;
-          if (nextConfig.workspaces.length === 0) {
-            setSettingsSubTab('workspaces');
-            setViewState('settings');
-          } else {
-            const unified = buildUnifiedTaskItems({
-              plans: nextPlans,
-              works: nextWorks,
-              runs: nextRuns,
-              inbox: nextInbox,
-              leases: nextLeases,
-            });
-            const grouped = buildStatusGroupedSidebar(unified, { showCompleted: false });
-            const firstLanding =
-              grouped.waiting[0] ?? grouped.pinned[0] ?? grouped.active[0] ?? grouped.waitingRule[0] ?? null;
-            setViewState('home');
-            if (firstLanding) {
-              if (firstLanding.kind === 'plan') {
-                setActivePlanId(firstLanding.id);
-                setActiveTask({ kind: 'plan', id: firstLanding.id });
-              } else if (firstLanding.kind === 'work') {
-                setActiveWorkId(firstLanding.id);
-                setActiveTask({ kind: 'work', id: firstLanding.id });
-              } else {
-                setActiveRunId(firstLanding.id);
-                setActiveTask({ kind: 'chat', id: firstLanding.id });
-              }
+          const unified = buildUnifiedTaskItems({
+            plans: nextPlans,
+            works: nextWorks,
+            runs: nextRuns,
+            inbox: nextInbox,
+            leases: nextLeases,
+          });
+          const grouped = buildStatusGroupedSidebar(unified, { showCompleted: false });
+          const firstLanding =
+            grouped.waiting[0] ?? grouped.pinned[0] ?? grouped.active[0] ?? grouped.waitingRule[0] ?? null;
+          setViewState('home');
+          if (firstLanding) {
+            if (firstLanding.kind === 'plan') {
+              setActivePlanId(firstLanding.id);
+              setActiveTask({ kind: 'plan', id: firstLanding.id });
+            } else if (firstLanding.kind === 'work') {
+              setActiveWorkId(firstLanding.id);
+              setActiveTask({ kind: 'work', id: firstLanding.id });
+            } else {
+              setActiveRunId(firstLanding.id);
+              setActiveTask({ kind: 'chat', id: firstLanding.id });
             }
           }
         } else if (!appliedRawViewTaskRef.current && !initialRoute.activeTask) {
@@ -936,9 +948,13 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     try {
       const res = await c.listEngines(force);
       if (res.ok) {
+        setEngineError(false);
         setEngines(res.value);
+        const latest = await c.getConfigSnapshot();
+        if (latest.ok && clientRef.current === c) setConfig(latest.value);
         return res.value;
       }
+      setEngineError(true);
       return [];
     } finally {
       setEnginesLoading(false);
@@ -1041,6 +1057,71 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         inbox,
         locks,
         locksError,
+        snapshotError,
+        homeFocus,
+        consumeHomeFocus,
+        openHomeTarget: async (target) => {
+          const seq = ++navigationSequence.current;
+          const c = clientRef.current;
+          if (!c) throw new Error('连接尚未就绪');
+          if (target.item) {
+            const latest = await c.getInbox();
+            const item = target.item;
+            if (
+              !latest.ok ||
+              !latest.value.some(
+                (i) =>
+                  i.id === item.id &&
+                  (item.kind !== 'gate' || (i.kind === 'gate' && i.attempt === item.attempt)) &&
+                  (item.kind !== 'permission' || (i.kind === 'permission' && i.requestId === item.requestId)),
+              )
+            )
+              throw new Error('待办已更新');
+          }
+          if (target.item?.kind === 'permission') {
+            const current = await c.getRun(target.item.runId);
+            if (!current.ok || current.value.pendingPermission?.requestId !== target.item.requestId)
+              throw new Error('授权请求已更新');
+          }
+          if (target.kind === 'plan') {
+            const res = await c.getPlan(target.planId);
+            if (!res.ok || res.value.status === 'done' || res.value.status === 'cancelled')
+              throw new Error('无法打开规划');
+            const node = resolveFocusNode(res.value, target);
+            if (node && target.item?.kind === 'draft' && !node.draft && !node.pendingProposal)
+              throw new Error('草稿已处理');
+            if (
+              node &&
+              target.item?.kind === 'wait' &&
+              node.kind === 'wait' &&
+              node.waitArm.status !== 'armed'
+            )
+              throw new Error('等待已结束');
+            if (!node && !target.globalAssistant && (!target.branch || target.nodeId))
+              throw new Error('找不到目标节点');
+            if (
+              node &&
+              (node.status === 'archived' || node.status === 'superseded' || node.status === 'cancelled')
+            )
+              throw new Error('目标节点已失效');
+            if (seq !== navigationSequence.current) return;
+            openPlan(target.planId);
+            setActivePlan(res.value);
+            setHomeFocus(target);
+          } else if (target.kind === 'work') {
+            const res = await c.getWork(target.workId);
+            if (!res.ok) throw new Error('无法打开工作');
+            if (seq !== navigationSequence.current) return;
+            openWork(target.workId);
+            setActiveWork(res.value);
+            setHomeFocus(target);
+          } else {
+            const res = await c.getRun(target.runId);
+            if (!res.ok || res.value.status === 'closed') throw new Error('无法打开单聊');
+            if (seq !== navigationSequence.current) return;
+            openChatRun(target.runId);
+          }
+        },
         pendingLockFocus,
         consumeLockFocus,
         navigateToLockParticipant: async (target) => {
@@ -1084,6 +1165,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
         },
         config,
         engines,
+        engineError,
         enginesLoading,
         federation,
         activeWorkspaceId,

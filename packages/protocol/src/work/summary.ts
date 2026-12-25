@@ -1,4 +1,4 @@
-import type { PlanId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import type { PlanId, PlanNodeId, WorkId, WorkspaceId } from '../kernel/brand.js';
 import type { ActiveTimingState } from '../kernel/timing.js';
 import type { AggregatedTokenUsage } from '../run/state.js';
 import type { WorkStatus } from './state.js';
@@ -9,6 +9,8 @@ export interface WorkSummary {
   readonly status: WorkStatus;
   readonly workspaceId?: WorkspaceId;
   readonly planId?: PlanId;
+  readonly planNodeId?: PlanNodeId;
+  readonly failureReason?: string;
   readonly flowProfile?: 'linear' | 'lite' | 'blueprint';
   readonly pinned?: boolean;
   readonly pinnedAtMs?: number;

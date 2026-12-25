@@ -381,6 +381,9 @@ export interface AssistantSourceNodeItem {
 export type { AssistantSourceMaterialItem } from '@nan-studio/protocol';
 
 export interface AssistantContext {
+  readonly engineOverride?: EngineId;
+  readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
+  readonly modelOverride?: string;
   readonly planId: string;
   readonly prompt: string;
   readonly images?: readonly Attachment[];
@@ -483,6 +486,7 @@ export interface AssistantPlanner {
   resolveRuntimeConfig?(opts?: {
     readonly workspaceId?: WorkspaceId;
     readonly engineOverride?: EngineId;
+    readonly interactionMode?: AssistantInteractionMode;
     readonly modelConfig?: import('@nan-studio/protocol').ModelConfig;
     readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
     readonly modelOverride?: string;

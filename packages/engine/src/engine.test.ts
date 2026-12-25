@@ -772,6 +772,15 @@ describe('StudioEngine (T1)', () => {
       expect(branchRun.value.sessionId).toBe(`sess_${branchRunId}`);
     }
 
+    expect(engine.host.listRuns().find((r) => r.id === branchRunId)).toMatchObject({
+      planId: cid,
+      planNodeId: branchNode.id,
+      planNodeTitle: 'Branch One',
+      title: 'Branch One',
+    });
+    expect(engine.host.listRuns().find((r) => r.id === rootRunId)?.planNodeTitle).toBe(
+      'Plan Session Isolation',
+    );
     await engine.client.deletePlan?.(cid);
     expect((await engine.client.getRun(rootRunId)).ok).toBe(false);
     expect((await engine.client.getRun(branchRunId)).ok).toBe(false);
@@ -2304,6 +2313,13 @@ describe('StudioEngine (T1)', () => {
       runTurn: async (req: TurnRequest, _signal: AbortSignal, sink: StreamSink, hooks: TurnHooks) => {
         turnRequests.push(req);
         hooks.onSession(`sess_${turnRequests.length}`);
+        if (turnRequests.length === 1)
+          await hooks.requestPermission?.({
+            requestId: 'resolve_work' as never,
+            tool: 'edit_file',
+            category: 'edit',
+            summary: 'Resolve conflict',
+          });
         sink.write('text', `resolved in ${req.cwd}`);
         return {
           kind: 'completed',
@@ -2571,6 +2587,25 @@ describe('StudioEngine (T1)', () => {
     expect(leaseAfter.value.status).toBe('conflict');
     expect(leaseAfter.value.conflictResolveRunId).toBeTruthy();
     const firstRunId = leaseAfter.value.conflictResolveRunId!;
+    expect(engine.host.listRuns().find((r) => r.id === firstRunId)).toMatchObject({
+      leaseId,
+      origin: { kind: 'lease', leaseId },
+      status: 'awaiting_permission',
+    });
+    const permission = engine.host
+      .getInbox()
+      .find((item) => item.kind === 'permission' && item.runId === firstRunId);
+    expect(permission).toMatchObject({ kind: 'permission', runId: firstRunId, leaseId });
+    if (permission?.kind !== 'permission') throw new Error('missing work approval');
+    expect(
+      await engine.client.dispatch({
+        type: 'permission.decide',
+        runId: firstRunId,
+        requestId: permission.requestId,
+        decision: 'allow',
+      }),
+    ).toMatchObject({ ok: true });
+    await flushMicrotasks(30);
 
     const leasesList = await engine.client.listLeases();
     expect(leasesList.ok).toBe(true);
@@ -2619,7 +2654,7 @@ describe('StudioEngine (T1)', () => {
     const resolveExplicit = await engine.client.dispatch({
       type: 'lease.resolve_conflict',
       leaseId,
-      seenSeq: leaseAfter.value.lastSeq,
+      seenSeq: engine.host.getLease(leaseId)!.lastSeq,
       agentId: asAgentId('fixer'),
     });
     expect(resolveExplicit.ok).toBe(true);
@@ -3153,7 +3188,7 @@ describe('StudioEngine (T1)', () => {
     }
   });
 
-  it('syncs plan node mergeStatus across conflict -> resolving -> auto-continue -> merged and clears conflict state', async () => {
+  it('[WEB-N07] syncs plan node mergeStatus across conflict -> resolving -> auto-continue -> merged and clears conflict state', async () => {
     const wsId = asWorkspaceId('ws_plan_conflict');
     let landAttempt = 0;
     let verifyOk = false;
@@ -3415,6 +3450,15 @@ describe('StudioEngine (T1)', () => {
     expect(planAtConflict.ok).toBe(true);
     if (!planAtConflict.ok) return;
     const workNode = planAtConflict.value.nodes.find((n) => n.kind === 'work');
+    expect(
+      engine.host.listPlans().find((p) => p.id === planAtConflict.value.id)?.attentionNodes,
+    ).toContainEqual(expect.objectContaining({ kind: 'merge-blocked', nodeId: workNode?.id }));
+    expect(
+      engine.host.listWorks().find((w) => workNode?.kind === 'work' && w.id === workNode.workId),
+    ).toMatchObject({
+      planId: planAtConflict.value.id,
+      planNodeId: workNode?.id,
+    });
     expect(workNode?.mergeStatus).toBe('conflict');
     expect(workNode?.mergeConflictFiles).toEqual(['apps/web/src/App.tsx']);
 
@@ -3470,6 +3514,7 @@ describe('StudioEngine (T1)', () => {
     expect(planFinal.ok).toBe(true);
     if (planFinal.ok) {
       const wn = planFinal.value.nodes.find((n) => n.kind === 'work');
+      expect(engine.host.listPlans().find((p) => p.id === cid)?.attentionNodes).toEqual([]);
       expect(wn?.mergeStatus).toBe('merged');
       expect(wn?.mergeConflictFiles).toEqual([]);
       expect(wn?.mergeErrorSummary).toBeUndefined();

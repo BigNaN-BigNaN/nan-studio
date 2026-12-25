@@ -239,6 +239,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     // If-Match 412 conflict check on config
     const snap = await client.getConfigSnapshot();
     expect(snap.ok).toBe(true);
+    expect(snap.ok && snap.value.assistantEngineResolution?.kind).toMatch(/^(pending|unavailable|ready)$/);
     const badPut = await client.putConfig('settings', 'settings', '{}', 'wrong-etag');
     expect(badPut.ok).toBe(false);
     if (!badPut.ok) {
@@ -537,6 +538,8 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
 
     const enginesRes = await client.listEngines(false);
     expect(enginesRes.ok).toBe(true);
+    const refreshed = await client.getConfigSnapshot();
+    expect(refreshed.ok && refreshed.value.assistantEngineResolution?.kind).toMatch(/^(ready|unavailable)$/);
     if (enginesRes.ok) {
       const agy = enginesRes.value.find((e) => e.id === 'agy');
       expect(agy?.installCommand).toBeTruthy();
@@ -2913,6 +2916,93 @@ permission: read_only
       expect(full.value.viewport).toEqual(write.state.viewport);
     }
     client2.dispose();
+  });
+
+  it('[WEB-N01] freezes the plan assistant engine and model across a default change', async () => {
+    const home = makeTempHome('nan-srv-frozen-');
+    mkdirSync(join(home, 'config'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'settings.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        defaultEngine: 'native',
+        assistant: { model: 'native-default' },
+      }),
+    );
+    const models: string[] = [];
+    const started = await startStudioServer({
+      homeDir: home,
+      channel: 'test',
+      port: 0,
+      fakeNativeProvider: {
+        async *streamTurn(req) {
+          models.push(req.model);
+          yield {
+            kind: 'text' as const,
+            text: JSON.stringify({ summary: 'ok', steps: [{ kind: 'reply', markdown: 'ok' }] }),
+          };
+          yield { kind: 'done' as const, stopReason: 'end_turn' as const, sessionId: 'frozen-assistant' };
+        },
+      },
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    handles.push(started.value);
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+    const planId = asPlanId('frozen_followup');
+    const runId = makeAssistantNodeRunId(planId);
+    try {
+      expect(
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: 'Frozen',
+          goal: 'Followup',
+        }),
+      ).toMatchObject({ ok: true });
+      for (const number of [1, 2]) {
+        expect(
+          await client.dispatch({ type: 'assistant.chat', planId, text: `turn ${number}` }),
+        ).toMatchObject({ ok: true });
+        await expect
+          .poll(
+            async () => {
+              const run = await client.getRun(runId);
+              return run.ok && run.value.status === 'idle' && run.value.turns.length;
+            },
+            { timeout: 15000 },
+          )
+          .toBe(number);
+        if (number === 1) {
+          expect(
+            await client.putConfig(
+              'settings',
+              'settings',
+              JSON.stringify({
+                schemaVersion: 1,
+                defaultEngine: 'codex',
+                assistant: { engine: 'codex', model: 'different-model' },
+              }),
+              '*',
+            ),
+          ).toMatchObject({ ok: true });
+          const snapshot = await client.getConfigSnapshot();
+          expect(snapshot.ok && snapshot.value.settings.defaultEngine).toBe('codex');
+        }
+      }
+      expect(models).toEqual(['native-default', 'native-default']);
+      const run = await client.getRun(runId);
+      expect(run.ok && run.value.sessionId).toBe('frozen-assistant');
+      expect(run.ok && run.value.config.resolvedModelConfig).toMatchObject({
+        engine: 'native',
+        target: { kind: 'model', id: 'native-default' },
+      });
+    } finally {
+      client.dispose();
+    }
   });
 
   it('[PLAN-B06] derives detached task nodes with sourceRefs from selection both directly and after request_human clarification', async () => {

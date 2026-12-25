@@ -23,7 +23,7 @@ export interface UnifiedTaskSidebarProps {
   readonly activeTask: { readonly kind: 'plan' | 'work' | 'chat'; readonly id: string } | null;
   readonly onSelectTask: (item: UnifiedTaskItem) => void;
   readonly onOpenLaunchModal: (opts?: {
-    readonly mode?: 'chat' | 'work' | 'plan';
+    readonly mode?: 'chat' | 'plan';
     readonly workspaceId?: WorkspaceId;
   }) => void;
   readonly onOpenWorkspaceSettings: () => void;
@@ -509,9 +509,6 @@ export function UnifiedTaskSidebar({
               statusGroups.history.length === 0 && (
                 <div className="ns-sidebar-empty">
                   <div className="muted">暂无活跃任务</div>
-                  <button type="button" className="btn-amber-outline" onClick={() => onOpenLaunchModal()}>
-                    + 发起新任务
-                  </button>
                 </div>
               )}
           </>
@@ -542,7 +539,7 @@ export function UnifiedTaskSidebar({
                         <button
                           type="button"
                           className="ns-icon-btn"
-                          title={`在「${grp.displayName}」新建任务`}
+                          title={`在「${grp.displayName}」新建单聊`}
                           onClick={() =>
                             onOpenLaunchModal({
                               workspaceId: grp.workspace!.id,

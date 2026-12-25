@@ -36,9 +36,9 @@ export const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
 };
 
 export const STAGE_MODE_LABELS: Readonly<Record<StageExecutionMode | 'gate', string>> = {
-  cowork: 'cowork',
-  auto: 'auto',
-  gate: 'gate',
+  cowork: '协作执行',
+  auto: '自动执行',
+  gate: '人工审批',
 };
 
 export interface WorkTimelineItem {

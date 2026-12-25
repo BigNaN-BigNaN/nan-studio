@@ -208,6 +208,11 @@ export class DefaultEngineRegistry implements EngineRegistry {
     return Promise.all(entries.map((d) => (d instanceof ExternalCliDriver ? d.probe(probe) : d.probe())));
   }
 
+  assistantStatuses(): readonly EngineStatus[] | undefined {
+    const statuses = this.listCached();
+    return statuses.length === this.drivers.size ? statuses : undefined;
+  }
+
   listCached(): readonly EngineStatus[] {
     const out: EngineStatus[] = [];
     for (const d of this.drivers.values()) {

@@ -12,6 +12,7 @@ import type {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { toolCategoryLabel } from '../../studio/toolCategoryLabel.js';
 import { ConversationPanel } from '../conversation/ConversationPanel.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
@@ -936,9 +937,11 @@ export function NodeConversationModal({
                 <div className="col" style={{ gap: 6, width: '100%' }}>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <strong>
-                      需要权限确认（Ask）：<span className="mono">{runDetail.pendingPermission.tool}</span>
+                      需要权限确认：<span className="mono">{runDetail.pendingPermission.tool}</span>
                     </strong>
-                    <span className="pill ask">{runDetail.pendingPermission.category}</span>
+                    <span className="pill ask">
+                      {toolCategoryLabel[runDetail.pendingPermission.category]}
+                    </span>
                   </div>
                   <div>{runDetail.pendingPermission.summary}</div>
                   <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>

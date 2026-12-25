@@ -18,7 +18,7 @@ import { ConversationTranscript } from '../conversation/ConversationTranscript.j
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import { useConversationSession } from '../conversation/useConversationSession.js';
 import type { StageAppendPrefill } from './StageAppendModal.js';
-import { resolveGateActionTargets, STEP_STATUS_LABELS } from './workWorkbenchModel.js';
+import { resolveGateActionTargets, STAGE_MODE_LABELS, STEP_STATUS_LABELS } from './workWorkbenchModel.js';
 
 export interface WorkStageInteractionPaneProps {
   readonly work: WorkState;
@@ -305,7 +305,7 @@ export function WorkStageInteractionPane({
           <span
             className={`pill mono ${stageMode === 'cowork' ? 'accent' : stageMode === 'gate' ? 'gate' : ''}`}
           >
-            mode: {stageMode}
+            {STAGE_MODE_LABELS[stageMode]}
           </span>
           <span className="pill">{statusLabel}</span>
           {currentAttempt > 0 && <span className="pill mono">第 {currentAttempt} 轮</span>}

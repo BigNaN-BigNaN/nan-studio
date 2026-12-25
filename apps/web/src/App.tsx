@@ -1,10 +1,4 @@
-import {
-  getWorkspaceDisplayName,
-  type PlanId,
-  type RunId,
-  type WorkId,
-  type WorkspaceId,
-} from '@nan-studio/protocol';
+import { getWorkspaceDisplayName, type PlanId, type RunId, type WorkspaceId } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { IconLock, IconRefresh, NaNBrandMark } from './components/Icons.js';
 import { CommandPalette } from './components/interaction/CommandPalette.js';
@@ -364,20 +358,43 @@ export function App() {
           />
         )}
         <nav className="studio-rail" style={{ width: slim ? 56 : width }} aria-label="主导航">
-          <button
-            className="btn-amber-solid rail-new"
-            type="button"
-            data-testid="sidebar-new-task-btn"
-            aria-label="新建任务"
-            title="新建任务"
-            onClick={() => {
-              setDrawer(false);
-              openLaunchWith();
-            }}
-          >
-            <span aria-hidden="true">＋</span>
-            <span className="studio-rail-label">新建任务</span>
-          </button>
+          <div className="rail-actions">
+            {(['plan', 'chat'] as const).map((mode) => {
+              const label = mode === 'plan' ? '新建规划' : '新建单聊';
+              return (
+                <button
+                  key={mode}
+                  className={
+                    mode === 'plan' && !launchModalOpen
+                      ? 'btn-amber-solid rail-new'
+                      : 'btn-amber-outline rail-new'
+                  }
+                  type="button"
+                  data-testid={`sidebar-new-${mode}-btn`}
+                  aria-label={label}
+                  title={label}
+                  onClick={() => {
+                    setDrawer(false);
+                    openLaunchWith({ mode });
+                  }}
+                >
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d={mode === 'plan' ? 'M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8' : 'M3 4h18v13H9l-6 4z'} />
+                  </svg>
+                  <span className="studio-rail-label">{label}</span>
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
             data-testid="nav-home"
@@ -488,7 +505,7 @@ export function App() {
         <main className={`main-area ${view === 'work' ? 'is-work' : view === 'home' ? 'is-home' : ''}`}>
           {view === 'home' ? (
             <div key="home" className="view-enter home-view-host">
-              <OverviewView />
+              <OverviewView onLaunch={(mode) => openLaunchWith({ mode })} />
             </div>
           ) : view === 'work' ? (
             <div className="work-shell" data-testid="work-shell">
@@ -506,11 +523,11 @@ export function App() {
                     </div>
                   ) : (
                     <div className="empty-state-box col" data-testid="work-empty-state">
-                      <span className="section-title">开始一个新任务</span>
+                      <span className="section-title">开始工作</span>
                       <span className="muted">
                         {workspaces.length === 0
-                          ? '请先前往「工作区」注册至少一个本地项目目录，然后新建对话、轻度流或规划图。'
-                          : '从左侧任务列表选择一个任务，或点击下方按钮快速启动对话、轻度流或规划图。'}
+                          ? '请先添加并初始化工作区。'
+                          : '从任务列表继续工作，或新建规划和单聊。'}
                       </span>
                       <div className="row" style={{ gap: 8, marginTop: 8 }}>
                         {workspaces.length === 0 ? (
@@ -523,14 +540,14 @@ export function App() {
                             前往配置工作区
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            className="btn-amber-solid"
-                            data-testid="empty-new-task-btn"
-                            onClick={() => openLaunchWith()}
-                          >
-                            + 新建任务
-                          </button>
+                          <div className="row">
+                            <button type="button" onClick={() => openLaunchWith({ mode: 'plan' })}>
+                              新建规划
+                            </button>
+                            <button type="button" onClick={() => openLaunchWith({ mode: 'chat' })}>
+                              新建单聊
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -558,22 +575,23 @@ export function App() {
         onClose={() => setUpdateModalHint(null)}
       />
 
-      <LaunchTaskModal
-        open={launchModalOpen}
-        initialMode={launchInitialMode}
-        initialWorkspaceId={launchInitialWsId}
-        onClose={() => setLaunchModalOpen(false)}
-        onLaunched={(res) => {
-          setLaunchModalOpen(false);
-          if (res.kind === 'plan') openPlan(res.id as PlanId);
-          else if (res.kind === 'work') openWork(res.id as WorkId);
-          else openChatRun(res.id as RunId);
-        }}
-        onGoWorkspaces={() => {
-          setLaunchModalOpen(false);
-          setView('workspaces');
-        }}
-      />
+      {launchModalOpen && (
+        <LaunchTaskModal
+          open={launchModalOpen}
+          initialMode={launchInitialMode}
+          initialWorkspaceId={launchInitialWsId}
+          onClose={() => setLaunchModalOpen(false)}
+          onLaunched={(res) => {
+            setLaunchModalOpen(false);
+            if (res.kind === 'plan') openPlan(res.id as PlanId);
+            else openChatRun(res.id as RunId);
+          }}
+          onGoWorkspaces={() => {
+            setLaunchModalOpen(false);
+            setView('workspaces');
+          }}
+        />
+      )}
     </div>
   );
 }

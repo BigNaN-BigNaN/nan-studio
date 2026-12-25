@@ -43,6 +43,7 @@ import {
   canBeSelectedJoinDependency,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   IMAGE_LIMITS,
+  makeAssistantNodeRunId,
   makeError,
   normalizeContributionNode,
   type PromptContributionNode,
@@ -50,6 +51,7 @@ import {
 } from '@nan-studio/protocol';
 import {
   applyCliAssetSync,
+  assistantEngineResolution,
   browseLocalDirectories,
   type CliManager,
   type ConfigManager,
@@ -1800,7 +1802,6 @@ export class StudioHttpServer {
         return;
       }
 
-      const snap = this.deps.configManager.getSnapshot();
       let planState: PlanState | undefined;
       if (parsed.data.planId) {
         const cr = await this.deps.engine.client.getPlan(asPlanId(parsed.data.planId));
@@ -1811,6 +1812,10 @@ export class StudioHttpServer {
         planState = cr.value;
       }
 
+      const reqWsId = parsed.data.workspaceId ? asWorkspaceId(parsed.data.workspaceId) : undefined;
+      const snap = this.deps.configManager.getSnapshot(
+        planState?.scope.kind === 'workspace' ? planState.scope.workspaceId : reqWsId,
+      );
       let leaseMounted = parsed.data.simulateLeaseMounted ?? false;
       if (planState && parsed.data.simulateLeaseMounted === undefined) {
         const leasesRes = await this.deps.engine.client.listLeases();
@@ -1836,7 +1841,6 @@ export class StudioHttpServer {
         parsed.data.settings,
       );
 
-      const reqWsId = parsed.data.workspaceId ? asWorkspaceId(parsed.data.workspaceId) : undefined;
       const scope =
         planState?.scope ??
         (reqWsId
@@ -1924,7 +1928,11 @@ export class StudioHttpServer {
             })
           : undefined;
 
+      const session = planState
+        ? this.deps.engine.host.getRun(makeAssistantNodeRunId(planState.id, foundAnchor?.id, rootNodeId))
+        : undefined;
       const preview = this.deps.assistantPlanner.previewPrompt({
+        ...(session ? { engineOverride: session.config.engine } : {}),
         planId: parsed.data.planId ?? 'preview',
         prompt: parsed.data.prompt ?? '',
         scope,
@@ -2798,6 +2806,11 @@ export class StudioHttpServer {
       diagnostics: a.diagnostics,
     });
     return {
+      assistantEngineResolution: assistantEngineResolution(
+        snap,
+        this.deps.engines,
+        this.deps.engines.assistantStatuses(),
+      ),
       generation: snap.generation,
       loadedAtMs: snap.loadedAtMs,
       settings: snap.settings,

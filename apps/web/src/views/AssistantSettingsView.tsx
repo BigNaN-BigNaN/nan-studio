@@ -86,9 +86,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
   // Top card: Assistant basic settings (strictly read-only Plan orchestrator)
   const curAssistant = config?.settings.assistant;
   const [name, setName] = useState(curAssistant?.name ?? '统筹助理');
-  const [engine, setEngine] = useState<EngineId>(
-    curAssistant?.engine ?? config?.settings.defaultEngine ?? 'codex',
-  );
+  const [selectedEngine, setEngine] = useState<EngineId | ''>(curAssistant?.engine ?? '');
   const [invalidModel, setInvalidModel] = useState(false);
   const [model, setModel] = useState<import('@nan-studio/protocol').ModelConfig>({});
   const [branchAssist, setBranchAssist] = useState<AssistMode>(curAssistant?.branchAssist ?? 'propose');
@@ -102,12 +100,12 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
   useEffect(() => {
     const a = config?.settings.assistant;
     setName(a?.name ?? '统筹助理');
-    setEngine(a?.engine ?? config?.settings.defaultEngine ?? 'codex');
+    setEngine(a?.engine ?? '');
     setModel(a?.modelConfig ?? (a?.model ? { model: a.model } : {}));
     setBranchAssist(a?.branchAssist ?? 'propose');
     setJoinAssist(a?.joinAssist ?? 'propose');
     setPersona(a?.persona ?? '');
-  }, [config?.settings.assistant, config?.settings.defaultEngine]);
+  }, [config?.settings.assistant]);
 
   // Prompt Assembly Blocks state
   const [editLayer, setEditLayer] = useState<Exclude<ConfigLayer, 'builtin'>>('global');
@@ -176,9 +174,13 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
     [draftNodes, promptAssetIdSet],
   );
 
+  const resolution = config?.assistantEngineResolution;
+  const engine =
+    selectedEngine ||
+    (resolution?.kind === 'ready' && resolution.source !== 'explicit' ? resolution.engine : undefined);
   const effectiveEngineMeta = engines.find((e) => e.id === engine);
-  const effectiveAliases = config?.settings.engines[engine]?.aliases;
-  const effectiveEngineDefaults = config?.engineDefaults?.[engine];
+  const effectiveAliases = engine ? config?.settings.engines[engine]?.aliases : undefined;
+  const effectiveEngineDefaults = engine ? config?.engineDefaults?.[engine] : undefined;
 
   const handleSaveAssistantSettings = async () => {
     if (!config) return;
@@ -187,7 +189,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
     try {
       const nextAssistant: AssistantSettings = {
         name: name.trim() || '统筹助理',
-        engine,
+        ...(selectedEngine ? { engine: selectedEngine } : {}),
         ...modelPayload(model),
         permission: 'read_only',
         persona,
@@ -448,12 +450,13 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
             <span className="muted">默认执行引擎</span>
             <select
               data-testid="assistant-engine-select"
-              value={engine}
+              value={selectedEngine}
               onChange={(e) => {
                 setEngine(e.target.value as EngineId);
                 setModel({});
               }}
             >
+              <option value="">自动继承{engine && !selectedEngine ? ` · ${engine}` : ''}</option>
               {(engines.length > 0
                 ? engines.map((e) => e.id)
                 : (['codex', 'claude', 'cursor', 'agy', 'codebuddy', 'native'] as EngineId[])
@@ -480,7 +483,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
               onRefreshModels={async () => {
                 setRefreshingModels(true);
                 try {
-                  await refreshEngineModels(engine);
+                  if (engine) await refreshEngineModels(engine);
                 } finally {
                   setRefreshingModels(false);
                 }

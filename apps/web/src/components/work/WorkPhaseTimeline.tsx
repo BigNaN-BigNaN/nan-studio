@@ -1,5 +1,5 @@
 import type { NodeId } from '@nan-studio/protocol';
-import { STEP_STATUS_LABELS, type WorkTimelineItem } from './workWorkbenchModel.js';
+import { STAGE_MODE_LABELS, STEP_STATUS_LABELS, type WorkTimelineItem } from './workWorkbenchModel.js';
 
 export interface WorkPhaseTimelineProps {
   readonly items: readonly WorkTimelineItem[];
@@ -29,12 +29,12 @@ export function WorkPhaseTimeline({
                 className={`work-tl-node status-${item.status}${isSelected ? ' is-selected' : ''}${item.isRejected ? ' is-rejected' : ''}`}
                 data-testid={`work-tl-node-${item.nodeId}`}
                 aria-current={isSelected ? 'step' : undefined}
-                title={`${item.name} · ${statusTitle} (${item.mode})`}
+                title={`${item.name} · ${statusTitle} (${STAGE_MODE_LABELS[item.mode]})`}
                 onClick={() => onSelectNode(item.nodeId)}
               >
                 <span className={`work-tl-dot status-${item.status}`} aria-hidden="true" />
                 <span className="work-tl-name">{item.name}</span>
-                <span className={`work-tl-mode mode-${item.mode}`}>{item.mode}</span>
+                <span className={`work-tl-mode mode-${item.mode}`}>{STAGE_MODE_LABELS[item.mode]}</span>
                 {item.attempt > 1 && <span className="work-tl-attempt">第{item.attempt}轮</span>}
                 {item.isRejected && <span className="work-tl-reject-tag">退回</span>}
               </button>
