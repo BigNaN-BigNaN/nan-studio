@@ -869,6 +869,43 @@ describe('planDecider Canvas v2 interactions', () => {
     return { ctx, state: { ...state, edges: [edge] }, add, remove, edge };
   }
 
+  it('[PLAN-C12] waits for a manually wired merge before dispatching a confirmed release once', () => {
+    const { ctx, state, add, edge } = wiringFixture();
+    const merge = add.command.fromNodeId;
+    const release = edge.to;
+    const wired = step(
+      {
+        ...state,
+        nodes: [
+          { id: edge.from, kind: 'planner', title: '发布规划', status: 'completed', draft: false },
+          { id: merge, kind: 'branch_merge', title: '合回分支', status: 'running', draft: false },
+          { id: release, kind: 'work', title: '发布', folded: false, status: 'draft', draft: true },
+        ],
+      },
+      add,
+      ctx,
+    );
+    const confirmed = step(
+      wired.state,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_confirm', planId: state.id, planNodeIds: [release] },
+      },
+      ctx,
+    );
+    expect(confirmed.effects).toEqual([]);
+    expect(confirmed.state.nodes.find((n) => n.id === release)).toMatchObject({
+      draft: false,
+      status: 'pending',
+    });
+    const sync = (nodeStatus: 'failed' | 'completed') =>
+      ({ source: 'signal', signal: { type: 'branch_merge.synced', planNodeId: merge, nodeStatus } }) as const;
+    expect(step(confirmed.state, sync('failed'), ctx).effects).toEqual([]);
+    const completed = step(confirmed.state, sync('completed'), ctx);
+    expect(completed.effects).toMatchObject([{ kind: 'spawn_work', planNodeId: release }]);
+    expect(step(completed.state, sync('completed'), ctx).effects).toEqual([]);
+  });
+
   it.each([
     'draft',
     'pending',

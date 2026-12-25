@@ -1043,7 +1043,7 @@ function areUpstreamParentsReady(state: PlanState, nodeId: PlanNodeId): boolean 
     )
   )
     return false;
-  const incoming = state.edges.filter((e) => e.to === nodeId && e.kind !== 'join' && e.kind !== 'input');
+  const incoming = state.edges.filter((e) => e.to === nodeId && e.kind !== 'join');
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
     if (
@@ -1133,7 +1133,7 @@ function isUnblockedByCompletedIds(
 ): boolean {
   if (completedIds.has(nodeId)) return true;
   if (completedIds.size === 0) return false;
-  if (state.edges.some((e) => e.to === nodeId && completedIds.has(e.from) && e.kind !== 'input')) {
+  if (state.edges.some((e) => e.to === nodeId && completedIds.has(e.from))) {
     return true;
   }
   return state.nodes.some((n) => n.kind === 'wait' && completedIds.has(n.id) && n.blocks.includes(nodeId));
@@ -1803,7 +1803,6 @@ export const planDecider: Decider<
             state.edges.some(
               (e) =>
                 sources.includes(e.from) &&
-                e.kind !== 'input' &&
                 e.kind !== 'repair' &&
                 isUnexecuted(state, e.to) &&
                 !proposal.reconnect.some((r) => r.originalEdgeId === e.id),
@@ -5089,13 +5088,7 @@ export const planDecider: Decider<
               }
             }
             const reconnect = state.edges
-              .filter(
-                (e) =>
-                  sources.includes(e.from) &&
-                  e.kind !== 'input' &&
-                  e.kind !== 'repair' &&
-                  isUnexecuted(state, e.to),
-              )
+              .filter((e) => sources.includes(e.from) && e.kind !== 'repair' && isUnexecuted(state, e.to))
               .map((e) => ({ originalEdgeId: e.id, downstreamNodeId: e.to, repairTailNodeId: tail }));
             const proposal: RepairProposal = {
               id: ctx.newId('event') as unknown as RepairId,
