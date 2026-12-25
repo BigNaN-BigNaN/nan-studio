@@ -135,7 +135,7 @@ export function buildInkWorkRectList(opts: {
         width: ov?.width ?? sz.width,
         height: ov?.height ?? sz.height,
       },
-      collapsed: Boolean(ov?.collapsed),
+      collapsed: false,
     });
   }
   return list;

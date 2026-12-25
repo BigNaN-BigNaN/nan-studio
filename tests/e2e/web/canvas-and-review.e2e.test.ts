@@ -565,9 +565,20 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         // [PLAN-B11] Stage details sit between work information and actions without overlapping output.
         const workCard = page.getByTestId(`plan-node-${w1.id}`);
         const toggle = workCard.getByRole('button', { name: /阶段/ });
+        const top = await workCard.evaluate((el) => el.getBoundingClientRect().top);
         await toggle.click({ timeout: 3500 });
         const stageList = page.getByTestId(`work-stage-flow-${w1.id}`);
         await stageList.waitFor({ state: 'visible', timeout: 3500 });
+        expect(await stageList.locator('button').count()).toBe(0);
+        expect(
+          await stageList
+            .locator('.canvas-stage-step > span')
+            .evaluateAll(
+              (labels) =>
+                labels.length > 0 && labels.every((label) => getComputedStyle(label).whiteSpace === 'nowrap'),
+            ),
+        ).toBe(true);
+        expect(await workCard.evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(top, 0);
         const layout = await workCard.evaluate((card) => {
           const stages = card.querySelector('.canvas-stage-list')!.getBoundingClientRect();
           // A work without recorded usage or agent metadata has no second line.
@@ -2134,6 +2145,10 @@ it('[PLAN-P11] [PLAN-P12] previews an unstarted join and leaves a failed parent 
     await dialog.getByRole('button', { name: '取消' }).click();
     expect(await page.locator('[data-impact]').count()).toBe(0);
     expect(await parent.getAttribute('data-status')).toBe('failed');
+    // [PLAN-B11] [PLAN-B24] Recovery stays inside the card without a header toggle.
+    expect(await page.locator('.plan-rf-node .bb-collapse-btn').count()).toBe(0);
+    expect(await parent.locator('.canvas-state').isVisible()).toBe(true);
+    expect(await parent.evaluate((el) => el.clientHeight >= el.scrollHeight)).toBe(true);
   } finally {
     await page.close();
     client.dispose();
@@ -3464,8 +3479,35 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     const card = page.getByTestId(`plan-node-${first.id}`);
     const body = card.locator('.canvas-body-toggle');
     await page.getByRole('button', { name: '展开分组' }).waitFor();
+    // [PLAN-B11] Long content grows downwards, keeping the toggle at the lower right.
+    const bounds = () =>
+      card.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const button = el.querySelector('.canvas-body-toggle')!.getBoundingClientRect();
+        return {
+          top: box.top,
+          height: box.height,
+          bottomGap: box.bottom - button.bottom,
+          rightGap: box.right - button.right,
+        };
+      });
+    const initial = await bounds();
     await body.click();
     await expect.poll(() => body.getAttribute('aria-expanded')).toBe('true');
+    await card.locator('.canvas-preview').waitFor();
+    const expanded = await bounds();
+    expect(expanded.top).toBeCloseTo(initial.top, 0);
+    expect(expanded.height).toBeGreaterThan(initial.height);
+    for (const box of [initial, expanded]) {
+      expect(box.bottomGap).toBeGreaterThanOrEqual(0);
+      expect(box.bottomGap).toBeLessThan(14);
+      expect(box.rightGap).toBeGreaterThanOrEqual(0);
+      expect(box.rightGap).toBeLessThan(14);
+    }
+    await body.click();
+    await expect.poll(bounds).toEqual(initial);
+    await body.click();
+    await card.locator('.canvas-preview').waitFor();
     const geometry = () =>
       card.evaluate((el) => {
         const viewport = el.closest('.react-flow__viewport')!;
@@ -3639,6 +3681,13 @@ it('[PLAN-B25] [PLAN-B30] 低倍率异常分组名称命中与放大定位及成
       const groupName = page.locator('.canvas-group .group-name');
       const alertBtn = page.locator('.canvas-group .group-alert');
       await groupName.waitFor();
+      expect(
+        await groupName.evaluate((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return Math.abs(range.getBoundingClientRect().left - el.getBoundingClientRect().left);
+        }),
+      ).toBeLessThan(2);
       await alertBtn.waitFor();
       const hitCheck = await page.evaluate(() => {
         const nameEl = document.querySelector('.canvas-group .group-name') as HTMLElement | null;

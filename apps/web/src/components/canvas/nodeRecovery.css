@@ -165,3 +165,26 @@
   min-height: 40px;
   min-width: 76px;
 }
+
+.plan-rf-node-inner-head > .failure-actions,
+.plan-planner-square > .failure-actions {
+  box-sizing: border-box;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  line-height: 1.5;
+}
+.plan-rf-node .failure-actions button {
+  font-size: 12px;
+  min-height: 30px;
+  padding: 4px 10px;
+}
+.plan-rf-node .failure-actions button.failure-summary {
+  min-height: 0;
+  padding: 0;
+  line-height: 1.5;
+}
+@media (pointer: coarse) {
+  .plan-rf-node .failure-actions button {
+    min-height: 38px;
+  }
+}

@@ -454,10 +454,6 @@ describe('Plan node sizing, measurement validation, and handle visibility [PLAN-
       'lock_release',
     ] as const) {
       expect(estimatePlanNodeDefaultSize({ kind })).toEqual({ width: 260, height: 68 });
-      expect(estimatePlanNodeDefaultSize({ kind }, { isCollapsed: true })).toEqual({
-        width: 260,
-        height: 46,
-      });
     }
   });
 
@@ -472,18 +468,6 @@ describe('Plan node sizing, measurement validation, and handle visibility [PLAN-
         { overrideWidth: 400, overrideHeight: 260, measuredWidth: 328, measuredHeight: 180 },
       ),
     ).toEqual({ width: 400, height: 260 });
-    expect(
-      resolvePlanNodeRectSize(
-        { kind: 'work', workId: 'w-1' },
-        {
-          isCollapsed: true,
-          overrideWidth: 400,
-          overrideHeight: 260,
-          measuredWidth: 328,
-          measuredHeight: 46,
-        },
-      ),
-    ).toEqual({ width: 260, height: 46 });
   });
 
   it('accepts tall measured cards (> defaultHeight + 80) while rejecting degenerate measurements', () => {
@@ -801,7 +785,7 @@ describe('multi-select annotation reconciliation & unified delete [PLAN-B06] [PL
   });
 });
 
-it('[PLAN-B24] collapsed bounds ignore stale measurements and preserve expanded overrides', () => {
+it('[PLAN-B24] plan cards preserve custom dimensions across node kinds', () => {
   for (const kind of [
     'root',
     'planner',
@@ -816,9 +800,6 @@ it('[PLAN-B24] collapsed bounds ignore stale measurements and preserve expanded 
     'land',
   ] as const) {
     const sizes = { overrideWidth: 490, overrideHeight: 260, measuredWidth: 490, measuredHeight: 260 };
-    const compact = resolvePlanNodeRectSize({ kind }, { ...sizes, isCollapsed: true });
-    expect(compact.height).toBe(46);
-    expect(compact.width).toBeLessThanOrEqual(328);
     expect(resolvePlanNodeRectSize({ kind }, sizes)).toEqual({ width: 490, height: 260 });
   }
 });

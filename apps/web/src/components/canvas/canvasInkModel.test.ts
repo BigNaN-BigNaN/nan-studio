@@ -113,12 +113,9 @@ describe('canvasInkModel', () => {
     expect(after).toBe(strokes);
   });
 
-  it('[PLAN-B15] protects hidden strokes inside collapsed work cards while erasing visible ones', () => {
+  it('[PLAN-B15] protects hidden strokes on hidden group members while erasing visible ones', () => {
     const workRects = buildInkWorkRectList({
-      planNodes: [
-        { id: 'w1', kind: 'work' },
-        { id: 'w2', kind: 'work' },
-      ],
+      planNodes: [{ id: 'w2', kind: 'work' }],
       nodePositions: {
         w1: { x: 0, y: 0 },
         w2: { x: 400, y: 0 },
@@ -129,7 +126,7 @@ describe('canvasInkModel', () => {
       },
       workOverrides: {
         w1: { collapsed: true },
-        w2: { collapsed: false },
+        w2: { collapsed: true },
       },
     });
 
@@ -348,12 +345,9 @@ describe('canvasInkModel', () => {
     ).toBe(strokes);
   });
 
-  it('[PLAN-B16] protects hidden strokes inside collapsed work cards during rectangle erase', () => {
+  it('[PLAN-B16] protects hidden strokes on hidden group members during rectangle erase', () => {
     const workRects = buildInkWorkRectList({
-      planNodes: [
-        { id: 'w1', kind: 'work' },
-        { id: 'w2', kind: 'work' },
-      ],
+      planNodes: [{ id: 'w2', kind: 'work' }],
       nodePositions: {
         w1: { x: 0, y: 0 },
         w2: { x: 300, y: 0 },
@@ -364,7 +358,7 @@ describe('canvasInkModel', () => {
       },
       workOverrides: {
         w1: { collapsed: true },
-        w2: { collapsed: false },
+        w2: { collapsed: true },
       },
     });
 

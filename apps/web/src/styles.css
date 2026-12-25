@@ -6066,6 +6066,7 @@ body.is-resizing-col {
 /* Clean Work Card: NO left vertical colored bar, NO redundant footer */
 .plan-rf-node.canvas-node-card {
   position: relative;
+  text-align: left;
   width: 260px;
   padding: 8px 12px;
   border-radius: 10px;
@@ -6387,7 +6388,7 @@ body.is-resizing-col {
 }
 
 .plan-rf-node-title {
-  margin-top: 2px;
+  min-width: 0;
   font-weight: 600;
   font-size: 13px;
   line-height: 1.3;
@@ -8770,12 +8771,6 @@ body.is-resizing-col {
   overflow: visible;
 }
 
-.plan-rf-node.is-card-collapsed {
-  min-height: 0;
-  padding: 10px 14px;
-  gap: 0;
-}
-
 .plan-status-indicator {
   display: inline-flex;
   align-items: center;
@@ -8989,8 +8984,7 @@ body.is-resizing-col {
 .canvas-stage-step [data-state="gate"] {
   color: var(--accent);
 }
-button.canvas-stage-toggle,
-button.canvas-history {
+button.canvas-stage-toggle {
   border: 0;
   background: transparent;
   color: var(--accent);
@@ -11002,7 +10996,6 @@ label.resource-lock-choice {
   }
 }
 
-.plan-rf-stage .plan-rf-node.canvas-node-card.is-card-collapsed,
 .bb-material.is-card-collapsed {
   box-sizing: border-box;
   height: 46px;
@@ -11012,20 +11005,17 @@ label.resource-lock-choice {
   align-items: center;
 }
 
-.is-card-collapsed .plan-rf-node-inner-head,
 .is-card-collapsed .bb-material-top {
   width: 100%;
   margin: 0;
   min-width: 0;
 }
 
-.is-card-collapsed .plan-node-head-main,
 .is-card-collapsed .bb-material-top {
   flex-wrap: nowrap;
   min-width: 0;
 }
 
-.is-card-collapsed .plan-node-head-main > .plan-work-collapsed-title,
 .is-card-collapsed .bb-material-top > .plan-work-collapsed-title {
   flex: 1 1 auto;
   min-width: 0;
@@ -11033,18 +11023,6 @@ label.resource-lock-choice {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.is-card-collapsed .plan-node-head-right {
-  flex: none;
-  flex-wrap: nowrap;
-  white-space: nowrap;
-}
-
-.is-card-collapsed .compact-step-progress {
-  max-width: 7ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .is-card-collapsed .bb-material-kind-badge,
@@ -11116,6 +11094,7 @@ label.resource-lock-choice {
 }
 .react-flow__node-canvasGroup .canvas-group .group-name,
 .react-flow__node-canvasGroup .canvas-group input {
+  text-align: left;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -11271,8 +11250,8 @@ label.resource-lock-choice {
 }
 
 .react-flow__node-canvasGroup .canvas-group button.group-name {
+  display: block;
   min-width: 0;
-  text-align: left;
   font-weight: 600;
   padding: 0;
   cursor: grab;
@@ -11321,11 +11300,11 @@ button.canvas-region {
 }
 
 /* Keep the measured box independent of viewport scale. */
-.plan-rf-stage .canvas-node-card.plan-rf-node:not(.is-card-collapsed) {
+.plan-rf-stage .canvas-node-card.plan-rf-node {
   min-height: 44px;
   box-sizing: border-box;
   box-shadow: none;
-  justify-content: center;
+  justify-content: flex-start;
   border-color: var(--border);
 }
 .plan-rf-stage .canvas-node-card.plan-rf-node:hover {
@@ -11359,6 +11338,7 @@ button.canvas-region {
   color: var(--muted);
 }
 .canvas-state {
+  flex: none;
   margin-left: auto;
   text-align: center;
   width: 16px;
@@ -11416,8 +11396,26 @@ button.canvas-region {
   line-height: 20px;
   background: transparent;
 }
-.canvas-body-toggle {
-  position: relative;
+.plan-rf-stage {
+  overflow-anchor: none;
+}
+.plan-rf-node {
+  --toggle-space: 26px;
+}
+.plan-rf-node-inner-head > .canvas-secondary:last-child:not(:empty),
+.plan-rf-node-inner-head:has(> .canvas-secondary:last-child:empty) > .plan-node-head-row {
+  padding-right: var(--toggle-space);
+}
+.plan-rf-node-inner-head:has(> .canvas-secondary:not(:last-child)) {
+  padding-bottom: var(--toggle-space);
+}
+.plan-planner-square:has(.failure-actions, .canvas-region) {
+  padding-bottom: calc(8px + var(--toggle-space));
+}
+.plan-rf-node .canvas-body-toggle {
+  position: absolute;
+  bottom: 8px;
+  right: 12px;
   flex: none;
   background: transparent;
   color: var(--muted);
@@ -11438,13 +11436,9 @@ button.canvas-region {
   color: var(--accent);
   background: var(--surface-hover);
 }
-.plan-planner-square .canvas-body-toggle {
-  position: absolute;
-  bottom: 8px;
-  right: 12px;
-}
+
 .plan-planner-square:has(.canvas-body-toggle) .plan-planner-goal {
-  padding-right: 24px;
+  padding-right: var(--toggle-space);
 }
 .plan-planner-square .plan-planner-goal[data-expanded="true"] {
   white-space: pre-wrap;
@@ -11454,7 +11448,7 @@ button.canvas-region {
 }
 
 .plan-rf-node .plan-rf-node-inner-head {
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 .plan-rf-node .plan-node-head-main {
@@ -11491,7 +11485,7 @@ button.canvas-region {
   height: 10px;
 }
 
-.plan-rf-stage:has([data-density="compact"]) .plan-rf-node.canvas-node-card:not(.is-card-collapsed) {
+.plan-rf-stage:has([data-density="compact"]) .react-flow__node .plan-rf-node.canvas-node-card {
   background: transparent;
   border-color: transparent;
   outline: none;
@@ -11501,13 +11495,13 @@ button.canvas-region {
   transition: none;
 }
 .plan-rf-stage:has([data-density="compact"])
-  .plan-rf-node.canvas-node-card:not(.is-card-collapsed)
+  .plan-rf-node.canvas-node-card
   :is(.plan-node-head-row, .plan-planner-square-inner) {
   position: relative;
   z-index: 0;
 }
 .plan-rf-stage:has([data-density="compact"])
-  .plan-rf-node.canvas-node-card:not(.is-card-collapsed)
+  .plan-rf-node.canvas-node-card
   :is(.plan-node-head-row, .plan-planner-square-inner)::before {
   content: "";
   position: absolute;
@@ -11519,18 +11513,18 @@ button.canvas-region {
   pointer-events: none;
 }
 .plan-rf-stage:has([data-density="compact"])
-  .plan-rf-node.canvas-node-card:not(.is-card-collapsed):hover
+  .plan-rf-node.canvas-node-card:hover
   :is(.plan-node-head-row, .plan-planner-square-inner)::before {
   border-color: var(--border-strong);
 }
 .plan-rf-stage:has([data-density="compact"])
-  .plan-rf-node.canvas-node-card:not(.is-card-collapsed).draft
+  .plan-rf-node.canvas-node-card.draft
   :is(.plan-node-head-row, .plan-planner-square-inner)::before {
   background: var(--surface-draft, var(--surface-card, var(--surface)));
   border-style: dashed;
 }
 .plan-rf-stage:has([data-density="compact"])
-  .plan-rf-node.canvas-node-card:not(.is-card-collapsed):is(.selected, .is-multi-selected)
+  .plan-rf-node.canvas-node-card:is(.selected, .is-multi-selected)
   :is(.plan-node-head-row, .plan-planner-square-inner)::before {
   border-color: var(--accent);
   outline: 1px solid var(--accent);
@@ -11542,8 +11536,7 @@ button.canvas-region {
 .plan-rf-stage:has([data-density="compact"])
   .plan-node-head-main
   > :not(.canvas-kind, .canvas-state, .plan-rf-node-title),
-.plan-rf-stage:has([data-density="compact"]) .plan-node-head-right > :not(.canvas-state),
-.plan-rf-stage:has([data-density="compact"]) .plan-planner-square-inner .bb-collapse-btn {
+.plan-rf-stage:has([data-density="compact"]) .plan-node-head-right > :not(.canvas-state) {
   visibility: hidden;
 }
 
@@ -11570,13 +11563,13 @@ button.canvas-region {
   font-size: 12px;
   line-height: 17px;
 }
-.plan-rf-node[data-kind="work"]:not(.is-card-collapsed) .plan-rf-node-title {
+.plan-rf-node[data-kind="work"] .plan-rf-node-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   white-space: normal;
   overflow-wrap: anywhere;
-  text-wrap: balance;
+  text-wrap: wrap;
 }
 .work-identity {
   display: flex;
@@ -11601,6 +11594,11 @@ button.canvas-region {
 }
 .canvas-stage-line {
   align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.canvas-stage-line + .canvas-stage-line {
+  border-top: 1px solid var(--border);
+  padding-top: 5px;
 }
 .canvas-stage-step {
   align-items: baseline;
@@ -11619,18 +11617,19 @@ button.canvas-region {
 .canvas-stage-step [data-state="queued"] {
   color: var(--accent);
 }
-.canvas-stage-line .canvas-history {
-  padding: 0;
-  font-size: 10px;
+.canvas-stage-step > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.canvas-stage-step > small {
+  flex: none;
 }
 .plan-rf-stage:has([data-density="detail"]) .canvas-body-toggle {
   color: var(--accent);
 }
 
 @media (max-width: 680px), (pointer: coarse) {
-  .plan-rf-node .bb-collapse-btn {
-    margin: -5px -4px;
-  }
   .canvas-body-toggle::after {
     content: "";
     position: absolute;
@@ -11640,17 +11639,22 @@ button.canvas-region {
     left: 50%;
     transform: translate(-50%, -50%);
   }
-  .canvas-stage-line .canvas-history {
-    min-height: 36px;
+  .plan-rf-node {
+    --toggle-space: 40px;
   }
-  .canvas-body-toggle {
+  .plan-rf-node .canvas-body-toggle {
     width: 36px;
     height: 36px;
-    margin-block: -8px;
+    bottom: 1px;
   }
   .canvas-secondary .canvas-stage-toggle {
     min-width: 36px;
     min-height: 36px;
     margin-block: -8px;
   }
+}
+
+.react-flow__node-canvasGroup .canvas-group.compact:has(.group-complete):not(:has(.group-request)) header {
+  height: 100%;
+  box-sizing: border-box;
 }

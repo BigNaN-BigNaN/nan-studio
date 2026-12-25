@@ -65,8 +65,6 @@ it('[PLAN-A09] 只投影最新快照中的草稿和连线，丢弃移除卡片�
     cached.set(draft.id, {
       values: new Map([['body', { kind: 'body', goal: draft.id }]]),
       pending: new Map(),
-      history: new Set(),
-      toggleHistory: vi.fn(),
     });
     const snapshot: PlanCanvasSummary = {
       ...example,
@@ -107,12 +105,10 @@ it('[PLAN-B27] [PLAN-B09] 五百节点先确定五组折叠范围，未展开正
       ids.map((n, i) => [n, { collapsed: i % 3 === 1, bodyExpanded: i >= 50, stagesOpen: i >= 50 }]),
     ),
   });
-  expect(targets.map((t) => ('nodeId' in t ? t.nodeId : null))).toEqual(
-    ids.slice(0, 50).filter((_, i) => i % 3 !== 1),
-  );
+  expect(targets.map((t) => ('nodeId' in t ? t.nodeId : null))).toEqual(ids.slice(0, 50));
   expect(targets.every((t) => t.kind === 'card')).toBe(true);
 });
-it('[PLAN-B24] [PLAN-B27] 仅按可见卡片偏好加载正文和阶段，历史需单独展开', () => {
+it('[PLAN-B24] [PLAN-B27] 仅按可见卡片偏好加载正文和阶段，忽略旧历史偏好', () => {
   const [n] = nodes;
   if (!n) throw Error();
   const expanded = {
@@ -126,7 +122,7 @@ it('[PLAN-B24] [PLAN-B27] 仅按可见卡片偏好加载正文和阶段，历史
       ...expanded,
       workOverrides: { [n.id]: { ...expanded.workOverrides[n.id], collapsed: true } },
     }),
-  ).toEqual([]);
+  ).toEqual(visibleTargets(single, expanded));
 });
 it('[PLAN-B27] 折叠后淘汰最旧的闲置项，保留活动详情并限制超大正文', () => {
   const pool = new DetailPool();

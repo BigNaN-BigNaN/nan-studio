@@ -326,13 +326,7 @@ export const defaultCardSize = { width: 260, height: 68 } as const;
  * Default width and initial estimated height for each plan node kind,
  * aligned with the CSS card widths in styles.css.
  */
-export function estimatePlanNodeDefaultSize(
-  node: PlanNodeSizeInput,
-  opts?: {
-    readonly isCollapsed?: boolean;
-  },
-): CanvasSize {
-  if (opts?.isCollapsed) return { width: defaultCardSize.width, height: 46 };
+export function estimatePlanNodeDefaultSize(node: PlanNodeSizeInput): CanvasSize {
   return node.kind === 'root' || node.kind === 'land' || node.kind === 'wait'
     ? { width: defaultCardSize.width, height: 44 }
     : defaultCardSize;
@@ -349,14 +343,13 @@ export function canvasDensity(zoom: number) {
 export function resolvePlanNodeRectSize(
   node: PlanNodeSizeInput,
   opts?: {
-    readonly isCollapsed?: boolean;
     readonly overrideWidth?: number | undefined;
     readonly overrideHeight?: number | undefined;
     readonly measuredWidth?: number | undefined;
     readonly measuredHeight?: number | undefined;
   },
 ): CanvasSize {
-  const fallback = estimatePlanNodeDefaultSize(node, opts);
+  const fallback = estimatePlanNodeDefaultSize(node);
   const validMeasuredW =
     opts?.measuredWidth !== undefined && Number.isFinite(opts.measuredWidth) && opts.measuredWidth >= 120
       ? opts.measuredWidth
@@ -365,7 +358,6 @@ export function resolvePlanNodeRectSize(
     opts?.measuredHeight !== undefined && Number.isFinite(opts.measuredHeight) && opts.measuredHeight >= 32
       ? opts.measuredHeight
       : undefined;
-  if (opts?.isCollapsed) return fallback;
   return {
     width: opts?.overrideWidth ?? validMeasuredW ?? fallback.width,
     height: opts?.overrideHeight ?? validMeasuredH ?? fallback.height,

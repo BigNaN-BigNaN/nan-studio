@@ -102,7 +102,6 @@ export function useCanvasView(
   const requestRefresh = useRef<(() => void) | undefined>(undefined);
   const failedKeys = useRef(new Set<string>());
   const [regions, setRegions] = useState<Details>(new Map());
-  const [history, setHistory] = useState<ReadonlySet<string>>(new Set());
   const [full, setFull] = useState<PlanState>();
   const stale = useRef(0);
   const preparedView = useRef<string | null>(null);
@@ -120,7 +119,6 @@ export function useCanvasView(
     setView(undefined);
     failedKeys.current.clear();
     setRegions(new Map());
-    setHistory(new Set());
     setError(false);
     if (!id) return;
     let live = true;
@@ -225,15 +223,6 @@ export function useCanvasView(
     () => (summary && local ? JSON.stringify(visibleTargets(summary, local)) : ''),
     [summary, local],
   );
-  const toggleHistory = useCallback(
-    (k: string) =>
-      setHistory((prev) => {
-        const next = new Set(prev);
-        if (!next.delete(k)) next.add(k);
-        return next;
-      }),
-    [],
-  );
   useEffect(() => {
     if (!summary || !boot || boot.id !== id || view?.scopeKey !== scopeKey) return;
     const pool = boot.pool;
@@ -241,19 +230,6 @@ export function useCanvasView(
     const controller = new AbortController();
     const targets: CanvasDetailTarget[] = JSON.parse(demand);
     const keys = new Set<string>();
-    const open = new Set<string>();
-    for (const t of targets) {
-      if (t.kind !== 'stages') continue;
-      const data = pool.read(detailKey(summary, t));
-      if (data?.kind !== 'stages') continue;
-      for (const stage of data.stages) {
-        const k = JSON.stringify([t.nodeId, stage.id]);
-        if (!history.has(k)) continue;
-        open.add(k);
-        targets.push({ ...t, kind: 'history', stageId: stage.id });
-      }
-    }
-    if (open.size !== history.size) setHistory(open);
     const failures = new Set<string>();
     const cacheFailures = failedKeys.current;
     for (const target of targets) {
@@ -285,7 +261,7 @@ export function useCanvasView(
             },
           });
         else pending.set(area, { kind: 'loading' });
-        next.set(id, { values, pending, toggleHistory, history });
+        next.set(id, { values, pending });
       }
       pool.retain(keys);
       setRegions(next);
@@ -317,7 +293,7 @@ export function useCanvasView(
     if (missing.length) void load(missing);
     else setReady(pool);
     return () => controller.abort();
-  }, [client, id, summary, boot, scopeKey, demand, history, toggleHistory, view?.scopeKey]);
+  }, [client, id, summary, boot, scopeKey, demand, view?.scopeKey]);
   const projected = useMemo(
     () => (summary && summary.plan.id === id ? projectCanvasPlan(summary, regions, meta, locks) : null),
     [summary, regions, meta, id, locks],

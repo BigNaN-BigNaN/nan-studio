@@ -22,7 +22,7 @@ export function visibleTargets(summary: PlanCanvasSummary, state: PlanCanvasSide
   const targets: CanvasDetailTarget[] = [];
   for (const n of summary.cards) {
     const display = state.workOverrides[n.id];
-    if (display?.collapsed) continue;
+    // Legacy whole-card collapse flags must not suppress details on visible nodes.
     const base = { nodeId: n.id, detailVersion: n.detailVersion };
     targets.push({ ...base, kind: 'card' });
     if (display?.bodyExpanded) targets.push({ ...base, kind: 'body' });
@@ -52,8 +52,6 @@ export type Region = {
     string,
     { readonly kind: 'loading' } | { readonly kind: 'failed'; readonly retry: () => void }
   >;
-  readonly toggleHistory: (id: string) => void;
-  readonly history: ReadonlySet<string>;
 };
 
 export class DetailPool {
