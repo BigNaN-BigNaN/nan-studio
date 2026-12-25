@@ -3,7 +3,7 @@
   "id": "ns-feature-auto",
   "name": "NaN-Studio 全自动跨端开发流",
   "profile": "blueprint",
-  "description": "无人工卡点（适合跨核心+Web的大需求）：产品规划 → 架构契约 → 核心/Web 实现 → 并行代码审查与视觉验收 → 按 VERDICT 条件修复与复核 → pnpm check 硬门禁",
+  "description": "架构判定范围，按需串行或并行开发，按归属修复并复核，最终统一执行 pnpm check",
   "nodes": [
     {
       "id": "start",
@@ -18,7 +18,7 @@
         "kind": "agent",
         "agentRef": "ns-product",
         "prompt": {
-          "template": "请先对照受影响模块的 `docs/specs/NN-*.md` 现有 Case 表，按角色规范将以下需求收敛为最小闭环产品规格、受影响/新增 `Case ID` 清单与可客观验收的 AC-1..n（遇分歧直接按推荐默认值拍板，无人工确认环节）。\n\n## 原始需求\n{{work.goal}}"
+          "template": "请先对照受影响模块的 `docs/specs/NN-*.md` 现有 Case 表，按角色规范将以下需求收敛为最小闭环产品规格、受影响/新增 `Case ID` 清单与可客观验收的 AC-1..n（遇分歧直接按推荐默认值拍板，无人工确认环节）。\n\n## 原始需求\n{{work.goal}}\n保留需求约束、Case 与验收依据，合并重复内容，控制在 1200 字内。"
         }
       }
     },
@@ -26,40 +26,128 @@
       "id": "arch",
       "kind": "task",
       "name": "架构契约与分层落位",
-      "contextFrom": ["plan"],
+      "contextFrom": [
+        "plan"
+      ],
       "executor": {
         "kind": "agent",
         "agentRef": "ns-architect",
         "prompt": {
-          "template": "请执行**模式 A-1（新需求架构与契约设计）**，严禁修改任何业务源码。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}"
+          "template": "请执行**模式 A-1（新需求架构与契约设计）**，严禁修改任何业务源码。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n首行只写一个调度标记，正文不重复标记。仅核心用 [ROUTE:CORE_ONLY]，仅前端用 [ROUTE:WEB_ONLY]。仅当现有协议可用、无需等待对方产物、代码和规格文件写入完全互斥且能独立验证时用 [ROUTE:PARALLEL]。其余用 [ROUTE:SEQUENTIAL]。列出契约、双方文件归属（每份规格唯一负责人）、验证范围，限 1200 字。"
         }
       }
+    },
+    {
+      "id": "parallel",
+      "kind": "branch",
+      "name": "可独立并行开发？",
+      "condition": "!contains(nodes.arch.summary, '[ROUTE:CORE_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:WEB_ONLY]') && contains(nodes.arch.summary, '[ROUTE:PARALLEL]') && !contains(nodes.arch.summary, '[ROUTE:SEQUENTIAL]')"
+    },
+    {
+      "id": "dev_fork",
+      "kind": "fork",
+      "name": "并行开发"
+    },
+    {
+      "id": "parallel_core",
+      "kind": "task",
+      "name": "核心逻辑实现与单测（并行）",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "实现核心包或 CLI 并补齐单测。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。并行期间严格按文件归属写入，仅运行定向测试，不做全库格式化；发现依赖冲突立即报告阻塞。"
+        }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ]
+    },
+    {
+      "id": "parallel_web",
+      "kind": "task",
+      "name": "Web UI 实现与截图自检（并行）",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "实现 apps/web 并在沙箱自检目标页面和关键交互，完整视觉矩阵交给视觉验收。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。并行期间严格按文件归属写入，仅运行定向测试，不做全库格式化；发现依赖冲突立即报告阻塞。"
+        }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ]
+    },
+    {
+      "id": "dev_join",
+      "kind": "join",
+      "name": "等待双端开发完成"
+    },
+    {
+      "id": "web_only",
+      "kind": "branch",
+      "name": "仅前端？",
+      "condition": "!contains(nodes.arch.summary, '[ROUTE:CORE_ONLY]') && contains(nodes.arch.summary, '[ROUTE:WEB_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:PARALLEL]') && !contains(nodes.arch.summary, '[ROUTE:SEQUENTIAL]')"
     },
     {
       "id": "impl_core",
       "kind": "task",
       "name": "核心逻辑实现与单测",
-      "contextFrom": ["plan", "arch"],
       "executor": {
         "kind": "agent",
         "agentRef": "ns-core-dev",
         "prompt": {
-          "template": "请按产品规格与架构契约完成核心包/CLI 实现与单测（若无核心改动请直接回复「无核心改动，跳过」），涉及核心行为变化时同步更新对应 `docs/specs/NN-*.md` 的 Case 与账本，完成后运行 `pnpm test:affected` 与 `pnpm check:specs` 自检（全量 `pnpm check` 由末尾门禁统一执行）并输出精简交付报告。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约与改动清单\n{{inputs.arch.summary}}"
+          "template": "实现核心包或 CLI 并补齐单测。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。本端无改动则直接说明并跳过。"
         }
-      }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ]
+    },
+    {
+      "id": "core_only",
+      "kind": "branch",
+      "name": "仅核心？",
+      "condition": "contains(nodes.arch.summary, '[ROUTE:CORE_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:WEB_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:PARALLEL]') && !contains(nodes.arch.summary, '[ROUTE:SEQUENTIAL]')"
     },
     {
       "id": "impl_web",
       "kind": "task",
       "name": "Web UI 实现与截图自检",
-      "contextFrom": ["plan", "arch", "impl_core"],
       "executor": {
         "kind": "agent",
         "agentRef": "ns-web-dev",
         "prompt": {
-          "template": "请按产品规格、架构契约与核心实现完成 `apps/web` 展示层实现、同步更新涉及前端交互变化的 `docs/specs/NN-*.md` 并执行截图自检（若无前端改动请直接回复「无前端改动，跳过」；全量 `pnpm check` 由末尾门禁统一执行）。\n\n## 原始需求\n{{work.goal}}\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心实现报告\n{{inputs.impl_core.summary}}"
+          "template": "实现 apps/web 并在沙箱自检目标页面和关键交互，完整视觉矩阵交给视觉验收。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。本端无改动则直接说明并跳过。"
         }
-      }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ],
+      "contextFromOptional": [
+        "impl_core"
+      ]
+    },
+    {
+      "id": "core_review",
+      "kind": "task",
+      "name": "核心代码与契约审查",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "只读核查实际改动、AC、测试与规格。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。驳回时第二行按阻塞问题归属写 [FIX:CORE] 或 [FIX:WEB]，两端都有则两者都写。列出分级问题和依据，不引用旧裁决，限 1200 字。全量检查由末尾统一执行，本阶段只核验相关证据；未解决的并行冲突或缺失验收项必须驳回。"
+        }
+      },
+      "contextFrom": [
+        "plan",
+        "arch",
+        "impl_core"
+      ]
     },
     {
       "id": "review_fork",
@@ -70,27 +158,42 @@
       "id": "code_review",
       "kind": "task",
       "name": "代码与契约审查",
-      "contextFrom": ["plan", "arch", "impl_core", "impl_web"],
       "executor": {
         "kind": "agent",
         "agentRef": "ns-code-reviewer",
         "prompt": {
-          "template": "请对照 `git diff`、产品 AC、架构契约与 `docs/specs/NN-*.md` 同步情况执行只读代码审查（未同步更新 `docs/specs/` 或虚标 `✅ 已对齐` 一律驳回），严禁修改任何业务代码，输出问题清单 R-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## 架构契约\n{{inputs.arch.summary}}\n\n## 核心开发交付\n{{inputs.impl_core.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+          "template": "只读核查实际改动、AC、测试与规格。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。驳回时第二行按阻塞问题归属写 [FIX:CORE] 或 [FIX:WEB]，两端都有则两者都写。列出分级问题和依据，不引用旧裁决，限 1200 字。全量检查由末尾统一执行，本阶段只核验相关证据；未解决的并行冲突或缺失验收项必须驳回。"
         }
-      }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ],
+      "contextFromOptional": [
+        "impl_core",
+        "impl_web",
+        "parallel_core",
+        "parallel_web"
+      ]
     },
     {
       "id": "visual_qa",
       "kind": "task",
-      "name": "视觉验收审计",
-      "contextFrom": ["plan", "impl_web"],
+      "name": "完整视觉验收",
       "executor": {
         "kind": "agent",
         "agentRef": "ns-visual-qa",
         "prompt": {
-          "template": "请审查本次前端改动（无 `apps/web` 改动直接跳过并在末行输出 `VERDICT: APPROVE`），基于 `pnpm ux:browser start --sandbox`（结束务必 `stop`）或 `pnpm ux:shot` 真实截图逐条判定前端 AC 并输出问题清单 V-1..n 与末行 VERDICT。\n\n## 产品规格与 AC\n{{inputs.plan.summary}}\n\n## Web 开发交付\n{{inputs.impl_web.summary}}"
+          "template": "完整验收多视口、深浅主题及关键交互，复用当前版本有效截图，补验缺失项。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。列出分级问题与证据，不引用旧裁决，限 1200 字。"
         }
-      }
+      },
+      "contextFrom": [
+        "plan"
+      ],
+      "contextFromOptional": [
+        "impl_web",
+        "parallel_web"
+      ]
     },
     {
       "id": "review_join",
@@ -98,69 +201,129 @@
       "name": "汇总审查结论"
     },
     {
-      "id": "need_fix",
+      "id": "valid_review",
       "kind": "branch",
-      "name": "是否存在驳回项",
-      "condition": "contains(nodes.code_review.summary, 'VERDICT: REJECT') || contains(nodes.visual_qa.summary, 'VERDICT: REJECT')"
+      "name": "审查结论与归属完整？",
+      "condition": "((contains(nodes.core_review.summary, 'VERDICT: APPROVE') != contains(nodes.core_review.summary, 'VERDICT: REJECT')) || ((contains(nodes.code_review.summary, 'VERDICT: APPROVE') != contains(nodes.code_review.summary, 'VERDICT: REJECT')) && (contains(nodes.visual_qa.summary, 'VERDICT: APPROVE') != contains(nodes.visual_qa.summary, 'VERDICT: REJECT')))) && (!(contains(nodes.core_review.summary, 'VERDICT: REJECT') || contains(nodes.code_review.summary, 'VERDICT: REJECT')) || (contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:CORE]')) || (contains(nodes.core_review.summary, '[FIX:WEB]') || contains(nodes.code_review.summary, '[FIX:WEB]')))"
     },
     {
       "id": "need_fix_core",
       "kind": "branch",
-      "name": "是否需修复核心代码",
-      "condition": "contains(nodes.code_review.summary, 'VERDICT: REJECT')"
+      "name": "需核心修复？",
+      "condition": "(contains(nodes.core_review.summary, 'VERDICT: REJECT') || contains(nodes.code_review.summary, 'VERDICT: REJECT')) && (contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:CORE]'))"
     },
     {
       "id": "fix_core",
       "kind": "task",
-      "name": "核心审查问题修复",
-      "contextFrom": ["code_review"],
-      "session": {
-        "firstRun": {
-          "continueFrom": "impl_core"
-        }
-      },
+      "name": "核心问题修复",
       "executor": {
         "kind": "agent",
         "agentRef": "ns-core-dev",
         "prompt": {
-          "template": "请检查代码审查结论：若存在涉及核心包/CLI 的阻塞或高优问题，逐条修复并重跑 `pnpm test:affected`；若无核心问题，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}"
+          "template": "仅修复核心阻塞项。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。"
         }
-      }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ],
+      "contextFromOptional": [
+        "core_review",
+        "code_review",
+        "visual_qa"
+      ]
+    },
+    {
+      "id": "need_fix_web",
+      "kind": "branch",
+      "name": "需前端或视觉修复？",
+      "condition": "contains(nodes.visual_qa.summary, 'VERDICT: REJECT') || ((contains(nodes.core_review.summary, 'VERDICT: REJECT') || contains(nodes.code_review.summary, 'VERDICT: REJECT')) && (contains(nodes.core_review.summary, '[FIX:WEB]') || contains(nodes.code_review.summary, '[FIX:WEB]')))"
     },
     {
       "id": "fix_web",
       "kind": "task",
-      "name": "前端与视觉问题修复",
-      "contextFrom": ["code_review", "visual_qa"],
-      "session": {
-        "firstRun": {
-          "continueFrom": "impl_web"
-        }
-      },
+      "name": "前端与视觉修复",
       "executor": {
         "kind": "agent",
         "agentRef": "ns-web-dev",
         "prompt": {
-          "template": "请检查代码审查与视觉验收结论：若有涉及 `apps/web` 的代码缺陷或 P0/P1 视觉问题，逐条修复并用 `pnpm ux:shot` 看图自检；若无前端待修项，直接回复「无需修改」，不动代码。\n\n## 代码审查结论\n{{inputs.code_review.summary}}\n\n## 视觉验收结论\n{{inputs.visual_qa.summary}}"
+          "template": "仅修复前端阻塞项，沙箱验证受影响交互并截图。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。"
         }
-      }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ],
+      "contextFromOptional": [
+        "core_review",
+        "code_review",
+        "visual_qa",
+        "fix_core"
+      ]
     },
     {
-      "id": "need_visual_recheck",
+      "id": "fixed_core",
       "kind": "branch",
-      "name": "是否需视觉复核",
-      "condition": "contains(nodes.visual_qa.summary, 'VERDICT: REJECT')"
+      "name": "已修复核心？",
+      "condition": "exists(nodes.fix_core.output)"
     },
     {
       "id": "visual_recheck",
       "kind": "task",
       "name": "视觉修复复核",
-      "contextFrom": ["plan", "visual_qa", "fix_web"],
       "executor": {
         "kind": "agent",
         "agentRef": "ns-visual-qa",
         "prompt": {
-          "template": "请执行视觉修复后复核：重新核验新截图，逐条核销上一轮提出的 V-1..n 并检查有无回归，末行输出 VERDICT。\n\n## 产品 AC\n{{inputs.plan.summary}}\n\n## 上一轮视觉清单\n{{inputs.visual_qa.summary}}\n\n## Web 修复汇报\n{{inputs.fix_web.summary}}"
+          "template": "逐项复核修复。完整验收多视口、深浅主题及关键交互，复用当前版本有效截图，补验缺失项。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。列出分级问题与证据，不引用旧裁决，限 1200 字。"
+        }
+      },
+      "contextFrom": [
+        "plan",
+        "fix_web"
+      ],
+      "contextFromOptional": [
+        "visual_qa"
+      ]
+    },
+    {
+      "id": "code_recheck",
+      "kind": "task",
+      "name": "修复后代码复核",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "逐项复核修复与回归。只读核查实际改动、AC、测试与规格。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。驳回时第二行按阻塞问题归属写 [FIX:CORE] 或 [FIX:WEB]，两端都有则两者都写。列出分级问题和依据，不引用旧裁决，限 1200 字。全量检查由末尾统一执行，本阶段只核验相关证据；未解决的并行冲突或缺失验收项必须驳回。"
+        }
+      },
+      "contextFrom": [
+        "plan",
+        "arch"
+      ],
+      "contextFromOptional": [
+        "core_review",
+        "code_review",
+        "visual_qa",
+        "fix_core",
+        "fix_web"
+      ]
+    },
+    {
+      "id": "accepted",
+      "kind": "branch",
+      "name": "复核全部通过？",
+      "condition": "contains(nodes.code_recheck.summary, 'VERDICT: APPROVE') && !contains(nodes.code_recheck.summary, 'VERDICT: REJECT') && (!exists(nodes.fix_web.output) || (contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE') && !contains(nodes.visual_recheck.summary, 'VERDICT: REJECT')))"
+    },
+    {
+      "id": "blocked",
+      "kind": "task",
+      "name": "审查信息不完整或复核未通过，停止交付",
+      "executor": {
+        "kind": "sys_op",
+        "op": "proc.shellExec",
+        "args": {
+          "command": "node -e \"throw Error('Review incomplete or rejected')\""
         }
       }
     },
@@ -184,25 +347,42 @@
     }
   ],
   "edges": [
-    { "from": "start", "to": "plan" },
-    { "from": "plan", "to": "arch" },
-    { "from": "arch", "to": "impl_core" },
-    { "from": "impl_core", "to": "impl_web" },
-    { "from": "impl_web", "to": "review_fork" },
-    { "from": "review_fork", "to": "code_review" },
-    { "from": "review_fork", "to": "visual_qa" },
-    { "from": "code_review", "to": "review_join" },
-    { "from": "visual_qa", "to": "review_join" },
-    { "from": "review_join", "to": "need_fix" },
-    { "from": "need_fix", "to": "gate_check", "exit": "false" },
-    { "from": "need_fix", "to": "need_fix_core", "exit": "true" },
-    { "from": "need_fix_core", "to": "fix_core", "exit": "true" },
-    { "from": "need_fix_core", "to": "fix_web", "exit": "false" },
-    { "from": "fix_core", "to": "fix_web" },
-    { "from": "fix_web", "to": "need_visual_recheck" },
-    { "from": "need_visual_recheck", "to": "visual_recheck", "exit": "true" },
-    { "from": "need_visual_recheck", "to": "gate_check", "exit": "false" },
-    { "from": "visual_recheck", "to": "gate_check" },
-    { "from": "gate_check", "to": "end" }
+    {"from": "start", "to": "plan"},
+    {"from": "plan", "to": "arch"},
+    {"from": "arch", "to": "parallel"},
+    {"from": "parallel", "to": "dev_fork", "exit": "true"},
+    {"from": "parallel", "to": "web_only", "exit": "false"},
+    {"from": "dev_fork", "to": "parallel_core"},
+    {"from": "parallel_core", "to": "dev_join"},
+    {"from": "dev_fork", "to": "parallel_web"},
+    {"from": "parallel_web", "to": "dev_join"},
+    {"from": "dev_join", "to": "review_fork"},
+    {"from": "web_only", "to": "impl_web", "exit": "true"},
+    {"from": "web_only", "to": "impl_core", "exit": "false"},
+    {"from": "impl_core", "to": "core_only"},
+    {"from": "core_only", "to": "core_review", "exit": "true"},
+    {"from": "core_only", "to": "impl_web", "exit": "false"},
+    {"from": "impl_web", "to": "review_fork"},
+    {"from": "core_review", "to": "valid_review"},
+    {"from": "review_fork", "to": "code_review"},
+    {"from": "code_review", "to": "review_join"},
+    {"from": "review_join", "to": "valid_review"},
+    {"from": "review_fork", "to": "visual_qa"},
+    {"from": "visual_qa", "to": "review_join"},
+    {"from": "valid_review", "to": "need_fix_core", "exit": "true"},
+    {"from": "valid_review", "to": "blocked", "exit": "false"},
+    {"from": "need_fix_core", "to": "fix_core", "exit": "true"},
+    {"from": "need_fix_core", "to": "need_fix_web", "exit": "false"},
+    {"from": "fix_core", "to": "need_fix_web"},
+    {"from": "need_fix_web", "to": "fix_web", "exit": "true"},
+    {"from": "need_fix_web", "to": "fixed_core", "exit": "false"},
+    {"from": "fixed_core", "to": "code_recheck", "exit": "true"},
+    {"from": "fixed_core", "to": "gate_check", "exit": "false"},
+    {"from": "fix_web", "to": "visual_recheck"},
+    {"from": "visual_recheck", "to": "code_recheck"},
+    {"from": "code_recheck", "to": "accepted"},
+    {"from": "accepted", "to": "gate_check", "exit": "true"},
+    {"from": "accepted", "to": "blocked", "exit": "false"},
+    {"from": "gate_check", "to": "end"}
   ]
 }
