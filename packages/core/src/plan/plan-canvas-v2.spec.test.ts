@@ -621,6 +621,228 @@ describe('planDecider Canvas v2 interactions', () => {
     ]);
   });
 
+  function wiringFixture() {
+    const ctx = makeCtx();
+    let state = createBasePlan(ctx);
+    for (const title of ['A', 'B', 'C']) {
+      state = step(
+        state,
+        {
+          source: 'command',
+          command: {
+            type: 'plan.branch_add',
+            planId: state.id,
+            kind: 'run',
+            title,
+            draft: true,
+            detached: true,
+          },
+        },
+        ctx,
+      ).state;
+    }
+    const [a, b, c] = state.nodes.filter((n) => n.kind === 'run').map((n) => n.id);
+    const add = {
+      source: 'command',
+      command: { type: 'plan.edge_add', planId: state.id, fromNodeId: a!, toNodeId: c! },
+    } as const;
+    const edge = { id: asPlanEdgeId('existing'), from: b!, to: c!, kind: 'branch', draft: false } as const;
+    const remove = {
+      source: 'command',
+      command: { type: 'plan.edge_remove', planId: state.id, edgeId: edge.id },
+    } as const;
+    return { ctx, state: { ...state, edges: [edge] }, add, remove, edge };
+  }
+
+  it.each([
+    'draft',
+    'pending',
+    'failed',
+    'cancelled',
+    'running',
+    'completed',
+    'waiting',
+    'awaiting_approval',
+    'archived',
+    'superseded',
+  ] as const)('[PLAN-C12] guards both incoming edits for %s independently of the source', (status) => {
+    const { ctx, state, add, remove, edge } = wiringFixture();
+    const before: PlanState = {
+      ...state,
+      nodes: state.nodes.map((n) =>
+        n.id === edge.to
+          ? { ...n, status, draft: status === 'draft' }
+          : { ...n, status: 'completed', draft: false },
+      ),
+    };
+    for (const input of [add, remove]) {
+      if (!['draft', 'pending', 'failed', 'cancelled'].includes(status)) {
+        expect(planDecider.decide(before, input, ctx)).toMatchObject({
+          ok: false,
+          error: { code: 'INVALID_STATE_TRANSITION' },
+        });
+        continue;
+      }
+      const result = step(before, input, ctx);
+      expect(result.effects).toEqual([]);
+      expect(result.state.nodes.find((n) => n.id === edge.to)).toMatchObject({
+        status: status === 'pending' ? 'draft' : status,
+        draft: status === 'draft' || status === 'pending',
+      });
+      expect(result.state.nodes.filter((n) => n.id !== edge.to)).toEqual(
+        before.nodes.filter((n) => n.id !== edge.to),
+      );
+      expect(result.state.edges.map((e) => e.from)).toEqual(
+        input === add ? [edge.from, add.command.fromNodeId] : [],
+      );
+      expect(step(result.state, input, ctx).events).toEqual([]);
+      if (status === 'pending') {
+        const legacy = planDecider.evolve(before, result.events[0]!);
+        expect(legacy.nodes.find((n) => n.id === edge.to)?.status).toBe('pending');
+        expect(planDecider.evolve(legacy, result.events[1]!)).toEqual(result.state);
+      }
+    }
+  });
+
+  it('[PLAN-C12] preserves confirmation on duplicate input and protects root and downstream nodes', () => {
+    const { ctx, state, add, edge } = wiringFixture();
+    const root: PlanNode = {
+      id: asPlanNodeId('legacy_root'),
+      title: 'Root',
+      kind: 'root',
+      status: 'draft',
+      draft: true,
+    };
+    const pending: PlanState = {
+      ...state,
+      nodes: [
+        root,
+        ...state.nodes.map((n) =>
+          n.kind === 'run' ? { ...n, draft: false, status: 'pending' as const } : n,
+        ),
+      ],
+      edges: [edge, { ...edge, id: asPlanEdgeId('downstream'), from: edge.to, to: add.command.fromNodeId }],
+    };
+    const connect = (toNodeId: PlanNode['id']) => ({
+      ...add,
+      command: { ...add.command, fromNodeId: edge.from, toNodeId, kind: 'input' as const },
+    });
+    expect(step(pending, connect(edge.to), ctx).events).toEqual([]);
+    expect(
+      step(pending, { ...connect(edge.to), command: { ...connect(edge.to).command, kind: 'branch' } }, ctx)
+        .events,
+    ).toEqual([]);
+    const patch = {
+      source: 'command',
+      command: { type: 'plan.branch_patch', planId: state.id, planNodeId: edge.to, parentNodeId: edge.from },
+    } as const;
+    expect(step(pending, patch, ctx).events).toEqual([]);
+    const renamed = step(pending, { ...patch, command: { ...patch.command, title: 'Changed' } }, ctx).state;
+    expect(renamed.edges).toEqual(pending.edges);
+    expect(renamed.nodes.find((n) => n.id === edge.to)).toMatchObject({
+      title: 'Changed',
+      status: 'pending',
+    });
+    expect(planDecider.decide(pending, connect(root.id), ctx).ok).toBe(false);
+    const detached = step(
+      pending,
+      { source: 'command', command: { type: 'plan.edge_remove', planId: state.id, edgeId: edge.id } },
+      ctx,
+    );
+    expect(detached.state.edges).toEqual(pending.edges.slice(1));
+    expect(detached.state.nodes.find((n) => n.id === add.command.fromNodeId)?.status).toBe('pending');
+  });
+
+  it.each(['running', 'completed', 'waiting', 'awaiting_approval', 'archived', 'superseded'] as const)(
+    '[PLAN-C12] rejects reparenting a %s target',
+    (status) => {
+      const { ctx, state, edge, add } = wiringFixture();
+      const locked: PlanState = {
+        ...state,
+        nodes: state.nodes.map((n) => (n.id === edge.to ? { ...n, status, draft: false } : n)),
+      };
+      const patch = {
+        source: 'command',
+        command: {
+          type: 'plan.branch_patch',
+          planId: state.id,
+          planNodeId: edge.to,
+          parentNodeId: add.command.fromNodeId,
+        },
+      } as const;
+      expect(planDecider.decide(locked, patch, ctx)).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_STATE_TRANSITION' },
+      });
+    },
+  );
+
+  it('[PLAN-C12] keeps join dependencies and edge identities in sync without dispatch', () => {
+    const { ctx, state, add, edge } = wiringFixture();
+    const joined = step(
+      state,
+      {
+        source: 'command',
+        command: { type: 'plan.join_add', planId: state.id, title: 'J', dependsOn: [edge.from] },
+      },
+      ctx,
+    ).state;
+    const join = joined.nodes.find((n) => n.kind === 'join')!;
+    const original = joined.edges.find((e) => e.to === join.id)!;
+    const connect = { ...add, command: { ...add.command, toNodeId: join.id } };
+    const result = step(joined, connect, ctx);
+    expect(result.effects).toEqual([]);
+    expect(result.state.nodes.find((n) => n.id === join.id)).toMatchObject({
+      status: 'draft',
+      dependsOn: [edge.from, add.command.fromNodeId],
+    });
+    expect(result.state.edges).toContainEqual({ ...original, draft: true });
+    const remove = {
+      source: 'command',
+      command: { type: 'plan.edge_remove', planId: state.id, edgeId: original.id },
+    } as const;
+    const detached = step(joined, remove, ctx);
+    expect(detached.effects).toEqual([]);
+    expect(detached.state.nodes.find((n) => n.id === join.id)).toMatchObject({
+      status: 'draft',
+      dependsOn: [],
+    });
+    expect(detached.state.edges).toEqual(state.edges);
+    const clear = {
+      source: 'command',
+      command: { type: 'plan.join_patch', planId: state.id, planNodeId: join.id, dependsOn: [] },
+    } as const;
+    const cleared = step(joined, clear, ctx);
+    expect(cleared.effects).toEqual([]);
+    expect(cleared.state.edges).toEqual(detached.state.edges);
+    expect(cleared.state.nodes).toEqual(detached.state.nodes);
+    expect(step(detached.state, clear, ctx).state.nodes).toEqual(detached.state.nodes);
+    const running: PlanState = {
+      ...joined,
+      nodes: joined.nodes.map((n) => (n.id === join.id ? { ...n, status: 'running' } : n)),
+    };
+    expect(planDecider.decide(running, connect, ctx).ok).toBe(false);
+    expect(planDecider.decide(running, remove, ctx).ok).toBe(false);
+    expect(planDecider.decide(running, clear, ctx).ok).toBe(false);
+    const patch = {
+      source: 'command',
+      command: {
+        type: 'plan.join_patch',
+        planId: state.id,
+        planNodeId: join.id,
+        dependsOn: [edge.from, add.command.fromNodeId],
+      },
+    } as const;
+    expect(planDecider.decide(running, patch, ctx).ok).toBe(false);
+    const downstream = step(joined, { ...add, command: { ...add.command, fromNodeId: join.id } }, ctx).state;
+    expect(
+      planDecider.decide(downstream, { ...patch, command: { ...patch.command, dependsOn: [edge.to] } }, ctx),
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_STATE_TRANSITION' },
+    });
+  });
+
   it('[PLAN-C04] allows multi-parent pin connections via plan.edge_add, rejects self-loops/cycles, and removes edges', () => {
     const ctx = makeCtx();
     let s = createBasePlan(ctx);

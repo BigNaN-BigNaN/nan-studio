@@ -146,6 +146,7 @@ import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } 
 import { FailureActions, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
 import { CardCollapseButton, type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
+import { incomingEdgeReason, NODE_STATUS_LABELS } from './planEdgeMenu.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
 import { applyCanvasDrag, SidecarSaveQueue, sidecarEdit } from './sidecarSaveQueue.js';
 import {
@@ -299,18 +300,22 @@ const NODE_KIND_LABELS: Readonly<Record<PlanNode['kind'], string>> = {
   land: '合入主线',
 };
 
-const NODE_STATUS_LABELS: Readonly<Record<string, string>> = {
-  draft: '草稿',
-  pending: '待启动',
-  waiting: '等待投喂',
-  running: '执行中',
-  awaiting_approval: '待拍板',
-  completed: '已完成',
-  failed: '失败',
-  cancelled: '已取消',
-  archived: '已归档',
-  superseded: '已替代',
-};
+function PlanInputHandle({ node }: { readonly node: CanvasNode }) {
+  const reason = incomingEdgeReason(node);
+  return (
+    <Handle
+      type="target"
+      position={Position.Left}
+      id="in"
+      className="plan-rf-handle"
+      isConnectable={!reason}
+      isConnectableStart={!reason}
+      isConnectableEnd={!reason}
+      aria-disabled={!!reason}
+      title={reason}
+    />
+  );
+}
 
 let planElkInstance: ElkLike | null = null;
 function getPlanElk(): ElkLike {
@@ -684,7 +689,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         data-draft={node.draft ? 'true' : 'false'}
         title={plannerTitle}
       >
-        <Handle type="target" position={Position.Left} id="in" className="plan-rf-handle" />
+        <PlanInputHandle node={node} />
         <div className="plan-planner-square-inner">
           {collapseButton}
           <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
@@ -783,9 +788,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           ✓
         </div>
       )}
-      {node.kind !== 'root' && (
-        <Handle type="target" position={Position.Left} id="in" className="plan-rf-handle" />
-      )}
+      {node.kind !== 'root' && <PlanInputHandle node={node} />}
 
       <div className="plan-rf-node-inner-head">
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
@@ -1297,6 +1300,8 @@ function PlanOrthogonalEdge({
   return (
     <>
       <g
+        data-cm-type={edgeKind ? 'plan-edge' : undefined}
+        data-cm-id={id}
         data-affected={isAffected}
         data-edge-kind={data?.renderEdge?.id.startsWith('origin-') ? 'origin' : (edgeKind ?? 'subflow')}
         className={edgeGroupClass || undefined}

@@ -34,6 +34,7 @@ export type ContextTargetInfo =
   | { readonly kind: 'asset'; readonly key: string }
   | { readonly kind: 'nav-tab'; readonly viewId: string }
   | { readonly kind: 'plan-pane' }
+  | { readonly kind: 'plan-edge'; readonly edgeId: string }
   | { readonly kind: 'plan-node'; readonly nodeId: string }
   | {
       readonly kind: 'plan-subnode';
@@ -191,6 +192,7 @@ export function resolveContextTarget(el: ContextTargetElement | null): ContextTa
     const annotationId = marker.getAttribute('data-annotation-id') ?? cmId;
     if (annotationId) return { kind: 'bb-annotation', annotationId };
   }
+  if (cmType === 'plan-edge' && cmId) return { kind: 'plan-edge', edgeId: cmId };
   if (cmType === 'plan-pane') return { kind: 'plan-pane' };
   if (cmType === 'flow-node') {
     const nodeId = marker.getAttribute('data-cm-node-id') ?? cmId;

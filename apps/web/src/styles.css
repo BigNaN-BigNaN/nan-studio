@@ -5646,6 +5646,13 @@ body.is-resizing-col {
   box-shadow: 0 0 0 2px var(--accent-dim, rgba(88, 166, 255, 0.25));
 }
 
+.plan-rf-node .plan-rf-handle.target[aria-disabled="true"] {
+  background: var(--border-strong);
+  box-shadow: none;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .lf-rf-handle.lf-handle-reject {
   background: var(--danger);
   opacity: 0.85;

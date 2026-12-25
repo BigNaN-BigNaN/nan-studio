@@ -243,6 +243,14 @@ function createMockElement(init: MockElementInit): ContextTargetElement {
 }
 
 describe('resolveContextTarget (canvas targets)', () => {
+  it('[PLAN-C13] 右键依赖路径优先命中连线', () => {
+    const edge = createMockElement({ attrs: { 'data-cm-type': 'plan-edge', 'data-cm-id': 'edge-1' } });
+    expect(resolveContextTarget(createMockElement({ parent: edge }))).toEqual({
+      kind: 'plan-edge',
+      edgeId: 'edge-1',
+    });
+  });
+
   it('resolves global when element is null or has no marker', () => {
     expect(resolveContextTarget(null)).toEqual({ kind: 'global' });
     expect(resolveContextTarget(createMockElement({}))).toEqual({ kind: 'global' });

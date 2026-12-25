@@ -1886,6 +1886,116 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
   }
 }, 30000);
 
+it('[PLAN-C13] 受限目标禁止吸附和断线，草稿支持单条断开再连接', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const srv = sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6500);
+  const planId = asPlanId('incoming-edges');
+  async function readPlan() {
+    const result = await client.getPlan(planId);
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  }
+  try {
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: '检查连线',
+      goal: '检查连线',
+    });
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      draft: true,
+      title: '上游',
+      goal: '检查',
+    });
+    const parentNodeId = (await readPlan()).nodes[0]?.id;
+    if (!parentNodeId) throw new Error('缺少上游');
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeId,
+      kind: 'wait',
+      draft: false,
+      title: '等待',
+      waitReason: '等待输入',
+      blocks: [],
+    });
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeId,
+      kind: 'work',
+      draft: true,
+      title: '下游',
+      goal: '复核',
+    });
+    const { edges } = await readPlan();
+    const locked = edges.find((edge) => edge.kind === 'wait');
+    const editable = edges.find((edge) => edge.kind === 'branch');
+    if (!locked || !editable) throw new Error('缺少待测依赖');
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const card = (id: string) => page.getByTestId(`plan-node-${id}`);
+    const path = (id: string) => page.locator(`[data-cm-id="${id}"] .react-flow__edge-interaction`);
+    const menu = page.getByTestId('cm-item-plan-edge-remove');
+    const input = card(locked.to).locator('.target');
+    await input.waitFor();
+    expect(await input.getAttribute('aria-disabled')).toBe('true');
+    expect(await input.evaluate((el) => el.classList.contains('connectable'))).toBe(false);
+    await path(locked.id).click({ button: 'right' });
+    await menu.waitFor();
+    expect(await menu.isDisabled()).toBe(true);
+    expect(await menu.innerText()).toContain('等待');
+    await page.keyboard.press('Escape');
+    await path(editable.id).click({ button: 'right' });
+    await menu.click();
+    await path(editable.id).waitFor({ state: 'detached' });
+    expect((await readPlan()).edges.map((edge) => edge.id)).toEqual([locked.id]);
+    const openParentEditor = async () => {
+      await card(editable.to).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: '编辑草稿' }).click();
+      await page.locator('.draft-advanced summary').click();
+    };
+    await openParentEditor();
+    const parent = page.getByTestId('drawer-draft-parent-select');
+    expect(await parent.inputValue()).toBe('');
+    expect(await parent.locator('option:checked').innerText()).toBe('无父节点');
+    await parent.selectOption(parentNodeId);
+    const save = page.getByRole('button', { name: '保存草稿', exact: true });
+    await save.click();
+    await expect.poll(async () => (await readPlan()).edges.length).toBe(2);
+    await page.keyboard.press('Escape');
+    const replaced = (await readPlan()).edges.find((edge) => edge.to === editable.to);
+    if (!replaced) throw new Error('换父后缺少依赖');
+    await path(replaced.id).click({ button: 'right' });
+    await menu.click();
+    await path(replaced.id).waitFor({ state: 'detached' });
+    await openParentEditor();
+    expect(await parent.inputValue()).toBe('');
+    await page.getByTestId('drawer-draft-title-input').fill('仅修改标题');
+    await save.click();
+    await expect
+      .poll(async () => (await readPlan()).nodes.find((node) => node.id === editable.to)?.title)
+      .toBe('仅修改标题');
+    expect((await readPlan()).edges.map((edge) => edge.id)).toEqual([locked.id]);
+    await page.keyboard.press('Escape');
+    await card(parentNodeId).locator('.source').dragTo(card(editable.to).locator('.target'), { steps: 18 });
+    await expect.poll(async () => (await readPlan()).edges.map((edge) => edge.to)).toContain(editable.to);
+  } finally {
+    await page.close();
+    client.dispose();
+    await srv.kill();
+  }
+}, 30000);
+
 it('[PLAN-P11] [PLAN-P12] previews an unstarted join and leaves a failed parent intact on cancel', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);

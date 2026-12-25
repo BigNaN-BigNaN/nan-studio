@@ -27,6 +27,7 @@ import {
   asPlanNodeId,
   asWorkId,
   canBeSelectedJoinDependency,
+  canEditPlanIncomingEdges,
   getEffectiveWorkspaceResourceLocks,
   getWorkspaceDisplayName,
   isWorkspaceResourceLocksEnabled,
@@ -90,6 +91,7 @@ import {
 } from '../components/canvas/NodeRecovery.js';
 import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
+import { planEdgeMenu } from '../components/canvas/planEdgeMenu.js';
 import { useCanvasView } from '../components/canvas/useCanvasView.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../components/common/attachmentKeys.js';
@@ -1007,14 +1009,16 @@ export function RuntimeCanvasShell() {
 
   const getParentNodeIdOf = useCallback(
     (nodeId: string): string => {
-      if (!activePlan) return '';
-      const edge = activePlan.edges.find(
-        (e) => e.to === nodeId && (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land'),
+      const edges = canvas.full?.edges ?? activePlan?.edges;
+      return (
+        edges?.find(
+          (e) =>
+            e.to === nodeId &&
+            (e.kind === 'branch' || e.kind === 'wait' || e.kind === 'land' || e.kind === 'sys'),
+        )?.from ?? ''
       );
-      if (edge) return edge.from;
-      return activePlan.nodes.find((n) => n.kind === 'root')?.id ?? '';
     },
-    [activePlan],
+    [activePlan?.edges, canvas.full?.edges],
   );
 
   const [repairBusy, setRepairBusy] = useState(false);
@@ -1057,7 +1061,9 @@ export function RuntimeCanvasShell() {
       const nextExecMode = draftExecModeEdits[selectedPlanNode.id];
       const nextGate = draftGateEdits[selectedPlanNode.id];
       const curParent = getParentNodeIdOf(selectedPlanNode.id);
-      const nextParent = draftParentEdits[selectedPlanNode.id];
+      const nextParent = canEditPlanIncomingEdges(selectedPlanNode)
+        ? draftParentEdits[selectedPlanNode.id]
+        : undefined;
       const nextLandTarget = draftLandTargetEdits[selectedPlanNode.id];
       const nextLandStyle = draftLandStyleEdits[selectedPlanNode.id];
       const nextLandRelease = draftLandReleaseEdits[selectedPlanNode.id];
@@ -1089,6 +1095,13 @@ export function RuntimeCanvasShell() {
           ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
         });
         if (!saved) return false;
+        if (nextParent) {
+          setDraftParentEdits((edits) => {
+            const next = { ...edits };
+            delete next[selectedPlanNode.id];
+            return next;
+          });
+        }
         if (!confirm) return true;
       }
       return await confirmDrafts([selectedPlanNode.id]);
@@ -1425,41 +1438,22 @@ export function RuntimeCanvasShell() {
     async (fromId: PlanNodeId, toId: PlanNodeId) => {
       if (!activePlan) return;
       const targetNode = activePlan.nodes.find((n) => n.id === toId);
-      if (!targetNode) return;
-      if (targetNode.kind === 'join') {
-        const result = await client.getPlan(activePlan.id);
-        if (!result.ok) {
-          setCanvasOpError({ message: result.error.message });
-          return;
-        }
-        const target = result.value.nodes.find((n) => n.id === toId);
-        if (target?.kind !== 'join') return;
-        const nextDeps = target.dependsOn?.includes(fromId)
-          ? target.dependsOn
-          : [...target.dependsOn, fromId];
-        await runPlanCommand({
-          type: 'plan.join_patch',
-          planId: activePlan.id,
-          planNodeId: targetNode.id,
-          dependsOn: nextDeps,
-        });
-      } else {
-        await runPlanCommand({
-          type: 'plan.edge_add',
-          planId: activePlan.id,
-          fromNodeId: fromId,
-          toNodeId: toId,
-          kind:
-            targetNode.kind === 'branch_fork' ||
-            targetNode.kind === 'branch_merge' ||
-            targetNode.kind === 'lock_acquire' ||
-            targetNode.kind === 'lock_release'
-              ? 'sys'
-              : 'input',
-        });
-      }
+      if (!targetNode || !canEditPlanIncomingEdges(targetNode)) return;
+      await runPlanCommand({
+        type: 'plan.edge_add',
+        planId: activePlan.id,
+        fromNodeId: fromId,
+        toNodeId: toId,
+        kind:
+          targetNode.kind === 'branch_fork' ||
+          targetNode.kind === 'branch_merge' ||
+          targetNode.kind === 'lock_acquire' ||
+          targetNode.kind === 'lock_release'
+            ? 'sys'
+            : 'input',
+      });
     },
-    [activePlan, runPlanCommand, client],
+    [activePlan, runPlanCommand],
   );
 
   const openQuickCreateTab = useCallback(
@@ -2196,6 +2190,11 @@ export function RuntimeCanvasShell() {
           onSelect: () => setMaterialAction({ mode: 'text', initialText: req.selectedText }),
         },
       ];
+    }
+    if (req.target.kind === 'plan-edge') {
+      return planEdgeMenu(canvas.projected ?? activePlan, req.target.edgeId, async (edgeId) => {
+        await runPlanCommand({ type: 'plan.edge_remove', planId: activePlan.id, edgeId });
+      });
     }
     if (req.target.kind === 'plan-pane') {
       const cx = req.clientX ?? window.innerWidth * 0.42;
@@ -3875,6 +3874,7 @@ export function RuntimeCanvasShell() {
                                   <span className="muted">上游节点</span>
                                   <select
                                     data-testid="drawer-draft-parent-select"
+                                    disabled={savingDraft || !canEditPlanIncomingEdges(selectedPlanNode)}
                                     value={
                                       draftParentEdits[selectedPlanNode.id] ??
                                       getParentNodeIdOf(selectedPlanNode.id)
@@ -3886,6 +3886,9 @@ export function RuntimeCanvasShell() {
                                       }))
                                     }
                                   >
+                                    <option value="" disabled>
+                                      无父节点
+                                    </option>
                                     {activePlan.nodes
                                       .filter((n) => n.id !== selectedPlanNode.id && n.status !== 'archived')
                                       .map((n) => (
@@ -3955,6 +3958,7 @@ export function RuntimeCanvasShell() {
                                 <input
                                   type="checkbox"
                                   checked={checked}
+                                  disabled={!canEditPlanIncomingEdges(selectedPlanNode)}
                                   onChange={(e) =>
                                     setJoinDepsEdit((prev) =>
                                       e.target.checked ? [...prev, n.id] : prev.filter((id) => id !== n.id),
@@ -3994,7 +3998,7 @@ export function RuntimeCanvasShell() {
                               planId: activePlan.id,
                               planNodeId: selectedPlanNode.id,
                               title: joinTitleEdit,
-                              dependsOn: joinDepsEdit,
+                              ...(canEditPlanIncomingEdges(selectedPlanNode) && { dependsOn: joinDepsEdit }),
                             })
                           }
                         >

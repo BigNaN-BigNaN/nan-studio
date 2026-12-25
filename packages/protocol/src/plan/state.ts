@@ -55,6 +55,16 @@ export type PlanNodeStatus =
   | 'archived'
   | 'superseded';
 
+export function canEditPlanIncomingEdges(node: Pick<PlanNode, 'kind' | 'status'>): boolean {
+  return (
+    node.kind !== 'root' &&
+    (node.status === 'draft' ||
+      node.status === 'pending' ||
+      node.status === 'failed' ||
+      node.status === 'cancelled')
+  );
+}
+
 export type PlanNodeProposal =
   | { readonly kind: 'remove'; readonly reason?: string; readonly proposedAtMs: number }
   | {

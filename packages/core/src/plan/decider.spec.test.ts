@@ -1950,7 +1950,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(s.nodes.find((n) => n.id === workC.id)?.status).toBe('running');
   });
 
-  it('blocks auto-mode planner chained branches until parent completes and unblocks on reparent to ready parent', () => {
+  it('[PLAN-C12] requires confirmation after reparenting a pending work to a ready parent', () => {
     const ctx = makeCtx();
     let s = step(
       planDecider.initial,
@@ -2006,7 +2006,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(planEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId)).toEqual([b1.id]);
     expect(b2.status).toBe('pending');
 
-    // Reparenting pending b2 to root immediately unblocks and spawns b2
+    // A ready parent does not authorize execution after a manual edit.
     const reparentRes = planDecider.decide(
       s,
       {
@@ -2027,8 +2027,22 @@ describe('planDecider topological tree & latches (T0)', () => {
       s = planDecider.evolve(s, ev);
       reparentEffects.push(...planDecider.react(s, ev));
     }
-    expect(reparentEffects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId)).toEqual([b2.id]);
-    expect(s.nodes.find((n) => n.id === b2.id)?.status).toBe('running');
+    expect(reparentEffects).toEqual([]);
+    expect(s.nodes.find((n) => n.id === b2.id)).toMatchObject({ draft: true, status: 'draft' });
+    expect(s.edges.filter((e) => e.to === b2.id)).toMatchObject([{ from: rootId, draft: true }]);
+    const confirmed = planDecider.decide(
+      s,
+      { source: 'command', command: { type: 'plan.branch_confirm', planId: s.id, planNodeIds: [b2.id] } },
+      ctx,
+    );
+    expect(confirmed.ok).toBe(true);
+    if (!confirmed.ok) return;
+    const effects = confirmed.value.flatMap((ev) => {
+      s = planDecider.evolve(s, ev);
+      return planDecider.react(s, ev);
+    });
+    expect(effects.filter((e) => e.kind === 'spawn_work').map((e) => e.planNodeId)).toEqual([b2.id]);
+    expect(s.nodes.find((n) => n.id === b2.id)).toMatchObject({ draft: false, status: 'pending' });
   });
 
   it('guards anchored sub-node planner.proposed against mutating existing nodes or mounting outside anchor subtree even when topologyEditAssist is auto', () => {

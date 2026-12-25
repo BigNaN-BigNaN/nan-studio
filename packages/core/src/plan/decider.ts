@@ -47,6 +47,7 @@ import {
   asMaterialDraftId,
   asWorkspaceId,
   canAuthorizeExternalJoinSource,
+  canEditPlanIncomingEdges,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
   evolvePlan,
@@ -1403,6 +1404,38 @@ function buildLockReleaseEffectForNode(
   };
 }
 
+function editIncomingEdges(
+  state: PlanState,
+  target: PlanNode,
+  change: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>,
+  ctx: DecideContext,
+) {
+  if (!canEditPlanIncomingEdges(target)) {
+    return err(makeError('INVALID_STATE_TRANSITION', '目标节点当前状态不允许增删入线'));
+  }
+  if (target.status !== 'pending') return ok([change]);
+
+  // Only new manual edits revoke confirmation. Replaying old edge events must preserve execution history.
+  const redraft = makeEnv(
+    state.id,
+    change.seq + 1,
+    {
+      type: 'plan.subgraph_redrafted',
+      payload: {
+        planId: state.id,
+        planNodeId: target.id,
+        seenSeq: change.seq,
+        nodeIds: [target.id],
+        edgeIds: [],
+        junctionNodeIds: [],
+        requiresConfirmation: false,
+      },
+    },
+    ctx,
+  );
+  return ok([change, redraft]);
+}
+
 export const planDecider: Decider<
   PlanState,
   PlanInput,
@@ -2131,17 +2164,31 @@ export const planDecider: Decider<
           if (isAncestor(state, cmd.fromNodeId, cmd.toNodeId)) {
             return err(makeError('INVALID_STATE_TRANSITION', 'Edge would introduce a cycle'));
           }
-          const edgeKind: PlanEdge['kind'] = cmd.kind ?? 'input';
-          const duplicate = state.edges.some(
-            (e) => e.from === cmd.fromNodeId && e.to === cmd.toNodeId && e.kind === edgeKind,
-          );
+          if (toNode.kind === 'join') {
+            if (toNode.dependsOn.includes(fromNode.id)) return ok([]);
+            return planDecider.decide(
+              state,
+              {
+                source: 'command',
+                command: {
+                  type: 'plan.join_patch',
+                  planId: state.id,
+                  planNodeId: toNode.id,
+                  dependsOn: [...toNode.dependsOn, fromNode.id],
+                },
+              },
+              ctx,
+            );
+          }
+          // The canvas submits input even when the same dependency was created as a branch.
+          const duplicate = state.edges.some((e) => e.from === cmd.fromNodeId && e.to === cmd.toNodeId);
           if (duplicate) return ok([]);
           const edge: PlanEdge = {
             id: ctx.newId('plan_edge'),
             from: cmd.fromNodeId,
             to: cmd.toNodeId,
-            kind: edgeKind,
-            draft: toNode.draft,
+            kind: cmd.kind ?? 'input',
+            draft: toNode.draft || toNode.status === 'pending',
           };
           const ev = makeEnv(
             state.id,
@@ -2149,20 +2196,21 @@ export const planDecider: Decider<
             { type: 'plan.edge_added', payload: { edge } },
             ctx,
           );
-          return ok([ev]);
+          return editIncomingEdges(state, toNode, ev, ctx);
         }
 
         case 'plan.edge_remove': {
-          const exists = state.edges.some((e) => e.id === cmd.edgeId);
-          if (!exists) return ok([]);
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              { type: 'plan.edge_removed', payload: { edgeId: cmd.edgeId } },
-              ctx,
-            ),
-          ]);
+          const edge = state.edges.find((e) => e.id === cmd.edgeId);
+          if (!edge) return ok([]);
+          const target = state.nodes.find((n) => n.id === edge.to);
+          if (!target) return err(makeError('PLAN_NODE_NOT_FOUND', '目标节点不存在'));
+          const removed = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            { type: 'plan.edge_removed', payload: { edgeId: cmd.edgeId } },
+            ctx,
+          );
+          return editIncomingEdges(state, target, removed, ctx);
         }
 
         case 'plan.branch_patch': {
@@ -2197,7 +2245,9 @@ export const planDecider: Decider<
             if (isAncestor(state, cmd.parentNodeId, cmd.planNodeId)) {
               return err(makeError('INVALID_STATE_TRANSITION', 'Reparenting would introduce a cycle'));
             }
-            newParentEdgeId = ctx.newId('plan_edge');
+            if (findParentNodeId(state, target.id) !== cmd.parentNodeId) {
+              newParentEdgeId = ctx.newId('plan_edge');
+            }
           }
           let sanitizedBlocks: readonly PlanNodeId[] | undefined;
           if (cmd.blocks !== undefined) {
@@ -2239,21 +2289,8 @@ export const planDecider: Decider<
             },
             ctx,
           );
-          if (cmd.parentNodeId === undefined) {
-            return ok([patchedEv]);
-          }
-          const afterPatch = evolvePlan(state, patchedEv);
-          const excludeOtherWorks = new Set<PlanNodeId>(
-            afterPatch.nodes.filter((n) => n.kind === 'work' && n.id !== cmd.planNodeId).map((n) => n.id),
-          );
-          const newParent = afterPatch.nodes.find((n) => n.id === cmd.parentNodeId);
-          const initialCompletedIds =
-            newParent && isUpstreamPlanNodeReady(newParent) ? new Set([newParent.id]) : undefined;
-          const cascade = buildReadyCascadeEvents(afterPatch, ctx, patchedEv.seq + 1, {
-            ...(initialCompletedIds ? { initialCompletedIds } : {}),
-            excludeWorkNodeIds: excludeOtherWorks,
-          });
-          return ok([patchedEv, ...cascade]);
+          if (newParentEdgeId !== undefined) return editIncomingEdges(state, target, patchedEv, ctx);
+          return Object.keys(patchedEv.payload).length === 1 ? ok([]) : ok([patchedEv]);
         }
 
         case 'plan.branch_confirm': {
@@ -2569,33 +2606,40 @@ export const planDecider: Decider<
         }
 
         case 'plan.join_patch': {
-          const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'join');
-          if (!target) {
+          const target = state.nodes.find((n) => n.id === cmd.planNodeId);
+          if (target?.kind !== 'join') {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Join node "${cmd.planNodeId}" not found`));
           }
           if (cmd.dependsOn !== undefined) {
-            if (cmd.dependsOn.length === 0) {
-              return err(makeError('INVALID_COMMAND_PAYLOAD', 'Join dependsOn cannot be empty'));
-            }
             for (const dep of cmd.dependsOn) {
               const depNode = state.nodes.find((n) => n.id === dep);
               if (!depNode || !isValidJoinDependencyNode(depNode)) {
                 return err(makeError('INVALID_COMMAND_PAYLOAD', `Invalid join dependency "${dep}"`));
               }
-              if (dep === cmd.planNodeId || isAncestor(state, cmd.planNodeId, dep)) {
+              if (dep === cmd.planNodeId || isAncestor(state, dep, cmd.planNodeId)) {
                 return err(makeError('INVALID_STATE_TRANSITION', 'Cycle detected in join dependencies'));
               }
             }
           }
-          const newEdges = cmd.dependsOn
-            ? cmd.dependsOn.map((dep) => ({
-                id: ctx.newId('plan_edge'),
-                from: dep,
-                to: cmd.planNodeId,
-                kind: 'join' as const,
-                draft: target.draft,
-              }))
-            : undefined;
+          const deps = cmd.dependsOn && [...new Set(cmd.dependsOn)];
+          const edited =
+            deps &&
+            (deps.length !== target.dependsOn.length || deps.some((dep) => !target.dependsOn.includes(dep)));
+          const existing = new Map(
+            state.edges.filter((e) => e.kind === 'join' && e.to === target.id).map((e) => [e.from, e]),
+          );
+          const newEdges =
+            edited &&
+            deps.map(
+              (dep) =>
+                existing.get(dep) ?? {
+                  id: ctx.newId('plan_edge'),
+                  from: dep,
+                  to: cmd.planNodeId,
+                  kind: 'join' as const,
+                  draft: target.draft || target.status === 'pending',
+                },
+            );
           const patchedEv = makeEnv(
             state.id,
             state.lastSeq + 1,
@@ -2603,8 +2647,7 @@ export const planDecider: Decider<
               type: 'plan.join_patched',
               payload: {
                 planNodeId: cmd.planNodeId,
-                ...(cmd.dependsOn !== undefined ? { dependsOn: cmd.dependsOn } : {}),
-                ...(newEdges !== undefined ? { newEdges } : {}),
+                ...(newEdges ? { dependsOn: deps, newEdges } : {}),
                 ...(cmd.integrateNodeId !== undefined ? { integrateNodeId: cmd.integrateNodeId } : {}),
                 ...(cmd.integrateWorkspaceId !== undefined
                   ? { integrateWorkspaceId: cmd.integrateWorkspaceId }
@@ -2614,7 +2657,8 @@ export const planDecider: Decider<
             },
             ctx,
           );
-          if (target.draft) return ok([patchedEv]);
+          if (edited) return editIncomingEdges(state, target, patchedEv, ctx);
+          if (target.draft || cmd.dependsOn !== undefined) return ok([patchedEv]);
           const afterPatch = evolvePlan(state, patchedEv);
           return ok([patchedEv, ...buildReadyCascadeEvents(afterPatch, ctx, patchedEv.seq + 1)]);
         }
