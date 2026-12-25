@@ -642,6 +642,63 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
     expect(snap.buckets[ext.bucket]?.holders ?? []).toHaveLength(0);
   });
 
+  it('[PLAN-P15] rechecks lock ownership and version, then replays permanent deletion after restart', async () => {
+    const opts = { events: new InMemoryEventStore(), ids: new SequentialIds(), resourceLocksEnabled: true };
+    const { engine, wsId } = createLockTestEngine(opts);
+    const planId = asPlanId('completed-delete');
+    const plan = () => engine.host.getPlan(planId)!;
+    await engine.host.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: '删除',
+      goal: '删除',
+    });
+    const lockIds = ['shared-cli'];
+    await engine.host.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'lock_acquire',
+      title: '申请',
+      lockIds,
+      draft: false,
+    });
+    await waitFor(() => plan().nodes.some((n) => n.kind === 'lock_acquire' && n.status === 'completed'));
+    const planNodeId = plan().nodes.find((n) => n.kind === 'lock_acquire')!.id;
+    const preview = () => engine.client.previewCompletedNodeDelete(planId, planNodeId);
+    expect(await preview()).toMatchObject({ ok: true, value: { status: 'active' } });
+    const remove = (expectedSeq: number) =>
+      engine.client.dispatch({
+        type: 'plan.completed_node_delete',
+        planId,
+        planNodeId,
+        expectedSeq,
+        by: 'human',
+      });
+    expect((await remove(plan().lastSeq)).ok).toBe(false);
+    await engine.host.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      parentNodeId: planNodeId,
+      kind: 'lock_release',
+      title: '释放',
+      lockIds,
+      draft: false,
+    });
+    await waitFor(() => plan().nodes.some((n) => n.kind === 'lock_release' && n.status === 'completed'));
+    const ready = await preview();
+    if (!ready.ok) throw Error(ready.error.message);
+    expect(ready.value).toMatchObject({ status: 'allowed', downstreamCount: 1 });
+    await engine.host.dispatch({ type: 'plan.update_meta', planId, title: '新标题' });
+    expect(await remove(ready.value.expectedSeq)).toMatchObject({ ok: false, error: { code: 'STALE_VIEW' } });
+    expect((await remove(plan().lastSeq)).ok).toBe(true);
+    expect(plan().nodes.every((n) => n.kind === 'root')).toBe(true);
+    const restored = createLockTestEngine(opts).engine;
+    await restored.host.recoverAll();
+    expect(restored.host.getPlan(planId)?.nodes).toEqual(plan().nodes);
+    expect(restored.host.getPlan(planId)?.edges).toEqual([]);
+  });
+
   it('[PLAN-P11] cancels a global lock waiter, replays the draft and reacquires only on confirmation', async () => {
     const events = new InMemoryEventStore(),
       ids = new SequentialIds(),

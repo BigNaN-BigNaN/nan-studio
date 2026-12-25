@@ -70,6 +70,7 @@ import {
   type RepairProposal,
 } from '@nan-studio/protocol';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
+import { completedNodeDeleteScope } from './completed-node-delete.js';
 import {
   resolveMaterialBatchSourceRefs,
   validateMaterialDraftProposalSteps,
@@ -255,6 +256,7 @@ type BranchAdd = Extract<PlanCommand, { type: 'plan.branch_add' }>;
 export type PlanCommandInput =
   | (Exclude<PlanCommand, AssistantChatCommand | BranchAdd> & {
       readonly heldLockNodeIds?: readonly PlanNodeId[];
+      readonly busyNodeIds?: readonly PlanNodeId[];
     })
   | (BranchAdd & { readonly [resolvedPlannerReply]?: string })
   | (AssistantChatCommand & { readonly sourceMaterials?: readonly AssistantSourceMaterialItem[] });
@@ -1604,6 +1606,30 @@ export const planDecider: Decider<
 
       if (state.lastSeq === 0) {
         return err(makeError('PLAN_NOT_FOUND', 'Plan not found'));
+      }
+
+      if (cmd.type === 'plan.completed_node_delete') {
+        if (cmd.by !== 'human') return err(makeError('FORBIDDEN', '仅允许用户确认删除节点'));
+        if (cmd.expectedSeq !== state.lastSeq)
+          return err(makeError('STALE_VIEW', '规划状态已变化，请重新确认删除范围'));
+        const { preview, cascadeRemovedIds } = completedNodeDeleteScope(
+          state,
+          cmd.planNodeId,
+          cmd.busyNodeIds,
+        );
+        if (preview.status !== 'allowed')
+          return err(makeError('INVALID_STATE_TRANSITION', preview.message, { reason: preview.status }));
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'plan.branch_removed',
+              payload: { planNodeId: cmd.planNodeId, archived: false, cascadeRemovedIds },
+            },
+            ctx,
+          ),
+        ]);
       }
 
       if (cmd.type === 'plan.update_meta') {

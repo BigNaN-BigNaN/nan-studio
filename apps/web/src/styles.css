@@ -2755,6 +2755,19 @@ samp {
   white-space: nowrap;
 }
 
+.cm-item.danger.disabled:has(.cm-disabled-reason) {
+  opacity: 1;
+  color: var(--muted);
+}
+
+.cm-disabled-reason {
+  display: block;
+  margin-top: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
 .cm-item-right {
   display: inline-flex;
   align-items: center;

@@ -55,6 +55,13 @@ export type PlannerInput =
 
 export type PlanCommand =
   | {
+      readonly type: 'plan.completed_node_delete';
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
+      readonly expectedSeq: number;
+      readonly by: 'human';
+    }
+  | {
       readonly type: 'plan.subgraph_redraft';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;

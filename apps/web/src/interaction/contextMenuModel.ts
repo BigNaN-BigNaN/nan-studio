@@ -9,6 +9,7 @@ export type ContextMenuItem =
       readonly shortcutHint?: string;
       readonly disabled?: boolean;
       readonly disabledReason?: string;
+      readonly resolveItem?: () => Promise<Extract<ContextMenuItem, { kind: 'item' }>>;
       readonly danger?: boolean;
       readonly onPreview?: () => () => void;
       readonly onSelect: () => void | Promise<void>;

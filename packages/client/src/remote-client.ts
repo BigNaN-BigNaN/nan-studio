@@ -504,6 +504,15 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
+  previewCompletedNodeDelete(
+    planId: PlanId,
+    planNodeId: import('@nan-studio/protocol').PlanNodeId,
+  ): Promise<CommandResult<import('@nan-studio/protocol').CompletedNodeDeletePreview>> {
+    return this.requestJson(
+      'GET',
+      `/api/plans/${encodeURIComponent(planId)}/completed-delete-preview/${encodeURIComponent(planNodeId)}`,
+    );
+  }
   previewPlanRedraft(
     planId: PlanId,
     planNodeId: import('@nan-studio/protocol').PlanNodeId,

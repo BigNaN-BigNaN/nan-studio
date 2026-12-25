@@ -46,6 +46,11 @@ import {
   type QuickCreateMode,
   type QuickCreateSubmitPayload,
 } from '../components/canvas/CanvasQuickCreatePopover.js';
+import {
+  CompletedDeleteDialog,
+  completedDeleteItem,
+  type DeleteTarget,
+} from '../components/canvas/CompletedDelete.js';
 import { CreatePlanModal } from '../components/canvas/CreatePlanModal.js';
 import { ANNOTATION_PALETTE } from '../components/canvas/canvasAnnotationModel.js';
 import type { CanvasNode } from '../components/canvas/canvasDisplayTypes.js';
@@ -131,7 +136,6 @@ type PlanModalKind =
   | 'land'
   | 'branch_fork'
   | 'lock_node'
-  | 'fork'
   | 'leases'
   | null;
 
@@ -333,6 +337,7 @@ export function RuntimeCanvasShell() {
   >([]);
   const [quickCreateBranchesLoading, setQuickCreateBranchesLoading] = useState(false);
 
+  const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
   const [convModalState, setConvModalState] = useState<{
     readonly open: boolean;
@@ -359,9 +364,6 @@ export function RuntimeCanvasShell() {
   const [draftLandReleaseEdits, setDraftLandReleaseEdits] = useState<Record<string, boolean>>({});
   const [joinTitleEdit, setJoinTitleEdit] = useState('');
   const [joinDepsEdit, setJoinDepsEdit] = useState<readonly PlanNodeId[]>([]);
-  const [forkTitle, setForkTitle] = useState('');
-  const [forkGoal, setForkGoal] = useState('');
-  const [forkCancelOriginal, setForkCancelOriginal] = useState(true);
   const [waitNotes, setWaitNotes] = useState<Record<string, string>>({});
   const [waitAttachments, setWaitAttachments] = useState<Record<string, readonly Attachment[]>>({});
   const [canvasOpError, setCanvasOpError] = useState<CanvasOpError | null>(null);
@@ -399,7 +401,10 @@ export function RuntimeCanvasShell() {
     )
       return;
     const present = new Set<string>(activePlan.nodes.map((node) => node.id));
-    if (selectedPlanNodeId && !present.has(selectedPlanNodeId)) setSelectedPlanNodeId(null);
+    if (selectedPlanNodeId && !present.has(selectedPlanNodeId)) {
+      setSelectedPlanNodeId(null);
+      setPlanModal(null);
+    }
     if (multiSelectedIds.some((id) => !present.has(id))) {
       setMultiSelectedIds(multiSelectedIds.filter((id) => present.has(id)));
     }
@@ -527,6 +532,7 @@ export function RuntimeCanvasShell() {
     setMaterialAction(null);
     setDraggingFiles(false);
     setSelectedPlanNodeId(null);
+    setDeletion(null);
     setPlanFlowModalState({ kind: 'closed' });
     setPlanModal(null);
     setConvModalState({ open: false, planNodeId: null });
@@ -706,7 +712,7 @@ export function RuntimeCanvasShell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [assistant.kind, planModal, convModalState.open, createModalOpen, runFlowModal.open]);
 
-  // Esc closes secondary modals (settings / draft / wait / join / fork / branch_fork / leases)
+  // Esc closes secondary modals.
   useEffect(() => {
     if (!planModal) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -989,10 +995,6 @@ export function RuntimeCanvasShell() {
     if (selectedPlanNode?.kind === 'join') {
       setJoinTitleEdit(selectedPlanNode.title);
       setJoinDepsEdit(selectedPlanNode.dependsOn);
-    } else if (selectedPlanNode && selectedPlanNode.kind !== 'root') {
-      setForkTitle(`${selectedPlanNode.title} (备选 B2)`);
-      setForkGoal(selectedPlanNode.goal ?? '');
-      setForkCancelOriginal(selectedPlanNode.status !== 'completed');
     }
   }, [selectedPlanNode]);
 
@@ -2146,7 +2148,7 @@ export function RuntimeCanvasShell() {
 
   // Keyboard shortcuts when no modal is open: Delete/Backspace deletes selected draft node; Escape clears selection
   useEffect(() => {
-    if (materialAction || panelOpen || createModalOpen || runFlowModal.open) return;
+    if (deletion || materialAction || panelOpen || createModalOpen || runFlowModal.open) return;
     const onKey = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
       if (
@@ -2192,6 +2194,7 @@ export function RuntimeCanvasShell() {
   }, [
     activePlan,
     panelOpen,
+    deletion,
     materialAction,
     createModalOpen,
     runPlanCommand,
@@ -2468,17 +2471,17 @@ export function RuntimeCanvasShell() {
         });
       }
       if (node.kind === 'join') {
-        items.push(
-          {
-            kind: 'item',
-            id: 'plan-node-edit-join',
-            label: '编辑依赖',
-            onSelect: () => {
-              setSelectedPlanNodeId(node.id);
-              setPlanModal('join');
-            },
+        items.push({
+          kind: 'item',
+          id: 'plan-node-edit-join',
+          label: '编辑依赖',
+          onSelect: () => {
+            setSelectedPlanNodeId(node.id);
+            setPlanModal('join');
           },
-          {
+        });
+        if (node.status !== 'completed')
+          items.push({
             kind: 'item',
             id: 'plan-node-remove-join',
             label: '拆除汇合点',
@@ -2491,8 +2494,7 @@ export function RuntimeCanvasShell() {
                 by: 'human',
               });
             },
-          },
-        );
+          });
       }
       if (node.kind === 'land' && !node.draft) {
         items.push({
@@ -2526,17 +2528,8 @@ export function RuntimeCanvasShell() {
           onSelect: () => openWorkNodeModal(node.id, node.workId, null, 'diff'),
         });
       }
-      if (node.kind !== 'root' && node.kind !== 'join' && !node.draft) {
-        items.push({
-          kind: 'item',
-          id: 'plan-node-fork-archive',
-          label: '归档 / 换路',
-          onSelect: () => {
-            setSelectedPlanNodeId(node.id);
-            setPlanModal('fork');
-          },
-        });
-      }
+      const deleteItem = completedDeleteItem(client, activePlan.id, node, setDeletion);
+      if (deleteItem) items.push(deleteItem);
       return items;
     }
 
@@ -2961,6 +2954,19 @@ export function RuntimeCanvasShell() {
                 {draftNotice}
               </div>
             )}
+            {deletion?.preview.planId === activePlan.id && (
+              <CompletedDeleteDialog
+                target={deletion}
+                cancel={() => setDeletion(null)}
+                confirm={async (command) => {
+                  const result = await dispatchResult(command);
+                  if (activePlanRef.current?.id === command.planId) canvas.retry();
+                  if (!result.ok) return result.error.message;
+                  setDeletion((current) => (current === deletion ? null : current));
+                  return undefined;
+                }}
+              />
+            )}
             {confirmRange?.planId === activePlan.id && (
               <RedraftDialog
                 plan={activePlan}
@@ -3161,11 +3167,6 @@ export function RuntimeCanvasShell() {
                 ? {
                     planNodeActions: {
                       onAnchorToAssistant: () => handleOpenNodeChat(convModalPlanNode.id),
-                      onForkAlternative: () => {
-                        setSelectedPlanNodeId(convModalPlanNode.id);
-                        setConvModalState({ open: false, planNodeId: null });
-                        setPlanModal('fork');
-                      },
                     },
                   }
                 : {})}
@@ -3214,7 +3215,6 @@ export function RuntimeCanvasShell() {
                     branch_fork: '拉出分支',
                     lock_node: '资源锁',
                     land: selectedPlanNode?.kind === 'land' ? '合入主线' : '合回分支',
-                    fork: '换路或归档',
                     overview: '任务概览',
                   }[planModal]
                 }
@@ -3461,22 +3461,24 @@ export function RuntimeCanvasShell() {
                           })}
                       </div>
                       <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                        <button
-                          type="button"
-                          className="danger"
-                          onClick={() =>
-                            void runPlanCommand({
-                              type: 'plan.branch_remove',
-                              planId: activePlan.id,
-                              planNodeId: selectedPlanNode.id,
-                              by: 'human',
-                            }).then((ok) => {
-                              if (ok) setPlanModal(null);
-                            })
-                          }
-                        >
-                          {selectedPlanNode.draft ? '删除虚线等待' : '移除/归档等待'}
-                        </button>
+                        {selectedPlanNode.status !== 'completed' && (
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={() =>
+                              void runPlanCommand({
+                                type: 'plan.branch_remove',
+                                planId: activePlan.id,
+                                planNodeId: selectedPlanNode.id,
+                                by: 'human',
+                              }).then((ok) => {
+                                if (ok) setPlanModal(null);
+                              })
+                            }
+                          >
+                            {selectedPlanNode.draft ? '删除虚线等待' : '移除/归档等待'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -4042,23 +4044,25 @@ export function RuntimeCanvasShell() {
                             确认汇合点
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className="danger"
-                          data-testid="drawer-join-remove-btn"
-                          onClick={() =>
-                            void runPlanCommand({
-                              type: 'plan.join_remove',
-                              planId: activePlan.id,
-                              planNodeId: selectedPlanNode.id,
-                              by: 'human',
-                            }).then((ok) => {
-                              if (ok) setPlanModal(null);
-                            })
-                          }
-                        >
-                          拆除汇合点
-                        </button>
+                        {selectedPlanNode.status !== 'completed' && (
+                          <button
+                            type="button"
+                            className="danger"
+                            data-testid="drawer-join-remove-btn"
+                            onClick={() =>
+                              void runPlanCommand({
+                                type: 'plan.join_remove',
+                                planId: activePlan.id,
+                                planNodeId: selectedPlanNode.id,
+                                by: 'human',
+                              }).then((ok) => {
+                                if (ok) setPlanModal(null);
+                              })
+                            }
+                          >
+                            拆除汇合点
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -4108,22 +4112,24 @@ export function RuntimeCanvasShell() {
                             查看分支 Diff
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className="danger"
-                          onClick={() =>
-                            void runPlanCommand({
-                              type: 'plan.branch_remove',
-                              planId: activePlan.id,
-                              planNodeId: selectedPlanNode.id,
-                              by: 'human',
-                            }).then((ok) => {
-                              if (ok) setPlanModal(null);
-                            })
-                          }
-                        >
-                          {selectedPlanNode.draft ? '删除草稿' : '移除/归档'}
-                        </button>
+                        {selectedPlanNode.status !== 'completed' && (
+                          <button
+                            type="button"
+                            className="danger"
+                            onClick={() =>
+                              void runPlanCommand({
+                                type: 'plan.branch_remove',
+                                planId: activePlan.id,
+                                planNodeId: selectedPlanNode.id,
+                                by: 'human',
+                              }).then((ok) => {
+                                if (ok) setPlanModal(null);
+                              })
+                            }
+                          >
+                            {selectedPlanNode.draft ? '删除草稿' : '移除/归档'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -4162,22 +4168,24 @@ export function RuntimeCanvasShell() {
                               手动释放锁
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="danger"
-                            onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.branch_remove',
-                                planId: activePlan.id,
-                                planNodeId: selectedPlanNode.id,
-                                by: 'human',
-                              }).then((ok) => {
-                                if (ok) setPlanModal(null);
-                              })
-                            }
-                          >
-                            {selectedPlanNode.draft ? '删除草稿' : '移除节点'}
-                          </button>
+                          {selectedPlanNode.status !== 'completed' && (
+                            <button
+                              type="button"
+                              className="danger"
+                              onClick={() =>
+                                void runPlanCommand({
+                                  type: 'plan.branch_remove',
+                                  planId: activePlan.id,
+                                  planNodeId: selectedPlanNode.id,
+                                  by: 'human',
+                                }).then((ok) => {
+                                  if (ok) setPlanModal(null);
+                                })
+                              }
+                            >
+                              {selectedPlanNode.draft ? '删除草稿' : '移除节点'}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -4210,115 +4218,6 @@ export function RuntimeCanvasShell() {
                             )}
                           </div>
                         )}
-                      </div>
-                    )}
-
-                  {planModal === 'fork' &&
-                    selectedPlanNode &&
-                    selectedPlanNode.kind !== 'root' &&
-                    selectedPlanNode.kind !== 'join' && (
-                      <div className="card-subtle col drawer-panel" data-testid="drawer-fork-panel">
-                        <strong>从上游分叉新决策分支 (B2)</strong>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          当前已定框节点「{selectedPlanNode.title}」将保留历史留痕，不硬删桥接下游；新分支 B2
-                          将从
-                          <span className="mono">
-                            {activePlan.nodes.find((n) => n.id === getParentNodeIdOf(selectedPlanNode.id))
-                              ?.title ?? '独立起点'}
-                          </span>{' '}
-                          拉出。
-                        </div>
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="muted">新分支 B2 标题</span>
-                          <input
-                            data-testid="drawer-fork-title-input"
-                            value={forkTitle}
-                            onChange={(e) => setForkTitle(e.target.value)}
-                          />
-                        </label>
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="muted">新分支 B2 目标说明</span>
-                          <textarea
-                            rows={2}
-                            data-testid="drawer-fork-goal-input"
-                            value={forkGoal}
-                            onChange={(e) => setForkGoal(e.target.value)}
-                          />
-                        </label>
-                        <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            data-testid="drawer-fork-cancel-checkbox"
-                            checked={forkCancelOriginal}
-                            onChange={(e) => setForkCancelOriginal(e.target.checked)}
-                          />
-                          <span>同时中止/标记原节点为「已替代」（并清理其未跑虚线）</span>
-                        </label>
-                        <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn-amber-solid"
-                            data-testid="drawer-fork-chat-btn"
-                            onClick={() =>
-                              void runPlanCommand(
-                                {
-                                  type: 'plan.branch_fork_alternative',
-                                  planId: activePlan.id,
-                                  targetNodeId: selectedPlanNode.id,
-                                  title: forkTitle,
-                                  ...(forkGoal.trim() ? { goal: forkGoal.trim() } : {}),
-                                  cancelOriginal: forkCancelOriginal,
-                                  draft: true,
-                                  by: 'human',
-                                },
-                                { openPlannerDrawer: true },
-                              ).then((ok) => {
-                                if (ok) setPlanModal(null);
-                              })
-                            }
-                          >
-                            创建 B2 并和助理规划
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="drawer-fork-only-btn"
-                            onClick={() =>
-                              void runPlanCommand(
-                                {
-                                  type: 'plan.branch_fork_alternative',
-                                  planId: activePlan.id,
-                                  targetNodeId: selectedPlanNode.id,
-                                  title: forkTitle,
-                                  ...(forkGoal.trim() ? { goal: forkGoal.trim() } : {}),
-                                  cancelOriginal: forkCancelOriginal,
-                                  draft: true,
-                                  by: 'human',
-                                },
-                                { nextModal: 'draft' },
-                              )
-                            }
-                          >
-                            仅创建 B2 草稿预览
-                          </button>
-                          <button
-                            type="button"
-                            className="danger"
-                            data-testid="drawer-archive-branch-btn"
-                            onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.branch_remove',
-                                planId: activePlan.id,
-                                planNodeId: selectedPlanNode.id,
-                                archiveOnly: true,
-                                by: 'human',
-                              }).then((ok) => {
-                                if (ok) setPlanModal(null);
-                              })
-                            }
-                          >
-                            仅中止并归档原节点
-                          </button>
-                        </div>
                       </div>
                     )}
                 </div>

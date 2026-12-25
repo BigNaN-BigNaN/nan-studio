@@ -227,6 +227,7 @@ export function routeCommand(
     case 'plan.branch_patch':
     case 'plan.edge_add':
     case 'plan.edge_remove':
+    case 'plan.completed_node_delete':
     case 'plan.subgraph_redraft':
     case 'plan.node_retry':
     case 'plan.recovery_cancel':
@@ -285,6 +286,10 @@ export interface StudioClient {
   listRuns?(): Promise<CommandResult<readonly RunSummary[]>>;
   deleteRun?(runId: RunId): Promise<CommandResult<void>>;
   getLease?(leaseId: LeaseId): Promise<CommandResult<LeaseState>>;
+  previewCompletedNodeDelete?(
+    planId: PlanId,
+    planNodeId: import('./plan/state.js').PlanNode['id'],
+  ): Promise<CommandResult<import('./plan/state.js').CompletedNodeDeletePreview>>;
   previewPlanRedraft?(
     planId: PlanId,
     planNodeId: import('./plan/state.js').RedraftPreview['planNodeId'],

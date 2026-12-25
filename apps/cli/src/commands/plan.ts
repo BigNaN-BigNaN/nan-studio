@@ -132,7 +132,13 @@ export async function runPlanCommand(
         json,
       );
     }
-    if (action === 'redraft' || action === 'retry' || action === 'repair-confirm' || action === 'replan') {
+    if (
+      action === 'delete-completed' ||
+      action === 'redraft' ||
+      action === 'retry' ||
+      action === 'repair-confirm' ||
+      action === 'replan'
+    ) {
       const id = args.positionals[2],
         target = args.positionals[3];
       if (!id || !target)
@@ -143,6 +149,26 @@ export async function runPlanCommand(
         );
       const planId = asPlanId(id),
         planNodeId = asPlanNodeId(target);
+      if (action === 'delete-completed') {
+        const preview = await client.previewCompletedNodeDelete(planId, planNodeId);
+        const confirmed = strFlag(args, 'confirm-seq');
+        if (!preview.ok || confirmed === undefined) return emitResult(action, preview, json);
+        if (confirmed !== String(preview.value.expectedSeq))
+          return emitResult(action, err(makeError('STALE_VIEW', '规划状态已变化，请重新确认删除范围')), json);
+        if (preview.value.status !== 'allowed')
+          return emitResult(action, err(makeError('INVALID_STATE_TRANSITION', preview.value.message)), json);
+        return emitResult(
+          action,
+          await client.dispatch({
+            type: 'plan.completed_node_delete',
+            planId,
+            planNodeId,
+            expectedSeq: preview.value.expectedSeq,
+            by: 'human',
+          }),
+          json,
+        );
+      }
       const result = await client.getPlan(planId);
       if (!result.ok) return emitResult(action, result, json);
       const seenSeq = result.value.lastSeq;

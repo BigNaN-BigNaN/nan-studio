@@ -41,8 +41,34 @@ export function ContextMenuOverlay() {
     left: 0,
     top: 0,
   });
-
-  const items = contextMenu?.items ?? [];
+  const [resolved, setResolved] = useState<{
+    source: readonly ContextMenuItem[];
+    items: readonly ContextMenuItem[];
+  }>();
+  useEffect(() => {
+    setResolved(undefined);
+    const source = contextMenu?.items;
+    if (!source?.some((item) => item.kind === 'item' && item.resolveItem)) return;
+    let live = true;
+    void Promise.all(
+      source.map((item) =>
+        item.kind === 'item' && item.resolveItem
+          ? item.resolveItem().catch(() => ({
+              ...item,
+              disabled: true,
+              disabledReason: '检查失败，请重新打开菜单',
+            }))
+          : item,
+      ),
+    ).then((items) => {
+      if (live) setResolved({ source, items });
+    });
+    return () => {
+      live = false;
+    };
+  }, [contextMenu]);
+  const items =
+    resolved && resolved.source === contextMenu?.items ? resolved.items : (contextMenu?.items ?? []);
 
   const highlighted = items[activeIdx];
   useEffect(() => {
@@ -68,7 +94,7 @@ export function ContextMenuOverlay() {
   }, [contextMenu]);
 
   useLayoutEffect(() => {
-    if (!contextMenu || !menuRef.current) return;
+    if (!contextMenu || !items.length || !menuRef.current) return;
     const rect = menuRef.current.getBoundingClientRect();
     setPos(
       computeMenuPosition(
@@ -78,7 +104,7 @@ export function ContextMenuOverlay() {
       ),
     );
     menuRef.current.focus({ preventScroll: true });
-  }, [contextMenu]);
+  }, [contextMenu, items]);
 
   useLayoutEffect(() => {
     if (!activeSubmenu || !submenuRef.current) return;
@@ -301,7 +327,12 @@ export function ContextMenuOverlay() {
               }}
               onClick={() => runMenuItem(item)}
             >
-              <span className="cm-item-label">{item.label}</span>
+              <span className="cm-item-label">
+                {item.label}
+                {item.disabled && item.disabledReason && item.danger && (
+                  <small className="cm-disabled-reason">{item.disabledReason}</small>
+                )}
+              </span>
               {kbd && <span className="cm-kbd mono">{kbd}</span>}
             </button>
           );

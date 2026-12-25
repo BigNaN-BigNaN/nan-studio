@@ -661,6 +661,15 @@ export interface RepairProposal {
     readonly repairTailNodeId: PlanNodeId;
   }[];
 }
+export interface CompletedNodeDeletePreview {
+  readonly planId: PlanId;
+  readonly planNodeId: PlanNodeId;
+  readonly expectedSeq: number;
+  readonly downstreamCount: number;
+  readonly status: 'allowed' | 'active' | 'shared' | 'ineligible';
+  readonly message: string;
+}
+
 export interface RedraftPreview {
   readonly planId: PlanId;
   readonly planNodeId: PlanNodeId;

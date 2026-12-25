@@ -15,6 +15,7 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
+import { completedNodeDeleteScope } from './completed-node-delete.js';
 import { type PlanInput, planDecider, selectLatestCompletedReply } from './decider.js';
 
 function makeCtx(): DecideContext {
@@ -53,6 +54,220 @@ function createBasePlan(ctx: DecideContext): PlanState {
     ctx,
   ).state;
 }
+
+describe('[PLAN-P15] completed node deletion', () => {
+  const ctx = makeCtx();
+  const base = createBasePlan(ctx);
+  const node = (title: string): PlanNode => ({
+    kind: 'run',
+    id: asPlanNodeId(title),
+    title,
+    status: 'completed',
+    draft: false,
+  });
+  const target = node('target');
+  const other = { ...node('other'), sourceRefs: { nodeIds: [target.id], materialIds: ['mat_1'] } };
+  const left = node('left');
+  const right = node('right');
+  const join: PlanNode = { ...node('join'), kind: 'join', dependsOn: [left.id, right.id] };
+  const tail = node('tail');
+  const waitArm = { waitId: 'w', label: 'w', reason: 'w', status: 'fed' } as const;
+  const wait: PlanNode = { ...node('wait'), kind: 'wait', waitArm, blocks: [tail.id] };
+  const edge = (from: PlanNode, to: PlanNode) =>
+    ({ id: asPlanEdgeId(from.id + to.id), from: from.id, to: to.id, kind: 'branch', draft: false }) as const;
+  const state: PlanState = {
+    ...base,
+    status: 'done',
+    nodes: [...base.nodes, target, other, left, right, join, wait, tail],
+    waits: [waitArm],
+    edges: [edge(other, target), edge(target, left), edge(target, right), edge(join, wait)],
+  };
+  const command = {
+    type: 'plan.completed_node_delete',
+    planId: state.id,
+    planNodeId: target.id,
+    expectedSeq: state.lastSeq,
+    by: 'human',
+  } as const;
+
+  it('removes a diamond, implicit join and wait successors once, preserving upstream and soft references', () => {
+    expect(completedNodeDeleteScope(state, target.id).preview).toMatchObject({
+      status: 'allowed',
+      downstreamCount: 5,
+    });
+    const result = step(state, { source: 'command', command }, ctx);
+    expect(result.events).toHaveLength(1);
+    expect(result.state.nodes).toEqual([...base.nodes, other]);
+    expect(result.state.edges).toEqual([]);
+    expect(result.state.waits).toEqual([]);
+    expect(result.effects.map((e) => e.kind)).toEqual(['release_plan_locks']);
+    expect(planDecider.evolve(state, result.events[0]!)).toEqual(result.state);
+  });
+  it('cascades through manual input wires and rechecks a running successor at confirmation', () => {
+    const current: PlanState = {
+      ...state,
+      edges: state.edges.map((e) => (e.to === left.id ? { ...e, kind: 'input' } : e)),
+    };
+    expect(completedNodeDeleteScope(current, target.id).preview).toMatchObject({
+      status: 'allowed',
+      downstreamCount: 5,
+    });
+    expect(step(current, { source: 'command', command }, ctx).state.nodes).toEqual([...base.nodes, other]);
+    const running: PlanState = {
+      ...current,
+      nodes: current.nodes.map((n) => (n.id === left.id ? { ...n, status: 'running' } : n)),
+    };
+    expect(completedNodeDeleteScope(running, target.id).preview.status).toBe('active');
+    expect(planDecider.decide(running, { source: 'command', command }, ctx)).toMatchObject({
+      ok: false,
+      error: { details: { reason: 'active' } },
+    });
+  });
+  it('rejects an external manual input into a branch successor', () => {
+    const shared: PlanState = {
+      ...state,
+      edges: [...state.edges, { ...edge(other, left), kind: 'input' }],
+    };
+    expect(completedNodeDeleteScope(shared, target.id).preview.status).toBe('shared');
+    expect(planDecider.decide(shared, { source: 'command', command }, ctx)).toMatchObject({
+      ok: false,
+      error: { details: { reason: 'shared' } },
+    });
+  });
+  it.each(['completed', 'failed', 'cancelled', 'archived', 'superseded', 'draft'] as const)(
+    'accepts %s descendants',
+    (status) => {
+      const current = {
+        ...state,
+        nodes: state.nodes.map((n) => (n.id === tail.id ? { ...n, status, draft: status === 'draft' } : n)),
+      };
+      expect(step(current, { source: 'command', command }, ctx).state.nodes).toEqual([...base.nodes, other]);
+    },
+  );
+  it.each(['running', 'pending', 'waiting', 'awaiting_approval'] as const)(
+    'rejects deep %s successors',
+    (status) => {
+      const current = { ...state, nodes: state.nodes.map((n) => (n.id === tail.id ? { ...n, status } : n)) };
+      expect(planDecider.decide(current, { source: 'command', command }, ctx)).toMatchObject({
+        ok: false,
+        error: { details: { reason: 'active' } },
+      });
+    },
+  );
+  it('rejects concurrent edits, active merges, shared joins and ordinary shared dependencies', () => {
+    const decide = (current: PlanState) => planDecider.decide(current, { source: 'command', command }, ctx);
+    expect(decide({ ...state, lastSeq: state.lastSeq + 1 })).toMatchObject({
+      ok: false,
+      error: { code: 'STALE_VIEW' },
+    });
+    for (const mergeStatus of ['queued', 'merging', 'conflict', 'resolving'] as const)
+      expect(
+        decide({ ...state, nodes: state.nodes.map((n) => (n === tail ? { ...n, mergeStatus } : n)) }),
+      ).toMatchObject({ ok: false, error: { details: { reason: 'active' } } });
+    for (const shared of [
+      { ...state, edges: [...state.edges, edge(other, tail)] },
+      {
+        ...state,
+        nodes: state.nodes.map((n) => (n === join ? { ...join, dependsOn: [left.id, other.id] } : n)),
+      },
+    ])
+      expect(decide(shared)).toMatchObject({ ok: false, error: { details: { reason: 'shared' } } });
+  });
+  it('deletes a leaf without touching the other branch or its outputs', () => {
+    const current = { ...state, nodes: [...base.nodes, target, other], edges: [edge(other, target)] };
+    expect(completedNodeDeleteScope(current, target.id).preview.downstreamCount).toBe(0);
+    const result = step(current, { source: 'command', command }, ctx);
+    expect(result.state.nodes).toEqual([...base.nodes, other]);
+    expect(result.state.edges).toEqual([]);
+    expect(result.effects.map((effect) => effect.kind)).toEqual(['release_plan_locks']);
+  });
+
+  it('rejects reachable dependency cycles without deleting upstream nodes', () => {
+    const upstream = node('upstream');
+    const middle = node('middle');
+    const draftWait: PlanNode = {
+      ...node('wait_back'),
+      kind: 'wait',
+      status: 'draft',
+      draft: true,
+      waitArm,
+      blocks: [upstream.id],
+    };
+    const cycle: PlanState = {
+      ...base,
+      status: 'done',
+      nodes: [...base.nodes, upstream, middle, draftWait],
+      waits: [],
+      edges: [edge(upstream, middle), edge(middle, draftWait)],
+    };
+    const deleteMiddle = { ...command, planNodeId: middle.id, expectedSeq: cycle.lastSeq };
+    const previewResult = completedNodeDeleteScope(cycle, middle.id);
+    expect(previewResult.preview).toMatchObject({
+      status: 'ineligible',
+      downstreamCount: 0,
+      message: '检测到依赖环，无法安全确定删除范围',
+    });
+    expect(previewResult.cascadeRemovedIds).toEqual([]);
+    const beforeNodes = cycle.nodes;
+    const beforeEdges = cycle.edges;
+    const decision = planDecider.decide(cycle, { source: 'command', command: deleteMiddle }, ctx);
+    expect(decision).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_STATE_TRANSITION', details: { reason: 'ineligible' } },
+    });
+    expect(cycle.nodes).toBe(beforeNodes);
+    expect(cycle.edges).toBe(beforeEdges);
+
+    // Downstream cycle not involving target and self-loop are also rejected.
+    const x = node('cycle_x');
+    const y = node('cycle_y');
+    const downstreamCycle: PlanState = {
+      ...base,
+      status: 'done',
+      nodes: [...base.nodes, middle, x, y],
+      edges: [edge(middle, x), edge(x, y), edge(y, x)],
+    };
+    expect(completedNodeDeleteScope(downstreamCycle, middle.id).preview.status).toBe('ineligible');
+    const selfLoop: PlanState = {
+      ...base,
+      status: 'done',
+      nodes: [...base.nodes, middle],
+      edges: [edge(middle, middle)],
+    };
+    expect(completedNodeDeleteScope(selfLoop, middle.id).preview.status).toBe('ineligible');
+
+    // Unrelated cycle does not block deleting an independent leaf.
+    const unrelatedCycle: PlanState = {
+      ...base,
+      status: 'done',
+      nodes: [...base.nodes, middle, x, y],
+      edges: [edge(x, y), edge(y, x)],
+    };
+    expect(completedNodeDeleteScope(unrelatedCycle, middle.id).preview).toMatchObject({
+      status: 'allowed',
+      downstreamCount: 0,
+    });
+  });
+
+  it('requires a completed non-root target and explicit human confirmation', () => {
+    for (const n of [
+      { ...target, kind: 'root' as const },
+      ...(['draft', 'pending', 'running', 'failed', 'cancelled', 'archived', 'superseded'] as const).map(
+        (status) => ({ ...target, status }),
+      ),
+    ]) {
+      const current = { ...state, nodes: [n] };
+      expect(completedNodeDeleteScope(current, n.id).preview.status).toBe('ineligible');
+    }
+    expect(
+      planDecider.decide(
+        state,
+        { source: 'command', command: { ...command, by: 'assistant' } as unknown as typeof command },
+        ctx,
+      ).ok,
+    ).toBe(false);
+  });
+});
 
 describe('planDecider Canvas v2 interactions', () => {
   it('[PLAN-C11] selects only completed nonblank turns and starts an image-only plan', () => {

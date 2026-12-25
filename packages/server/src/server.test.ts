@@ -1661,6 +1661,44 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     client.dispose();
   });
 
+  it('[PLAN-P15] exposes preflight and rejects missing versions and assistant deletes over HTTP', async () => {
+    const started = await startStudioServer({
+      homeDir: makeTempHome('nan-delete-node-'),
+      channel: 'test',
+      port: 0,
+    });
+    if (!started.ok) throw Error(started.error.message);
+    handles.push(started.value);
+    const client = new RemoteStudioClient({
+      baseUrl: started.value.baseUrl,
+      token: started.value.info.token,
+    });
+    const planId = asPlanId('delete-test');
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: '删除',
+      goal: '测试',
+    });
+    const planNodeId = asPlanNodeId('missing');
+    expect(await client.previewCompletedNodeDelete(planId, planNodeId)).toMatchObject({
+      ok: true,
+      value: { status: 'ineligible' },
+    });
+    for (const fields of [{ by: 'assistant', expectedSeq: 1 }, { by: 'human' }, { expectedSeq: 1 }]) {
+      const response = await fetch(`${started.value.baseUrl}/api/commands`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${started.value.info.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          command: { type: 'plan.completed_node_delete', planId, planNodeId, ...fields },
+          idempotencyKey: JSON.stringify(fields),
+        }),
+      });
+      expect([400, 422]).toContain(response.status);
+    }
+  });
+
   it('accepts node.cowork_signoff and work.stage_append in HTTP /api/commands dispatchCommandSchema', async () => {
     const home = makeTempHome('nan-srv-cowork-');
     const started = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });

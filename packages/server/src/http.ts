@@ -728,6 +728,17 @@ export class StudioHttpServer {
       sendResult(res, await this.deps.engine.client.listPlans());
       return;
     }
+    const deletion = /^\/api\/plans\/([^/]+)\/completed-delete-preview\/([^/]+)$/.exec(path);
+    if (method === 'GET' && deletion) {
+      sendResult(
+        res,
+        await this.deps.engine.client.previewCompletedNodeDelete(
+          asPlanId(decodeURIComponent(deletion[1]!)),
+          asPlanNodeId(decodeURIComponent(deletion[2]!)),
+        ),
+      );
+      return;
+    }
     const redraft = /^\/api\/plans\/([^/]+)\/redraft-preview\/([^/]+)$/.exec(path);
     if (method === 'GET' && redraft) {
       sendResult(

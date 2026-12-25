@@ -40,7 +40,6 @@ export interface NodeConversationModalProps {
   readonly initialShowRejectPanel?: boolean;
   readonly planNodeActions?: {
     readonly onAnchorToAssistant?: () => void;
-    readonly onForkAlternative?: () => void;
   };
   readonly onDecisionMade?: () => void;
   readonly onLeaseMounted?: (leaseId: LeaseId) => void;
@@ -424,11 +423,6 @@ export function NodeConversationModal({
           {planNodeActions?.onAnchorToAssistant && (
             <button type="button" onClick={planNodeActions.onAnchorToAssistant}>
               与助理讨论
-            </button>
-          )}
-          {planNodeActions?.onForkAlternative && (
-            <button type="button" onClick={planNodeActions.onForkAlternative}>
-              换路或归档
             </button>
           )}
           <button

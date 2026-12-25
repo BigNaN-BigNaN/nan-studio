@@ -138,3 +138,30 @@
 .recovery-lock-form button {
   min-height: 40px;
 }
+
+.completed-delete-dialog {
+  box-sizing: border-box;
+  margin: auto;
+}
+.completed-delete-dialog p {
+  line-height: 1.65;
+}
+.completed-delete-dialog p span {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.completed-delete-dialog [role="alert"] {
+  color: var(--danger-text);
+}
+.completed-delete-dialog .row {
+  justify-content: flex-end;
+  gap: 8px;
+}
+.completed-delete-dialog button {
+  min-height: 40px;
+  min-width: 76px;
+}

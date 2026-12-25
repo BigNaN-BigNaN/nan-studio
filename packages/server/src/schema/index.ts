@@ -165,6 +165,7 @@ export const dispatchCommandSchema = z
       'plan.branch_patch',
       'plan.edge_add',
       'plan.edge_remove',
+      'plan.completed_node_delete',
       'plan.subgraph_redraft',
       'plan.node_retry',
       'plan.recovery_reset',
@@ -200,6 +201,18 @@ export const dispatchCommandSchema = z
   .passthrough()
   .superRefine((cmd, ctx) => {
     const rec = cmd as Record<string, unknown>;
+    if (cmd.type === 'plan.completed_node_delete') {
+      const result = z
+        .object({
+          planId: z.string().trim().min(1),
+          planNodeId: z.string().trim().min(1),
+          expectedSeq: z.number().int().positive().safe(),
+          by: z.literal('human'),
+        })
+        .safeParse(rec);
+      if (!result.success)
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: '请由用户重新确认删除节点和规划版本' });
+    }
     if (cmd.type === 'plan.create' || cmd.type === 'plan.set_settings') {
       const settings = rec['settings'];
       if (

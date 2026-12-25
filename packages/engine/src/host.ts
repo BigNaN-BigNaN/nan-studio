@@ -23,6 +23,7 @@ import {
   activeModelProfile,
   canonicalMaterialConfirmDigestInput,
   compile,
+  completedNodeDeleteScope,
   detectLockWaitCycle,
   failedAttempt,
   initialLockSnapshot,
@@ -790,6 +791,20 @@ export class AggregateHost {
     }
   }
 
+  busyPlanNodes(plan: PlanState) {
+    const busy = new Set(this.heldPlanLockNodes(plan));
+    for (const node of plan.nodes) {
+      const workId =
+        node.kind === 'work' ? node.workId : node.kind === 'join' ? node.integrateWorkId : undefined;
+      const work = workId && this.getWork(workId);
+      if (work && (work.status === 'running' || work.status === 'awaiting_approval')) busy.add(node.id);
+      const runId = node.kind === 'run' ? node.runId : node.mergeResolveRunId;
+      const run = runId && this.getRun(runId);
+      if (run && run.status !== 'idle' && run.status !== 'closed') busy.add(node.id);
+    }
+    return [...busy];
+  }
+
   heldPlanLockNodes(plan: PlanState) {
     const holders = new Set(
       Object.values(this.lockState.buckets).flatMap((bucket) =>
@@ -1059,6 +1074,8 @@ export class AggregateHost {
       )
         return err(makeError('RECOVERY_ALREADY_ACTIVE', '该节点正在修复，请先取消或放弃本轮修复'));
     }
+    if (cmd.type === 'plan.completed_node_delete')
+      return ok({ ...cmd, busyNodeIds: this.busyPlanNodes(state) });
     if (cmd.type === 'plan.subgraph_redraft')
       return ok({ ...cmd, heldLockNodeIds: this.heldPlanLockNodes(state) });
     if (
@@ -7518,6 +7535,12 @@ export class InProcessStudioClient implements StudioClient {
 
   async listLeases(): Promise<CommandResult<readonly LeaseSummary[]>> {
     return ok(this.host.listLeases());
+  }
+
+  async previewCompletedNodeDelete(planId: PlanId, planNodeId: PlanNodeId) {
+    const plan = await this.getPlan(planId);
+    if (!plan.ok) return plan;
+    return ok(completedNodeDeleteScope(plan.value, planNodeId, this.host.busyPlanNodes(plan.value)).preview);
   }
 
   async previewPlanRedraft(planId: PlanId, planNodeId: PlanNodeId) {
