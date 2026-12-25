@@ -1047,10 +1047,15 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     expect(cachedJson.fromCache).toBe(true);
     expect(cachedJson.available).toBe(false);
 
-    // Stub local npm registry returning 9.9.9
+    // Stub local npm registry returning 9.9.9 in versions map
     const stubRegistry = createHttpServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ 'dist-tags': { latest: '9.9.9' } }));
+      res.end(
+        JSON.stringify({
+          'dist-tags': { latest: '9.9.9', next: '99.0.0' },
+          versions: { '9.9.9': {} },
+        }),
+      );
     });
     await new Promise<void>((r) => stubRegistry.listen(0, '127.0.0.1', () => r()));
     const regAddr = stubRegistry.address();
@@ -1100,6 +1105,45 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
       expect(blockedUpdate.status).toBe(403);
       const blockedJson = (await blockedUpdate.json()) as { error?: { code?: string } };
       expect(blockedJson.error?.code).toBe('FORBIDDEN');
+
+      // [REL-U03] Downgrade and invalid version payloads are rejected with 400 INVALID_COMMAND_PAYLOAD even with force: true
+      process.env['NAN_ALLOW_TEST_UPDATE'] = '1';
+      try {
+        const downgradeRes = await fetch(`${started.value.baseUrl}/api/admin/update`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${started.value.info.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ version: '0.0.1', force: true }),
+        });
+        expect(downgradeRes.status).toBe(400);
+        const downgradeJson = (await downgradeRes.json()) as { error?: { code?: string; message?: string } };
+        expect(downgradeJson.error?.code).toBe('INVALID_COMMAND_PAYLOAD');
+        expect(downgradeJson.error?.message).toContain('禁止降级更新');
+
+        for (const badBody of [
+          { version: '' },
+          { version: '   ' },
+          { version: 123 },
+          { version: null },
+          [],
+        ]) {
+          const invalidRes = await fetch(`${started.value.baseUrl}/api/admin/update`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${started.value.info.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(badBody),
+          });
+          expect(invalidRes.status).toBe(400);
+          const invalidJson = (await invalidRes.json()) as { error?: { code?: string } };
+          expect(invalidJson.error?.code).toBe('INVALID_COMMAND_PAYLOAD');
+        }
+      } finally {
+        delete process.env['NAN_ALLOW_TEST_UPDATE'];
+      }
     } finally {
       if (prevRegistry === undefined) delete process.env['NPM_CONFIG_REGISTRY'];
       else process.env['NPM_CONFIG_REGISTRY'] = prevRegistry;

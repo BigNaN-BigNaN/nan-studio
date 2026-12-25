@@ -1,42 +1,13 @@
 import { getWorkspaceDisplayName } from '@nan-studio/protocol';
-import { useEffect, useState } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { formatBindingForDisplay, getPrimaryDisplayShortcut } from '../../interaction/keymapModel.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import { buildUnifiedTaskItems } from '../../studio/taskSidebarModel.js';
-import {
-  broadcastUpdateHint,
-  fetchUpdateCheck,
-  requestOpenUpdateModal,
-  subscribeUpdateHint,
-  toUpdateHint,
-  type UpdateHint,
-} from '../../studio/updateCheck.js';
 
 export function StatusBar() {
   const { hello, config, activeWorkspaceId, inbox, plans, works, runs, leases, openTask, setView } =
     useStudio();
   const { prefs, isMac, pendingChord, toast, openPalette, executeAction } = useInteraction();
-  const [updateHint, setUpdateHint] = useState<UpdateHint | null>(null);
-
-  useEffect(() => subscribeUpdateHint(setUpdateHint), []);
-
-  useEffect(() => {
-    if (hello?.build.channel !== 'prod') return;
-    let cancelled = false;
-    void fetchUpdateCheck()
-      .then((data) => {
-        if (cancelled) return;
-        const hint = toUpdateHint(data);
-        if (!hint) return;
-        setUpdateHint(hint);
-        broadcastUpdateHint(hint);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [hello]);
 
   const activeWs = config?.workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
   const pendingAskCount = inbox.filter((i) => i.kind === 'permission').length;
@@ -65,17 +36,6 @@ export function StatusBar() {
           {hello?.build.channel ?? 'dev'}
           {hello?.build.version ? ` v${hello.build.version}` : ''}
         </span>
-        {updateHint && (
-          <button
-            type="button"
-            className="statusbar-btn warn"
-            data-testid="statusbar-update-hint"
-            title={`当前 v${updateHint.currentVersion}，最新版本 v${updateHint.latestVersion}。点击立即更新`}
-            onClick={() => requestOpenUpdateModal(updateHint)}
-          >
-            发现新版本 v{updateHint.latestVersion}
-          </button>
-        )}
         <button
           type="button"
           className="statusbar-btn"

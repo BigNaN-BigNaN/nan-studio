@@ -1,5 +1,5 @@
 import { getWorkspaceDisplayName, type PlanId, type RunId, type WorkspaceId } from '@nan-studio/protocol';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { IconLock, IconRefresh, NaNBrandMark } from './components/Icons.js';
 import { CommandPalette } from './components/interaction/CommandPalette.js';
 import { ContextMenuOverlay } from './components/interaction/ContextMenuOverlay.js';
@@ -98,15 +98,42 @@ export function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateHint, setUpdateHint] = useState<UpdateHint | null>(null);
   const [updateModalHint, setUpdateModalHint] = useState<UpdateHint | null>(null);
+  const updateCheckSeqRef = useRef(0);
+  const autoUpdateAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => subscribeUpdateHint(setUpdateHint), []);
   useEffect(() => subscribeOpenUpdateModal(setUpdateModalHint), []);
 
+  useEffect(() => {
+    if (hello?.build.channel !== 'prod') return;
+    const seq = ++updateCheckSeqRef.current;
+    const controller = new AbortController();
+    autoUpdateAbortRef.current = controller;
+    void fetchUpdateCheck({ signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted || seq !== updateCheckSeqRef.current) return;
+        const hint = toUpdateHint(data);
+        setUpdateHint(hint);
+        broadcastUpdateHint(hint);
+      })
+      .catch(() => {});
+    return () => {
+      controller.abort();
+      if (autoUpdateAbortRef.current === controller) {
+        autoUpdateAbortRef.current = null;
+      }
+    };
+  }, [hello?.build.channel]);
+
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
+    autoUpdateAbortRef.current?.abort();
+    autoUpdateAbortRef.current = null;
+    const seq = ++updateCheckSeqRef.current;
     setCheckingUpdate(true);
     try {
       const data = await fetchUpdateCheck({ force: true });
+      if (seq !== updateCheckSeqRef.current) return;
       if (!data || data.checkFailed) {
         showToast(`检查更新失败：${data?.error ?? '无法连接服务端'}`);
         return;
@@ -115,7 +142,7 @@ export function App() {
       if (hint) {
         setUpdateHint(hint);
         broadcastUpdateHint(hint);
-        setUpdateModalHint(hint);
+        showToast(`发现可更新版本 v${hint.recommendedVersion}，点击右侧「更新」查看`);
         return;
       }
       setUpdateHint(null);
@@ -123,6 +150,7 @@ export function App() {
       const curVer = data.currentVersion ?? hello?.build.version ?? '';
       showToast(curVer ? `当前已是最新版本 v${curVer}` : '当前已是最新版本');
     } catch {
+      if (seq !== updateCheckSeqRef.current) return;
       showToast('检查更新失败：网络或服务异常');
     } finally {
       setCheckingUpdate(false);
@@ -295,7 +323,7 @@ export function App() {
                 disabled={checkingUpdate}
                 title={
                   updateHint
-                    ? `发现新版本 v${updateHint.latestVersion}（当前 v${updateHint.currentVersion}），点击查看并更新`
+                    ? `发现可更新版本 v${updateHint.recommendedVersion}（当前 v${updateHint.currentVersion}），点击重新检查`
                     : '点击检查更新'
                 }
                 onClick={() => void handleCheckUpdate()}
@@ -309,6 +337,17 @@ export function App() {
                   </>
                 )}
               </button>
+              {updateHint && (
+                <button
+                  type="button"
+                  className="pill topbar-update-btn"
+                  data-testid="topbar-update-btn"
+                  title={`发现可更新版本 v${updateHint.recommendedVersion}（当前 v${updateHint.currentVersion}），点击打开更新弹窗`}
+                  onClick={() => setUpdateModalHint(updateHint)}
+                >
+                  更新
+                </button>
+              )}
             </>
           )}
         </div>

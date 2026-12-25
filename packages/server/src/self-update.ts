@@ -17,6 +17,8 @@ const NPM_PACKAGE_NAME = 'nan-studio';
 const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
 const VERSION_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
 const REGISTRY_CACHE_TTL_MS = 5 * 60 * 1000;
+const STABLE_PATCH_NUMBER = 9999;
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 let cachedRegistry: { readonly atMs: number; readonly url: string } | null = null;
 
@@ -29,10 +31,34 @@ export interface UpdateResultRecord {
   readonly message?: string;
 }
 
+export interface UpdateVersionOption {
+  readonly version: string;
+  readonly stability: 'stable' | 'unstable';
+  readonly isRecommended: boolean;
+  readonly updateCommand: string;
+}
+
+export interface AvailableUpdateVersions {
+  readonly currentIsStable: boolean;
+  readonly latestStableVersion: string | null;
+  readonly latestUnstableVersion: string | null;
+  readonly recommendedVersion: string | null;
+  readonly recommendedStability: 'stable' | 'unstable' | null;
+  readonly autoAvailable: boolean;
+  readonly manualAvailable: boolean;
+}
+
 export interface SelfUpdateCheckResult {
   readonly checkedAtMs: number;
   readonly currentVersion: string;
+  readonly currentIsStable: boolean;
   readonly latestVersion: string;
+  readonly latestStableVersion: string | null;
+  readonly latestUnstableVersion: string | null;
+  readonly recommendedVersion: string | null;
+  readonly availableVersions: readonly UpdateVersionOption[];
+  readonly autoAvailable: boolean;
+  readonly manualAvailable: boolean;
   readonly available: boolean;
   readonly canUpdate: boolean;
   readonly cannotUpdateReason?: string;
@@ -63,10 +89,130 @@ export interface SelfUpdateTriggerResult {
   readonly startedAtMs: number;
 }
 
+export function isValidSemverVersion(version: string): boolean {
+  return SEMVER_RE.test(version.trim());
+}
+
+function normalizeVersion(version: string): string {
+  return version.trim().replace(/^v/i, '');
+}
+
+/**
+ * 稳定版定义：无预发布标识且末位版本号（patch）为 9999（如 1.3.9999）；其余均视为非稳定版。
+ */
+export function isStableVersion(version: string): boolean {
+  const match = SEMVER_RE.exec(version.trim());
+  if (!match) return false;
+  if (match[4]) return false;
+  return Number.parseInt(match[3] ?? '', 10) === STABLE_PATCH_NUMBER;
+}
+
+export function selectAvailableUpdateVersions(
+  currentVersion: string,
+  versions: readonly string[],
+): AvailableUpdateVersions {
+  const current = normalizeVersion(currentVersion);
+  const currentIsStable = isStableVersion(current);
+  let latestStableVersion: string | null = null;
+  let latestUnstableVersion: string | null = null;
+
+  for (const raw of versions) {
+    if (!isValidSemverVersion(raw)) continue;
+    const candidate = normalizeVersion(raw);
+    if (compareSemverVersions(candidate, current) <= 0) continue;
+
+    if (isStableVersion(candidate)) {
+      if (!latestStableVersion || compareSemverVersions(candidate, latestStableVersion) > 0) {
+        latestStableVersion = candidate;
+      }
+    } else if (!latestUnstableVersion || compareSemverVersions(candidate, latestUnstableVersion) > 0) {
+      latestUnstableVersion = candidate;
+    }
+  }
+
+  const recommendedVersion = latestStableVersion ?? latestUnstableVersion;
+  const recommendedStability = latestStableVersion ? 'stable' : latestUnstableVersion ? 'unstable' : null;
+  // 稳定版用户自动检测仅提醒更高稳定版；非稳定版用户允许在自动检测中提醒更高非稳定版以覆盖风险升级场景。
+  const autoAvailable = latestStableVersion !== null || (!currentIsStable && latestUnstableVersion !== null);
+  const manualAvailable = recommendedVersion !== null;
+
+  return {
+    currentIsStable,
+    latestStableVersion,
+    latestUnstableVersion,
+    recommendedVersion,
+    recommendedStability,
+    autoAvailable,
+    manualAvailable,
+  };
+}
+
+export function extractRegistryVersions(payload: unknown): readonly string[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const obj = payload as {
+    versions?: unknown;
+  };
+  if (!obj.versions || typeof obj.versions !== 'object' || Array.isArray(obj.versions)) {
+    return [];
+  }
+  const collected = new Set<string>();
+  for (const version of Object.keys(obj.versions as Record<string, unknown>)) {
+    if (isValidSemverVersion(version)) {
+      collected.add(normalizeVersion(version));
+    }
+  }
+  return [...collected];
+}
+
+export function parseNpmVersionsOutput(stdout: string): readonly string[] | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    const rawList = typeof parsed === 'string' ? [parsed] : Array.isArray(parsed) ? parsed : [];
+    const versions = new Set<string>();
+    for (const item of rawList) {
+      if (typeof item === 'string' && isValidSemverVersion(item)) {
+        versions.add(normalizeVersion(item));
+      }
+    }
+    return versions.size > 0 ? [...versions] : null;
+  } catch {
+    return null;
+  }
+}
+
+function comparePrereleaseIdentifiers(a: string, b: string): number {
+  const aParts = a.split('.');
+  const bParts = b.split('.');
+  const len = Math.min(aParts.length, bParts.length);
+  for (let i = 0; i < len; i++) {
+    const ia = aParts[i]!;
+    const ib = bParts[i]!;
+    if (ia === ib) continue;
+    const aNum = /^\d+$/.test(ia);
+    const bNum = /^\d+$/.test(ib);
+    if (aNum && bNum) {
+      const na = BigInt(ia);
+      const nb = BigInt(ib);
+      return na > nb ? 1 : -1;
+    }
+    if (aNum !== bNum) {
+      // SemVer 2.0.0: numeric identifiers always have lower precedence than non-numeric identifiers.
+      return aNum ? -1 : 1;
+    }
+    return ia > ib ? 1 : -1;
+  }
+  if (aParts.length === bParts.length) return 0;
+  return aParts.length > bParts.length ? 1 : -1;
+}
+
 export function compareSemverVersions(a: string, b: string): number {
   const parse = (v: string) => {
-    const clean = v.replace(/^v/i, '');
-    const [core = '0.0.0', pre = ''] = clean.split('-', 2);
+    const withoutBuild = v.trim().replace(/^v/i, '').split('+', 1)[0] ?? '';
+    const dashIdx = withoutBuild.indexOf('-');
+    const core = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild;
+    const pre = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : '';
     const nums = core.split('.').map((n) => Number.parseInt(n, 10) || 0);
     return {
       major: nums[0] ?? 0,
@@ -83,7 +229,7 @@ export function compareSemverVersions(a: string, b: string): number {
   if (pa.pre === pb.pre) return 0;
   if (!pa.pre) return 1;
   if (!pb.pre) return -1;
-  return pa.pre > pb.pre ? 1 : -1;
+  return comparePrereleaseIdentifiers(pa.pre, pb.pre);
 }
 
 export function resolveNpmRegistry(explicit?: string): string {
@@ -122,10 +268,16 @@ export function resolveNpmRegistry(explicit?: string): string {
   return DEFAULT_NPM_REGISTRY;
 }
 
-function queryNpmViewLatestVersion(registry?: string): string | null {
+function queryNpmViewVersions(registry?: string): readonly string[] | null {
   try {
     const isWin = process.platform === 'win32';
-    const npmArgs = ['view', NPM_PACKAGE_NAME, 'version', ...(registry ? ['--registry', registry] : [])];
+    const npmArgs = [
+      'view',
+      NPM_PACKAGE_NAME,
+      'versions',
+      '--json',
+      ...(registry ? ['--registry', registry] : []),
+    ];
     const cmd = isWin ? (process.env['ComSpec'] ?? 'cmd.exe') : 'npm';
     const args = isWin ? ['/d', '/s', '/c', 'npm', ...npmArgs] : npmArgs;
     const res = spawnSync(cmd, args, {
@@ -136,13 +288,7 @@ function queryNpmViewLatestVersion(registry?: string): string | null {
       windowsHide: true,
     });
     if (res.status !== 0) return null;
-    const v =
-      String(res.stdout ?? '')
-        .trim()
-        .split(/\r?\n/)
-        .pop()
-        ?.trim() ?? '';
-    return /^\d+\.\d+\.\d+/.test(v) ? v : null;
+    return parseNpmVersionsOutput(String(res.stdout ?? ''));
   } catch {
     return null;
   }
@@ -311,18 +457,96 @@ function buildUpdateCapability(opts: {
   };
 }
 
+function buildAvailableVersionOptions(
+  selection: AvailableUpdateVersions,
+  registry?: string,
+): readonly UpdateVersionOption[] {
+  const customRegistry = registry && registry !== DEFAULT_NPM_REGISTRY ? registry : undefined;
+  const options: UpdateVersionOption[] = [];
+  if (selection.latestStableVersion) {
+    const spec = detectSelfPackageManagerInstallSpec(selection.latestStableVersion, customRegistry);
+    options.push({
+      version: selection.latestStableVersion,
+      stability: 'stable',
+      isRecommended: selection.recommendedVersion === selection.latestStableVersion,
+      updateCommand: spec.displayCommand,
+    });
+  }
+  if (selection.latestUnstableVersion) {
+    const spec = detectSelfPackageManagerInstallSpec(selection.latestUnstableVersion, customRegistry);
+    options.push({
+      version: selection.latestUnstableVersion,
+      stability: 'unstable',
+      isRecommended: selection.recommendedVersion === selection.latestUnstableVersion,
+      updateCommand: spec.displayCommand,
+    });
+  }
+  return options;
+}
+
+function buildUpdateCheckResult(opts: {
+  readonly checkedAtMs: number;
+  readonly currentVersion: string;
+  readonly selection: AvailableUpdateVersions;
+  readonly force: boolean;
+  readonly runningTaskCount: number;
+  readonly updating: boolean;
+  readonly channel: BuildInfo['channel'];
+  readonly registry?: string;
+  readonly fromCache: boolean;
+  readonly checkFailed?: boolean;
+  readonly error?: string;
+  readonly lastUpdateResult: UpdateResultRecord | null;
+}): SelfUpdateCheckResult {
+  const { selection, force, currentVersion, registry } = opts;
+  const available = force ? selection.manualAvailable : selection.autoAvailable;
+  const latestVersion = available ? (selection.recommendedVersion ?? currentVersion) : currentVersion;
+  const availableVersions = buildAvailableVersionOptions(selection, registry);
+  const cap = buildUpdateCapability({
+    channel: opts.channel,
+    available,
+    latestVersion,
+    ...(registry ? { registry } : {}),
+  });
+
+  return {
+    checkedAtMs: opts.checkedAtMs,
+    currentVersion,
+    currentIsStable: selection.currentIsStable,
+    latestVersion,
+    latestStableVersion: selection.latestStableVersion,
+    latestUnstableVersion: selection.latestUnstableVersion,
+    recommendedVersion: selection.recommendedVersion,
+    availableVersions,
+    autoAvailable: selection.autoAvailable,
+    manualAvailable: selection.manualAvailable,
+    available,
+    ...cap,
+    runningTaskCount: opts.runningTaskCount,
+    updating: opts.updating,
+    channel: opts.channel,
+    ...(registry ? { registry } : {}),
+    fromCache: opts.fromCache,
+    ...(opts.checkFailed ? { checkFailed: true } : {}),
+    ...(opts.error ? { error: opts.error } : {}),
+    lastUpdateResult: opts.lastUpdateResult,
+  };
+}
+
 export async function checkSelfUpdate(opts: {
   readonly homeDir: string;
   readonly build: BuildInfo;
   readonly force: boolean;
   readonly runningTaskCount: number;
+  readonly npmViewFallback?: (registry?: string) => readonly string[] | null;
 }): Promise<SelfUpdateCheckResult> {
-  const { homeDir, build, force, runningTaskCount } = opts;
+  const { homeDir, build, force, runningTaskCount, npmViewFallback } = opts;
   const cachePath = join(homeDir, 'version-check.json');
   const currentVersion = build.version;
   const nowMs = Date.now();
   const updating = isSelfUpdateInProgress(homeDir);
   const lastUpdateResult = readLastUpdateResult(homeDir);
+  const emptySelection = selectAvailableUpdateVersions(currentVersion, []);
 
   if (!force && existsSync(cachePath)) {
     try {
@@ -330,34 +554,41 @@ export async function checkSelfUpdate(opts: {
         checkedAtMs?: number;
         currentVersion?: string;
         latestVersion?: string;
+        latestStableVersion?: string | null;
+        latestUnstableVersion?: string | null;
         registry?: string;
       };
+      const hasChannelVersions = 'latestStableVersion' in parsed || 'latestUnstableVersion' in parsed;
       if (
         typeof parsed.checkedAtMs === 'number' &&
         nowMs - parsed.checkedAtMs <= VERSION_CHECK_TTL_MS &&
-        typeof parsed.latestVersion === 'string' &&
-        parsed.currentVersion === currentVersion
+        parsed.currentVersion === currentVersion &&
+        (hasChannelVersions || typeof parsed.latestVersion === 'string')
       ) {
-        const available = compareSemverVersions(parsed.latestVersion, currentVersion) > 0;
-        const cap = buildUpdateCapability({
-          channel: build.channel,
-          available,
-          latestVersion: parsed.latestVersion,
-          ...(parsed.registry ? { registry: parsed.registry } : {}),
-        });
-        return {
+        const cachedVersions: string[] = [];
+        if (hasChannelVersions) {
+          if (typeof parsed.latestStableVersion === 'string') {
+            cachedVersions.push(parsed.latestStableVersion);
+          }
+          if (typeof parsed.latestUnstableVersion === 'string') {
+            cachedVersions.push(parsed.latestUnstableVersion);
+          }
+        } else if (typeof parsed.latestVersion === 'string') {
+          cachedVersions.push(parsed.latestVersion);
+        }
+        const selection = selectAvailableUpdateVersions(currentVersion, cachedVersions);
+        return buildUpdateCheckResult({
           checkedAtMs: parsed.checkedAtMs,
           currentVersion,
-          latestVersion: parsed.latestVersion,
-          available,
-          ...cap,
+          selection,
+          force,
           runningTaskCount,
           updating,
           channel: build.channel,
           ...(parsed.registry ? { registry: parsed.registry } : {}),
           fromCache: true,
           lastUpdateResult,
-        };
+        });
       }
     } catch {
       // ignore malformed cache
@@ -370,29 +601,23 @@ export async function checkSelfUpdate(opts: {
     process.env['NAN_STUDIO_NO_UPDATE_CHECK'] !== '1';
 
   if (!allowLiveCheck) {
-    const cap = buildUpdateCapability({
-      channel: build.channel,
-      available: false,
-      latestVersion: currentVersion,
-    });
-    return {
+    return buildUpdateCheckResult({
       checkedAtMs: nowMs,
       currentVersion,
-      latestVersion: currentVersion,
-      available: false,
-      ...cap,
+      selection: emptySelection,
+      force,
       runningTaskCount,
       updating,
       channel: build.channel,
       fromCache: false,
       lastUpdateResult,
-    };
+    });
   }
 
   const envRegistry =
     process.env['NPM_CONFIG_REGISTRY']?.trim() || process.env['npm_config_registry']?.trim();
   const registry = resolveNpmRegistry();
-  let latestVersion = currentVersion;
+  let versions: readonly string[] = [];
   let fetchError: string | undefined;
 
   const controller = new AbortController();
@@ -405,12 +630,12 @@ export async function checkSelfUpdate(opts: {
     if (!r.ok) {
       fetchError = `Registry HTTP ${r.status}`;
     } else {
-      const payload = (await r.json()) as { 'dist-tags'?: Record<string, string> };
-      const latest = payload['dist-tags']?.['latest'];
-      if (latest) {
-        latestVersion = latest;
+      const payload = (await r.json()) as unknown;
+      const extracted = extractRegistryVersions(payload);
+      if (extracted.length > 0) {
+        versions = extracted;
       } else {
-        fetchError = 'Registry 未返回 latest 版本号';
+        fetchError = 'Registry 未返回可用 versions 列表';
       }
     }
   } catch (cause) {
@@ -424,29 +649,21 @@ export async function checkSelfUpdate(opts: {
     clearTimeout(timer);
   }
 
-  // Align with CLI engine discovery: if direct fetch failed on manual check (e.g. .npmrc proxy),
-  // fall back to `npm view nan-studio version` which inherits full .npmrc & proxy settings.
-  if (fetchError && force && !envRegistry) {
-    const viaNpmView = queryNpmViewLatestVersion(registry);
-    if (viaNpmView) {
-      latestVersion = viaNpmView;
+  // 手动刷新且未显式指定 registry 时，回退到 `npm view nan-studio versions --json` 以继承完整的 .npmrc 与代理配置。
+  if (fetchError && force && (!envRegistry || npmViewFallback)) {
+    const viaNpmView = (npmViewFallback ?? queryNpmViewVersions)(registry);
+    if (viaNpmView && viaNpmView.length > 0) {
+      versions = viaNpmView;
       fetchError = undefined;
     }
   }
 
   if (fetchError) {
-    const cap = buildUpdateCapability({
-      channel: build.channel,
-      available: false,
-      latestVersion: currentVersion,
-      registry,
-    });
-    return {
+    return buildUpdateCheckResult({
       checkedAtMs: nowMs,
       currentVersion,
-      latestVersion: currentVersion,
-      available: false,
-      ...cap,
+      selection: emptySelection,
+      force,
       runningTaskCount,
       updating,
       channel: build.channel,
@@ -455,15 +672,19 @@ export async function checkSelfUpdate(opts: {
       checkFailed: true,
       error: fetchError,
       lastUpdateResult,
-    };
+    });
   }
 
-  const available = compareSemverVersions(latestVersion, currentVersion) > 0;
+  const selection = selectAvailableUpdateVersions(currentVersion, versions);
   const cacheEntry = {
     checkedAtMs: nowMs,
     currentVersion,
-    latestVersion,
-    available,
+    latestVersion: selection.autoAvailable
+      ? (selection.recommendedVersion ?? currentVersion)
+      : currentVersion,
+    latestStableVersion: selection.latestStableVersion,
+    latestUnstableVersion: selection.latestUnstableVersion,
+    available: selection.autoAvailable,
     registry,
   };
   try {
@@ -475,25 +696,18 @@ export async function checkSelfUpdate(opts: {
     // ignore cache write failure
   }
 
-  const cap = buildUpdateCapability({
-    channel: build.channel,
-    available,
-    latestVersion,
-    registry,
-  });
-  return {
+  return buildUpdateCheckResult({
     checkedAtMs: nowMs,
     currentVersion,
-    latestVersion,
-    available,
-    ...cap,
+    selection,
+    force,
     runningTaskCount,
     updating,
     channel: build.channel,
     registry,
     fromCache: false,
     lastUpdateResult,
-  };
+  });
 }
 
 function resolveSelfSuccessorSpawn(opts: {
@@ -545,6 +759,22 @@ export async function triggerSelfUpdate(opts: {
     );
   }
 
+  const normalizedRequested = requestedVersion !== undefined ? requestedVersion.trim() : undefined;
+  if (normalizedRequested !== undefined) {
+    if (!isValidSemverVersion(normalizedRequested)) {
+      return err(makeError('INVALID_COMMAND_PAYLOAD', `目标版本号格式无效："${normalizedRequested}"`));
+    }
+    const cleanRequested = normalizeVersion(normalizedRequested);
+    if (compareSemverVersions(cleanRequested, build.version) < 0) {
+      return err(
+        makeError(
+          'INVALID_COMMAND_PAYLOAD',
+          `禁止降级更新：目标版本 v${cleanRequested} 低于当前版本 v${build.version}`,
+        ),
+      );
+    }
+  }
+
   mkdirSync(homeDir, { recursive: true });
   const lockPath = join(homeDir, 'update.lock');
   const lockRes = ExclusiveFileLock.acquire(lockPath);
@@ -563,12 +793,23 @@ export async function triggerSelfUpdate(opts: {
       force: true,
       runningTaskCount,
     });
-    if (check.checkFailed && !requestedVersion) {
+    if (check.checkFailed && !normalizedRequested) {
       return err(makeError('STORE_UNAVAILABLE', `无法查询 npm registry: ${check.error ?? '未知错误'}`));
     }
 
-    const toVersion = requestedVersion ?? check.latestVersion;
-    if (compareSemverVersions(toVersion, build.version) <= 0 && !force) {
+    const toVersion = normalizedRequested
+      ? normalizeVersion(normalizedRequested)
+      : (check.recommendedVersion ?? check.latestVersion);
+    const cmp = compareSemverVersions(toVersion, build.version);
+    if (cmp < 0) {
+      return err(
+        makeError(
+          'INVALID_COMMAND_PAYLOAD',
+          `禁止降级更新：目标版本 v${toVersion} 低于当前版本 v${build.version}`,
+        ),
+      );
+    }
+    if (cmp === 0 && !force) {
       return ok({
         status: 'up_to_date',
         fromVersion: build.version,
@@ -577,6 +818,11 @@ export async function triggerSelfUpdate(opts: {
         startedAtMs: Date.now(),
       });
     }
+
+    const postUpdateSelection = selectAvailableUpdateVersions(
+      toVersion,
+      [check.latestStableVersion, check.latestUnstableVersion].filter((v): v is string => v !== null),
+    );
 
     const installSpec = detectSelfPackageManagerInstallSpec(
       toVersion,
@@ -604,7 +850,12 @@ export async function triggerSelfUpdate(opts: {
       versionCachePath,
       fromVersion: build.version,
       toVersion,
-      latestVersion: check.latestVersion,
+      latestVersion: postUpdateSelection.autoAvailable
+        ? (postUpdateSelection.recommendedVersion ?? toVersion)
+        : toVersion,
+      latestStableVersion: postUpdateSelection.latestStableVersion,
+      latestUnstableVersion: postUpdateSelection.latestUnstableVersion,
+      available: postUpdateSelection.autoAvailable,
       registry: check.registry ?? null,
       channel: build.channel,
       managerCommand: installSpec.command,
@@ -660,7 +911,9 @@ async function main() {
           checkedAtMs: Date.now(),
           currentVersion: spec.toVersion,
           latestVersion: spec.latestVersion,
-          available: false,
+          latestStableVersion: spec.latestStableVersion,
+          latestUnstableVersion: spec.latestUnstableVersion,
+          available: Boolean(spec.available),
           ...(spec.registry ? { registry: spec.registry } : {}),
         };
         const cacheTmp = spec.versionCachePath + '.tmp-' + process.pid;

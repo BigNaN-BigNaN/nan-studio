@@ -7,10 +7,24 @@ export interface UpdateResultRecord {
   readonly message?: string;
 }
 
+export interface UpdateVersionOption {
+  readonly version: string;
+  readonly stability: 'stable' | 'unstable';
+  readonly isRecommended: boolean;
+  readonly updateCommand?: string;
+}
+
 export interface UpdateCheckResponse {
   readonly available?: boolean;
   readonly currentVersion?: string;
+  readonly currentIsStable?: boolean;
   readonly latestVersion?: string;
+  readonly latestStableVersion?: string | null;
+  readonly latestUnstableVersion?: string | null;
+  readonly recommendedVersion?: string | null;
+  readonly availableVersions?: readonly UpdateVersionOption[];
+  readonly autoAvailable?: boolean;
+  readonly manualAvailable?: boolean;
   readonly canUpdate?: boolean;
   readonly cannotUpdateReason?: string;
   readonly updateCommand?: string;
@@ -27,6 +41,10 @@ export interface UpdateCheckResponse {
 export interface UpdateHint {
   readonly currentVersion: string;
   readonly latestVersion: string;
+  readonly recommendedVersion: string;
+  readonly latestStableVersion: string | null;
+  readonly latestUnstableVersion: string | null;
+  readonly availableVersions: readonly UpdateVersionOption[];
   readonly canUpdate: boolean;
   readonly cannotUpdateReason?: string;
   readonly updateCommand?: string;
@@ -46,11 +64,89 @@ export interface TriggerSelfUpdateResponse {
 const UPDATE_CHECK_EVENT = 'nan:update-check';
 const OPEN_UPDATE_MODAL_EVENT = 'nan:open-update-modal';
 
+function normalizeAvailableVersions(data: UpdateCheckResponse): readonly UpdateVersionOption[] {
+  if (Array.isArray(data.availableVersions) && data.availableVersions.length > 0) {
+    return data.availableVersions.filter(
+      (item): item is UpdateVersionOption =>
+        Boolean(item) &&
+        typeof item.version === 'string' &&
+        item.version.length > 0 &&
+        (item.stability === 'stable' || item.stability === 'unstable'),
+    );
+  }
+
+  const fallback: UpdateVersionOption[] = [];
+  if (typeof data.latestStableVersion === 'string' && data.latestStableVersion.length > 0) {
+    fallback.push({
+      version: data.latestStableVersion,
+      stability: 'stable',
+      isRecommended: true,
+      ...(data.updateCommand ? { updateCommand: data.updateCommand } : {}),
+    });
+  }
+  if (typeof data.latestUnstableVersion === 'string' && data.latestUnstableVersion.length > 0) {
+    fallback.push({
+      version: data.latestUnstableVersion,
+      stability: 'unstable',
+      isRecommended: fallback.length === 0,
+      ...(data.updateCommand ? { updateCommand: data.updateCommand } : {}),
+    });
+  }
+  if (fallback.length > 0) return fallback;
+
+  if (typeof data.latestVersion === 'string' && data.latestVersion.length > 0) {
+    // 保守策略：旧响应缺少稳定性元数据时不假设为稳定版，避免跳过风险提示与二次确认。
+    const isExplicitlyStable = data.latestStableVersion === data.latestVersion;
+    return [
+      {
+        version: data.latestVersion,
+        stability: isExplicitlyStable ? 'stable' : 'unstable',
+        isRecommended: true,
+        ...(data.updateCommand ? { updateCommand: data.updateCommand } : {}),
+      },
+    ];
+  }
+  return [];
+}
+
+export function getDefaultUpdateOption(hint: UpdateHint): UpdateVersionOption | null {
+  const stable = hint.availableVersions.find((item) => item.stability === 'stable');
+  if (stable) return stable;
+  const recommended = hint.availableVersions.find((item) => item.version === hint.recommendedVersion);
+  if (recommended) return recommended;
+  return hint.availableVersions[0] ?? null;
+}
+
+export function isOnlyUnstableAvailable(hint: UpdateHint): boolean {
+  return (
+    hint.availableVersions.length > 0 && hint.availableVersions.every((item) => item.stability === 'unstable')
+  );
+}
+
 export function toUpdateHint(data: UpdateCheckResponse | null): UpdateHint | null {
-  if (!data?.available || !data.latestVersion || !data.currentVersion) return null;
+  if (!data?.available || !data.currentVersion) return null;
+  const availableVersions = normalizeAvailableVersions(data);
+  if (availableVersions.length === 0) return null;
+
+  const stableOption = availableVersions.find((item) => item.stability === 'stable');
+  const recommendedVersion =
+    data.recommendedVersion ?? stableOption?.version ?? data.latestVersion ?? availableVersions[0]?.version;
+  if (!recommendedVersion) return null;
+
+  const latestVersion = data.latestVersion ?? recommendedVersion;
   return {
     currentVersion: data.currentVersion,
-    latestVersion: data.latestVersion,
+    latestVersion,
+    recommendedVersion,
+    latestStableVersion:
+      data.latestStableVersion ??
+      availableVersions.find((item) => item.stability === 'stable')?.version ??
+      null,
+    latestUnstableVersion:
+      data.latestUnstableVersion ??
+      availableVersions.find((item) => item.stability === 'unstable')?.version ??
+      null,
+    availableVersions,
     canUpdate: Boolean(data.canUpdate),
     ...(data.cannotUpdateReason ? { cannotUpdateReason: data.cannotUpdateReason } : {}),
     ...(data.updateCommand ? { updateCommand: data.updateCommand } : {}),

@@ -2510,11 +2510,19 @@ export class StudioHttpServer {
 
     if (method === 'POST' && path === '/api/admin/update') {
       const homeDir = resolve(this.deps.runtimeDir, '..');
-      const body = (await this.parseJsonBody(req, res)) as {
-        force?: boolean;
-        version?: string;
-      } | null;
+      const body = await this.parseJsonBody(req, res);
       if (body === undefined) return;
+      if (body !== null && (typeof body !== 'object' || Array.isArray(body))) {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '更新请求体必须为 JSON 对象'));
+        return;
+      }
+      const payload = (body ?? {}) as Record<string, unknown>;
+      const hasVersion = Object.hasOwn(payload, 'version') && payload['version'] !== undefined;
+      if (hasVersion && typeof payload['version'] !== 'string') {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '目标版本号格式无效'));
+        return;
+      }
+      const requestedVersion = hasVersion ? (payload['version'] as string) : undefined;
       const busy = this.deps.engine.host.getBusyReport();
       const runningTaskCount = busy.runningNodes.length + busy.runningRuns.length;
       let target = this.deps.getSelfServerTarget?.();
@@ -2542,10 +2550,8 @@ export class StudioHttpServer {
         host: target.host,
         port: target.port,
         token: target.token,
-        ...(typeof body?.force === 'boolean' ? { force: body.force } : {}),
-        ...(typeof body?.version === 'string' && body.version.trim()
-          ? { requestedVersion: body.version.trim() }
-          : {}),
+        ...(typeof payload['force'] === 'boolean' ? { force: payload['force'] } : {}),
+        ...(requestedVersion !== undefined ? { requestedVersion } : {}),
       });
       sendResult(res, resUpdate);
       return;
