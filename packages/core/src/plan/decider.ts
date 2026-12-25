@@ -76,7 +76,11 @@ import {
   validateMaterialDraftProposalSteps,
   validateResolveMaterialDraftCommand,
 } from './material-drafts.js';
-import { validatePlanProposalIntegrity } from './proposal-validation.js';
+import {
+  type RepairProposalPolicy,
+  validatePlanProposalIntegrity,
+  validateRepairSteps,
+} from './proposal-validation.js';
 
 import { failedSource, recoveryUpdates, validSources } from './recovery.js';
 export type PlanSignal =
@@ -236,6 +240,50 @@ export type PlanSignal =
   | { readonly type: 'node.execution_failed'; readonly planNodeId: PlanNodeId; readonly message: string }
   | { readonly type: 'host.recovered' };
 
+function repairSites(state: PlanState, sources: readonly PlanNodeId[]) {
+  const sites = new Map<string, PlanNodeId>();
+  for (const id of sources) {
+    const source = state.nodes.find((n) => n.id === id);
+    if (!source) continue;
+    const site =
+      source.failedLeaseId ??
+      ('leaseId' in source ? source.leaseId : undefined) ??
+      source.workspaceId ??
+      state.defaultWorkspaceId ??
+      'shared';
+    if (!sites.has(site)) sites.set(site, id);
+  }
+  return [...sites.values()];
+}
+
+function repairPolicy(
+  state: PlanState,
+  anchor: PlanNode | undefined,
+  context: AssistantChatCommand['planningContext'],
+): RepairProposalPolicy | undefined {
+  if (
+    !anchor ||
+    !failedSource(anchor) ||
+    context?.kind === 'normal' ||
+    (!context && anchor.kind === 'planner')
+  )
+    return;
+  const recoveryId = context?.recoveryId;
+  const recovery = recoveryId ? state.recoveries?.find((r) => r.id === recoveryId) : undefined;
+  const workspaceId = anchor.workspaceId ?? state.defaultWorkspaceId;
+  return {
+    anchorId: anchor.id,
+    managed: !!recoveryId,
+    siteCount: recovery
+      ? repairSites(
+          state,
+          recovery.failures.map((f) => f.nodeId),
+        ).length
+      : 1,
+    ...(workspaceId ? { workspaceId } : {}),
+  };
+}
+
 type AssistantChatCommand = Extract<PlanCommand, { type: 'assistant.chat' }>;
 
 // Only the mailbox preprocessor can supply recovered text. JSON commands cannot set a symbol.
@@ -344,6 +392,7 @@ export type PlanEffect =
     }
   | {
       readonly kind: 'run_planner';
+      readonly repairPolicy?: RepairProposalPolicy;
       readonly planId: PlanId;
       readonly prompt: string;
       readonly requestSeq?: number;
@@ -3710,10 +3759,8 @@ export const planDecider: Decider<
           .reverse()
           .find((e) => e.kind === 'note' && e.by === 'human' && e.anchorNodeId === sig.anchorNodeId);
         const repairContext = latestHumanNote?.kind === 'note' ? latestHumanNote.planningContext : undefined;
-        const repairing =
-          anchorNode &&
-          failedSource(anchorNode) &&
-          (repairContext?.kind === 'failure_repair' || (!repairContext && anchorNode.kind !== 'planner'));
+        const policy = repairPolicy(state, anchorNode, repairContext);
+        const repairing = !!policy;
         const recoveryId = repairContext?.kind === 'failure_repair' ? repairContext.recoveryId : undefined;
         const activeRecovery = recoveryId ? state.recoveries?.find((r) => r.id === recoveryId) : undefined;
 
@@ -3843,22 +3890,10 @@ export const planDecider: Decider<
           );
         }
 
-        if (
-          activeRecovery &&
-          sig.proposal.steps.some(
-            (step) =>
-              step.kind !== 'propose_branch' && step.kind !== 'reply' && step.kind !== 'request_human',
-          )
-        )
-          return ok(buildFailureEvents('自动修复仅允许任务草稿，合回由系统按原授权重新排队', []));
-        if (
-          repairing &&
-          sig.proposal.steps.some(
-            (step) =>
-              !['propose_branch', 'propose_branch_merge', 'reply', 'request_human'].includes(step.kind),
-          )
-        )
-          return ok(buildFailureEvents('修复规划仅支持新建串行草稿，请保留现有依赖', []));
+        if (policy) {
+          const issues = validateRepairSteps(sig.proposal.steps, policy);
+          if (issues.length) return ok(buildFailureEvents(issues.map((i) => i.reason).join('；'), issues));
+        }
         if (sig.proposal.steps.length === 0) {
           return ok(buildFailureEvents('步骤为空', [{ field: 'steps', reason: '步骤为空' }]));
         }
@@ -5008,18 +5043,7 @@ export const planDecider: Decider<
               return ok(buildFailureEvents('修复来源失效或需要新的合入授权', []));
             const sourceByDraft: Record<PlanNodeId, PlanNodeId> = {};
             if (recovery) {
-              const sites = new Map<string, PlanNodeId>();
-              for (const sourceId of sources) {
-                const source = state.nodes.find((n) => n.id === sourceId)!;
-                const site =
-                  source.failedLeaseId ??
-                  ('leaseId' in source ? source.leaseId : undefined) ??
-                  source.workspaceId ??
-                  state.defaultWorkspaceId ??
-                  'shared';
-                if (!sites.has(site)) sites.set(site, source.id);
-              }
-              const locations = [...sites.values()];
+              const locations = repairSites(state, sources);
               if (
                 locations.length > drafts.length ||
                 drafts.some(
@@ -5479,8 +5503,15 @@ export const planDecider: Decider<
       ev.payload.entry.kind === 'note' &&
       ev.payload.entry.by === 'human'
     ) {
+      const entry = ev.payload.entry;
+      const policy = repairPolicy(
+        stateAfter,
+        stateAfter.nodes.find((n) => n.id === entry.anchorNodeId),
+        entry.planningContext,
+      );
       effects.push({
         kind: 'run_planner',
+        ...(policy ? { repairPolicy: policy } : {}),
         planId: stateAfter.id,
         prompt: ev.payload.entry.text,
         requestSeq: envelope.seq,

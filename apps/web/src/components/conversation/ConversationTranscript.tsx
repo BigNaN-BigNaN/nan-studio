@@ -19,6 +19,7 @@ export interface ConversationTranscriptProps {
   readonly aliases?: Readonly<Record<string, string>>;
   readonly emptyHint?: string;
   readonly parseOrchestratorOutput?: boolean;
+  readonly orchestratorTurnErrors?: Readonly<Record<string, string>>;
   readonly orchestratorTurnOutcomes?: Readonly<Record<string, OrchestratorTurnOutcome>>;
   readonly compact?: boolean;
   readonly getBlobUrl?: (sha256: string) => string;
@@ -39,6 +40,7 @@ export function ConversationTranscript({
   aliases,
   emptyHint = '会话已就绪，请在下方输入问题或指令开始第一轮对话（同会话后续轮次将自动续聊）。',
   parseOrchestratorOutput = false,
+  orchestratorTurnErrors,
   orchestratorTurnOutcomes,
   compact = false,
   getBlobUrl,
@@ -104,6 +106,9 @@ export function ConversationTranscript({
                     {...(onExtractTurnMaterial ? { onExtractTurnMaterial } : {})}
                     {...(aliases ? { aliases } : {})}
                     {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
+                    {...(orchestratorTurnErrors?.[turn.turnId]
+                      ? { orchestratorError: orchestratorTurnErrors[turn.turnId] }
+                      : {})}
                     {...(orchestratorTurnOutcomes?.[turn.turnId]
                       ? { orchestratorTurnOutcome: orchestratorTurnOutcomes[turn.turnId] }
                       : {})}

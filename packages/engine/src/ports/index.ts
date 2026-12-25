@@ -382,6 +382,7 @@ export interface AssistantSourceNodeItem {
 export type { AssistantSourceMaterialItem } from '@nan-studio/protocol';
 
 export interface AssistantContext {
+  readonly repairPolicy?: import('@nan-studio/core').RepairProposalPolicy;
   readonly engineOverride?: EngineId;
   readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;
   readonly modelOverride?: string;

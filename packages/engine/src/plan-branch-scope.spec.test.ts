@@ -1206,6 +1206,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
         5000,
       );
       expect(repairRequests).toHaveLength(1);
+      expect(repairRequests[0]).toMatchObject({ repairPolicy: { managed: true, siteCount: 4 } });
       for (const id of inputs) expect(repairRequests[0]?.prompt).toContain(id);
       const record = snapshot().recoveries![0]!;
       expect(record.failures).toHaveLength(4);
@@ -1551,6 +1552,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       });
       expect(chat.ok).toBe(true);
       await waitUntil(async () => repairRequests.length > 0);
+      expect(repairRequests[0]).toMatchObject({ repairPolicy: { managed: false, anchorId: failed.id } });
       expect(repairRequests[0]?.cwd).toBe(cwd);
       for (const value of ['a.ts', 'feat/one', 'main', '受阻下游', '执行记录', '产物'])
         expect(repairRequests[0]?.prompt).toContain(value);

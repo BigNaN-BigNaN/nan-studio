@@ -29,6 +29,58 @@ export interface ProposalIntegrityEdge {
   readonly kind: PlanEdge['kind'];
 }
 
+export interface RepairProposalPolicy {
+  readonly anchorId: string;
+  readonly managed: boolean;
+  readonly siteCount: number;
+  readonly workspaceId?: string;
+}
+
+export function validateRepairSteps(
+  steps: readonly AssistantStep[],
+  policy: RepairProposalPolicy,
+): ProposalValidationIssue[] {
+  const issues: ProposalValidationIssue[] = [];
+  // A manual merge may join several repair branches. Its graph is verified after resolution.
+  const serial = policy.managed || !steps.some((step) => step.kind === 'propose_branch_merge');
+  let previous: string | undefined = policy.anchorId;
+  let tasks = 0;
+  for (const [stepIndex, step] of steps.entries()) {
+    if (step.kind === 'reply' || step.kind === 'request_human') continue;
+    if (!policy.managed && step.kind === 'propose_branch_merge') continue;
+    if (step.kind !== 'propose_branch') {
+      issues.push({
+        stepIndex,
+        field: 'kind',
+        reason: policy.managed
+          ? '自动修复仅允许任务草稿，锁和合回由系统按原授权处理。请移除额外操作并重新串联任务'
+          : '修复规划仅支持新建串行草稿和原授权范围内的合回，不要添加锁或分叉',
+      });
+      continue;
+    }
+    if (!serial) continue;
+    if (policy.managed && step.workspaceId && step.workspaceId !== policy.workspaceId)
+      issues.push({ stepIndex, field: 'workspaceId', reason: '修复必须继承失败现场，请勿切换工作区' });
+    if (!previous || (step.parentNodeId?.trim() ?? policy.anchorId) !== previous)
+      issues.push({
+        stepIndex,
+        field: 'parentNodeId',
+        reason:
+          tasks === 0
+            ? '首个任务须从失败节点出发'
+            : '请为前一个修复任务设置唯一 tempId，并把它作为本步的父节点',
+      });
+    previous = step.tempId?.trim();
+    tasks++;
+  }
+  if (tasks > 0 && tasks < policy.siteCount)
+    issues.push({
+      field: 'steps',
+      reason: `须按顺序为 ${policy.siteCount} 个独立现场分别生成串行修复任务，当前仅有 ${tasks} 个`,
+    });
+  return issues;
+}
+
 export interface ProposalIntegrityInput {
   readonly steps: readonly AssistantStep[];
   readonly nodes: readonly ProposalIntegrityNode[];

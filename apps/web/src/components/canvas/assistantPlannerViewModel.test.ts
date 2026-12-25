@@ -145,6 +145,7 @@ describe('assistantPlannerViewModel [PLAN-C02]', () => {
     expect(state.failure?.retryText).toBe('创建两个并行分支并合回');
     expect(state.orchestratorTurnOutcomes['t1']).toBe('retried');
     expect(state.orchestratorTurnOutcomes['t2']).toBe('invalid');
+    expect(state.turnErrors).toEqual({ t2: '存在未识别字段 sourceNodeId' });
   });
 
   it('projects succeeded state when latest decision succeeds after retry', () => {
@@ -226,6 +227,7 @@ describe('assistantPlannerViewModel [PLAN-C02]', () => {
     expect(state.phase).toBe('succeeded');
     expect(state.orchestratorTurnOutcomes['t1']).toBe('retried');
     expect(state.orchestratorTurnOutcomes['t2']).toBe('invalid');
+    expect(state.turnErrors).toEqual({ t2: '字段冲突' });
     expect(state.orchestratorTurnOutcomes['t3']).toBe('valid');
   });
 

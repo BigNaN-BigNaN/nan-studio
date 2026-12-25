@@ -4649,6 +4649,7 @@ export class AggregateHost {
             {
               planId: eff.planId,
               prompt: eff.prompt,
+              ...(eff.repairPolicy ? { repairPolicy: eff.repairPolicy } : {}),
               scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
               interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
               ...(rootNodeId ? { rootNodeId } : {}),

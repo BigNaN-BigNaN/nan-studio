@@ -400,12 +400,14 @@ describe('conversation rendering helpers', () => {
         engine: 'codex',
         parseOrchestratorOutput: true,
         orchestratorTurnOutcome: 'invalid',
+        orchestratorError: '第 1 步：锁由系统处理',
         parts: [{ kind: 'text', text: invalidJson }],
         turn: baseTurn,
       }),
     );
     expect(invalidHtml).not.toContain('规划结论');
     expect(invalidHtml).toContain('提案无效（未创建节点）');
+    expect(invalidHtml).toContain('未创建原因：第 1 步：锁由系统处理');
     expect(invalidHtml).toContain('查看原始输出');
 
     const retriedHtml = renderToStaticMarkup(

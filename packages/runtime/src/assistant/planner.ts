@@ -5,6 +5,7 @@ import {
   resolveModelConfig,
   validateMaterialDraftProposalSteps,
   validatePlanProposalIntegrity,
+  validateRepairSteps,
   validateTaskFlow,
 } from '@nan-studio/core';
 import type {
@@ -713,6 +714,7 @@ export function checkBranchPlan(
 }
 
 export interface ProposalAnalyzeOptions {
+  readonly repairPolicy?: AssistantContext['repairPolicy'];
   readonly branchAssist?: AssistMode;
   readonly joinAssist?: AssistMode;
   readonly topologyEditAssist?: AssistMode;
@@ -1058,25 +1060,29 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
       });
     }
 
-    const integrityIssues = validatePlanProposalIntegrity({
-      steps: indexedSteps.map((x) => x.step),
-      nodes: [...integrityNodesMap.values()],
-      scope: opts?.scope ?? { kind: 'global' },
-      branchAssist: opts?.branchAssist ?? 'propose',
-      joinAssist: opts?.joinAssist ?? 'propose',
-      topologyEditAssist: effectiveTopologyEditAssist,
-      ...(anchorId !== undefined ? { anchorNodeId: anchorId } : {}),
-      ...(opts?.rootNodeId !== undefined ? { rootNodeId: opts.rootNodeId } : {}),
-      ...(selectedSourceIds.length > 0 ? { selectedSourceNodeIds: selectedSourceIds } : {}),
-      ...(opts?.resolvedSelectionIntent !== undefined
-        ? { resolvedSelectionIntent: opts.resolvedSelectionIntent }
-        : {}),
-      ...(opts?.hasPendingClarification !== undefined
-        ? { hasPendingClarification: opts.hasPendingClarification }
-        : {}),
-      ...(opts?.userPrompt !== undefined ? { userPrompt: opts.userPrompt } : {}),
-      skipExternalExistenceCheck: !hasKnownTopology && !isPlanNode,
-    });
+    const steps = indexedSteps.map((x) => x.step);
+    const integrityIssues = [
+      ...(opts?.repairPolicy ? validateRepairSteps(steps, opts.repairPolicy) : []),
+      ...validatePlanProposalIntegrity({
+        steps,
+        nodes: [...integrityNodesMap.values()],
+        scope: opts?.scope ?? { kind: 'global' },
+        branchAssist: opts?.branchAssist ?? 'propose',
+        joinAssist: opts?.joinAssist ?? 'propose',
+        topologyEditAssist: effectiveTopologyEditAssist,
+        ...(anchorId !== undefined ? { anchorNodeId: anchorId } : {}),
+        ...(opts?.rootNodeId !== undefined ? { rootNodeId: opts.rootNodeId } : {}),
+        ...(selectedSourceIds.length > 0 ? { selectedSourceNodeIds: selectedSourceIds } : {}),
+        ...(opts?.resolvedSelectionIntent !== undefined
+          ? { resolvedSelectionIntent: opts.resolvedSelectionIntent }
+          : {}),
+        ...(opts?.hasPendingClarification !== undefined
+          ? { hasPendingClarification: opts.hasPendingClarification }
+          : {}),
+        ...(opts?.userPrompt !== undefined ? { userPrompt: opts.userPrompt } : {}),
+        skipExternalExistenceCheck: !hasKnownTopology && !isPlanNode,
+      }),
+    ];
     for (const iss of integrityIssues) {
       const mappedStepIndex =
         iss.stepIndex !== undefined ? indexedSteps[iss.stepIndex]?.origIndex : undefined;
@@ -1532,7 +1538,33 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const systemPrompt = preview.systemPrompt;
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
-    const originalPrompt = this.buildDrivePromptForTurn(ctx, interactionMode, workTypeId, mergedSettings);
+    const policy = ctx.repairPolicy;
+    const originalPrompt =
+      this.buildDrivePromptForTurn(ctx, interactionMode, workTypeId, mergedSettings) +
+      (policy
+        ? [
+            '',
+            '【本轮失败修复约束，优先于通用规划示例】保持原现场，禁止生成加锁、解锁、拉分支、汇合、等待或删除步骤。',
+            policy.managed
+              ? `系统负责锁、重试、按原授权合回和接回下游。只生成 propose_branch，禁止新增合回。按清单顺序覆盖 ${policy.siteCount} 个独立现场，每个现场至少一个任务。首项父节点为失败节点，以后每项引用前一项 tempId。`
+              : '从失败节点串行追加任务，已有下游由系统接回，不重复创建。仅在明确授权时保留所需合回。',
+            '缺少现场用 request_human。任务示例（替换为名册内智能体及实际目标）：',
+            JSON.stringify({
+              summary: '定向修复',
+              steps: [
+                {
+                  kind: 'propose_branch',
+                  nodeKind: 'work',
+                  tempId: 'repair1',
+                  parentNodeId: policy.anchorId,
+                  title: '修复并验证',
+                  goal: '复用已通过成果，仅修复剩余问题并验证',
+                  agentId: '名册中的业务智能体编号',
+                },
+              ],
+            }),
+          ].join('\n')
+        : '');
     const timeouts = {
       idleMs: cfg.timeouts.idleSec * 1000,
       hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
@@ -1712,14 +1744,16 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         interactionMode,
         ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
         ...(ctx.intent !== undefined ? { intent: ctx.intent } : {}),
+        repairPolicy: ctx.repairPolicy,
         isRetry: attempt > 0,
       });
 
+      // Recovery history contains past Git requests; only the engine may replay them.
       if (analysis.kind === 'valid_proposal') {
         const wsId = ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : snap.activeWorkspaceId;
         const issues = checkBranchPlan(
           analysis.proposal.steps,
-          ctx,
+          policy ? { ...ctx, prompt: '' } : ctx,
           wsId ? snap.workspacesById.get(wsId)?.isolation : undefined,
         );
         if (issues.length) analysis = buildFailureProposal(outcome.finalText, issues);
@@ -1776,6 +1810,7 @@ export function checkProposal(
   const resolvedEnv = env();
   const isPlanNode = ctx?.interactionMode === 'plan_node' || Boolean(ctx?.anchorNode);
   const analysis = analyzePlanProposal(text, {
+    repairPolicy: ctx?.repairPolicy,
     templates: resolvedEnv.templates,
     env: resolvedEnv,
     ...(ctx?.scope ? { scope: ctx.scope } : {}),

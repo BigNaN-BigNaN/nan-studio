@@ -1435,6 +1435,43 @@ describe('画布失败恢复', () => {
         },
         ctx,
       );
+      if (failureIndex < 0) {
+        const invalid = step(
+          chat.state,
+          {
+            source: 'signal',
+            signal: {
+              type: 'planner.proposed',
+              anchorNodeId,
+              proposal: {
+                summary: '错误修复',
+                steps: [
+                  { kind: 'propose_lock_acquire', lockIds: ['auto-recovery'], title: '重复加锁' },
+                  { kind: 'propose_branch', title: '首项', goal: '修复', tempId: 'a' },
+                  {
+                    kind: 'propose_branch',
+                    title: '并行项',
+                    goal: '验证',
+                    workspaceId: asWorkspaceId('wrong'),
+                  },
+                  { kind: 'propose_branch_merge', dependsOn: [anchorNodeId] },
+                ],
+              },
+            },
+          },
+          ctx,
+        );
+        expect(invalid.state.nodes).toEqual(chat.state.nodes);
+        expect(invalid.state.edges).toEqual(chat.state.edges);
+        expect(invalid.state.timeline.at(-1)).toMatchObject({
+          validationIssues: [
+            { stepIndex: 0, field: 'kind' },
+            { stepIndex: 2, field: 'workspaceId' },
+            { stepIndex: 2, field: 'parentNodeId' },
+            { stepIndex: 3, field: 'kind' },
+          ],
+        });
+      }
       const proposed = step(
         chat.state,
         {

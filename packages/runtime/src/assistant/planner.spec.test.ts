@@ -1128,7 +1128,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     }
   });
 
-  it('runs DefaultAssistantPlanner.propose() in plan_node mode through parsePlanProposal with roster and anchor guard', async () => {
+  it('[PLAN-P13] runs DefaultAssistantPlanner.propose() in plan_node mode through parsePlanProposal with roster and anchor guard', async () => {
     const baseSnap = makeSnapshot();
     const devCfg: AgentConfig = {
       ...makeOrchestratorAgent(),
@@ -1266,6 +1266,45 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       ok: true,
       value: { validationError: '步骤为空', steps: [{ kind: 'reply' }] },
     });
+    const prompts: string[] = [];
+    const task = {
+      kind: 'propose_branch',
+      nodeKind: 'work',
+      title: '修复',
+      goal: '定向验证',
+      agentId: 'core-dev',
+      parentNodeId: 'anchor_1',
+      tempId: 'one',
+    };
+    const repaired = await planner.propose(
+      {
+        planId: 'recover',
+        prompt: '失败记录中提及新建分支并合回',
+        scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+        interactionMode: 'plan_node',
+        anchorNode: { id: 'anchor_1', kind: 'work', title: '失败任务', status: 'failed', draft: false },
+        repairPolicy: { anchorId: 'anchor_1', managed: true, siteCount: 2 },
+        executeFormalTurn: async (req) => {
+          prompts.push(req.prompt);
+          const steps =
+            prompts.length === 1
+              ? [{ kind: 'propose_lock_acquire', title: '加锁', lockIds: ['auto-recovery'] }, task]
+              : prompts.length === 2
+                ? [task]
+                : [task, { ...task, tempId: 'two', parentNodeId: 'one' }];
+          return {
+            kind: 'completed',
+            finalText: JSON.stringify({ summary: '修复', steps }),
+            transcript: { turnId: ids.next('turn'), parts: [] },
+          };
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(prompts[0]).toContain('本轮失败修复约束');
+    expect(prompts[1]).toContain('锁和合回由系统');
+    expect(prompts[2]).toContain('2 个独立现场');
+    expect(repaired).toMatchObject({ ok: true, value: { steps: [{ tempId: 'one' }, { tempId: 'two' }] } });
     expect(capturedSystemPrompts[0]).toContain('deriveFlow');
     expect(capturedSystemPrompts[0]?.match(/## 规划粒度与任务级临时轻度流/g)).toHaveLength(1);
     if (res.ok) {

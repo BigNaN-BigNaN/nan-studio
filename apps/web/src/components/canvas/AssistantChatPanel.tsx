@@ -632,6 +632,7 @@ export function AssistantChatPanel({
         inputTexts={inputTexts}
         {...(runDetail?.config.engine ? { engine: runDetail.config.engine } : {})}
         parseOrchestratorOutput
+        orchestratorTurnErrors={plannerView.turnErrors}
         orchestratorTurnOutcomes={plannerView.orchestratorTurnOutcomes}
         pinSignal={pinSignal}
         getBlobUrl={(sha) => client.getBlobUrl(sha)}

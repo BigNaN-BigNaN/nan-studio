@@ -32,6 +32,7 @@ export interface AssistantTurnProps {
   readonly parts: readonly Part[];
   readonly aliases?: Readonly<Record<string, string>>;
   readonly parseOrchestratorOutput?: boolean;
+  readonly orchestratorError?: string;
   readonly orchestratorTurnOutcome?: OrchestratorTurnOutcome;
   readonly compact?: boolean;
   readonly isLatestTurn?: boolean;
@@ -43,6 +44,7 @@ export interface AssistantTurnProps {
 function OrchestratorPlanView({
   plan,
   isStreaming,
+  error,
   outcome = 'valid',
   compact = false,
   isActiveDecision = false,
@@ -51,6 +53,7 @@ function OrchestratorPlanView({
 }: {
   readonly plan: ParsedOrchestratorPlan;
   readonly isStreaming: boolean;
+  readonly error?: string;
   readonly outcome?: OrchestratorTurnOutcome;
   readonly compact?: boolean;
   readonly isActiveDecision?: boolean;
@@ -92,6 +95,7 @@ function OrchestratorPlanView({
           <span className={badgeClass}>{badgeText}</span>
           {plan.summary && <span className="ns-orch-summary-text muted">{plan.summary}</span>}
         </div>
+        {outcome === 'invalid' && error && <div className="assistant-plan-error">未创建原因：{error}</div>}
         <details className="ns-orch-raw-fold">
           <summary className="ns-orch-branch-fold-summary">查看原始输出</summary>
           <pre className="ns-conv-context-pre">{plan.rawJson}</pre>
@@ -209,6 +213,7 @@ export function AssistantTurn({
   parts,
   aliases,
   parseOrchestratorOutput = false,
+  orchestratorError,
   orchestratorTurnOutcome,
   compact = false,
   isLatestTurn = true,
@@ -434,6 +439,7 @@ export function AssistantTurn({
                     key={segKey}
                     plan={parsedPlan}
                     isStreaming={isStreaming}
+                    {...(orchestratorError ? { error: orchestratorError } : {})}
                     outcome={effectiveOutcome}
                     compact={compact}
                     isActiveDecision={isActiveDecision}

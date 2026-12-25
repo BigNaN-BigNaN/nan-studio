@@ -33,6 +33,7 @@ export interface AssistantPlannerViewState {
   readonly clarification?: AssistantDecisionQuestion;
   readonly clarificationRetryText?: string;
   readonly failure?: AssistantPlannerFailure;
+  readonly turnErrors: Readonly<Record<string, string>>;
   readonly orchestratorTurnOutcomes: Readonly<Record<string, OrchestratorTurnOutcome>>;
 }
 
@@ -50,12 +51,14 @@ export function formatValidationIssue(issue: ProposalValidationIssue): string {
 }
 
 interface TimelineCycle {
+  readonly reason: string | undefined;
   readonly failed: boolean;
   readonly hasDecision: boolean;
 }
 
 function extractTimelineCycles(scopedTimeline: readonly TimelineEntry[]): readonly TimelineCycle[] {
   const cycles: TimelineCycle[] = [];
+  let reason: string | undefined;
   let inCycle = false;
   let failed = false;
   let hasDecision = false;
@@ -63,10 +66,11 @@ function extractTimelineCycles(scopedTimeline: readonly TimelineEntry[]): readon
   for (const entry of scopedTimeline) {
     if (entry.kind === 'note' && entry.by === 'human') {
       if (inCycle) {
-        cycles.push({ failed, hasDecision });
+        cycles.push({ failed, hasDecision, reason });
       }
       inCycle = true;
       failed = false;
+      reason = undefined;
       hasDecision = false;
       continue;
     }
@@ -74,12 +78,14 @@ function extractTimelineCycles(scopedTimeline: readonly TimelineEntry[]): readon
     if (entry.kind === 'decision') {
       hasDecision = true;
       failed = false;
+      reason = undefined;
     } else if (entry.kind === 'note' && entry.by === 'assistant') {
-      failed = Boolean(entry.validationError);
+      reason = entry.validationError;
+      failed = Boolean(reason);
     }
   }
   if (inCycle) {
-    cycles.push({ failed, hasDecision });
+    cycles.push({ failed, hasDecision, reason });
   }
   return cycles;
 }
@@ -220,6 +226,7 @@ export function deriveAssistantPlannerViewState(opts: {
   const timelineCycles = extractTimelineCycles(scopedTimeline);
   const turnCycles = groupTurnCycles(turns, inputTexts);
   const cycleOffset = Math.max(0, timelineCycles.length - turnCycles.length);
+  const turnErrors: Record<string, string> = {};
   const orchestratorTurnOutcomes: Record<string, OrchestratorTurnOutcome> = {};
 
   for (let cIdx = 0; cIdx < turnCycles.length; cIdx++) {
@@ -246,6 +253,8 @@ export function deriveAssistantPlannerViewState(opts: {
         turn.status !== 'stopping' &&
         cycleFailed
       ) {
+        const reason = tlCycle?.reason ?? (isLatestCycle ? failure?.error : undefined);
+        if (reason) turnErrors[turn.turnId] = reason;
         orchestratorTurnOutcomes[turn.turnId] = 'invalid';
         continue;
       }
@@ -259,6 +268,7 @@ export function deriveAssistantPlannerViewState(opts: {
     ...(clarification ? { clarification } : {}),
     ...(clarification && retryText ? { clarificationRetryText: retryText } : {}),
     ...(failure ? { failure } : {}),
+    turnErrors,
     orchestratorTurnOutcomes,
   };
 }

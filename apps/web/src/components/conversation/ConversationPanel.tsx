@@ -18,6 +18,7 @@ export interface ConversationPanelProps {
   readonly emptyHint?: string;
   readonly emptyFallback?: ReactNode;
   readonly parseOrchestratorOutput?: boolean;
+  readonly orchestratorTurnErrors?: Readonly<Record<string, string>>;
   readonly orchestratorTurnOutcomes?: Readonly<Record<string, OrchestratorTurnOutcome>>;
   readonly pinSignal?: number;
   readonly getBlobUrl?: (sha256: string) => string;
@@ -75,6 +76,7 @@ export function ConversationPanel({
   emptyHint,
   emptyFallback,
   parseOrchestratorOutput = false,
+  orchestratorTurnErrors,
   orchestratorTurnOutcomes,
   pinSignal = 0,
   getBlobUrl,
@@ -108,6 +110,7 @@ export function ConversationPanel({
             {...(aliases ? { aliases } : {})}
             {...(emptyHint ? { emptyHint } : {})}
             {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
+            {...(orchestratorTurnErrors ? { orchestratorTurnErrors } : {})}
             {...(orchestratorTurnOutcomes ? { orchestratorTurnOutcomes } : {})}
             {...(getBlobUrl ? { getBlobUrl } : {})}
             {...(fetchBlob ? { fetchBlob } : {})}
