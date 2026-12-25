@@ -339,25 +339,29 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('agent-item-developer').waitFor({ state: 'visible' });
 
-    // [CHAT-A05] Creation returns to the directory. Inspect the saved entry in the shared dialog.
+    // [CHAT-A05] Creation returns to the directory. Click row directly to open unified direct-edit dialog.
     await page.getByTestId('agent-item-developer').click();
-    await page.waitForFunction(
-      () =>
-        document.querySelector('[data-testid="agent-detail-card"]')?.textContent?.includes('自建工程师') ??
-        false,
-    );
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
+    expect(await page.getByTestId('agent-edit-name-input').inputValue()).toBe('自建工程师');
     await page.getByTestId('agent-engine-default-warning').waitFor({ state: 'visible' });
     expect(await page.getByTestId('assets-override-guide').count()).toBe(0);
     await page.getByTestId('agent-detail-tab-assets').click();
     await page.getByTestId('asset-content-viewer').waitFor({ state: 'visible' });
     await page.getByTestId('agent-detail-tab-basic').click();
     await page.getByTestId('agent-edit-cancel-btn').click();
+    await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
 
-    // Launch a new chat overriding engine to agy via temporary launch popover [CHAT-A06]
-    await page.getByTestId('agent-row-developer').getByTestId('agent-chat-options-btn').click();
-    await page.getByTestId('agent-chat-options-popover').waitFor({ state: 'visible' });
-    await page.getByTestId('agent-chat-engine-select').selectOption('agy');
-    await page.getByTestId('agent-start-temp-chat-btn').click();
+    // [CHAT-A06] Directory removes chat launch & temp-options buttons; launch via unified LaunchTaskModal instead
+    expect(await page.getByTestId('agent-row-developer').getByTestId('agent-chat-options-btn').count()).toBe(
+      0,
+    );
+    expect(await page.getByTestId('agent-row-developer').getByTestId('agent-start-chat-btn').count()).toBe(0);
+    await page.getByTestId('sidebar-new-chat-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('launch-chat-agent-select').selectOption('developer');
+    await page.getByTestId('launch-chat-engine-select').selectOption('agy');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
 
     // 4. Multi-turn chat in ChatView (agy) via unified ConversationTranscript
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
@@ -598,7 +602,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('hub-tab-agents').click();
     const customTimeouts = { idleSec: 123, hardSec: 456 };
     expect((await readDeveloper()).config?.timeouts).toEqual(customTimeouts);
-    await page.getByTestId('agent-edit-btn-developer').click();
+    await page.getByTestId('agent-item-developer').click();
     await page.getByTestId('agent-detail-tab-persona').click();
     await page.getByTestId('agent-insert-prompt-btn').click();
     await page.getByTestId('prompt-insert-modal').waitFor({ state: 'visible' });
@@ -621,6 +625,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     await page.getByTestId('agent-item-developer').click();
     await page.getByTestId('agent-detail-tab-persona').click();
+    await page.getByRole('button', { name: '展开预览' }).click();
     const expandedPreviewText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
     expect(expandedPreviewText).toContain('安全架构师');
     expect(expandedPreviewText).toContain('鉴权与边界');
@@ -635,6 +640,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       .evaluateAll((options) => options.map((opt) => opt.getAttribute('value') ?? ''));
     if (!oldId || !newId) throw new Error('Expected two saved model profiles');
     await profileSelect.selectOption(newId);
+    // [CHAT-A06] Inline profile switch must not bubble to open the detail edit modal
+    expect(await page.getByTestId('agent-edit-modal').count()).toBe(0);
     await page.getByTestId('hub-toast').filter({ hasText: '快速校验' }).waitFor();
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByTestId('nav-assets').click();
@@ -680,12 +687,12 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
     await page.getByTestId('agent-edit-cancel-btn').click();
     // Builtin customize -> dirty cancel confirm -> save override -> lineage restore default [CHAT-A04][CHAT-A05]
-    await page.getByTestId('agent-edit-btn-studio-guide').click();
+    await page.getByTestId('agent-item-studio-guide').click();
     await page.getByTestId('agent-edit-desc-input').fill('临时自定义描述');
     await page.getByTestId('agent-edit-cancel-btn').click();
     await page.getByTestId('agent-discard-confirm').waitFor({ state: 'visible' });
     await page.getByTestId('agent-discard-confirm-btn').click();
-    await page.getByTestId('agent-edit-btn-studio-guide').click();
+    await page.getByTestId('agent-item-studio-guide').click();
     await page.getByTestId('agent-edit-desc-input').fill('已保存工作区自定义描述');
     await page.getByTestId('agent-edit-save-btn').click();
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'hidden' });
@@ -703,11 +710,20 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
 
     await page.getByTestId('agent-item-studio-guide').click();
     await page.getByTestId('agent-detail-tab-persona').click();
+    await page.getByRole('button', { name: '展开预览' }).click();
     const guideExpandedText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
     expect(guideExpandedText).toContain('智能体与 Prompt 资产规划规范');
     expect(guideExpandedText).toContain('轻量流');
     await page.getByTestId('agent-edit-cancel-btn').click();
-    await page.getByTestId('agent-row-studio-guide').getByTestId('agent-start-chat-btn').click();
+    expect(await page.getByTestId('agent-row-studio-guide').getByTestId('agent-start-chat-btn').count()).toBe(
+      0,
+    );
+    await page.getByTestId('sidebar-new-chat-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('launch-chat-agent-select').selectOption('studio-guide');
+    await page.getByTestId('launch-chat-engine-select').selectOption('');
+    await page.getByTestId('launch-submit-btn').click();
+    await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('chat-view').waitFor({ state: 'visible' });
     const activeChatRow = page.locator('[data-testid^="sidebar-task-chat-"][data-active="true"]');
     expect(await activeChatRow.evaluate((row) => getComputedStyle(row).boxShadow)).toBe('none');

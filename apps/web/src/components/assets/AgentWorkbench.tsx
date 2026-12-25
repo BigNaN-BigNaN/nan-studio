@@ -1,19 +1,12 @@
-import type {
-  AgentCatalogEntry,
-  PromptAssetLike,
-  ResolvedAssetItem,
-  WorkspaceId,
-} from '@nan-studio/protocol';
-import { asAgentId, asRunId, asWorkspaceId, getWorkspaceDisplayName } from '@nan-studio/protocol';
+import type { AgentCatalogEntry, PromptAssetLike, ResolvedAssetItem } from '@nan-studio/protocol';
+import { getWorkspaceDisplayName } from '@nan-studio/protocol';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { describeModel } from '../ModelSelect.js';
-import { AgentChatLauncher } from './AgentChatLauncher.js';
 import { AgentEditModal } from './AgentEditModal.js';
 import {
   type AgentSourceFilter,
   agentWorkbenchReducer,
-  buildChatLaunchIntent,
   createInitialWorkbenchState,
   filterWorkbenchAgents,
   resolveSelectedAgent,
@@ -37,19 +30,9 @@ export function AgentWorkbench({
   modalOpen,
   onOpenAssetModal,
   onDirtyChange,
-
   onFlashToast,
 }: AgentWorkbenchProps) {
-  const {
-    client,
-    config,
-    engines,
-    activeWorkspaceId,
-    dispatchResult,
-    openChatRun,
-    refreshEngineModels,
-    reloadConfig,
-  } = useStudio();
+  const { client, config, engines, activeWorkspaceId, reloadConfig } = useStudio();
 
   const mergedAgents = config?.agents ?? [];
   const mergedAssets = config?.assets ?? [];
@@ -62,15 +45,9 @@ export function AgentWorkbench({
     createInitialWorkbenchState,
   );
   const [busy, setBusy] = useState(false);
-  const [refreshingModels, setRefreshingModels] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<AgentCatalogEntry | null>(null);
-  const [dialog, setDialog] = useState<{ agent: AgentCatalogEntry; mode: 'preview' | 'edit' } | null>(null);
-  const [targetWsCheck, setTargetWsCheck] = useState<{
-    readonly status: 'checking' | 'ok' | 'missing' | 'invalid';
-    readonly agent?: AgentCatalogEntry;
-    readonly diagnostic?: string;
-  }>({ status: 'ok' });
+  const [dialogAgent, setDialogAgent] = useState<AgentCatalogEntry | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -97,7 +74,7 @@ export function AgentWorkbench({
 
   // Handle external navigation (e.g. from AssistantSettingsView or after create-new)
   useEffect(() => {
-    if (!externalSelectAgentId || dialog) return;
+    if (!externalSelectAgentId || dialogAgent) return;
     const target =
       mergedAgents.find((a) => a.id === externalSelectAgentId) ??
       filteredAgents.find((a) => a.id === externalSelectAgentId);
@@ -106,7 +83,7 @@ export function AgentWorkbench({
         dispatch({ type: 'set_source_filter', sourceFilter: 'effective' });
       }
       dispatch({ type: 'set_query', query: '' });
-      setDialog({ agent: target, mode: 'preview' });
+      setDialogAgent(target);
       onExternalSelectConsumed();
     }
   }, [
@@ -115,7 +92,7 @@ export function AgentWorkbench({
     filteredAgents,
     state.sourceFilter,
     onExternalSelectConsumed,
-    dialog,
+    dialogAgent,
   ]);
 
   // '/' shortcut to focus search input
@@ -123,97 +100,17 @@ export function AgentWorkbench({
     const onKeyDown = (e: KeyboardEvent) => {
       const el = document.activeElement as HTMLElement | null;
       const inInput = el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable);
-      if (e.key === '/' && !inInput && !modalOpen && !dialog) {
+      if (e.key === '/' && !inInput && !modalOpen && !dialogAgent) {
         e.preventDefault();
         searchInputRef.current?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen, dialog]);
+  }, [modalOpen, dialogAgent]);
 
-  const resolvedWsId = (activeWorkspaceId ?? config?.activeWorkspaceId ?? workspaces[0]?.id ?? '') as
-    | WorkspaceId
-    | '';
+  const resolvedWsId = activeWorkspaceId ?? config?.activeWorkspaceId ?? workspaces[0]?.id ?? '';
   const activeWsObj = workspaces.find((w) => w.id === resolvedWsId);
-
-  const displayAgent = selectedAgent;
-
-  useEffect(() => {
-    const targetWs = state.tempLaunch.workspaceId;
-    if (!state.tempLaunch.open || !displayAgent || !targetWs || targetWs === resolvedWsId) {
-      setTargetWsCheck({ status: 'ok' });
-      return;
-    }
-    let cancelled = false;
-    setTargetWsCheck({ status: 'checking' });
-    void client.getConfigSnapshot(asWorkspaceId(targetWs)).then((res) => {
-      if (cancelled) return;
-      if (!res.ok) {
-        setTargetWsCheck({ status: 'invalid', diagnostic: res.error.message });
-        return;
-      }
-      const hit = res.value.agents.find((a) => a.id === displayAgent.id);
-      if (!hit) {
-        setTargetWsCheck({ status: 'missing' });
-        return;
-      }
-      if (hit.status !== 'valid') {
-        setTargetWsCheck({
-          status: 'invalid',
-          agent: hit,
-          diagnostic: hit.diagnostics.map((d) => d.message).join('；'),
-        });
-        return;
-      }
-      setTargetWsCheck({ status: 'ok', agent: hit });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [state.tempLaunch.open, state.tempLaunch.workspaceId, resolvedWsId, displayAgent, client]);
-
-  const executeLaunch = async (mode: 'default' | 'temporary', launchTargetAgent: AgentCatalogEntry) => {
-    if (busy) return;
-    const targetWs = (
-      mode === 'temporary' && state.tempLaunch.workspaceId ? state.tempLaunch.workspaceId : resolvedWsId
-    ) as WorkspaceId | '';
-    if (!targetWs) {
-      setErrMsg('尚未配置工作区，请先到「工作区」页面添加任意本地目录。');
-      return;
-    }
-    const intent = buildChatLaunchIntent({
-      mode,
-      workspaceId: targetWs,
-      agentId: asAgentId(launchTargetAgent.id),
-      tempLaunch: state.tempLaunch,
-    });
-    setBusy(true);
-    setErrMsg(null);
-    try {
-      const rid = asRunId(`chat-${Date.now().toString(36)}`);
-      const res = await dispatchResult({
-        type: 'run.create',
-        runId: rid,
-        agentId: intent.agentId,
-        workspaceId: intent.workspaceId,
-        title: `${launchTargetAgent.config?.name ?? launchTargetAgent.id} 对话`,
-        ...(intent.kind === 'temporary' && intent.engine ? { engine: intent.engine } : {}),
-        ...(intent.kind === 'temporary' && intent.modelConfig ? { modelConfig: intent.modelConfig } : {}),
-        ...(intent.kind === 'temporary' && intent.model ? { model: intent.model } : {}),
-      });
-      if (!res.ok) {
-        setErrMsg(`创建对话失败：${res.error.message}`);
-        return;
-      }
-      dispatch({ type: 'toggle_temp_launch', open: false });
-      openChatRun(rid);
-    } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : '创建对话失败');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleDeleteOrReset = async (entry: AgentCatalogEntry) => {
     if (entry.layer === 'builtin') return;
@@ -367,19 +264,22 @@ export function AgentWorkbench({
       ) : (
         <ul className="directory-list" aria-label="智能体列表">
           {filteredAgents.map((a) => {
-            const isSel = selectedAgent?.id === a.id && selectedAgent.layer === a.layer;
             const target = mergedAgents.find((entry) => entry.id === a.id) ?? a;
             const plans = a.config?.modelProfiles;
             const current = plans?.profiles.find((p) => p.id === plans.activeProfileId);
             const singleLabel = [a.config?.engine, current?.name ?? '默认方案'].filter(Boolean).join(' · ');
             return (
-              <li className="directory-row" data-testid={`agent-row-${a.id}`} key={a.layer + a.id}>
+              <li
+                className="directory-row is-clickable"
+                data-testid={`agent-row-${a.id}`}
+                key={a.layer + a.id}
+              >
                 <button
                   className="directory-identity"
                   title={[a.id, a.config?.description].filter(Boolean).join(' · ')}
                   type="button"
                   data-testid={`agent-item-${a.id}`}
-                  onClick={() => setDialog({ agent: a, mode: 'preview' })}
+                  onClick={() => setDialogAgent(a)}
                 >
                   <strong>{a.config?.name ?? a.id}</strong>
                   <span className="muted">{a.config?.description || a.id}</span>
@@ -421,60 +321,12 @@ export function AgentWorkbench({
                   </span>
                 </div>
                 <div className="row directory-actions">
-                  {target.status === 'valid' && target.layer === a.layer && (
-                    <AgentChatLauncher
-                      agent={target}
-                      {...(isSel && state.tempLaunch.open && targetWsCheck.agent
-                        ? { targetAgent: targetWsCheck.agent }
-                        : {})}
-                      workspaces={workspaces}
-                      resolvedWorkspaceId={resolvedWsId}
-                      targetWorkspaceStatus={targetWsCheck.status}
-                      {...(targetWsCheck.diagnostic
-                        ? { targetWorkspaceDiagnostic: targetWsCheck.diagnostic }
-                        : {})}
-                      engines={engines}
-                      settings={config.settings}
-                      {...(config.engineDefaults ? { engineDefaults: config.engineDefaults } : {})}
-                      tempLaunch={{ ...state.tempLaunch, open: isSel && state.tempLaunch.open }}
-                      busy={busy}
-                      refreshingModels={refreshingModels}
-                      onToggleOpen={(open) => {
-                        if (open !== false) dispatch({ type: 'select_agent', agent: a });
-                        dispatch({
-                          type: 'toggle_temp_launch',
-                          open: open ?? (!isSel || !state.tempLaunch.open),
-                        });
-                      }}
-                      onChangeWorkspace={(workspaceId) =>
-                        dispatch({ type: 'set_temp_workspace', workspaceId })
-                      }
-                      onChangeEngine={(engine) => dispatch({ type: 'set_temp_engine', engine })}
-                      onChangeModel={(value) => dispatch({ type: 'set_temp_config', value })}
-                      onRefreshModels={(eng) => {
-                        setRefreshingModels(true);
-                        void refreshEngineModels(eng).finally(() => setRefreshingModels(false));
-                      }}
-                      onLaunchDefault={() => void executeLaunch('default', target)}
-                      onLaunchTemporary={() => void executeLaunch('temporary', target)}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    data-testid={`agent-edit-btn-${a.id}`}
-                    disabled={busy}
-                    onClick={() => setDialog({ agent: a, mode: 'edit' })}
-                  >
-                    配置
-                  </button>
                   {a.layer !== 'builtin' && (
                     <button
                       type="button"
                       disabled={busy}
                       data-testid={`agent-remove-${a.id}`}
-                      onClick={() => {
-                        setConfirmRemove(a);
-                      }}
+                      onClick={() => setConfirmRemove(a)}
                     >
                       {a.overridesLayers?.length ? '恢复' : '删除'}
                     </button>
@@ -485,13 +337,12 @@ export function AgentWorkbench({
           })}
         </ul>
       )}
-      {dialog && (
+      {dialogAgent && (
         <AgentEditModal
           open
-          agent={dialog.agent}
+          agent={dialogAgent}
           onDirtyChange={onDirtyChange}
           onPreviewAsset={onOpenAssetModal}
-          initialMode={dialog.mode}
           allAssets={mergedAssets}
           promptOptions={promptOptions}
           engines={engines}
@@ -501,9 +352,9 @@ export function AgentWorkbench({
           {...(activeWsObj
             ? { workspacePath: activeWsObj.rootPath, workspaceTitle: getWorkspaceDisplayName(activeWsObj) }
             : {})}
-          onClose={() => setDialog(null)}
+          onClose={() => setDialogAgent(null)}
           onSaved={(id) => {
-            setDialog(null);
+            setDialogAgent(null);
             dispatch({ type: 'set_source_filter', sourceFilter: 'effective' });
             dispatch({ type: 'set_query', query: '' });
             onFlashToast(`已保存智能体 ${id}`);

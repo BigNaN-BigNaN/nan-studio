@@ -334,9 +334,12 @@ export class ExternalCliDriver implements EngineDriver {
       cached?.defaultModel ??
       (this.id === 'cursor' && modelRes
         ? modelOptions.find((option) =>
-            modelRes.stdout
+            stripAnsi(modelRes.stdout)
               .split(/\r?\n/)
-              .some((line) => line.trim().startsWith(`${option.id} - `) && /\(default\)\s*$/.test(line)),
+              .some(
+                (line) =>
+                  line.trim().startsWith(`${option.id} - `) && /\([^)]*\bdefault\b[^)]*\)\s*$/i.test(line),
+              ),
           )?.id
         : undefined);
 

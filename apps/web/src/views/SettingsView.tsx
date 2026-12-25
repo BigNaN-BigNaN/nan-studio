@@ -578,6 +578,7 @@ export function SettingsView() {
                   <ModelConfigField
                     testId="settings-global-default-model-input"
                     full
+                    variantMode="grouped"
                     {...(globalMeta
                       ? {
                           engineMeta: globalMeta,

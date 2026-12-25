@@ -498,7 +498,6 @@ export function AgentCenterView() {
           open={createAgentOpen}
           onPreviewAsset={(asset) => setAssetModal({ asset, mode: 'preview' })}
           agent={null}
-          initialMode="edit"
           allAssets={mergedAssets}
           promptOptions={promptOptions}
           engines={engines}

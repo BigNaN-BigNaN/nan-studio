@@ -1,6 +1,11 @@
-import type { AgentCatalogEntry, AgentId, WorkspaceId } from '@nan-studio/protocol';
+import type { AgentCatalogEntry, AgentId, EngineStatus, WorkspaceId } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
-import { initialProfiles } from './AgentEditModal.js';
+import {
+  getAvailablePermissionModes,
+  initialProfiles,
+  normalizePermissionForEngine,
+  resolvePermissionAfterProfileEngineChange,
+} from './AgentEditModal.js';
 import {
   agentWorkbenchReducer,
   buildChatLaunchIntent,
@@ -103,7 +108,7 @@ describe('agentWorkbenchState', () => {
     expect(state.detailMode).toEqual({ kind: 'view', tab: 'assets' });
   });
 
-  it('[CHAT-A06] builds default launch intent without engine/model and temporary intent with overrides', () => {
+  it('builds default launch intent without engine/model and temporary intent with overrides', () => {
     const wsId = 'ws-1' as WorkspaceId;
     const agentId = 'developer' as AgentId;
 
@@ -175,7 +180,7 @@ describe('agentWorkbenchState', () => {
   });
 });
 
-it('[CHAT-A06] [FLOW-W07] temporary structured settings only travel in the temporary intent', () => {
+it('temporary structured settings only travel in the temporary intent', () => {
   const agent = makeAgent('developer', 'workspace');
   const config = {
     model: '@fast',
@@ -263,4 +268,52 @@ it('[CHAT-A05] [CHAT-A08] filters all profile names and overrides without mutati
   for (const term of ['性能对比', 'CURSOR', '@swift'])
     expect(filterWorkbenchAgents([candidate], term)).toEqual([candidate]);
   expect(initialProfiles(item).profiles).toHaveLength(1);
+});
+
+it('[CHAT-A05] filters permission modes by engine capability and normalizes unsupported mode on switch', () => {
+  const externalMeta = {
+    id: 'codex',
+    capabilities: { permissionModes: ['read_only', 'auto'] },
+  } as unknown as EngineStatus;
+  const nativeMeta = {
+    id: 'native',
+    capabilities: { permissionModes: ['read_only', 'ask', 'auto'] },
+  } as unknown as EngineStatus;
+
+  expect(getAvailablePermissionModes('codex', externalMeta)).toEqual(['read_only', 'auto']);
+  expect(getAvailablePermissionModes('agy')).toEqual(['read_only', 'auto']);
+  expect(getAvailablePermissionModes('native', nativeMeta)).toEqual(['read_only', 'ask', 'auto']);
+  expect(normalizePermissionForEngine('ask', 'codex', externalMeta)).toBe('read_only');
+  expect(normalizePermissionForEngine('auto', 'codex', externalMeta)).toBe('auto');
+  expect(normalizePermissionForEngine('ask', 'native', nativeMeta)).toBe('ask');
+
+  // Cross-engine multi-profile: editing non-active profile engine preserves shared permission
+  expect(
+    resolvePermissionAfterProfileEngineChange({
+      perm: 'ask',
+      isActiveProfile: false,
+      nextEngine: 'codex',
+      nextEngineMeta: externalMeta,
+    }),
+  ).toBe('ask');
+  // Switching active profile engine normalizes unsupported shared permission
+  expect(
+    resolvePermissionAfterProfileEngineChange({
+      perm: 'ask',
+      isActiveProfile: true,
+      nextEngine: 'codex',
+      nextEngineMeta: externalMeta,
+    }),
+  ).toBe('read_only');
+});
+
+it('[CHAT-A08] serializeAgentMarkdown does not solidify inherited timeouts into frontmatter', () => {
+  const md = serializeAgentMarkdown({
+    schemaVersion: 1,
+    name: '测试',
+    engine: 'codex',
+    permission: 'read_only',
+    persona: '正文',
+  });
+  expect(md).not.toContain('timeouts:');
 });

@@ -68,7 +68,7 @@ describe('CLI version extraction, comparison, and model parsers', () => {
     ]);
 
     const cursorRaw =
-      'Available models\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5 (current)\ngpt-5.3-codex - GPT-5.3 Codex\nTip: use --model\n';
+      'Available models\nauto - Auto (current, default)\ncomposer-2.5 - Composer 2.5 (current)\ngpt-5.3-codex - GPT-5.3 Codex\nTip: use --model\n';
     expect(parseCursorModelOptions(cursorRaw)).toEqual([
       { id: 'auto', label: 'Auto' },
       { id: 'composer-2.5', label: 'Composer 2.5' },

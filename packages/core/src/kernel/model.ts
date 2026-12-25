@@ -15,19 +15,31 @@ import type {
 } from '@nan-studio/protocol';
 import { err, makeError, ok } from '@nan-studio/protocol';
 
+const EFFORT_RE =
+  /^(.+?)-(none|minimal|low|medium|high|xhigh|ultra|persistent)((?:-(?:max|preview|thinking|1m))*)$/;
+const FAST_RE = /^(.+?)-fast((?:-(?:max|preview|thinking|1m))*)$/;
+
 function variantFor(engine: EngineId, id: string): { group: string; variant: ModelVariant } {
   if (engine !== 'agy' && engine !== 'cursor') return { group: id, variant: { id } };
-  const match =
-    /^(.+?)(?:-(minimal|low|medium|high|xhigh|ultra|persistent))?(-fast)?(-(?:max|preview|thinking|1m))?$/.exec(
-      id,
-    );
-  if (!match?.[1] || (!match[2] && !match[3])) return { group: id, variant: { id } };
+  let rest = id;
+  let isFast = false;
+  if (engine === 'cursor') {
+    const fastMatch = FAST_RE.exec(rest);
+    if (fastMatch?.[1]) {
+      isFast = true;
+      rest = fastMatch[1] + (fastMatch[2] ?? '');
+    }
+  }
+  const effortMatch = EFFORT_RE.exec(rest);
+  const effort = effortMatch?.[2];
+  const group = effortMatch?.[1] ? effortMatch[1] + (effortMatch[3] ?? '') : rest;
+  if (!effort && !isFast) return { group: id, variant: { id } };
   return {
-    group: match[1] + (match[4] ?? ''),
+    group,
     variant: {
       id,
-      ...(match[2] ? { reasoningEffort: match[2] } : {}),
-      ...(engine === 'cursor' ? { fast: match[3] ? 'on' : 'off' } : {}),
+      ...(effort ? { reasoningEffort: effort } : {}),
+      ...(isFast ? { fast: 'on' as const } : {}),
     },
   };
 }
@@ -43,20 +55,28 @@ export function groupModelCatalog(opts: {
     if (!entry.variants.some((v) => v.id === option.id)) entry.variants.push(variant);
     groups.set(group, entry);
   }
-  return [...groups].map(([id, { option, variants }]) => {
+  return [...groups].map(([groupId, { option, variants: rawVariants }]) => {
+    const hasFastOn = opts.engine === 'cursor' && rawVariants.some((v) => v.fast === 'on');
+    const hasFastOff = opts.engine === 'cursor' && rawVariants.some((v) => v.fast !== 'on');
+    const variants: ModelVariant[] = hasFastOn
+      ? rawVariants.map((v) => ({ ...v, fast: v.fast === 'on' ? 'on' : 'off' }))
+      : rawVariants;
     const reasoningEfforts = [
       ...new Set(variants.flatMap((v) => (v.reasoningEffort ? [v.reasoningEffort] : []))),
     ];
-    const diagnostic = opts.engine === 'codebuddy' && id === 'echo';
+    const fastModes: ('on' | 'off')[] = [];
+    if (hasFastOn) fastModes.push('on');
+    if (hasFastOn && hasFastOff) fastModes.push('off');
+    const diagnostic = opts.engine === 'codebuddy' && groupId === 'echo';
     return {
-      id,
-      label: variants.length > 1 ? id : option.label,
+      id: groupId,
+      label: variants.length > 1 ? groupId : option.label,
       variants,
       purpose: diagnostic ? 'diagnostic' : 'general',
       capabilities: {
         ...option.capabilities,
         ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
-        ...(variants.some((v) => v.fast === 'on') ? { fast: { modes: ['on', 'off'] as const } } : {}),
+        ...(fastModes.length ? { fast: { modes: fastModes } } : {}),
         ...(opts.engine === 'codebuddy' && !diagnostic
           ? {
               reasoningEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],

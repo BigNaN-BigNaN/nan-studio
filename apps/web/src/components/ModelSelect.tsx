@@ -1,8 +1,16 @@
-import type { ModelCatalog, ModelConfig, ModelGroup, ResolvedModelConfig } from '@nan-studio/protocol';
-import { useEffect } from 'react';
+import type {
+  EngineId,
+  EngineModelOption,
+  EngineStatus,
+  ModelCatalog,
+  ModelConfig,
+  ModelGroup,
+  ModelVariant,
+  ResolvedEngineDefaults,
+  ResolvedModelConfig,
+} from '@nan-studio/protocol';
+import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 import './modelFields.css';
-import type { EngineModelOption, EngineStatus, ResolvedEngineDefaults } from '@nan-studio/protocol';
-import { type CSSProperties, useMemo, useState } from 'react';
 import { useStudio } from '../studio/StudioContext.js';
 import { IconRefresh } from './Icons.js';
 
@@ -13,6 +21,7 @@ export interface ModelSelectProps {
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly commitMode?: 'change' | 'confirm';
+  readonly variantMode?: 'flat' | 'grouped';
   readonly disabled?: boolean;
   readonly testId?: string;
   readonly onRefreshModels?: () => void;
@@ -22,6 +31,10 @@ export interface ModelSelectProps {
 }
 
 const CUSTOM_SENTINEL = '__custom__';
+
+export function isEncodedVariantEngine(engine?: EngineId): boolean {
+  return engine === 'agy' || engine === 'cursor';
+}
 
 function buildDefaultOptionLabel(
   placeholder: string | undefined,
@@ -57,6 +70,7 @@ export function ModelSelect({
   value,
   onChange,
   commitMode = 'change',
+  variantMode = 'flat',
   disabled = false,
   testId,
   onRefreshModels,
@@ -65,8 +79,15 @@ export function ModelSelect({
   style,
 }: ModelSelectProps) {
   const [query, setQuery] = useState('');
+  const groupedCatalog = Boolean(variantMode === 'grouped' && engineMeta?.catalog?.groups.length);
   const options: readonly EngineModelOption[] = useMemo(() => {
     if (engineMeta?.catalog?.groups.length) {
+      if (variantMode === 'grouped') {
+        return engineMeta.catalog.groups.map((group) => ({
+          id: group.id,
+          label: (group.purpose === 'diagnostic' ? '诊断 · ' : '') + group.label,
+        }));
+      }
       const names = new Map(engineMeta.modelOptions?.map((m) => [m.id, m.label]));
       return engineMeta.catalog.groups.flatMap((group) =>
         group.variants.map((v) => ({
@@ -79,10 +100,18 @@ export function ModelSelect({
       return engineMeta.modelOptions;
     }
     return (engineMeta?.models ?? []).map((id) => ({ id, label: id }));
-  }, [engineMeta]);
+  }, [engineMeta, variantMode]);
+
+  const selectedGroupId = useMemo(() => {
+    if (!groupedCatalog || !value || value.startsWith('@')) return value;
+    const hit = findGroup(engineMeta?.catalog, value);
+    return hit ? hit.id : value;
+  }, [groupedCatalog, engineMeta?.catalog, value]);
+
+  const selectValue = groupedCatalog ? selectedGroupId : value;
 
   const visible = options.filter(
-    (m) => [m.id, m.label].join(' ').toLowerCase().includes(query.toLowerCase()) || m.id === value,
+    (m) => [m.id, m.label].join(' ').toLowerCase().includes(query.toLowerCase()) || m.id === selectValue,
   );
   const aliasEntries = useMemo(() => Object.entries(aliases ?? {}), [aliases]);
   const [customMode, setCustomMode] = useState(false);
@@ -90,9 +119,21 @@ export function ModelSelect({
 
   const visibleOptions = new Map(visible.map((m) => [m.id, m.label]));
   const matchesKnown =
-    !value || options.some((m) => m.id === value) || aliasEntries.some(([name]) => `@${name}` === value);
+    !selectValue ||
+    options.some((m) => m.id === selectValue) ||
+    aliasEntries.some(([name]) => `@${name}` === selectValue);
 
   const defaultLabel = buildDefaultOptionLabel(placeholder, configuredDefault, engineMeta);
+  const selectedTitle = useMemo(() => {
+    if (!selectValue) return defaultLabel;
+    if (selectValue.startsWith('@')) {
+      const target = aliases?.[selectValue.slice(1)];
+      return target ? `${selectValue} → ${target}` : selectValue;
+    }
+    const found = options.find((m) => m.id === selectValue);
+    if (!found) return `${selectValue}（目录未收录）`;
+    return found.label !== found.id ? `${found.label} (${found.id})` : found.id;
+  }, [selectValue, defaultLabel, aliases, options]);
 
   if (customMode) {
     const inputValue = commitMode === 'confirm' ? draftValue : value;
@@ -151,8 +192,9 @@ export function ModelSelect({
       <select
         style={{ flex: 1, minWidth: 0 }}
         data-testid={testId}
+        title={selectedTitle}
         disabled={disabled}
-        value={value}
+        value={selectValue}
         onChange={(e) => {
           const next = e.target.value;
           if (next === CUSTOM_SENTINEL) {
@@ -181,35 +223,68 @@ export function ModelSelect({
           </optgroup>
         )}
 
-        {engineMeta?.catalog?.groups.length
-          ? engineMeta.catalog.groups.map((group) => {
-              const members = group.variants.filter((v) => visibleOptions.has(v.id));
-              if (!members.length) return null;
+        {groupedCatalog
+          ? (() => {
+              const general = visible.filter((m) => {
+                const g = engineMeta?.catalog?.groups.find((item) => item.id === m.id);
+                return g?.purpose !== 'diagnostic';
+              });
+              const diagnostic = visible.filter((m) => {
+                const g = engineMeta?.catalog?.groups.find((item) => item.id === m.id);
+                return g?.purpose === 'diagnostic';
+              });
               return (
-                <optgroup
-                  label={(group.purpose === 'diagnostic' ? '诊断 · ' : '') + group.label}
-                  key={group.id}
-                >
-                  {members.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {visibleOptions.get(v.id) !== v.id ? `${visibleOptions.get(v.id)} · ` : ''}
-                      {v.id}
+                <>
+                  {general.length > 0 && (
+                    <optgroup label="执行模型">
+                      {general.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {diagnostic.length > 0 && (
+                    <optgroup label="诊断模型">
+                      {diagnostic.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </>
+              );
+            })()
+          : engineMeta?.catalog?.groups.length
+            ? engineMeta.catalog.groups.map((group) => {
+                const members = group.variants.filter((v) => visibleOptions.has(v.id));
+                if (!members.length) return null;
+                return (
+                  <optgroup
+                    label={(group.purpose === 'diagnostic' ? '诊断 · ' : '') + group.label}
+                    key={group.id}
+                  >
+                    {members.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {visibleOptions.get(v.id) !== v.id ? `${visibleOptions.get(v.id)} · ` : ''}
+                        {v.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                );
+              })
+            : options.length > 0 && (
+                <optgroup label="执行模型">
+                  {visible.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
                     </option>
                   ))}
                 </optgroup>
-              );
-            })
-          : options.length > 0 && (
-              <optgroup label="执行模型">
-                {visible.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
-                  </option>
-                ))}
-              </optgroup>
-            )}
+              )}
 
-        {!matchesKnown && value && <option value={value}>{value}（目录未收录）</option>}
+        {!matchesKnown && selectValue && <option value={selectValue}>{selectValue}（目录未收录）</option>}
         <option value={CUSTOM_SENTINEL}>自定义输入模型 ID…</option>
       </select>
 
@@ -270,6 +345,142 @@ export function catalogLabel(catalog: ModelCatalog) {
 
 export function findGroup(catalog: ModelCatalog | undefined, id: string | undefined) {
   return catalog?.groups.find((g) => g.id === id || g.variants.some((v) => v.id === id));
+}
+
+export function getFastModesForEffort(
+  group: ModelGroup | undefined,
+  effort: string | undefined,
+  engine?: EngineId,
+): readonly ('on' | 'off')[] {
+  if (!group?.capabilities.fast) return [];
+  if (engine !== 'cursor') return group.capabilities.fast.modes;
+  const matching = group.variants.filter((v) => v.reasoningEffort === effort);
+  const hasOn = matching.some((v) => v.fast === 'on');
+  const hasOff = matching.some((v) => v.fast !== 'on');
+  if (!hasOn) return [];
+  return hasOff ? ['on', 'off'] : ['on'];
+}
+
+function findMatchingVariant(
+  group: ModelGroup,
+  engine: EngineId | undefined,
+  effort: string | undefined,
+  fast: 'on' | 'off' | undefined,
+): ModelVariant | undefined {
+  const byEffort = group.variants.filter((v) => v.reasoningEffort === effort);
+  if (!byEffort.length) return undefined;
+  if (engine === 'cursor') {
+    if (fast) return byEffort.find((v) => (v.fast ?? 'off') === fast);
+    return byEffort.find((v) => v.fast !== 'on') ?? byEffort[0];
+  }
+  return byEffort[0];
+}
+
+export function resolveGroupChange(opts: {
+  readonly current: ModelConfig;
+  readonly selectedId: string;
+  readonly group?: ModelGroup | undefined;
+  readonly engine?: EngineId | undefined;
+}): { readonly next: ModelConfig; readonly resetIncompatible: boolean } {
+  const { current, selectedId, group, engine } = opts;
+  if (!selectedId || selectedId.startsWith('@') || !group || !isEncodedVariantEngine(engine)) {
+    const next = changeModel(current, selectedId, group);
+    const resetIncompatible = Object.keys(current).some((k) => k !== 'model' && !(k in next));
+    return { next, resetIncompatible };
+  }
+  const hasBaseWithoutEffort = group.variants.some((v) => !v.reasoningEffort);
+  const keptEffort =
+    current.reasoningEffort && group.capabilities.reasoningEfforts?.includes(current.reasoningEffort)
+      ? current.reasoningEffort
+      : undefined;
+  const defaultVariant = group.variants.find((v) => v.fast !== 'on') ?? group.variants[0];
+  const effectiveEffort = keptEffort ?? (hasBaseWithoutEffort ? undefined : defaultVariant?.reasoningEffort);
+  const fastModes = getFastModesForEffort(group, effectiveEffort, engine);
+  const explicitFast = current.fast === 'on' || current.fast === 'off' ? current.fast : undefined;
+  const keptFast = explicitFast && fastModes.includes(explicitFast) ? explicitFast : undefined;
+  const chosen =
+    findMatchingVariant(group, engine, effectiveEffort, keptFast) ??
+    findMatchingVariant(group, engine, effectiveEffort, undefined) ??
+    defaultVariant;
+  const nextFast = keptFast ?? (chosen?.fast === 'on' && fastModes.length === 1 ? 'on' : undefined);
+  const next: ModelConfig = {
+    model: chosen?.id ?? selectedId,
+    ...(chosen?.reasoningEffort ? { reasoningEffort: chosen.reasoningEffort } : {}),
+    ...(nextFast ? { fast: nextFast } : {}),
+  };
+  const resetIncompatible =
+    Boolean(current.reasoningEffort && current.reasoningEffort !== next.reasoningEffort) ||
+    Boolean(explicitFast && explicitFast !== next.fast) ||
+    current.contextWindow !== undefined ||
+    current.autoCompact !== undefined;
+  return { next, resetIncompatible };
+}
+
+export function applyEffortChange(opts: {
+  readonly current: ModelConfig;
+  readonly nextEffort: string | undefined;
+  readonly group?: ModelGroup | undefined;
+  readonly engine?: EngineId | undefined;
+  readonly fallbackEffort?: string | undefined;
+}): { readonly next: ModelConfig; readonly resetIncompatible: boolean } {
+  const { current, nextEffort, group, engine, fallbackEffort } = opts;
+  const model = current.model ?? '';
+  if (!group || !isEncodedVariantEngine(engine)) {
+    const next: ModelConfig = { ...current };
+    if (nextEffort) {
+      return { next: { ...next, reasoningEffort: nextEffort }, resetIncompatible: false };
+    }
+    const { reasoningEffort: _removed, ...rest } = next;
+    return { next: rest, resetIncompatible: false };
+  }
+  const isInheritedOrAlias = !model || model.startsWith('@');
+  const effectiveEffort = nextEffort ?? (isInheritedOrAlias ? fallbackEffort : undefined);
+  const fastModes = getFastModesForEffort(group, effectiveEffort, engine);
+  const explicitFast = current.fast === 'on' || current.fast === 'off' ? current.fast : undefined;
+  const keptFast = explicitFast && fastModes.includes(explicitFast) ? explicitFast : undefined;
+  if (isInheritedOrAlias) {
+    const { reasoningEffort: _re, fast: _f, ...rest } = current;
+    const next: ModelConfig = {
+      ...rest,
+      ...(nextEffort ? { reasoningEffort: nextEffort } : {}),
+      ...(keptFast ? { fast: keptFast } : !explicitFast && current.fast ? { fast: current.fast } : {}),
+    };
+    return { next, resetIncompatible: Boolean(explicitFast && !keptFast) };
+  }
+  const chosen =
+    findMatchingVariant(group, engine, nextEffort, keptFast) ??
+    findMatchingVariant(group, engine, nextEffort, undefined);
+  const nextFast = keptFast ?? (chosen?.fast === 'on' && fastModes.length === 1 ? 'on' : undefined);
+  const next: ModelConfig = {
+    ...(chosen ? { model: chosen.id } : model ? { model } : {}),
+    ...(nextEffort ? { reasoningEffort: nextEffort } : {}),
+    ...(nextFast ? { fast: nextFast } : {}),
+  };
+  const resetIncompatible = Boolean(explicitFast && !keptFast);
+  return { next, resetIncompatible };
+}
+
+export function applyFastChange(opts: {
+  readonly current: ModelConfig;
+  readonly nextFast: 'on' | 'off' | undefined;
+  readonly group?: ModelGroup | undefined;
+  readonly engine?: EngineId | undefined;
+}): ModelConfig {
+  const { current, nextFast, group, engine } = opts;
+  const model = current.model ?? '';
+  if (!group || engine !== 'cursor' || !model || model.startsWith('@')) {
+    if (nextFast) return { ...current, fast: nextFast };
+    const { fast: _removed, ...rest } = current;
+    return rest;
+  }
+  const currentVariant = group.variants.find((v) => v.id === model);
+  const effort = current.reasoningEffort ?? currentVariant?.reasoningEffort;
+  const chosen = findMatchingVariant(group, engine, effort, nextFast);
+  return {
+    ...(chosen ? { model: chosen.id } : model ? { model } : {}),
+    ...(current.reasoningEffort ? { reasoningEffort: current.reasoningEffort } : {}),
+    ...(nextFast ? { fast: nextFast } : {}),
+  };
 }
 
 export function changeModel(value: ModelConfig, model: string, group?: ModelGroup): ModelConfig {
@@ -399,6 +610,20 @@ export function ModelConfigField({
     : model || target;
   const group = findGroup(catalog, id);
   const caps = group?.capabilities;
+  const currentVariant =
+    group?.variants.find((v) => v.id === id) ??
+    (preview && target ? group?.variants.find((v) => v.id === target) : undefined);
+  const activeEffort = value.reasoningEffort ?? currentVariant?.reasoningEffort;
+  const isGrouped = props.variantMode === 'grouped';
+  const fastModes = isGrouped
+    ? getFastModesForEffort(group, activeEffort, engine)
+    : (caps?.fast?.modes ?? []);
+  const allowInheritEffort =
+    !isGrouped ||
+    !isEncodedVariantEngine(engine) ||
+    !model ||
+    model.startsWith('@') ||
+    Boolean(group?.variants.some((v) => !v.reasoningEffort));
   const windowCap = caps?.contextWindow;
   const compact = caps?.autoCompact;
   const threshold = value.autoCompact?.kind === 'tokens' ? value.autoCompact.tokens : undefined;
@@ -424,16 +649,45 @@ export function ModelConfigField({
     for (const k of Object.keys(next) as (keyof ModelConfig)[]) if (next[k] === undefined) delete next[k];
     onChange(next as ModelConfig);
   }
+  const effectiveFastOn =
+    value.fast === 'on' ||
+    ((!value.fast || value.fast === 'inherit') &&
+      (preview?.fast === 'on' || inherited?.fast === 'on' || currentVariant?.fast === 'on'));
+  const fastOnlyOn = fastModes.length === 1 && fastModes[0] === 'on';
+  const hasVisibleAdvanced = Boolean(
+    caps?.reasoningEfforts?.length || fastModes.length > 0 || windowCap || compact,
+  );
   const advanced = (
     <div className="model-fields">
       {!!caps?.reasoningEfforts?.length && (
         <label>
           推理等级
           <select
-            value={value.reasoningEffort ?? ''}
-            onChange={(e) => update({ reasoningEffort: e.target.value || undefined })}
+            data-testid={props.testId ? `${props.testId}-effort` : undefined}
+            disabled={disabled}
+            value={
+              value.reasoningEffort ?? (!allowInheritEffort ? (currentVariant?.reasoningEffort ?? '') : '')
+            }
+            onChange={(e) => {
+              const nextEffort = e.target.value || undefined;
+              if (isGrouped && isEncodedVariantEngine(engine)) {
+                const res = applyEffortChange({
+                  current: value,
+                  nextEffort,
+                  group,
+                  engine,
+                  ...(currentVariant?.reasoningEffort
+                    ? { fallbackEffort: currentVariant.reasoningEffort }
+                    : {}),
+                });
+                setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
+                onChange(res.next);
+              } else {
+                update({ reasoningEffort: nextEffort });
+              }
+            }}
           >
-            <option value="">继承</option>
+            {allowInheritEffort && <option value="">继承</option>}
             {caps.reasoningEfforts.map((v) => (
               <option key={v} value={v}>
                 {effortName(v)}
@@ -442,26 +696,72 @@ export function ModelConfigField({
           </select>
         </label>
       )}
-      {caps?.fast && (
-        <label>
-          高速模式
-          <select
-            value={value.fast ?? 'inherit'}
-            onChange={(e) =>
-              update({
-                fast: e.target.value === 'inherit' ? undefined : e.target.value === 'on' ? 'on' : 'off',
-              })
-            }
-          >
-            <option value="inherit">继承</option>
-            {caps.fast.modes.map((m) => (
-              <option key={m} value={m}>
-                {m === 'on' ? '开启' : '关闭'}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      {fastModes.length > 0 &&
+        (isGrouped ? (
+          <div className="model-fast-toggle" data-testid={props.testId ? `${props.testId}-fast` : undefined}>
+            <span className="model-fast-label">高速模式</span>
+            <div className="model-fast-control">
+              <label className="ns-toggle-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label="高速模式"
+                  aria-checked={fastOnlyOn ? true : effectiveFastOn}
+                  disabled={disabled || fastOnlyOn}
+                  checked={fastOnlyOn ? true : effectiveFastOn}
+                  onChange={(e) => {
+                    const nextFast = e.target.checked ? 'on' : 'off';
+                    setNotice('');
+                    onChange(applyFastChange({ current: value, nextFast, group, engine }));
+                  }}
+                />
+                <span className="ns-toggle-track" aria-hidden="true" />
+              </label>
+              <span className="muted model-fast-state">
+                {fastOnlyOn
+                  ? '仅高速变体'
+                  : value.fast === 'on'
+                    ? '已开启'
+                    : value.fast === 'off'
+                      ? '已关闭'
+                      : `继承（${effectiveFastOn ? '开启' : '关闭'}）`}
+              </span>
+              {!fastOnlyOn && (value.fast === 'on' || value.fast === 'off') && (
+                <button
+                  type="button"
+                  className="btn-link-reset"
+                  data-testid={props.testId ? `${props.testId}-fast-reset` : undefined}
+                  disabled={disabled}
+                  onClick={() => {
+                    setNotice('');
+                    onChange(applyFastChange({ current: value, nextFast: undefined, group, engine }));
+                  }}
+                >
+                  恢复继承
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <label>
+            高速模式
+            <select
+              value={value.fast ?? 'inherit'}
+              onChange={(e) =>
+                update({
+                  fast: e.target.value === 'inherit' ? undefined : e.target.value === 'on' ? 'on' : 'off',
+                })
+              }
+            >
+              <option value="inherit">继承</option>
+              {fastModes.map((m) => (
+                <option key={m} value={m}>
+                  {m === 'on' ? '开启' : '关闭'}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
       {windowCap && (
         <div className="col">
           上下文容量
@@ -534,11 +834,19 @@ export function ModelConfigField({
           : {})}
         value={model}
         onChange={(next) => {
-          const nextValue = changeModel(
-            value,
-            next,
-            findGroup(catalog, next.startsWith('@') ? aliases?.[next.slice(1)] : next),
-          );
+          const targetGroup = findGroup(catalog, next.startsWith('@') ? aliases?.[next.slice(1)] : next);
+          if (isGrouped) {
+            const res = resolveGroupChange({
+              current: value,
+              selectedId: next,
+              ...(targetGroup ? { group: targetGroup } : {}),
+              ...(engine ? { engine } : {}),
+            });
+            setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
+            onChange(res.next);
+            return;
+          }
+          const nextValue = changeModel(value, next, targetGroup);
           setNotice(
             Object.keys(value).some((k) => k !== 'model' && !(k in nextValue)) ? '已重置不兼容参数' : '',
           );
@@ -571,8 +879,7 @@ export function ModelConfigField({
           · {describeModel(preview)}
         </small>
       )}
-      {caps &&
-        Object.keys(caps).length > 0 &&
+      {hasVisibleAdvanced &&
         (full ? (
           advanced
         ) : (
@@ -586,9 +893,7 @@ export function ModelConfigField({
             {advanced}
           </details>
         ))}
-      {(value.fast === 'on' || ((!value.fast || value.fast === 'inherit') && preview?.fast === 'on')) && (
-        <small>高速模式可提高响应速度，并增加额度消耗。</small>
-      )}
+      {effectiveFastOn && fastModes.length > 0 && <small>高速模式可提高响应速度，并增加额度消耗。</small>}
       {notice && <small role="status">{notice}</small>}
       {problem && (
         <small role="alert" className="notice-banner error">

@@ -221,6 +221,7 @@ export function EngineDefaultsEditor({
       <div className="row global-model-row" style={{ gap: 6 }}>
         <ModelConfigField
           full
+          variantMode="grouped"
           onInvalidChange={setInvalid}
           testId={`engine-default-model-${engineId}`}
           style={{ flex: 1 }}

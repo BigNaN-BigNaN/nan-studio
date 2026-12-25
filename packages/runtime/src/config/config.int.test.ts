@@ -1,8 +1,29 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildModelCatalog } from '@nan-studio/core';
-import { asAgentId, asWorkspaceId, BUILTIN_THEMES, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
+import {
+  buildModelCatalog,
+  evolveRun,
+  initialRunState,
+  makeStreamId,
+  resolveModelConfig,
+  runDecider,
+} from '@nan-studio/core';
+import type { EngineDriver, EngineRegistry, TurnRequest } from '@nan-studio/engine';
+import {
+  asAgentId,
+  asAgentRef,
+  asEventId,
+  asNodeId,
+  asRunId,
+  asTurnId,
+  asWorkId,
+  asWorkspaceId,
+  BUILTIN_THEMES,
+  type IdKind,
+  type IdOf,
+  STUDIO_GUIDE_AGENT_ID,
+} from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { expandAgentPersona, syncAssetsForExternalCli } from '../assets/prompt-assembler.js';
 import {
@@ -12,6 +33,7 @@ import {
 } from '../config/builtin-defaults.js';
 import {
   computeEngineDefaultsMap,
+  DEFAULT_ENGINE_CAPABILITIES,
   loadConfigSnapshot,
   parseAgentMarkdown,
   resolveAssetsForAgent,
@@ -20,6 +42,7 @@ import {
   snapshotToCompileEnv,
 } from '../config/loader.js';
 import { ConfigManager } from '../config/watcher.js';
+import { DefaultNodeRunner } from '../engines/node-runner.js';
 
 const tempDirs: string[] = [];
 function makeHome(): string {
@@ -912,4 +935,421 @@ it('[CHAT-E07] rejects unsupported parameters before writing settings or an inac
   modelConfig.reasoningEffort = 'high';
   expect(save()).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_UNSUPPORTED' } });
   expect(readFileSync(file, 'utf8')).toBe(before);
+});
+
+it('[CHAT-A08] [CHAT-E06] does not materialize inherited timeouts and rejects invalid Cursor variants or external ask permission', () => {
+  const home = makeHome();
+  const manager = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
+  const cursorCatalog = buildModelCatalog({
+    engine: 'cursor',
+    source: { kind: 'live', origin: 'dynamic' },
+    options: [
+      { id: 'gpt-5.4-high', label: 'GPT-5.4 High' },
+      { id: 'gpt-5.4-high-fast', label: 'GPT-5.4 High Fast' },
+      { id: 'gpt-5.4-low', label: 'GPT-5.4 Low' },
+    ],
+  });
+  manager.setModelCatalogProvider((engine) => (engine === 'cursor' ? cursorCatalog : undefined));
+
+  const validProfiles = {
+    activeProfileId: 'p1',
+    profiles: [
+      {
+        id: 'p1',
+        name: '主用',
+        engine: 'cursor',
+        modelConfig: { model: 'gpt-5.4', reasoningEffort: 'high', fast: 'on' },
+      },
+    ],
+  };
+  expect(
+    manager.putConfig({
+      kind: 'agents',
+      id: 'cursor-agent',
+      content: `---\nschemaVersion: 1\nname: Cursor 代理\npermission: auto\nmodelProfiles: ${JSON.stringify(validProfiles)}\n---\nPersona\n`,
+    }).ok,
+  ).toBe(true);
+  const file = join(home, 'config', 'agents', 'cursor-agent.md');
+  const saved = readFileSync(file, 'utf8');
+  expect(saved).not.toContain('timeouts:');
+
+  const badVariantProfiles = {
+    activeProfileId: 'p1',
+    profiles: [
+      {
+        id: 'p1',
+        name: '主用',
+        engine: 'cursor',
+        modelConfig: { model: 'gpt-5.4', reasoningEffort: 'low', fast: 'on' },
+      },
+    ],
+  };
+  expect(
+    manager.putConfig({
+      kind: 'agents',
+      id: 'cursor-agent',
+      content: `---\nschemaVersion: 1\nname: Cursor 代理\npermission: auto\nmodelProfiles: ${JSON.stringify(badVariantProfiles)}\n---\nPersona\n`,
+    }),
+  ).toMatchObject({ ok: false, error: { code: 'MODEL_VARIANT_NOT_FOUND' } });
+  expect(readFileSync(file, 'utf8')).toBe(saved);
+
+  expect(
+    manager.putConfig({
+      kind: 'agents',
+      id: 'cursor-agent',
+      content: `---\nschemaVersion: 1\nname: Cursor 代理\npermission: ask\nmodelProfiles: ${JSON.stringify(validProfiles)}\n---\nPersona\n`,
+    }),
+  ).toMatchObject({ ok: false, error: { code: 'PERMISSION_UNSUPPORTED' } });
+  expect(readFileSync(file, 'utf8')).toBe(saved);
+});
+
+it('[CHAT-A08] preserves existing session and running work snapshots after profile save/switch while new sessions adopt the new profile', async () => {
+  const home = makeHome();
+  const manager = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
+  const agyCatalog = buildModelCatalog({
+    engine: 'agy',
+    source: { kind: 'live', origin: 'dynamic' },
+    options: [
+      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+    ],
+  });
+  manager.setModelCatalogProvider((engine) => (engine === 'agy' ? agyCatalog : undefined));
+
+  const first = { id: 'first', name: '主用', engine: 'codex', modelConfig: { model: 'gpt-6.3-astra' } };
+  const second = {
+    id: 'second',
+    name: '切换',
+    engine: 'agy',
+    modelConfig: { model: 'gemini-4-neon', reasoningEffort: 'medium' },
+  };
+  const writeProfiles = (activeProfileId: string, secondEffort = 'medium') =>
+    manager.putConfig({
+      kind: 'agents',
+      id: 'sample',
+      content:
+        '---\nschemaVersion: 1\nname: sample\nengine: codex\ntimeouts: {idleSec: 123, hardSec: 456}\nmodelProfiles: ' +
+        JSON.stringify({
+          activeProfileId,
+          profiles: [
+            first,
+            { ...second, modelConfig: { model: 'gemini-4-neon', reasoningEffort: secondEffort } },
+          ],
+        }) +
+        '\n---\nPersona\n',
+    });
+  const resolveActive = () => {
+    const snap = manager.getSnapshot();
+    const cfg = snap.agentsById.get(asAgentId('sample'))?.config;
+    if (!cfg) throw new Error('missing sample agent config');
+    const resolved = resolveModelConfig({
+      engine: cfg.engine,
+      settings: snap.settings,
+      ...(cfg.engine === 'agy' ? { catalog: agyCatalog } : {}),
+      profile: {
+        engine: cfg.engine,
+        modelConfig: cfg.modelConfig ?? (cfg.rawModel ? { model: cfg.rawModel } : {}),
+      },
+    });
+    if (!resolved.ok) throw new Error(resolved.error.message);
+    return { cfg, resolved: resolved.value };
+  };
+  const toFrozen = (
+    cfg: NonNullable<ReturnType<typeof resolveActive>['cfg']>,
+    resolved: ReturnType<typeof resolveActive>['resolved'],
+  ) => ({
+    id: asAgentId('sample'),
+    name: cfg.name,
+    layer: cfg.layer,
+    engine: cfg.engine,
+    model: resolved.target.kind === 'model' ? resolved.target.id : 'default',
+    resolvedModelConfig: resolved,
+    permission: cfg.permission,
+    timeouts: cfg.timeouts,
+    personaRef: cfg.personaRef,
+    studioAccess: cfg.studioAccess,
+  });
+  const makeDecideCtx = (nowMs: number, prefix: string) => ({
+    nowMs,
+    newId: <K extends IdKind>(kind: K): IdOf<K> => `${kind}_${prefix}` as IdOf<K>,
+    configGeneration: 1,
+  });
+
+  expect(writeProfiles('first').ok).toBe(true);
+  const { cfg: beforeConfig, resolved: beforeResolved } = resolveActive();
+  expect(beforeResolved).toMatchObject({
+    engine: 'codex',
+    target: { kind: 'model', id: 'gpt-6.3-astra' },
+  });
+  const frozenBefore = toFrozen(beforeConfig, beforeResolved);
+
+  // Build existing open session state bound to the initial profile.
+  const runId = asRunId('run_existing');
+  const existingSession = evolveRun(
+    evolveRun(initialRunState, {
+      eventId: asEventId('ev_1'),
+      seq: 1,
+      streamId: makeStreamId('run', runId),
+      type: 'run.opened',
+      occurredAtMs: 1000,
+      payload: {
+        runId,
+        title: 'Existing session',
+        origin: { kind: 'chat', agentId: asAgentId('sample'), workspaceId: asWorkspaceId('ws1') },
+        config: {
+          engine: 'codex',
+          cwd: home,
+          model: 'gpt-6.3-astra',
+          resolvedModelConfig: beforeResolved,
+          capabilities: DEFAULT_ENGINE_CAPABILITIES.codex,
+        },
+      },
+    }),
+    {
+      eventId: asEventId('ev_2'),
+      seq: 2,
+      streamId: makeStreamId('run', runId),
+      type: 'run.session_bound',
+      occurredAtMs: 1001,
+      payload: { turnId: asTurnId('t1'), sessionId: 'sess-codex-1' },
+    },
+  );
+
+  // Switch active profile from codex (first) to agy (second).
+  expect(writeProfiles('second', 'medium').ok).toBe(true);
+  const { cfg: switchedConfig, resolved: switchedResolved } = resolveActive();
+  expect(switchedConfig).toMatchObject({
+    engine: 'agy',
+    timeouts: { idleSec: 123, hardSec: 456 },
+    modelProfiles: { activeProfileId: 'second' },
+  });
+  expect(switchedResolved).toMatchObject({
+    engine: 'agy',
+    target: { kind: 'model', id: 'gemini-4-neon-medium' },
+    reasoningEffort: 'medium',
+  });
+
+  // Existing session keeps original config snapshot and redirects instead of reusing old session.
+  expect(existingSession.config.engine).toBe('codex');
+  expect(existingSession.config.model).toBe('gpt-6.3-astra');
+  expect(existingSession.config.resolvedModelConfig).toEqual(beforeResolved);
+  const switchContinue = runDecider.decide(
+    existingSession,
+    {
+      source: 'signal',
+      signal: {
+        type: 'turn.requested',
+        turnId: asTurnId('t2'),
+        title: 'Continue',
+        origin: { kind: 'chat' },
+        runOrigin: existingSession.origin,
+        open: {
+          engine: 'agy',
+          cwd: home,
+          model: 'gemini-4-neon-medium',
+          resolvedModelConfig: switchedResolved,
+          capabilities: DEFAULT_ENGINE_CAPABILITIES.agy,
+        },
+        model: 'gemini-4-neon-medium',
+        permission: { mode: 'auto' },
+        inputRef: { sha256: 'in2', size: 4, mime: 'text/plain' },
+        mode: 'continue',
+        drive: {
+          engine: 'agy',
+          cwd: home,
+          model: 'gemini-4-neon-medium',
+          resolvedModelConfig: switchedResolved,
+          prompt: 'hello',
+          permission: { mode: 'auto' },
+          timeouts: { idleMs: 123000, hardMs: 456000 },
+          origin: existingSession.origin,
+          studioAccess: [],
+        },
+      },
+    },
+    makeDecideCtx(2000, '2'),
+  );
+  expect(switchContinue).toMatchObject({
+    ok: true,
+    value: [{ type: 'turn.redirected', payload: { reason: 'engine_mismatch' } }],
+  });
+
+  // Running work with pre-switch frozenAgent still executes on codex with original model & timeouts.
+  const captured: TurnRequest[] = [];
+  const makeDriver = (id: 'codex' | 'agy'): EngineDriver => ({
+    id,
+    probe: async () => ({
+      id,
+      available: true,
+      auth: { status: 'authenticated', detail: 'ok' },
+      capabilities: DEFAULT_ENGINE_CAPABILITIES[id],
+      models: [],
+    }),
+    runTurn: async (req) => {
+      captured.push(req);
+      return {
+        kind: 'completed',
+        finalText: 'ok',
+        transcript: { turnId: req.turnId, parts: [] },
+      };
+    },
+  });
+  const drivers = { codex: makeDriver('codex'), agy: makeDriver('agy') };
+  const engines: EngineRegistry = {
+    get: (id) => (id === 'codex' || id === 'agy' ? drivers[id] : undefined),
+    list: async () => [],
+  };
+  const runner = new DefaultNodeRunner({
+    engines,
+    compileEnv: new SnapshotCompileEnvReader((id) => manager.getSnapshot(id)),
+    promptAssembler: {
+      assemble: async () => ({
+        prompt: 'run',
+        inputRef: { sha256: 'p1', size: 3, mime: 'text/plain' },
+      }),
+    },
+    credentials: { issue: () => ({}), revoke: () => {} },
+  });
+
+  const makeNodeInput = (workId: string, turnId: string) => ({
+    work: { id: asWorkId(workId), title: 'T', goal: 'G' },
+    node: {
+      id: asNodeId('n1'),
+      name: 'Step',
+      attempt: 1,
+      cause: 'initial' as const,
+      turnId: asTurnId(turnId),
+    },
+    executor: { kind: 'agent' as const, agentRef: asAgentRef('sample'), prompt: { template: 'run' } },
+    inputs: {},
+    feedback: [],
+  });
+  const oldWorkRes = await runner.execute(
+    {
+      frozenAgent: frozenBefore,
+      workId: asWorkId('work_old'),
+      nodeId: asNodeId('n1'),
+      turnId: asTurnId('t_old'),
+      attempt: 1,
+      input: makeNodeInput('work_old', 't_old'),
+      cwd: home,
+    },
+    new AbortController().signal,
+    { write: () => {} },
+  );
+  expect(oldWorkRes.kind).toBe('completed');
+  expect(captured[0]).toMatchObject({
+    model: 'gpt-6.3-astra',
+    resolvedModelConfig: { engine: 'codex', target: { kind: 'model', id: 'gpt-6.3-astra' } },
+    timeouts: { idleMs: 123000, hardMs: 456000 },
+  });
+
+  // New session/work created after switching adopts the new active profile.
+  const frozenAfterSwitch = toFrozen(switchedConfig, switchedResolved);
+  const newWorkRes = await runner.execute(
+    {
+      frozenAgent: frozenAfterSwitch,
+      workId: asWorkId('work_new'),
+      nodeId: asNodeId('n1'),
+      turnId: asTurnId('t_new'),
+      attempt: 1,
+      input: makeNodeInput('work_new', 't_new'),
+      cwd: home,
+    },
+    new AbortController().signal,
+    { write: () => {} },
+  );
+  expect(newWorkRes.kind).toBe('completed');
+  expect(captured[1]).toMatchObject({
+    model: 'gemini-4-neon-medium',
+    resolvedModelConfig: {
+      engine: 'agy',
+      target: { kind: 'model', id: 'gemini-4-neon-medium' },
+      reasoningEffort: 'medium',
+    },
+    timeouts: { idleMs: 123000, hardMs: 456000 },
+  });
+
+  // Saving an edited effort inside the active agy profile redirects an existing agy session with model_mismatch.
+  const agyRunId = asRunId('run_agy');
+  const agySession = evolveRun(
+    evolveRun(initialRunState, {
+      eventId: asEventId('ev_a1'),
+      seq: 1,
+      streamId: makeStreamId('run', agyRunId),
+      type: 'run.opened',
+      occurredAtMs: 3000,
+      payload: {
+        runId: agyRunId,
+        title: 'AGY session',
+        origin: { kind: 'chat', agentId: asAgentId('sample'), workspaceId: asWorkspaceId('ws1') },
+        config: {
+          engine: 'agy',
+          cwd: home,
+          model: 'gemini-4-neon-medium',
+          resolvedModelConfig: switchedResolved,
+          capabilities: DEFAULT_ENGINE_CAPABILITIES.agy,
+        },
+      },
+    }),
+    {
+      eventId: asEventId('ev_a2'),
+      seq: 2,
+      streamId: makeStreamId('run', agyRunId),
+      type: 'run.session_bound',
+      occurredAtMs: 3001,
+      payload: { turnId: asTurnId('ta1'), sessionId: 'sess-agy-1' },
+    },
+  );
+  expect(writeProfiles('second', 'high').ok).toBe(true);
+  const { resolved: editedResolved } = resolveActive();
+  expect(editedResolved).toMatchObject({
+    engine: 'agy',
+    target: { kind: 'model', id: 'gemini-4-neon-high' },
+    reasoningEffort: 'high',
+  });
+  expect(agySession.config.resolvedModelConfig).toMatchObject({
+    target: { kind: 'model', id: 'gemini-4-neon-medium' },
+    reasoningEffort: 'medium',
+  });
+  const saveContinue = runDecider.decide(
+    agySession,
+    {
+      source: 'signal',
+      signal: {
+        type: 'turn.requested',
+        turnId: asTurnId('ta2'),
+        title: 'Continue edited',
+        origin: { kind: 'chat' },
+        runOrigin: agySession.origin,
+        open: {
+          engine: 'agy',
+          cwd: home,
+          model: 'gemini-4-neon-high',
+          resolvedModelConfig: editedResolved,
+          capabilities: DEFAULT_ENGINE_CAPABILITIES.agy,
+        },
+        model: 'gemini-4-neon-high',
+        permission: { mode: 'auto' },
+        inputRef: { sha256: 'in3', size: 4, mime: 'text/plain' },
+        mode: 'continue',
+        drive: {
+          engine: 'agy',
+          cwd: home,
+          model: 'gemini-4-neon-high',
+          resolvedModelConfig: editedResolved,
+          prompt: 'hello2',
+          permission: { mode: 'auto' },
+          timeouts: { idleMs: 123000, hardMs: 456000 },
+          origin: agySession.origin,
+          studioAccess: [],
+        },
+      },
+    },
+    makeDecideCtx(4000, '3'),
+  );
+  expect(saveContinue).toMatchObject({
+    ok: true,
+    value: [{ type: 'turn.redirected', payload: { reason: 'model_mismatch' } }],
+  });
 });

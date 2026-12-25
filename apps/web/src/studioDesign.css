@@ -1233,11 +1233,100 @@
 }
 @media (min-width: 1051px) {
   .directory-row {
-    grid-template-columns: minmax(0, 1.5fr) minmax(80px, auto) minmax(0, 1.15fr) minmax(220px, auto);
+    grid-template-columns: minmax(0, 1.6fr) minmax(76px, auto) minmax(0, 1.2fr) auto;
   }
   .directory-row .directory-actions {
-    justify-content: flex-start;
+    justify-content: flex-end;
   }
+}
+.directory-row.is-clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background 120ms ease;
+}
+.directory-row.is-clickable:hover {
+  background: var(--studio-tint, var(--surface-2));
+}
+.directory-row.is-clickable .directory-identity::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+.directory-row.is-clickable .directory-model select,
+.directory-row.is-clickable .directory-actions > button {
+  position: relative;
+  z-index: 1;
+}
+.agent-inline-header {
+  align-items: flex-start;
+  gap: 10px;
+}
+.agent-inline-identity {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.agent-inline-title,
+.agent-inline-desc {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease;
+}
+.agent-inline-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  flex: 1;
+}
+.agent-inline-desc {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.agent-inline-title.is-new,
+.agent-inline-desc.is-new,
+.agent-inline-title:hover,
+.agent-inline-desc:hover,
+.agent-inline-title:focus,
+.agent-inline-desc:focus {
+  border-color: var(--border);
+  background: var(--surface-2, var(--bg));
+  color: var(--text);
+}
+.agent-inline-title:focus,
+.agent-inline-desc:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+.agent-model-compact {
+  border-top: 0;
+  padding-top: 0;
+}
+.agent-more-settings {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.agent-more-settings > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--muted);
+  user-select: none;
+}
+.agent-more-settings > summary:hover {
+  color: var(--text);
+}
+.agent-more-settings-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
 }
 .studio-root .global-model-row .model-fields {
   grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));

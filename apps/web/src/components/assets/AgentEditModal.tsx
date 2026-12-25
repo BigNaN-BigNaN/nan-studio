@@ -32,10 +32,43 @@ import { PromptInsertModal } from './PromptInsertModal.js';
 
 const ENGINE_OPTIONS: readonly EngineId[] = ['agy', 'cursor', 'codebuddy', 'codex', 'native'];
 
+const PERMISSION_LABELS: Readonly<Record<PermissionMode, string>> = {
+  read_only: '只读',
+  auto: '全自动',
+  ask: '逐次询问',
+};
+
+export function getAvailablePermissionModes(
+  engine: EngineId,
+  engineMeta?: EngineStatus,
+): readonly PermissionMode[] {
+  const caps = engineMeta?.capabilities?.permissionModes;
+  if (caps && caps.length > 0) return caps;
+  return engine === 'native' ? ['read_only', 'ask', 'auto'] : ['read_only', 'auto'];
+}
+
+export function normalizePermissionForEngine(
+  perm: PermissionMode,
+  engine: EngineId,
+  engineMeta?: EngineStatus,
+): PermissionMode {
+  const allowed = getAvailablePermissionModes(engine, engineMeta);
+  return allowed.includes(perm) ? perm : (allowed[0] ?? 'read_only');
+}
+
+export function resolvePermissionAfterProfileEngineChange(opts: {
+  readonly perm: PermissionMode;
+  readonly isActiveProfile: boolean;
+  readonly nextEngine: EngineId;
+  readonly nextEngineMeta?: EngineStatus | undefined;
+}): PermissionMode {
+  if (!opts.isActiveProfile) return opts.perm;
+  return normalizePermissionForEngine(opts.perm, opts.nextEngine, opts.nextEngineMeta);
+}
+
 export interface AgentEditModalProps {
   readonly open: boolean;
   readonly agent: AgentCatalogEntry | null; // null = create new
-  readonly initialMode: 'preview' | 'edit';
   readonly allAssets: readonly ResolvedAssetItem[];
   readonly promptOptions: readonly PromptAssetLike[];
   readonly engines: readonly EngineStatus[];
@@ -71,7 +104,6 @@ export function initialProfiles(agent: AgentCatalogEntry | null): AgentModelProf
 export function AgentEditModal({
   open,
   agent,
-  initialMode,
   allAssets,
   promptOptions,
   engines,
@@ -89,11 +121,11 @@ export function AgentEditModal({
   const isNew = agent === null;
   const activeWs = config?.workspaces.find((w) => w.id === activeWorkspaceId);
 
-  const [mode, setMode] = useState<'preview' | 'edit'>(initialMode);
   const [layer, setLayer] = useState<'global' | 'workspace'>('global');
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [tab, setTab] = useState(0);
+  const [moreOpen, setMoreOpen] = useState(isNew);
   const scrollRoot = useRef<HTMLDivElement>(null);
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
@@ -143,6 +175,7 @@ export function AgentEditModal({
     prompts: string[];
   }>({ rules: [], skills: [], mcp: [], prompts: [] });
   const [showRaw, setShowRaw] = useState(false);
+  const [showExpanded, setShowExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [insertModal, setInsertModal] = useState<{
@@ -159,13 +192,14 @@ export function AgentEditModal({
     setDirty(false);
     setDiscard(false);
     setTab(0);
+    setMoreOpen(isNew);
     const initial = initialProfiles(agent);
     setPlans(initial);
     setEditing(initial.activeProfileId);
     setInvalid(false);
-    setMode(isNew ? 'edit' : initialMode);
     setErrMsg(null);
     setShowRaw(false);
+    setShowExpanded(false);
     setInsertModal(null);
     if (agent) {
       setLayer(agent.layer === 'global' || !hasActiveWorkspace ? 'global' : 'workspace');
@@ -191,7 +225,7 @@ export function AgentEditModal({
       setRequiredLocks([]);
       setMounted({ rules: [], skills: [], mcp: [], prompts: [] });
     }
-  }, [open, agent, isNew, initialMode, hasActiveWorkspace]);
+  }, [open, agent, isNew, hasActiveWorkspace]);
 
   const userAssets = useMemo(() => allAssets.filter((a) => !isSystemStrategyPrompt(a)), [allAssets]);
 
@@ -215,8 +249,11 @@ export function AgentEditModal({
   if (!open) return null;
 
   const engineMeta = engines.find((e) => e.id === engine);
+  const activeEngineMeta = engines.find((e) => e.id === active.engine);
   const engineAliases = settings.engines[engine]?.aliases;
   const engDefaults = engineDefaults?.[engine];
+  const allowedPerms = getAvailablePermissionModes(active.engine, activeEngineMeta);
+  const effectivePerm = normalizePermissionForEngine(perm, active.engine, activeEngineMeta);
 
   const toggleMount = (kind: 'rules' | 'skills' | 'mcp' | 'prompts', assetId: string) => {
     setDirty(true);
@@ -232,6 +269,7 @@ export function AgentEditModal({
     const cleanId = id.trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(cleanId)) {
       setTab(0);
+      setMoreOpen(true);
       setErrMsg('智能体标识须以小写字母或数字开头，仅支持小写字母、数字、下划线和短横线，最多 64 位。');
       return;
     }
@@ -250,6 +288,8 @@ export function AgentEditModal({
       setErrMsg('目标层已存在同名定义，请打开对应层编辑');
       return;
     }
+    const activeEngineMeta = engines.find((e) => e.id === active.engine);
+    const savePerm = normalizePermissionForEngine(perm, active.engine, activeEngineMeta);
     setBusy(true);
     setErrMsg(null);
     try {
@@ -259,7 +299,7 @@ export function AgentEditModal({
         engine: active.engine,
         modelProfiles: plans,
         ...(active.modelConfig.model ? { model: active.modelConfig.model } : {}),
-        permission: perm,
+        permission: savePerm,
         ...(desc.trim() ? { description: desc.trim() } : {}),
         ...(agent?.config?.studioAccess ? { studioAccess: agent.config.studioAccess } : {}),
         ...(requiredLocks.length > 0 ? { requiredLocks } : {}),
@@ -295,7 +335,6 @@ export function AgentEditModal({
               <label>
                 <input
                   type="checkbox"
-                  disabled={mode !== 'edit'}
                   checked={mounted[kind].includes(it.id)}
                   onChange={() => toggleMount(kind, it.id)}
                 />
@@ -332,43 +371,44 @@ export function AgentEditModal({
           onClick={close}
         />
         <div className="modal-dialog agent-config-modal" data-testid="agent-detail-card">
-          <div className="modal-header">
-            <div className="modal-title-group">
-              <strong className="section-title" style={{ fontSize: 15 }}>
-                {isNew ? '新建智能体' : (agent.config?.name ?? agent.id)}
-              </strong>
-              {id && <span className="pill mono">{id}.md</span>}
-              {agent && <span className="pill">{LAYER_LABELS[agent.layer]}</span>}
-              {mode === 'edit' && <span className="pill accent">写入：{LAYER_SHORT[layer]}</span>}
+          <div className="modal-header agent-inline-header">
+            <div className="agent-inline-identity">
+              <div className="row" style={{ gap: 8, alignItems: 'center', minWidth: 0 }}>
+                <input
+                  className={`agent-inline-title ${isNew ? 'is-new' : ''}`}
+                  data-testid="agent-edit-name-input"
+                  aria-label="显示名称"
+                  placeholder={isNew ? '新建智能体名称' : '点击输入名称'}
+                  value={name}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setDirty(true);
+                  }}
+                />
+                {agent && <span className="pill">{LAYER_LABELS[agent.layer]}</span>}
+                {dirty && <span className="pill accent">写入：{LAYER_SHORT[layer]}</span>}
+              </div>
+              <input
+                className={`agent-inline-desc ${isNew ? 'is-new' : ''}`}
+                data-testid="agent-edit-desc-input"
+                aria-label="一句话描述"
+                placeholder="点击添加一句话描述…"
+                value={desc}
+                disabled={busy}
+                onChange={(e) => {
+                  setDesc(e.target.value);
+                  setDirty(true);
+                }}
+              />
             </div>
-            <div className="row">
-              {!isNew && (
-                <div className="nan-seg">
-                  <button
-                    type="button"
-                    className={`nan-seg-btn ${mode === 'preview' ? 'active' : ''}`}
-                    disabled={dirty || busy}
-                    onClick={() => setMode('preview')}
-                  >
-                    查看
-                  </button>
-                  <button
-                    type="button"
-                    className={`nan-seg-btn ${mode === 'edit' ? 'active' : ''}`}
-                    onClick={() => setMode('edit')}
-                  >
-                    {agent.layer === 'builtin' ? '派生编辑' : '编辑'}
-                  </button>
-                </div>
-              )}
-              <button type="button" aria-label="关闭智能体配置" disabled={busy} onClick={close}>
-                ×
-              </button>
-            </div>
+            <button type="button" aria-label="关闭智能体配置" disabled={busy} onClick={close}>
+              ×
+            </button>
           </div>
 
           <div className="profile-tabs nan-seg">
-            {['基本配置与模型方案', '系统提示词', '挂载资产'].map((t, i) => (
+            {['基本配置', '系统提示词', '挂载资产'].map((t, i) => (
               <button
                 key={t}
                 data-testid={`agent-detail-tab-${['basic', 'persona', 'assets'][i]}`}
@@ -387,155 +427,114 @@ export function AgentEditModal({
             className="modal-body"
             ref={scrollRoot}
             onChangeCapture={() => {
-              if (mode === 'edit') setDirty(true);
+              setDirty(true);
             }}
           >
             <section hidden={tab !== 0} data-testid="agent-detail-tab-panel-basic">
-              {agent?.layer === 'builtin' && mode === 'edit' && (
+              {agent?.layer === 'builtin' && (
                 <div className="notice-banner warn">
-                  内置智能体为只读；保存后将在「{LAYER_LABELS[layer]}」生成同名
-                  覆写文件（删除覆写即恢复内置）。
+                  内置智能体为只读；修改保存后将在「{LAYER_LABELS[layer]}
+                  」生成同名覆写文件（删除覆写即恢复内置）。
                 </div>
               )}
 
-              <div className="grid-2" style={{ gap: 10 }}>
-                <label className="col" style={{ gap: 4 }}>
-                  <span className="muted">智能体标识</span>
-                  <input
-                    className="mono"
-                    data-testid="agent-edit-id-input"
-                    value={id}
-                    disabled={!isNew || mode !== 'edit'}
-                    placeholder="例如 security-auditor"
-                    onChange={(e) => setId(e.target.value)}
-                  />
-                </label>
-                <label className="col" style={{ gap: 4 }}>
-                  <span className="muted">保存配置层</span>
-                  <select
-                    data-testid="agent-edit-layer-select"
-                    disabled={mode !== 'edit'}
-                    value={layer}
-                    onChange={(e) => setLayer(e.target.value as 'global' | 'workspace')}
+              <div className="profile-section agent-model-compact">
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong>{plans.profiles.length > 1 ? '模型方案与权限' : '模型与权限'}</strong>
+                  <button
+                    type="button"
+                    data-testid="agent-profile-add"
+                    disabled={invalid || busy}
+                    onClick={addProfile}
                   >
-                    <option value="workspace" disabled={!hasActiveWorkspace}>
-                      当前工作区层
-                    </option>
-                    <option value="global">全局用户层</option>
-                  </select>
-                </label>
-                <label className="col" style={{ gap: 4 }}>
-                  <span className="muted">显示名称</span>
-                  <input
-                    data-testid="agent-edit-name-input"
-                    disabled={mode !== 'edit'}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                  />
-                </label>
-                <label className="col" style={{ gap: 4 }}>
-                  <span className="muted">权限模式</span>
-                  <select
-                    data-testid="agent-edit-perm-select"
-                    disabled={mode !== 'edit'}
-                    value={perm}
-                    onChange={(e) => setPerm(e.target.value as PermissionMode)}
-                  >
-                    <option value="read_only">只读</option>
-                    <option value="auto">全自动</option>
-                    <option value="ask">逐次询问</option>
-                  </select>
-                </label>
-              </div>
-              <label className="col" style={{ gap: 4 }}>
-                <span className="muted">一句话描述</span>
-                <input
-                  data-testid="agent-edit-desc-input"
-                  disabled={mode !== 'edit'}
-                  value={desc}
-                  onChange={(e) => setDesc(e.target.value)}
-                />
-              </label>
-
-              <AgentResourceLocks
-                workspace={activeWs}
-                selected={requiredLocks}
-                {...(mode === 'edit'
-                  ? {
-                      onChange: (ids) => {
-                        setDirty(true);
-                        setRequiredLocks(ids);
-                      },
-                    }
-                  : {})}
-              />
-              <div className="profile-section">
-                <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <strong>模型方案</strong>
-                  {mode === 'edit' && (
-                    <button
-                      type="button"
-                      data-testid="agent-profile-add"
-                      disabled={invalid || busy}
-                      onClick={addProfile}
-                    >
-                      ＋ 新增方案
-                    </button>
-                  )}
+                    ＋ 新增方案
+                  </button>
                 </div>
-                <small className="muted">手动切换，保存后仅影响新对话和新工作。</small>
-                {plans.profiles.map((p) => (
-                  <div key={p.id} className="profile-row">
-                    <button
-                      type="button"
-                      aria-pressed={p.id === profile.id}
-                      disabled={invalid && p.id !== profile.id}
-                      onClick={() => setEditing(p.id)}
-                    >
-                      {p.name || '未命名'} · {p.engine} · {describeModel(p.modelConfig) || '继承默认'}
-                    </button>
-                    {p.id === active.id ? (
-                      <span className="pill accent">主用</span>
-                    ) : (
-                      mode === 'edit' && (
+
+                {plans.profiles.length > 1 && (
+                  <>
+                    <small className="muted">手动切换，保存后仅影响新对话和新工作。</small>
+                    {plans.profiles.map((p) => (
+                      <div key={p.id} className="profile-row">
                         <button
                           type="button"
-                          disabled={invalid}
-                          onClick={() => {
-                            setDirty(true);
-                            setPlans({ ...plans, activeProfileId: p.id });
-                            setEditing(p.id);
-                          }}
+                          aria-pressed={p.id === profile.id}
+                          disabled={invalid && p.id !== profile.id}
+                          onClick={() => setEditing(p.id)}
                         >
-                          设为主用
+                          {p.name || '未命名'} · {p.engine} · {describeModel(p.modelConfig) || '继承默认'}
                         </button>
-                      )
-                    )}
-                  </div>
-                ))}
-                {duplicate && <span role="alert">请填写不重复的方案名称</span>}
-                <fieldset disabled={mode !== 'edit' || busy}>
-                  <div className="grid-2">
-                    <label className="col">
-                      方案名称
+                        {p.id === active.id ? (
+                          <span className="pill accent">主用</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={invalid}
+                            onClick={() => {
+                              const nextMeta = engines.find((item) => item.id === p.engine);
+                              setDirty(true);
+                              setPlans({ ...plans, activeProfileId: p.id });
+                              setEditing(p.id);
+                              setPerm((prev) => normalizePermissionForEngine(prev, p.engine, nextMeta));
+                            }}
+                          >
+                            设为主用
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {duplicate && <span role="alert">请填写不重复的方案名称</span>}
+                  </>
+                )}
+
+                <fieldset disabled={busy}>
+                  {plans.profiles.length > 1 && (
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">方案名称</span>
                       <input
                         data-testid="agent-profile-name"
                         value={profile.name}
                         onChange={(e) => patchProfile({ name: e.target.value })}
                       />
                     </label>
-                    <label className="col">
-                      执行引擎
+                  )}
+                  <div className="grid-2" style={{ gap: 10 }}>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">执行引擎</span>
                       <select
                         data-testid="agent-edit-engine-select"
                         value={engine}
-                        onChange={(e) =>
-                          patchProfile({ engine: e.target.value as EngineId, modelConfig: {} })
-                        }
+                        onChange={(e) => {
+                          const nextEngine = e.target.value as EngineId;
+                          const nextMeta = engines.find((item) => item.id === nextEngine);
+                          patchProfile({ engine: nextEngine, modelConfig: {} });
+                          setPerm((prev) =>
+                            resolvePermissionAfterProfileEngineChange({
+                              perm: prev,
+                              isActiveProfile: profile.id === active.id,
+                              nextEngine,
+                              nextEngineMeta: nextMeta,
+                            }),
+                          );
+                        }}
                       >
                         {ENGINE_OPTIONS.map((eng) => (
                           <option key={eng} value={eng}>
                             {eng}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">权限模式</span>
+                      <select
+                        data-testid="agent-edit-perm-select"
+                        value={effectivePerm}
+                        onChange={(e) => setPerm(e.target.value as PermissionMode)}
+                      >
+                        {allowedPerms.map((mode) => (
+                          <option key={mode} value={mode}>
+                            {PERMISSION_LABELS[mode]}
                           </option>
                         ))}
                       </select>
@@ -549,7 +548,7 @@ export function AgentEditModal({
                   <ModelConfigField
                     key={profile.id + engine}
                     full
-                    disabled={mode !== 'edit'}
+                    variantMode="grouped"
                     onInvalidChange={setInvalid}
                     testId="agent-edit-model-input"
                     {...(engineMeta ? { engineMeta } : {})}
@@ -572,67 +571,119 @@ export function AgentEditModal({
                   )}
                 </fieldset>
               </div>
+
+              <details
+                className="agent-more-settings"
+                data-testid="agent-more-settings"
+                open={moreOpen}
+                onToggle={(e) => setMoreOpen(e.currentTarget.open)}
+              >
+                <summary data-testid="agent-more-settings-toggle">
+                  更多设置 · {id ? `${id}.md · ` : ''}保存层：{LAYER_SHORT[layer]}
+                  {requiredLocks.length > 0 ? ` · ${requiredLocks.length} 个资源锁` : ''}
+                </summary>
+                <div className="agent-more-settings-body">
+                  <div className="grid-2" style={{ gap: 10 }}>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">智能体标识</span>
+                      <input
+                        className="mono"
+                        data-testid="agent-edit-id-input"
+                        value={id}
+                        disabled={!isNew}
+                        placeholder="例如 security-auditor"
+                        onChange={(e) => setId(e.target.value)}
+                      />
+                    </label>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">保存配置层</span>
+                      <select
+                        data-testid="agent-edit-layer-select"
+                        value={layer}
+                        onChange={(e) => setLayer(e.target.value as 'global' | 'workspace')}
+                      >
+                        <option value="workspace" disabled={!hasActiveWorkspace}>
+                          当前工作区层
+                        </option>
+                        <option value="global">全局用户层</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <AgentResourceLocks
+                    workspace={activeWs}
+                    selected={requiredLocks}
+                    onChange={(ids) => {
+                      setDirty(true);
+                      setRequiredLocks(ids);
+                    }}
+                  />
+                </div>
+              </details>
             </section>
             <section hidden={tab !== 1}>
               <div className="col" style={{ gap: 6 }}>
-                <div className="row" style={{ justifyContent: 'space-between' }}>
+                <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                   <span className="muted">
-                    {mode === 'edit'
-                      ? '人设正文（支持插入变量与动态提示词引用胶囊；点击胶囊编辑参数）'
-                      : '人设查看（动态引用实时展开 + 参数高亮）'}
+                    人设正文（支持插入变量与动态提示词引用胶囊；点击胶囊编辑参数）
                   </span>
-                  <button type="button" onClick={() => setShowRaw((p) => !p)}>
-                    {showRaw ? '隐藏落盘原文' : '查看落盘原文'}
-                  </button>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button type="button" onClick={() => setShowExpanded((p) => !p)}>
+                      {showExpanded ? '隐藏展开预览' : '展开预览'}
+                    </button>
+                    <button type="button" onClick={() => setShowRaw((p) => !p)}>
+                      {showRaw ? '隐藏落盘原文' : '查看落盘原文'}
+                    </button>
+                  </div>
                 </div>
 
-                {mode === 'edit' ? (
-                  <div>
-                    <div className="nan-capsule-toolbar">
-                      <div className="row" style={{ gap: 6 }}>
-                        <button type="button" onClick={() => editorRef.current?.insertToken('{{input}}')}>
-                          + 用户输入
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => editorRef.current?.insertToken('{{workspace.path}}')}
-                        >
-                          + 当前工作区
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-amber-outline"
-                          data-testid="agent-insert-prompt-btn"
-                          onClick={() => setInsertModal({ mode: 'insert' })}
-                        >
-                          + 插入动态提示词
-                        </button>
-                      </div>
-                      <span className="muted">{'支持 {{prompt:<id> | [...]}}'}</span>
+                <div>
+                  <div className="nan-capsule-toolbar">
+                    <div className="row" style={{ gap: 6 }}>
+                      <button type="button" onClick={() => editorRef.current?.insertToken('{{input}}')}>
+                        + 用户输入
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => editorRef.current?.insertToken('{{workspace.path}}')}
+                      >
+                        + 当前工作区
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-amber-outline"
+                        data-testid="agent-insert-prompt-btn"
+                        onClick={() => setInsertModal({ mode: 'insert' })}
+                      >
+                        + 插入动态提示词
+                      </button>
                     </div>
-                    <PromptCapsuleEditor
-                      ref={editorRef}
-                      testId="agent-capsule-editor"
-                      mode="agent"
-                      value={persona}
-                      onChange={(value) => {
-                        setPersona(value);
-                        setDirty(true);
-                      }}
-                      promptOptions={promptOptions}
-                      {...(workspaceTitle ? { workspaceTitle } : {})}
-                      placeholder="编写智能体人设正文…"
-                      onClickPromptRef={(payload) =>
-                        setInsertModal({
-                          mode: 'edit',
-                          initialRef: payload.ref,
-                          initialArgs: payload.args,
-                          occurrenceIndex: payload.occurrenceIndex,
-                        })
-                      }
-                    />
+                    <span className="muted">{'支持 {{prompt:<id> | [...]}}'}</span>
                   </div>
-                ) : (
+                  <PromptCapsuleEditor
+                    ref={editorRef}
+                    testId="agent-capsule-editor"
+                    mode="agent"
+                    value={persona}
+                    onChange={(value) => {
+                      setPersona(value);
+                      setDirty(true);
+                    }}
+                    promptOptions={promptOptions}
+                    {...(workspaceTitle ? { workspaceTitle } : {})}
+                    placeholder="编写智能体人设正文…"
+                    onClickPromptRef={(payload) =>
+                      setInsertModal({
+                        mode: 'edit',
+                        initialRef: payload.ref,
+                        initialArgs: payload.args,
+                        occurrenceIndex: payload.occurrenceIndex,
+                      })
+                    }
+                  />
+                </div>
+
+                {showExpanded && (
                   <AgentPromptPreview
                     template={persona}
                     promptOptions={promptOptions}
@@ -670,13 +721,15 @@ export function AgentEditModal({
                 </button>
               </div>
             ) : (
-              <span className="muted">保存后生效</span>
+              <span className="muted">
+                {dirty || isNew ? `将保存到「${LAYER_SHORT[layer]}」` : '直接修改内容后显示保存'}
+              </span>
             )}
             <div className="row">
               <button type="button" data-testid="agent-edit-cancel-btn" disabled={busy} onClick={close}>
-                关闭
+                {dirty || isNew ? '取消' : '关闭'}
               </button>
-              {mode === 'edit' && (
+              {(dirty || isNew) && (
                 <button
                   type="button"
                   className="btn-amber-solid"

@@ -456,7 +456,8 @@ export function parseCursorModelOptions(raw: string): readonly EngineModelOption
     const id = m[1].trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const cleanLabel = m[2].replace(/\s*\((current|default)\)\s*$/i, '').trim() || id;
+    const cleanLabel =
+      m[2].replace(/\s*\((?:current|default)(?:\s*,\s*(?:current|default))*\)\s*$/i, '').trim() || id;
     out.push({ id, label: cleanLabel });
   }
   if (out.length > 0) return out;
