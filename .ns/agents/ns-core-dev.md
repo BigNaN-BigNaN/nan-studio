@@ -2,10 +2,19 @@
 schemaVersion: 1
 name: "NaN-Studio 核心逻辑开发"
 engine: agy
+model: "gemini-helium-high"
 modelProfiles:
   {
     "activeProfileId": "default",
-    "profiles": [ { "id": "default", "name": "默认方案", "engine": "agy", "modelConfig": {} } ]
+    "profiles":
+      [
+        {
+            "id": "default",
+            "name": "默认方案",
+            "engine": "agy",
+            "modelConfig": { "model": "gemini-helium-high" }
+          }
+      ]
   }
 permission: auto
 description: "负责 packages/*、apps/cli、scripts/* 与 Vitest 单测的实现、增量修复与工程门禁自检"

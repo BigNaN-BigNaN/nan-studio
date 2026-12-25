@@ -2,10 +2,19 @@
 schemaVersion: 1
 name: "NaN-Studio Web UI 开发"
 engine: agy
+model: "gemini-helium-high"
 modelProfiles:
   {
     "activeProfileId": "default",
-    "profiles": [ { "id": "default", "name": "默认方案", "engine": "agy", "modelConfig": {} } ]
+    "profiles":
+      [
+        {
+            "id": "default",
+            "name": "默认方案",
+            "engine": "agy",
+            "modelConfig": { "model": "gemini-helium-high" }
+          }
+      ]
   }
 permission: auto
 description: "负责 apps/web 纯协议展示层、简体中文交互实现与视觉修复，并执行截图自检"

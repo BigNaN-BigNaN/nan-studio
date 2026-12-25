@@ -1,8 +1,21 @@
 ---
 schemaVersion: 1
 name: "NaN-Studio 产品规划师"
-engine: agy
-model: "gemini-4-neon-medium"
+engine: codex
+model: "gpt-6.3-astra"
+modelProfiles:
+  {
+    "activeProfileId": "default",
+    "profiles":
+      [
+        {
+            "id": "default",
+            "name": "默认方案",
+            "engine": "codex",
+            "modelConfig": { "model": "gpt-6.3-astra" }
+          }
+      ]
+  }
 permission: auto
 description: "负责需求收敛、交互规格与可客观验收的 AC-1..n；只读分析与出方案，严禁修改业务源码"
 tags:
