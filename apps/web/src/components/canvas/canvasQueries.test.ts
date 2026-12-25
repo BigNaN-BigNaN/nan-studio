@@ -1,5 +1,6 @@
 import type { RemoteStudioClient } from '@nan-studio/client';
 import {
+  asPlanEdgeId,
   asPlanId,
   asPlanNodeId,
   asWorkId,
@@ -16,6 +17,7 @@ import {
   DetailPool,
   detailKey,
   keyOf,
+  type Region,
   readDetails,
   SummaryCursor,
   viewScope,
@@ -23,6 +25,7 @@ import {
 } from './canvasQueries.js';
 import { displayWrite } from './canvasSidecarStore.js';
 import { projectedJoin } from './canvasViewModel.js';
+import { projectCanvasPlan } from './useCanvasView.js';
 
 const id = asPlanId('large');
 const ids = Array.from({ length: 500 }, (_, n) => asPlanNodeId('n' + n));
@@ -53,6 +56,42 @@ const example = {
     updatedAtMs: 1,
   },
 } satisfies PlanCanvasSummary;
+
+it('[PLAN-A09] 只投影最新快照中的草稿和连线，丢弃移除卡片的缓存正文', () => {
+  const [anchor, retained, ...drafts] = nodes;
+  if (!anchor || !retained) throw Error('缺少测试节点');
+  const cached = new Map<string, Region>();
+  for (const draft of drafts.slice(0, 3)) {
+    cached.set(draft.id, {
+      values: new Map([['body', { kind: 'body', goal: draft.id }]]),
+      pending: new Map(),
+      history: new Set(),
+      toggleHistory: vi.fn(),
+    });
+    const snapshot: PlanCanvasSummary = {
+      ...example,
+      cards: [anchor, retained, draft],
+      nodeIndex: [anchor, retained, { ...draft, draft: true }],
+      edges: [
+        {
+          edgeId: asPlanEdgeId(`to-${draft.id}`),
+          edgeKind: 'branch',
+          family: 'topology',
+          count: 1,
+          pattern: 'dashed',
+          from: { kind: 'node', id: anchor.id },
+          to: { kind: 'node', id: draft.id },
+        },
+      ],
+    };
+    const projected = projectCanvasPlan(snapshot, cached, undefined, null);
+    expect(projected.nodes.at(-1)?.goal).toBe(draft.id);
+    expect(projected.nodes.map((n) => n.id)).toEqual([anchor.id, retained.id, draft.id]);
+    expect(projected.edges).toEqual([
+      { id: `to-${draft.id}`, kind: 'branch', from: anchor.id, to: draft.id, draft: true },
+    ]);
+  }
+});
 const state = createEmptyCanvasSidecar();
 const signal = new AbortController();
 it('[PLAN-B27] [PLAN-B09] 五百节点先确定五组折叠范围，未展开正文、阶段及隐藏成员不进入查询', () => {

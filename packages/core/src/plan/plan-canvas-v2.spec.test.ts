@@ -7,6 +7,7 @@ import {
   asPlanId,
   asPlanNodeId,
   asRunId,
+  asTurnId,
   asWorkspaceId,
   classifyJoinDependency,
   type PlanNodeId,
@@ -14,7 +15,7 @@ import {
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 import type { DecideContext } from '../kernel/decider.js';
-import { type PlanInput, planDecider } from './decider.js';
+import { type PlanInput, planDecider, selectLatestCompletedReply } from './decider.js';
 
 function makeCtx(): DecideContext {
   let i = 0;
@@ -54,6 +55,178 @@ function createBasePlan(ctx: DecideContext): PlanState {
 }
 
 describe('planDecider Canvas v2 interactions', () => {
+  it('[PLAN-C11] selects only completed nonblank turns and starts an image-only plan', () => {
+    const a = { turnId: asTurnId('a'), status: 'completed', summary: '完整回复' } as const;
+    for (const status of ['running', 'failed', 'aborted', 'completed'] as const) {
+      const b = { turnId: asTurnId('b'), status, summary: status === 'completed' ? '   ' : '片段' };
+      expect(selectLatestCompletedReply([b])).toBeUndefined();
+      expect(selectLatestCompletedReply([a, b])?.turnId).toBe(a.turnId);
+    }
+    expect(selectLatestCompletedReply([a, { ...a, turnId: asTurnId('c') }])?.turnId).toBe('c');
+    const ctx = makeCtx();
+    const state = createBasePlan(ctx);
+    const command = {
+      type: 'plan.branch_add',
+      planId: state.id,
+      kind: 'planner',
+      title: '规划',
+      plannerInput: { kind: 'manual', supplement: '  ' },
+    } as const;
+    expect(planDecider.decide(state, { source: 'command', command }, ctx).ok).toBe(false);
+    const manual = step(
+      state,
+      { source: 'command', command: { ...command, plannerInput: { kind: 'manual', supplement: '执行' } } },
+      ctx,
+    );
+    expect(manual.effects).toEqual([expect.objectContaining({ kind: 'run_planner', prompt: '执行' })]);
+    const images: Attachment[] = [{ blob: { sha256: 'pic', size: 12, mime: 'image/png' } }];
+    const result = step(state, { source: 'command', command: { ...command, images } }, ctx);
+    expect(result.effects).toEqual([expect.objectContaining({ kind: 'run_planner', images })]);
+  });
+
+  it('[PLAN-A09] preserves drafts on non-task results, protects required ancestors and ignores late results', () => {
+    const ctx = makeCtx();
+    const base = createBasePlan(ctx);
+    const initial = step(
+      base,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_add', planId: base.id, kind: 'planner', title: '规划', goal: '规划' },
+      },
+      ctx,
+    ).state;
+    const anchorNodeId = initial.nodes[0]!.id;
+    const task = { kind: 'propose_branch', nodeKind: 'run', title: '任务', goal: '任务' } as const;
+    const propose = (state: PlanState, steps: import('@nan-studio/protocol').PlanProposal['steps']) =>
+      step(
+        state,
+        {
+          source: 'signal',
+          signal: { type: 'planner.proposed', anchorNodeId, proposal: { summary: '规划', steps } },
+        },
+        ctx,
+      ).state;
+    const old = propose(initial, [
+      { ...task, tempId: 'a' },
+      { ...task, tempId: 'b' },
+      { kind: 'propose_join', title: '汇合', dependsOn: [asPlanNodeId('a'), asPlanNodeId('b')] },
+      task,
+    ]);
+    expect(old.nodes).toHaveLength(5);
+    for (const steps of [
+      [{ kind: 'reply', markdown: '讨论' }],
+      [{ kind: 'request_human', prompt: '请确认' }],
+      [{ kind: 'draft_materials', items: [{ title: '素材', text: '正文' }] }],
+      [task, { ...task, parentNodeId: asPlanNodeId('missing') }],
+    ] as const) {
+      const next = propose(old, steps);
+      expect(next.edges).toEqual(old.edges);
+      expect(next.nodes.filter((n) => n.draft)).toEqual(old.nodes.filter((n) => n.draft));
+    }
+    const chat = step(
+      old,
+      { source: 'command', command: { type: 'assistant.chat', planId: old.id, anchorNodeId, text: '调整' } },
+      ctx,
+    );
+    const requestSeq = Object.values(chat.state.assistantRequests!)[0]!.requestSeq;
+    const stopping = step(
+      chat.state,
+      { source: 'command', command: { type: 'assistant.abort', planId: old.id, anchorNodeId, requestSeq } },
+      ctx,
+    );
+    const stopped = step(
+      stopping.state,
+      { source: 'signal', signal: { type: 'planner.aborted', anchorNodeId, requestSeq } },
+      ctx,
+    );
+    const late = step(
+      stopped.state,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId,
+          requestSeq,
+          proposal: { summary: '迟到', steps: [task] },
+        },
+      },
+      ctx,
+    );
+    expect(late.events).toEqual([]);
+    expect(late.state.edges).toEqual(old.edges);
+    expect(late.state.nodes.filter((n) => n.draft)).toEqual(old.nodes.filter((n) => n.draft));
+
+    const join = old.nodes.find((n) => n.kind === 'join')!;
+    const other = step(
+      old,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_add', planId: old.id, kind: 'planner', title: '其他' },
+      },
+      ctx,
+    ).state;
+    const foreign = step(
+      other,
+      {
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: other.nodes.at(-1)!.id,
+          proposal: { summary: '其他', steps: [task] },
+        },
+      },
+      ctx,
+    ).state;
+    const chained = propose(foreign, [
+      { ...task, tempId: 'parent' },
+      { ...task, parentNodeId: asPlanNodeId('parent') },
+      task,
+    ]);
+    const [parent, blocked, unrelated] = chained.nodes.slice(-3);
+    const withWait = step(
+      chained,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId: old.id,
+          kind: 'wait',
+          title: '独立等待',
+          draft: false,
+          detached: true,
+          blocks: [blocked!.id],
+        },
+      },
+      ctx,
+    ).state;
+    const wait = withWait.nodes.at(-1)!;
+    const protectedPlan = propose(withWait, [{ ...task, title: '保留等待目标' }]);
+    expect(protectedPlan.nodes).toContainEqual(wait);
+    expect(protectedPlan.nodes).toContainEqual(blocked);
+    expect(protectedPlan.nodes).toContainEqual(parent);
+    expect(protectedPlan.nodes).not.toContainEqual(unrelated);
+    expect(protectedPlan.edges).toContainEqual(
+      expect.objectContaining({ from: parent!.id, to: blocked!.id }),
+    );
+    expect(protectedPlan.edges).toContainEqual(
+      expect.objectContaining({ from: anchorNodeId, to: parent!.id }),
+    );
+
+    const mixed = {
+      ...foreign,
+      nodes: foreign.nodes.map((n) =>
+        n.id === join.id ? { ...n, draft: false, status: 'pending' as const } : n,
+      ),
+    };
+    const next = propose(mixed, [{ ...task, title: '新版' }]);
+    expect(next.nodes).toContainEqual(mixed.nodes.at(-1));
+    expect(next.nodes).toContainEqual(mixed.nodes.find((n) => n.id === join.id));
+    expect(next.nodes.some((n) => n.id === old.nodes.at(-1)!.id)).toBe(false);
+    for (const edge of mixed.edges.filter((e) => e.to !== old.nodes.at(-1)!.id))
+      expect(next.edges).toContainEqual(edge);
+    expect(next.timeline.slice(0, mixed.timeline.length)).toEqual(mixed.timeline);
+  });
+
   it.each(['resolving', 'resolved'] as const)(
     '[GIT-R01] projects historical %s joins as conflicts',
     (legacy) => {

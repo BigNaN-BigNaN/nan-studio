@@ -9,6 +9,7 @@ import {
   asPlanId,
   asPlanNodeId,
   asRunId,
+  asTurnId,
   asWorkId,
   asWorkspaceId,
   type EngineStatus,
@@ -354,6 +355,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     onTurn?: (signal: AbortSignal) => Promise<void>,
     batch?: { repo: string; sandbox: TestSandbox },
     duringRetryLand?: () => Promise<void>,
+    response?: string,
   ) {
     const batchRepo = batch?.repo;
     const wsId = asWorkspaceId('ws_v2');
@@ -391,7 +393,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       async runTurn(req, signal) {
         turnRequests.push(req);
         if (onTurn) await onTurn(signal);
-        const reply = `turn-${++turnSeq}:${req.prompt.slice(0, 40)}`;
+        const reply = response ?? `turn-${++turnSeq}:${req.prompt.slice(0, 40)}`;
         return {
           kind: 'completed',
           finalText: reply,
@@ -477,6 +479,18 @@ describe('EngineHost Plan Canvas v2 integration', () => {
         },
       },
       eventStore,
+      ...(response
+        ? {
+            assistantPlanner: {
+              async propose() {
+                return {
+                  ok: true as const,
+                  value: { summary: '讨论', steps: [{ kind: 'reply' as const, markdown: '讨论' }] },
+                };
+              },
+            },
+          }
+        : {}),
       streamStore,
       blobStore,
       clock,
@@ -585,12 +599,98 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       engine,
       eventStore,
       compileEnv,
+      blobStore,
       turnRequests,
       landCalls,
       repairRequests,
       getMaxConcurrentLands: () => maxConcurrentLands,
     };
   }
+
+  it('[PLAN-C11] resolves the exact completed transcript and rejects stale or spoofed references', async () => {
+    const body = `${'长回复'.repeat(900)}结尾`;
+    const { engine, wsId, blobStore, eventStore, compileEnv } = setupEngine(
+      false,
+      'main',
+      0,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      body,
+    );
+    const planId = asPlanId('p-reply');
+    const client = engine.client;
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId },
+      title: '规划',
+      goal: '规划',
+    });
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'run',
+      agentId: asAgentId('developer'),
+      title: '单聊',
+      goal: '讨论',
+      draft: false,
+    });
+    await waitUntil(async () => {
+      const plan = await client.getPlan(planId);
+      return plan.ok && !!plan.value.nodes[0]?.latestCompletedReply;
+    });
+    const source = engine.host.getPlan(planId)!.nodes[0]!;
+    const ref = source.latestCompletedReply!;
+    expect(ref.preview).toHaveLength(2000);
+    const plannerInput = { kind: 'conversation', sourceNodeId: source.id, turnId: ref.turnId } as const;
+    const command = {
+      type: 'plan.branch_add',
+      kind: 'planner',
+      planId,
+      title: '规划',
+      parentNodeId: source.id,
+      plannerInput,
+    } as const;
+    expect(
+      (await client.dispatch({ ...command, plannerInput: { ...plannerInput, turnId: asTurnId('stale') } }))
+        .ok,
+    ).toBe(false);
+    expect((await client.dispatch({ ...command, parentNodeId: asPlanNodeId('bad') })).ok).toBe(false);
+    const getBlob = blobStore.get.bind(blobStore);
+    blobStore.get = async () => null;
+    expect((await client.dispatch(command)).ok).toBe(false);
+    blobStore.get = getBlob;
+    expect((await client.dispatch(command)).ok).toBe(true);
+    expect(
+      (await client.dispatch({ ...command, plannerInput: { ...plannerInput, supplement: '限定' } })).ok,
+    ).toBe(true);
+    const plan = engine.host.getPlan(planId)!;
+    const timer = new FakeTimer(true);
+    const replay = createStudioEngine({
+      eventStore,
+      streamStore: new InMemoryStreamStore(),
+      blobStore,
+      clock: new FakeClock(2000),
+      timer,
+      ids: new SequentialIds(),
+      engines: new InMemoryEngineRegistry(),
+      compileEnv,
+      promptAssembler: new SimplePromptAssembler(blobStore),
+      nodeRunner: new SimulatedNodeRunner(timer, {}),
+      credentials: new NoopTurnCredentialIssuer(),
+    });
+    await replay.host.recoverAll();
+    expect(replay.host.getPlan(planId)?.nodes[0]?.latestCompletedReply).toEqual(ref);
+    expect(plan.nodes.filter((n) => n.kind === 'planner').map((n) => n.goal)).toEqual([
+      body.slice(0, 120),
+      '限定',
+    ]);
+    expect(
+      plan.timeline.flatMap((e) => (e.kind === 'note' && e.by === 'human' && e.anchorNodeId ? [e.text] : [])),
+    ).toEqual([body, expect.stringContaining(`${body}\n\n补充要求：\n限定`)]);
+  });
 
   it('[PLAN-C02] compiles a local flow into a real Work without a catalog entry', async () => {
     const { wsId, engine } = setupEngine();

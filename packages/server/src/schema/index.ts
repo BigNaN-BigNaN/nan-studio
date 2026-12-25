@@ -68,6 +68,18 @@ export const attachmentSchema = z
   })
   .readonly();
 
+const plannerInputSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('manual'), supplement: z.string().optional() }).strict(),
+  z
+    .object({
+      kind: z.literal('conversation'),
+      sourceNodeId: z.string().trim().min(1),
+      turnId: z.string().trim().min(1),
+      supplement: z.string().optional(),
+    })
+    .strict(),
+]);
+
 export const wsClientFrameSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('sub'),
@@ -204,6 +216,15 @@ export const dispatchCommandSchema = z
       (cmd.type !== 'run.create' || !modelConfigSchema.safeParse(rec['modelConfig']).success)
     )
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '模型配置无效或当前会话已冻结' });
+    if (
+      rec['plannerInput'] !== undefined &&
+      (cmd.type !== 'plan.branch_add' ||
+        rec['kind'] !== 'planner' ||
+        !plannerInputSchema.safeParse(rec['plannerInput']).success ||
+        (rec['images'] !== undefined && !z.array(attachmentSchema).safeParse(rec['images']).success))
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: '规划输入格式无效' });
+    }
     if (
       cmd.type === 'plan.recovery_reset' ||
       cmd.type === 'plan.recovery_cancel' ||

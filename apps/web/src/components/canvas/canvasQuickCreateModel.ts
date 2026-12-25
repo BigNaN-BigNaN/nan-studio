@@ -1,9 +1,11 @@
 import {
   type AgentCatalogEntry,
   type CanvasMaterialNode,
+  type CompletedReplyRef,
   formatWorkspaceBranchName,
   type LeaseSummary,
   type PlanNodeId,
+  type PlannerInput,
   type PlanState,
   STUDIO_GUIDE_AGENT_ID,
   type WorkState,
@@ -13,6 +15,20 @@ import {
 import type { CanvasNode, CanvasPlan } from './canvasDisplayTypes.js';
 import { getMaterialKindLabel } from './canvasSidecarStore.js';
 import { fullBlob, fullText, INLINE_MATERIAL_CHARS } from './materialContent.js';
+
+export interface ConversationSource {
+  readonly id: PlanNodeId;
+  readonly title: string;
+  readonly latestCompletedReply?: CompletedReplyRef;
+}
+
+export function conversationPlannerInput(source: ConversationSource, prompt: string): PlannerInput {
+  const supplement = prompt.trim();
+  const extra = supplement ? { supplement } : {};
+  return source.latestCompletedReply
+    ? { kind: 'conversation', sourceNodeId: source.id, turnId: source.latestCompletedReply.turnId, ...extra }
+    : { kind: 'manual', ...extra };
+}
 
 export type QuickCreateMenuEntry =
   | {

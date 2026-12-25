@@ -115,7 +115,14 @@ export interface LandPreflightReport {
   readonly hint?: string;
 }
 
+export interface CompletedReplyRef {
+  readonly turnId: import('../kernel/brand.js').TurnId;
+  readonly preview: string;
+}
+
 interface PlanNodeBase {
+  readonly latestCompletedReply?: CompletedReplyRef;
+  readonly plannerDraftOrigin?: { readonly anchorNodeId: PlanNodeId; readonly requestSeq: number };
   readonly id: PlanNodeId;
   readonly redrafted?: boolean;
   readonly failedLeaseId?: LeaseId;

@@ -7,6 +7,7 @@ import type {
   AssistantSourceMaterialItem,
   Attachment,
   CanvasIsolation,
+  CompletedReplyRef,
   EventEnvelope,
   FederatedNodeId,
   IsolationLatch,
@@ -33,6 +34,7 @@ import type {
   Result,
   RunId,
   StudioError,
+  TurnRecord,
   WorkExecutionSettings,
   WorkId,
   WorkStatus,
@@ -48,6 +50,7 @@ import {
   DEFAULT_WORK_EXECUTION_SETTINGS,
   err,
   evolvePlan,
+  IMAGE_LIMITS,
   initialPlanState,
   isPlanNodeSourceRefsValid,
   isRecoveryPolicy,
@@ -160,6 +163,7 @@ export type PlanSignal =
     }
   | {
       readonly type: 'run.linked_status';
+      readonly latestCompletedReply?: CompletedReplyRef | null;
       readonly planNodeId: PlanNodeId;
       readonly runId: RunId;
       readonly nodeStatus: PlanNodeStatus;
@@ -232,8 +236,26 @@ export type PlanSignal =
 
 type AssistantChatCommand = Extract<PlanCommand, { type: 'assistant.chat' }>;
 
+// Only the mailbox preprocessor can supply recovered text. JSON commands cannot set a symbol.
+export const resolvedPlannerReply = Symbol('resolvedPlannerReply');
+
+export function selectLatestCompletedReply(
+  turns: readonly Pick<TurnRecord, 'turnId' | 'status' | 'summary'>[],
+): CompletedReplyRef | undefined {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    if (turn?.status === 'completed' && turn.turnId && turn.summary?.trim())
+      return { turnId: turn.turnId, preview: turn.summary };
+  }
+  return undefined;
+}
+
+type BranchAdd = Extract<PlanCommand, { type: 'plan.branch_add' }>;
 export type PlanCommandInput =
-  | (Exclude<PlanCommand, AssistantChatCommand> & { readonly heldLockNodeIds?: readonly PlanNodeId[] })
+  | (Exclude<PlanCommand, AssistantChatCommand | BranchAdd> & {
+      readonly heldLockNodeIds?: readonly PlanNodeId[];
+    })
+  | (BranchAdd & { readonly [resolvedPlannerReply]?: string })
   | (AssistantChatCommand & { readonly sourceMaterials?: readonly AssistantSourceMaterialItem[] });
 
 export type PlanInput = AggregateInput<PlanCommandInput, PlanSignal>;
@@ -1750,6 +1772,61 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_add': {
+          let plannerPrompt =
+            cmd.kind === 'planner' && typeof cmd.goal === 'string' ? cmd.goal.trim() : undefined;
+          let plannerGoal = cmd.goal;
+          const inputInfo = cmd.plannerInput;
+          if (inputInfo !== undefined) {
+            if (
+              cmd.kind !== 'planner' ||
+              !inputInfo ||
+              !['manual', 'conversation'].includes(inputInfo.kind) ||
+              (inputInfo.supplement !== undefined && typeof inputInfo.supplement !== 'string')
+            )
+              return err(makeError('INVALID_COMMAND_PAYLOAD', '规划输入格式无效'));
+            if (
+              cmd.draft ||
+              (cmd.images !== undefined &&
+                (!Array.isArray(cmd.images) ||
+                  cmd.images.length > IMAGE_LIMITS.MAX_IMAGES_PER_TURN ||
+                  cmd.images.some(
+                    (image) =>
+                      typeof image?.blob?.sha256 !== 'string' ||
+                      !image.blob.sha256.trim() ||
+                      !Number.isSafeInteger(image.blob.size) ||
+                      image.blob.size <= 0 ||
+                      image.blob.size > IMAGE_LIMITS.MAX_BYTES_PER_IMAGE ||
+                      !IMAGE_LIMITS.ALLOWED_MIMES.some((m) => m === image.blob.mime),
+                  ) ||
+                  cmd.images.reduce((bytes, image) => bytes + image.blob.size, 0) >
+                    IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES))
+            )
+              return err(makeError('INVALID_COMMAND_PAYLOAD', '请确认规划输入'));
+            const extra = inputInfo.supplement?.trim();
+            if (inputInfo.kind === 'conversation') {
+              const source = state.nodes.find((n) => n.id === inputInfo.sourceNodeId);
+              if (!source) return err(makeError('PLAN_NODE_NOT_FOUND', '来源对话已不存在，请重新选择'));
+              const body = cmd[resolvedPlannerReply];
+              if (
+                source.kind !== 'run' ||
+                !source.latestCompletedReply ||
+                source.latestCompletedReply.turnId !== inputInfo.turnId ||
+                !body?.trim() ||
+                cmd.parentNodeId !== source.id ||
+                cmd.detached ||
+                cmd.sourceRefs ||
+                (cmd.parentNodeIds && (cmd.parentNodeIds.length !== 1 || cmd.parentNodeIds[0] !== source.id))
+              )
+                return err(makeError('INVALID_STATE_TRANSITION', '对话结论已变化，请重新确认引用'));
+              plannerGoal = extra || body.trim().slice(0, 120);
+              plannerPrompt = extra ? `对话结论：\n${body}\n\n补充要求：\n${extra}` : body;
+            } else {
+              plannerPrompt = extra || (cmd.images?.length ? '请根据所附图片规划任务' : '');
+              if (!plannerPrompt)
+                return err(makeError('INVALID_COMMAND_PAYLOAD', '请补充规划要求或上传图片'));
+              plannerGoal = plannerPrompt;
+            }
+          }
           if (cmd.inlineFlow && (cmd.kind !== 'work' || cmd.flowId || cmd.draft === false))
             return err(makeError('INVALID_COMMAND_PAYLOAD', '临时流程只能单独绑定工作草稿'));
           const by = cmd.by ?? 'human';
@@ -1836,10 +1913,10 @@ export const planDecider: Decider<
               id: cnId,
               kind: 'planner',
               title: cmd.title,
-              ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
+              ...(plannerGoal !== undefined ? { goal: plannerGoal } : {}),
               draft: isDraft,
-              status: isDraft ? 'draft' : willSpawnImmediately && cmd.goal?.trim() ? 'running' : 'pending',
-              ...(!isDraft && willSpawnImmediately && cmd.goal?.trim()
+              status: isDraft ? 'draft' : willSpawnImmediately && plannerPrompt ? 'running' : 'pending',
+              ...(!isDraft && willSpawnImmediately && plannerPrompt
                 ? { plannerProgress: { kind: 'planning' } as const }
                 : {}),
               ...(nodeId !== undefined ? { nodeId } : {}),
@@ -2000,7 +2077,7 @@ export const planDecider: Decider<
           const outEvents: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [addedEv];
           let afterAdd = evolvePlan(state, addedEv);
           let nextSeq = addedEv.seq + 1;
-          if (!isDraft && cmd.kind === 'planner' && willSpawnImmediately && cmd.goal?.trim()) {
+          if (!isDraft && cmd.kind === 'planner' && willSpawnImmediately && plannerPrompt) {
             const chatEv = makeEnv(
               state.id,
               nextSeq++,
@@ -2010,7 +2087,7 @@ export const planDecider: Decider<
                   entry: {
                     kind: 'note',
                     at: ctx.nowMs,
-                    text: cmd.goal.trim(),
+                    text: plannerPrompt,
                     by: 'human',
                     anchorNodeId: cnId,
                     ...(cmd.images && cmd.images.length > 0 ? { images: cmd.images } : {}),
@@ -3179,8 +3256,9 @@ export const planDecider: Decider<
       }
 
       case 'run.linked_status': {
-        const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'run');
-        if (!node || node.draft || node.failedAttempts?.some((t) => t.runId === sig.runId)) return ok([]);
+        const node = state.nodes.find((n) => n.id === sig.planNodeId);
+        if (node?.kind !== 'run' || node.draft || node.failedAttempts?.some((t) => t.runId === sig.runId))
+          return ok([]);
         const ev = makeEnv(
           state.id,
           state.lastSeq + 1,
@@ -3189,6 +3267,11 @@ export const planDecider: Decider<
             payload: {
               planNodeId: sig.planNodeId,
               runId: sig.runId,
+              ...(sig.latestCompletedReply !== undefined
+                ? { latestCompletedReply: sig.latestCompletedReply }
+                : node.runId !== sig.runId
+                  ? { latestCompletedReply: null }
+                  : {}),
               nodeStatus: sig.nodeStatus,
               ...(sig.deliverySummary !== undefined ? { deliverySummary: sig.deliverySummary } : {}),
               ...(sig.turnCount !== undefined ? { turnCount: sig.turnCount } : {}),
@@ -3776,6 +3859,46 @@ export const planDecider: Decider<
         const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
         let cur = state;
         let seq = state.lastSeq + 1;
+        // Keep removal speculative: all validation failures return events built from state.
+        const replacement =
+          isPlannerAnchor &&
+          !isMaterialFlow &&
+          !sig.proposal.steps.some((s) => s.kind === 'request_human') &&
+          sig.proposal.steps.some(
+            (step) =>
+              step.kind === 'spawn_work' ||
+              step.kind === 'propose_branch' ||
+              step.kind === 'propose_branch_fork' ||
+              step.kind === 'propose_branch_merge' ||
+              step.kind === 'propose_lock_acquire' ||
+              step.kind === 'propose_lock_release' ||
+              step.kind === 'propose_join' ||
+              step.kind === 'arm_wait',
+          );
+        const origin =
+          replacement && anchorId
+            ? { plannerDraftOrigin: { anchorNodeId: anchorId, requestSeq: sig.requestSeq ?? seq } }
+            : {};
+        if (origin.plannerDraftOrigin) {
+          const [first, ...rest] = replaceableDrafts(state, origin.plannerDraftOrigin, sig.proposal);
+          if (first) {
+            const removal = makeEnv(
+              cur.id,
+              seq++,
+              {
+                type: 'plan.branch_removed',
+                payload: {
+                  planNodeId: first,
+                  archived: false,
+                  cascadeRemovedIds: rest,
+                },
+              },
+              ctx,
+            );
+            events.push(removal);
+            cur = evolvePlan(cur, removal);
+          }
+        }
         const pEv = makeEnv(
           cur.id,
           seq++,
@@ -3902,7 +4025,7 @@ export const planDecider: Decider<
               ? { ...node, sourceRefs: sig.sourceRefs }
               : node;
           if (parentNodeId === null) {
-            return { node: finalNode, edges: [], by: 'assistant' };
+            return { node: { ...finalNode, ...origin }, edges: [], by: 'assistant' };
           }
           const edge: PlanEdge = {
             id: ctx.newId('plan_edge'),
@@ -3911,7 +4034,7 @@ export const planDecider: Decider<
             kind: edgeKind,
             draft,
           };
-          return { node: finalNode, edge, edges: [edge], by: 'assistant' };
+          return { node: { ...finalNode, ...origin }, edge, edges: [edge], by: 'assistant' };
         };
 
         const resolveDeps = (
@@ -4182,7 +4305,7 @@ export const planDecider: Decider<
               {
                 type: 'plan.branch_added',
                 payload: {
-                  node,
+                  node: { ...node, ...origin },
                   ...(edges.length === 1 ? { edge: edges[0] } : {}),
                   edges,
                   by: 'assistant',
@@ -4286,7 +4409,7 @@ export const planDecider: Decider<
               {
                 type: 'plan.branch_added',
                 payload: {
-                  node,
+                  node: { ...node, ...origin },
                   ...(edges.length === 1 ? { edge: edges[0] } : {}),
                   ...(edges.length > 0 ? { edges } : {}),
                   by: 'assistant',
@@ -4338,7 +4461,7 @@ export const planDecider: Decider<
             const jEv = makeEnv(
               cur.id,
               seq++,
-              { type: 'plan.join_added', payload: { node, edges, by: 'assistant' } },
+              { type: 'plan.join_added', payload: { node: { ...node, ...origin }, edges, by: 'assistant' } },
               ctx,
             );
             events.push(jEv);
@@ -4363,7 +4486,7 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(f.message, [f.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const isDraft = repairing || cur.branchAssist === 'propose';
+            const isDraft = repairing || isPlannerAnchor || cur.branchAssist === 'propose';
             const node: PlanNode = {
               id: cnId,
               kind: 'work',
@@ -4387,7 +4510,7 @@ export const planDecider: Decider<
                 type: 'plan.branch_added',
                 payload: buildAddedBranchPayload(
                   node,
-                  isSelectionTaskDerivation ? null : (root?.id ?? null),
+                  isSelectionTaskDerivation ? null : (anchorId ?? root?.id ?? null),
                   'branch',
                   isDraft,
                 ),
@@ -5384,4 +5507,76 @@ export function checkWorkspaceScopeAllowed(state: PlanState, targetWorkspaceId: 
 
 export function createPlaceholderWorkspaceId(id: string): WorkspaceId {
   return asWorkspaceId(id);
+}
+
+// Protect all ancestors of surviving consumers, including dependencies outside the edge list.
+function replaceableDrafts(
+  state: PlanState,
+  origin: NonNullable<PlanNode['plannerDraftOrigin']>,
+  proposal: PlanProposal,
+) {
+  const candidates = new Set<PlanNodeId>();
+  const required: PlanNodeId[] = [];
+  for (const entry of state.timeline) {
+    if (entry.kind === 'note') {
+      if (entry.anchorNodeId) required.push(entry.anchorNodeId);
+      required.push(...(entry.sourceRefs?.nodeIds ?? []));
+    }
+  }
+  for (const batch of state.pendingMaterialDrafts ?? []) {
+    if (batch.anchorNodeId) required.push(batch.anchorNodeId);
+    required.push(...batch.sourceRefs.nodeIds);
+  }
+  const upstream = new Map<PlanNodeId, PlanNodeId[]>();
+  function depend(target: PlanNodeId, source: PlanNodeId) {
+    const refs = upstream.get(target) ?? [];
+    refs.push(source);
+    upstream.set(target, refs);
+  }
+  for (const n of state.nodes) {
+    if (
+      n.plannerDraftOrigin?.anchorNodeId === origin.anchorNodeId &&
+      n.plannerDraftOrigin.requestSeq < origin.requestSeq &&
+      n.draft &&
+      n.status === 'draft' &&
+      !n.dispatchKey &&
+      !n.lockWaitOwnerKey &&
+      !n.lockWaitBucket &&
+      !n.mergeResolveRunId &&
+      !n.pendingProposal &&
+      !('workId' in n && n.workId) &&
+      !('runId' in n && n.runId) &&
+      !('leaseId' in n && n.leaseId) &&
+      !('acquiredBuckets' in n && n.acquiredBuckets?.length) &&
+      !('waitingOwnerKey' in n && n.waitingOwnerKey)
+    )
+      candidates.add(n.id);
+    else required.push(n.id);
+    for (const ref of n.sourceRefs?.nodeIds ?? []) depend(n.id, ref);
+    if (n.kind === 'join') for (const id of n.dependsOn) depend(n.id, id);
+    if (n.kind === 'wait') {
+      for (const id of n.blocks) {
+        // A retained wait must keep its configured targets, and a retained task must keep its gate.
+        depend(n.id, id);
+        depend(id, n.id);
+      }
+    }
+    if (n.plannerDraftOrigin) depend(n.id, n.plannerDraftOrigin.anchorNodeId);
+    if (n.kind === 'lock_acquire') for (const id of n.activeUserPaths ?? []) depend(n.id, id);
+    if (n.forkedFrom) depend(n.id, n.forkedFrom);
+    if (n.supersededBy) depend(n.id, n.supersededBy);
+  }
+  for (const edge of state.edges) depend(edge.to, edge.from);
+  for (const step of proposal.steps) {
+    if ('parentNodeId' in step && step.parentNodeId) required.push(step.parentNodeId);
+    if ('dependsOn' in step && step.dependsOn) required.push(...step.dependsOn);
+    if ('planNodeId' in step && step.planNodeId) required.push(step.planNodeId);
+  }
+  while (required.length) {
+    const id = required.pop();
+    if (!id) continue;
+    candidates.delete(id);
+    for (const parent of upstream.get(id) ?? []) if (candidates.delete(parent)) required.push(parent);
+  }
+  return [...candidates];
 }

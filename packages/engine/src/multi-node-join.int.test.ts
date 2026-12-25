@@ -3,6 +3,7 @@ import {
   asAgentId,
   asLeaseId,
   asPlanId,
+  asPlanNodeId,
   asWorkspaceId,
   makeError,
   makeStreamId,
@@ -162,6 +163,105 @@ async function flushMicrotasks(rounds = 8): Promise<void> {
 }
 
 describe('Engine Multi-Node Join Scheduling, Restart Recovery & Workspace Strategy [PLAN-P09] [PLAN-A05]', () => {
+  it('[PLAN-A09] commits only the latest topology across replay and rolls back a failed replacement append', async () => {
+    const eventStore = new InMemoryEventStore();
+    const planId = asPlanId('p-replacement');
+    let round = 0;
+    const h = createJoinHarness({
+      eventStore,
+      assistantPlanner: {
+        async propose() {
+          const title = `第${++round}版`;
+          return ok({
+            summary: title,
+            steps: [
+              { kind: 'propose_branch', nodeKind: 'run', tempId: 'a', title: `${title}甲`, goal: '执行' },
+              { kind: 'propose_branch', nodeKind: 'run', tempId: 'b', title: `${title}乙`, goal: '执行' },
+              {
+                kind: 'propose_join',
+                title: `${title}汇合`,
+                dependsOn: [asPlanNodeId('a'), asPlanNodeId('b')],
+              },
+            ],
+          });
+        },
+      },
+    });
+    const client = h.engine.client;
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      title: '规划',
+      goal: '规划',
+    });
+    await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'planner',
+      title: '规划',
+      goal: '第一版',
+    });
+    await flushMicrotasks();
+    const current = () => h.engine.host.getPlan(planId)!;
+    const anchorNodeId = current().nodes[0]!.id;
+    const adjust = async () => {
+      const result = await client.dispatch({ type: 'assistant.chat', planId, anchorNodeId, text: '修改' });
+      expect(result.ok).toBe(true);
+      await flushMicrotasks();
+    };
+    for (let i = 1; i <= 3; i++) {
+      if (i > 1) await adjust();
+      expect(
+        current()
+          .nodes.filter((n) => n.draft)
+          .map((n) => n.title),
+      ).toEqual([`第${i}版甲`, `第${i}版乙`, `第${i}版汇合`]);
+      expect(current().edges).toHaveLength(4);
+      const ids = new Set(current().nodes.map((n) => n.id));
+      for (const edge of current().edges) expect(ids.has(edge.from) && ids.has(edge.to)).toBe(true);
+    }
+    const previous = current();
+    const append = eventStore.append.bind(eventStore);
+    let injected = false;
+    eventStore.append = async (stream, seq, batch) => {
+      if (!injected && batch.some((e) => e.type === 'plan.branch_removed')) {
+        injected = true;
+        expect(batch.some((e) => e.type === 'plan.join_added')).toBe(true);
+        eventStore.failNextAppend = true;
+      }
+      return append(stream, seq, batch);
+    };
+    await adjust();
+    expect(injected).toBe(true);
+    expect(current().nodes.filter((n) => n.draft)).toEqual(previous.nodes.filter((n) => n.draft));
+    expect(current().edges).toEqual(previous.edges);
+    expect(current().assistantRequests).toBeUndefined();
+    expect(current().nodes.find((n) => n.id === anchorNodeId)).toMatchObject({
+      status: 'failed',
+      plannerProgress: { kind: 'failed', message: expect.stringContaining('保存失败') },
+    });
+    expect(current().timeline.at(-1)).toMatchObject({
+      kind: 'note',
+      anchorNodeId,
+      text: expect.stringContaining('请重试'),
+    });
+    const replay = createJoinHarness({ eventStore, ids: h.ids });
+    await replay.engine.host.recoverAll();
+    expect(replay.engine.host.getPlan(planId)?.nodes.filter((n) => n.draft)).toEqual(
+      previous.nodes.filter((n) => n.draft),
+    );
+    expect(replay.engine.host.getPlan(planId)?.edges).toEqual(previous.edges);
+    expect(replay.engine.host.getPlan(planId)?.assistantRequests).toBeUndefined();
+    await adjust();
+    expect(
+      current()
+        .nodes.filter((n) => n.draft)
+        .map((n) => n.title),
+    ).toEqual(['第5版甲', '第5版乙', '第5版汇合']);
+    expect(current().assistantRequests).toBeUndefined();
+  });
+
   it('[PLAN-P09] runs downstream exactly once after multi-node join and prevents duplicate dispatch across host recovery', async () => {
     const eventStore = new InMemoryEventStore();
     const capturedGoals: string[] = [];

@@ -9,6 +9,7 @@ import type {
   PlanId,
   PlanNodeId,
   RunId,
+  TurnId,
   WorkId,
   WorkspaceId,
 } from '../kernel/brand.js';
@@ -42,6 +43,15 @@ export type ResolveMaterialDraftCommand = {
       readonly action: 'dismiss';
     }
 );
+
+export type PlannerInput =
+  | {
+      readonly kind: 'conversation';
+      readonly sourceNodeId: PlanNodeId;
+      readonly turnId: TurnId;
+      readonly supplement?: string;
+    }
+  | { readonly kind: 'manual'; readonly supplement?: string };
 
 export type PlanCommand =
   | {
@@ -88,6 +98,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_add';
+      readonly plannerInput?: PlannerInput;
       readonly planId: PlanId;
       readonly parentNodeId?: PlanNodeId;
       readonly parentNodeIds?: readonly PlanNodeId[];

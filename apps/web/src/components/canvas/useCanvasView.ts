@@ -31,7 +31,7 @@ import { loadCanvasSidecar, loadPlanCanvasSidecarSnapshotFromServer } from './ca
 import { pendingDisplay } from './sidecarSaveQueue.js';
 
 type Details = ReadonlyMap<string, Region>;
-function project(
+export function projectCanvasPlan(
   summary: PlanCanvasSummary,
   details: Details,
   meta: PlanSummary | undefined,
@@ -319,7 +319,7 @@ export function useCanvasView(
     return () => controller.abort();
   }, [client, id, summary, boot, scopeKey, demand, history, toggleHistory, view?.scopeKey]);
   const projected = useMemo(
-    () => (summary && summary.plan.id === id ? project(summary, regions, meta, locks) : null),
+    () => (summary && summary.plan.id === id ? projectCanvasPlan(summary, regions, meta, locks) : null),
     [summary, regions, meta, id, locks],
   );
 

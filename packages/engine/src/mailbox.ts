@@ -78,13 +78,21 @@ export class Mailbox<S, C, G, E extends AnyEnvelope, F> {
     });
   }
 
-  enqueueSignal(signal: G): Promise<void> {
+  async enqueueSignal(signal: G): Promise<void> {
+    await this.enqueueSignalWithResult(signal);
+  }
+
+  enqueueSignalWithResult(signal: G): Promise<Result<DispatchAck, StudioError>> {
     return new Promise((resolve) => {
       this.queue.push(async () => {
         try {
-          await this.processInput({ source: 'signal', signal });
-        } finally {
-          resolve();
+          resolve(await this.processInput({ source: 'signal', signal }));
+        } catch (cause) {
+          resolve(
+            err(
+              makeError('INTERNAL_ERROR', cause instanceof Error ? cause.message : 'Mailbox signal failed'),
+            ),
+          );
         }
       });
       this.drain();

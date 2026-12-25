@@ -34,8 +34,10 @@ import {
   planDecider,
   redraftScope,
   resolveAssistantChatSelection,
+  resolvedPlannerReply,
   resolveModelConfig,
   runDecider,
+  selectLatestCompletedReply,
   sortLockSpecsDeterministically,
   validateResolveMaterialDraftCommand,
   validateTaskFlow,
@@ -191,7 +193,19 @@ const DEFAULT_EXT_CAPS: EngineCapabilities = {
 };
 
 export class AggregateHost {
-  private async recoverDelivery(summary: string, runId?: RunId | null, turnId?: TurnId | null) {
+  private recoverDelivery(summary: string, runId?: RunId | null, turnId?: TurnId | null): Promise<string>;
+  private recoverDelivery(
+    summary: string,
+    runId: RunId,
+    turnId: TurnId,
+    strict: true,
+  ): Promise<string | undefined>;
+  private async recoverDelivery(
+    summary: string,
+    runId?: RunId | null,
+    turnId?: TurnId | null,
+    strict = false,
+  ) {
     if (summary.length !== 2000) return summary;
     const run = runId && this.getRun(runId);
     const turn = run?.turns.find((t) => t.turnId === turnId);
@@ -207,6 +221,7 @@ export class AggregateHost {
         }
       }
     }
+    if (strict) return undefined;
     return `${summary}\n[历史记录仅有摘要，正文可能不完整]`;
   }
 
@@ -231,13 +246,11 @@ export class AggregateHost {
           works[node.workId] = { ...work, nodes: updated };
         }
       } else if (node?.kind === 'run' && node.runId && node.deliverySummary) {
-        const turn = [...(this.getRun(node.runId)?.turns ?? [])]
-          .reverse()
-          .find((t) => t.status === 'completed' && t.summary?.trim());
-        if (turn?.summary)
+        const turn = selectLatestCompletedReply(this.getRun(node.runId)?.turns ?? []);
+        if (turn)
           nodes[index] = {
             ...node,
-            deliverySummary: await this.recoverDelivery(turn.summary, node.runId, turn.turnId),
+            deliverySummary: await this.recoverDelivery(turn.preview, node.runId, turn.turnId),
           };
       }
     }
@@ -1007,6 +1020,19 @@ export class AggregateHost {
     state: PlanState,
     cmd: PlanCommand,
   ): Promise<Result<PlanCommandInput, StudioError>> {
+    if (cmd.type === 'plan.branch_add' && cmd.plannerInput?.kind === 'conversation') {
+      const ref = cmd.plannerInput;
+      const node = state.nodes.find((n) => n.id === ref.sourceNodeId);
+      if (!node) return err(makeError('PLAN_NODE_NOT_FOUND', '来源对话已不存在，请重新选择'));
+      const run = node.kind === 'run' && node.runId ? this.getRun(node.runId) : undefined;
+      const reply = run && selectLatestCompletedReply(run.turns);
+      if (!run || !reply || reply.turnId !== ref.turnId)
+        return err(makeError('INVALID_STATE_TRANSITION', '对话结论已变化，请重新确认引用'));
+      const body = await this.recoverDelivery(reply.preview, run.id, reply.turnId, true);
+      if (!body?.trim())
+        return err(makeError('INVALID_STATE_TRANSITION', '无法恢复完整回复，请重新确认引用'));
+      return ok({ ...cmd, [resolvedPlannerReply]: body });
+    }
     if (cmd.type === 'plan.repair_confirm') {
       const draft = state.repairs?.find((p) => p.id === cmd.repairId);
       if (draft?.recoveryId) {
@@ -1123,8 +1149,7 @@ export class AggregateHost {
       if (
         anchor &&
         (anchor.status === 'failed' || anchor.mergeStatus === 'conflict') &&
-        (planning?.kind === 'failure_repair' ||
-          (!planning && (anchor.kind !== 'planner' || cmd.intent !== 'task')))
+        (planning?.kind === 'failure_repair' || (!planning && anchor.kind !== 'planner'))
       ) {
         const info = failedAttempt(state, anchor);
         const lease = this.failureLease(state, anchor.id);
@@ -3632,7 +3657,7 @@ export class AggregateHost {
             planNodeId: eff.planNodeId,
             runId: latestRun.id,
             nodeStatus: derivedStatus,
-            ...(lastTurn?.summary ? { deliverySummary: lastTurn.summary } : {}),
+            ...linkedReplyFields(latestRun),
             turnCount: latestRun.turns.length,
           });
           return;
@@ -4721,7 +4746,7 @@ export class AggregateHost {
               ],
             };
           }
-          await mb.enqueueSignal({
+          const signal: PlanSignal = {
             type: 'planner.proposed',
             proposal,
             ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
@@ -4729,7 +4754,21 @@ export class AggregateHost {
             ...(eff.sourceRefs !== undefined ? { sourceRefs: eff.sourceRefs } : {}),
             ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
             ...(eff.entry !== undefined ? { entry: eff.entry } : {}),
-          });
+          };
+          const saved = await mb.enqueueSignalWithResult(signal);
+          if (!saved.ok && saved.error.code === 'STORE_UNAVAILABLE' && signal.requestSeq !== undefined) {
+            // Never retry the topology. The decider checks ownership and cancellation again.
+            const message = '规划方案保存失败，画布未更改，请重试。';
+            await mb.enqueueSignal({
+              ...signal,
+              intent: signal.intent ?? 'task',
+              proposal: {
+                summary: message,
+                validationError: message,
+                steps: [{ kind: 'reply', markdown: message }],
+              },
+            });
+          }
         }
         return;
       }
@@ -5300,14 +5339,6 @@ export class AggregateHost {
         .nodes.some((n) => n.id === link.planNodeId && n.failedAttempts?.some((t) => t.runId === rs.id))
     )
       return;
-    let latestSummary: string | undefined;
-    for (let i = rs.turns.length - 1; i >= 0; i--) {
-      const t = rs.turns[i];
-      if (t?.status === 'completed' && t.summary?.trim()) {
-        latestSummary = t.summary.trim();
-        break;
-      }
-    }
     const lastTurn = rs.turns[rs.turns.length - 1];
     const nodeStatus =
       rs.status === 'running' || rs.status === 'stopping'
@@ -5327,7 +5358,7 @@ export class AggregateHost {
       runId: rs.id,
       nodeStatus,
       turnCount: rs.turns.length,
-      ...(latestSummary !== undefined ? { deliverySummary: latestSummary } : {}),
+      ...linkedReplyFields(rs),
       ...(rs.config.leaseId ? { leaseId: rs.config.leaseId } : {}),
     });
   }
@@ -6508,13 +6539,16 @@ export class AggregateHost {
                             : lastTurn?.status === 'completed'
                               ? 'completed'
                               : n.status;
-                  if (n.status !== expectedStatus) {
+                  if (
+                    n.status !== expectedStatus ||
+                    n.latestCompletedReply?.turnId !== selectLatestCompletedReply(rs.turns)?.turnId
+                  ) {
                     await mb.enqueueSignal({
                       type: 'run.linked_status',
                       planNodeId: n.id,
                       runId: rs.id,
                       nodeStatus: expectedStatus,
-                      ...(lastTurn?.summary ? { deliverySummary: lastTurn.summary } : {}),
+                      ...linkedReplyFields(rs),
                       turnCount: rs.turns.length,
                     });
                   }
@@ -7561,4 +7595,9 @@ export class InProcessStudioClient implements StudioClient {
   async forceReleaseLock(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>> {
     return this.host.forceReleaseLock(req);
   }
+}
+
+function linkedReplyFields(run: RunState) {
+  const reply = selectLatestCompletedReply(run.turns);
+  return { latestCompletedReply: reply ?? null, deliverySummary: reply?.preview.trim() ?? '' };
 }

@@ -990,6 +990,7 @@ export function evolvePlan(
                     ? undefined
                     : n.mergeErrorSummary;
             const {
+              latestCompletedReply: _dropReply,
               deliverySummary: _dropDeliverySummary,
               mergeResolveRunId: _dropRunId,
               mergeErrorSummary: _dropErr,
@@ -999,6 +1000,8 @@ export function evolvePlan(
               lockHolderSummary: _dropLockHolder,
               ...restNode
             } = n;
+            const reply =
+              p.latestCompletedReply === undefined ? n.latestCompletedReply : p.latestCompletedReply;
             const nextDeliverySummary =
               p.deliverySummary === null ? undefined : (p.deliverySummary ?? n.deliverySummary);
             const nextLockWaitBucket =
@@ -1011,6 +1014,7 @@ export function evolvePlan(
               p.lockHolderSummary === null ? undefined : (p.lockHolderSummary ?? n.lockHolderSummary);
             const base = {
               ...restNode,
+              ...(reply ? { latestCompletedReply: reply } : {}),
               draft: false,
               ...(status === 'failed' ? { failedAtMs: now } : {}),
               status,

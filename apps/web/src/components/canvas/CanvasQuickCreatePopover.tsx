@@ -1,9 +1,16 @@
-import type { AgentCatalogEntry, Attachment, ResourceLockRule } from '@nan-studio/protocol';
+import {
+  type AgentCatalogEntry,
+  type Attachment,
+  type ResourceLockRule,
+  recoverTurnText,
+} from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useStudio } from '../../studio/StudioContext.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import {
   buildQuickCreateMenuEntries,
   type CanvasForkSource,
+  type ConversationSource,
   computePopoverPosition,
   forkSourceKey,
   getFirstSelectableIndex,
@@ -11,6 +18,63 @@ import {
   type QuickCreateSelectableEntry,
   type SelectableBranchOption,
 } from './canvasQuickCreateModel.js';
+
+function ConversationContext({
+  source,
+  expanded,
+  onToggle,
+}: {
+  readonly source: ConversationSource;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  const { client } = useStudio();
+  const reply = source.latestCompletedReply;
+  const [body, setBody] = useState<string>();
+  useEffect(() => {
+    // The protocol preview can be clipped at the turn summary limit.
+    if (!expanded || !reply || reply.preview.length !== 2000) return;
+    let active = true;
+    setBody(undefined);
+    const unavailable = '无法加载完整回复，请收起后重试';
+    void client
+      .getTranscript(reply.turnId)
+      .then((result) => {
+        if (!active) return;
+        const full =
+          result.ok && result.value.turnId === reply.turnId
+            ? recoverTurnText(reply.preview, result.value)
+            : undefined;
+        setBody(full || unavailable);
+      })
+      .catch(() => {
+        if (active) setBody(unavailable);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, expanded, reply]);
+  return (
+    <>
+      <div className="qc-ctx-bar qc-conversation">
+        <span>
+          {reply ? '已自动引用' : ''}「<bdi title={source.title}>{source.title}</bdi>」
+          {reply ? '最近一次完整回复' : '尚无完整回复，请补充规划要求'}
+        </span>
+        {reply && (
+          <button type="button" className="qc-ctx-toggle" aria-expanded={expanded} onClick={onToggle}>
+            {expanded ? '收起' : '预览'}
+          </button>
+        )}
+      </div>
+      {expanded && reply && (
+        <pre className="qc-ctx-preview" data-testid="qc-ctx-preview">
+          {reply.preview.length === 2000 ? (body ?? '正在加载完整回复…') : reply.preview}
+        </pre>
+      )}
+    </>
+  );
+}
 
 export type QuickCreateMode = 'tab' | 'detached' | 'multiselect';
 
@@ -61,6 +125,8 @@ export interface CanvasQuickCreatePopoverProps {
   readonly anchorClient: { readonly x: number; readonly y: number };
   readonly agents: readonly AgentCatalogEntry[];
   readonly contextSummaryLabel?: string;
+  readonly conversationSource?: ConversationSource;
+  readonly onRefreshReply?: () => Promise<string | undefined>;
   readonly contextPreviewText?: string;
   readonly contextItems?: readonly QuickCreateContextItem[];
   readonly forkSources: readonly CanvasForkSource[];
@@ -85,6 +151,8 @@ export function CanvasQuickCreatePopover({
   anchorClient,
   agents,
   contextSummaryLabel,
+  conversationSource,
+  onRefreshReply,
   contextPreviewText,
   contextItems = [],
   forkSources,
@@ -215,18 +283,43 @@ export function CanvasQuickCreatePopover({
     };
   }, [open]);
 
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+  useEffect(() => {
+    if (!open) return;
+    const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, [open]);
+
+  const [refreshState, setRefreshState] = useState<'loading' | { error: string }>();
   if (!open) return null;
 
+  const source = mode === 'tab' && chosen?.itemType === 'assistant' ? conversationSource : undefined;
+  const reply = source?.latestCompletedReply;
+  const stale = Boolean(source && onRefreshReply);
+  const refreshing = refreshState === 'loading';
+  const refreshReply = async () => {
+    if (!onRefreshReply || refreshing) return;
+    setRefreshState('loading');
+    try {
+      const error = await onRefreshReply();
+      setRefreshState(error ? { error } : undefined);
+      if (!error) setShowContextPreview(true);
+    } catch {
+      setRefreshState({ error: '刷新失败，请重试' });
+    }
+  };
+  const allowEmptySubmit = Boolean(reply) || (mode === 'multiselect' && Boolean(contextPreviewText?.trim()));
   const estSize = chosen
     ? {
         width: mode === 'multiselect' ? 380 : 360,
         height: showContextPreview ? 390 : mode === 'multiselect' ? 320 : 260,
       }
     : { width: 280, height: Math.min(380, entries.length * 40 + 44) };
-  const pos = computePopoverPosition(anchorClient, estSize, {
-    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
-    height: typeof window !== 'undefined' ? window.innerHeight : 800,
-  });
+  const pos = computePopoverPosition(anchorClient, estSize, viewport);
 
   const handleSelectEntry = (entry: QuickCreateSelectableEntry) => {
     if (entry.disabled) return;
@@ -234,17 +327,16 @@ export function CanvasQuickCreatePopover({
   };
 
   const handleSubmitPrompt = async () => {
-    if (!chosen || submitting) return;
+    if (!chosen || submitting || stale) return;
     if (chosen.itemType !== 'assistant' && chosen.itemType !== 'agent') return;
     const trimmed = prompt.trim();
-    const hasAttachedContext = mode === 'multiselect' && Boolean(contextPreviewText?.trim());
-    if (!trimmed && images.length === 0 && !hasAttachedContext) return;
+    if (!trimmed && images.length === 0 && !allowEmptySubmit) return;
     setSubmitting(true);
     try {
       if (chosen.itemType === 'assistant') {
         await onSubmit({
           kind: 'assistant',
-          prompt: trimmed || (hasAttachedContext ? '' : '请结合附带图片进行规划'),
+          prompt: trimmed || (source || allowEmptySubmit ? '' : '请结合附带图片进行规划'),
           images,
         });
       } else {
@@ -252,7 +344,7 @@ export function CanvasQuickCreatePopover({
           kind: 'agent',
           agentId: chosen.agentId!,
           agentLabel: chosen.label,
-          prompt: trimmed || (hasAttachedContext ? '' : '请查看附带图片'),
+          prompt: trimmed || (allowEmptySubmit ? '' : '请查看附带图片'),
           images,
         });
       }
@@ -262,7 +354,7 @@ export function CanvasQuickCreatePopover({
   };
 
   const handleSubmitSystemNode = async () => {
-    if (!chosen || submitting) return;
+    if (!chosen || submitting || stale) return;
     setSubmitting(true);
     try {
       if (chosen.itemType === 'branch_fork') {
@@ -311,7 +403,7 @@ export function CanvasQuickCreatePopover({
           ? {
               left: Math.min(
                 anchorClient.x,
-                window.innerWidth / 2 + Math.max(0, (window.innerWidth - estSize.width) / 2 - 12),
+                viewport.width / 2 + Math.max(0, (viewport.width - estSize.width) / 2 - 12),
               ),
               top: anchorClient.y,
               transform: 'translate(-50%, -50%)',
@@ -420,7 +512,13 @@ export function CanvasQuickCreatePopover({
         </div>
       ) : chosen.itemType === 'assistant' || chosen.itemType === 'agent' ? (
         <div className="qc-composer-step">
-          {mode === 'multiselect' && (contextSummaryLabel || contextItems.length > 0) ? (
+          {source ? (
+            <ConversationContext
+              source={source}
+              expanded={showContextPreview}
+              onToggle={() => setShowContextPreview((v) => !v)}
+            />
+          ) : mode === 'multiselect' && (contextSummaryLabel || contextItems.length > 0) ? (
             <div className="qc-review-box" data-testid="qc-send-review">
               <div className="qc-review-head">
                 <span className="qc-review-title">发送前核对</span>
@@ -474,10 +572,20 @@ export function CanvasQuickCreatePopover({
               </div>
             )
           )}
-          {showContextPreview && contextPreviewText && (
+          {!source && showContextPreview && contextPreviewText && (
             <pre className="qc-ctx-preview mono" data-testid="qc-ctx-preview">
               {contextPreviewText}
             </pre>
+          )}
+          {stale && (
+            <div className="qc-ctx-bar qc-conversation" role="alert">
+              <span>
+                {refreshing ? '正在刷新引用…' : (refreshState?.error ?? '引用已失效，请刷新并确认后再提交')}
+              </span>
+              <button className="qc-ctx-toggle" type="button" disabled={refreshing} onClick={refreshReply}>
+                刷新引用
+              </button>
+            </div>
           )}
           <PromptComposer
             variant="compact"
@@ -489,7 +597,9 @@ export function CanvasQuickCreatePopover({
             onSubmit={handleSubmitPrompt}
             rows={2}
             submitting={submitting}
-            allowEmptySubmit={mode === 'multiselect' && Boolean(contextPreviewText?.trim())}
+            allowEmptySubmit={allowEmptySubmit}
+            disabled={submitting}
+            submitDisabled={stale}
             testId="qc-prompt-input"
             submitTestId="qc-prompt-submit-btn"
             submitLabel={
@@ -506,11 +616,13 @@ export function CanvasQuickCreatePopover({
                       : '发送执行'
             }
             placeholder={
-              mode === 'multiselect'
-                ? '可选：补充额外指令或约束（留空则直接发送已选素材/节点）…'
-                : chosen.itemType === 'assistant'
-                  ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
-                  : '输入提示词开始对话（支持粘贴/上传图片）…'
+              reply
+                ? '可选：补充规划要求或约束，留空则直接基于对话结论规划…'
+                : mode === 'multiselect'
+                  ? '可选：补充额外指令或约束（留空则直接发送已选素材/节点）…'
+                  : chosen.itemType === 'assistant'
+                    ? '描述要规划的后续步骤（支持粘贴/上传图片）…'
+                    : '输入提示词开始对话（支持粘贴/上传图片）…'
             }
           />
         </div>

@@ -1604,6 +1604,196 @@ it('[PLAN-B19] retries full-body loading and derives from the latest server revi
   }
 });
 
+it('[PLAN-C11] 单聊规划共用三个入口，校验空提交并按最近完成轮次规划', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const longReply = `${'方案讨论。'.repeat(460)}最后的验收条件`;
+  const fixture = sb.createPlainDir('planning-reply', {
+    'node_modules/stream.mjs': `
+      if (process.argv.includes('--version')) {
+        console.log('codex-cli 1.2.0');
+      } else {
+        const emit = event => console.log(JSON.stringify(event));
+        emit({ type: 'thread.started', thread_id: 'planning-reply' });
+        emit({ type: 'turn.started' });
+        emit({ type: 'item.completed', item: {id:'answer', type:'agent_message', text:${JSON.stringify(longReply)} } });
+        emit({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 80 } });
+      }
+    `,
+    'codex.cmd': '@echo off\r\nnode "%~dp0node_modules/stream.mjs" %*\n',
+    codex: '#!/bin/sh\nexec node "$(dirname "$0")/node_modules/stream.mjs" "$@"\n',
+  });
+  const engineBin = join(fixture, process.platform === 'win32' ? 'codex.cmd' : 'codex');
+  if (process.platform !== 'win32') chmodSync(engineBin, 0o755);
+  const srv = sb.spawnServer({ env: { NAN_CODEX_BIN: engineBin } });
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  const el = (id: string) => page.getByTestId(id);
+  const register = async (id: string) => {
+    const rootPath = await sb.createGitRepo(id, { initialFiles: { 'README.md': id } });
+    const reg = await client.registerWorkspace({
+      id,
+      title: id,
+      rootPath,
+      configMode: 'repo',
+      setCurrent: true,
+    });
+    if (!reg.ok) throw new Error(reg.error.message);
+    const put = await client.putConfig(
+      'agents',
+      `${id}-worker`,
+      `---\nschemaVersion: 1\nname: ${id} worker\nengine: agy\n---\n${id} agent\n`,
+      '*',
+      'workspace',
+    );
+    if (!put.ok) throw new Error(put.error.message);
+  };
+  try {
+    const rejectNextCreation = () =>
+      page.route(
+        '**/api/commands',
+        (route) =>
+          route.fulfill({
+            status: 409,
+            json: { code: 'INVALID_STATE_TRANSITION', message: '请重新确认引用' },
+          }),
+        { times: 1 },
+      );
+    const unbound = asPlanId('reply-reference');
+    const created = await client.dispatch({
+      type: 'plan.create',
+      planId: unbound,
+      scope: { kind: 'global' },
+      title: '空画布对话',
+      goal: '验证普通对话',
+    });
+    if (!created.ok) throw Error(created.error.message);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await el(`sidebar-task-plan-${unbound}`).click();
+    await el('canvas-empty-guide').getByText('新建节点').click();
+    await el('qc-item-agent-studio-guide').click();
+    await el('qc-prompt-input').fill('先记录设计问题');
+    await el('qc-prompt-submit-btn').click();
+    await page.locator('[data-kind="run"][data-status="draft"]').waitFor();
+    const unboundPlan = await client.getPlan(unbound);
+    if (!unboundPlan.ok) throw Error(unboundPlan.error.message);
+    expect(unboundPlan.value.nodes).toMatchObject([{ kind: 'run', draft: true, agentId: 'studio-guide' }]);
+    expect(unboundPlan.value.edges).toEqual([]);
+    const draft = page.locator('[data-kind="run"][data-status="draft"]');
+    const submit = el('qc-prompt-submit-btn');
+    const input = el('qc-prompt-input');
+    await draft.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /Tab 添加下游节点/ }).click();
+    await el('qc-item-assistant').click();
+    expect(await submit.isDisabled()).toBe(true);
+    await input.fill('   ');
+    await input.press('Control+Enter');
+    expect(await submit.isDisabled()).toBe(true);
+    await input.fill('补充步骤');
+    expect(await submit.isEnabled()).toBe(true);
+    await input.fill('');
+    await page.locator('[data-testid="canvas-quick-create-popover"] input[type=file]').setInputFiles({
+      name: '草图.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    });
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLButtonElement>('[data-testid="qc-prompt-submit-btn"]')?.disabled === false,
+    );
+    await rejectNextCreation();
+    const imageRequest = page.waitForRequest('**/api/commands');
+    await submit.click();
+    expect((await imageRequest).postDataJSON()).toMatchObject({
+      command: { plannerInput: { kind: 'manual' }, images: [expect.anything()] },
+    });
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLButtonElement>('[data-testid="qc-prompt-submit-btn"]')?.disabled === false,
+    );
+    await input.fill('整理步骤');
+    expect(await submit.isEnabled()).toBe(true);
+    await page.locator('.qc-close-btn').click();
+    await register('nan');
+    const confirm = await client.dispatch({ type: 'plan.branch_confirm', planId: unbound });
+    if (!confirm.ok) throw Error(confirm.error.message);
+    await page.locator('[data-kind="run"][data-status="completed"]').waitFor({ timeout: 10000 });
+    const completed = page.locator('[data-kind="run"][data-status="completed"]');
+    await completed.dblclick();
+    await el('node-conv-tab-next-btn').click();
+    await el('qc-item-assistant').click();
+    await page.locator('.qc-ctx-toggle').click();
+    await el('qc-ctx-preview').getByText('最后的验收条件', { exact: false }).waitFor();
+    const reply = await el('qc-ctx-preview').innerText();
+    for (const size of [
+      { width: 1080, height: 1080 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(size);
+      await page.waitForFunction(() => {
+        const box = document
+          .querySelector('[data-testid="canvas-quick-create-popover"]')
+          ?.getBoundingClientRect();
+        return box && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    expect(reply.trim()).toBe(longReply);
+    await page.locator('.qc-close-btn').click();
+    await completed.click();
+    await page.keyboard.press('Tab');
+    await el('qc-item-assistant').click();
+    await submit.waitFor();
+    expect(await submit.isEnabled()).toBe(true);
+    await rejectNextCreation();
+    await input.fill('保留这段要求');
+    await submit.click();
+    const refresh = page.getByRole('button', { name: '刷新引用' });
+    await refresh.waitFor();
+    expect(await submit.isDisabled()).toBe(true);
+    const before = await client.getPlan(unbound);
+    if (!before.ok) throw Error(before.error.message);
+    const turnId = asTurnId('later-turn');
+    const changed = before.value.nodes.map((n) => ({
+      ...n,
+      latestCompletedReply: { turnId, preview: '更新后的结论' },
+    }));
+    await page.route(
+      `**/api/plans/${unbound}`,
+      (route) => route.fulfill({ json: { state: { ...before.value, nodes: changed } } }),
+      { times: 1 },
+    );
+    await refresh.click();
+    await el('qc-ctx-preview').getByText('更新后的结论').waitFor();
+    expect(await input.inputValue()).toBe('保留这段要求');
+    await rejectNextCreation();
+    const retry = page.waitForRequest('**/api/commands');
+    await submit.click();
+    expect((await retry).postDataJSON()).toMatchObject({
+      command: { plannerInput: { turnId, supplement: '保留这段要求' } },
+    });
+    await refresh.click();
+    await el('qc-ctx-preview').getByText('最后的验收条件', { exact: false }).waitFor();
+    await input.fill('');
+    await input.press('Control+Enter');
+    await page.locator('[data-kind="planner"]').waitFor();
+    const saved = await client.getPlan(unbound);
+    if (!saved.ok) throw Error(saved.error.message);
+    expect(saved.value.nodes.filter((n) => n.kind === 'planner').map((n) => n.goal)).toEqual([
+      reply.trim().slice(0, 120),
+    ]);
+  } finally {
+    await page.close();
+    client.dispose();
+    await srv.kill();
+  }
+}, 30000);
+
 it('[PLAN-C01] keeps the plan agent menu and execution scoped when another workspace becomes active', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);

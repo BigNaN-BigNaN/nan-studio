@@ -53,6 +53,7 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
     kind: node.kind,
     status: node.status,
     draft: node.draft,
+    ...(node.latestCompletedReply ? { latestCompletedReply: node.latestCompletedReply } : {}),
     ...(node.kind === 'work' && node.workId ? { workId: node.workId } : {}),
     ...(issue ? { attention: issue } : {}),
     detailVersion: work ? String(work.lastSeq) : '-',

@@ -275,6 +275,7 @@ export type PlanEvent =
         readonly errorMessage?: string | null;
         readonly landedCommit?: string;
         readonly preflight?: LandPreflightReport;
+        readonly latestCompletedReply?: import('./state.js').CompletedReplyRef | null;
         readonly deliverySummary?: string | null;
         readonly artifactRefs?: readonly ArtifactTransferRef[];
         readonly mergeStatus?: PlanNodeMergeStatus;

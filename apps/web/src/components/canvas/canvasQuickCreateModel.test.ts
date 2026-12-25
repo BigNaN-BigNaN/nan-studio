@@ -14,6 +14,7 @@ import {
   asPlanEdgeId,
   asPlanId,
   asPlanNodeId,
+  asTurnId,
   asWorkId,
   asWorkspaceId,
   initialPlanState,
@@ -27,10 +28,23 @@ import {
   canvasBranchLeases,
   canvasForkSources,
   combineContextAndPrompt,
+  conversationPlannerInput,
   getFirstSelectableIndex,
   moveQuickCreateSelection,
   resolveQuickCreateBranchDefaults,
 } from './canvasQuickCreateModel.js';
+
+it('[PLAN-C11] 单聊规划只提交已引用轮次和选填要求', () => {
+  const id = asPlanNodeId('run-source');
+  const turnId = asTurnId('completed');
+  const source = { id, title: '讨论', latestCompletedReply: { turnId, preview: '结论' } };
+  const input = { kind: 'conversation', sourceNodeId: id, turnId };
+  expect(conversationPlannerInput(source, '  ')).toEqual(input);
+  expect(conversationPlannerInput(source, ' 限制范围 ')).toEqual({ ...input, supplement: '限制范围' });
+  const failed = { id, title: '讨论', deliverySummary: '启动失败' };
+  expect(conversationPlannerInput(failed, '  ')).toEqual({ kind: 'manual' });
+  expect(conversationPlannerInput(failed, '新要求')).toEqual({ kind: 'manual', supplement: '新要求' });
+});
 
 function makeAgent(id: string, name: string, status: 'valid' | 'invalid' = 'valid'): AgentCatalogEntry {
   return {

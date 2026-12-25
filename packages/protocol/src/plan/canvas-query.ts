@@ -26,7 +26,8 @@ export interface CanvasViewScope {
   readonly showArchived: boolean;
 }
 export type CanvasAttentionKind = 'approval' | 'conflict' | 'failed' | 'input' | 'resource-lock';
-export interface CanvasNodeIndexEntry extends Pick<PlanNode, 'id' | 'title' | 'kind' | 'status' | 'draft'> {
+export interface CanvasNodeIndexEntry
+  extends Pick<PlanNode, 'id' | 'title' | 'kind' | 'status' | 'draft' | 'latestCompletedReply'> {
   readonly workId?: WorkId;
   readonly detailVersion: string;
   readonly attention?: CanvasAttentionKind;

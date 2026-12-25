@@ -4,6 +4,7 @@ import {
   asPlanId,
   asPlanNodeId,
   asRunId,
+  asTurnId,
   asWorkspaceId,
   DEFAULT_RECOVERY_POLICY,
   err,
@@ -242,8 +243,18 @@ export async function runPlanCommand(
           json,
         );
       }
-      const kind = (strFlag(args, 'kind') as 'work' | 'run' | 'wait' | undefined) ?? 'work';
+      const kind = (strFlag(args, 'kind') as 'work' | 'run' | 'wait' | 'planner' | undefined) ?? 'work';
       const parent = strFlag(args, 'parent');
+      const turn = strFlag(args, 'turn');
+      const supplement = strFlag(args, 'supplement');
+      const extra = supplement === undefined ? {} : { supplement };
+      if (turn !== undefined && (!parent || kind !== 'planner')) {
+        return emitResult(
+          'plan.branch_add',
+          err(makeError('INVALID_COMMAND_PAYLOAD', '--turn 需要同时指定 --kind planner 与 --parent')),
+          json,
+        );
+      }
       const agentId = strFlag(args, 'agent');
       const workspaceId = strFlag(args, 'workspace');
       return emitResult(
@@ -253,6 +264,19 @@ export async function runPlanCommand(
           planId: asPlanId(planId),
           kind,
           title,
+          ...(kind === 'planner'
+            ? {
+                plannerInput:
+                  turn && parent
+                    ? {
+                        kind: 'conversation' as const,
+                        sourceNodeId: asPlanNodeId(parent),
+                        turnId: asTurnId(turn),
+                        ...extra,
+                      }
+                    : { kind: 'manual' as const, ...extra },
+              }
+            : {}),
           draft: boolFlag(args, 'draft'),
           ...(parent ? { parentNodeId: asPlanNodeId(parent) } : {}),
           ...(agentId ? { agentId: asAgentId(agentId) } : {}),

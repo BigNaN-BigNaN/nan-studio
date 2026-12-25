@@ -9437,6 +9437,14 @@ button.canvas-stage-toggle {
   cursor: pointer;
 }
 
+@media (max-width: 600px) {
+  .qc-back-btn,
+  .qc-close-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
 .qc-back-btn:hover,
 .qc-close-btn:hover {
   color: var(--text);
@@ -9560,6 +9568,27 @@ button.canvas-stage-toggle {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.qc-conversation span {
+  white-space: normal;
+  font-size: 12px;
+}
+
+.qc-conversation bdi {
+  display: inline-block;
+  max-width: 8em;
+  vertical-align: bottom;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.qc-conversation button {
+  flex: none;
+  min-width: 44px;
+  min-height: 36px;
+  font-size: 12px;
 }
 
 .qc-ctx-toggle {

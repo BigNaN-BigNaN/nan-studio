@@ -51,9 +51,11 @@ import type { CanvasNode } from '../components/canvas/canvasDisplayTypes.js';
 import {
   buildDerivedNodeContextPrompt,
   buildSelectableBranchOptions,
+  type ConversationSource,
   canvasBranchLeases,
   canvasForkSources,
   combineContextAndPrompt,
+  conversationPlannerInput,
   resolveQuickCreateBranchDefaults,
 } from '../components/canvas/canvasQuickCreateModel.js';
 import type {
@@ -136,6 +138,8 @@ interface QuickCreateState {
   readonly mode: QuickCreateMode;
   readonly anchorClient: { readonly x: number; readonly y: number };
   readonly sourceNodeId?: PlanNodeId;
+  readonly conversationSource?: ConversationSource;
+  readonly staleReference?: boolean;
   readonly flowPos?: { readonly x: number; readonly y: number };
   readonly centered?: boolean;
   readonly selectedNodes?: readonly CanvasNode[];
@@ -380,6 +384,38 @@ export function RuntimeCanvasShell() {
     locks,
   );
   const activePlan = canvas.plan;
+  // A replacement can remove the inspected draft while its planner stays open.
+  useEffect(() => {
+    if (
+      !activePlan ||
+      (!selectedPlanNodeId &&
+        !multiSelectedIds.length &&
+        !quickCreate.open &&
+        !convModalState.open &&
+        !plannerDrawerNodeId)
+    )
+      return;
+    const present = new Set<string>(activePlan.nodes.map((node) => node.id));
+    if (selectedPlanNodeId && !present.has(selectedPlanNodeId)) setSelectedPlanNodeId(null);
+    if (multiSelectedIds.some((id) => !present.has(id))) {
+      setMultiSelectedIds(multiSelectedIds.filter((id) => present.has(id)));
+    }
+    if (convModalState.open && convModalState.planNodeId && !present.has(convModalState.planNodeId)) {
+      setConvModalState({ open: false, planNodeId: null });
+    }
+    if (plannerDrawerNodeId && !present.has(plannerDrawerNodeId)) setAssistant({ kind: 'closed' });
+    if (quickCreate.open && quickCreate.sourceNodeId && !present.has(quickCreate.sourceNodeId)) {
+      setQuickCreate((prev) => ({ ...prev, open: false }));
+    }
+  }, [
+    activePlan,
+    selectedPlanNodeId,
+    multiSelectedIds,
+    convModalState,
+    plannerDrawerNodeId,
+    quickCreate.open,
+    quickCreate.sourceNodeId,
+  ]);
   const materialRegions = canvas.session?.regions;
   useEffect(() => {
     if (!activePlan || materialAction) return;
@@ -798,6 +834,19 @@ export function RuntimeCanvasShell() {
       const res = await dispatchResult(cmd);
       if (!res.ok) {
         pendingAutoSelectRef.current = null;
+        if (
+          cmd.type === 'plan.branch_add' &&
+          cmd.plannerInput?.kind === 'conversation' &&
+          res.error.code === 'INVALID_STATE_TRANSITION'
+        ) {
+          const input = cmd.plannerInput;
+          setQuickCreate((prev) =>
+            prev.sourceNodeId === input.sourceNodeId &&
+            prev.conversationSource?.latestCompletedReply?.turnId === input.turnId
+              ? { ...prev, staleReference: true }
+              : prev,
+          );
+        }
         setCanvasOpError({
           message: res.error.message,
           code: res.error.code,
@@ -810,6 +859,22 @@ export function RuntimeCanvasShell() {
     },
     [activePlan, dispatchResult],
   );
+
+  const refreshConversation = async (): Promise<string | undefined> => {
+    const source = quickCreate.conversationSource;
+    if (!source || !activePlan) return '请重新选择来源对话';
+    const result = await client.getPlan(activePlan.id);
+    if (!result.ok) return result.error.message;
+    const latest = result.value.nodes.find((node) => node.id === source.id);
+    if (latest?.kind !== 'run') return '来源对话已移除，请重新选择';
+    setQuickCreate((prev) =>
+      prev.conversationSource === source
+        ? { ...prev, conversationSource: latest, staleReference: false }
+        : prev,
+    );
+    setCanvasOpError(null);
+    return undefined;
+  };
 
   const activePlanRef = useRef(activePlan);
   activePlanRef.current = activePlan;
@@ -1406,6 +1471,7 @@ export function RuntimeCanvasShell() {
         mode: 'tab',
         anchorClient,
         sourceNodeId,
+        ...(src?.kind === 'run' ? { conversationSource: src } : {}),
         ...(src && src.kind !== 'root'
           ? {
               contextSummaryLabel: `续接自「${src.title}」输出`,
@@ -1662,7 +1728,9 @@ export function RuntimeCanvasShell() {
             planId: activePlan.id,
             kind: 'planner',
             title: '规划任务',
-            goal: mergedGoal,
+            ...(quickCreate.conversationSource
+              ? { plannerInput: conversationPlannerInput(quickCreate.conversationSource, payload.prompt) }
+              : { goal: mergedGoal }),
             draft: false,
             ...(isTab ? { parentNodeId: quickCreate.sourceNodeId! } : { detached: true }),
             ...(sourceRefs ? { sourceRefs } : {}),
@@ -2990,7 +3058,11 @@ export function RuntimeCanvasShell() {
             {quickCreate.open && (
               <CanvasQuickCreatePopover
                 open={quickCreate.open}
+                {...(quickCreate.staleReference ? { onRefreshReply: refreshConversation } : {})}
                 mode={quickCreate.mode}
+                {...(quickCreate.conversationSource
+                  ? { conversationSource: quickCreate.conversationSource }
+                  : {})}
                 anchorClient={quickCreate.anchorClient}
                 centered={quickCreate.centered ?? false}
                 workspaceAvailable={Boolean(conversationWorkspaceId)}
