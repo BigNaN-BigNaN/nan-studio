@@ -13,11 +13,13 @@ import {
   ASSISTANT_AGENT_ID,
   asAgentId,
   asAgentRef,
+  asCanvasGroupId,
   asFederatedNodeId,
   asLeaseId,
   asMaterialBatchId,
   asNodeId,
   asPlanId,
+  asPlanNodeId,
   asRunId,
   asTurnId,
   asWorkId,
@@ -447,7 +449,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
       await client.previewModelConfig({ engine: 'native', modelConfig: { contextWindow: -2 } }),
     ).toMatchObject({ ok: false, error: { code: 'INVALID_COMMAND_PAYLOAD' } });
   });
-  it('[PLAN-B24] projects advanced agent defaults in a fresh snapshot without a node override', async () => {
+  it('[PLAN-B29] projects advanced agent defaults in a fresh snapshot without a node override', async () => {
     const homeDir = makeTempHome('expected-agent-');
     const start = await startStudioServer({ homeDir, channel: 'test', port: 0 });
     if (!start.ok) throw new Error(start.error.message);
@@ -1914,7 +1916,7 @@ permission: read_only
     client.dispose();
   });
 
-  it('persists PlanCanvasSidecarState across server restarts without polluting event streams or FlowIR, and cleans up on plan delete', async () => {
+  it('[PLAN-B27] [PLAN-B09] [PLAN-B23] [PLAN-B26] persists grouped sidecars across restarts without changing events or plan topology and cleans up on delete', async () => {
     const home = makeTempHome('nan-srv-canvas-sidecar-');
     const started1 = await startStudioServer({ homeDir: home, channel: 'test', port: 0 });
     expect(started1.ok).toBe(true);
@@ -1952,6 +1954,36 @@ permission: read_only
     expect(created.ok).toBe(true);
 
     // Initial GET returns empty default sidecar
+    const view = { showArchived: false, collapsedGroups: [] };
+    const summary = await client1.queryPlanCanvasSummary(planId, view);
+    expect(summary).toMatchObject({
+      ok: true,
+      value: { plan: { id: planId }, version: { displayRevision: 0 } },
+    });
+    if (!summary.ok) throw Error('缺少画布摘要');
+    expect(
+      await client1.queryPlanCanvasSummary(planId, {
+        ...view,
+        collapsedGroups: [
+          { groupId: asCanvasGroupId('bad'), memberIds: [asPlanNodeId('foreign'), asPlanNodeId('foreign')] },
+        ],
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'INVALID_COMMAND_PAYLOAD' } });
+    const target = { kind: 'body' as const, nodeId: asPlanNodeId('foreign'), detailVersion: '-' };
+    const query = { version: summary.value.version, scope: view, targets: [target] };
+    expect(await client1.queryPlanCanvasDetails(planId, query)).toMatchObject({
+      ok: true,
+      value: [{ kind: 'failed' }],
+    });
+    expect(
+      await client1.queryPlanCanvasDetails(planId, { ...query, targets: Array(65).fill(target) }),
+    ).toMatchObject({ ok: false, error: { code: 'INVALID_COMMAND_PAYLOAD' } });
+    expect(
+      await client1.queryPlanCanvasDetails(planId, {
+        ...query,
+        version: { ...query.version, planId: asPlanId('another') },
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'STALE_VIEW' } });
     const initialSidecar = await client1.getPlanCanvasSidecar(planId);
     expect(initialSidecar).toEqual({ ok: true, value: createEmptyCanvasSidecar() });
 
@@ -1972,6 +2004,56 @@ permission: read_only
     expect(invalidPut.status).toBe(400);
     const invalidBody = (await invalidPut.json()) as { error: { code: string } };
     expect(invalidBody.error.code).toBe('INVALID_COMMAND_PAYLOAD');
+
+    for (const title of ['接口', '联调']) {
+      expect(
+        (await client1.dispatch({ type: 'plan.branch_add', planId, kind: 'work', title, draft: true })).ok,
+      ).toBe(true);
+    }
+    const snapshot = await client1.getPlan(planId);
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    const members = snapshot.value.nodes
+      .filter((node) => node.kind !== 'root')
+      .map((node, index) => ({
+        nodeId: node.id,
+        offset: { x: index * 320, y: -16 },
+      }));
+    expect(members).toHaveLength(2);
+    const group = { id: asCanvasGroupId('g'), name: '组 1', anchor: { x: -50, y: 39 }, members };
+    const root = snapshot.value.nodes.find((node) => node.kind === 'root')!;
+    for (const invalid of [
+      { groups: [{ ...group, id: 'constructor' }] },
+      { groups: [{ ...group, name: '  ' }] },
+      { groups: [{ ...group, anchor: { x: 1 } }] },
+      { groups: [{ ...group, members: members.slice(1) }] },
+      { groups: [{ ...group, members: [...members, members[0]] }] },
+      { groups: [{ ...group, members: [...members, { nodeId: root.id, offset: group.anchor }] }] },
+      { groups: [{ ...group, members: [...members, { nodeId: 'missing', offset: group.anchor }] }] },
+      { groups: [{ ...group, members: [...members, { nodeId: 'third', offset: { y: 2 } }] }] },
+      { groups: [group, { ...group, id: 'other' }] },
+      { groups: [group, { ...group, members: members.map((m) => ({ ...m, nodeId: `${m.nodeId}-other` })) }] },
+      { viewport: { x: 0, y: 0, zoom: 0.17 } },
+      { viewport: { x: 0, y: 0, zoom: 1.61 } },
+      { viewport: { x: null, y: 0, zoom: 1 } },
+      { workOverrides: { root: { position: { x: 1 } } } },
+      { workOverrides: { root: { height: 0 } } },
+      { workOverrides: { root: { stageHistoryOpen: 1 } } },
+      { materialOverrides: { m: { bodyExpanded: 'false' } } },
+      { groupOverrides: { ['__proto__']: { collapsed: true } } },
+      { groupOverrides: { ' ': { collapsed: false } } },
+    ]) {
+      const rejected = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${started1.value.info.token}`,
+          'Content-Type': 'application/json',
+          'X-Expected-Sidecar-Revision': '0',
+        },
+        body: JSON.stringify({ ...createEmptyCanvasSidecar(), ...invalid }),
+      });
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: { code: 'INVALID_COMMAND_PAYLOAD' } });
+    }
 
     // Legacy payload containing areas / areaId / area-owned strokes is silently normalized
     const legacyPut = await fetch(`${started1.value.baseUrl}/api/plans/${planId}/canvas-sidecar`, {
@@ -2161,8 +2243,21 @@ permission: read_only
         },
       ],
       workOverrides: {
-        'node-1': { width: 300, height: 190, collapsed: false },
+        'node-1': {
+          width: 300,
+          height: 190,
+          collapsed: false,
+          bodyExpanded: true,
+          stagesOpen: true,
+          stageHistoryOpen: false,
+          position: { x: -13, y: 0 },
+        },
+        root: { collapsed: true },
       },
+      materialOverrides: { 'mat-main': { collapsed: true, bodyExpanded: true } },
+      groups: [group],
+      groupOverrides: { g: { collapsed: false } },
+      viewport: { x: -14, y: 88, zoom: 0.18 },
     };
 
     const planEventsBefore = await client1.getStreamEvents(`plan:${planId}` as never, 0);
@@ -2171,6 +2266,14 @@ permission: read_only
     const putRes = await client1.savePlanCanvasSidecar(planId, savedState, { expectedRevision: 1 });
     expect(putRes).toEqual({ ok: true, value: savedState });
     expect(existsSync(join(home, 'runtime', 'plan-canvas-sidecars', `${planId}.json`))).toBe(true);
+
+    const stale = await client1.savePlanCanvasSidecar(planId, createEmptyCanvasSidecar(), {
+      expectedRevision: 1,
+    });
+    expect(stale).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_STATE_TRANSITION', details: { reason: 'sidecar_revision_conflict' } },
+    });
 
     // Event stream and PlanState are untouched
     const planEventsAfter = await client1.getStreamEvents(`plan:${planId}` as never, 0);
@@ -2474,6 +2577,31 @@ permission: read_only
       },
     });
 
+    const display = await client1.getPlanCanvasDisplaySnapshot(planId);
+    if (!display.ok) throw Error(display.error.message);
+    expect(display.value.revision).toBe(1);
+    expect(display.value.state.materials[0]).not.toHaveProperty('snapshot');
+    expect(JSON.stringify(display.value)).not.toContain(origMaterial.snapshot.text);
+    const scope = { showArchived: false, collapsedGroups: [] };
+    const summary = await client1.queryPlanCanvasSummary(planId, scope);
+    if (!summary.ok) throw Error(summary.error.message);
+    expect(
+      await client1.queryPlanCanvasDetails(planId, {
+        scope,
+        version: summary.value.version,
+        targets: [{ kind: 'material-body', materialId: origMaterial.id }],
+      }),
+    ).toMatchObject({ ok: true, value: [{ kind: 'loaded', value: { material: origMaterial } }] });
+    const incomplete = {
+      ...display.value,
+      removeMaterialIds: [],
+      upsertMaterials: [],
+      state: { ...display.value.state, materials: [] },
+    };
+    expect(await client1.savePlanCanvasDisplaySnapshot(planId, incomplete)).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_COMMAND_PAYLOAD' },
+    });
     const planInitial = await client1.getPlan(planId);
     expect(planInitial.ok).toBe(true);
     if (!planInitial.ok) return;
@@ -2757,6 +2885,32 @@ permission: read_only
     if (recoveredSidecar.ok) {
       expect(recoveredSidecar.value.revision).toBe(4);
       expect(recoveredSidecar.value.state.materials).toHaveLength(4);
+      const display = await client2.getPlanCanvasDisplaySnapshot(planId);
+      if (!display.ok) throw Error(display.error.message);
+      const write = {
+        ...display.value,
+        upsertMaterials: [],
+        removeMaterialIds: [],
+        state: {
+          ...display.value.state,
+          viewport: { x: 5, y: 6, zoom: 1 },
+          materials: display.value.state.materials.map((m) => ({ ...m, x: m.x + 40 })),
+        },
+      };
+      expect(await client2.savePlanCanvasDisplaySnapshot(planId, write)).toMatchObject({
+        ok: true,
+        value: { revision: 5 },
+      });
+      expect(await client2.savePlanCanvasDisplaySnapshot(planId, write)).toMatchObject({
+        ok: false,
+        error: { details: { reason: 'sidecar_revision_conflict' } },
+      });
+      const full = await client2.getPlanCanvasSidecar(planId);
+      if (!full.ok) throw Error(full.error.message);
+      expect(full.value.materials).toEqual(
+        recoveredSidecar.value.state.materials.map((m) => ({ ...m, x: m.x + 40 })),
+      );
+      expect(full.value.viewport).toEqual(write.state.viewport);
     }
     client2.dispose();
   });

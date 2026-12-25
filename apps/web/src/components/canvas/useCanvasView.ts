@@ -1,0 +1,429 @@
+import type { RemoteStudioClient } from '@nan-studio/client';
+import type {
+  CanvasDetailTarget,
+  LockSnapshot,
+  PlanCanvasSummary,
+  PlanId,
+  PlanNode,
+  PlanNodeId,
+  PlanState,
+  PlanSummary,
+} from '@nan-studio/protocol';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CanvasNode } from './canvasDisplayTypes.js';
+import {
+  areaOf,
+  coalesceRefresh,
+  DetailPool,
+  detailKey,
+  keyOf,
+  type Region,
+  readDetails,
+  SummaryCursor,
+  viewScope,
+  visibleTargets,
+} from './canvasQueries.js';
+import type {
+  DisplaySnapshot as PlanCanvasSidecarSnapshot,
+  DisplaySidecar as PlanCanvasSidecarState,
+} from './canvasSidecarStore.js';
+import { loadCanvasSidecar, loadPlanCanvasSidecarSnapshotFromServer } from './canvasSidecarStore.js';
+import { pendingDisplay } from './sidecarSaveQueue.js';
+
+type Details = ReadonlyMap<string, Region>;
+function project(
+  summary: PlanCanvasSummary,
+  details: Details,
+  meta: PlanSummary | undefined,
+  locks: LockSnapshot | null,
+) {
+  const waits = new Map<PlanNodeId, Pick<PlanNode, 'lockWaitBucket' | 'lockWaitOwnerKey'>>();
+  for (const queue of Object.values(locks?.buckets ?? {})) {
+    for (const row of queue.waiters) {
+      const part = row.participant?.target;
+      if (part?.kind === 'plan_node' && part.planId === summary.plan.id)
+        waits.set(part.planNodeId, { lockWaitBucket: queue.bucket, lockWaitOwnerKey: row.ownerKey });
+    }
+  }
+  const cards = new Map(summary.cards.map((n) => [n.id, n]));
+  const nodes = summary.nodeIndex.map((entry): CanvasNode => {
+    const card = cards.get(entry.id);
+    const data = details.get(entry.id)?.values;
+    const body = data?.get('body');
+    const extra = data?.get('card');
+    return {
+      ...entry,
+      ...waits.get(entry.id),
+      ...(card?.mergeStatus !== undefined && { mergeStatus: card.mergeStatus }),
+      ...(card?.workStatus !== undefined && { workStatus: card.workStatus }),
+      ...(card?.stepProgress !== undefined && { stepProgress: card.stepProgress }),
+      ...(body?.kind === 'body' ? body : {}),
+      kind: entry.kind,
+      ...(extra?.kind === 'card' ? { branchName: extra.branchName, targetBranch: extra.targetBranch } : {}),
+    };
+  });
+  return {
+    ...meta,
+    ...summary.plan,
+    workIds: summary.nodeIndex.flatMap((n) => (n.workId ? [n.workId] : [])),
+    brief: { title: summary.plan.title },
+    nodes,
+    edges: summary.edges.flatMap((e) =>
+      e.edgeId && e.edgeKind && e.from.kind === 'node' && e.to.kind === 'node'
+        ? [{ id: e.edgeId, kind: e.edgeKind, from: e.from.id, to: e.to.id, draft: e.pattern === 'dashed' }]
+        : [],
+    ),
+  };
+}
+
+export function useCanvasView(
+  client: RemoteStudioClient,
+  id: PlanId | null,
+  archived: boolean,
+  meta: PlanSummary | undefined,
+  inspect: boolean,
+  locks: LockSnapshot | null,
+) {
+  const [boot, setBoot] = useState<{
+    initial: PlanCanvasSidecarSnapshot;
+    pool: DetailPool;
+    cursor: SummaryCursor;
+    id: PlanId;
+  }>();
+  const [local, setLocal] = useState<PlanCanvasSidecarState>();
+  const [view, setView] = useState<{ summary: PlanCanvasSummary; scopeKey: string }>();
+  const [inspectError, setInspectError] = useState(false);
+  const [error, setError] = useState(false);
+  const [epoch, refresh] = useState(0);
+  const [restart, reset] = useState(0);
+  const [ready, setReady] = useState<DetailPool>();
+  const requestRefresh = useRef<(() => void) | undefined>(undefined);
+  const failedKeys = useRef(new Set<string>());
+  const [regions, setRegions] = useState<Details>(new Map());
+  const [history, setHistory] = useState<ReadonlySet<string>>(new Set());
+  const [full, setFull] = useState<PlanState>();
+  const stale = useRef(0);
+  const preparedView = useRef<string | null>(null);
+  const repeat = useCallback(() => {
+    stale.current = 0;
+
+    refresh((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    void restart;
+    preparedView.current = null;
+    stale.current = 0;
+    setBoot(undefined);
+    setLocal(undefined);
+    setView(undefined);
+    failedKeys.current.clear();
+    setRegions(new Map());
+    setHistory(new Set());
+    setError(false);
+    if (!id) return;
+    let live = true;
+    void loadPlanCanvasSidecarSnapshotFromServer(client, id, { strict: true })
+      .then((initial) => {
+        if (!live) return;
+        setLocal(pendingDisplay(id, initial.state));
+        setBoot({ initial, id, cursor: new SummaryCursor(id), pool: new DetailPool() });
+      })
+      .catch(() => {
+        if (!live) return;
+        const fallback = loadCanvasSidecar(id);
+        if (
+          fallback.viewport ||
+          fallback.groups?.length ||
+          Object.keys(fallback.workOverrides).length ||
+          fallback.materials.length
+        ) {
+          setLocal(pendingDisplay(id, fallback));
+          setBoot({
+            initial: { state: fallback, revision: 0 },
+            id,
+            cursor: new SummaryCursor(id),
+            pool: new DetailPool(),
+          });
+        } else setError(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, id, restart]);
+  useEffect(() => {
+    if (!id) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = () => {
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        refresh((n) => n + 1);
+      }, 80);
+    };
+    const off = (['plans', 'works', 'runs', 'leases'] as const).map((k) => client.subscribeList(k, changed));
+    return () => {
+      clearTimeout(timer);
+      for (const stop of off) stop();
+    };
+  }, [client, id]);
+  useEffect(() => {
+    setInspectError(false);
+    void epoch;
+
+    if (!id || !inspect) return;
+    let live = true;
+    void client.getPlan(id).then((r) => {
+      if (!live) return;
+      if (r.ok) setFull(r.value);
+      else setInspectError(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, id, inspect, epoch]);
+  useEffect(() => {
+    if (!inspect) setFull(undefined);
+  }, [inspect]);
+  const scopeKey = local ? JSON.stringify(viewScope(local, archived)) : '';
+  const preparing = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    if (!id || !scopeKey || boot?.id !== id) return;
+    const controller = new AbortController();
+    const scope = JSON.parse(scopeKey);
+    const load = coalesceRefresh(async () => {
+      if (controller.signal.aborted) return;
+      const token = boot.cursor.begin();
+      try {
+        const result = await client.queryPlanCanvasSummary(id, scope, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!result.ok) {
+          setError(true);
+          return;
+        }
+        if (!boot.cursor.commit(token, result.value)) return;
+        setError(false);
+        setView({ summary: result.value, scopeKey });
+      } catch {
+        if (!controller.signal.aborted) setError(true);
+      }
+    });
+    requestRefresh.current = load;
+    if (preparedView.current !== scopeKey) void load();
+    preparedView.current = null;
+    return () => {
+      requestRefresh.current = undefined;
+      controller.abort();
+      preparing.current?.abort();
+    };
+  }, [client, id, scopeKey, boot]);
+  useEffect(() => {
+    if (epoch) requestRefresh.current?.();
+  }, [epoch]);
+  const summary = view?.summary;
+  const demand = useMemo(
+    () => (summary && local ? JSON.stringify(visibleTargets(summary, local)) : ''),
+    [summary, local],
+  );
+  const toggleHistory = useCallback(
+    (k: string) =>
+      setHistory((prev) => {
+        const next = new Set(prev);
+        if (!next.delete(k)) next.add(k);
+        return next;
+      }),
+    [],
+  );
+  useEffect(() => {
+    if (!summary || !boot || boot.id !== id || view?.scopeKey !== scopeKey) return;
+    const pool = boot.pool;
+    const snapshot = summary;
+    const controller = new AbortController();
+    const targets: CanvasDetailTarget[] = JSON.parse(demand);
+    const keys = new Set<string>();
+    const open = new Set<string>();
+    for (const t of targets) {
+      if (t.kind !== 'stages') continue;
+      const data = pool.read(detailKey(summary, t));
+      if (data?.kind !== 'stages') continue;
+      for (const stage of data.stages) {
+        const k = JSON.stringify([t.nodeId, stage.id]);
+        if (!history.has(k)) continue;
+        open.add(k);
+        targets.push({ ...t, kind: 'history', stageId: stage.id });
+      }
+    }
+    if (open.size !== history.size) setHistory(open);
+    const failures = new Set<string>();
+    const cacheFailures = failedKeys.current;
+    for (const target of targets) {
+      const key = detailKey(summary, target);
+      keys.add(key);
+      if (cacheFailures.has(key)) failures.add(keyOf(target));
+    }
+    for (const key of cacheFailures) if (!keys.has(key)) cacheFailures.delete(key);
+    const publish = () => {
+      const next = new Map<string, Region>();
+      for (const target of targets) {
+        const key = detailKey(summary, target);
+        keys.add(key);
+        const value = pool.read(key);
+        const id = target.kind === 'material-body' ? target.materialId : target.nodeId;
+        const prev = next.get(id);
+        const values = new Map(prev?.values);
+        const pending = new Map(prev?.pending);
+        const area = areaOf(target);
+        if (value) values.set(area, value);
+        else if (failures.has(keyOf(target)))
+          pending.set(area, {
+            kind: 'failed',
+            retry: () => {
+              if (controller.signal.aborted || !failures.delete(keyOf(target))) return;
+              cacheFailures.delete(key);
+              publish();
+              void load([target]);
+            },
+          });
+        else pending.set(area, { kind: 'loading' });
+        next.set(id, { values, pending, toggleHistory, history });
+      }
+      pool.retain(keys);
+      setRegions(next);
+    };
+    async function load(batch: CanvasDetailTarget[]) {
+      const failed = await readDetails(
+        client,
+        snapshot,
+        JSON.parse(scopeKey),
+        batch,
+        pool,
+        controller.signal,
+      ).catch(() => new Set(batch.map(keyOf)));
+      if (controller.signal.aborted) return;
+      if (!failed && stale.current++ < 2) {
+        refresh((n) => n + 1);
+        return;
+      }
+      if (failed) stale.current = 0;
+      for (const k of failed ?? batch.map(keyOf)) failures.add(k);
+      for (const target of batch) {
+        if (failures.has(keyOf(target))) cacheFailures.add(detailKey(snapshot, target));
+      }
+      publish();
+      setReady(pool);
+    }
+    const missing = targets.filter((t) => !failures.has(keyOf(t)) && !pool.read(detailKey(summary, t)));
+    publish();
+    if (missing.length) void load(missing);
+    else setReady(pool);
+    return () => controller.abort();
+  }, [client, id, summary, boot, scopeKey, demand, history, toggleHistory, view?.scopeKey]);
+  const projected = useMemo(
+    () => (summary && summary.plan.id === id ? project(summary, regions, meta, locks) : null),
+    [summary, regions, meta, id, locks],
+  );
+
+  const prepareGroup = useCallback(
+    async (next: PlanCanvasSidecarState) => {
+      if (!id || !boot || !local) return false;
+      preparing.current?.abort();
+      const request = new AbortController();
+      preparing.current = request;
+      const scope = viewScope(next, archived);
+      const token = boot.cursor.begin();
+      const retained = new Set(scope.collapsedGroups.map((g) => g.groupId));
+      const members = viewScope(local, archived)
+        .collapsedGroups.filter((g) => !retained.has(g.groupId))
+        .flatMap((g) => g.memberIds);
+      try {
+        const response = await client.queryPlanCanvasSummary(id, scope, request.signal);
+        if (request.signal.aborted || !response.ok) return false;
+        const fresh = response.value;
+        const live = new Set(fresh.cards.map((n) => n.id));
+        const indexed = new Set(fresh.nodeIndex.map((n) => n.id));
+        const previous = new Set(summary?.nodeIndex.map((n) => n.id));
+        if (
+          !boot.cursor.accepts(token, fresh) ||
+          !members.some((m) => live.has(m)) ||
+          members.some((m) => !indexed.has(m) && previous.has(m))
+        )
+          return false;
+        const existing = new Set(summary?.cards.map((n) => n.id));
+        const targets = visibleTargets(fresh, next).filter((t) => 'nodeId' in t && !existing.has(t.nodeId));
+        const prepared = new DetailPool();
+        const failed = await readDetails(client, fresh, scope, targets, prepared, request.signal);
+        if (request.signal.aborted || !failed || failed.size || !boot.cursor.accepts(token, fresh))
+          return false;
+        return () => {
+          if (request.signal.aborted || !boot.cursor.commit(token, fresh)) return false;
+          for (const t of targets) {
+            const k = detailKey(fresh, t);
+            const data = prepared.read(k);
+            if (data) boot.pool.put(k, data);
+          }
+          preparedView.current = JSON.stringify(scope);
+          setView({ summary: fresh, scopeKey: JSON.stringify(scope) });
+          return true;
+        };
+      } catch {
+        return false;
+      }
+    },
+    [client, id, archived, boot, summary, local],
+  );
+  // Refresh selected material versions before a command takes its immutable reference.
+  const readMaterials = useCallback(
+    async (state: PlanCanvasSidecarState, revision: number, ids: readonly string[]) => {
+      if (!id || !summary || !boot || !ids.length) return state;
+      const scope = viewScope(state, archived);
+      const current = { ...summary, version: { ...summary.version, displayRevision: revision } };
+      const requested = new Set(ids);
+      const targets = state.materials.flatMap((m) =>
+        requested.has(m.id) ? [{ kind: 'material-body' as const, materialId: m.id }] : [],
+      );
+      const pool = new DetailPool();
+      const failures = await readDetails(client, current, scope, targets, pool, new AbortController().signal);
+      if (!failures || failures.size) throw Error('素材已更新，请重试');
+      const materials = state.materials.map((m) => {
+        if (!requested.has(m.id)) return m;
+        const key = detailKey(current, { kind: 'material-body', materialId: m.id });
+        const content = pool.read(key);
+        if (content?.kind !== 'material-body') throw Error('素材读取失败，请重试');
+        return content.material;
+      });
+      setView((view) => (view?.summary === summary ? { ...view, summary: current } : view));
+      for (const target of targets) {
+        const key = detailKey(current, target);
+        const data = pool.read(key);
+        if (data) boot.pool.put(key, data);
+      }
+      return { ...state, materials };
+    },
+    [client, id, archived, summary, boot],
+  );
+  const session = useMemo(
+    () =>
+      boot && summary
+        ? {
+            initial: boot.initial,
+            readMaterials,
+            prepareGroup,
+            summary,
+            regions,
+            update: setLocal,
+            pending: scopeKey !== view?.scopeKey,
+            error,
+            retry: repeat,
+          }
+        : undefined,
+    [prepareGroup, readMaterials, boot, summary, regions, scopeKey, view, error, repeat],
+  );
+  return {
+    inspectError,
+    full: inspect && full?.id === id ? full : undefined,
+    projected,
+    plan: boot && ready === boot.pool ? (inspect && full?.id === id ? full : projected) : null,
+    session,
+    error,
+    retry: () => (boot ? repeat() : reset((n) => n + 1)),
+  };
+}
+export type CanvasSession = NonNullable<ReturnType<typeof useCanvasView>['session']>;

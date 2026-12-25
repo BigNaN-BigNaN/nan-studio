@@ -1,5 +1,15 @@
 import { type Attachment, type BlobRef, IMAGE_LIMITS } from '../kernel/blob.js';
-import type { LeaseId, PlanNodeId, RunId, TurnId, WorkId, WorkspaceId } from '../kernel/brand.js';
+import {
+  asCanvasGroupId,
+  asPlanNodeId,
+  type CanvasGroupId,
+  type LeaseId,
+  type PlanNodeId,
+  type RunId,
+  type TurnId,
+  type WorkId,
+  type WorkspaceId,
+} from '../kernel/brand.js';
 import type { DiffSide, DiffSummaryFile } from '../review/diff.js';
 import type { PlanNodeSourceRefs } from './state.js';
 
@@ -190,10 +200,142 @@ export type CanvasInkStroke = InkOwnerMatch & {
   readonly points: readonly (readonly [number, number])[];
 };
 
-export interface CanvasWorkBoxOverride {
+export interface CanvasGroupMember {
+  readonly nodeId: PlanNodeId;
+  readonly offset: CanvasPoint;
+}
+
+export interface CanvasNodeGroup {
+  readonly id: CanvasGroupId;
+  readonly name: string;
+  readonly anchor: CanvasPoint;
+  readonly members: readonly CanvasGroupMember[];
+}
+
+export interface CanvasGroupDisplayState {
+  readonly collapsed?: boolean;
+}
+
+export interface CanvasCardDisplayState extends CanvasGroupDisplayState {
+  readonly bodyExpanded?: boolean;
+}
+
+export interface CanvasWorkBoxOverride extends CanvasCardDisplayState {
+  readonly position?: CanvasPoint;
   readonly width?: number;
   readonly height?: number;
-  readonly collapsed?: boolean;
+  readonly stagesOpen?: boolean;
+  readonly stageHistoryOpen?: boolean;
+}
+
+export interface CanvasViewport extends CanvasPoint {
+  readonly zoom: number;
+}
+
+export const CANVAS_MIN_ZOOM = 0.18;
+export const CANVAS_MAX_ZOOM = 1.6;
+
+export function isCanvasDisplayKeyValid(key: string): boolean {
+  return !!key.trim() && key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
+}
+
+function isDisplayRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Only pass eligible IDs from a complete plan, never from a filtered view. */
+export function normalizeCanvasGroups(raw: unknown, eligible?: ReadonlySet<PlanNodeId>): CanvasNodeGroup[] {
+  if (!Array.isArray(raw)) return [];
+  const groups: CanvasNodeGroup[] = [];
+  const ids = new Set<string>();
+  const assigned = new Set<PlanNodeId>();
+  for (const entry of raw) {
+    if (!isDisplayRecord(entry)) continue;
+    const { id, name, members } = entry;
+    const anchor = normalizeCanvasPoint(entry['anchor']);
+    if (
+      typeof id !== 'string' ||
+      !isCanvasDisplayKeyValid(id) ||
+      ids.has(id) ||
+      !anchor ||
+      !Array.isArray(members)
+    )
+      continue;
+    const accepted = new Map<PlanNodeId, CanvasGroupMember>();
+    for (const member of members) {
+      if (!isDisplayRecord(member)) continue;
+      const key = member['nodeId'];
+      const offset = normalizeCanvasPoint(member['offset']);
+      if (typeof key !== 'string' || !isCanvasDisplayKeyValid(key) || !offset) continue;
+      const nodeId = asPlanNodeId(key);
+      if (assigned.has(nodeId) || accepted.has(nodeId) || (eligible && !eligible.has(nodeId))) continue;
+      accepted.set(nodeId, { nodeId, offset });
+    }
+    // An invalid group must not reserve its ID or any members during recovery.
+    if (accepted.size < 2) continue;
+    ids.add(id);
+    for (const nodeId of accepted.keys()) assigned.add(nodeId);
+    const title = typeof name === 'string' ? name.trim() : '';
+    groups.push({
+      id: asCanvasGroupId(id),
+      name: title || `组 ${groups.length + 1}`,
+      anchor,
+      members: [...accepted.values()],
+    });
+  }
+  return groups;
+}
+
+export function normalizeCanvasPoint(value: unknown): CanvasPoint | undefined {
+  if (!isDisplayRecord(value)) return undefined;
+  const { x, y } = value;
+  return typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)
+    ? { x, y }
+    : undefined;
+}
+
+export function normalizeCanvasViewport(value: unknown): CanvasViewport | undefined {
+  const point = normalizeCanvasPoint(value);
+  if (!point || !isDisplayRecord(value)) return undefined;
+  const { zoom } = value;
+  return typeof zoom === 'number' && zoom >= CANVAS_MIN_ZOOM && zoom <= CANVAS_MAX_ZOOM
+    ? { ...point, zoom }
+    : undefined;
+}
+
+function normalizeDisplayMap<T>(
+  raw: unknown,
+  parse: (entry: Record<string, unknown>) => T,
+): Record<string, T> {
+  const result: Record<string, T> = {};
+  if (!isDisplayRecord(raw)) return result;
+  for (const [id, entry] of Object.entries(raw)) {
+    if (isCanvasDisplayKeyValid(id) && isDisplayRecord(entry)) result[id] = parse(entry);
+  }
+  return result;
+}
+
+function groupDisplay({ collapsed }: Record<string, unknown>): CanvasGroupDisplayState {
+  return typeof collapsed === 'boolean' ? { collapsed } : {};
+}
+
+function cardDisplay(entry: Record<string, unknown>): CanvasCardDisplayState {
+  const { bodyExpanded } = entry;
+  return { ...groupDisplay(entry), ...(typeof bodyExpanded === 'boolean' ? { bodyExpanded } : {}) };
+}
+
+function workDisplay(entry: Record<string, unknown>): CanvasWorkBoxOverride {
+  const { width, height, stagesOpen, stageHistoryOpen } = entry;
+  // Early sidecars stored the coordinate pair directly on the override.
+  const position = normalizeCanvasPoint('position' in entry ? entry['position'] : entry);
+  return {
+    ...cardDisplay(entry),
+    ...(position ? { position } : {}),
+    ...(typeof width === 'number' && Number.isFinite(width) && width > 0 ? { width } : {}),
+    ...(typeof height === 'number' && Number.isFinite(height) && height > 0 ? { height } : {}),
+    ...(typeof stagesOpen === 'boolean' ? { stagesOpen } : {}),
+    ...(typeof stageHistoryOpen === 'boolean' ? { stageHistoryOpen } : {}),
+  };
 }
 
 export interface CanvasAnnotationRegion {
@@ -212,6 +354,33 @@ export interface PlanCanvasSidecarState {
   readonly strokes: readonly CanvasInkStroke[];
   readonly workOverrides: Readonly<Record<string, CanvasWorkBoxOverride>>;
   readonly annotations?: readonly CanvasAnnotationRegion[];
+  readonly materialOverrides?: Readonly<Record<string, CanvasCardDisplayState>>;
+  readonly viewport?: CanvasViewport;
+  readonly groups?: readonly CanvasNodeGroup[];
+  readonly groupOverrides?: Readonly<Record<string, CanvasGroupDisplayState>>;
+}
+
+/** Recover display fields independently from disk or browser caches. */
+export function normalizeCanvasDisplayState(
+  raw: unknown,
+): Pick<
+  PlanCanvasSidecarState,
+  'workOverrides' | 'materialOverrides' | 'viewport' | 'groupOverrides' | 'groups'
+> {
+  if (!isDisplayRecord(raw)) return { workOverrides: {} };
+  const { workOverrides, materialOverrides, groupOverrides, viewport: rawViewport } = raw;
+  const viewport = normalizeCanvasViewport(rawViewport);
+  return {
+    workOverrides: normalizeDisplayMap(workOverrides, workDisplay),
+    ...(isDisplayRecord(materialOverrides)
+      ? { materialOverrides: normalizeDisplayMap(materialOverrides, cardDisplay) }
+      : {}),
+    ...(Array.isArray(raw['groups']) ? { groups: normalizeCanvasGroups(raw['groups']) } : {}),
+    ...(isDisplayRecord(groupOverrides)
+      ? { groupOverrides: normalizeDisplayMap(groupOverrides, groupDisplay) }
+      : {}),
+    ...(viewport ? { viewport } : {}),
+  };
 }
 
 export const DEFAULT_NODE_GAP = 20;
@@ -272,13 +441,13 @@ export function collectMaterialSourceRefs(source: CanvasMaterialSource): PlanNod
   const materialIds: string[] = [];
   const seenMaterials = new Set<string>();
   if ('sourceRefs' in source && source.sourceRefs) {
-    for (const nid of source.sourceRefs.nodeIds) {
+    for (const nid of source.sourceRefs.nodeIds ?? []) {
       if (nid.trim() && !seenNodes.has(nid)) {
         seenNodes.add(nid);
         nodeIds.push(nid);
       }
     }
-    for (const mid of source.sourceRefs.materialIds) {
+    for (const mid of source.sourceRefs.materialIds ?? []) {
       if (mid.trim() && !seenMaterials.has(mid)) {
         seenMaterials.add(mid);
         materialIds.push(mid);

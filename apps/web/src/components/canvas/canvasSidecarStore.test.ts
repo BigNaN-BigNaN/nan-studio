@@ -51,7 +51,7 @@ function makeTurnDraft(title = '方案结论'): ExtractedMaterialDraft {
 }
 
 describe('canvasSidecarStore', () => {
-  it('[PLAN-B23] keeps the guide hidden for annotations or ink until the final item is cleared', () => {
+  it('[PLAN-B28] keeps the guide hidden for annotations or ink until the final item is cleared', () => {
     const empty = createEmptyCanvasSidecar();
     expect(hasSidecarContent(empty)).toBe(false);
     const region = createAnnotationRegion({ id: 'area', x: 0, y: 0 });
@@ -71,7 +71,7 @@ describe('canvasSidecarStore', () => {
   });
 
   it('adds, renames, and deletes pinned materials and ink strokes without area dependencies', () => {
-    let s = createEmptyCanvasSidecar();
+    let s: import('./canvasSidecarStore.js').DisplaySidecar = createEmptyCanvasSidecar();
     s = addMaterialInSidecar(s, { id: 'm1', x: 40, y: 40, draft: makeTurnDraft() });
     expect(s.materials).toHaveLength(1);
     expect(s.materials[0]?.title).toBe('方案结论');
@@ -228,7 +228,7 @@ describe('canvasSidecarStore', () => {
       },
     });
     const brief = buildAssistantBriefFromSelection({
-      selectedMaterials: state2.materials,
+      selectedMaterials: state2.materials.filter((m) => 'snapshot' in m),
       selectedNodes: [],
     });
     expect(brief).toContain('Token 统计方案');
@@ -355,10 +355,10 @@ describe('canvasSidecarStore', () => {
   });
 
   it('[PLAN-A07] merges local dragged material positions with remote batch additions and propagates save conflicts', async () => {
-    let local = createEmptyCanvasSidecar();
+    let local: import('./canvasSidecarStore.js').DisplaySidecar = createEmptyCanvasSidecar();
     local = addMaterialInSidecar(local, { id: 'm_orig', x: 240, y: 180, draft: makeTurnDraft('本地改名') });
 
-    let remote = createEmptyCanvasSidecar();
+    let remote: import('./canvasSidecarStore.js').DisplaySidecar = createEmptyCanvasSidecar();
     remote = addMaterialInSidecar(remote, { id: 'm_orig', x: 40, y: 40, draft: makeTurnDraft('旧标题') });
     remote = addMaterialInSidecar(remote, {
       id: 'm_batch_1',

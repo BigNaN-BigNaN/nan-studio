@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import type { AssistantPlanner, StudioEngine } from '@nan-studio/engine';
+import { canvasDetails, canvasSummary } from '@nan-studio/engine';
 import type {
   AnyCommand,
   BuildInfo,
@@ -52,6 +53,7 @@ import {
   browseLocalDirectories,
   type CliManager,
   type ConfigManager,
+  canvasDisplay,
   type DefaultEngineRegistry,
   type DefaultWorkspaceOps,
   ensureWorkspaceNsDir,
@@ -61,6 +63,7 @@ import {
   isExternalCliEngine,
   type JsonlStreamStore,
   MaterialExtractionService,
+  mergeCanvasDisplay,
   normalizeWorkExecutionSettings,
   type ProcessRegistry,
   previewCliAssetSync,
@@ -80,6 +83,9 @@ import {
   adminBackupBodySchema,
   adminRestartBodySchema,
   assistantPromptPreviewBodySchema,
+  canvasDetailQuerySchema,
+  canvasDisplayWriteSchema,
+  canvasScopeSchema,
   cliAssetImportBodySchema,
   cliAssetInspectBodySchema,
   cliAssetPreviewBodySchema,
@@ -840,6 +846,85 @@ export class StudioHttpServer {
       return;
     }
 
+    const canvasQuery = /^\/api\/plans\/([^/]+)\/canvas-(display|summary|details)$/.exec(path);
+    if (
+      canvasQuery &&
+      (canvasQuery[2] === 'display' ? method === 'GET' || method === 'PUT' : method === 'POST')
+    ) {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权读取规划画布'));
+        return;
+      }
+      let id: string;
+      try {
+        id = decodeURIComponent(canvasQuery[1]!);
+      } catch {
+        sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '规划标识无效'));
+        return;
+      }
+      const pid = asPlanId(id);
+      const body = method === 'GET' ? null : await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const host = this.deps.engine.host;
+      const plan = host.getPlan(pid);
+      if (!plan) {
+        sendError(res, 404, makeError('PLAN_NOT_FOUND', '规划不存在'));
+        return;
+      }
+      const read = this.deps.planCanvasSidecars.readWithRevision(pid);
+      if (!read.ok) {
+        sendResult(res, read);
+        return;
+      }
+      const snapshot = read.value;
+      if (method === 'GET') {
+        sendJson(res, 200, canvasDisplay(snapshot));
+        return;
+      }
+      const invalid = () => sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '画布请求参数无效'));
+      if (method === 'PUT') {
+        const parsed = canvasDisplayWriteSchema.safeParse(body);
+        if (!parsed.success) return invalid();
+        const merged = mergeCanvasDisplay(snapshot, parsed.data);
+        if (!merged.ok) {
+          sendResult(res, merged);
+          return;
+        }
+        const eligible = new Set(plan.nodes.filter((n) => n.kind !== 'root').map((n) => n.id));
+        if (merged.value.groups?.some((g) => g.members.some((m) => !eligible.has(m.nodeId))))
+          return invalid();
+        const saved = this.deps.planCanvasSidecars.writeChecked(pid, merged.value, parsed.data.revision);
+        this.deps.onAuditLog({
+          kind: 'plan.canvas_sidecar.save',
+          planId: pid,
+          ok: saved.ok,
+          by: subject.subjectId,
+        });
+        if (!saved.ok) {
+          sendResult(res, saved);
+          return;
+        }
+        sendJson(res, 200, canvasDisplay(saved.value));
+        return;
+      }
+      if (canvasQuery[2] === 'summary') {
+        const parsed = canvasScopeSchema.safeParse(body);
+        if (!parsed.success) return invalid();
+        sendResult(
+          res,
+          canvasSummary(plan, snapshot, parsed.data, (w) => host.getWork(w)),
+        );
+        return;
+      }
+      const parsed = canvasDetailQuerySchema.safeParse(body);
+      if (!parsed.success) return invalid();
+      sendResult(
+        res,
+        canvasDetails(plan, snapshot, parsed.data, (w) => host.getWork(w)),
+      );
+      return;
+    }
+
     const planCanvasSidecarMatch = /^\/api\/plans\/([^/]+)\/canvas-sidecar$/.exec(path);
     if (planCanvasSidecarMatch && (method === 'GET' || method === 'PUT')) {
       let rawPlanId: string;
@@ -912,6 +997,17 @@ export class StudioHttpServer {
           ),
         );
         return;
+      }
+      if (parsed.data.groups?.length) {
+        const eligible = new Set(
+          planRes.value.nodes.filter((node) => node.kind !== 'root').map((node) => node.id),
+        );
+        if (
+          parsed.data.groups.some((group) => group.members.some((member) => !eligible.has(member.nodeId)))
+        ) {
+          sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '分组成员必须是当前规划的非根节点'));
+          return;
+        }
       }
       const writeRes = this.deps.planCanvasSidecars.writeChecked(pid, parsed.data, expectedRevision);
       this.deps.onAuditLog({

@@ -73,7 +73,7 @@ describe('canvasAnnotationModel [PLAN-B13]', () => {
   });
 
   it('adds, updates, recolors, and deletes only annotation region in sidecar without touching other items', () => {
-    let state = createEmptyCanvasSidecar();
+    let state: import('./canvasSidecarStore.js').DisplaySidecar = createEmptyCanvasSidecar();
     state = addMaterialInSidecar(state, {
       id: 'mat-1',
       x: 120,

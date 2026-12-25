@@ -2,13 +2,13 @@ import type { RemoteStudioClient } from '@nan-studio/client';
 import type {
   AgentCatalogEntry,
   CanvasAnnotationRegion,
+  CanvasCardDisplayState,
   CanvasMaterialNode,
   CanvasRect,
+  CanvasWorkBoxOverride,
   ExtractedMaterialDraft,
   FlowCatalogEntry,
   LeaseSummary,
-  PlanCanvasSidecarSnapshot,
-  PlanCanvasSidecarState,
   PlanEdge,
   PlanNode,
   PlanNodeId,
@@ -19,7 +19,12 @@ import type {
   WorkId,
   WorkState,
 } from '@nan-studio/protocol';
-import { asPlanId, collectMaterialSourceRefs, createEmptyCanvasSidecar } from '@nan-studio/protocol';
+import {
+  asPlanId,
+  collectMaterialSourceRefs,
+  createEmptyCanvasSidecar,
+  normalizeCanvasGroups,
+} from '@nan-studio/protocol';
 import {
   Background,
   BaseEdge,
@@ -52,11 +57,12 @@ import {
   useState,
 } from 'react';
 import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
-import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
+import { buildPlanRenderEdges } from '../../views/planLayout.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
 import { describeModel } from '../ModelSelect.js';
 import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnnotationLayer.js';
+import { CanvasGroupCard, type GroupData } from './CanvasGroupCard.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
 import {
   computeAnnotationWrapRect,
@@ -64,12 +70,31 @@ import {
   selectAnnotationsInMarquee,
   toggleAnnotationSelection,
 } from './canvasAnnotationModel.js';
+import type { CanvasNode } from './canvasDisplayTypes.js';
+import {
+  arrangeGroups,
+  avoidCards,
+  correctExpandedGroup,
+  editGroups,
+  groupBounds,
+  groupKey,
+  groupSize,
+  groupSummary,
+  measuredCenter,
+  memberPositions,
+  restoreSurvivors,
+} from './canvasGroups.js';
+import type {
+  DisplaySnapshot as PlanCanvasSidecarSnapshot,
+  DisplaySidecar as PlanCanvasSidecarState,
+} from './canvasSidecarStore.js';
 import {
   type AnnotationPatch,
   addAnnotationInSidecar,
   addMaterialInSidecar,
   buildAssistantBriefFromSelection,
   deleteSidecarItems,
+  hasBody,
   hasSidecarContent,
   loadCanvasSidecar,
   loadPlanCanvasSidecarSnapshotFromServer,
@@ -92,12 +117,14 @@ import {
   type JoinCardPresentation,
   type NodeSecondLineMeta,
   plannedModelRequest,
+  projectedJoin,
   projectionLabel,
   reconcileCanvasSelection,
   reconcilePlanNodePositions,
   resolvePlanEdgeLinePattern,
   resolvePlanNodeRectSize,
   selectForegroundInMarquee,
+  shouldFitCanvas,
   shouldRenderPlanOutHandle,
 } from './canvasViewModel.js';
 import {
@@ -113,12 +140,13 @@ import {
   roundedOrthogonalPath,
   routeMatches,
 } from './elkOrthogonalLayout.js';
+import { bundleCurve, type PlanRfEdgeData, projectEdges } from './groupEdges.js';
 import { computeMaterialBatchRects } from './materialBatchLayout.js';
 import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } from './materialContent.js';
-import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
+import { CardCollapseButton, type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
-import { SidecarSaveQueue } from './sidecarSaveQueue.js';
+import { applyCanvasDrag, SidecarSaveQueue, sidecarEdit } from './sidecarSaveQueue.js';
 import {
   buildCompactStageFlow,
   buildCompactStageFlowFromFlowDoc,
@@ -154,12 +182,13 @@ function CanvasEmptyGuide({ actions }: { readonly actions: GuideActions }) {
 }
 
 export interface PlanTopologyCanvasProps {
-  readonly emptyGuide?: GuideActions | undefined;
+  readonly session?: import('./useCanvasView.js').CanvasSession | undefined;
   readonly runs: readonly RunSummary[];
   readonly planId?: string | null;
   readonly sidecarClient?: RemoteStudioClient;
+  readonly nodes: readonly CanvasNode[];
+  readonly emptyGuide?: GuideActions | undefined;
   readonly previewWorkspaceId?: import('@nan-studio/protocol').WorkspaceId | undefined;
-  readonly nodes: readonly PlanNode[];
   readonly edges: readonly PlanEdge[];
   readonly workStatesById: Readonly<Record<string, WorkState>>;
   readonly flows?: readonly FlowCatalogEntry[];
@@ -168,7 +197,7 @@ export interface PlanTopologyCanvasProps {
   readonly focusTarget?: { readonly rfNodeId: string; readonly seq: number } | null;
   readonly multiSelectedIds: readonly PlanNodeId[];
   readonly showArchived: boolean;
-  readonly manualPositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+
   readonly mountedWorkIds?: ReadonlySet<string>;
   readonly branchByWorkId?: Readonly<Record<string, LeaseSummary>>;
   readonly allChildWorksCompleted?: boolean;
@@ -179,7 +208,7 @@ export interface PlanTopologyCanvasProps {
   readonly onSelectNode: (nodeId: string | null) => void;
   readonly onDoubleClickPlanNode?: (nodeId: PlanNodeId) => void;
   readonly onMaterialOpen?: (m: CanvasMaterialNode) => void;
-  readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) => void;
+  readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) => void;
   readonly onToggleMultiSelect: (nodeId: PlanNodeId, checked: boolean) => void;
   readonly onOpenFlowModal: (nodeId: string) => void;
   readonly onOpenLandGate?: (nodeId: PlanNodeId) => void;
@@ -196,23 +225,25 @@ export interface PlanTopologyCanvasProps {
     anchorClient: { readonly x: number; readonly y: number },
   ) => void;
   readonly onDeriveFromSelection?: (
-    selectedNodes: readonly PlanNode[],
+    selectedNodes: readonly CanvasNode[],
     selectedMaterials: readonly CanvasMaterialNode[],
     anchorClient: { readonly x: number; readonly y: number },
   ) => void;
   readonly onMergeSelectedBranches?: (
-    selectedNodes: readonly PlanNode[],
+    selectedNodes: readonly CanvasNode[],
     anchorClient: { readonly x: number; readonly y: number },
   ) => void;
-  readonly onDeleteSelectedPlanNodes?: (selectedNodes: readonly PlanNode[]) => Promise<void> | void;
+  readonly onDeleteSelectedPlanNodes?: (selectedNodes: readonly CanvasNode[]) => Promise<void> | void;
   readonly onSendSelectionToAssistant?: (briefMarkdown: string) => void;
   readonly canvasActionsRef?: MutableRefObject<{
     readonly layout: () => void;
+    readonly placeNode: (id: string, position: { x: number; y: number }, revealPrompt?: boolean) => void;
     readonly fitView: () => void;
     readonly addExtractedMaterial?: (
       draft: ExtractedMaterialDraft,
       anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
     ) => CanvasMaterialNode | null;
+    readonly createGroup?: () => void;
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
@@ -245,6 +276,7 @@ export interface PlanTopologyCanvasProps {
     readonly reloadSidecarFromServer?: (opts?: {
       readonly clearUndo?: boolean;
       readonly requireSaved?: boolean;
+      readonly materialIds?: readonly string[];
     }) => Promise<PlanCanvasSidecarSnapshot | null>;
     readonly getSidecarRevision?: () => number;
     readonly getMaterials?: () => readonly CanvasMaterialNode[];
@@ -252,10 +284,6 @@ export interface PlanTopologyCanvasProps {
   } | null>;
   readonly onSidecarSaveError?: (message: string) => void;
   readonly onConnectWire: (fromId: PlanNodeId, toId: PlanNodeId) => void | Promise<void>;
-  readonly onManualPositionsChange: (
-    next: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
-  ) => void;
-  readonly onResetManualLayout: () => void;
 }
 
 const EMPTY_FLOWS: readonly FlowCatalogEntry[] = [];
@@ -294,9 +322,15 @@ function getPlanElk(): ElkLike {
   return planElkInstance;
 }
 
+function isAuthored(node: CanvasNode): node is PlanNode {
+  return !('detailVersion' in node);
+}
 interface PlanRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'planNode';
-  readonly node: PlanNode;
+  readonly region?: import('./canvasQueries.js').Region | undefined;
+  readonly projected?: boolean;
+  readonly attention?: import('@nan-studio/protocol').CanvasAttentionKind | undefined;
+  readonly node: CanvasNode;
   readonly hasOutgoingEdges?: boolean;
   readonly secondLineMeta?: NodeSecondLineMeta;
   readonly isChecked: boolean;
@@ -305,7 +339,8 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly customWidth?: number;
   readonly customHeight?: number;
   readonly isCardCollapsed?: boolean;
-  readonly onToggleCardCollapsed?: (nodeId: string) => void;
+  readonly display: CanvasWorkBoxOverride;
+  readonly onDisplay: (id: string, patch: CanvasWorkBoxOverride) => void;
   readonly onResizeCard?: (nodeId: string, width: number, height: number) => void;
   readonly hasMountedLease: boolean;
   readonly branchSummary?: LeaseSummary;
@@ -319,7 +354,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly onConfirmDraftNode?: (nodeId: PlanNodeId) => void | Promise<void>;
   readonly onOpenNodeChat?: (nodeId: PlanNodeId) => void;
   readonly onOpenNodeLocks?: (nodeId: PlanNodeId) => void;
-  readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) => void;
+  readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) => void;
   readonly onOpenFlowModal: (nodeId: string) => void;
   readonly onOpenLandGate?: (nodeId: PlanNodeId) => void;
   readonly onQuickResolveWorkConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
@@ -330,21 +365,28 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
 
-type AnyPlanCanvasNodeData = PlanRfNodeData | MaterialRfNodeData;
+type AnyPlanCanvasNodeData = GroupData | PlanRfNodeData | MaterialRfNodeData;
 
-interface PlanRfEdgeData extends Record<string, unknown> {
-  readonly route?: EdgeRoute | undefined;
-  readonly renderEdge?: PlanRenderEdge;
-  readonly isBack?: boolean;
-  readonly label?: string;
-  readonly obstacles?: readonly CanvasRect[];
-  readonly isDimmed?: boolean;
-  readonly isFlowing?: boolean;
+function materialSize(
+  m: import('./canvasSidecarStore.js').LocalMaterial,
+  state: PlanCanvasSidecarState,
+  measured?: { width?: number | undefined; height?: number | undefined },
+) {
+  if (state.materialOverrides?.[m.id]?.collapsed) return { width: Math.min(288, m.width), height: 46 };
+  return { width: measured?.width ?? m.width, height: measured?.height ?? m.height };
 }
 
-function CanvasPreview({ text }: { text: string }) {
+function CanvasPreview({
+  text,
+  expanded,
+  onToggle,
+}: {
+  text: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
-  const [expanded, setExpanded] = useState(false);
+
   const [overflow, setOverflow] = useState(false);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -367,7 +409,7 @@ function CanvasPreview({ text }: { text: string }) {
           aria-expanded={expanded}
           onClick={(e) => {
             e.stopPropagation();
-            setExpanded(!expanded);
+            onToggle();
           }}
           onDoubleClick={(e) => e.stopPropagation()}
         >
@@ -379,15 +421,18 @@ function CanvasPreview({ text }: { text: string }) {
 }
 
 function StagePreview({
+  history,
+  onToggle,
   flow,
   nodeId,
   workId,
 }: {
+  history: boolean;
+  onToggle: () => void;
   flow: CompactStageFlowModel;
   nodeId: string;
   workId: string | undefined;
 }) {
-  const [history, setHistory] = useState(false);
   const items = history ? [...flow.historyItems, ...flow.activeItems] : flow.activeItems;
   const labels = {
     done: '完成',
@@ -407,12 +452,7 @@ function StagePreview({
       aria-label="阶段进度"
     >
       {flow.historyItems.length > 0 && (
-        <button
-          type="button"
-          className="canvas-history"
-          aria-expanded={history}
-          onClick={() => setHistory(!history)}
-        >
+        <button type="button" className="canvas-history" aria-expanded={history} onClick={onToggle}>
           {history ? '收起' : '展开'}前 {flow.historyItems.length} 个阶段
         </button>
       )}
@@ -443,6 +483,50 @@ function StagePreview({
   );
 }
 
+const attentionLabels = {
+  approval: '待审批',
+  conflict: '冲突',
+  failed: '失败',
+  input: '等待输入',
+  'resource-lock': '等待资源锁',
+};
+const historyLabels = {
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  aborted: '已中止',
+  reset: '已重置',
+  rejected: '已驳回',
+};
+function LoadHint({
+  region,
+  area,
+}: {
+  region: import('./canvasQueries.js').Region | undefined;
+  area: string;
+}) {
+  const state = region?.pending.get(area);
+  const label = area === 'card' ? '卡片' : area === 'body' ? '正文' : area === 'stages' ? '阶段' : '历史';
+  if (state?.kind === 'failed')
+    return (
+      <button
+        type="button"
+        className="canvas-region nodrag nopan"
+        onClick={(e) => {
+          e.stopPropagation();
+          state.retry();
+        }}
+      >
+        {label}加载失败，重试
+      </button>
+    );
+  return state?.kind === 'loading' ? (
+    <span className="canvas-region muted" role="status">
+      正在加载{label}…
+    </span>
+  ) : null;
+}
+
 function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
   const {
     node,
@@ -453,7 +537,8 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     customWidth,
     customHeight,
     isCardCollapsed = false,
-    onToggleCardCollapsed,
+    display,
+    onDisplay,
     onResizeCard,
     branchSummary,
     rootSettlingHint,
@@ -480,7 +565,8 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   const [conflictMenuOpen, setConflictMenuOpen] = useState(false);
   const [mergeActionBusy, setMergeActionBusy] = useState(false);
   const [confirmDraftBusy, setConfirmDraftBusy] = useState(false);
-  const [stagesOpen, setStagesOpen] = useState(false);
+  const region = data.region;
+  const stagesOpen = !!display.stagesOpen;
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
@@ -528,11 +614,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   }, [effectiveMergeStatus, conflictMenuOpen]);
 
   const isDraftPending = Boolean(node.draft) && (node.status === 'pending' || node.status === 'draft');
-  const statusText = isDraftPending
-    ? '草稿预览'
-    : node.kind === 'root' && node.status === 'running' && rootSettlingHint
-      ? '子工作已完成'
-      : (NODE_STATUS_LABELS[node.status] ?? node.status);
+  const statusText = data.attention
+    ? attentionLabels[data.attention]
+    : isDraftPending
+      ? '草稿预览'
+      : node.kind === 'root' && node.status === 'running' && rootSettlingHint
+        ? '子工作已完成'
+        : (NODE_STATUS_LABELS[node.status] ?? node.status);
 
   const statusTone = isDraftPending
     ? 'draft'
@@ -548,7 +636,8 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             ? 'green'
             : 'muted';
 
-  const hasPendingGate = node.kind === 'work' && pendingGates.length > 0;
+  const hasPendingGate =
+    node.kind === 'work' && (data.projected ? data.attention === 'approval' : pendingGates.length > 0);
   const firstPendingGate = pendingGates[0];
   const hasMergeAttention =
     node.kind === 'work' &&
@@ -556,13 +645,35 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       effectiveMergeStatus === 'resolving' ||
       effectiveMergeStatus === 'resolved');
 
-  if (node.kind === 'planner') {
+  const compactStatus = !isCardCollapsed
+    ? undefined
+    : data.attention
+      ? attentionLabels[data.attention]
+      : hasPendingGate
+        ? '待审批'
+        : effectiveMergeStatus === 'conflict'
+          ? '合入冲突'
+          : node.kind === 'join' && joinPresentation?.badgeTone === 'red'
+            ? joinPresentation.badgeLabel
+            : nodeLockWait(node)
+              ? '等待资源'
+              : undefined;
+  const collapseButton = (
+    <CardCollapseButton
+      testId={`work-card-collapse-${node.id}`}
+      collapsed={isCardCollapsed}
+      label={isCardCollapsed ? '展开节点' : '折叠节点'}
+      onToggle={() => onDisplay(node.id, { collapsed: !isCardCollapsed })}
+    />
+  );
+  if (!isCardCollapsed && node.kind === 'planner') {
     const goal = node.goal?.trim() ?? '';
     const prompt = goal.startsWith('### 引用')
       ? goal.split('\n\n---\n').slice(1).join('\n\n---\n').trim()
       : goal;
     const summary =
       (node.title !== '规划任务' ? node.title.trim() : '') ||
+      (data.projected && !display.bodyExpanded ? '规划目标已收起' : '') ||
       prompt ||
       (goal ? '根据引用内容规划' : '点击补充规划目标');
     const plannerStatusText =
@@ -598,6 +709,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       >
         <Handle type="target" position={Position.Left} id="in" className="plan-rf-handle" />
         <div className="plan-planner-square-inner">
+          {collapseButton}
           <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path
@@ -611,6 +723,23 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           <span className="muted">{plannerStatusText}</span>
         </div>
         <strong className="plan-planner-goal">{summary}</strong>
+        {data.projected && (
+          <>
+            <LoadHint region={region} area="card" />
+            <LoadHint region={region} area="body" />
+            <button
+              type="button"
+              className="canvas-stage-toggle nodrag nopan"
+              aria-expanded={!!display.bodyExpanded}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDisplay(node.id, { bodyExpanded: !display.bodyExpanded });
+              }}
+            >
+              {display.bodyExpanded ? '收起正文' : '展开正文'}
+            </button>
+          </>
+        )}
         {node.status === 'failed' && node.deliverySummary && (
           <span className="plan-planner-error" data-testid={`plan-node-error-${node.id}`}>
             {node.deliverySummary}
@@ -623,7 +752,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     );
   }
 
-  const content = canvasContent(node);
+  const detail = region?.values.get('card');
+  const stageDetails = region?.values.get('stages');
+  const content = data.projected && !display.bodyExpanded ? undefined : (canvasContent(node) ?? node.goal);
   const stages =
     !isCardCollapsed &&
     node.kind === 'work' &&
@@ -651,12 +782,14 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       ref={cardRef}
       className={`canvas-node-card plan-rf-node ${isSystemNode ? 'plan-system-node' : ''} ${isCardCollapsed ? 'is-card-collapsed' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${hasPendingGate ? 'has-pending-gate' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
       style={
-        !isCardCollapsed && (customWidth || customHeight)
-          ? {
-              ...(customWidth ? { width: customWidth } : {}),
-              ...(customHeight ? { minHeight: customHeight } : {}),
-            }
-          : undefined
+        isCardCollapsed
+          ? { width: estimatePlanNodeDefaultSize(node, { isCollapsed: true }).width, maxWidth: 'none' }
+          : customWidth || customHeight
+            ? {
+                ...(customWidth ? { width: customWidth } : {}),
+                ...(customHeight ? { minHeight: customHeight } : {}),
+              }
+            : undefined
       }
       data-cm-type="plan-node"
       data-cm-node-id={node.id}
@@ -682,34 +815,19 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
           <div
             className="row plan-node-head-main"
-            style={{ gap: 6, flexWrap: isSystemNode ? 'wrap' : 'nowrap' }}
+            style={{ gap: 6, flexWrap: !isCardCollapsed && isSystemNode ? 'wrap' : 'nowrap' }}
           >
-            {node.kind === 'work' && onToggleCardCollapsed && (
-              <button
-                type="button"
-                className="bb-collapse-btn nodrag nopan"
-                data-testid={`work-card-collapse-${node.id}`}
-                title={isCardCollapsed ? '展开工作块详情' : '折叠为简要状态'}
-                aria-label={isCardCollapsed ? '展开工作块详情' : '折叠为简要状态'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleCardCollapsed(node.id);
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                {isCardCollapsed ? '▸' : '▾'}
-              </button>
-            )}
-            {node.kind !== 'work' && (
+            {collapseButton}
+            {!isCardCollapsed && node.kind !== 'work' && (
               <span className="canvas-kind">
                 <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
                 {NODE_KIND_LABELS[node.kind]}
               </span>
             )}
-            {node.kind === 'work' && (
+            {(node.kind === 'work' || isCardCollapsed) && (
               <span className="plan-status-indicator">
                 <span className={`plan-status-dot st-${statusTone}`} aria-hidden="true" />
-                {!isCardCollapsed && (
+                {!isCardCollapsed && node.kind === 'work' && (
                   <span className="plan-status-label" title={node.inlineFlow?.name}>
                     {node.inlineFlow && node.draft
                       ? `临时流草稿 · ${node.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 步`
@@ -726,7 +844,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             {!isCardCollapsed && node.kind === 'work' && !stages && node.stepProgress && (
               <span className="mono muted">{node.stepProgress}</span>
             )}
-            {isCardCollapsed && node.kind === 'work' && (
+            {isCardCollapsed && (
               <span className="plan-work-collapsed-title" title={node.title}>
                 {node.title}
               </span>
@@ -875,34 +993,38 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </div>
           <div className="row plan-node-head-right" style={{ gap: 4 }}>
             {' '}
-            {node.kind === 'work' && (node.flowId || node.inlineFlow || node.workId) && (
-              <button
-                type="button"
-                className="canvas-stage-toggle nodrag nopan"
-                data-testid={`view-flow-${node.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenFlowModal(node.id);
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                查看流程
-              </button>
-            )}
-            {stages && node.kind === 'work' && (
-              <button
-                type="button"
-                className="canvas-stage-toggle nodrag nopan"
-                aria-expanded={stagesOpen}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setStagesOpen((open) => !open);
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                {node.stepProgress} 阶段 {stagesOpen ? '▴' : '▾'}
-              </button>
-            )}
+            {!isCardCollapsed &&
+              node.kind === 'work' &&
+              (data.projected || node.flowId || node.inlineFlow || node.workId) && (
+                <button
+                  type="button"
+                  className="canvas-stage-toggle nodrag nopan"
+                  data-testid={`view-flow-${node.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenFlowModal(node.id);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  查看流程
+                </button>
+              )}
+            {!isCardCollapsed &&
+              (stages || (data.projected && node.kind === 'work' && node.workId)) &&
+              node.kind === 'work' && (
+                <button
+                  type="button"
+                  className="canvas-stage-toggle nodrag nopan"
+                  aria-expanded={stagesOpen}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDisplay(node.id, { stagesOpen: !stagesOpen });
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  {node.stepProgress} 阶段 {stagesOpen ? '▴' : '▾'}
+                </button>
+              )}
             {!isCardCollapsed && node.draft && onConfirmDraftNode && (
               <button
                 type="button"
@@ -920,18 +1042,80 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 {confirmDraftBusy ? '启动中…' : '✓ 拍板启动'}
               </button>
             )}
+            {isCardCollapsed && !compactStatus && node.kind === 'work' && node.stepProgress && (
+              <span className="mono muted compact-step-progress" title={node.stepProgress}>
+                {node.stepProgress}
+              </span>
+            )}
             {(isCardCollapsed || node.kind !== 'work') && (
               <span
                 className={`pill ${isDraftPending ? 'draft' : node.kind === 'root' && rootSettlingHint ? 'green' : ''}`}
               >
-                {statusText}
+                {isCardCollapsed ? (compactStatus ?? statusText) : statusText}
               </span>
             )}
           </div>
         </div>
 
-        {stages && stagesOpen && (
+        {!isCardCollapsed && data.projected && (
+          <>
+            <LoadHint region={region} area="card" />
+            <LoadHint region={region} area="body" />
+            {detail?.kind === 'card' && !stagesOpen && detail.currentStages.length > 0 && (
+              <div className="muted canvas-region">{detail.currentStages.join('、')}</div>
+            )}
+            {stagesOpen && <LoadHint region={region} area="stages" />}
+            {stagesOpen && stageDetails?.kind === 'stages' && (
+              <div
+                className="canvas-stage-list nodrag nopan nowheel"
+                data-testid={`work-stage-flow-${node.id}`}
+              >
+                {stageDetails.stages.map((stage) => {
+                  const key = JSON.stringify([node.id, stage.id]);
+                  const records = region?.values.get(key);
+                  const open = region?.history.has(key);
+                  return (
+                    <div
+                      key={stage.id}
+                      className="canvas-region canvas-stage-step"
+                      data-cm-type="plan-subnode"
+                      data-cm-plan-node-id={node.id}
+                      data-cm-work-id={node.kind === 'work' ? node.workId : undefined}
+                      data-cm-node-id={stage.id}
+                    >
+                      {stage.name} · 第 {stage.attempt} 次
+                      {!!stage.historyCount && (
+                        <button
+                          type="button"
+                          className="canvas-history"
+                          aria-expanded={!!open}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            region?.toggleHistory(key);
+                          }}
+                        >
+                          {open ? '收起' : '展开'}历史（{stage.historyCount}）
+                        </button>
+                      )}
+                      {open && <LoadHint region={region} area={key} />}
+                      {open &&
+                        records?.kind === 'history' &&
+                        records.history.map((h) => (
+                          <div key={h.attempt}>
+                            第 {h.attempt} 次 · {h.comment || historyLabels[h.result]}
+                          </div>
+                        ))}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+        {!isCardCollapsed && !data.projected && stages && stagesOpen && (
           <StagePreview
+            history={!!display.stageHistoryOpen}
+            onToggle={() => onDisplay(node.id, { stageHistoryOpen: !display.stageHistoryOpen })}
             flow={stages}
             nodeId={node.id}
             workId={node.kind === 'work' ? node.workId : undefined}
@@ -949,15 +1133,20 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             style={{ justifyContent: 'space-between', fontSize: 11, gap: 6 }}
           >
             <div className="row nodrag nopan" style={{ gap: 5, position: 'relative' }}>
-              {hasPendingGate && firstPendingGate && onOpenSubGateModal && (
+              {hasPendingGate && onOpenSubGateModal && (
                 <button
                   type="button"
                   className="plan-node-inline-btn btn-amber-solid"
                   data-testid={`work-pending-gate-btn-${node.id}`}
-                  title={`待审批门禁：${firstPendingGate.nodeName}${pendingGates.length > 1 ? ` 等 ${pendingGates.length} 项` : ''}`}
+                  title={
+                    firstPendingGate
+                      ? `待审批门禁：${firstPendingGate.nodeName}${pendingGates.length > 1 ? ` 等 ${pendingGates.length} 项` : ''}`
+                      : '查看待审批门禁'
+                  }
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenSubGateModal(node.id, firstPendingGate.workId, firstPendingGate.nodeId);
+                    if (node.kind === 'work' && node.workId)
+                      onOpenSubGateModal(node.id, node.workId, firstPendingGate?.nodeId);
                   }}
                   onDoubleClick={(e) => e.stopPropagation()}
                 >
@@ -1080,9 +1269,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                               e.stopPropagation();
                               setConflictMenuOpen(false);
                               setMergeActionBusy(true);
-                              void Promise.resolve(onAbortWorkMerge(node.id, branchSummary)).finally(() =>
-                                setMergeActionBusy(false),
-                              );
+                              void Promise.resolve(onAbortWorkMerge(node.id, branchSummary)).finally(() => {
+                                setMergeActionBusy(false);
+                              });
                             }}
                             onDoubleClick={(e) => e.stopPropagation()}
                           >
@@ -1197,8 +1386,30 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                   </div>
                 )}
               </div>
+            ) : data.projected && !content ? (
+              <button
+                type="button"
+                className="canvas-stage-toggle nodrag nopan"
+                aria-expanded={!!display.bodyExpanded}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDisplay(node.id, { bodyExpanded: !display.bodyExpanded });
+                }}
+              >
+                {display.bodyExpanded
+                  ? region?.pending.has('body')
+                    ? '收起正文'
+                    : '暂无正文，点击收起'
+                  : '展开正文'}
+              </button>
             ) : (
-              content && <CanvasPreview text={content} />
+              content && (
+                <CanvasPreview
+                  text={content}
+                  expanded={!!display.bodyExpanded}
+                  onToggle={() => onDisplay(node.id, { bodyExpanded: !display.bodyExpanded })}
+                />
+              )
             )}
           </>
         )}
@@ -1251,7 +1462,7 @@ function PlanOrthogonalEdge({
   data,
 }: EdgeProps<Edge<PlanRfEdgeData>>) {
   const edgeKind = data?.renderEdge?.kind;
-  const isSourceRef = edgeKind === 'source_ref';
+  const isSourceRef = edgeKind === 'source_ref' || !!data?.originals?.some((id) => id.startsWith('origin-'));
   const isBack = Boolean(data?.isBack);
   const isDimmed = Boolean(data?.isDimmed);
   const isFlowing = Boolean(data?.isFlowing);
@@ -1270,22 +1481,45 @@ function PlanOrthogonalEdge({
   const edgeGroupClass =
     `${isDimmed ? 'is-focus-dimmed' : ''} ${isFlowing ? 'is-flowing-edge' : ''} ${isSourceRef ? 'is-source-ref-edge' : ''}`.trim();
 
-  const [path, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition: sourcePosition ?? Position.Right,
-    targetX,
-    targetY,
-    targetPosition: targetPosition ?? Position.Left,
-    curvature: 0.25,
-  });
+  const [path, labelX, labelY] = data?.lane
+    ? bundleCurve(sourceX, sourceY, targetX, targetY, data.lane)
+    : getBezierPath({
+        sourceX,
+        sourceY,
+        sourcePosition: sourcePosition ?? Position.Right,
+        targetX,
+        targetY,
+        targetPosition: targetPosition ?? Position.Left,
+        curvature: 0.25,
+      });
 
   const route =
     !edgeKind && routeMatches(data?.route, sourceX, sourceY, targetX, targetY) ? data?.route : undefined;
   const label = route?.label;
+  const badge = data?.count && data.count > 1;
+  const blocked = (x: number, y: number) =>
+    data?.obstacles?.some(
+      (r) => x >= r.x - 22 && x <= r.x + r.width + 22 && y >= r.y - 14 && y <= r.y + r.height + 14,
+    );
+  let badgeY = labelY;
+  if (badge && blocked(labelX, labelY)) {
+    const candidates = (data?.obstacles ?? []).flatMap((r) => [r.y - 20, r.y + r.height + 20]);
+    badgeY =
+      candidates
+        .filter((y) => !blocked(labelX, y))
+        .sort((a, b) => Math.abs(a - labelY) - Math.abs(b - labelY))[0] ?? labelY;
+  }
   return (
     <>
-      <g data-edge-kind={edgeKind ?? 'subflow'} className={edgeGroupClass || undefined}>
+      <g
+        data-edge-kind={data?.renderEdge?.id.startsWith('origin-') ? 'origin' : (edgeKind ?? 'subflow')}
+        className={edgeGroupClass || undefined}
+      >
+        {!!data?.count && (
+          <title>
+            {isSourceRef ? '来源引用' : '主依赖'} · {data.count} 条
+          </title>
+        )}
         <BaseEdge
           id={id}
           path={route ? roundedOrthogonalPath(route.points) : path}
@@ -1294,16 +1528,16 @@ function PlanOrthogonalEdge({
           {...(style !== undefined ? { style } : {})}
         />
       </g>
-      {labelText &&
-      !data?.obstacles?.some(
-        (box) =>
-          labelX >= box.x && labelX <= box.x + box.width && labelY >= box.y && labelY <= box.y + box.height,
-      ) ? (
+      {labelText && (badge || !blocked(labelX, labelY)) ? (
         <EdgeLabelRenderer>
           <div
+            title={data?.count ? `${isSourceRef ? '来源引用' : '主依赖'} · ${data.count} 条` : undefined}
             className={`lf-edge-label lf-rf-edge-label ${isBack ? 'reject' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
             style={{
-              transform: `translate(-50%, -50%) translate(${label ? label.x + label.width / 2 : labelX}px, ${label ? label.y + label.height / 2 : labelY}px)`,
+              ...(data?.count
+                ? { pointerEvents: 'auto', marginTop: data.lane ? 0 : isSourceRef ? 14 : -10 }
+                : {}),
+              transform: `translate(-50%, -50%) translate(${label ? label.x + label.width / 2 : labelX}px, ${label ? label.y + label.height / 2 : badgeY}px)`,
             }}
           >
             {labelText}
@@ -1317,7 +1551,7 @@ function PlanOrthogonalEdge({
 function getPlanFitViewOptions(duration?: number) {
   const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 640;
   return {
-    padding: isNarrow ? ({ top: '12%', right: '10%', bottom: '28%', left: '10%' } as const) : 0.14,
+    padding: isNarrow ? ({ top: '12%', right: '10%', bottom: '38%', left: '10%' } as const) : 0.14,
     maxZoom: 1.05,
     ...(duration !== undefined ? { duration } : {}),
   };
@@ -1383,14 +1617,11 @@ function mergePlanNodesPreservingMeasured(
 }
 
 const PLAN_NODE_TYPES = {
+  canvasGroup: CanvasGroupCard,
   planNode: PlanTopologyRfNode,
   bbMaterial: PlanMaterialRfNode,
 };
 const PLAN_EDGE_TYPES = { orthogonal: PlanOrthogonalEdge };
-
-function estimatePlanBoxSize(node: PlanNode): { width: number; height: number } {
-  return estimatePlanNodeDefaultSize(node);
-}
 
 function collectPlanMeasured(
   instance: ReactFlowInstance<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>> | null,
@@ -1421,6 +1652,7 @@ export function PlanTopologyCanvas({
   runs,
   planId = null,
   sidecarClient,
+  session,
   previewWorkspaceId,
   nodes,
   edges,
@@ -1431,7 +1663,7 @@ export function PlanTopologyCanvas({
   focusTarget = null,
   multiSelectedIds,
   showArchived,
-  manualPositions,
+
   mountedWorkIds,
   branchByWorkId,
   allChildWorksCompleted = false,
@@ -1462,8 +1694,6 @@ export function PlanTopologyCanvas({
   onSendSelectionToAssistant,
   canvasActionsRef,
   onConnectWire,
-  onManualPositionsChange,
-  onResetManualLayout,
 }: PlanTopologyCanvasProps) {
   const rfRef = useRef<ReactFlowInstance<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>> | null>(null);
   // Only recover a lost view on resize. Normal zoom and pan must keep their position.
@@ -1516,9 +1746,20 @@ export function PlanTopologyCanvas({
   const [layouting, setLayouting] = useState(false);
 
   // Blackboard sidecar state (Stickies, Scoped Ink, Work card size/collapse overrides)
-  const [sidecar, setSidecar] = useState<PlanCanvasSidecarState>(() =>
-    planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar(),
+  const [sidecar, setSidecar] = useState<PlanCanvasSidecarState>(
+    () => session?.initial.state ?? (planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar()),
   );
+  const initialSnapshot = session?.initial;
+  const updateScope = session?.update;
+  useEffect(() => {
+    updateScope?.(sidecar);
+  }, [updateScope, sidecar]);
+  const planNodesForMigration = useRef(nodes);
+  planNodesForMigration.current = nodes;
+  const [displayReady, setDisplayReady] = useState(!sidecarClient || !planId);
+  const [flowReady, setFlowReady] = useState(false);
+  const viewportSet = useRef(false);
+  const [viewInitialized, setViewInitialized] = useState(false);
   const [loadedPlanId, setLoadedPlanId] = useState<string | null>(null);
   const sidecarRef = useRef(sidecar);
   const publishSidecar = useCallback((next: PlanCanvasSidecarState) => {
@@ -1529,11 +1770,11 @@ export function PlanTopologyCanvas({
     Array<{
       readonly sidecar: PlanCanvasSidecarState;
       readonly after: PlanCanvasSidecarState;
-      readonly manualPositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
+
       readonly nodePositions?: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
     }>
   >([]);
-  const saveTimerRef = useRef<number | null>(null);
+  const redoRef = useRef<typeof sidecarUndoRef.current>([]);
   const [bbTool, setBbTool] = useState<BlackboardTool>('select');
   const [spacePanning, setSpacePanning] = useState(false);
   const [penColor, setPenColor] = useState<string>('#f85149');
@@ -1563,7 +1804,7 @@ export function PlanTopologyCanvas({
   } | null>(null);
   const annoMultiDragRef = useRef<{
     initialPlanPos: Record<string, { x: number; y: number }>;
-    initialMaterials: readonly CanvasMaterialNode[];
+    initialMaterials: readonly import('./canvasSidecarStore.js').LocalMaterial[];
     initialAnnotations: readonly CanvasAnnotationRegion[];
   } | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -1572,26 +1813,25 @@ export function PlanTopologyCanvas({
   const saveQueueRef = useRef<SidecarSaveQueue | null>(null);
   const reportSaveError = useRef(onSidecarSaveError);
   reportSaveError.current = onSidecarSaveError;
-  const cancelScheduledSave = useCallback(() => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-  }, []);
+
   const flushSidecar = useCallback(async () => {
-    cancelScheduledSave();
     return (await saveQueueRef.current?.flush()) ?? null;
-  }, [cancelScheduledSave]);
+  }, []);
+  const readMaterials = session?.readMaterials;
   const reloadSidecar = useCallback(
-    async (opts?: { clearUndo?: boolean; requireSaved?: boolean }) => {
-      cancelScheduledSave();
+    async (opts?: { clearUndo?: boolean; requireSaved?: boolean; materialIds?: readonly string[] }) => {
       const queue = saveQueueRef.current;
       const snapshot = await queue?.reload(opts);
       if (queue !== saveQueueRef.current || !snapshot) return null;
-      if (opts?.clearUndo) sidecarUndoRef.current = [];
+      if (opts?.clearUndo) sidecarUndoRef.current = redoRef.current = [];
+      if (readMaterials && opts?.materialIds?.length) {
+        const state = await readMaterials(snapshot.state, snapshot.revision, opts.materialIds);
+        if (queue !== saveQueueRef.current) return null;
+        return { ...snapshot, state };
+      }
       return snapshot;
     },
-    [cancelScheduledSave],
+    [readMaterials],
   );
   const scheduleServerSidecarSave = useCallback(
     (id: string, base: PlanCanvasSidecarState, local: PlanCanvasSidecarState) => {
@@ -1600,26 +1840,37 @@ export function PlanTopologyCanvas({
         saveCanvasSidecar(id, local);
         return;
       }
-      void queue.enqueue({ project: (remote) => mergeSidecarStatesOnConflict({ base, local, remote }) });
-      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => {
-        void flushSidecar();
-      }, 300);
+      void queue.enqueue(sidecarEdit(base, local));
+      queue.schedule();
     },
-    [flushSidecar],
+    [],
   );
 
+  const hydrated = useCallback(
+    (m: import('./canvasSidecarStore.js').LocalMaterial) => {
+      if (hasBody(m)) return m;
+      const value = session?.regions.get(m.id)?.values.get('material-body');
+      return value?.kind === 'material-body' ? { ...value.material, ...m } : undefined;
+    },
+    [session],
+  );
   const editMaterial = useCallback(
     async (id: string, options: Parameters<typeof materialSidecarChange>[2]) => {
       const queue = saveQueueRef.current;
       if (!queue || !sidecarClient) throw Error('画布尚未就绪');
-      const change = materialSidecarChange(sidecarClient, id, options);
+      const change = materialSidecarChange(sidecarClient, id, {
+        ...options,
+        original:
+          session?.regions.get(id)?.values.get('material-body')?.kind === 'material-body'
+            ? sidecarRef.current.materials.flatMap((m) => hydrated(m) ?? []).find((m) => m.id === id)
+            : undefined,
+      });
       publishSidecar(change.project(sidecarRef.current));
       const saved = queue.enqueue(change);
       void flushSidecar();
       return saved;
     },
-    [flushSidecar, publishSidecar, sidecarClient],
+    [flushSidecar, publishSidecar, sidecarClient, hydrated, session],
   );
 
   useEffect(() => {
@@ -1627,23 +1878,27 @@ export function PlanTopologyCanvas({
     routesRef.current = {};
     lastTopoKeyRef.current = '';
     saveQueueRef.current = null;
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
     setLoadedPlanId(null);
-    publishSidecar(planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar());
-    sidecarUndoRef.current = [];
+
+    publishSidecar(
+      initialSnapshot?.state ?? (planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar()),
+    );
+    sidecarUndoRef.current = redoRef.current = [];
     setSelectedSidecarIds([]);
     setDraftAnnotations({});
     setEditingAnnotationId(null);
     setPendingMultiDelete(false);
     if (!planId || !sidecarClient) return undefined;
     let cancelled = false;
+    const initial = initialSnapshot
+      ? Promise.resolve(initialSnapshot)
+      : loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId);
     const queue = new SidecarSaveQueue({
       client: sidecarClient,
       planId,
-      initial: loadPlanCanvasSidecarSnapshotFromServer(sidecarClient, planId),
+      nodeIds: new Set(planNodesForMigration.current.map((n) => n.id)),
+      initial,
+
       publish: (state) => {
         if (!cancelled) {
           publishSidecar(state);
@@ -1655,22 +1910,23 @@ export function PlanTopologyCanvas({
       },
     });
     saveQueueRef.current = queue;
+    void initial.then(() => {
+      if (!cancelled) setDisplayReady(true);
+    });
+    const leave = () => void queue.leave();
+    window.addEventListener('pagehide', leave);
     return () => {
       cancelled = true;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      void queue.flush();
+      window.removeEventListener('pagehide', leave);
+      void queue.leave();
     };
-  }, [planId, publishSidecar, sidecarClient]);
+  }, [planId, publishSidecar, sidecarClient, initialSnapshot]);
 
   const updateSidecar = useCallback(
     (
       updater: (prev: PlanCanvasSidecarState) => PlanCanvasSidecarState,
       recordUndo = false,
       undoPositions?: {
-        readonly manualPositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
         readonly nodePositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
       },
     ) => {
@@ -1678,6 +1934,7 @@ export function PlanTopologyCanvas({
       const next = updater(prev);
       if (next === prev) return;
       if (recordUndo) {
+        redoRef.current = [];
         sidecarUndoRef.current = [
           ...sidecarUndoRef.current.slice(-40),
           {
@@ -1685,7 +1942,6 @@ export function PlanTopologyCanvas({
             after: next,
             ...(undoPositions
               ? {
-                  manualPositions: undoPositions.manualPositions,
                   nodePositions: undoPositions.nodePositions,
                 }
               : {}),
@@ -1698,19 +1954,24 @@ export function PlanTopologyCanvas({
     [planId, publishSidecar, scheduleServerSidecarSave],
   );
 
-  const handleUndoBlackboard = useCallback(() => {
-    const entry = sidecarUndoRef.current.pop();
-    if (!entry) return;
-    updateSidecar((remote) =>
-      mergeSidecarStatesOnConflict({ base: entry.after, local: entry.sidecar, remote }),
-    );
-    if (entry.nodePositions) {
-      positionsRef.current = { ...positionsRef.current, ...entry.nodePositions };
-    }
-    if (entry.manualPositions !== undefined) {
-      onManualPositionsChange(entry.manualPositions);
-    }
-  }, [updateSidecar, onManualPositionsChange]);
+  const handleUndoBlackboard = useCallback(
+    (redo = false) => {
+      const entry = (redo ? redoRef : sidecarUndoRef).current.pop();
+      if (!entry) return;
+      updateSidecar((remote) =>
+        mergeSidecarStatesOnConflict({
+          base: redo ? entry.sidecar : entry.after,
+          local: redo ? entry.after : entry.sidecar,
+          remote,
+        }),
+      );
+      (redo ? sidecarUndoRef : redoRef).current.push(entry);
+      if (!redo && entry.nodePositions) {
+        positionsRef.current = { ...positionsRef.current, ...entry.nodePositions };
+      }
+    },
+    [updateSidecar],
+  );
 
   const totalMultiSelectedCount = multiSelectedIds.length + selectedSidecarIds.length;
   const isMultiSelectActive = totalMultiSelectedCount >= 2;
@@ -1856,7 +2117,7 @@ export function PlanTopologyCanvas({
   );
   const canOpenNodeChat = Boolean(onOpenNodeChat);
   const stableOpenSubGateModal = useCallback(
-    (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) =>
+    (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) =>
       callbacksRef.current.onOpenSubGateModal?.(planNodeId, workId, nodeId),
     [],
   );
@@ -1898,36 +2159,260 @@ export function PlanTopologyCanvas({
   );
   const canOpenWorkBranchDiff = Boolean(onOpenWorkBranchDiff);
 
-  const visibleNodes = useMemo(
+  const eligible = useMemo(() => new Set(nodes.filter((n) => n.kind !== 'root').map((n) => n.id)), [nodes]);
+  const groups = useMemo(() => normalizeCanvasGroups(sidecar.groups, eligible), [sidecar.groups, eligible]);
+  const collapsedByNode = useMemo(
+    () =>
+      new Map<string, string>(
+        groups.flatMap((g) =>
+          sidecar.groupOverrides?.[g.id]?.collapsed
+            ? g.members.map((m) => [m.nodeId, groupKey(g)] as const)
+            : [],
+        ),
+      ),
+    [groups, sidecar.groupOverrides],
+  );
+  const collapsedGroups = useMemo(
+    () => groups.filter((g) => g.members.some((m) => collapsedByNode.has(m.nodeId))),
+    [groups, collapsedByNode],
+  );
+  const selectedIds = useMemo(
+    () => multiSelectedIds.filter((id) => eligible.has(id) && !collapsedByNode.has(id)),
+    [multiSelectedIds, eligible, collapsedByNode],
+  );
+  const [measuredBounds, setMeasuredBounds] = useState<ReadonlyMap<string, CanvasRect>>(new Map());
+  const projectionRects = useCallback(
+    (state = sidecarRef.current) => {
+      const result = new Map<string, CanvasRect>();
+      for (const n of rfNodesRef.current) {
+        if (n.data.kindTag === 'group' || n.data.kindTag === 'bbMaterial' || collapsedByNode.has(n.id))
+          continue;
+        result.set(n.id, {
+          ...n.position,
+          width: n.measured?.width ?? n.width ?? 328,
+          height: n.measured?.height ?? n.height ?? 148,
+        });
+      }
+      const byId = new Map(rfNodesRef.current.map((n) => [n.id, n]));
+      for (const m of state.materials)
+        result.set(m.id, { x: m.x, y: m.y, ...materialSize(m, state, byId.get(m.id)?.measured) });
+      for (const g of collapsedGroups) {
+        const id = groupKey(g);
+        const card = byId.get(id);
+        result.set(id, {
+          ...g.anchor,
+          width: card?.measured?.width ?? groupSize.width,
+          height: card?.measured?.height ?? groupSize.height,
+        });
+      }
+      return result;
+    },
+    [collapsedByNode, collapsedGroups],
+  );
+  const rects = useCallback(() => {
+    const result = projectionRects();
+    for (const node of nodes)
+      if (!result.has(node.id) && collapsedByNode.has(node.id)) {
+        const ov = sidecarRef.current.workOverrides[node.id];
+        const size = resolvePlanNodeRectSize(node, {
+          isCollapsed: !!ov?.collapsed,
+          overrideWidth: ov?.width,
+          overrideHeight: ov?.height,
+          measuredWidth: undefined,
+          measuredHeight: undefined,
+        });
+        result.set(node.id, { ...size, x: 0, y: 0 });
+      }
+    return result;
+  }, [nodes, collapsedByNode, projectionRects]);
+  const pendingMember = useRef<PlanNodeId | null>(null);
+  const [groupNotice, setGroupNotice] = useState('');
+  useEffect(() => {
+    if (!groupNotice) return;
+    const timer = window.setTimeout(() => setGroupNotice(''), 2600);
+    return () => window.clearTimeout(timer);
+  }, [groupNotice]);
+  const [expansion, setExpansion] = useState<{ id: string; pending: boolean; retry: () => void } | null>(
+    null,
+  );
+  const expansionSeq = useRef(0);
+  const prepareGroup = session?.prepareGroup;
+  const edit = useCallback(
+    (action: Parameters<typeof editGroups>[2], focus?: PlanNodeId) => {
+      ++layoutSeqRef.current;
+      setLayouting(false);
+      const next = editGroups({ ...sidecarRef.current, groups }, rects(), action);
+      if (
+        (next.groups?.length ?? 0) < groups.length + (action.kind === 'create' ? 1 : 0) &&
+        action.kind !== 'dissolve'
+      )
+        setGroupNotice('分组不足 2 个节点，已自动解散');
+      const commit = () => {
+        updateSidecar(() => next, true);
+        if (action.kind === 'create' || action.kind === 'add' || action.kind === 'toggle') {
+          onClearMultiSelection?.();
+          setSelectedSidecarIds([]);
+          if (
+            focus ||
+            action.kind === 'create' ||
+            (selectedNodeId &&
+              'group' in action &&
+              action.group.members.some((m) => m.nodeId === selectedNodeId))
+          )
+            onSelectNode(focus ?? null);
+        }
+        if (action.kind === 'create' && window.innerWidth <= 640) {
+          const group = next.groups?.at(-1);
+          if (group)
+            requestAnimationFrame(() => {
+              void rfRef.current?.setCenter(
+                group.anchor.x + groupSize.width / 2,
+                group.anchor.y + groupSize.height / 2,
+                { zoom: 0.94, duration: 180 },
+              );
+            });
+        }
+        pendingMember.current =
+          focus ??
+          (action.kind === 'toggle' &&
+          window.innerWidth < 640 &&
+          sidecarRef.current.groupOverrides?.[action.group.id]?.collapsed === false
+            ? action.group.members[0]?.nodeId
+            : null) ??
+          null;
+      };
+      const seq = ++expansionSeq.current;
+      if (
+        prepareGroup &&
+        action.kind === 'toggle' &&
+        sidecarRef.current.groupOverrides?.[action.group.id]?.collapsed
+      ) {
+        const start = () => {
+          if (seq !== expansionSeq.current) return;
+          const base = sidecarRef.current;
+          const latest = base.groups?.find((g) => g.id === action.group.id);
+          if (!latest || !base.groupOverrides?.[latest.id]?.collapsed) {
+            setExpansion(null);
+            return;
+          }
+          const desired = editGroups(base, rects(), { kind: 'toggle', group: latest });
+          const flow = rfRef.current;
+          if (flow && flow.getZoom() < 0.75) {
+            const { x, y } = action.group.anchor;
+            void flow.setCenter(x + groupSize.width / 2, y + 80 + (window.innerWidth <= 640 ? 72 : 0), {
+              zoom: 1,
+              duration: 160,
+            });
+          }
+          setExpansion({ id: action.group.id, pending: true, retry: start });
+          void prepareGroup(desired).then((ready) => {
+            if (seq !== expansionSeq.current) return;
+            if (!ready || !ready()) {
+              setExpansion({ id: action.group.id, pending: false, retry: start });
+              return;
+            }
+            setExpansion(null);
+            if (base === sidecarRef.current && latest === action.group) commit();
+            else if (sidecarRef.current.groupOverrides?.[action.group.id]?.collapsed) {
+              updateSidecar((state) => {
+                const current = state.groups?.find((g) => g.id === action.group.id);
+                return current ? editGroups(state, rects(), { kind: 'toggle', group: current }) : state;
+              }, true);
+              pendingMember.current =
+                focus ?? (window.innerWidth < 640 ? action.group.members[0]?.nodeId : null) ?? null;
+            }
+          });
+        };
+        start();
+        return;
+      }
+      setExpansion(null);
+      commit();
+    },
+    [prepareGroup, groups, rects, updateSidecar, onClearMultiSelection, onSelectNode, selectedNodeId],
+  );
+  const createGroup = useCallback(() => {
+    if (selectedIds.length >= 2) edit({ kind: 'create', ids: selectedIds });
+  }, [edit, selectedIds]);
+  useEffect(() => {
+    if (
+      !displayReady ||
+      !nodes.length ||
+      !sidecar.groups ||
+      (groups.length === sidecar.groups.length &&
+        groups.every((g, i) => g.members.length === sidecar.groups?.[i]?.members.length))
+    )
+      return;
+    if (groups.length < sidecar.groups.length) setGroupNotice('分组不足 2 个节点，已自动解散');
+    updateSidecar((prev) => restoreSurvivors(prev, groups, eligible, rects()));
+  }, [groups, sidecar.groups, displayReady, nodes, updateSidecar, eligible, rects]);
+  const filteredNodes = useMemo(
     () => (showArchived ? nodes : nodes.filter((n) => n.status !== 'archived' && n.status !== 'superseded')),
     [nodes, showArchived],
   );
-  const visibleIds = useMemo(() => new Set<string>(visibleNodes.map((n) => n.id)), [visibleNodes]);
+  const visibleNodes = useMemo(
+    () => filteredNodes.filter((n) => !collapsedByNode.has(n.id)),
+    [filteredNodes, collapsedByNode],
+  );
+  const visibleIds = useMemo(() => new Set<string>(filteredNodes.map((n) => n.id)), [filteredNodes]);
   const materialIdSet = useMemo(() => new Set(sidecar.materials.map((m) => m.id)), [sidecar.materials]);
 
-  const execEdges = useMemo(
+  const projected = useMemo(
     () =>
-      buildPlanRenderEdges(visibleNodes, edges).filter(
+      session?.summary.edges.map((edge, i) => {
+        const from = edge.from.kind === 'group' ? 'canvas-group:' + edge.from.id : edge.from.id;
+        const to = edge.to.kind === 'group' ? 'canvas-group:' + edge.to.id : edge.to.id;
+        return {
+          id: edge.edgeId ?? (edge.to.kind === 'material' ? 'origin-' : 'view:') + i,
+          from,
+          to: to as PlanNodeId,
+          kind: edge.family === 'reference' ? ('source_ref' as const) : (edge.edgeKind ?? 'branch'),
+          sourceIsMaterial: edge.from.kind === 'material',
+          dashed: edge.pattern === 'dashed',
+          pattern: edge.pattern,
+          count: edge.count,
+          bundle: edge.from.kind === 'group' || edge.to.kind === 'group',
+        };
+      }),
+    [session?.summary],
+  );
+  const originalEdges = useMemo(
+    () =>
+      projected?.filter((e) => e.kind !== 'source_ref') ??
+      buildPlanRenderEdges(filteredNodes.filter(isAuthored), edges).filter(
         (e) => e.kind !== 'source_ref' && visibleIds.has(e.from) && visibleIds.has(e.to),
       ),
-    [visibleNodes, edges, visibleIds],
+    [filteredNodes, edges, visibleIds, projected],
   );
   const renderEdges = useMemo(
     () =>
-      buildPlanRenderEdges(visibleNodes, edges, {
+      projected ??
+      buildPlanRenderEdges(filteredNodes.filter(isAuthored), edges, {
         materialIds: materialIdSet,
       }).filter((e) =>
         e.kind === 'source_ref'
           ? (e.sourceIsMaterial ? materialIdSet.has(e.from) : visibleIds.has(e.from)) && visibleIds.has(e.to)
           : visibleIds.has(e.from) && visibleIds.has(e.to),
       ),
-    [visibleNodes, edges, visibleIds, materialIdSet],
+    [filteredNodes, edges, visibleIds, materialIdSet, projected],
   );
+  const execEdges = useMemo(() => {
+    const unique = new Map<string, { id: string; from: string; to: string; kind: string }>();
+    for (const e of originalEdges) {
+      const from = collapsedByNode.get(e.from) ?? e.from,
+        to = collapsedByNode.get(e.to) ?? e.to;
+      if (from !== to)
+        unique.set(from === e.from && to === e.to ? e.id : JSON.stringify([from, to]), { ...e, from, to });
+    }
+    return Array.from(unique.values());
+  }, [originalEdges, collapsedByNode]);
   const outgoingNodeIdSet = useMemo(() => new Set(renderEdges.map((e) => e.from)), [renderEdges]);
 
   const buildOuterInputs = useCallback(() => {
     const gNodes: GenericGraphNodeInput[] = visibleNodes.map((n) => {
-      const sz = estimatePlanBoxSize(n);
+      const sz = estimatePlanNodeDefaultSize(n, {
+        isCollapsed: !!sidecarRef.current.workOverrides[n.id]?.collapsed,
+      });
       return {
         id: n.id,
         defaultWidth: sz.width,
@@ -1936,6 +2421,14 @@ export function PlanTopologyCanvas({
         targetHandleIds: n.kind === 'root' ? [] : ['in'],
       };
     });
+    for (const g of collapsedGroups)
+      gNodes.push({
+        id: groupKey(g),
+        defaultWidth: groupSize.width,
+        defaultHeight: groupSize.height,
+        sourceHandleIds: ['out'],
+        targetHandleIds: ['in'],
+      });
     const gEdges: GenericGraphEdgeInput[] = execEdges.map((e) => ({
       id: e.id,
       source: e.from,
@@ -1951,35 +2444,50 @@ export function PlanTopologyCanvas({
             : {}),
     }));
     return { gNodes, gEdges };
-  }, [visibleNodes, execEdges, outgoingNodeIdSet]);
+  }, [visibleNodes, execEdges, outgoingNodeIdSet, collapsedGroups]);
 
   const topologyKey = useMemo(() => {
     const np = visibleNodes.map((n) => `${n.id}:${n.kind}`).join(',');
     const ep = execEdges.map((e) => `${e.id}:${e.from}->${e.to}`).join(',');
-    return `${np}|${ep}`;
-  }, [visibleNodes, execEdges]);
+    return `${np}|${ep}|${collapsedGroups.map(groupKey).join()}`;
+  }, [visibleNodes, execEdges, collapsedGroups]);
 
   const rfNodesRef = useRef(rfNodes);
   rfNodesRef.current = rfNodes;
 
+  const manualPositions = useMemo(
+    () => ({
+      ...Object.fromEntries(
+        Object.entries(sidecar.workOverrides).flatMap(([key, ov]) =>
+          ov.position ? [[key, ov.position] as const] : [],
+        ),
+      ),
+      ...Object.fromEntries(collapsedGroups.map((g) => [groupKey(g), g.anchor])),
+      ...(Object.assign(
+        {},
+        ...groups.filter((g) => !sidecar.groupOverrides?.[g.id]?.collapsed).map(memberPositions),
+      ) as Record<string, { x: number; y: number }>),
+    }),
+    [sidecar.workOverrides, sidecar.groupOverrides, groups, collapsedGroups],
+  );
   const manualPositionsRef = useRef(manualPositions);
   manualPositionsRef.current = manualPositions;
 
-  const handleToggleCardCollapsed = useCallback(
-    (nodeId: string) => {
-      updateSidecar(
-        (prevSc) => ({
-          ...prevSc,
-          workOverrides: {
-            ...prevSc.workOverrides,
-            [nodeId]: {
-              ...prevSc.workOverrides[nodeId],
-              collapsed: !prevSc.workOverrides[nodeId]?.collapsed,
-            },
-          },
-        }),
-        false,
-      );
+  const patchDisplay = useCallback(
+    (id: string, patch: CanvasWorkBoxOverride) => {
+      updateSidecar((prev) => ({
+        ...prev,
+        workOverrides: { ...prev.workOverrides, [id]: { ...prev.workOverrides[id], ...patch } },
+      }));
+    },
+    [updateSidecar],
+  );
+  const patchMaterial = useCallback(
+    (id: string, patch: CanvasCardDisplayState) => {
+      updateSidecar((prev) => ({
+        ...prev,
+        materialOverrides: { ...prev.materialOverrides, [id]: { ...prev.materialOverrides?.[id], ...patch } },
+      }));
     },
     [updateSidecar],
   );
@@ -2033,15 +2541,16 @@ export function PlanTopologyCanvas({
                 gn.id,
                 {
                   width: measuredById.get(gn.id)?.measured?.width ?? gn.defaultWidth ?? 328,
-                  height: measuredById.get(gn.id)?.measured?.height ?? gn.defaultHeight ?? 148,
+                  height: sidecarRef.current.workOverrides[gn.id]?.collapsed
+                    ? (gn.defaultHeight ?? 46)
+                    : (measuredById.get(gn.id)?.measured?.height ?? gn.defaultHeight ?? 148),
                 },
               ]),
             ),
             materialRects: sidecar.materials.map((m) => ({
               x: m.x,
               y: m.y,
-              width: measuredById.get(m.id)?.measured?.width ?? m.width,
-              height: measuredById.get(m.id)?.measured?.height ?? m.height,
+              ...materialSize(m, sidecarRef.current, measuredById.get(m.id)?.measured),
             })),
             edges: outerInputs.gEdges.map((e) => ({ from: e.source, to: e.target })),
             gap: 48,
@@ -2063,8 +2572,10 @@ export function PlanTopologyCanvas({
       if (hoveredNodeId) {
         focusConnectedIds.add(hoveredNodeId);
         for (const re of renderEdges) {
-          if (re.from === hoveredNodeId) focusConnectedIds.add(re.to);
-          if (re.to === hoveredNodeId) focusConnectedIds.add(re.from);
+          const from = collapsedByNode.get(re.from) ?? re.from;
+          const to = collapsedByNode.get(re.to) ?? re.to;
+          if (from === hoveredNodeId) focusConnectedIds.add(to);
+          if (to === hoveredNodeId) focusConnectedIds.add(from);
         }
       }
 
@@ -2082,7 +2593,10 @@ export function PlanTopologyCanvas({
           zIndex: 5,
           data: {
             kindTag: 'bbMaterial',
-            material,
+            material: hydrated(material) ?? material,
+            region: session?.regions.get(material.id),
+            display: sidecar.materialOverrides?.[material.id] ?? {},
+            onDisplay: patchMaterial,
             isChecked: selectedSidecarIds.includes(material.id),
             isMultiSelectActive,
             isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(material.id)),
@@ -2097,11 +2611,11 @@ export function PlanTopologyCanvas({
         visibleRectsById.set(material.id, {
           x: material.x,
           y: material.y,
-          width: measuredById.get(material.id)?.measured?.width ?? material.width,
-          height: measuredById.get(material.id)?.measured?.height ?? material.height,
+          ...materialSize(material, sidecarRef.current, measuredById.get(material.id)?.measured),
         });
       }
 
+      const cardIndex = new Map(session?.summary.cards.map((card) => [card.id, card]));
       for (const node of visibleNodes) {
         const customPos = opts?.ignoreManual ? undefined : manualPositions[node.id];
         const pos = customPos ?? posMap[node.id] ?? syncFallback[node.id] ?? { x: 36, y: 36 };
@@ -2121,13 +2635,19 @@ export function PlanTopologyCanvas({
           height: resolvedSize.height,
         });
         const branchSummary = node.kind === 'work' && node.workId ? branchByWorkId?.[node.workId] : undefined;
-        const joinPresentation =
-          node.kind === 'join' ? buildJoinCardPresentation(nodes, node, branchByWorkId) : undefined;
+        const cardJoin = cardIndex.get(node.id)?.join;
+        const joinPresentation = session
+          ? cardJoin
+            ? projectedJoin(cardJoin)
+            : undefined
+          : isAuthored(node) && node.kind === 'join'
+            ? buildJoinCardPresentation(nodes.filter(isAuthored), node, branchByWorkId)
+            : undefined;
         const hasConflictUpstream =
           joinPresentation?.progress.kind === 'blocked' && joinPresentation.progress.reason === 'conflict';
 
         const workStateForNode =
-          node.kind === 'work' && node.workId ? workStatesById[node.workId] : undefined;
+          !session && node.kind === 'work' && node.workId ? workStatesById[node.workId] : undefined;
         let compactStageFlow: CompactStageFlowModel | null = null;
         if (workStateForNode) {
           compactStageFlow = buildCompactStageFlow(workStateForNode);
@@ -2238,6 +2758,9 @@ export function PlanTopologyCanvas({
           zIndex: 4,
           data: {
             kindTag: 'planNode',
+            region: session?.regions.get(node.id),
+            projected: !!session,
+            attention: cardIndex.get(node.id)?.attention,
             node,
             hasOutgoingEdges: outgoingNodeIdSet.has(node.id),
             ...(secondLineMeta !== undefined ? { secondLineMeta } : {}),
@@ -2247,7 +2770,8 @@ export function PlanTopologyCanvas({
             ...(workOv?.width ? { customWidth: workOv.width } : {}),
             ...(workOv?.height ? { customHeight: workOv.height } : {}),
             isCardCollapsed: Boolean(workOv?.collapsed),
-            onToggleCardCollapsed: handleToggleCardCollapsed,
+            display: workOv ?? {},
+            onDisplay: patchDisplay,
             onResizeCard: handleResizeCard,
             hasMountedLease: Boolean(
               branchSummary || (node.kind === 'work' && node.workId && mountedWorkIds?.has(node.workId)),
@@ -2282,6 +2806,80 @@ export function PlanTopologyCanvas({
         });
       }
 
+      const groupNodes: Array<Node<AnyPlanCanvasNodeData>> = [];
+      const measuredRects = new Map([...visibleRectsById, ...measuredBounds]);
+      const names = new Map(nodes.filter((n) => n.kind !== 'root').map((n) => [n.id, n.title]));
+      const additions = selectedIds.length
+        ? selectedIds
+        : nodes
+            .filter((n) => n.kind !== 'root' && n.id === selectedNodeId && !collapsedByNode.has(n.id))
+            .map((n) => n.id);
+      const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+      for (const group of groups) {
+        const collapsed = !!sidecar.groupOverrides?.[group.id]?.collapsed;
+        const id = groupKey(group);
+        const box = collapsed ? { ...group.anchor, ...groupSize } : groupBounds(group, measuredRects);
+        if (collapsed) visibleRectsById.set(id, box);
+        const members = group.members.flatMap((m) => nodeMap.get(m.nodeId) ?? []);
+        const groupStats = session?.summary.groups.find((s) => s.groupId === group.id);
+        const issue = groupStats?.attention;
+        const summary = groupStats
+          ? {
+              done: groupStats.completed,
+              total: groupStats.total,
+              count: issue?.count ?? 0,
+              first: issue
+                ? {
+                    id: issue.firstNodeId,
+                    label: attentionLabels[issue.kind],
+                  }
+                : undefined,
+            }
+          : groupSummary(members, (n) => {
+              if (n.status === 'awaiting_approval' || pendingGatesByPlanNodeId.has(n.id)) return '待审批';
+              const join = session
+                ? cardIndex.get(n.id)?.join?.progress
+                : isAuthored(n) && n.kind === 'join'
+                  ? buildJoinCardPresentation(nodes.filter(isAuthored), n, branchByWorkId).progress
+                  : undefined;
+              if (
+                resolveEffectiveMergeStatus(
+                  n,
+                  n.kind === 'work' && n.workId ? branchByWorkId?.[n.workId] : undefined,
+                ) === 'conflict' ||
+                (join?.kind === 'blocked' && join.reason === 'conflict')
+              )
+                return '冲突';
+              if (n.status === 'failed') return '失败';
+              if (nodeLockWait(n)) return '等待资源锁';
+              return n.status === 'waiting' ? '等待输入' : undefined;
+            });
+        if (collapsed && summary.first) {
+          box.height = 114;
+          visibleRectsById.set(id, box);
+        }
+        if (collapsed && expansion?.id === group.id) box.height += 46;
+        groupNodes.push({
+          id,
+          type: 'canvasGroup',
+          position: { x: box.x, y: box.y },
+          style: { width: box.width, height: box.height, ...(!collapsed ? { pointerEvents: 'none' } : {}) },
+          selectable: false,
+          connectable: false,
+          draggable: isCanvasNodeDraggable(effectiveBbTool),
+          zIndex: 6,
+          data: {
+            kindTag: 'group',
+            pending: expansion?.id === group.id ? expansion : null,
+            group,
+            collapsed,
+            summary,
+            edit,
+            names,
+            selectedIds: additions,
+          },
+        });
+      }
       const nextEdges: Array<Edge<PlanRfEdgeData>> = [];
       for (const re of renderEdges) {
         const mappedSource = re.from;
@@ -2293,7 +2891,7 @@ export function PlanTopologyCanvas({
           !isSourceRef &&
           selectedNodeId !== null &&
           (mappedSource === selectedNodeId || mappedTarget === selectedNodeId);
-        const targetNode = visibleNodes.find((n) => n.id === re.to);
+        const targetNode = nodeMap.get(re.to);
         const targetLease =
           targetNode?.kind === 'work' && targetNode.workId ? branchByWorkId?.[targetNode.workId] : undefined;
         const targetEffectiveMergeStatus = targetNode
@@ -2304,16 +2902,29 @@ export function PlanTopologyCanvas({
           targetEffectiveMergeStatus,
           dashed: re.dashed,
         });
-        const linePattern = resolvePlanEdgeLinePattern({
-          kind: re.kind,
-          targetStatus: targetNode?.status,
-          targetDraft: targetNode?.draft,
-          targetEffectiveMergeStatus,
-          dashed: re.dashed,
-        });
+        const projection = projected?.find((e) => e.id === re.id);
+        const linePattern = projection
+          ? (
+              {
+                flowing: 'flowing_dashed',
+                dashed: 'static_dashed',
+                solid: 'solid',
+                reference: 'source_ref',
+              } as const
+            )[projection.pattern]
+          : resolvePlanEdgeLinePattern({
+              kind: re.kind,
+              targetStatus: targetNode?.status,
+              targetDraft: targetNode?.draft,
+              targetEffectiveMergeStatus,
+              dashed: re.dashed,
+            });
         const isFlowing = linePattern === 'flowing_dashed';
         const isDimmed = Boolean(
-          !isSourceRef && hoveredNodeId && mappedSource !== hoveredNodeId && mappedTarget !== hoveredNodeId,
+          !isSourceRef &&
+            hoveredNodeId &&
+            (collapsedByNode.get(mappedSource) ?? mappedSource) !== hoveredNodeId &&
+            (collapsedByNode.get(mappedTarget) ?? mappedTarget) !== hoveredNodeId,
         );
         const stroke = isSourceRef
           ? 'var(--accent-info, #38bdf8)'
@@ -2330,7 +2941,12 @@ export function PlanTopologyCanvas({
                     : re.dashed
                       ? 'var(--edge-draft, var(--border-dashed))'
                       : 'var(--edge-default)';
-        const route = isRerouted || isSourceRef ? undefined : routeMap[re.id];
+        const compact =
+          sidecar.workOverrides[mappedSource]?.collapsed ||
+          sidecar.workOverrides[mappedTarget]?.collapsed ||
+          sidecar.materialOverrides?.[mappedSource]?.collapsed ||
+          sidecar.materialOverrides?.[mappedTarget]?.collapsed;
+        const route = isRerouted || isSourceRef || compact ? undefined : routeMap[re.id];
         const obstacles: CanvasRect[] = [];
         for (const [rid, rect] of visibleRectsById) {
           if (rid !== mappedSource && rid !== mappedTarget) obstacles.push(rect);
@@ -2343,7 +2959,7 @@ export function PlanTopologyCanvas({
           targetHandle: 'in',
           type: 'orthogonal',
           zIndex: 0,
-          animated: isSourceRef ? false : flowState.animated,
+          animated: projection ? isFlowing : isSourceRef ? false : flowState.animated,
           markerEnd: {
             type: MarkerType.ArrowClosed,
             width: isSourceRef ? 11 : 14,
@@ -2361,6 +2977,12 @@ export function PlanTopologyCanvas({
           },
           data: {
             ...(route ? { route } : {}),
+            ...(projection?.bundle
+              ? {
+                  count: projection.count,
+                  ...(projection.count > 1 ? { label: '×' + projection.count } : {}),
+                }
+              : {}),
             renderEdge: re,
             obstacles,
             isDimmed,
@@ -2370,9 +2992,10 @@ export function PlanTopologyCanvas({
       }
 
       for (const m of sidecar.materials) {
+        if (projected || !hasBody(m)) continue;
         const refs = collectMaterialSourceRefs(m.source);
         for (const srcNodeId of refs.nodeIds) {
-          if (!visibleRectsById.has(srcNodeId)) continue;
+          if (!visibleRectsById.has(srcNodeId) && !collapsedByNode.has(srcNodeId)) continue;
           nextEdges.push({
             id: `origin-node-${srcNodeId}-${m.id}`,
             source: srcNodeId,
@@ -2398,11 +3021,23 @@ export function PlanTopologyCanvas({
           });
         }
       }
-      return { nextNodes: [...planNodesOut, ...materialNodesOut], nextEdges };
+      return {
+        nextNodes: [...groupNodes, ...planNodesOut, ...materialNodesOut],
+        nextEdges: projectEdges(nextEdges, collapsedByNode),
+      };
     },
     [
+      expansion,
+      session,
+      hydrated,
       buildOuterInputs,
+      groups,
+      collapsedByNode,
+      edit,
+      selectedIds,
+      measuredBounds,
       renderEdges,
+      projected,
       nodes,
       edges,
       visibleNodes,
@@ -2417,7 +3052,8 @@ export function PlanTopologyCanvas({
       flows,
       sidecar,
       effectiveBbTool,
-      handleToggleCardCollapsed,
+      patchDisplay,
+      patchMaterial,
       handleResizeCard,
       handleUpdateMaterialTitle,
       editMaterial,
@@ -2473,18 +3109,20 @@ export function PlanTopologyCanvas({
         const nodeSizes: Record<string, { readonly width: number; readonly height: number }> = {};
         for (const gn of outerInputs.gNodes) {
           const m = measured.get(gn.id);
-          nodeSizes[gn.id] = {
-            width: Math.max(m?.width ?? 0, gn.defaultWidth ?? 328),
-            height: Math.max(m?.height ?? 0, gn.defaultHeight ?? 148),
-          };
+          const card = sidecarRef.current.workOverrides[gn.id];
+          nodeSizes[gn.id] = card?.collapsed
+            ? { width: gn.defaultWidth ?? 328, height: gn.defaultHeight ?? 46 }
+            : {
+                width: Math.max(m?.width ?? 0, gn.defaultWidth ?? 328),
+                height: Math.max(m?.height ?? 0, gn.defaultHeight ?? 148),
+              };
         }
         const materialRects: CanvasRect[] = sidecarRef.current.materials.map((m) => {
           const measured = measuredById.get(m.id);
           return {
             x: m.x,
             y: m.y,
-            width: measured?.measured?.width ?? m.width,
-            height: measured?.measured?.height ?? m.height,
+            ...materialSize(m, sidecarRef.current, measured?.measured),
           };
         });
         const finalPositions = reconcilePlanNodePositions({
@@ -2499,6 +3137,27 @@ export function PlanTopologyCanvas({
           gap: 48,
         });
 
+        // Keep expanded groups rigid during explicit layout.
+        if (forceReset) {
+          const reserved = new Map(materialRects.map((r, i) => [`material:${i}`, r]));
+          const memberIds = new Set(groups.flatMap((g) => g.members.map((m) => String(m.nodeId))));
+          for (const [id, point] of Object.entries(finalPositions))
+            if (!memberIds.has(id)) reserved.set(id, { width: 328, height: 148, ...nodeSizes[id], ...point });
+          for (const g of groups) {
+            if (sidecarRef.current.groupOverrides?.[g.id]?.collapsed) continue;
+            const first = g.members.find((m) => finalPositions[m.nodeId]);
+            if (!first) continue;
+            const point = finalPositions[first.nodeId];
+            if (!point) continue;
+            const moved = { ...g, anchor: { x: point.x - first.offset.x, y: point.y - first.offset.y } };
+            const bounds = groupBounds(moved, rects());
+            const shift = avoidCards(bounds, Array.from(reserved.values()));
+            const anchor = { x: moved.anchor.x + shift.x, y: moved.anchor.y + shift.y };
+            reserved.set(groupKey(g), { ...bounds, x: bounds.x + shift.x, y: bounds.y + shift.y });
+            for (const [key, position] of Object.entries(memberPositions({ ...g, anchor })))
+              if (finalPositions[key]) finalPositions[key] = position;
+          }
+        }
         const nextRoutes: Record<string, EdgeRoute | undefined> = {};
         for (const ge of outerInputs.gEdges) {
           const srcMoved =
@@ -2512,6 +3171,15 @@ export function PlanTopologyCanvas({
           }
         }
 
+        if (forceReset) {
+          updateSidecar((prev) => arrangeGroups(prev, finalPositions), true);
+        }
+        for (const g of collapsedGroups) delete finalPositions[groupKey(g)];
+        const queue = saveQueueRef.current;
+        if (queue && !forceReset) {
+          const baseline = queue.rememberLayout(sidecarRef.current, finalPositions);
+          if (baseline !== sidecarRef.current) publishSidecar(baseline);
+        }
         positionsRef.current = finalPositions;
         routesRef.current = nextRoutes;
         const { nextNodes, nextEdges } = buildRfElements(finalPositions, nextRoutes, {
@@ -2520,41 +3188,72 @@ export function PlanTopologyCanvas({
         setRfNodes((prev) => mergePlanNodesPreservingMeasured(prev, nextNodes));
         setRfEdges(nextEdges);
         if (fitAfter && !pendingFocusRef.current) {
-          const doFit = () => {
-            try {
-              rfRef.current?.fitView(getPlanFitViewOptions(150));
-            } catch {
-              // ignore
+          window.requestAnimationFrame(() => {
+            if (seq !== layoutSeqRef.current) return;
+            const fit = shouldFitCanvas({
+              explicit: forceReset,
+              hasViewport: !!sidecarRef.current.viewport,
+              hasMoved: viewportSet.current,
+            });
+            if (!fit) {
+              setViewInitialized(true);
+              return;
             }
-          };
-          window.requestAnimationFrame(doFit);
+            viewportSet.current = true;
+            void rfRef.current?.fitView(getPlanFitViewOptions(0)).then(
+              () => setViewInitialized(true),
+              () => setViewInitialized(true),
+            );
+          });
+        } else setViewInitialized(true);
+      } catch (error) {
+        if (seq === layoutSeqRef.current) {
+          setViewInitialized(true);
+          reportSaveError.current?.(error instanceof Error ? error.message : '画布布局失败');
         }
       } finally {
         if (seq === layoutSeqRef.current) setLayouting(false);
       }
     },
-    [buildOuterInputs, buildRfElements, setRfNodes],
+    [
+      buildOuterInputs,
+      buildRfElements,
+      setRfNodes,
+      publishSidecar,
+      collapsedGroups,
+      updateSidecar,
+      groups,
+      rects,
+    ],
   );
 
   const runElkLayoutRef = useRef(runElkLayout);
   runElkLayoutRef.current = runElkLayout;
 
+  // Flow nodes keep their callbacks between renders. Avoid retaining an earlier
+  // render's detail maps each time clearing selection and loading a group alternate.
+  const selectedSidecarRef = useRef(selectedSidecarIds);
+  useLayoutEffect(() => {
+    selectedSidecarRef.current = selectedSidecarIds;
+  }, [selectedSidecarIds]);
   const handleDeleteSelectedSidecar = useCallback(
     (idsOverride?: readonly string[]) => {
-      const targets = idsOverride ?? selectedSidecarIds;
+      const targets = idsOverride ?? selectedSidecarRef.current;
       if (targets.length === 0) return;
       updateSidecar((prev) => deleteSidecarItems(prev, targets), true);
       setSelectedSidecarIds((prev) => prev.filter((id) => !targets.includes(id)));
     },
-    [selectedSidecarIds, updateSidecar],
+    [updateSidecar],
   );
 
   useEffect(() => {
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
+      placeNode: (id, position, revealPrompt) =>
+        patchDisplay(id, { position, ...(revealPrompt ? { bodyExpanded: true } : {}) }),
       layout: () => {
         positionsRef.current = {};
-        onResetManualLayout();
+
         void runElkLayoutRef.current(true, true);
       },
       fitView: () => {
@@ -2576,41 +3275,11 @@ export function PlanTopologyCanvas({
           draft,
         });
         const createdMaterial = added.materials.find((m) => m.id === materialId);
-        if (!createdMaterial) {
+        if (!createdMaterial || !hasBody(createdMaterial)) {
           updateSidecar(() => added, true);
           return null;
         }
-        const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
-        const curPos = { ...positionsRef.current, ...manualPositions };
-        const existingObstacles: CanvasRect[] = [];
-        for (const n of visibleNodes) {
-          const pos = curPos[n.id];
-          if (!pos) continue;
-          const m = measuredById.get(n.id);
-          const ov = prevSidecar.workOverrides[n.id];
-          const sz = resolvePlanNodeRectSize(n, {
-            isCollapsed: Boolean(ov?.collapsed),
-            overrideWidth: ov?.width,
-            overrideHeight: ov?.height,
-            measuredWidth: m?.measured?.width,
-            measuredHeight: m?.measured?.height,
-          });
-          existingObstacles.push({
-            x: pos.x,
-            y: pos.y,
-            width: sz.width,
-            height: sz.height,
-          });
-        }
-        for (const mat of prevSidecar.materials) {
-          const m = measuredById.get(mat.id);
-          existingObstacles.push({
-            x: mat.x,
-            y: mat.y,
-            width: m?.measured?.width ?? mat.width,
-            height: m?.measured?.height ?? mat.height,
-          });
-        }
+        const existingObstacles = Array.from(projectionRects().values());
         const placed = findNonOverlapPositionForNewItem({
           id: materialId,
           desired: {
@@ -2633,6 +3302,7 @@ export function PlanTopologyCanvas({
         updateSidecar(() => nextSidecar, true);
         return finalMaterial;
       },
+      createGroup,
       undoBlackboard: handleUndoBlackboard,
       deleteSidecarByIds: (ids: readonly string[]) => handleDeleteSelectedSidecar(ids),
       createAnnotationAt: (clientPos) => {
@@ -2684,35 +3354,10 @@ export function PlanTopologyCanvas({
         return { x: pos.x, y: pos.y, width: sz.width, height: sz.height };
       },
       editMaterial,
-      getMaterialById: (materialId: string) => sidecarRef.current.materials.find((m) => m.id === materialId),
+      getMaterialById: (materialId: string) =>
+        sidecarRef.current.materials.flatMap((m) => hydrated(m) ?? []).find((m) => m.id === materialId),
       findFreePositionNear: (desired) => {
-        const prevSidecar = sidecarRef.current;
-        const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
-        const curPos = { ...positionsRef.current, ...manualPositions };
-        const existingObstacles: CanvasRect[] = [];
-        for (const n of visibleNodes) {
-          const pos = curPos[n.id];
-          if (!pos) continue;
-          const m = measuredById.get(n.id);
-          const ov = prevSidecar.workOverrides[n.id];
-          const sz = resolvePlanNodeRectSize(n, {
-            isCollapsed: Boolean(ov?.collapsed),
-            overrideWidth: ov?.width,
-            overrideHeight: ov?.height,
-            measuredWidth: m?.measured?.width,
-            measuredHeight: m?.measured?.height,
-          });
-          existingObstacles.push({ x: pos.x, y: pos.y, width: sz.width, height: sz.height });
-        }
-        for (const mat of prevSidecar.materials) {
-          const m = measuredById.get(mat.id);
-          existingObstacles.push({
-            x: mat.x,
-            y: mat.y,
-            width: m?.measured?.width ?? mat.width,
-            height: m?.measured?.height ?? mat.height,
-          });
-        }
+        const existingObstacles = Array.from(projectionRects().values());
         return findNonOverlapPositionForNewItem({
           id: '__qc_new__',
           desired,
@@ -2721,37 +3366,8 @@ export function PlanTopologyCanvas({
       },
       computeMaterialBatchRects: (count, sourceRefs, anchorNodeId, sidecarStateOverride) => {
         const prevSidecar = sidecarStateOverride ?? sidecarRef.current;
-        const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
-        const curPos = { ...positionsRef.current, ...manualPositions };
-        const rectById = new Map<string, CanvasRect>();
-        const existingObstacles: CanvasRect[] = [];
-        for (const n of visibleNodes) {
-          const pos = curPos[n.id];
-          if (!pos) continue;
-          const m = measuredById.get(n.id);
-          const ov = prevSidecar.workOverrides[n.id];
-          const sz = resolvePlanNodeRectSize(n, {
-            isCollapsed: Boolean(ov?.collapsed),
-            overrideWidth: ov?.width,
-            overrideHeight: ov?.height,
-            measuredWidth: m?.measured?.width,
-            measuredHeight: m?.measured?.height,
-          });
-          const rect = { x: pos.x, y: pos.y, width: sz.width, height: sz.height };
-          rectById.set(n.id, rect);
-          existingObstacles.push(rect);
-        }
-        for (const mat of prevSidecar.materials) {
-          const m = measuredById.get(mat.id);
-          const rect = {
-            x: mat.x,
-            y: mat.y,
-            width: m?.measured?.width ?? mat.width,
-            height: m?.measured?.height ?? mat.height,
-          };
-          rectById.set(mat.id, rect);
-          existingObstacles.push(rect);
-        }
+        const rectById = projectionRects(prevSidecar);
+        const existingObstacles = Array.from(rectById.values());
         const sourceRects: CanvasRect[] = [];
         for (const nid of sourceRefs.nodeIds) {
           const r = rectById.get(nid);
@@ -2775,15 +3391,17 @@ export function PlanTopologyCanvas({
       flushPendingSidecarSave: flushSidecar,
       reloadSidecarFromServer: reloadSidecar,
       getSidecarRevision: () => saveQueueRef.current?.revision ?? 0,
-      getMaterials: () => sidecarRef.current.materials,
+      getMaterials: () => sidecarRef.current.materials.flatMap((m) => hydrated(m) ?? []),
       clearSidecarSelection: () => setSelectedSidecarIds([]),
       sendSidecarToAssistant: (ids: readonly string[]) => {
         if (!onSendSelectionToAssistant || !sidecarClient || !planId) return;
         const idSet = new Set(ids);
         void (async () => {
-          const saved = await reloadSidecar({ requireSaved: true });
+          const saved = await reloadSidecar({ requireSaved: true, materialIds: ids });
           if (!saved) return;
-          const selectedMaterials = saved.state.materials.filter((m) => idSet.has(m.id));
+          const selectedMaterials = saved.state.materials
+            .filter((m) => idSet.has(m.id))
+            .flatMap((m) => hydrated(m) ?? []);
           const materialRefs = await prepareMaterialContext(
             sidecarClient,
             asPlanId(planId),
@@ -2804,10 +3422,13 @@ export function PlanTopologyCanvas({
     };
   }, [
     canvasActionsRef,
+    projectionRects,
     manualPositions,
-    onResetManualLayout,
+    patchDisplay,
+
     updateSidecar,
     handleUndoBlackboard,
+    createGroup,
     handleDeleteSelectedSidecar,
     onClearMultiSelection,
     onSelectNode,
@@ -2819,6 +3440,7 @@ export function PlanTopologyCanvas({
     editMaterial,
     flushSidecar,
     reloadSidecar,
+    hydrated,
   ]);
 
   useEffect(() => {
@@ -2828,6 +3450,33 @@ export function PlanTopologyCanvas({
   }, [buildRfElements, setRfNodes]);
 
   useEffect(() => {
+    if (!displayReady || !flowReady) return undefined;
+    if (!viewportSet.current && sidecarRef.current.viewport) {
+      viewportSet.current = true;
+      const viewport = sidecarRef.current.viewport;
+      // Desktop coordinates are persisted without the mobile zoom and tool strips.
+      const stage = document.querySelector('[data-testid="canvas-stage"] .react-flow');
+      let restored = viewport;
+      if (window.innerWidth <= 640 && stage) {
+        const bottom = stage.clientHeight - 120;
+        const groups =
+          sidecarRef.current.groups?.filter((g) => sidecarRef.current.groupOverrides?.[g.id]?.collapsed) ??
+          [];
+        const visible = groups.filter(
+          ({ anchor }) =>
+            anchor.x * viewport.zoom + viewport.x >= 0 &&
+            (anchor.x + groupSize.width) * viewport.zoom + viewport.x <= stage.clientWidth &&
+            anchor.y * viewport.zoom + viewport.y >= 0 &&
+            anchor.y * viewport.zoom + viewport.y < stage.clientHeight,
+        );
+        const last = Math.max(...visible.map(({ anchor }) => anchor.y));
+        if (Number.isFinite(last) && viewport.y + (last + 132) * viewport.zoom > bottom) {
+          const zoom = Math.max(0.18, Math.min(viewport.zoom, (bottom - 10) / (last + 132)));
+          restored = { ...viewport, zoom, y: Math.min(viewport.y, bottom - (last + 132) * zoom) };
+        }
+      }
+      void rfRef.current?.setViewport(restored).finally(() => setViewInitialized(true));
+    }
     if (topologyKey === lastTopoKeyRef.current) return undefined;
     const timer = window.setTimeout(() => {
       const initial = !lastTopoKeyRef.current;
@@ -2835,12 +3484,87 @@ export function PlanTopologyCanvas({
       void runElkLayoutRef.current(initial);
     }, 35);
     return () => window.clearTimeout(timer);
-  }, [topologyKey]);
+  }, [topologyKey, displayReady, flowReady]);
 
+  // React Flow measures restored cards asynchronously. Correct only a group
+  // that has just appeared or whose member dimensions have changed.
+  const measuredGroups = useRef(new Map<string, string>());
+  // Node data contains callbacks. Capturing the previous RF array in their render
+  // scope would retain every previous flow graph through those callbacks.
+  const measurementKey = rfNodes
+    .map((n) => [n.id, n.measured?.width, n.measured?.height, n.dragging].join(':'))
+    .join('|');
+
+  useEffect(() => {
+    if (!displayReady || !flowReady || layouting || topologyKey !== lastTopoKeyRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (!measurementKey) return;
+      const current = rfNodesRef.current;
+      if (current.some((n) => n.dragging)) return;
+      const visible = projectionRects();
+      const measured = new Map(current.map((n) => [n.id, n]));
+      for (const g of groups) {
+        if (sidecarRef.current.groupOverrides?.[g.id]?.collapsed) {
+          measuredGroups.current.delete(g.id);
+          continue;
+        }
+        const members = g.members.filter((m) => visibleIds.has(m.nodeId)).map((m) => measured.get(m.nodeId));
+        if (!members.length) continue;
+        if (members.some((n) => !n?.measured?.width || !n.measured.height)) continue;
+        const signature = JSON.stringify(
+          members.map((n) => [n?.id, n?.measured?.width, n?.measured?.height]),
+        );
+        if (measuredGroups.current.get(g.id) === signature) continue;
+        measuredGroups.current.set(g.id, signature);
+        setMeasuredBounds(visible);
+        const state = sidecarRef.current;
+        const corrected = correctExpandedGroup(state, g, visible);
+        if (corrected !== state) {
+          updateSidecar(() => corrected);
+          return;
+        }
+      }
+      const focus = pendingMember.current;
+      if (!focus) return;
+      const target = measured.get(focus);
+      const rect = visible.get(focus);
+      if (!target?.measured?.width || !target.measured.height || !rect) return;
+      const center = measuredCenter(rect);
+      pendingMember.current = null;
+      const mobile = window.innerWidth <= 640;
+      const paneHeight =
+        document.querySelector('[data-testid="canvas-stage"] .react-flow')?.clientHeight ??
+        window.innerHeight;
+      const zoom = mobile
+        ? Math.max(
+            0.18,
+            Math.min(1, (window.innerWidth - 100) / rect.width, (paneHeight - 150) / (2 * rect.height + 80)),
+          )
+        : 1;
+      void rfRef.current?.setCenter(center.x, center.y + (mobile ? 110 / zoom : 0), {
+        zoom,
+        duration: 200,
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    measurementKey,
+    groups,
+    displayReady,
+    flowReady,
+    layouting,
+    topologyKey,
+    updateSidecar,
+    projectionRects,
+    visibleIds,
+  ]);
   useEffect(() => {
     if (!focusTarget || focusTarget.seq <= lastFocusedSeqRef.current) return undefined;
     if (layouting || topologyKey !== lastTopoKeyRef.current) return undefined;
-    const targetNode = rfNodes.find((n) => n.id === focusTarget.rfNodeId);
+    if (!measurementKey) return;
+    const targetNode = rfNodesRef.current.find(
+      (n) => n.id === (collapsedByNode.get(focusTarget.rfNodeId) ?? focusTarget.rfNodeId),
+    );
     if (!targetNode) return undefined;
 
     lastFocusedSeqRef.current = focusTarget.seq;
@@ -2848,7 +3572,7 @@ export function PlanTopologyCanvas({
     const raf = window.requestAnimationFrame(() => {
       try {
         rfRef.current?.fitView({
-          nodes: [{ id: focusTarget.rfNodeId }],
+          nodes: [{ id: targetNode.id }],
           duration: 300,
           padding: 0.35,
           maxZoom: 1.15,
@@ -2858,7 +3582,7 @@ export function PlanTopologyCanvas({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusTarget, rfNodes, layouting, topologyKey]);
+  }, [focusTarget, measurementKey, layouting, topologyKey, collapsedByNode]);
 
   const handleNodesChange: OnNodesChange<Node<AnyPlanCanvasNodeData>> = useCallback(
     (changes) => {
@@ -2920,6 +3644,22 @@ export function PlanTopologyCanvas({
       draggedNode?: Node<AnyPlanCanvasNodeData>,
       draggedNodes?: Array<Node<AnyPlanCanvasNodeData>>,
     ) => {
+      if (draggedNode?.data.kindTag === 'group' && !draggedNode.data.collapsed) {
+        const { group } = draggedNode.data;
+        const initial = groupBounds(group, rects());
+        const dx = draggedNode.position.x - initial.x,
+          dy = draggedNode.position.y - initial.y;
+        const members = new Map(group.members.map((m) => [m.nodeId, m.offset]));
+        setRfNodes((prev) =>
+          prev.map((n) => {
+            const offset = members.get(n.id as PlanNodeId);
+            return offset
+              ? { ...n, position: { x: group.anchor.x + offset.x + dx, y: group.anchor.y + offset.y + dy } }
+              : n;
+          }),
+        );
+        return;
+      }
       const state = rfMultiDragRef.current;
       if (!state) return;
       const targets =
@@ -2934,7 +3674,7 @@ export function PlanTopologyCanvas({
       }
       setDraftAnnotations(nextDrafts);
     },
-    [],
+    [rects, setRfNodes],
   );
 
   const handleNodeDragStop = useCallback(
@@ -2947,6 +3687,16 @@ export function PlanTopologyCanvas({
         draggedNodes && draggedNodes.length > 0 ? draggedNodes : draggedNode ? [draggedNode] : [];
       const topLevelTargets = targets.filter((n) => !n.id.includes('::sub::'));
 
+      if (draggedNode?.data.kindTag === 'group') {
+        const { group, collapsed } = draggedNode.data;
+        const from = collapsed ? group.anchor : groupBounds(group, rects());
+        edit({
+          kind: 'move',
+          group,
+          delta: { x: draggedNode.position.x - from.x, y: draggedNode.position.y - from.y },
+        });
+        return;
+      }
       const annoUpdates = new Map<string, { x: number; y: number }>();
       const multiState = rfMultiDragRef.current;
       rfMultiDragRef.current = null;
@@ -2983,23 +3733,16 @@ export function PlanTopologyCanvas({
         }
       }
 
-      if (materialUpdates.size > 0 || annoUpdates.size > 0) {
+      if (materialUpdates.size > 0 || annoUpdates.size > 0 || hasPlanUpdates) {
         updateSidecar(
-          (sc) => ({
-            ...sc,
-            materials: sc.materials.map((m) => {
-              const next = materialUpdates.get(m.id);
-              return next ? { ...m, x: next.x, y: next.y } : m;
+          (sc) =>
+            applyCanvasDrag(sc, {
+              positions: planPosUpdates,
+              materials: materialUpdates,
+              annotations: annoUpdates,
             }),
-            annotations: (sc.annotations ?? []).map((a) => {
-              const next = annoUpdates.get(a.id);
-              return next ? { ...a, x: next.x, y: next.y } : a;
-            }),
-          }),
           true,
-          hasPlanUpdates && multiState
-            ? { manualPositions, nodePositions: multiState.initialPlanPos }
-            : undefined,
+          hasPlanUpdates && multiState ? { nodePositions: multiState.initialPlanPos } : undefined,
         );
       }
 
@@ -3008,13 +3751,9 @@ export function PlanTopologyCanvas({
           ...positionsRef.current,
           ...planPosUpdates,
         };
-        onManualPositionsChange({
-          ...manualPositions,
-          ...planPosUpdates,
-        });
       }
     },
-    [manualPositions, updateSidecar, onManualPositionsChange],
+    [updateSidecar, edit, rects],
   );
 
   const handleAnnoMultiDragStart = useCallback(() => {
@@ -3079,34 +3818,24 @@ export function PlanTopologyCanvas({
         annoUpdates.set(a.id, { x: a.x + dx, y: a.y + dy });
       }
       const hasPlanUpdates = Object.keys(state.initialPlanPos).length > 0;
-      if (matUpdates.size > 0 || annoUpdates.size > 0) {
-        updateSidecar(
-          (sc) => ({
-            ...sc,
-            materials: sc.materials.map((m) => {
-              const next = matUpdates.get(m.id);
-              return next ? { ...m, x: next.x, y: next.y } : m;
-            }),
-            annotations: (sc.annotations ?? []).map((a) => {
-              const next = annoUpdates.get(a.id);
-              return next ? { ...a, x: next.x, y: next.y } : a;
-            }),
-          }),
-          true,
-          hasPlanUpdates ? { manualPositions, nodePositions: state.initialPlanPos } : undefined,
-        );
-      }
-
       const planUpdates: Record<string, { x: number; y: number }> = {};
       for (const [id, pos] of Object.entries(state.initialPlanPos)) {
         planUpdates[id] = { x: pos.x + dx, y: pos.y + dy };
       }
+      if (matUpdates.size > 0 || annoUpdates.size > 0 || hasPlanUpdates) {
+        updateSidecar(
+          (sc) =>
+            applyCanvasDrag(sc, { positions: planUpdates, materials: matUpdates, annotations: annoUpdates }),
+          true,
+          hasPlanUpdates ? { nodePositions: state.initialPlanPos } : undefined,
+        );
+      }
+
       if (hasPlanUpdates) {
         positionsRef.current = { ...positionsRef.current, ...planUpdates };
-        onManualPositionsChange({ ...manualPositions, ...planUpdates });
       }
     },
-    [manualPositions, updateSidecar, onManualPositionsChange],
+    [updateSidecar],
   );
 
   const handleConnect = useCallback(
@@ -3193,7 +3922,15 @@ export function PlanTopologyCanvas({
   const waitingNodes = visibleNodes.filter(nodeLockWait);
   return (
     <div ref={stageRef} className="plan-rf-root" data-testid="canvas-stage">
-      {emptyGuide && loadedPlanId === planId && visibleNodes.length === 0 && !hasSidecarContent(sidecar) && (
+      {session?.error ? (
+        <button className="canvas-group-notice" type="button" onClick={session.retry}>
+          画布加载失败，重试
+        </button>
+      ) : session?.pending ? (
+        <output className="canvas-group-notice">正在加载画布…</output>
+      ) : null}
+      {groupNotice && <output className="canvas-group-notice">{groupNotice}</output>}
+      {emptyGuide && loadedPlanId === planId && filteredNodes.length === 0 && !hasSidecarContent(sidecar) && (
         <CanvasEmptyGuide actions={emptyGuide} />
       )}
       {onOpenNodeLocks && waitingNodes.length > 0 && (
@@ -3213,7 +3950,7 @@ export function PlanTopologyCanvas({
           disabled={layouting}
           onClick={() => {
             positionsRef.current = {};
-            onResetManualLayout();
+
             void runElkLayout(true, true);
           }}
         >
@@ -3332,6 +4069,7 @@ export function PlanTopologyCanvas({
           }
         }}
         className="plan-rf-stage"
+        style={{ visibility: viewInitialized ? 'visible' : 'hidden' }}
         data-cm-type="plan-pane"
         data-bb-tool={effectiveBbTool}
       >
@@ -3346,6 +4084,11 @@ export function PlanTopologyCanvas({
             className="plan-multiselect-floating-bar"
             data-testid="canvas-multiselect-bar"
           >
+            {selectedIds.length >= 2 && (
+              <button type="button" onClick={createGroup}>
+                折叠为组
+              </button>
+            )}
             <span className="mono">已选 {totalMultiSelectedCount} 项</span>
             {onDeriveFromSelection &&
               (multiSelectedIds.length > 0 ||
@@ -3357,9 +4100,9 @@ export function PlanTopologyCanvas({
                   onClick={(ev) => {
                     const selSet = new Set<string>(multiSelectedIds);
                     const selectedNodes = nodes.filter((n) => selSet.has(n.id));
-                    const selectedMaterials = sidecar.materials.filter((m) =>
-                      selectedSidecarIds.includes(m.id),
-                    );
+                    const selectedMaterials = sidecar.materials
+                      .flatMap((m) => hydrated(m) ?? [])
+                      .filter((m) => selectedSidecarIds.includes(m.id));
                     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
                     onDeriveFromSelection(
                       selectedNodes,
@@ -3442,8 +4185,7 @@ export function PlanTopologyCanvas({
                     rects.push({
                       x: mat.x,
                       y: mat.y,
-                      width: m?.measured?.width ?? mat.width,
-                      height: m?.measured?.height ?? mat.height,
+                      ...materialSize(mat, sidecarRef.current, m?.measured),
                     });
                     continue;
                   }
@@ -3483,7 +4225,7 @@ export function PlanTopologyCanvas({
           edgeTypes={PLAN_EDGE_TYPES}
           onInit={(inst) => {
             rfRef.current = inst;
-            window.setTimeout(() => void runElkLayoutRef.current(true), 60);
+            setFlowReady(true);
           }}
           onNodesChange={handleNodesChange}
           onConnect={handleConnect}
@@ -3493,6 +4235,8 @@ export function PlanTopologyCanvas({
           onNodeMouseLeave={() => setHoveredNodeId(null)}
           onSelectionChange={handleSelectionChange}
           onNodeClick={(ev, node) => {
+            if (ev.target instanceof Element && ev.target.closest('.bb-collapse-btn')) return;
+            if (node.data.kindTag === 'group') return;
             if (node.data.kindTag === 'bbMaterial') {
               const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
               if (!additive) {
@@ -3510,11 +4254,25 @@ export function PlanTopologyCanvas({
             }
           }}
           onNodeDoubleClick={(ev, node) => {
-            if ((ev.target as HTMLElement | null)?.closest('button, input, select, textarea, label')) {
+            if (
+              (ev.target as HTMLElement | null)?.closest(
+                'button:not(.bb-material-title-btn), input, select, textarea, label',
+              )
+            ) {
               return;
             }
+            if (node.data.kindTag === 'group') return;
             if (node.data.kindTag === 'bbMaterial') {
-              onMaterialOpen?.(node.data.material);
+              if (hasBody(node.data.material)) onMaterialOpen?.(node.data.material);
+              else {
+                patchMaterial(node.id, { collapsed: false });
+                void reloadSidecar({ materialIds: [node.id], requireSaved: true })
+                  .then((s) => {
+                    const row = s?.state.materials.find((m) => m.id === node.id);
+                    if (row && hasBody(row)) onMaterialOpen?.(row);
+                  })
+                  .catch(() => reportSaveError.current?.('素材已更新，请重试'));
+              }
               return;
             }
             onDoubleClickPlanNode?.(node.id as PlanNodeId);
@@ -3541,8 +4299,20 @@ export function PlanTopologyCanvas({
           nodesConnectable={isCanvasNodeDraggable(effectiveBbTool)}
           elementsSelectable={isCanvasNodeDraggable(effectiveBbTool)}
           zoomOnDoubleClick={false}
-          fitView
-          fitViewOptions={getPlanFitViewOptions()}
+          onMove={(_, viewport) => {
+            if (!viewInitialized) return;
+            viewportSet.current = true;
+            const last = sidecarRef.current.viewport;
+            if (last && last.x === viewport.x && last.y === viewport.y && last.zoom === viewport.zoom) return;
+            // Avoid rebuilding every node and edge on each pan/zoom frame.
+            const queue = saveQueueRef.current;
+            if (!queue) {
+              updateSidecar((prev) => ({ ...prev, viewport }));
+              return;
+            }
+            sidecarRef.current = { ...sidecarRef.current, viewport };
+            queue.move(viewport);
+          }}
           minZoom={0.18}
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}

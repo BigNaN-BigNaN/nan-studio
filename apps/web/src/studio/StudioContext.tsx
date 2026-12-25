@@ -667,7 +667,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     async (c: RemoteStudioClient, cid: PlanId | null, wid: WorkId | null) => {
       const planTask = (async () => {
         const seq = ++activePlanFetchSeqRef.current;
-        if (!cid) {
+        if (!cid || activeTaskRef.current?.kind === 'plan') {
           setActivePlan(null);
           return;
         }
@@ -678,7 +678,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
 
       const workTask = (async () => {
         const seq = ++activeWorkFetchSeqRef.current;
-        if (!wid) {
+        if (!wid || activeTaskRef.current?.kind === 'plan') {
           setActiveWork(null);
           return;
         }

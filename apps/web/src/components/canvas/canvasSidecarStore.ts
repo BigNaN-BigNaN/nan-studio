@@ -1,35 +1,42 @@
 import {
   type CanvasAnnotationRegion,
+  type CanvasDisplaySnapshot,
+  type CanvasDisplayWrite,
   type CanvasInkStroke,
+  type CanvasMaterialDisplay,
   type CanvasMaterialNode,
-  type CanvasWorkBoxOverride,
   type CommandResult,
   createEmptyCanvasSidecar,
   type ExtractedMaterialDraft,
   isCanvasAnnotationRegionValid,
   isCanvasMaterialNodeValid,
-  type PlanCanvasSidecarSnapshot,
+  normalizeCanvasDisplayState,
   type PlanCanvasSidecarState,
   type PlanId,
-  type PlanNode,
   resolveCanvasMaterialBody,
 } from '@nan-studio/protocol';
+import { memberPositions, mergeGroups } from './canvasGroups.js';
 
 const SIDECAR_PREFIX = 'nan-studio:canvas-sidecar:v1:';
 
 export interface PlanCanvasSidecarClient {
-  getPlanCanvasSidecar(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarState>>;
+  getPlanCanvasDisplaySnapshot?(id: PlanId): Promise<CommandResult<CanvasDisplaySnapshot>>;
+  savePlanCanvasDisplaySnapshot?(
+    id: PlanId,
+    write: CanvasDisplayWrite,
+  ): Promise<CommandResult<CanvasDisplaySnapshot>>;
+  getPlanCanvasSidecar(planId: PlanId): Promise<CommandResult<DisplaySidecar>>;
   savePlanCanvasSidecar(
     planId: PlanId,
-    state: PlanCanvasSidecarState,
+    state: DisplaySidecar,
     opts?: { readonly expectedRevision?: number },
-  ): Promise<CommandResult<PlanCanvasSidecarState>>;
-  getPlanCanvasSidecarSnapshot?(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarSnapshot>>;
+  ): Promise<CommandResult<DisplaySidecar>>;
+  getPlanCanvasSidecarSnapshot?(planId: PlanId): Promise<CommandResult<DisplaySnapshot>>;
   savePlanCanvasSidecarSnapshot?(
     planId: PlanId,
-    state: PlanCanvasSidecarState,
+    state: DisplaySidecar,
     opts?: { readonly expectedRevision?: number },
-  ): Promise<CommandResult<PlanCanvasSidecarSnapshot>>;
+  ): Promise<CommandResult<DisplaySnapshot>>;
 }
 
 interface RawSidecarRecord {
@@ -48,21 +55,52 @@ interface RawStrokeRecord {
   points?: unknown;
 }
 
-interface RawWorkOverrideRecord {
-  width?: unknown;
-  height?: unknown;
-  collapsed?: unknown;
+export type LocalMaterial = CanvasMaterialDisplay | CanvasMaterialNode;
+export type DisplaySidecar = Omit<PlanCanvasSidecarState, 'materials'> & {
+  readonly materials: readonly LocalMaterial[];
+};
+export type DisplaySnapshot = { readonly state: DisplaySidecar; readonly revision: number };
+export function hasBody(m: LocalMaterial): m is CanvasMaterialNode {
+  return 'snapshot' in m;
+}
+export function displayWrite(
+  state: DisplaySidecar,
+  revision: number,
+  base: DisplaySidecar,
+): CanvasDisplayWrite {
+  const ids = new Set(state.materials.map((m) => m.id));
+  const materials = state.materials.map((m: CanvasMaterialNode | CanvasMaterialDisplay) => {
+    if (!hasBody(m)) return m;
+    const { source, snapshot, ...display } = m;
+    return { ...display, kind: source.kind };
+  });
+  return {
+    revision,
+    state: { ...state, materials },
+    removeMaterialIds: base.materials.filter((m) => !ids.has(m.id)).map((m) => m.id),
+    upsertMaterials: state.materials.filter(
+      (m): m is CanvasMaterialNode =>
+        hasBody(m) &&
+        !base.materials.some((old) => old.id === m.id && hasBody(old) && old.snapshot === m.snapshot),
+    ),
+  };
 }
 
-function normalizeSidecarState(parsed: unknown): PlanCanvasSidecarState {
+function normalizeSidecarState(parsed: unknown): DisplaySidecar {
   if (!parsed || typeof parsed !== 'object') return createEmptyCanvasSidecar();
   const record = parsed as RawSidecarRecord;
   if (record.schemaVersion !== 1) return createEmptyCanvasSidecar();
 
-  const materials: CanvasMaterialNode[] = Array.isArray(record.materials)
+  const materials: LocalMaterial[] = Array.isArray(record.materials)
     ? record.materials.filter(
-        (item): item is CanvasMaterialNode =>
-          Boolean(item && typeof item === 'object') && isCanvasMaterialNodeValid(item as CanvasMaterialNode),
+        (item): item is LocalMaterial =>
+          Boolean(item && typeof item === 'object') &&
+          (isCanvasMaterialNodeValid(item as CanvasMaterialNode) ||
+            ('kind' in item &&
+              'id' in item &&
+              typeof item.id === 'string' &&
+              'title' in item &&
+              typeof item.title === 'string')),
       )
     : [];
 
@@ -86,26 +124,6 @@ function normalizeSidecarState(parsed: unknown): PlanCanvasSidecarState {
         .filter((st): st is CanvasInkStroke => st !== null)
     : [];
 
-  const workOverrides: Record<string, CanvasWorkBoxOverride> = {};
-  if (
-    record.workOverrides &&
-    typeof record.workOverrides === 'object' &&
-    !Array.isArray(record.workOverrides)
-  ) {
-    for (const [key, val] of Object.entries(record.workOverrides as Record<string, unknown>)) {
-      if (!val || typeof val !== 'object') continue;
-      const ov = val as RawWorkOverrideRecord;
-      const cleaned: CanvasWorkBoxOverride = {
-        ...(typeof ov.width === 'number' ? { width: ov.width } : {}),
-        ...(typeof ov.height === 'number' ? { height: ov.height } : {}),
-        ...(typeof ov.collapsed === 'boolean' ? { collapsed: ov.collapsed } : {}),
-      };
-      if (Object.keys(cleaned).length > 0) {
-        workOverrides[key] = cleaned;
-      }
-    }
-  }
-
   const annotations: CanvasAnnotationRegion[] = Array.isArray(record.annotations)
     ? record.annotations.filter(
         (item): item is CanvasAnnotationRegion =>
@@ -118,35 +136,47 @@ function normalizeSidecarState(parsed: unknown): PlanCanvasSidecarState {
     schemaVersion: 1,
     materials,
     strokes,
-    workOverrides,
+    ...normalizeCanvasDisplayState(record),
     annotations,
   };
 }
 
 /** Layout overrides must survive persistence but do not occupy the canvas on their own. */
-export function hasSidecarContent(state: PlanCanvasSidecarState): boolean {
+export function hasSidecarContent(state: DisplaySidecar): boolean {
   return Boolean(state.materials.length || state.strokes.length || state.annotations?.length);
 }
 
-function isSidecarEmpty(state: PlanCanvasSidecarState): boolean {
-  return !hasSidecarContent(state) && Object.keys(state.workOverrides).length === 0;
+function isSidecarEmpty(state: DisplaySidecar): boolean {
+  return (
+    state.materials.length === 0 &&
+    state.strokes.length === 0 &&
+    !state.viewport &&
+    !state.groups?.length &&
+    !Object.keys(state.groupOverrides ?? {}).length &&
+    !Object.keys(state.materialOverrides ?? {}).length &&
+    Object.keys(state.workOverrides).length === 0 &&
+    (state.annotations?.length ?? 0) === 0
+  );
 }
 
-export function loadCanvasSidecar(planId: string | null): PlanCanvasSidecarState {
+export function loadCanvasSidecar(planId: string | null): DisplaySidecar {
   if (!planId || typeof window === 'undefined') return createEmptyCanvasSidecar();
   try {
     const raw = window.localStorage.getItem(`${SIDECAR_PREFIX}${planId}`);
     if (!raw) return createEmptyCanvasSidecar();
-    return normalizeSidecarState(JSON.parse(raw) as Partial<PlanCanvasSidecarState> | null);
+    return normalizeSidecarState(JSON.parse(raw) as Partial<DisplaySidecar> | null);
   } catch {
     return createEmptyCanvasSidecar();
   }
 }
 
-export function saveCanvasSidecar(planId: string | null, sidecar: PlanCanvasSidecarState): void {
+export function saveCanvasSidecar(planId: string | null, sidecar: DisplaySidecar): void {
   if (!planId || typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(`${SIDECAR_PREFIX}${planId}`, JSON.stringify(sidecar));
+    const stored = sidecar.materials.some((m) => !hasBody(m))
+      ? displayWrite(sidecar, 0, sidecar).state
+      : sidecar;
+    window.localStorage.setItem(`${SIDECAR_PREFIX}${planId}`, JSON.stringify(stored));
   } catch {
     // ignore storage quota errors
   }
@@ -160,15 +190,37 @@ export async function loadPlanCanvasSidecarSnapshotFromServer(
   client: PlanCanvasSidecarClient,
   planId: string,
   opts?: { readonly strict?: boolean },
-): Promise<{ readonly state: PlanCanvasSidecarState; readonly revision: number }> {
+): Promise<{ readonly state: DisplaySidecar; readonly revision: number }> {
   const local = loadCanvasSidecar(planId);
   try {
+    if (client.getPlanCanvasDisplaySnapshot) {
+      const response = await client.getPlanCanvasDisplaySnapshot(planId as PlanId);
+      if (!response.ok) throw Error(response.error.message);
+      const { state, revision } = response.value;
+      if (
+        revision === 0 &&
+        isSidecarEmpty(state) &&
+        !isSidecarEmpty(local) &&
+        client.savePlanCanvasDisplaySnapshot &&
+        local.materials.every(hasBody)
+      ) {
+        const saved = await client.savePlanCanvasDisplaySnapshot(
+          planId as PlanId,
+          displayWrite(local, 0, createEmptyCanvasSidecar()),
+        );
+        if (saved.ok) return { state: local, revision: saved.value.revision };
+        throw Error(saved.error.message);
+      }
+      const remote = state;
+      if (!opts?.strict) saveCanvasSidecar(planId, remote);
+      return { state: remote, revision };
+    }
     if (client.getPlanCanvasSidecarSnapshot) {
       const snapRes = await client.getPlanCanvasSidecarSnapshot(planId as PlanId);
       if (!snapRes.ok) throw Error(snapRes.error.message);
       const remote = normalizeSidecarState(snapRes.value.state);
       if (opts?.strict) return { state: remote, revision: snapRes.value.revision };
-      if (isSidecarEmpty(remote) && !isSidecarEmpty(local)) {
+      if (snapRes.value.revision === 0 && isSidecarEmpty(remote) && !isSidecarEmpty(local)) {
         if (client.savePlanCanvasSidecarSnapshot) {
           const saved = await client.savePlanCanvasSidecarSnapshot(planId as PlanId, local, {
             expectedRevision: snapRes.value.revision,
@@ -203,7 +255,7 @@ export async function loadPlanCanvasSidecarSnapshotFromServer(
 export async function loadPlanCanvasSidecarFromServer(
   client: PlanCanvasSidecarClient,
   planId: string,
-): Promise<PlanCanvasSidecarState> {
+): Promise<DisplaySidecar> {
   const snap = await loadPlanCanvasSidecarSnapshotFromServer(client, planId);
   return snap.state;
 }
@@ -221,17 +273,68 @@ export function mergeSidecarStatesOnConflict({
   local,
   remote,
 }: {
-  readonly base: PlanCanvasSidecarState;
-  readonly local: PlanCanvasSidecarState;
-  readonly remote: PlanCanvasSidecarState;
-}): PlanCanvasSidecarState {
+  readonly base: DisplaySidecar;
+  readonly local: DisplaySidecar;
+  readonly remote: DisplaySidecar;
+}): DisplaySidecar {
+  const materials = mergeById(base.materials, local.materials, remote.materials, (before, next, latest) => {
+    const fields = mergeFields(before, next, latest);
+    const point = next.x === before.x && next.y === before.y ? latest : next;
+    if (hasBody(next) && !hasBody(before)) {
+      const { kind, ...geometry } = hasBody(latest) ? { ...latest, kind: latest.source.kind } : latest;
+      return {
+        ...next,
+        ...geometry,
+        title: next.title === before.title ? latest.title : next.title,
+        x: point.x,
+        y: point.y,
+      };
+    }
+    return { ...fields, x: point.x, y: point.y };
+  });
+  const materialOverrides = mergeOverrides(
+    base.materialOverrides,
+    local.materialOverrides,
+    remote.materialOverrides,
+  );
+  const remaining = new Set(materials.map((m) => m.id));
+  for (const id of Object.keys(materialOverrides)) if (!remaining.has(id)) delete materialOverrides[id];
+  const groups = mergeGroups(base, local, remote);
+  const groupOverrides = mergeOverrides(base.groupOverrides, local.groupOverrides, remote.groupOverrides);
+  const workOverrides = mergeOverrides(base.workOverrides, local.workOverrides, remote.workOverrides);
+  for (const g of [...(base.groups ?? []), ...(local.groups ?? [])])
+    if (!groups.some((n) => n.id === g.id)) delete groupOverrides[g.id];
+  for (const g of groups)
+    if (!groupOverrides[g.id]?.collapsed)
+      for (const [id, position] of Object.entries(memberPositions(g)))
+        workOverrides[id] = { ...workOverrides[id], position };
+  const viewport = equalValue(base.viewport, local.viewport) ? remote.viewport : local.viewport;
   return {
     schemaVersion: 1,
-    materials: mergeById(base.materials, local.materials, remote.materials),
+    materials,
+    materialOverrides,
     strokes: mergeById(base.strokes, local.strokes, remote.strokes),
     annotations: mergeById(base.annotations ?? [], local.annotations ?? [], remote.annotations ?? []),
-    workOverrides: mergeFields(base.workOverrides, local.workOverrides, remote.workOverrides),
+    ...(viewport ? { viewport } : {}),
+    workOverrides,
+    ...(groups.length || base.groups || local.groups || remote.groups ? { groups } : {}),
+    groupOverrides,
   };
+}
+
+function mergeOverrides<T extends object>(
+  base: Readonly<Record<string, T>> = {},
+  local: Readonly<Record<string, T>> = {},
+  remote: Readonly<Record<string, T>> = {},
+) {
+  const merged = { ...remote };
+  for (const id of new Set([...Object.keys(base), ...Object.keys(local)])) {
+    if (equalValue(base[id], local[id])) continue;
+    const value = mergeFields<object>(base[id] ?? {}, local[id] ?? {}, remote[id] ?? {});
+    if (Object.keys(value).length) merged[id] = value as T;
+    else delete merged[id];
+  }
+  return merged;
 }
 
 function equalValue(left: unknown, right: unknown) {
@@ -252,6 +355,7 @@ function mergeById<T extends { readonly id: string }>(
   base: readonly T[],
   local: readonly T[],
   remote: readonly T[],
+  mergeItem: (before: T, next: T, latest: T) => T = mergeFields,
 ): T[] {
   const before = new Map(base.map((item) => [item.id, item]));
   const changed = new Map(local.map((item) => [item.id, item]));
@@ -260,7 +364,7 @@ function mergeById<T extends { readonly id: string }>(
     const next = changed.get(id);
     const latest = merged.get(id);
     if (!next) merged.delete(id);
-    else if (latest) merged.set(id, mergeFields(original, next, latest));
+    else if (latest) merged.set(id, mergeItem(original, next, latest));
   }
   for (const [id, item] of changed) {
     if (!before.has(id) && !merged.has(id)) merged.set(id, item);
@@ -280,11 +384,26 @@ function isSidecarRevisionConflict(details: unknown) {
 export async function savePlanCanvasSidecarToServer(
   client: PlanCanvasSidecarClient,
   planId: string,
-  sidecar: PlanCanvasSidecarState,
-  opts?: { readonly expectedRevision?: number; readonly cache?: boolean },
+  sidecar: DisplaySidecar,
+  opts?: { readonly expectedRevision?: number; readonly cache?: boolean; readonly base?: DisplaySidecar },
 ): Promise<SavePlanCanvasSidecarResult> {
   if (opts?.cache !== false) saveCanvasSidecar(planId, sidecar);
   try {
+    if (client.savePlanCanvasDisplaySnapshot && opts?.expectedRevision !== undefined) {
+      const res = await client.savePlanCanvasDisplaySnapshot(
+        planId as PlanId,
+        displayWrite(sidecar, opts.expectedRevision, opts.base ?? loadCanvasSidecar(planId)),
+      );
+      if (res.ok) return { ok: true, revision: res.value.revision };
+      return {
+        ok: false,
+        conflict:
+          res.error.code === 'INVALID_STATE_TRANSITION' && isSidecarRevisionConflict(res.error.details),
+        message: res.error.message,
+      };
+    }
+    if (sidecar.materials.some((m) => !hasBody(m)))
+      return { ok: false, conflict: false, message: '当前服务不支持保存素材展示态' };
     if (client.savePlanCanvasSidecarSnapshot) {
       const res = await client.savePlanCanvasSidecarSnapshot(planId as PlanId, sidecar, opts);
       if (res.ok) return { ok: true, revision: res.value.revision };
@@ -315,7 +434,7 @@ export const MATERIAL_DEFAULT_WIDTH = 256;
 export const MATERIAL_DEFAULT_HEIGHT = 136;
 
 export function addMaterialInSidecar(
-  state: PlanCanvasSidecarState,
+  state: DisplaySidecar,
   input: {
     readonly id: string;
     readonly x: number;
@@ -324,7 +443,7 @@ export function addMaterialInSidecar(
     readonly width?: number;
     readonly height?: number;
   },
-): PlanCanvasSidecarState {
+): DisplaySidecar {
   const material: CanvasMaterialNode = {
     id: input.id,
     x: Math.round(input.x),
@@ -340,10 +459,10 @@ export function addMaterialInSidecar(
 }
 
 export function updateMaterialTitleInSidecar(
-  state: PlanCanvasSidecarState,
+  state: DisplaySidecar,
   materialId: string,
   title: string,
-): PlanCanvasSidecarState {
+): DisplaySidecar {
   const trimmed = title.trim();
   if (!trimmed) return state;
   return {
@@ -352,17 +471,14 @@ export function updateMaterialTitleInSidecar(
   };
 }
 
-export function addStrokeInSidecar(
-  state: PlanCanvasSidecarState,
-  stroke: CanvasInkStroke,
-): PlanCanvasSidecarState {
+export function addStrokeInSidecar(state: DisplaySidecar, stroke: CanvasInkStroke): DisplaySidecar {
   return { ...state, strokes: [...state.strokes, stroke] };
 }
 
 export function addAnnotationInSidecar(
-  state: PlanCanvasSidecarState,
+  state: DisplaySidecar,
   annotation: CanvasAnnotationRegion,
-): PlanCanvasSidecarState {
+): DisplaySidecar {
   return { ...state, annotations: [...(state.annotations ?? []), annotation] };
 }
 
@@ -376,10 +492,10 @@ export interface AnnotationPatch {
 }
 
 export function updateAnnotationInSidecar(
-  state: PlanCanvasSidecarState,
+  state: DisplaySidecar,
   annotationId: string,
   patch: AnnotationPatch,
-): PlanCanvasSidecarState {
+): DisplaySidecar {
   const list = state.annotations ?? [];
   let changed = false;
   const next = list.map((item) => {
@@ -405,10 +521,7 @@ export function updateAnnotationInSidecar(
   return changed ? { ...state, annotations: next } : state;
 }
 
-export function deleteSidecarItems(
-  state: PlanCanvasSidecarState,
-  ids: readonly string[],
-): PlanCanvasSidecarState {
+export function deleteSidecarItems(state: DisplaySidecar, ids: readonly string[]): DisplaySidecar {
   const idSet = new Set(ids);
   const materials = state.materials.filter((m) => !idSet.has(m.id));
   const strokes = state.strokes.filter((st) => !idSet.has(st.id));
@@ -488,7 +601,7 @@ export function formatMaterialSnapshotSummary(material: CanvasMaterialNode, maxC
 
 export function buildAssistantBriefFromSelection(input: {
   readonly selectedMaterials: readonly CanvasMaterialNode[];
-  readonly selectedNodes: readonly PlanNode[];
+  readonly selectedNodes: readonly import('./canvasDisplayTypes.js').CanvasNode[];
   readonly materialRefs?: ReadonlyMap<string, string>;
 }): string {
   const lines: string[] = ['请基于以下我在规划黑板上多选的内容，帮我拆解为待拍板的草稿预览分支：'];

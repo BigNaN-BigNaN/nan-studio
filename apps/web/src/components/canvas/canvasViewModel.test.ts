@@ -25,6 +25,7 @@ import {
   resolvePlanEdgeLinePattern,
   resolvePlanNodeRectSize,
   selectForegroundInMarquee,
+  shouldFitCanvas,
   shouldRenderPlanOutHandle,
 } from './canvasViewModel.js';
 
@@ -757,7 +758,44 @@ describe('multi-select annotation reconciliation & unified delete [PLAN-B06] [PL
   });
 });
 
-it('[PLAN-B24] distinguishes frozen projections and never fills missing history from a profile', () => {
+it('[PLAN-B24] collapsed bounds ignore stale measurements and preserve expanded overrides', () => {
+  for (const kind of [
+    'root',
+    'planner',
+    'work',
+    'run',
+    'branch_fork',
+    'branch_merge',
+    'lock_acquire',
+    'lock_release',
+    'join',
+    'wait',
+    'land',
+  ] as const) {
+    const sizes = { overrideWidth: 490, overrideHeight: 260, measuredWidth: 490, measuredHeight: 260 };
+    const compact = resolvePlanNodeRectSize({ kind }, { ...sizes, isCollapsed: true });
+    expect(compact.height).toBe(46);
+    expect(compact.width).toBeLessThanOrEqual(328);
+    expect(resolvePlanNodeRectSize({ kind }, sizes)).toEqual({ width: 490, height: 260 });
+  }
+});
+
+it('[PLAN-B23] fits once unless a restored viewport or a user gesture wins the layout race', () => {
+  let count = 0;
+  let hasMoved = false;
+  for (const _ of ['initial', 'content', 'topology']) {
+    if (shouldFitCanvas({ explicit: false, hasViewport: false, hasMoved })) {
+      count++;
+      hasMoved = true;
+    }
+  }
+  expect(count).toBe(1);
+  expect(shouldFitCanvas({ explicit: false, hasViewport: true, hasMoved: false })).toBe(false);
+  expect(shouldFitCanvas({ explicit: false, hasViewport: false, hasMoved: true })).toBe(false);
+  expect(shouldFitCanvas({ explicit: true, hasViewport: true, hasMoved: true })).toBe(true);
+});
+
+it('[PLAN-B29] distinguishes frozen projections and never fills missing history from a profile', () => {
   const config = {
     engine: 'codex',
     target: { kind: 'model', id: 'stored' },
@@ -778,7 +816,7 @@ it('[PLAN-B24] distinguishes frozen projections and never fills missing history 
   ).toBe('模型：—');
 });
 
-it('[PLAN-B24] renders an unmodified active profile for a pending task and isolates node previews by workspace', () => {
+it('[PLAN-B29] renders an unmodified active profile for a pending task and isolates node previews by workspace', () => {
   const ws = asWorkspaceId('here');
   const base = plannedModelRequest('developer', 'codex', { workspaceId: ws });
   const other = plannedModelRequest('developer', 'codex', { workspaceId: asWorkspaceId('other') });

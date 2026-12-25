@@ -1,12 +1,19 @@
 import {
   type AnyCommand,
+  asCanvasGroupId,
   asLeaseId,
+  asNodeId,
+  asPlanId,
   asPlanNodeId,
   asRunId,
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  CANVAS_MAX_ZOOM,
+  CANVAS_MIN_ZOOM,
   type CanvasAnnotationRegion,
+  type CanvasCardDisplayState,
+  type CanvasGroupDisplayState,
   type CanvasInkStroke,
   type CanvasMaterialSnapshot,
   type CanvasMaterialSource,
@@ -16,6 +23,7 @@ import {
   type DiffSummaryFile,
   type ExtractMaterialRequest,
   type FederatedCommand,
+  isCanvasDisplayKeyValid,
   isCanvasTurnEditedBodyValid,
   isPlanNodeSourceRefsValid,
   type PlanCanvasSidecarState,
@@ -659,18 +667,17 @@ export const canvasMaterialSnapshotSchema = z
     }
   });
 
-export const canvasMaterialNodeSchema = z
-  .object({
-    id: z.string().trim().min(1),
-    x: z.number().finite(),
-    y: z.number().finite(),
-    width: z.number().finite().nonnegative(),
-    height: z.number().finite().nonnegative(),
-    title: z.string().trim().min(1),
-    createdAtMs: z.number().finite().nonnegative(),
-    source: canvasMaterialSourceSchema,
-    snapshot: canvasMaterialSnapshotSchema,
-  })
+const materialShape = z.object({
+  id: z.string().trim().min(1),
+  x: z.number().finite(),
+  y: z.number().finite(),
+  width: z.number().finite().nonnegative(),
+  height: z.number().finite().nonnegative(),
+  title: z.string().trim().min(1),
+  createdAtMs: z.number().finite().nonnegative(),
+});
+export const canvasMaterialNodeSchema = materialShape
+  .extend({ source: canvasMaterialSourceSchema, snapshot: canvasMaterialSnapshotSchema })
   .readonly()
   .superRefine((node, ctx) => {
     if (node.source.kind !== node.snapshot.kind) {
@@ -830,20 +837,84 @@ export const canvasInkStrokeSchema = z
     return v;
   });
 
-export const canvasWorkBoxOverrideSchema = z
-  .object({
-    width: z.number().finite().nonnegative().optional(),
-    height: z.number().finite().nonnegative().optional(),
-    collapsed: z.boolean().optional(),
+const canvasPointSchema = z.object({ x: z.number().finite(), y: z.number().finite() });
+const canvasIdSchema = z.string().refine(isCanvasDisplayKeyValid);
+const canvasGroupsSchema = z
+  .array(
+    z.object({
+      id: canvasIdSchema,
+      name: z.string().trim().min(1),
+      anchor: canvasPointSchema,
+      members: z
+        .array(
+          z.object({
+            nodeId: canvasIdSchema,
+            offset: canvasPointSchema,
+          }),
+        )
+        .min(2),
+    }),
+  )
+  .refine((groups) => {
+    const ids = new Set<string>();
+    const owners = new Set<string>();
+    for (const group of groups) {
+      if (ids.has(group.id)) return false;
+      ids.add(group.id);
+      for (const member of group.members) {
+        if (owners.has(member.nodeId)) return false;
+        owners.add(member.nodeId);
+      }
+    }
+    return true;
+  }, '分组标识和成员归属必须唯一');
+
+const viewportSchema = canvasPointSchema.extend({
+  zoom: z.number().finite().min(CANVAS_MIN_ZOOM).max(CANVAS_MAX_ZOOM),
+});
+const groupDisplaySchema = z.object({ collapsed: z.boolean().optional() });
+const cardDisplaySchema = groupDisplaySchema.extend({ bodyExpanded: z.boolean().optional() });
+
+function groupDisplay(v: z.infer<typeof groupDisplaySchema>): CanvasGroupDisplayState {
+  return v.collapsed === undefined ? {} : { collapsed: v.collapsed };
+}
+
+function cardDisplay(v: z.infer<typeof cardDisplaySchema>): CanvasCardDisplayState {
+  return { ...groupDisplay(v), ...(v.bodyExpanded !== undefined ? { bodyExpanded: v.bodyExpanded } : {}) };
+}
+
+export const canvasWorkBoxOverrideSchema = cardDisplaySchema
+  .extend({
+    width: z.number().finite().positive().optional(),
+    height: z.number().finite().positive().optional(),
+    position: canvasPointSchema.optional(),
+    stagesOpen: z.boolean().optional(),
+    stageHistoryOpen: z.boolean().optional(),
   })
-  .readonly()
   .transform(
     (v): CanvasWorkBoxOverride => ({
+      ...cardDisplay(v),
       ...(v.width !== undefined ? { width: v.width } : {}),
       ...(v.height !== undefined ? { height: v.height } : {}),
-      ...(v.collapsed !== undefined ? { collapsed: v.collapsed } : {}),
+      ...(v.position !== undefined ? { position: v.position } : {}),
+      ...(v.stagesOpen !== undefined ? { stagesOpen: v.stagesOpen } : {}),
+      ...(v.stageHistoryOpen !== undefined ? { stageHistoryOpen: v.stageHistoryOpen } : {}),
     }),
   );
+
+// Check keys before record parsing can silently discard prototype keys.
+function displayMap<T extends z.ZodTypeAny>(entry: T) {
+  return z
+    .custom<Record<string, unknown>>(
+      (value) =>
+        !!value &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        Object.keys(value).every(isCanvasDisplayKeyValid),
+    )
+    .pipe(z.record(z.string(), entry))
+    .readonly();
+}
 
 export const canvasAnnotationRegionSchema = z
   .object({
@@ -868,14 +939,19 @@ export const canvasAnnotationRegionSchema = z
     }),
   );
 
-export const planCanvasSidecarStateSchema = z
-  .object({
-    schemaVersion: z.literal(1),
-    materials: z.array(canvasMaterialNodeSchema).readonly(),
-    strokes: z.array(canvasInkStrokeSchema).readonly(),
-    workOverrides: z.record(z.string().min(1), canvasWorkBoxOverrideSchema).readonly(),
-    annotations: z.array(canvasAnnotationRegionSchema).readonly().optional(),
-  })
+const sidecarShape = z.object({
+  schemaVersion: z.literal(1),
+
+  strokes: z.array(canvasInkStrokeSchema).readonly(),
+  workOverrides: displayMap(canvasWorkBoxOverrideSchema),
+  materialOverrides: displayMap(cardDisplaySchema.transform(cardDisplay)).optional(),
+  groups: canvasGroupsSchema.optional(),
+  groupOverrides: displayMap(groupDisplaySchema.transform(groupDisplay)).optional(),
+  viewport: viewportSchema.optional(),
+  annotations: z.array(canvasAnnotationRegionSchema).readonly().optional(),
+});
+const normalizeSidecar = sidecarShape
+  .extend({ materials: z.array(canvasMaterialNodeSchema).readonly() })
   .readonly()
   .transform(
     (v): PlanCanvasSidecarState => ({
@@ -883,10 +959,92 @@ export const planCanvasSidecarStateSchema = z
       materials: v.materials,
       strokes: v.strokes,
       workOverrides: v.workOverrides,
+      ...(v.materialOverrides !== undefined ? { materialOverrides: v.materialOverrides } : {}),
+      ...(v.groups !== undefined
+        ? {
+            groups: v.groups.map((group) => ({
+              ...group,
+              id: asCanvasGroupId(group.id),
+              members: group.members.map((member) => ({ ...member, nodeId: asPlanNodeId(member.nodeId) })),
+            })),
+          }
+        : {}),
+      ...(v.groupOverrides !== undefined ? { groupOverrides: v.groupOverrides } : {}),
+      ...(v.viewport !== undefined ? { viewport: v.viewport } : {}),
       ...(v.annotations !== undefined ? { annotations: v.annotations } : {}),
     }),
   );
 
+export const planCanvasSidecarStateSchema = normalizeSidecar;
+const queryId = z.string().min(1).max(512).refine(isCanvasDisplayKeyValid);
+const queryNode = queryId.transform(asPlanNodeId);
+export const canvasScopeSchema: z.ZodType<
+  import('@nan-studio/protocol').CanvasViewScope,
+  z.ZodTypeDef,
+  unknown
+> = z
+  .object({
+    showArchived: z.boolean(),
+    collapsedGroups: z.array(
+      z
+        .object({ groupId: queryId.transform(asCanvasGroupId), memberIds: z.array(queryNode).min(2) })
+        .strict(),
+    ),
+  })
+  .strict();
+const nodeTarget = { nodeId: queryNode, detailVersion: z.string().min(1).max(32) };
+export const canvasDetailQuerySchema: z.ZodType<
+  import('@nan-studio/protocol').CanvasDetailQuery,
+  z.ZodTypeDef,
+  unknown
+> = z
+  .object({
+    scope: canvasScopeSchema,
+    version: z
+      .object({
+        planId: queryId.transform(asPlanId),
+        planSeq: z.number().int().nonnegative(),
+        displayRevision: z.number().int().nonnegative(),
+      })
+      .strict(),
+    targets: z
+      .array(
+        z.union([
+          z.object({ kind: z.enum(['card', 'body', 'stages']), ...nodeTarget }).strict(),
+          z
+            .object({ kind: z.literal('history'), ...nodeTarget, stageId: queryId.transform(asNodeId) })
+            .strict(),
+          z.object({ kind: z.literal('material-body'), materialId: queryId }).strict(),
+        ]),
+      )
+      .min(1)
+      .max(64),
+  })
+  .strict();
+export const canvasDisplayWriteSchema = z
+  .object({
+    revision: z.number().int().nonnegative(),
+    removeMaterialIds: z.array(queryId),
+    upsertMaterials: z.array(canvasMaterialNodeSchema),
+    state: sidecarShape
+      .extend({
+        materials: z.array(
+          materialShape
+            .extend({ kind: z.enum(['text', 'files', 'image', 'turn', 'artifact', 'diff']) })
+            .strict(),
+        ),
+      })
+      .strict()
+      .transform(({ materials, ...display }, ctx) => {
+        const parsed = normalizeSidecar.safeParse({ ...display, materials: [] });
+        if (!parsed.success) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: '展示态无效' });
+          return z.NEVER;
+        }
+        return { ...parsed.data, materials };
+      }),
+  })
+  .strict();
 export const externalLockAcquireBodySchema = z
   .object({
     lockId: z.string().min(1),

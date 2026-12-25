@@ -20,6 +20,7 @@ import {
   MarkdownView,
   setMarkdownChecklistItem,
 } from '../conversation/MarkdownView.js';
+import type { CanvasNode } from './canvasDisplayTypes.js';
 import { formatMaterialDisplayTitle, getMaterialKindLabel } from './canvasSidecarStore.js';
 import { extractNodeArtifacts, extractNodeRunId } from './gateReviewModel.js';
 import {
@@ -34,7 +35,7 @@ import './material.css';
 type Mode = 'text' | 'image' | 'files' | 'turn' | 'latest' | 'diff' | 'detail';
 export interface MaterialAction {
   mode: Mode;
-  node?: PlanNode;
+  node?: CanvasNode;
   step?: string;
   material?: CanvasMaterialNode;
   files?: File[];
@@ -73,7 +74,7 @@ export function MaterialSourcesBar({
 }: {
   readonly material: CanvasMaterialNode | undefined;
   readonly allMaterials?: readonly CanvasMaterialNode[] | undefined;
-  readonly planNodes?: readonly PlanNode[] | undefined;
+  readonly planNodes?: readonly CanvasNode[] | undefined;
   readonly onLocate: (target: { readonly kind: 'node' | 'material'; readonly id: string }) => void;
 }) {
   const sourceRefs = material ? collectMaterialSourceRefs(material.source) : { nodeIds: [], materialIds: [] };
@@ -151,7 +152,7 @@ export function MaterialDialog({
   planId: PlanId;
   workspaceId: WorkspaceId | undefined;
   allMaterials?: readonly CanvasMaterialNode[];
-  planNodes?: readonly PlanNode[];
+  planNodes?: readonly CanvasNode[];
   onClose: () => void;
   onSave: (d: ExtractedMaterialDraft, width?: number) => void;
   onEditMaterial: (options: { edit?: MaterialBodyEdit; title?: string; width?: number }) => Promise<boolean>;

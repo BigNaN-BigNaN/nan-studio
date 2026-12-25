@@ -155,12 +155,21 @@ export function changeMaterialBody(
 export function materialSidecarChange(
   client: RemoteStudioClient,
   id: string,
-  options: { readonly edit?: MaterialBodyEdit; readonly title?: string; readonly width?: number },
+  options: {
+    readonly original?: CanvasMaterialNode | undefined;
+    readonly edit?: MaterialBodyEdit;
+    readonly title?: string;
+    readonly width?: number;
+  },
 ): SidecarChange {
   const { edit, title, width } = options;
   const find = (state: Parameters<SidecarChange['project']>[0]) => {
     const material = state.materials.find((item) => item.id === id);
     if (!material) throw Error('素材已移除');
+    if (!('snapshot' in material)) {
+      if (!options.original || options.original.id !== id) throw Error('请先展开素材');
+      return { ...options.original, ...material };
+    }
     return material;
   };
   const checklistText = (material: CanvasMaterialNode) => {

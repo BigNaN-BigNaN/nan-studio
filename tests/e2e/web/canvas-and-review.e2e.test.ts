@@ -1526,7 +1526,7 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
     if (!put.ok) throw new Error(put.error.message);
   };
   try {
-    // [PLAN-B23][PLAN-C01] A global plan does not require a worker catalog for ordinary conversations.
+    // [PLAN-B28][PLAN-C01] A global plan does not require a worker catalog for ordinary conversations.
     const unbound = asPlanId('global-conversation');
     const created = await client.dispatch({
       type: 'plan.create',
@@ -2221,7 +2221,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
     await page.getByTestId(`sidebar-task-plan-${planId}`).waitFor({ state: 'visible', timeout: 10_000 });
     await page.getByTestId(`sidebar-task-plan-${planId}`).click();
-    // [PLAN-P01][PLAN-P10][PLAN-B23][PLAN-A01]
+    // [PLAN-P01][PLAN-P10][PLAN-B28][PLAN-A01]
     const guide = page.getByTestId('canvas-empty-guide');
     await guide.waitFor({ state: 'visible', timeout: 10_000 });
     expect(await page.locator('[data-kind="root"]').count()).toBe(0);
@@ -2269,7 +2269,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     // Confirm no missing-workspace error banner
     expect(await page.getByText('找不到画布所属工作区').count()).toBe(0);
 
-    // [PLAN-B23] Confirm a dropped file and restore the guide when the last card is removed.
+    // [PLAN-B28] Confirm a dropped file and restore the guide when the last card is removed.
     const files = await page.evaluateHandle(() => {
       const data = new DataTransfer();
       data.items.add(new File(['notes'], 'start.txt', { type: 'text/plain' }));
@@ -2388,7 +2388,7 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
       edges: [],
       timeline: [{ kind: 'note', by: 'human', text: '历史讨论记录', at: 1, anchorNodeId: legacyId }],
     };
-    // [PLAN-B23] Superseded-only history remains discoverable from the blank pane.
+    // [PLAN-B28] Superseded-only history remains discoverable from the blank pane.
     const old = { ...legacy, nodes: [{ ...legacy.nodes[0], kind: 'run', status: 'superseded' }] };
     const pattern = `**/api/plans/${planId}`;
     await page.route(pattern, (route) => route.fulfill({ json: { state: old } }));

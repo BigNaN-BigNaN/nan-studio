@@ -36,6 +36,14 @@ import type { Result } from './kernel/result.js';
 import { assertNever } from './kernel/result.js';
 import type { StreamFrame } from './kernel/stream.js';
 import type {
+  CanvasDetailQuery,
+  CanvasDetailResult,
+  CanvasDisplaySnapshot,
+  CanvasDisplayWrite,
+  CanvasViewScope,
+  PlanCanvasSummary,
+} from './plan/canvas-query.js';
+import type {
   ExtractedMaterialDraft,
   ExtractMaterialRequest,
   PlanCanvasSidecarState,
@@ -277,6 +285,16 @@ export interface StudioClient {
   getPlan?(planId: PlanId): Promise<CommandResult<PlanState>>;
   listPlans?(): Promise<CommandResult<readonly PlanSummary[]>>;
   deletePlan?(planId: PlanId): Promise<CommandResult<void>>;
+  getPlanCanvasDisplaySnapshot?(planId: PlanId): Promise<CommandResult<CanvasDisplaySnapshot>>;
+  savePlanCanvasDisplaySnapshot?(
+    planId: PlanId,
+    write: CanvasDisplayWrite,
+  ): Promise<CommandResult<CanvasDisplaySnapshot>>;
+  queryPlanCanvasSummary?(planId: PlanId, scope: CanvasViewScope): Promise<CommandResult<PlanCanvasSummary>>;
+  queryPlanCanvasDetails?(
+    planId: PlanId,
+    query: CanvasDetailQuery,
+  ): Promise<CommandResult<readonly CanvasDetailResult[]>>;
   getPlanCanvasSidecar?(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarState>>;
   savePlanCanvasSidecar?(
     planId: PlanId,

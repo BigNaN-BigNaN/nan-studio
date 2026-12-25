@@ -15,6 +15,7 @@ import {
   type WorkspaceConfig,
   type WorkspaceId,
 } from '@nan-studio/protocol';
+import type { CanvasPlan } from '../components/canvas/canvasDisplayTypes.js';
 
 export type SidebarGroupBy = 'status' | 'workspace';
 
@@ -177,7 +178,7 @@ function compareWorkspaceGroupTasks(a: UnifiedTaskItem, b: UnifiedTaskItem): num
   return compareUnifiedTasks(a, b);
 }
 
-export function buildPlanRunIdSet(activePlan: PlanState | null | undefined): ReadonlySet<string> {
+export function buildPlanRunIdSet(activePlan: CanvasPlan | null | undefined): ReadonlySet<string> {
   const set = new Set<string>();
   if (!activePlan) return set;
   for (const node of activePlan.nodes) {
@@ -188,7 +189,7 @@ export function buildPlanRunIdSet(activePlan: PlanState | null | undefined): Rea
   return set;
 }
 
-export function buildPlanWorkLinkMap(activePlan: PlanState | null | undefined): ReadonlyMap<string, string> {
+export function buildPlanWorkLinkMap(activePlan: CanvasPlan | null | undefined): ReadonlyMap<string, string> {
   const map = new Map<string, string>();
   if (!activePlan) return map;
   for (const wid of activePlan.workIds) {

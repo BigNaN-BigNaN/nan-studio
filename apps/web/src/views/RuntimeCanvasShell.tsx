@@ -12,8 +12,6 @@ import type {
   MaterialBatchId,
   MaterialDraftId,
   NodeId,
-  PlanCanvasSidecarSnapshot,
-  PlanCanvasSidecarState,
   PlanNode,
   PlanNodeExecutionMode,
   PlanNodeId,
@@ -47,6 +45,7 @@ import {
 } from '../components/canvas/CanvasQuickCreatePopover.js';
 import { CreatePlanModal } from '../components/canvas/CreatePlanModal.js';
 import { ANNOTATION_PALETTE } from '../components/canvas/canvasAnnotationModel.js';
+import type { CanvasNode } from '../components/canvas/canvasDisplayTypes.js';
 import {
   buildDerivedNodeContextPrompt,
   buildSelectableBranchOptions,
@@ -55,7 +54,11 @@ import {
   combineContextAndPrompt,
   resolveQuickCreateBranchDefaults,
 } from '../components/canvas/canvasQuickCreateModel.js';
-import type { AnnotationPatch } from '../components/canvas/canvasSidecarStore.js';
+import type {
+  AnnotationPatch,
+  DisplaySnapshot as PlanCanvasSidecarSnapshot,
+  DisplaySidecar as PlanCanvasSidecarState,
+} from '../components/canvas/canvasSidecarStore.js';
 import {
   buildJoinCardPresentation,
   estimatePlanNodeDefaultSize,
@@ -71,6 +74,7 @@ import {
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
+import { useCanvasView } from '../components/canvas/useCanvasView.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../components/common/attachmentKeys.js';
 import { BlobImage } from '../components/common/BlobImage.js';
@@ -119,7 +123,7 @@ interface QuickCreateState {
   readonly sourceNodeId?: PlanNodeId;
   readonly flowPos?: { readonly x: number; readonly y: number };
   readonly centered?: boolean;
-  readonly selectedNodes?: readonly PlanNode[];
+  readonly selectedNodes?: readonly CanvasNode[];
   readonly selectedMaterials?: readonly CanvasMaterialNode[];
   readonly contextSummaryLabel?: string;
   readonly contextPreviewText?: string;
@@ -135,27 +139,6 @@ interface CanvasOpError {
 interface ManualPos {
   readonly x: number;
   readonly y: number;
-}
-
-function loadManualPositions(planId: string | null): Record<string, ManualPos> {
-  if (!planId || typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(`nan-studio:canvas-pos:${planId}`);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, ManualPos>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveManualPositions(planId: string | null, pos: Record<string, ManualPos>): void {
-  if (!planId || typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(`nan-studio:canvas-pos:${planId}`, JSON.stringify(pos));
-  } catch {
-    // ignore storage quota errors
-  }
 }
 
 function JoinDependencyDetailsView(props: {
@@ -278,7 +261,6 @@ export function RuntimeCanvasShell() {
     activePlanId,
     activeWorkId,
     activeLeaseId,
-    activePlan,
     activeWork,
     pendingLockFocus,
     consumeLockFocus,
@@ -292,23 +274,7 @@ export function RuntimeCanvasShell() {
     refresh,
   } = useStudio();
   const [materialAction, setMaterialAction] = useState<MaterialAction | null>(null);
-  useEffect(() => {
-    if (!activePlan || materialAction) return;
-    function paste(e: ClipboardEvent) {
-      if (
-        (e.target as Element)?.closest?.('textarea,input,[contenteditable],dialog,.modal-backdrop') ||
-        document.querySelector('.modal-backdrop,dialog[open]')
-      )
-        return;
-      const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
-      if (files.length) {
-        e.preventDefault();
-        setMaterialAction({ mode: 'image', files });
-      }
-    }
-    document.addEventListener('paste', paste);
-    return () => document.removeEventListener('paste', paste);
-  }, [activePlan, materialAction]);
+
   const [engineeringStatusOpen, setEngineeringStatusOpen] = useState(false);
 
   const [selectedPlanNodeId, setSelectedPlanNodeId] = useState<string | null>(null);
@@ -391,7 +357,41 @@ export function RuntimeCanvasShell() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [multiSelectedIds, setMultiSelectedIds] = useState<readonly PlanNodeId[]>([]);
   const [showArchived, setShowArchived] = useState(false);
-  const [manualPositions, setManualPositions] = useState<Record<string, ManualPos>>({});
+  const canvas = useCanvasView(
+    client,
+    activePlanId,
+    showArchived,
+    plans.find((p) => p.id === activePlanId),
+    Boolean(
+      planModal ||
+        assistant.kind !== 'closed' ||
+        planFlowModalState.kind === 'open' ||
+        convModalState.open ||
+        quickCreate.open ||
+        engineeringStatusOpen,
+    ),
+    locks,
+  );
+  const activePlan = canvas.plan;
+  const materialRegions = canvas.session?.regions;
+  useEffect(() => {
+    if (!activePlan || materialAction) return;
+    function paste(e: ClipboardEvent) {
+      if (
+        (e.target as Element)?.closest?.('textarea,input,[contenteditable],dialog,.modal-backdrop') ||
+        document.querySelector('.modal-backdrop,dialog[open]')
+      )
+        return;
+      const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
+      if (files.length) {
+        e.preventDefault();
+        setMaterialAction({ mode: 'image', files });
+      }
+    }
+    document.addEventListener('paste', paste);
+    return () => document.removeEventListener('paste', paste);
+  }, [activePlan, materialAction]);
+
   const [workStatesById, setWorkStatesById] = useState<Record<string, WorkState>>({});
   const [workLoadErrorsById, setWorkLoadErrorsById] = useState<Record<string, string | undefined>>({});
   const [focusTarget, setFocusTarget] = useState<{
@@ -402,12 +402,14 @@ export function RuntimeCanvasShell() {
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasActionsRef = useRef<{
+    readonly placeNode: (id: string, position: ManualPos, revealPrompt?: boolean) => void;
     readonly layout: () => void;
     readonly fitView: () => void;
     readonly addExtractedMaterial?: (
       draft: ExtractedMaterialDraft,
       anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
     ) => CanvasMaterialNode | null;
+    readonly createGroup?: () => void;
     readonly undoBlackboard?: () => void;
     readonly deleteSidecarByIds?: (ids: readonly string[]) => void;
     readonly sendSidecarToAssistant?: (ids: readonly string[]) => void;
@@ -445,6 +447,7 @@ export function RuntimeCanvasShell() {
     readonly reloadSidecarFromServer?: (opts?: {
       readonly clearUndo?: boolean;
       readonly requireSaved?: boolean;
+      readonly materialIds?: readonly string[];
     }) => Promise<PlanCanvasSidecarSnapshot | null>;
     readonly getSidecarRevision?: () => number;
     readonly getMaterials?: () => readonly CanvasMaterialNode[];
@@ -469,8 +472,10 @@ export function RuntimeCanvasShell() {
     setMultiSelectedIds([]);
   }, [activePlanId, activeWorkId]);
 
+  const drawerPlanId = useRef(activePlanId);
   useEffect(() => {
-    setManualPositions(loadManualPositions(activePlanId));
+    if (drawerPlanId.current === activePlanId) return;
+    drawerPlanId.current = activePlanId;
     setAssistant({ kind: 'closed' });
     setQuickCreate({ open: false, mode: 'tab', anchorClient: { x: 0, y: 0 } });
     setMaterialAction(null);
@@ -491,35 +496,22 @@ export function RuntimeCanvasShell() {
   }, [activePlan, pendingAssistantPlanId, consumePendingAssistantPlanId]);
 
   useEffect(() => {
-    if (!activePlanId) return;
-    return client.subscribe(makeStreamId('plan', activePlanId), { afterSeq: 0 }, () => {
-      void refresh();
-    });
-  }, [client, activePlanId, refresh]);
-
-  useEffect(() => {
     if (!activeWorkId) return;
     return client.subscribe(makeStreamId('work', activeWorkId), { afterSeq: 0 }, () => {
       void refresh();
     });
   }, [client, activeWorkId, refresh]);
 
-  // Keep live WorkState records for all child works inside the active Plan so subflows render in-place
-  const planChildWorkIdsKey = useMemo(() => {
-    if (!activePlan) return '';
-    const ids = new Set<string>(activePlan.workIds);
-    for (const n of activePlan.nodes) {
-      if (n.kind === 'work' && n.workId) ids.add(n.workId);
-      if (n.kind === 'join' && n.integrateWorkId) ids.add(n.integrateWorkId);
-    }
-    return [...ids].join(',');
-  }, [activePlan]);
-
+  const planChildWorkIdsKey = convModalState.open
+    ? (convModalState.workId ?? '')
+    : planFlowModalState.kind === 'open'
+      ? (canvas.session?.summary.cards.find((n) => n.id === planFlowModalState.planNodeId)?.workId ?? '')
+      : '';
   useEffect(() => {
+    setWorkStatesById({});
+    setWorkLoadErrorsById({});
     const workIds = planChildWorkIdsKey ? planChildWorkIdsKey.split(',') : [];
     if (workIds.length === 0) {
-      setWorkStatesById({});
-      setWorkLoadErrorsById({});
       return;
     }
     let cancelled = false;
@@ -764,15 +756,14 @@ export function RuntimeCanvasShell() {
     pendingAutoSelectRef.current = null;
     setSelectedPlanNodeId(created.id);
     if (pending.desiredPos) {
-      const nextManual = {
-        ...manualPositions,
-        [created.id]: {
+      canvasActionsRef.current?.placeNode(
+        created.id,
+        {
           x: Math.round(pending.desiredPos.x),
           y: Math.round(pending.desiredPos.y),
         },
-      };
-      setManualPositions(nextManual);
-      saveManualPositions(activePlan.id, nextManual);
+        created.kind === 'planner',
+      );
     }
     if (pending.openPlannerDrawer && created.kind === 'planner') {
       setAssistant({ kind: 'node', id: created.id });
@@ -780,7 +771,7 @@ export function RuntimeCanvasShell() {
     if (pending.nextModal) {
       setPlanModal(pending.nextModal);
     }
-  }, [activePlan, manualPositions]);
+  }, [activePlan]);
 
   const runPlanCommand = useCallback(
     async (
@@ -817,7 +808,7 @@ export function RuntimeCanvasShell() {
   activePlanRef.current = activePlan;
 
   const handleDeleteSelectedPlanNodes = useCallback(
-    async (selectedNodes: readonly PlanNode[]) => {
+    async (selectedNodes: readonly CanvasNode[]) => {
       const plan = activePlanRef.current;
       if (!plan) return;
       const { joinNodes, branchNodes } = partitionPlanNodesForDelete(selectedNodes);
@@ -879,14 +870,12 @@ export function RuntimeCanvasShell() {
   }, [planFlowModalState.kind, planFlowModalNode]);
 
   const selectedPlanNode = useMemo(() => {
-    if (!activePlan || !selectedPlanNodeId) return null;
-    return activePlan.nodes.find((n) => n.id === selectedPlanNodeId) ?? null;
-  }, [activePlan, selectedPlanNodeId]);
+    return canvas.full?.nodes.find((n) => n.id === selectedPlanNodeId) ?? null;
+  }, [canvas.full, selectedPlanNodeId]);
 
   const plannerDrawerNode = useMemo(() => {
-    if (!activePlan || !plannerDrawerNodeId) return null;
-    return activePlan.nodes.find((n) => n.id === plannerDrawerNodeId) ?? null;
-  }, [activePlan, plannerDrawerNodeId]);
+    return canvas.full?.nodes.find((n) => n.id === plannerDrawerNodeId) ?? null;
+  }, [canvas.full, plannerDrawerNodeId]);
 
   const closePanels = useCallback(() => {
     setAssistant({ kind: 'closed' });
@@ -933,7 +922,9 @@ export function RuntimeCanvasShell() {
   const draftNodes = useMemo(() => (activePlan ? activePlan.nodes.filter((n) => n.draft) : []), [activePlan]);
   const waitingNodesCount = useMemo(
     () =>
-      activePlan ? activePlan.nodes.filter((n) => n.kind === 'wait' && n.waitArm.status !== 'fed').length : 0,
+      activePlan
+        ? activePlan.nodes.filter((n) => n.kind === 'wait' && n.waitArm?.status !== 'fed').length
+        : 0,
     [activePlan],
   );
 
@@ -1353,10 +1344,24 @@ export function RuntimeCanvasShell() {
   );
 
   const handleOpenSubGateModal = useCallback(
-    (planNodeId: PlanNodeId, workId: WorkId, nodeId: string) => {
-      openWorkNodeModal(planNodeId, workId, nodeId, 'conversation');
+    async (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) => {
+      if (nodeId) {
+        openWorkNodeModal(planNodeId, workId, nodeId, 'conversation');
+        return;
+      }
+      const result = await client.getWork(workId);
+      if (activePlanRef.current?.id !== activePlanId) return;
+      if (!result.ok) {
+        setCanvasOpError({ message: result.error.message });
+        return;
+      }
+      const gate = collectPendingGates(activePlanRef.current?.nodes ?? [], { [workId]: result.value }).find(
+        (g) => g.planNodeId === planNodeId,
+      );
+      if (gate) openWorkNodeModal(planNodeId, workId, gate.nodeId, 'conversation');
+      else setCanvasOpError({ message: '该节点暂无待审批门禁' });
     },
-    [openWorkNodeModal],
+    [openWorkNodeModal, client, activePlanId],
   );
 
   const handleApproveSubGate = useCallback(
@@ -1379,9 +1384,16 @@ export function RuntimeCanvasShell() {
       const targetNode = activePlan.nodes.find((n) => n.id === toId);
       if (!targetNode) return;
       if (targetNode.kind === 'join') {
-        const nextDeps = targetNode.dependsOn.includes(fromId)
-          ? targetNode.dependsOn
-          : [...targetNode.dependsOn, fromId];
+        const result = await client.getPlan(activePlan.id);
+        if (!result.ok) {
+          setCanvasOpError({ message: result.error.message });
+          return;
+        }
+        const target = result.value.nodes.find((n) => n.id === toId);
+        if (target?.kind !== 'join') return;
+        const nextDeps = target.dependsOn?.includes(fromId)
+          ? target.dependsOn
+          : [...target.dependsOn, fromId];
         await runPlanCommand({
           type: 'plan.join_patch',
           planId: activePlan.id,
@@ -1404,7 +1416,7 @@ export function RuntimeCanvasShell() {
         });
       }
     },
-    [activePlan, runPlanCommand],
+    [activePlan, runPlanCommand, client],
   );
 
   const openQuickCreateTab = useCallback(
@@ -1473,7 +1485,7 @@ export function RuntimeCanvasShell() {
 
   const openQuickCreateMultiselect = useCallback(
     (
-      selectedNodes: readonly PlanNode[],
+      selectedNodes: readonly CanvasNode[],
       selectedMaterials: readonly CanvasMaterialNode[],
       anchorClient: { readonly x: number; readonly y: number },
     ) => {
@@ -1575,6 +1587,7 @@ export function RuntimeCanvasShell() {
       }),
     [
       quickCreateWorkspaceBranches,
+
       quickCreateBranchDefaults.canvasActiveBranches,
       quickCreateBranchDefaults.forkBaseBranch,
       quickCreateBranchDefaults.mergeTargetBranch,
@@ -1597,12 +1610,20 @@ export function RuntimeCanvasShell() {
       if (resolveAtDispatch) context = '';
       if (srcMaterials.length) {
         try {
-          const saved = await canvasActionsRef.current?.reloadSidecarFromServer?.({ requireSaved: true });
+          const saved = await canvasActionsRef.current?.reloadSidecarFromServer?.({
+            requireSaved: true,
+            materialIds: srcMaterials.map((m) => m.id),
+          });
           if (!saved) throw Error('画布保存失败，请重试');
           const latest = new Map(saved.state.materials.map((material) => [material.id, material]));
           srcMaterials = srcMaterials.map(({ id }) => {
             const material = latest.get(id);
             if (!material) throw Error('所选素材已移除');
+            if (!('snapshot' in material)) {
+              const value = materialRegions?.get(material.id)?.values.get('material-body');
+              if (value?.kind !== 'material-body') throw Error('请展开所选素材，等待加载完成');
+              return { ...value.material, ...material };
+            }
             return material;
           });
           const materialRefs = await prepareMaterialContext(client, activePlan.id, srcMaterials);
@@ -1642,8 +1663,7 @@ export function RuntimeCanvasShell() {
                   y: Math.round(rect.y + (rect.height - estSize.height) / 2),
                 };
               }
-              const base = manualPositions[quickCreate.sourceNodeId];
-              return base ? { x: base.x + 340, y: base.y } : null;
+              return null;
             })()
           : null;
       const desiredPos =
@@ -1813,6 +1833,7 @@ export function RuntimeCanvasShell() {
       }
     },
     [
+      materialRegions?.get,
       activePlan,
       defaultMountWorkspace?.worktree?.defaultBaseBranch,
       conversationWorkspaceId,
@@ -1821,7 +1842,6 @@ export function RuntimeCanvasShell() {
       quickCreate,
       quickCreateBranchDefaults.canvasActiveBranches,
       forkSources,
-      manualPositions,
       runPlanCommand,
     ],
   );
@@ -1939,10 +1959,10 @@ export function RuntimeCanvasShell() {
         setMultiSelectedIds([]);
         return;
       }
-      if ((ev.key === 'Delete' || ev.key === 'Backspace') && activePlan && selectedPlanNode) {
-        if (!selectedPlanNode.draft || selectedPlanNode.kind === 'root') return;
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && activePlan && selectedPlanNodeId) {
+        const targetNode = activePlan.nodes.find((node) => node.id === selectedPlanNodeId);
+        if (!targetNode?.draft || targetNode.kind === 'root') return;
         ev.preventDefault();
-        const targetNode = selectedPlanNode;
         if (!window.confirm(`删除「${targetNode.title}」及其下游草稿？此操作无法撤销。`)) return;
         setSelectedPlanNodeId(null);
         void runPlanCommand(
@@ -1971,7 +1991,7 @@ export function RuntimeCanvasShell() {
     createModalOpen,
     runPlanCommand,
     runFlowModal.open,
-    selectedPlanNode,
+    selectedPlanNodeId,
   ]);
 
   useRegisterContextMenuProvider('runtime-canvas', (req) => {
@@ -2122,6 +2142,16 @@ export function RuntimeCanvasShell() {
       const node = activePlan.nodes.find((n) => n.id === targetNodeId);
       if (!node) return null;
       const items: ContextMenuItem[] = [
+        ...(activePlan.nodes.filter((n) => n.kind !== 'root' && multiSelectedIds.includes(n.id)).length >= 2
+          ? [
+              {
+                kind: 'item' as const,
+                id: 'group-selection',
+                label: '折叠为组',
+                onSelect: () => canvasActionsRef.current?.createGroup?.(),
+              },
+            ]
+          : []),
         {
           kind: 'item',
           id: 'plan-node-tab-next',
@@ -2393,6 +2423,18 @@ export function RuntimeCanvasShell() {
     return null;
   });
 
+  if (!activePlan && activePlanId)
+    return (
+      <div className="empty-state-box" role="status">
+        {canvas.error ? (
+          <button type="button" onClick={canvas.retry}>
+            画布加载失败，重试
+          </button>
+        ) : (
+          '正在加载画布…'
+        )}
+      </div>
+    );
   if (!activePlan) {
     return (
       <div className="canvas-shell-unified" data-testid="runtime-canvas-shell">
@@ -2754,6 +2796,7 @@ export function RuntimeCanvasShell() {
               </div>
             )}
             <PlanTopologyCanvas
+              key={activePlan.id}
               planId={activePlan.id}
               emptyGuide={
                 !panelOpen && !quickCreate.open && !materialAction && pendingAssistantPlanId !== activePlan.id
@@ -2767,8 +2810,9 @@ export function RuntimeCanvasShell() {
               }
               sidecarClient={client}
               previewWorkspaceId={planWorkspaceId}
-              nodes={activePlan.nodes}
-              edges={activePlan.edges}
+              session={canvas.session}
+              nodes={canvas.projected?.nodes ?? activePlan.nodes}
+              edges={canvas.projected?.edges ?? activePlan.edges}
               workStatesById={mergedWorkStatesById}
               flows={canvasConfig?.flows ?? []}
               agents={canvasConfig?.agents ?? []}
@@ -2777,7 +2821,6 @@ export function RuntimeCanvasShell() {
               runs={runs}
               multiSelectedIds={multiSelectedIds}
               showArchived={showArchived}
-              manualPositions={manualPositions}
               mountedWorkIds={mountedWorkIds}
               branchByWorkId={branchByWorkId}
               allChildWorksCompleted={allChildWorksCompleted}
@@ -2835,14 +2878,6 @@ export function RuntimeCanvasShell() {
               }}
               canvasActionsRef={canvasActionsRef}
               onConnectWire={handleConnectWire}
-              onManualPositionsChange={(next) => {
-                setManualPositions(next);
-                saveManualPositions(activePlan.id, next);
-              }}
-              onResetManualLayout={() => {
-                setManualPositions({});
-                saveManualPositions(activePlan.id, {});
-              }}
             />
 
             <PlanFlowModal
@@ -2863,7 +2898,7 @@ export function RuntimeCanvasShell() {
               }}
               onOpenGateApproval={(planNodeId, workId, nodeId) => {
                 setPlanFlowModalState({ kind: 'closed' });
-                handleOpenSubGateModal(planNodeId, workId, nodeId);
+                void handleOpenSubGateModal(planNodeId, workId, nodeId);
               }}
               onQuickResolveWorkConflict={handleQuickResolveWorkConflict}
               onOpenCustomResolveConflict={handleOpenCustomResolveConflict}
@@ -2980,7 +3015,18 @@ export function RuntimeCanvasShell() {
             />
 
             {/* Secondary Plan node / settings modals */}
-            {planModal !== null && planModal !== 'leases' && (
+            {planModal && !canvas.full && (
+              <div className="canvas-group-notice">
+                {canvas.inspectError ? (
+                  <button type="button" onClick={canvas.retry}>
+                    详情加载失败，重试
+                  </button>
+                ) : (
+                  '正在加载详情…'
+                )}
+              </div>
+            )}
+            {canvas.full && planModal !== null && planModal !== 'leases' && (
               <CanvasPanel
                 key={selectedPlanNode?.id}
                 testId={`plan-${planModal}-modal`}
@@ -3062,7 +3108,9 @@ export function RuntimeCanvasShell() {
                       )}
                     </>
                   )}
-                  {planModal === 'settings' && <WorkSettingsAndPromptPanel activePlan={activePlan} />}
+                  {planModal === 'settings' && canvas.full && (
+                    <WorkSettingsAndPromptPanel activePlan={canvas.full} />
+                  )}
 
                   {planModal === 'wait' && selectedPlanNode?.kind === 'wait' && (
                     <div className="card-subtle col drawer-panel" data-testid="drawer-wait-panel">
@@ -3286,7 +3334,7 @@ export function RuntimeCanvasShell() {
                                   CLI 执行）。
                                 </div>
                                 <JoinDependencyDetailsView
-                                  nodes={activePlan.nodes}
+                                  nodes={canvas.full.nodes}
                                   joinNode={selectedPlanNode}
                                   branchByWorkId={branchByWorkId}
                                   onLocateNode={handleLocatePlanNode}
@@ -3553,7 +3601,7 @@ export function RuntimeCanvasShell() {
                                       checked={
                                         draftGateEdits[selectedPlanNode.id] ??
                                         selectedPlanNode.includeGate ??
-                                        activePlan.settings.gatePolicy === 'required'
+                                        canvas.full?.settings.gatePolicy === 'required'
                                       }
                                       onChange={(e) =>
                                         setDraftGateEdits((p) => ({
@@ -3648,7 +3696,7 @@ export function RuntimeCanvasShell() {
                         CLI）。
                       </span>
                       <JoinDependencyDetailsView
-                        nodes={activePlan.nodes}
+                        nodes={canvas.full.nodes}
                         joinNode={selectedPlanNode}
                         branchByWorkId={branchByWorkId}
                         onLocateNode={handleLocatePlanNode}
@@ -3666,7 +3714,7 @@ export function RuntimeCanvasShell() {
                         <span className="muted" style={{ fontSize: 12 }}>
                           调整上游依赖（已选 {joinDepsEdit.length}）
                         </span>
-                        {activePlan.nodes
+                        {canvas.full.nodes
                           .filter((n) => n.id !== selectedPlanNode.id && canBeSelectedJoinDependency(n))
                           .map((n) => {
                             const checked = joinDepsEdit.includes(n.id);
@@ -4317,116 +4365,118 @@ export function RuntimeCanvasShell() {
                 onClose={() => setAssistant({ kind: 'closed' })}
               >
                 <div className="planner-node-drawer-body">
-                  <AssistantChatPanel
-                    key={plannerDrawerNode?.id ?? activePlan.id}
-                    activePlan={activePlan}
-                    onOpenSettings={() => setPlanModal('settings')}
-                    anchorNode={plannerDrawerNode}
-                    onClearAnchor={() => setAssistant({ kind: 'closed' })}
-                    onExtractMaterial={handleExtractMaterial}
-                    materials={canvasActionsRef.current?.getMaterials?.() ?? []}
-                    beforeMaterialRequest={async () =>
-                      Boolean(
-                        await canvasActionsRef.current?.reloadSidecarFromServer?.({ requireSaved: true }),
-                      )
-                    }
-                    onConfirmMaterialBatch={async (input) => {
-                      const rootId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
-                      const scopeRunId = makeAssistantNodeRunId(
-                        activePlan.id,
-                        input.anchorNodeId ?? null,
-                        rootId,
-                      );
-                      const batch = (activePlan.pendingMaterialDrafts ?? []).find(
-                        (b) => b.batchId === input.batchId && b.scopeRunId === scopeRunId,
-                      );
-                      const sourceRefs = batch?.sourceRefs ?? { nodeIds: [], materialIds: [] };
-                      const buildConfirmItems = (
-                        sidecarStateOverride?: PlanCanvasSidecarState,
-                      ): readonly {
-                        readonly draftId: MaterialDraftId;
-                        readonly title: string;
-                        readonly rect: CanvasRect;
-                      }[] => {
-                        const rects =
-                          canvasActionsRef.current?.computeMaterialBatchRects?.(
-                            input.items.length,
-                            sourceRefs,
-                            input.anchorNodeId,
-                            sidecarStateOverride,
-                          ) ??
-                          input.items.map((_, idx) => ({
-                            x: 240,
-                            y: 120 + idx * 156,
-                            width: 256,
-                            height: 136,
+                  {canvas.full && (
+                    <AssistantChatPanel
+                      key={plannerDrawerNode?.id ?? activePlan.id}
+                      activePlan={canvas.full}
+                      onOpenSettings={() => setPlanModal('settings')}
+                      anchorNode={plannerDrawerNode}
+                      onClearAnchor={() => setAssistant({ kind: 'closed' })}
+                      onExtractMaterial={handleExtractMaterial}
+                      materials={canvasActionsRef.current?.getMaterials?.() ?? []}
+                      beforeMaterialRequest={async () =>
+                        Boolean(
+                          await canvasActionsRef.current?.reloadSidecarFromServer?.({ requireSaved: true }),
+                        )
+                      }
+                      onConfirmMaterialBatch={async (input) => {
+                        const rootId = activePlan.nodes.find((n) => n.kind === 'root')?.id ?? null;
+                        const scopeRunId = makeAssistantNodeRunId(
+                          activePlan.id,
+                          input.anchorNodeId ?? null,
+                          rootId,
+                        );
+                        const batch = (canvas.full?.pendingMaterialDrafts ?? []).find(
+                          (b) => b.batchId === input.batchId && b.scopeRunId === scopeRunId,
+                        );
+                        const sourceRefs = batch?.sourceRefs ?? { nodeIds: [], materialIds: [] };
+                        const buildConfirmItems = (
+                          sidecarStateOverride?: PlanCanvasSidecarState,
+                        ): readonly {
+                          readonly draftId: MaterialDraftId;
+                          readonly title: string;
+                          readonly rect: CanvasRect;
+                        }[] => {
+                          const rects =
+                            canvasActionsRef.current?.computeMaterialBatchRects?.(
+                              input.items.length,
+                              sourceRefs,
+                              input.anchorNodeId,
+                              sidecarStateOverride,
+                            ) ??
+                            input.items.map((_, idx) => ({
+                              x: 240,
+                              y: 120 + idx * 156,
+                              width: 256,
+                              height: 136,
+                            }));
+                          return input.items.map((item, idx) => ({
+                            draftId: item.draftId,
+                            title: item.title,
+                            rect: rects[idx] ?? {
+                              x: 240,
+                              y: 120 + idx * 156,
+                              width: 256,
+                              height: 136,
+                            },
                           }));
-                        return input.items.map((item, idx) => ({
-                          draftId: item.draftId,
-                          title: item.title,
-                          rect: rects[idx] ?? {
-                            x: 240,
-                            y: 120 + idx * 156,
-                            width: 256,
-                            height: 136,
-                          },
-                        }));
-                      };
-                      await canvasActionsRef.current?.flushPendingSidecarSave?.();
-                      const snap = await canvasActionsRef.current?.reloadSidecarFromServer?.();
-                      let expectedRev =
-                        snap?.revision ?? canvasActionsRef.current?.getSidecarRevision?.() ?? 0;
-                      let res = await dispatchResult({
-                        type: 'plan.material_draft_resolve',
-                        planId: activePlan.id,
-                        batchId: input.batchId,
-                        ...(input.anchorNodeId ? { anchorNodeId: input.anchorNodeId } : {}),
-                        action: 'confirm',
-                        expectedSidecarRevision: expectedRev,
-                        items: buildConfirmItems(snap?.state),
-                      });
-                      if (
-                        !res.ok &&
-                        res.error.code === 'INVALID_STATE_TRANSITION' &&
-                        (res.error.details as { readonly reason?: string } | undefined)?.reason ===
-                          'sidecar_revision_conflict'
-                      ) {
-                        const refreshedSnap = await canvasActionsRef.current?.reloadSidecarFromServer?.();
-                        expectedRev =
-                          refreshedSnap?.revision ?? canvasActionsRef.current?.getSidecarRevision?.() ?? 0;
-                        res = await dispatchResult({
+                        };
+                        await canvasActionsRef.current?.flushPendingSidecarSave?.();
+                        const snap = await canvasActionsRef.current?.reloadSidecarFromServer?.();
+                        let expectedRev =
+                          snap?.revision ?? canvasActionsRef.current?.getSidecarRevision?.() ?? 0;
+                        let res = await dispatchResult({
                           type: 'plan.material_draft_resolve',
                           planId: activePlan.id,
                           batchId: input.batchId,
                           ...(input.anchorNodeId ? { anchorNodeId: input.anchorNodeId } : {}),
                           action: 'confirm',
                           expectedSidecarRevision: expectedRev,
-                          items: buildConfirmItems(refreshedSnap?.state),
+                          items: buildConfirmItems(snap?.state),
                         });
-                      }
-                      if (res.ok) {
-                        await canvasActionsRef.current?.reloadSidecarFromServer?.({ clearUndo: true });
-                        await refresh();
-                      }
-                      return res;
-                    }}
-                    onDismissMaterialBatch={async (
-                      batchId: MaterialBatchId,
-                      targetAnchorNodeId?: PlanNodeId,
-                    ) => {
-                      const res = await dispatchResult({
-                        type: 'plan.material_draft_resolve',
-                        planId: activePlan.id,
-                        batchId,
-                        ...(targetAnchorNodeId ? { anchorNodeId: targetAnchorNodeId } : {}),
-                        action: 'dismiss',
-                      });
-                      if (res.ok) {
-                        await refresh();
-                      }
-                      return res;
-                    }}
-                  />
+                        if (
+                          !res.ok &&
+                          res.error.code === 'INVALID_STATE_TRANSITION' &&
+                          (res.error.details as { readonly reason?: string } | undefined)?.reason ===
+                            'sidecar_revision_conflict'
+                        ) {
+                          const refreshedSnap = await canvasActionsRef.current?.reloadSidecarFromServer?.();
+                          expectedRev =
+                            refreshedSnap?.revision ?? canvasActionsRef.current?.getSidecarRevision?.() ?? 0;
+                          res = await dispatchResult({
+                            type: 'plan.material_draft_resolve',
+                            planId: activePlan.id,
+                            batchId: input.batchId,
+                            ...(input.anchorNodeId ? { anchorNodeId: input.anchorNodeId } : {}),
+                            action: 'confirm',
+                            expectedSidecarRevision: expectedRev,
+                            items: buildConfirmItems(refreshedSnap?.state),
+                          });
+                        }
+                        if (res.ok) {
+                          await canvasActionsRef.current?.reloadSidecarFromServer?.({ clearUndo: true });
+                          await refresh();
+                        }
+                        return res;
+                      }}
+                      onDismissMaterialBatch={async (
+                        batchId: MaterialBatchId,
+                        targetAnchorNodeId?: PlanNodeId,
+                      ) => {
+                        const res = await dispatchResult({
+                          type: 'plan.material_draft_resolve',
+                          planId: activePlan.id,
+                          batchId,
+                          ...(targetAnchorNodeId ? { anchorNodeId: targetAnchorNodeId } : {}),
+                          action: 'dismiss',
+                        });
+                        if (res.ok) {
+                          await refresh();
+                        }
+                        return res;
+                      }}
+                    />
+                  )}
                 </div>
               </CanvasPanel>
             )}
@@ -4660,19 +4710,21 @@ export function RuntimeCanvasShell() {
         onClose={() => setRunFlowModal({ open: false, flowId: null, doc: null })}
       />
 
-      <EngineeringStatusModal
-        open={engineeringStatusOpen}
-        activePlan={activePlan}
-        {...(defaultMountWorkspace ? { workspace: defaultMountWorkspace } : {})}
-        planLeases={[...(planLease ? [planLease] : []), ...planMountedLeases]}
-        locks={locks}
-        onClose={() => setEngineeringStatusOpen(false)}
-        onOpenLeaseDiff={(lid) => {
-          selectLease(lid);
-          setPlanModal('leases');
-        }}
-        onOpenWorkspaceSettings={(wsId) => openWorkspaceSettings(wsId)}
-      />
+      {canvas.full && (
+        <EngineeringStatusModal
+          open={engineeringStatusOpen}
+          activePlan={canvas.full}
+          {...(defaultMountWorkspace ? { workspace: defaultMountWorkspace } : {})}
+          planLeases={[...(planLease ? [planLease] : []), ...planMountedLeases]}
+          locks={locks}
+          onClose={() => setEngineeringStatusOpen(false)}
+          onOpenLeaseDiff={(lid) => {
+            selectLease(lid);
+            setPlanModal('leases');
+          }}
+          onOpenWorkspaceSettings={(wsId) => openWorkspaceSettings(wsId)}
+        />
+      )}
     </div>
   );
 

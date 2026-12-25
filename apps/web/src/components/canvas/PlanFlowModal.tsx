@@ -4,7 +4,6 @@ import type {
   LeaseSummary,
   NodeId,
   NodeState,
-  PlanNode,
   PlanNodeId,
   PlanNodeMergeStatus,
   RunId,
@@ -37,6 +36,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
 import { normalizeLiveParts } from '../conversation/normalizeLiveParts.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
+import type { CanvasNode } from './canvasDisplayTypes.js';
 import { projectionLabel } from './canvasViewModel.js';
 import {
   createElkInstance,
@@ -67,7 +67,7 @@ import {
 
 export interface PlanFlowModalProps {
   readonly open: boolean;
-  readonly planNode: PlanNode | null;
+  readonly planNode: CanvasNode | null;
   readonly focusNodeId?: NodeId | null;
   readonly workStatesById: Readonly<Record<string, WorkState | undefined>>;
   readonly workLoadErrorsById?: Readonly<Record<string, string | undefined>>;
@@ -626,7 +626,7 @@ function PlanFlowGraphCanvas({
   onOpenWorkResolveProgress,
   onOpenWorkBranchDiff,
 }: {
-  readonly planNode: PlanNode;
+  readonly planNode: CanvasNode;
   readonly focusNodeId?: NodeId | null;
   readonly workState: WorkState | null;
   readonly flowNodes: readonly SubflowNodeLike[];

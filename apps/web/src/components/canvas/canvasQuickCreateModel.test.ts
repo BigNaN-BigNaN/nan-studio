@@ -296,7 +296,7 @@ describe('canvasQuickCreateModel', () => {
   });
 
   it('[GIT-M11] [PLAN-C05] disables branch_fork when workspace worktree is disabled and formats branchPrefix', () => {
-    // [PLAN-C01][PLAN-B23] No worker catalog is needed for the built-in conversation.
+    // [PLAN-C01][PLAN-B28] No worker catalog is needed for the built-in conversation.
     const entries = buildQuickCreateMenuEntries([], {
       worktreeEnabled: false,
       resourceLocksEnabled: false,

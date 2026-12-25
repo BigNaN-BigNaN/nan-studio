@@ -14,6 +14,7 @@ import type {
   WorkState,
 } from '@nan-studio/protocol';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
+import type { CanvasNode } from './canvasDisplayTypes.js';
 import {
   type EdgeRoute,
   type GenericGraphEdgeInput,
@@ -83,7 +84,7 @@ export type PlanFlowDisplayModel =
     };
 
 export function resolveEffectiveMergeStatus(
-  node: PlanNode,
+  node: CanvasNode,
   branchSummary?: LeaseSummary,
 ): PlanNodeMergeStatus {
   if (node.mergeStatus === 'merged') return 'merged';
@@ -96,7 +97,7 @@ export function resolveEffectiveMergeStatus(
   return node.mergeStatus ?? 'idle';
 }
 
-export function shouldShowVirtualMergeNode(node: PlanNode, branchSummary?: LeaseSummary): boolean {
+export function shouldShowVirtualMergeNode(node: CanvasNode, branchSummary?: LeaseSummary): boolean {
   if (node.kind !== 'work' || node.draft) return false;
   if (branchSummary) return true;
   return Boolean(node.mergeStatus && node.mergeStatus !== 'idle');
@@ -156,7 +157,7 @@ export function getSubflowFocusNodeId(nodes: readonly SubflowNodeLike[], work: W
 }
 
 export function resolvePlanFlowDisplayModel(opts: {
-  readonly node: PlanNode;
+  readonly node: CanvasNode;
   readonly workStatesById: Readonly<Record<string, WorkState | undefined>>;
   readonly workLoadErrorsById?: Readonly<Record<string, string | undefined>>;
   readonly flows: readonly FlowCatalogEntry[];

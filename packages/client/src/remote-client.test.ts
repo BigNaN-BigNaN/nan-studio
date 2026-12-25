@@ -31,6 +31,25 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteStudioClient } from './index.js';
 
+it('[PLAN-B27] forwards the abort signal and keeps canvas errors structured', async () => {
+  const controller = new AbortController();
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://localhost',
+    fetchFn: async (input, init) => {
+      expect(String(input)).toBe('http://localhost/api/plans/p%2Fa/canvas-summary');
+      expect(init?.signal).toBe(controller.signal);
+      expect(init?.method).toBe('POST');
+      expect(init?.body).toBe(JSON.stringify(scope));
+      return Response.json({ error: { code: 'STALE_VIEW', message: '过期' } }, { status: 409 });
+    },
+  });
+  const scope = { showArchived: false, collapsedGroups: [] };
+  expect(await client.queryPlanCanvasSummary(asPlanId('p/a'), scope, controller.signal)).toMatchObject({
+    ok: false,
+    error: { code: 'STALE_VIEW' },
+  });
+  client.dispose();
+});
 interface RecordedFetch {
   readonly url: string;
   readonly method: string;

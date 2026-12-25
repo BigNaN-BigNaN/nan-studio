@@ -22,6 +22,7 @@ export * from './kernel/result.js';
 export * from './kernel/stream.js';
 export * from './kernel/timing.js';
 export * from './kernel/upcast.js';
+export * from './plan/canvas-query.js';
 export * from './plan/canvas-sidecar.js';
 export * from './plan/commands.js';
 export * from './plan/events.js';

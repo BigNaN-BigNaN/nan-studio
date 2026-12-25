@@ -1,0 +1,358 @@
+import {
+  type CanvasAttentionKind,
+  type CanvasDetailQuery,
+  type CanvasDetailResult,
+  type CanvasDetailValue,
+  type CanvasEndpoint,
+  type CanvasNodeIndexEntry,
+  type CanvasProjectedEdge,
+  type CanvasViewScope,
+  type CommandResult,
+  collectMaterialSourceRefs,
+  computeJoinDependencyDetails,
+  computeJoinProgress,
+  err,
+  makeError,
+  ok,
+  type PlanCanvasSidecarSnapshot,
+  type PlanCanvasSummary,
+  type PlanNode,
+  type PlanNodeId,
+  type PlanState,
+  type WorkId,
+  type WorkState,
+} from '@nan-studio/protocol';
+
+type ReadWork = (id: WorkId) => WorkState | undefined;
+type Snapshot = PlanCanvasSidecarSnapshot;
+
+function attention(node: PlanNode, work: WorkState | undefined): CanvasAttentionKind | undefined {
+  const stages = work ? Object.values(work.nodes) : [];
+  if (
+    node.status === 'awaiting_approval' ||
+    work?.status === 'awaiting_approval' ||
+    stages.some((s) => s.status === 'awaiting')
+  )
+    return 'approval';
+  if (node.mergeStatus === 'conflict') return 'conflict';
+  if (node.status === 'failed' || work?.status === 'failed') return 'failed';
+  if (
+    node.lockWaitBucket ||
+    (node.kind === 'lock_acquire' && node.waitingBucket) ||
+    stages.some((s) => s.status === 'queued' && s.waitingFor.some((w) => w.kind === 'lock'))
+  )
+    return 'resource-lock';
+  if (node.status === 'waiting') return 'input';
+  return undefined;
+}
+function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndexEntry {
+  const issue = attention(node, work);
+  return {
+    id: node.id,
+    title: node.title,
+    kind: node.kind,
+    status: node.status,
+    draft: node.draft,
+    ...(node.kind === 'work' && node.workId ? { workId: node.workId } : {}),
+    ...(issue ? { attention: issue } : {}),
+    detailVersion: work ? String(work.lastSeq) : '-',
+  };
+}
+const priority: readonly CanvasAttentionKind[] = ['approval', 'conflict', 'failed', 'input', 'resource-lock'];
+function resolveScope(plan: PlanState, scope: CanvasViewScope) {
+  const nodes = new Map(plan.nodes.map((n) => [n.id, n]));
+  if (scope.collapsedGroups.length > nodes.size / 2) return undefined;
+  const hidden = new Map<PlanNodeId, CanvasEndpoint>();
+  const seen = new Set<PlanNodeId>();
+  const groupIds = new Set<string>();
+
+  const visible = new Set<PlanNodeId>();
+  for (const n of plan.nodes) {
+    if (!scope.showArchived && n.status === 'archived') continue;
+    visible.add(n.id);
+  }
+  for (const { groupId, memberIds } of scope.collapsedGroups) {
+    if (groupIds.has(groupId) || memberIds.length < 2) return undefined;
+    groupIds.add(groupId);
+    for (const id of memberIds) {
+      const member = nodes.get(id);
+      if (!member || member.kind === 'root' || seen.has(id)) return undefined;
+      seen.add(id);
+    }
+    const members = memberIds.filter((id) => visible.has(id));
+    if (!members.length) continue;
+    for (const id of members) {
+      hidden.set(id, { kind: 'group', id: groupId });
+      visible.delete(id);
+    }
+  }
+  return { nodes, hidden, visible };
+}
+function projectEdges(
+  plan: PlanState,
+  snapshot: Snapshot,
+  scope: NonNullable<ReturnType<typeof resolveScope>>,
+) {
+  const edges = new Map<string, CanvasProjectedEdge>();
+  const materials = new Set(snapshot.state.materials.map((m) => m.id));
+  const endpoint = (id: PlanNodeId): CanvasEndpoint | undefined =>
+    scope.hidden.get(id) ?? (scope.visible.has(id) ? { kind: 'node', id } : undefined);
+  const ranks = { flowing: 3, dashed: 2, solid: 1, reference: 0 };
+  function add(
+    from: CanvasEndpoint | undefined,
+    to: CanvasEndpoint | undefined,
+    edge?: PlanState['edges'][number] | { kind: 'wait_blocks' | 'join'; to: PlanNodeId },
+  ) {
+    if (!from || !to || (from.kind === to.kind && from.id === to.id)) return;
+    const authored = edge && 'id' in edge ? edge : undefined;
+    const target = edge && scope.nodes.get(edge.to);
+    const pattern = !edge
+      ? 'reference'
+      : target?.status === 'running' || target?.mergeStatus === 'resolving'
+        ? 'flowing'
+        : edge.kind === 'wait_blocks' ||
+            target?.draft ||
+            target?.status === 'draft' ||
+            target?.status === 'pending' ||
+            target?.status === 'waiting'
+          ? 'dashed'
+          : 'solid';
+    const family = edge ? 'topology' : 'reference';
+    const bundled = from.kind === 'group' || to.kind === 'group';
+    const key =
+      !bundled && authored
+        ? `edge:${authored.id}`
+        : JSON.stringify([from, to, bundled ? family : (edge?.kind ?? family)]);
+    const old = edges.get(key);
+    edges.set(key, {
+      from,
+      to,
+      family,
+      count: (old?.count ?? 0) + 1,
+      pattern: old && ranks[old.pattern] > ranks[pattern] ? old.pattern : pattern,
+      ...(!bundled && authored
+        ? { edgeId: authored.id, edgeKind: authored.kind }
+        : edge && !('id' in edge)
+          ? { edgeKind: edge.kind }
+          : {}),
+    });
+  }
+  const authoredJoins = new Map<PlanNodeId, Set<PlanNodeId>>();
+  for (const edge of plan.edges) {
+    add(endpoint(edge.from), endpoint(edge.to), edge);
+    if (edge.kind === 'join') {
+      const upstream = authoredJoins.get(edge.to) ?? new Set<PlanNodeId>();
+      upstream.add(edge.from);
+      authoredJoins.set(edge.to, upstream);
+    }
+  }
+  for (const node of plan.nodes) {
+    if (node.kind === 'join') {
+      for (const dep of new Set(node.dependsOn)) {
+        if (!authoredJoins.get(node.id)?.has(dep))
+          add(endpoint(dep), endpoint(node.id), { kind: 'join', to: node.id });
+      }
+    }
+    if (node.kind !== 'wait') continue;
+    for (const blocked of new Set(node.blocks))
+      add(endpoint(node.id), endpoint(blocked), { kind: 'wait_blocks', to: blocked });
+  }
+  const refs = (to: CanvasEndpoint | undefined, sources: PlanNode['sourceRefs']) => {
+    if (!sources || !to) return;
+    for (const id of sources.nodeIds ?? []) add(endpoint(id), to);
+    for (const id of sources.materialIds ?? []) if (materials.has(id)) add({ kind: 'material', id }, to);
+  };
+  for (const node of plan.nodes) refs(endpoint(node.id), node.sourceRefs);
+  for (const m of snapshot.state.materials)
+    refs({ kind: 'material', id: m.id }, collectMaterialSourceRefs(m.source));
+  return Array.from(edges.values());
+}
+
+function joinSummary(plan: PlanState, node: Extract<PlanNode, { kind: 'join' }>) {
+  const progress = computeJoinProgress(plan, node);
+  if (progress.kind !== 'blocked' && progress.kind !== 'invalid') return { progress };
+  const firstBlocker = computeJoinDependencyDetails(plan, node).find((d) =>
+    progress.kind === 'invalid' ? !!d.invalidReason : d.blockReason === progress.reason,
+  );
+  return { progress, ...(firstBlocker ? { firstBlocker } : {}) };
+}
+export function canvasSummary(
+  plan: PlanState,
+  snapshot: Snapshot,
+  view: CanvasViewScope,
+  read: ReadWork,
+): CommandResult<PlanCanvasSummary> {
+  const scope = resolveScope(plan, view);
+  if (!scope) return err(makeError('INVALID_COMMAND_PAYLOAD', '分组范围无效'));
+  const groups: PlanCanvasSummary['groups'][number][] = [];
+  const index = new Map<PlanNodeId, CanvasNodeIndexEntry>();
+  const cards: PlanCanvasSummary['cards'][number][] = [];
+  for (const n of plan.nodes) {
+    const work = n.kind === 'work' && n.workId ? read(n.workId) : undefined;
+    const entry = indexNode(n, work);
+    index.set(n.id, entry);
+    if (scope.visible.has(n.id))
+      cards.push({
+        ...entry,
+        pendingProposal: !!n.pendingProposal,
+        ...(n.kind === 'join' ? { join: joinSummary(plan, n) } : {}),
+        ...(n.mergeStatus ? { mergeStatus: n.mergeStatus } : {}),
+        ...(n.kind === 'work'
+          ? {
+              ...(work?.status || n.workStatus ? { workStatus: work?.status ?? n.workStatus } : {}),
+              ...(n.stepProgress ? { stepProgress: n.stepProgress } : {}),
+            }
+          : {}),
+      });
+  }
+  for (const { groupId, memberIds } of view.collapsedGroups) {
+    const members = memberIds.filter((id) => scope.hidden.has(id)).map((id) => index.get(id)!);
+    if (!members.length) continue;
+    const issues = members.filter((m) => m.attention);
+    const first = priority
+      .map((kind) => issues.find((m) => m.attention === kind))
+      .find((m) => m !== undefined);
+    groups.push({
+      groupId,
+      total: members.length,
+      completed: members.filter((m) => m.status === 'completed').length,
+      ...(first?.attention
+        ? {
+            attention: {
+              kind: first.attention,
+              count: issues.length,
+              firstNodeId: first.id,
+            },
+          }
+        : {}),
+    });
+  }
+  const {
+    id,
+    status,
+    scope: owner,
+    canvasIsolation,
+    workTypeId,
+    defaultWorkspaceId,
+    defaultNodeId,
+    createdAtMs,
+    updatedAtMs,
+  } = plan;
+  return ok({
+    plan: {
+      id,
+      status,
+      title: plan.brief.title,
+      scope: owner,
+      canvasIsolation,
+      workTypeId,
+      createdAtMs,
+      updatedAtMs,
+      ...(defaultWorkspaceId ? { defaultWorkspaceId } : {}),
+      ...(defaultNodeId ? { defaultNodeId } : {}),
+    },
+    nodeIndex: Array.from(index.values()),
+    cards,
+    groups,
+    edges: projectEdges(plan, snapshot, scope),
+    version: { planId: id, planSeq: plan.lastSeq, displayRevision: snapshot.revision },
+  });
+}
+export function canvasDetails(
+  plan: PlanState,
+  snapshot: Snapshot,
+  query: CanvasDetailQuery,
+  read: ReadWork,
+): CommandResult<readonly CanvasDetailResult[]> {
+  const scope = resolveScope(plan, query.scope);
+  if (!scope || query.targets.length < 1 || query.targets.length > 64)
+    return err(makeError('INVALID_COMMAND_PAYLOAD', '查询范围无效'));
+  const { planId, planSeq, displayRevision } = query.version;
+  if (planId !== plan.id || planSeq !== plan.lastSeq || displayRevision !== snapshot.revision)
+    return err(makeError('STALE_VIEW', '画布已更新，请刷新摘要'));
+  const materials = new Map(snapshot.state.materials.map((m) => [m.id, m]));
+  return ok(
+    query.targets.map((target): CanvasDetailResult => {
+      const missing: CanvasDetailResult = {
+        kind: 'failed',
+        target,
+        error: makeError('INVALID_COMMAND_PAYLOAD', '目标不存在或不可见'),
+      };
+      if (target.kind === 'material-body') {
+        const material = materials.get(target.materialId);
+        return material
+          ? {
+              kind: 'loaded',
+              target,
+              value: { kind: 'material-body', material },
+              version: String(displayRevision),
+            }
+          : missing;
+      }
+      const n = scope.nodes.get(target.nodeId);
+      if (!n || !scope.visible.has(target.nodeId)) return missing;
+      const work = n.kind === 'work' && n.workId ? read(n.workId) : undefined;
+      const version = work ? String(work.lastSeq) : '-';
+      if (target.detailVersion !== version)
+        return { kind: 'failed', target, error: makeError('STALE_VIEW', '工作已更新，请刷新摘要') };
+      const loaded = (value: CanvasDetailValue): CanvasDetailResult => ({
+        kind: 'loaded',
+        target,
+        version,
+        value,
+      });
+      switch (target.kind) {
+        case 'card':
+          return loaded({
+            kind: 'card',
+            currentStages: work
+              ? work.plan.nodes
+                  .filter((s) =>
+                    ['running', 'awaiting', 'queued', 'coworking'].includes(work.nodes[s.id]?.status ?? ''),
+                  )
+                  .map((s) => s.name)
+              : [],
+            ...(n.kind === 'work' && n.executionMode ? { executionMode: n.executionMode } : {}),
+            ...(n.kind === 'branch_fork' && n.branchName ? { branchName: n.branchName } : {}),
+            ...('targetBranch' in n && n.targetBranch ? { targetBranch: n.targetBranch } : {}),
+          });
+        case 'body':
+          return loaded({
+            kind: 'body',
+            ...(n.goal !== undefined ? { goal: n.goal } : {}),
+            ...(n.deliverySummary !== undefined ? { deliverySummary: n.deliverySummary } : {}),
+            ...(n.mergeErrorSummary !== undefined ? { mergeErrorSummary: n.mergeErrorSummary } : {}),
+          });
+        case 'stages':
+          return work
+            ? loaded({
+                kind: 'stages',
+                stages: work.plan.nodes.flatMap(({ id, name }) => {
+                  const stage = work.nodes[id];
+                  return stage
+                    ? [
+                        {
+                          id,
+                          name,
+                          status: stage.status,
+                          attempt: stage.attempt,
+                          historyCount: stage.history.length,
+                        },
+                      ]
+                    : [];
+                }),
+              })
+            : missing;
+        case 'history': {
+          const stage =
+            work && Object.hasOwn(work.nodes, target.stageId) ? work.nodes[target.stageId] : undefined;
+          return stage
+            ? loaded({ kind: 'history', stageId: target.stageId, history: stage.history })
+            : missing;
+        }
+        default:
+          return missing;
+      }
+    }),
+  );
+}

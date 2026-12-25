@@ -1,11 +1,7 @@
-import {
-  type CanvasInkStroke,
-  hitTestInkOwner,
-  type PlanCanvasSidecarState,
-  type PlanNode,
-} from '@nan-studio/protocol';
+import { type CanvasInkStroke, hitTestInkOwner, type PlanNode } from '@nan-studio/protocol';
 import { useViewport } from '@xyflow/react';
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CanvasNode } from './canvasDisplayTypes.js';
 import {
   buildInkWorkRectList,
   eraseInkStrokes,
@@ -18,6 +14,7 @@ import {
   normalizeInkRect,
   saveInkEraserSize,
 } from './canvasInkModel.js';
+import type { DisplaySidecar as PlanCanvasSidecarState } from './canvasSidecarStore.js';
 import { addStrokeInSidecar } from './canvasSidecarStore.js';
 
 export type PenSubTool = 'pen' | 'eraser' | 'rect-eraser';
@@ -68,7 +65,7 @@ const PEN_COLORS: readonly { readonly value: string; readonly label: string }[] 
 ];
 
 export interface PlanBlackboardOverlayProps {
-  readonly planNodes: readonly PlanNode[];
+  readonly planNodes: readonly CanvasNode[];
   readonly nodePositions: Readonly<Record<string, { readonly x: number; readonly y: number }>>;
   readonly nodeSizes: Readonly<Record<string, { readonly width: number; readonly height: number }>>;
   readonly sidecar: PlanCanvasSidecarState;
@@ -83,7 +80,7 @@ export interface PlanBlackboardOverlayProps {
     updater: (prev: PlanCanvasSidecarState) => PlanCanvasSidecarState,
     recordUndo?: boolean,
   ) => void;
-  readonly onUndo: () => void;
+  readonly onUndo: (redo?: boolean) => void;
   readonly onDeleteSelection: () => void;
   readonly onSpacePanChange?: (active: boolean) => void;
 }
@@ -165,9 +162,9 @@ export function PlanBlackboardOverlay({
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing) return;
       const typing = isTypingTarget(ev.target);
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !typing) {
+      if ((ev.ctrlKey || ev.metaKey) && ['z', 'y'].includes(ev.key.toLowerCase()) && !typing) {
         ev.preventDefault();
-        onUndo();
+        onUndo(ev.shiftKey || ev.key.toLowerCase() === 'y');
         return;
       }
       if (typing) return;

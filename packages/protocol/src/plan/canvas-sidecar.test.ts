@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asRunId, asTurnId } from '../kernel/brand.js';
+import { asPlanNodeId, asRunId, asTurnId } from '../kernel/brand.js';
 import {
   type CanvasAnnotationRegion,
   type CanvasMaterialNode,
@@ -8,12 +8,82 @@ import {
   hitTestInkOwner,
   isCanvasAnnotationRegionValid,
   isCanvasMaterialNodeValid,
+  normalizeCanvasDisplayState,
+  normalizeCanvasGroups,
+  normalizeCanvasViewport,
   polylineIntersectsRects,
   rectsOverlap,
   resolveNodesNonOverlap,
   resolveRectAgainstObstacles,
   segmentIntersectsRect,
 } from './canvas-sidecar.js';
+
+describe('canvas display recovery', () => {
+  it('[PLAN-B09] [PLAN-B25] recovers the first viable group and assigns each member once', () => {
+    const anchor = { x: -2, y: 8 };
+    const member = (nodeId: string) => ({ nodeId, offset: { x: 12, y: -6 } });
+    const group = { id: 'g', name: '  ', anchor, members: [member('a'), member('b')] };
+    const other = { ...group, id: 'h', name: '  设计  ', members: ['b', 'c', 'd'].map(member) };
+    const groups = [
+      null,
+      { ...group, id: '__proto__' },
+      { ...group, anchor: { x: Infinity, y: 0 } },
+      { ...group, members: [member('a'), member('a'), { nodeId: 'c', offset: { x: 0 } }] },
+      { ...group, members: [...group.members, member('a'), member('constructor')] },
+      { ...other, id: 'g' },
+      other,
+    ];
+    const recovered = normalizeCanvasDisplayState({ groups });
+    expect(recovered.groups).toEqual([
+      { ...group, name: '组 1' },
+      { ...other, name: '设计', members: [member('c'), member('d')] },
+    ]);
+    expect(normalizeCanvasGroups(recovered.groups)).toEqual(recovered.groups);
+    expect(normalizeCanvasGroups(recovered.groups, new Set(['a', 'c', 'd'].map(asPlanNodeId)))).toEqual([
+      recovered.groups?.[1],
+    ]);
+    expect(
+      normalizeCanvasDisplayState({ groupOverrides: { old: { collapsed: true } } }).groups,
+    ).toBeUndefined();
+  });
+
+  it('[PLAN-B23] accepts complete viewports only within the canvas zoom limits', () => {
+    for (const zoom of [0.18, 1.6]) {
+      const viewport = { x: -31, y: 0, zoom };
+      expect(normalizeCanvasViewport(viewport)).toEqual(viewport);
+    }
+    for (const zoom of [0.179, 1.601, Number.NaN, '1']) {
+      expect(normalizeCanvasViewport({ x: 0, y: 2, zoom })).toBeUndefined();
+    }
+    expect(normalizeCanvasViewport({ x: Infinity, y: 1, zoom: 1 })).toBeUndefined();
+  });
+
+  it('[PLAN-B10] [PLAN-B23] recovers independent fields without mixing coordinates or coercing flags', () => {
+    expect(
+      normalizeCanvasDisplayState({
+        workOverrides: {
+          root: {
+            position: { x: 1, y: Number.NaN },
+            height: -2,
+            width: 201,
+            collapsed: false,
+            stagesOpen: 'false',
+            stageHistoryOpen: true,
+          },
+          constructor: { collapsed: true },
+          ' ': {},
+          bad: [],
+        },
+        materialOverrides: { m: { bodyExpanded: true, width: 400, collapsed: 1 } },
+        groupOverrides: { g: { collapsed: false, bodyExpanded: true } },
+      }),
+    ).toEqual({
+      workOverrides: { root: { width: 201, collapsed: false, stageHistoryOpen: true } },
+      materialOverrides: { m: { bodyExpanded: true } },
+      groupOverrides: { g: { collapsed: false } },
+    });
+  });
+});
 
 describe('canvas-sidecar geometry & ownership', () => {
   it('creates an empty sidecar with materials and annotations and without areas or stickies', () => {

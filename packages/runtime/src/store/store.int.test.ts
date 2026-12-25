@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AnyEnvelope, PlanCanvasSidecarState, PlanEventEnvelope } from '@nan-studio/protocol';
 import {
+  asCanvasGroupId,
   asEventId,
   asMaterialBatchId,
   asMaterialDraftId,
@@ -26,6 +27,7 @@ import { ExclusiveFileLock } from '../store/lock.js';
 import { FsPlanCanvasSidecarStore } from '../store/plan-canvas-sidecar-store.js';
 import { ProcessRegistry } from '../store/process-registry.js';
 import { JsonlStreamStore } from '../store/stream-store.js';
+import { canvasDisplay, mergeCanvasDisplay } from './plan-canvas-display.js';
 
 const tempDirs: string[] = [];
 
@@ -44,6 +46,53 @@ afterEach(() => {
 });
 
 describe('runtime persistence & recovery (T2)', () => {
+  it('[PLAN-B23] [PLAN-B27] keeps unloaded snapshots on moves and requires explicit deletion', () => {
+    const dir = makeTempDir();
+    const store = new FsPlanCanvasSidecarStore(dir);
+    const pid = asPlanId('display-preserve');
+    const material = {
+      id: 'mat',
+      title: '文档',
+      x: 0,
+      y: 0,
+      width: 240,
+      height: 120,
+      createdAtMs: 2,
+      source: { kind: 'text' as const, snapshotHash: '1'.repeat(64) },
+      snapshot: { kind: 'text' as const, text: 'PRIVATE_BODY' },
+    };
+    const saved = store.writeChecked(pid, { ...createEmptyCanvasSidecar(), materials: [material] }, 0);
+    if (!saved.ok) throw Error(saved.error.message);
+    const display = canvasDisplay(saved.value);
+    expect(JSON.stringify(display)).not.toContain('PRIVATE_BODY');
+    const move = {
+      ...display,
+      state: { ...display.state, materials: display.state.materials.map((m) => ({ ...m, x: 50 })) },
+      upsertMaterials: [],
+      removeMaterialIds: [],
+    };
+    const next = mergeCanvasDisplay(saved.value, move);
+    if (!next.ok) throw Error(next.error.message);
+    expect(store.writeChecked(pid, next.value, 1).ok).toBe(true);
+    expect(new FsPlanCanvasSidecarStore(dir).readWithRevision(pid)).toMatchObject({
+      value: { revision: 2, state: { materials: [{ ...material, x: 50 }] } },
+    });
+    expect(mergeCanvasDisplay(saved.value, { ...move, revision: 0 })).toMatchObject({
+      ok: false,
+      error: { details: { reason: 'sidecar_revision_conflict' } },
+    });
+    const empty = { ...move, state: { ...move.state, materials: [] } };
+    expect(mergeCanvasDisplay(saved.value, empty).ok).toBe(false);
+    expect(mergeCanvasDisplay(saved.value, { ...empty, removeMaterialIds: ['mat'] })).toMatchObject({
+      ok: true,
+      value: { materials: [] },
+    });
+    const updated = { ...material, snapshot: { kind: 'text' as const, text: '更新' } };
+    expect(mergeCanvasDisplay(saved.value, { ...move, upsertMaterials: [updated] })).toMatchObject({
+      ok: true,
+      value: { materials: [{ ...updated, x: 50 }] },
+    });
+  });
   it('[PLAN-B19] persists and restores a turn edit while protecting the complete original', async () => {
     const dir = makeTempDir();
     const store = new FsPlanCanvasSidecarStore(dir);
@@ -528,13 +577,85 @@ describe('runtime persistence & recovery (T2)', () => {
     const base = { schemaVersion: 1, strokes: [], workOverrides: { work1: { x: 12, y: 34 } } };
     const raw = JSON.stringify({ ...base, stickies: [{ id: 'sticky-1', text: 'note' }] });
     writeFileSync(path, raw);
-    expect(store.read(id)).toEqual({ ok: true, value: { ...base, materials: [] } });
+    expect(store.read(id)).toEqual({
+      ok: true,
+      value: { ...base, materials: [], workOverrides: { work1: { position: { x: 12, y: 34 } } } },
+    });
     expect(readFileSync(path, 'utf8')).toBe(raw);
     writeFileSync(path, JSON.stringify({ ...base, stickies: [], materials: null }));
     expect(store.read(id).ok).toBe(false);
   });
 
-  it('persists, updates, deletes, and guards PlanCanvasSidecarState in FsPlanCanvasSidecarStore', () => {
+  it('[PLAN-B09] [PLAN-B23] recovers each plan independently and discards damaged display fields on reopen', () => {
+    const dir = makeTempDir();
+    const store = new FsPlanCanvasSidecarStore(dir);
+    const a = asPlanId('display-a');
+    const b = asPlanId('display-b');
+    const state = {
+      ...createEmptyCanvasSidecar(),
+      workOverrides: {
+        root: {
+          position: { x: -44, y: 90 },
+          width: 305,
+          height: 160,
+          collapsed: true,
+          bodyExpanded: false,
+          stagesOpen: true,
+          stageHistoryOpen: false,
+        },
+      },
+      groups: [
+        {
+          id: asCanvasGroupId('group'),
+          name: '联调',
+          anchor: { x: 81, y: -42 },
+          members: [
+            { nodeId: asPlanNodeId('a'), offset: { x: 0, y: 20 } },
+            { nodeId: asPlanNodeId('b'), offset: { x: 31, y: -5 } },
+          ],
+        },
+      ],
+      groupOverrides: { group: { collapsed: false } },
+      viewport: { x: -1, y: 3, zoom: 1.6 },
+    };
+    expect(store.write(a, state)).toEqual({ ok: true, value: state });
+    writeFileSync(
+      join(dir, 'plan-canvas-sidecars', `${b}.json`),
+      JSON.stringify({
+        ...state,
+        revision: 7,
+        groups: [{ ...state.groups[0], members: [state.groups[0]?.members[0]] }],
+        viewport: { x: 0, y: 0, zoom: 1.61 },
+        workOverrides: {
+          root: {
+            position: { x: 1 },
+            width: 0,
+            height: 170,
+            collapsed: 'true',
+            bodyExpanded: true,
+            executionMode: 'inherit',
+          },
+          ['__proto__']: { collapsed: true },
+        },
+      }),
+    );
+    const reopened = new FsPlanCanvasSidecarStore(dir);
+    expect(reopened.readWithRevision(b)).toEqual({
+      ok: true,
+      value: {
+        revision: 7,
+        state: {
+          ...createEmptyCanvasSidecar(),
+          groups: [],
+          groupOverrides: state.groupOverrides,
+          workOverrides: { root: { height: 170, bodyExpanded: true } },
+        },
+      },
+    });
+    expect(reopened.read(a)).toEqual({ ok: true, value: state });
+  });
+
+  it('[PLAN-B24] persists independent card collapse preferences and guards sidecar updates and deletion', () => {
     const dir = makeTempDir();
     const store = new FsPlanCanvasSidecarStore(dir);
     const planId = asPlanId('plan-sidecar-1');
@@ -582,8 +703,10 @@ describe('runtime persistence & recovery (T2)', () => {
         },
       ],
       workOverrides: {
-        'node-1': { width: 320, height: 180, collapsed: false },
+        'node-1': { width: 320, height: 180, collapsed: false, bodyExpanded: true, stagesOpen: true },
+        root: { collapsed: true },
       },
+      materialOverrides: { 'mat-1': { collapsed: true, bodyExpanded: true } },
     };
 
     const write1 = store.write(planId, sample);
@@ -593,11 +716,18 @@ describe('runtime persistence & recovery (T2)', () => {
     const updated: PlanCanvasSidecarState = {
       ...sample,
       workOverrides: {
-        'node-1': { collapsed: true },
+        ...sample.workOverrides,
+        'node-1': { ...sample.workOverrides['node-1'], collapsed: true },
       },
     };
     expect(store.write(planId, updated)).toEqual({ ok: true, value: updated });
     expect(store.read(planId)).toEqual({ ok: true, value: updated });
+    const expanded = {
+      ...updated,
+      materialOverrides: { 'mat-1': { collapsed: false, bodyExpanded: true } },
+    };
+    expect(store.write(planId, expanded)).toEqual({ ok: true, value: expanded });
+    expect(new FsPlanCanvasSidecarStore(dir).read(planId)).toEqual({ ok: true, value: expanded });
 
     const sidecarsDir = join(dir, 'plan-canvas-sidecars');
     expect(readdirSync(sidecarsDir).filter((f) => f.includes('.tmp-'))).toEqual([]);

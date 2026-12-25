@@ -5,6 +5,11 @@ import type {
   AssistantPromptPreviewRequest,
   BlobRef,
   BrowserSessionResult,
+  CanvasDetailQuery,
+  CanvasDetailResult,
+  CanvasDisplaySnapshot,
+  CanvasDisplayWrite,
+  CanvasViewScope,
   CliAssetEngineStatus,
   CliAssetSyncApplyResult,
   CliAssetSyncPreviewResult,
@@ -53,6 +58,7 @@ import type {
   OrphanWorktree,
   PlanCanvasSidecarSnapshot,
   PlanCanvasSidecarState,
+  PlanCanvasSummary,
   PlanId,
   PlanState,
   PlanSummary,
@@ -288,6 +294,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     path: string,
     opts?: {
       readonly headers?: Record<string, string>;
+      readonly signal?: AbortSignal | undefined;
       readonly body?: BodyInit;
     },
   ): Promise<CommandResult<{ readonly value: unknown; readonly response: Response }>> {
@@ -295,6 +302,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     const init: RequestInit = {
       method,
       headers: this.buildHeaders(opts?.headers),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(opts?.body !== undefined ? { body: opts.body } : {}),
     };
 
@@ -328,6 +336,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     path: string,
     opts?: {
       readonly headers?: Record<string, string>;
+      readonly signal?: AbortSignal | undefined;
       readonly body?: BodyInit;
     },
   ): Promise<CommandResult<unknown>> {
@@ -341,6 +350,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     path: string,
     opts?: {
       readonly headers?: Record<string, string>;
+      readonly signal?: AbortSignal | undefined;
       readonly json?: unknown;
       readonly map?: (raw: unknown) => T;
     },
@@ -353,6 +363,7 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     }
     const res = await this.requestRaw(method, path, {
       headers,
+      ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(body !== undefined ? { body } : {}),
     });
     if (!res.ok) return res;
@@ -513,6 +524,40 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return ok(undefined);
   }
 
+  getPlanCanvasDisplaySnapshot(
+    planId: PlanId,
+    signal?: AbortSignal,
+  ): Promise<CommandResult<CanvasDisplaySnapshot>> {
+    return this.requestJson('GET', `/api/plans/${encodeURIComponent(planId)}/canvas-display`, { signal });
+  }
+  savePlanCanvasDisplaySnapshot(
+    planId: PlanId,
+    write: CanvasDisplayWrite,
+  ): Promise<CommandResult<CanvasDisplaySnapshot>> {
+    return this.requestJson('PUT', `/api/plans/${encodeURIComponent(planId)}/canvas-display`, {
+      json: write,
+    });
+  }
+  queryPlanCanvasSummary(
+    planId: PlanId,
+    scope: CanvasViewScope,
+    signal?: AbortSignal,
+  ): Promise<CommandResult<PlanCanvasSummary>> {
+    return this.requestJson('POST', `/api/plans/${encodeURIComponent(planId)}/canvas-summary`, {
+      json: scope,
+      signal,
+    });
+  }
+  queryPlanCanvasDetails(
+    planId: PlanId,
+    query: CanvasDetailQuery,
+    signal?: AbortSignal,
+  ): Promise<CommandResult<readonly CanvasDetailResult[]>> {
+    return this.requestJson('POST', `/api/plans/${encodeURIComponent(planId)}/canvas-details`, {
+      json: query,
+      signal,
+    });
+  }
   getPlanCanvasSidecar(planId: PlanId): Promise<CommandResult<PlanCanvasSidecarState>> {
     return this.requestJson('GET', `/api/plans/${encodeURIComponent(planId)}/canvas-sidecar`);
   }

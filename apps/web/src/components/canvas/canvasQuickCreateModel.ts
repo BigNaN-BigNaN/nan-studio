@@ -3,7 +3,6 @@ import {
   type CanvasMaterialNode,
   formatWorkspaceBranchName,
   type LeaseSummary,
-  type PlanNode,
   type PlanNodeId,
   type PlanState,
   STUDIO_GUIDE_AGENT_ID,
@@ -11,6 +10,7 @@ import {
   type WorkspaceBranchInfo,
   type WorkspaceConfig,
 } from '@nan-studio/protocol';
+import type { CanvasNode, CanvasPlan } from './canvasDisplayTypes.js';
 import { getMaterialKindLabel } from './canvasSidecarStore.js';
 import { fullBlob, fullText, INLINE_MATERIAL_CHARS } from './materialContent.js';
 
@@ -176,7 +176,7 @@ function clipBlock(text: string, maxChars: number): string {
 }
 
 export interface DerivedContextInput {
-  readonly selectedNodes: readonly PlanNode[];
+  readonly selectedNodes: readonly CanvasNode[];
   readonly selectedMaterials: readonly CanvasMaterialNode[];
   readonly materialRefs?: ReadonlyMap<string, string>;
   readonly workStatesById?: Readonly<Record<string, WorkState | undefined>>;
@@ -238,7 +238,7 @@ export function buildDerivedNodeContextPrompt(input: DerivedContextInput): strin
             : '（尚无输出）';
         nodeBlocks.push(`- 【对话节点 · ${n.title}】（状态：${n.status}）\n  ${content}`);
       } else if (n.kind === 'wait') {
-        const note = n.waitArm.fedNote?.trim() || n.waitArm.reason || '';
+        const note = n.waitArm?.fedNote?.trim() || n.waitArm?.reason || '';
         nodeBlocks.push(`- 【等待 · ${n.title}】${note ? `：${clipBlock(note, 400)}` : ''}`);
       } else if (n.kind === 'branch_fork') {
         nodeBlocks.push(
@@ -306,9 +306,9 @@ export interface SelectableBranchOption {
  *   - Merging from it defaults `mergeTargetBranch` to that fork's parent/target branch.
  */
 export function resolveQuickCreateBranchDefaults(input: {
-  readonly plan: PlanState | null;
+  readonly plan: CanvasPlan | null;
   readonly sourceNodeId?: PlanNodeId;
-  readonly selectedNodes?: readonly PlanNode[];
+  readonly selectedNodes?: readonly CanvasNode[];
   readonly leases?: readonly LeaseSummary[];
   readonly workspace?: WorkspaceConfig;
   readonly defaultWorkspaceBaseBranch: string;
@@ -333,11 +333,11 @@ export function resolveQuickCreateBranchDefaults(input: {
   }
 
   const leaseById = new Map<string, LeaseSummary>((input.leases ?? []).map((l) => [l.id, l]));
-  const getForkBranch = (n: Extract<PlanNode, { kind: 'branch_fork' }>): string | undefined => {
+  const getForkBranch = (n: Extract<CanvasNode, { kind: 'branch_fork' }>): string | undefined => {
     const lease = n.leaseId ? leaseById.get(n.leaseId) : undefined;
     return n.branchName?.trim() || lease?.branchName?.trim() || undefined;
   };
-  const getForkTarget = (n: Extract<PlanNode, { kind: 'branch_fork' }>): string | undefined => {
+  const getForkTarget = (n: Extract<CanvasNode, { kind: 'branch_fork' }>): string | undefined => {
     const lease = n.leaseId ? leaseById.get(n.leaseId) : undefined;
     return (
       n.targetBranch?.trim() ||
@@ -371,9 +371,9 @@ export function resolveQuickCreateBranchDefaults(input: {
     };
   }
 
-  const byId = new Map<PlanNodeId, PlanNode>(plan.nodes.map((n) => [n.id, n]));
+  const byId = new Map<PlanNodeId, CanvasNode>(plan.nodes.map((n) => [n.id, n]));
   const visited = new Set<PlanNodeId>();
-  const foundForks = new Map<PlanNodeId, Extract<PlanNode, { kind: 'branch_fork' }>>();
+  const foundForks = new Map<PlanNodeId, Extract<CanvasNode, { kind: 'branch_fork' }>>();
 
   const walk = (curId: PlanNodeId): void => {
     if (visited.has(curId)) return;
@@ -442,8 +442,8 @@ export function forkSourceKey(source: CanvasForkSource): string {
   return source.kind === 'plan' ? 'plan' : `branch:${source.parentNodeId}`;
 }
 
-/** A plan baseline may lack a parent card. Only local fork leases can supply other sources. */
-export function canvasBranchLeases(plan: PlanState | null | undefined, leases: readonly LeaseSummary[]) {
+/** Fork sources must identify a parent on this canvas. Repository branches are merge targets only. */
+export function canvasBranchLeases(plan: CanvasPlan | null | undefined, leases: readonly LeaseSummary[]) {
   if (!plan) return { planLease: null, planMountedLeases: [] };
   const workIds = new Set(plan.workIds);
   const forkIds = new Set(
@@ -462,7 +462,7 @@ export function canvasBranchLeases(plan: PlanState | null | undefined, leases: r
 }
 
 export function canvasForkSources(
-  plan: PlanState | null,
+  plan: (CanvasPlan & Partial<Pick<PlanState, 'scope' | 'defaultWorkspaceId'>>) | null,
   leases: readonly LeaseSummary[],
   base: string,
   workspaceId?: string,
@@ -470,7 +470,7 @@ export function canvasForkSources(
   if (!plan) return [];
   const root = plan.nodes.find((n) => n.kind === 'root');
   const currentWorkspaceId =
-    workspaceId ?? (plan.scope.kind === 'workspace' ? plan.scope.workspaceId : plan.defaultWorkspaceId);
+    workspaceId ?? (plan.scope?.kind === 'workspace' ? plan.scope.workspaceId : plan.defaultWorkspaceId);
   const mounted = leases.filter(
     (l) =>
       l.owner.kind === 'plan' &&

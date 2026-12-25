@@ -1,4 +1,4 @@
-import type { CanvasAnnotationRegion, PlanCanvasSidecarState } from '@nan-studio/protocol';
+import type { CanvasAnnotationRegion } from '@nan-studio/protocol';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -11,6 +11,7 @@ import {
   parseAnnotationLabel,
   resizeAnnotationRect,
 } from './canvasAnnotationModel.js';
+import type { DisplaySidecar as PlanCanvasSidecarState } from './canvasSidecarStore.js';
 import { deleteSidecarItems, updateAnnotationInSidecar } from './canvasSidecarStore.js';
 
 const RESIZE_HANDLES: readonly AnnotationResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];

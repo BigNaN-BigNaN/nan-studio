@@ -12,7 +12,6 @@ import type {
   CanvasAnnotationRegion,
   CanvasInkStroke,
   CanvasMaterialNode,
-  CanvasWorkBoxOverride,
   MaterialBatchId,
   PlanCanvasSidecarState,
   PlanId,
@@ -26,6 +25,7 @@ import {
   isCanvasAnnotationRegionValid,
   isCanvasMaterialNodeValid,
   makeError,
+  normalizeCanvasDisplayState,
   ok,
 } from '@nan-studio/protocol';
 import { FsBlobStore } from './blob-store.js';
@@ -108,14 +108,6 @@ function normalizeSidecarSnapshot(raw: Record<string, unknown>): PlanCanvasSidec
     return st as unknown as CanvasInkStroke;
   });
 
-  const rawOverrides = raw['workOverrides'] as Record<string, unknown>;
-  const workOverrides: Record<string, CanvasWorkBoxOverride> = {};
-  for (const [workId, ov] of Object.entries(rawOverrides)) {
-    if (!isPlainRecord(ov)) continue;
-    const { areaId: _legacyAreaId, ...rest } = ov;
-    workOverrides[workId] = rest as unknown as CanvasWorkBoxOverride;
-  }
-
   const rawAnnotations = raw['annotations'];
   const annotations: CanvasAnnotationRegion[] | undefined = Array.isArray(rawAnnotations)
     ? rawAnnotations.filter(isAnnotationRegionCandidate).map((ann) => ({
@@ -133,7 +125,7 @@ function normalizeSidecarSnapshot(raw: Record<string, unknown>): PlanCanvasSidec
     schemaVersion: 1,
     materials,
     strokes,
-    workOverrides,
+    ...normalizeCanvasDisplayState(raw),
     ...(annotations !== undefined ? { annotations } : {}),
   };
 }

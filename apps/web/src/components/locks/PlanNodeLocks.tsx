@@ -6,9 +6,10 @@ import {
   type WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { useStudio } from '../../studio/StudioContext.js';
+import type { CanvasNode } from '../canvas/canvasDisplayTypes.js';
 import { lockQueuePosition, ResourceLockStatus, ResourceLockWait } from './ResourceLockStatus.js';
 
-export function nodeLockWait(node: PlanNode) {
+export function nodeLockWait(node: CanvasNode) {
   if (node.kind === 'lock_acquire' && node.waitingBucket && node.status === 'waiting') {
     return { bucket: node.waitingBucket, ownerKey: node.waitingOwnerKey };
   }
@@ -20,7 +21,7 @@ export function ResourceLockWaitBadge({
   onOpen,
   detached = false,
 }: {
-  readonly node: PlanNode;
+  readonly node: CanvasNode;
   readonly detached?: boolean;
   readonly onOpen?: ((id: PlanNode['id']) => void) | undefined;
 }) {
@@ -72,7 +73,7 @@ export function PlanNodeLocks({
   node,
   workspace,
 }: {
-  readonly node: PlanNode;
+  readonly node: CanvasNode;
   readonly workspace: WorkspaceConfig | undefined;
 }) {
   const { locks, locksError, config } = useStudio();

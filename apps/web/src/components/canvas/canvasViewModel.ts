@@ -16,6 +16,7 @@ import {
 } from '@nan-studio/protocol';
 import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
 import { describeModel } from '../ModelSelect.js';
+import type { CanvasNode } from './canvasDisplayTypes.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
 
 export interface SelectableCanvasNodeSummary {
@@ -177,12 +178,12 @@ export function selectForegroundInMarquee(
   return { nextPlanIds: [...nextPlan], nextMaterialIds: [...nextMaterials] };
 }
 
-export function partitionPlanNodesForDelete(nodes: readonly PlanNode[]): {
-  readonly joinNodes: readonly PlanNode[];
-  readonly branchNodes: readonly PlanNode[];
+export function partitionPlanNodesForDelete(nodes: readonly CanvasNode[]): {
+  readonly joinNodes: readonly CanvasNode[];
+  readonly branchNodes: readonly CanvasNode[];
 } {
-  const joinNodes: PlanNode[] = [];
-  const branchNodes: PlanNode[] = [];
+  const joinNodes: CanvasNode[] = [];
+  const branchNodes: CanvasNode[] = [];
   for (const node of nodes) {
     if (node.kind === 'root') continue;
     if (node.kind === 'join') {
@@ -329,8 +330,8 @@ export function estimatePlanNodeDefaultSize(
     readonly isCollapsed?: boolean;
   },
 ): CanvasSize {
-  if (node.kind === 'work' && opts?.isCollapsed) {
-    return { width: 328, height: 46 };
+  if (opts?.isCollapsed) {
+    return { width: estimatePlanNodeDefaultSize(node).width, height: 46 };
   }
   switch (node.kind) {
     case 'root':
@@ -376,12 +377,7 @@ export function resolvePlanNodeRectSize(
     opts?.measuredHeight !== undefined && Number.isFinite(opts.measuredHeight) && opts.measuredHeight >= 32
       ? opts.measuredHeight
       : undefined;
-  if (opts?.isCollapsed) {
-    return {
-      width: validMeasuredW ?? fallback.width,
-      height: validMeasuredH ?? fallback.height,
-    };
-  }
+  if (opts?.isCollapsed) return fallback;
   return {
     width: opts?.overrideWidth ?? validMeasuredW ?? fallback.width,
     height: opts?.overrideHeight ?? validMeasuredH ?? fallback.height,
@@ -1012,6 +1008,21 @@ export function buildJoinCardPresentation(
   const progress = computeJoinProgress(syntheticPlan, joinNode);
   const details = computeJoinDependencyDetails(syntheticPlan, joinNode);
 
+  return presentJoin(progress, details);
+}
+
+export function projectedJoin({
+  progress,
+  firstBlocker,
+}: import('@nan-studio/protocol').CanvasJoinSummary): JoinCardPresentation {
+  const presentation = presentJoin(progress, firstBlocker ? [firstBlocker] : []);
+  return progress.kind === 'invalid' ? { ...presentation, progressText: '依赖异常' } : presentation;
+}
+
+export function presentJoin(
+  progress: JoinProgress,
+  details: readonly JoinDependencyDetail[],
+): JoinCardPresentation {
   if (progress.kind === 'empty') {
     return {
       progress,
@@ -1065,7 +1076,7 @@ export function buildJoinCardPresentation(
   };
 }
 
-export function canvasContent(node: PlanNode) {
+export function canvasContent(node: CanvasNode) {
   switch (node.kind) {
     case 'run':
       return node.runId ? node.deliverySummary?.trim() : undefined;
@@ -1078,7 +1089,7 @@ export function canvasContent(node: PlanNode) {
     case 'lock_acquire':
       return (
         '申请资源锁 ' +
-        node.lockIds.join('、') +
+        (node.lockIds?.join('、') ?? '') +
         (node.status === 'waiting' && node.holderSummary ? ` · 持有者 ${node.holderSummary}` : '')
       );
     case 'lock_release':
@@ -1095,8 +1106,17 @@ export function canvasContent(node: PlanNode) {
             : '保留提交合并')
       );
     case 'join':
-      return `汇合 ${node.dependsOn.length} 路上游`;
+      return node.dependsOn ? `汇合 ${node.dependsOn.length} 路上游` : undefined;
     default:
       return undefined;
   }
+}
+
+// Recheck at animation-frame time because layout can finish after a user gesture.
+export function shouldFitCanvas(input: {
+  explicit: boolean;
+  hasViewport: boolean;
+  hasMoved: boolean;
+}): boolean {
+  return input.explicit || (!input.hasViewport && !input.hasMoved);
 }

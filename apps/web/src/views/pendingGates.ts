@@ -1,4 +1,5 @@
 import type { NodeId, PlanNode, PlanNodeId, WorkId, WorkState } from '@nan-studio/protocol';
+import type { CanvasNode } from '../components/canvas/canvasDisplayTypes.js';
 
 export interface PendingGateEntry {
   readonly planNodeId: PlanNodeId;
@@ -10,7 +11,7 @@ export interface PendingGateEntry {
 }
 
 export function collectPendingGates(
-  nodes: readonly PlanNode[],
+  nodes: readonly CanvasNode[],
   workStatesById: Readonly<Record<string, WorkState | undefined>>,
 ): readonly PendingGateEntry[] {
   const result: PendingGateEntry[] = [];
