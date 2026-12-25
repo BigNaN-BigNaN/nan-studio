@@ -194,6 +194,16 @@ export function AssistantChatPanel({
       }
       const res = await dispatchResult({
         type: 'assistant.chat',
+        ...(anchorNode?.status === 'failed'
+          ? {
+              planningContext: {
+                kind: 'failure_repair' as const,
+                failedNodeId: anchorNode.id,
+                failedAttemptId: (anchorNode.dispatchKey ??
+                  `${anchorNode.id}-${anchorNode.failedAttempts?.length ?? 0}`) as import('@nan-studio/protocol').AttemptId,
+              },
+            }
+          : {}),
         planId: activePlan.id,
         text: content || '请结合附带图片进行规划',
         ...(anchorNode ? { anchorNodeId: anchorNode.id } : {}),
@@ -349,6 +359,11 @@ export function AssistantChatPanel({
 
   const topSlot = (
     <>
+      {anchorNode?.status === 'failed' && (
+        <div className="card-subtle" style={{ overflowWrap: 'anywhere', fontSize: 12 }}>
+          基于失败节点：{anchorNode.title} · 规划时携带失败原因、执行记录、工作目录、上下游和产物
+        </div>
+      )}
       {(activePlan.pendingFlowDrafts?.length ?? 0) > 0 && (
         <FlowDraftConfirmList planId={activePlan.id} drafts={activePlan.pendingFlowDrafts ?? []} />
       )}

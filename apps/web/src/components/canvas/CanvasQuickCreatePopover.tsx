@@ -730,7 +730,7 @@ export function CanvasQuickCreatePopover({
               data-testid="qc-merge-submit-btn"
               disabled={submitting}
             >
-              {submitting ? '创建中…' : '创建合回节点'}
+              {submitting ? '创建中…' : '创建合回草稿'}
             </button>
           </div>
         </form>

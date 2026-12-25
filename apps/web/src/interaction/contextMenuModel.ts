@@ -10,6 +10,7 @@ export type ContextMenuItem =
       readonly disabled?: boolean;
       readonly disabledReason?: string;
       readonly danger?: boolean;
+      readonly onPreview?: () => () => void;
       readonly onSelect: () => void | Promise<void>;
     }
   | {

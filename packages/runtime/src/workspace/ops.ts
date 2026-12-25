@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { LandingCommitContext, WorkspaceOps } from '@nan-studio/engine';
@@ -793,16 +794,33 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     const landingMode = ws.landing?.mode ?? 'merge_local';
     for (const r of mount.repos) {
       const mainRepo = r.relPath === '.' ? ws.rootPath : join(ws.rootPath, r.relPath);
+      // 4. Resolve target branch
+      const mainBrRes = await git.currentBranch({ repo: mainRepo });
+      const targetBranch =
+        opts.targetBranch ??
+        r.targetBranch ??
+        r.baseBranch ??
+        ws.worktree?.defaultBaseBranch ??
+        mainBrRes.data?.branch;
+      if (!targetBranch) {
+        return {
+          ok: false as const,
+          kind: 'blocked' as const,
+          error: makeError('LANDING_BLOCKED_DIRTY', 'Cannot resolve target branch'),
+        };
+      }
       const gitDirRes = await git.gitDir({ repo: mainRepo });
-      const lockFile = join(gitDirRes.data?.commonDir ?? join(mainRepo, '.git'), 'nan-landing.lock');
+      const lockFile = join(
+        gitDirRes.data?.commonDir ?? join(mainRepo, '.git'),
+        `nan-landing-${createHash('sha256').update(targetBranch).digest('hex')}.lock`,
+      );
 
       if (existsSync(lockFile)) {
-        const st = statSync(lockFile);
         const lockRaw = readFileSync(lockFile, 'utf8');
         const oldPid = Number(lockRaw.trim());
         const alive =
           Number.isInteger(oldPid) && oldPid > 0 ? (await proc.isAlive({ pid: oldPid })).data?.alive : false;
-        if (!alive || Date.now() - st.mtimeMs > 30 * 60 * 1000) {
+        if (!alive) {
           rmSync(lockFile, { force: true });
         } else {
           return {
@@ -814,10 +832,18 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
       }
 
       mkdirSync(dirname(lockFile), { recursive: true });
-      writeFileSync(lockFile, String(process.pid), 'utf8');
+      try {
+        writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
+      } catch (cause) {
+        return {
+          ok: false as const,
+          kind: 'blocked' as const,
+          error: makeError('LANDING_LOCK_TIMEOUT', String(cause)),
+        };
+      }
 
       try {
-        const res = await this.mutex.run(mainRepo, async () => {
+        const res = await this.mutex.run(r.worktreePath, async () => {
           // 1. Snapshot worktree if dirty
           const snapshotTitle = opts.commitContext?.title?.trim() || ws.title;
           await git.snapshotCommit({
@@ -827,22 +853,6 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
 
           if (landingMode === 'keep_branch') {
             return { ok: true as const };
-          }
-
-          // 4. Resolve target branch
-          const mainBrRes = await git.currentBranch({ repo: mainRepo });
-          const targetBranch =
-            opts.targetBranch ??
-            r.targetBranch ??
-            r.baseBranch ??
-            ws.worktree?.defaultBaseBranch ??
-            mainBrRes.data?.branch;
-          if (!targetBranch) {
-            return {
-              ok: false as const,
-              kind: 'blocked' as const,
-              error: makeError('LANDING_BLOCKED_DIRTY', 'Cannot resolve target branch'),
-            };
           }
 
           const targetHeadBefore = (await git.branches({ repo: mainRepo })).data?.branches.find(
@@ -902,39 +912,45 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
                   ...(opts.commitContext !== undefined ? { commitContext: opts.commitContext } : {}),
                 });
           const wtListRes = await git.worktreeList({ repo: mainRepo });
+          if (!wtListRes.ok || !wtListRes.data)
+            return {
+              ok: false as const,
+              kind: 'blocked' as const,
+              error: makeError('GIT_FAILED', '无法核对目标分支工作树'),
+            };
           const checkedOutTargetWt = wtListRes.data?.worktrees.find(
             (w) => !w.prunable && w.branch === targetBranch,
           );
 
           if (checkedOutTargetWt) {
-            const targetSt = await git.status({ repo: checkedOutTargetWt.path });
-            if (targetSt.data?.dirty) {
+            if (!targetHeadBefore) {
               return {
                 ok: false as const,
                 kind: 'blocked' as const,
-                error: makeError(
-                  'LANDING_BLOCKED_DIRTY',
-                  `目标分支 "${targetBranch}" 所在工作目录存在未提交修改，请先提交或清理后再合并`,
-                ),
+                error: makeError('LANDING_TARGET_MOVED', '校验期间目标分支已变化，请重新合入'),
               };
             }
+
             const applyRes =
               opts.style === 'ff_only'
                 ? await git.ffInto({
                     repo: checkedOutTargetWt.path,
                     sourceBranch: r.branch,
+                    expectedTargetCommit: targetHeadBefore,
                     targetBranch,
                   })
                 : opts.style === 'squash'
                   ? await git.squashInto({
                       repo: checkedOutTargetWt.path,
                       sourceBranch: r.branch,
+                      expectedTargetCommit: targetHeadBefore,
                       targetBranch,
                       message: mergeMessage,
                     })
                   : await git.noFfInto({
                       repo: checkedOutTargetWt.path,
                       sourceBranch: r.branch,
+                      expectedTargetCommit: targetHeadBefore,
                       targetBranch,
                       message: mergeMessage,
                     });
@@ -942,7 +958,12 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
               return {
                 ok: false as const,
                 kind: 'blocked' as const,
-                error: makeError('GIT_FAILED', applyRes.message ?? 'Merge failed'),
+                error:
+                  applyRes.status === 'blocked'
+                    ? makeError('LANDING_TARGET_MOVED', '校验期间目标分支已变化，请重新合入')
+                    : applyRes.status === 'dirty'
+                      ? makeError('LANDING_BLOCKED_DIRTY', '目标工作区存在未提交修改，无法合入')
+                      : makeError('GIT_FAILED', applyRes.message ?? '合入失败'),
               };
             }
             return { ok: true as const };
@@ -1060,8 +1081,13 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
       this.activeMounts.set(opts.leaseId, reconstructed);
       return { intact: true, mount: reconstructed };
     }
-    const intact = mount.repos.every((r) => existsSync(r.worktreePath));
-    return intact ? { intact: true, mount } : { intact: false };
+    if (!existsSync(mount.effectiveCwd)) return { intact: false };
+    for (const repo of mount.repos) {
+      if (!existsSync(repo.worktreePath)) return { intact: false };
+      const current = await git.currentBranch({ repo: repo.worktreePath });
+      if (!current.ok || current.data?.branch !== repo.branch) return { intact: false };
+    }
+    return { intact: true, mount };
   }
 
   async mergeChildren(opts: {

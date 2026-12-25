@@ -117,6 +117,12 @@ export interface LandPreflightReport {
 
 interface PlanNodeBase {
   readonly id: PlanNodeId;
+  readonly redrafted?: boolean;
+  readonly failedLeaseId?: LeaseId;
+  readonly failedAttempts?: readonly FailedAttempt[];
+  readonly repairOf?: PlanNodeId;
+  readonly repairId?: RepairId;
+  readonly failedAtMs?: number;
   readonly kind: PlanNodeKind;
   readonly title: string;
   readonly goal?: string;
@@ -257,9 +263,10 @@ export type PlanNode =
       readonly kind: 'branch_merge';
       readonly targetBranch?: string;
       readonly sourceLeaseIds?: readonly LeaseId[];
+      readonly mergedLeaseIds?: readonly LeaseId[];
       readonly landingStyle?: 'merge' | 'squash' | 'ff_only';
       readonly releaseAfter?: boolean;
-      readonly requiresApproval?: boolean;
+      /** Historical snapshots only. */ readonly requiresApproval?: boolean;
       readonly preflight?: LandPreflightReport;
       readonly landedCommit?: string;
       readonly landedAtMs?: number;
@@ -312,7 +319,7 @@ export interface PlanEdge {
   readonly id: PlanEdgeId;
   readonly from: PlanNodeId;
   readonly to: PlanNodeId;
-  readonly kind: 'branch' | 'wait' | 'join' | 'land' | 'input' | 'sys';
+  readonly kind: 'branch' | 'wait' | 'join' | 'land' | 'input' | 'sys' | 'repair';
   readonly draft: boolean;
 }
 
@@ -332,6 +339,10 @@ export type TimelineEntry =
       readonly at: number;
       readonly text: string;
       readonly by: 'human' | 'assistant';
+      readonly planningContext?: Extract<
+        import('./commands.js').PlanCommand,
+        { type: 'assistant.chat' }
+      >['planningContext'];
       readonly anchorNodeId?: PlanNodeId;
       readonly images?: readonly Attachment[];
       readonly questions?: readonly AssistantDecisionQuestion[];
@@ -574,7 +585,42 @@ export type AssistantRequestState =
       readonly requestSeq: number;
     };
 
+export type AttemptId = string & { readonly __attempt: unique symbol };
+export type RepairId = string & { readonly __repair: unique symbol };
+export interface FailedAttempt {
+  readonly attemptId: AttemptId;
+  readonly failedAtMs: number;
+  readonly message: string;
+  readonly dispatchKey?: string;
+  readonly workId?: WorkId;
+  readonly artifactRefs?: readonly ArtifactTransferRef[];
+  readonly deliverySummary?: string;
+  readonly runId?: RunId;
+  readonly leaseId?: LeaseId;
+  readonly conflictFiles?: readonly string[];
+}
+export interface RepairProposal {
+  readonly id: RepairId;
+  readonly failedNodeId: PlanNodeId;
+  readonly failedAttemptId: AttemptId;
+  readonly draftNodeIds: readonly PlanNodeId[];
+  readonly reconnect: readonly {
+    readonly originalEdgeId: PlanEdgeId;
+    readonly downstreamNodeId: PlanNodeId;
+    readonly repairTailNodeId: PlanNodeId;
+  }[];
+}
+export interface RedraftPreview {
+  readonly planId: PlanId;
+  readonly planNodeId: PlanNodeId;
+  readonly seenSeq: number;
+  readonly nodeIds: readonly PlanNodeId[];
+  readonly edgeIds: readonly PlanEdgeId[];
+  readonly junctionNodeIds: readonly PlanNodeId[];
+  readonly requiresConfirmation: boolean;
+}
 export interface PlanState {
+  readonly repairs?: readonly RepairProposal[];
   readonly id: PlanId;
   readonly scope:
     | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
@@ -660,4 +706,58 @@ export function makeAssistantNodeRunId(
     return asRunId(`assistant_${planId}`);
   }
   return asRunId(`assistant_${planId}_${anchorNodeId}`);
+}
+
+export function previewPlanRedraft(
+  state: PlanState,
+  planNodeId: PlanNodeId,
+  held: ReadonlySet<PlanNodeId> = new Set(),
+): RedraftPreview {
+  const pending = new Set(
+    state.nodes
+      .filter(
+        (n) =>
+          !held.has(n.id) &&
+          n.kind !== 'root' &&
+          !n.draft &&
+          (!n.dispatchKey ||
+            (n.kind === 'lock_acquire' &&
+              n.status === 'waiting' &&
+              !!n.waitingBucket &&
+              !!n.waitingOwnerKey)) &&
+          (n.status === 'pending' || n.status === 'waiting') &&
+          !('workId' in n && n.workId) &&
+          !('runId' in n && n.runId) &&
+          !('leaseId' in n && n.leaseId) &&
+          !n.lockWaitOwnerKey &&
+          !(n.kind === 'lock_acquire' && n.acquiredBuckets?.length),
+      )
+      .map((n) => n.id),
+  );
+  const links = state.edges.filter((e) => e.kind !== 'input' && e.kind !== 'repair');
+  const graph = links.map((e) => ({ from: e.from, to: e.to }));
+  for (const n of state.nodes) {
+    if (n.kind === 'join') for (const from of n.dependsOn) graph.push({ from, to: n.id });
+    if (n.kind === 'wait') for (const to of n.blocks) graph.push({ from: n.id, to });
+  }
+  const reachable = new Set<PlanNodeId>();
+  if (pending.has(planNodeId)) reachable.add(planNodeId);
+  for (const from of reachable) for (const e of graph) if (e.from === from) reachable.add(e.to);
+  const nodeIds = state.nodes.filter((n) => reachable.has(n.id) && pending.has(n.id)).map((n) => n.id);
+  const junctionNodeIds = nodeIds.filter((id) => {
+    const parents = new Set(graph.filter((e) => e.to === id).map((e) => e.from));
+    return (
+      state.nodes.some((n) => n.id === id && n.kind === 'join') ||
+      [...parents].some((p) => !nodeIds.includes(p) && (id !== planNodeId || parents.size > 1))
+    );
+  });
+  return {
+    planId: state.id,
+    planNodeId,
+    seenSeq: state.lastSeq,
+    nodeIds,
+    edgeIds: links.filter((e) => nodeIds.includes(e.from) && nodeIds.includes(e.to)).map((e) => e.id),
+    junctionNodeIds,
+    requiresConfirmation: junctionNodeIds.length > 0,
+  };
 }

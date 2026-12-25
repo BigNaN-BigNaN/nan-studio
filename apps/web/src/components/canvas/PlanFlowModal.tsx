@@ -6,7 +6,6 @@ import type {
   NodeState,
   PlanNodeId,
   PlanNodeMergeStatus,
-  RunId,
   TurnId,
   WorkId,
   WorkState,
@@ -78,11 +77,7 @@ export interface PlanFlowModalProps {
   readonly onClose: () => void;
   readonly onOpenStepChat: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
   readonly onOpenGateApproval: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
-  readonly onQuickResolveWorkConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenCustomResolveConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
-  readonly onContinueWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenWorkResolveProgress?: (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => void;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
 
@@ -105,13 +100,8 @@ interface ModalMergeNodeData extends Record<string, unknown> {
   readonly mergeStatus: PlanNodeMergeStatus;
   readonly branchSummary?: LeaseSummary;
   readonly conflictFiles: readonly string[];
-  readonly resolveRunId?: RunId;
   readonly errorSummary?: string;
-  readonly onQuickResolveWorkConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenCustomResolveConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
-  readonly onContinueWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenWorkResolveProgress?: (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => void;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
 
@@ -125,11 +115,11 @@ interface ModalEdgeData extends Record<string, unknown> {
 
 const MERGE_STAGE_LABELS: Readonly<Record<PlanNodeMergeStatus, string>> = {
   idle: '待合入',
-  queued: '排队中',
+  queued: '排队合入',
   merging: '合入中…',
-  conflict: '合入冲突',
-  resolving: 'AI 解冲突中',
-  resolved: '冲突已解',
+  conflict: '合入失败',
+  resolving: '合入冲突',
+  resolved: '请检查工作树',
   merged: '已合入',
 };
 
@@ -326,39 +316,14 @@ function ModalSubflowMergeRfNode({ data, selected }: NodeProps<Node<ModalMergeNo
     mergeStatus,
     branchSummary,
     conflictFiles,
-    resolveRunId,
     errorSummary,
-    onQuickResolveWorkConflict,
-    onOpenCustomResolveConflict,
-    onContinueWorkMerge,
     onAbortWorkMerge,
-    onOpenWorkResolveProgress,
     onOpenWorkBranchDiff,
   } = data;
   const [busy, setBusy] = useState(false);
 
   const targetBranch = branchSummary?.targetBranch ?? branchSummary?.parentBranch ?? '规划分支';
   const branchName = branchSummary?.branchName;
-
-  const step1State =
-    mergeStatus === 'idle' || mergeStatus === 'queued'
-      ? 'idle'
-      : mergeStatus === 'merging' && !resolveRunId
-        ? 'active'
-        : mergeStatus === 'conflict'
-          ? 'error'
-          : 'done';
-  const step2State =
-    mergeStatus === 'resolving'
-      ? 'active'
-      : mergeStatus === 'resolved' ||
-          (mergeStatus === 'merging' && Boolean(resolveRunId)) ||
-          mergeStatus === 'merged'
-        ? 'done'
-        : mergeStatus === 'conflict'
-          ? 'error'
-          : 'idle';
-  const step3State = mergeStatus === 'merged' ? 'done' : mergeStatus === 'merging' ? 'active' : 'idle';
 
   const pillClass =
     mergeStatus === 'merged' || mergeStatus === 'resolved'
@@ -384,13 +349,6 @@ function ModalSubflowMergeRfNode({ data, selected }: NodeProps<Node<ModalMergeNo
         </strong>
         <span className={`lf-status-pill ${pillClass}`}>{MERGE_STAGE_LABELS[mergeStatus]}</span>
       </div>
-      <div className="merge-stage-steps" title="合入阶段进度">
-        <span className={`merge-stage-step ${step1State}`}>1.追平</span>
-        <span className="merge-stage-sep">→</span>
-        <span className={`merge-stage-step ${step2State}`}>2.AI解冲突</span>
-        <span className="merge-stage-sep">→</span>
-        <span className={`merge-stage-step ${step3State}`}>3.落盘</span>
-      </div>
       <div
         className="lf-node-sub mono"
         title={errorSummary ?? (conflictFiles.length > 0 ? conflictFiles.join(', ') : branchName)}
@@ -400,69 +358,12 @@ function ModalSubflowMergeRfNode({ data, selected }: NodeProps<Node<ModalMergeNo
           : mergeStatus === 'conflict' && conflictFiles.length > 0
             ? `冲突 ${conflictFiles.length} 个文件：${conflictFiles[0]}${conflictFiles.length > 1 ? ' 等' : ''}`
             : mergeStatus === 'merged'
-              ? `已合入 ${targetBranch} 并清理分支`
+              ? `已合入 ${targetBranch}`
               : branchName
                 ? `${branchName} → ${targetBranch}`
                 : `目标：${targetBranch}`}
       </div>
       <div className="subflow-gate-actions nodrag nopan" style={{ flexWrap: 'wrap' }}>
-        {mergeStatus === 'conflict' && branchSummary && onQuickResolveWorkConflict && (
-          <button
-            type="button"
-            className="btn-amber-solid plan-node-inline-btn"
-            disabled={busy}
-            onClick={(e) => {
-              e.stopPropagation();
-              setBusy(true);
-              void Promise.resolve(onQuickResolveWorkConflict(planNodeId, branchSummary)).finally(() =>
-                setBusy(false),
-              );
-            }}
-          >
-            {busy ? '派发中…' : 'AI 解冲突并合入'}
-          </button>
-        )}
-        {mergeStatus === 'resolving' && resolveRunId && onOpenWorkResolveProgress && (
-          <button
-            type="button"
-            className="btn-amber-outline plan-node-inline-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenWorkResolveProgress(planNodeId, resolveRunId, branchSummary);
-            }}
-          >
-            查看解冲突进度
-          </button>
-        )}
-        {mergeStatus === 'resolved' && branchSummary && onContinueWorkMerge && (
-          <button
-            type="button"
-            className="btn-amber-solid plan-node-inline-btn"
-            disabled={busy}
-            onClick={(e) => {
-              e.stopPropagation();
-              setBusy(true);
-              void Promise.resolve(onContinueWorkMerge(planNodeId, branchSummary)).finally(() =>
-                setBusy(false),
-              );
-            }}
-          >
-            {busy ? '合入中…' : '继续合入'}
-          </button>
-        )}
-        {mergeStatus === 'conflict' && branchSummary && onOpenCustomResolveConflict && (
-          <button
-            type="button"
-            className="plan-node-inline-btn"
-            disabled={busy}
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenCustomResolveConflict(planNodeId, branchSummary);
-            }}
-          >
-            高级
-          </button>
-        )}
         {branchSummary && onOpenWorkBranchDiff && mergeStatus !== 'merged' && (
           <button
             type="button"
@@ -475,7 +376,7 @@ function ModalSubflowMergeRfNode({ data, selected }: NodeProps<Node<ModalMergeNo
             Diff
           </button>
         )}
-        {mergeStatus === 'conflict' && branchSummary && onAbortWorkMerge && (
+        {mergeStatus === 'conflict' && branchSummary?.status === 'conflict' && onAbortWorkMerge && (
           <button
             type="button"
             className="plan-node-inline-btn danger"
@@ -619,11 +520,7 @@ function PlanFlowGraphCanvas({
   branchSummary,
   onOpenStepChat,
   onOpenGateApproval,
-  onQuickResolveWorkConflict,
-  onOpenCustomResolveConflict,
-  onContinueWorkMerge,
   onAbortWorkMerge,
-  onOpenWorkResolveProgress,
   onOpenWorkBranchDiff,
 }: {
   readonly planNode: CanvasNode;
@@ -636,11 +533,7 @@ function PlanFlowGraphCanvas({
   readonly branchSummary?: LeaseSummary;
   readonly onOpenStepChat: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
   readonly onOpenGateApproval: (planNodeId: PlanNodeId, workId: WorkId, nodeId: NodeId) => void;
-  readonly onQuickResolveWorkConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenCustomResolveConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
-  readonly onContinueWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenWorkResolveProgress?: (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => void;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }) {
   const includeMergeNode = shouldShowVirtualMergeNode(planNode, branchSummary);
@@ -801,8 +694,7 @@ function PlanFlowGraphCanvas({
         branchSummary?.conflictFiles && branchSummary.conflictFiles.length > 0
           ? branchSummary.conflictFiles
           : (planNode.mergeConflictFiles ?? []);
-      const resolveRunId = branchSummary?.conflictResolveRunId ?? planNode.mergeResolveRunId;
-      const errorSummary = branchSummary?.conflictResolveError ?? planNode.mergeErrorSummary;
+      const errorSummary = planNode.mergeErrorSummary;
 
       const size = sizes.get(VIRTUAL_MERGE_NODE_ID);
       list.push({
@@ -817,13 +709,8 @@ function PlanFlowGraphCanvas({
           mergeStatus: effectiveMergeStatus,
           ...(branchSummary ? { branchSummary } : {}),
           conflictFiles,
-          ...(resolveRunId ? { resolveRunId } : {}),
           ...(errorSummary ? { errorSummary } : {}),
-          ...(onQuickResolveWorkConflict ? { onQuickResolveWorkConflict } : {}),
-          ...(onOpenCustomResolveConflict ? { onOpenCustomResolveConflict } : {}),
-          ...(onContinueWorkMerge ? { onContinueWorkMerge } : {}),
           ...(onAbortWorkMerge ? { onAbortWorkMerge } : {}),
-          ...(onOpenWorkResolveProgress ? { onOpenWorkResolveProgress } : {}),
           ...(onOpenWorkBranchDiff ? { onOpenWorkBranchDiff } : {}),
         },
       });
@@ -842,11 +729,7 @@ function PlanFlowGraphCanvas({
     includeMergeNode,
     onOpenGateApproval,
     branchSummary,
-    onQuickResolveWorkConflict,
-    onOpenCustomResolveConflict,
-    onContinueWorkMerge,
     onAbortWorkMerge,
-    onOpenWorkResolveProgress,
     onOpenWorkBranchDiff,
   ]);
 
@@ -986,11 +869,7 @@ export function PlanFlowModal({
   onClose,
   onOpenStepChat,
   onOpenGateApproval,
-  onQuickResolveWorkConflict,
-  onOpenCustomResolveConflict,
-  onContinueWorkMerge,
   onAbortWorkMerge,
-  onOpenWorkResolveProgress,
   onOpenWorkBranchDiff,
 }: PlanFlowModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -1155,11 +1034,7 @@ export function PlanFlowModal({
                 {...(branchSummary ? { branchSummary } : {})}
                 onOpenStepChat={onOpenStepChat}
                 onOpenGateApproval={onOpenGateApproval}
-                {...(onQuickResolveWorkConflict ? { onQuickResolveWorkConflict } : {})}
-                {...(onOpenCustomResolveConflict ? { onOpenCustomResolveConflict } : {})}
-                {...(onContinueWorkMerge ? { onContinueWorkMerge } : {})}
                 {...(onAbortWorkMerge ? { onAbortWorkMerge } : {})}
-                {...(onOpenWorkResolveProgress ? { onOpenWorkResolveProgress } : {})}
                 {...(onOpenWorkBranchDiff ? { onOpenWorkBranchDiff } : {})}
               />
             </ReactFlowProvider>

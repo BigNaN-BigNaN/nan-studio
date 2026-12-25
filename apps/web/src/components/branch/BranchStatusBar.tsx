@@ -2,16 +2,13 @@ import type {
   LeaseId,
   LeaseOwner,
   LeaseSummary,
-  RunId,
   WorkspaceBranchInfo,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { NodeConversationModal } from '../canvas/NodeConversationModal.js';
 import { IconAlertTriangle, IconGitBranch, IconLock, IconRefresh } from '../Icons.js';
 import { BranchCreateModal, BranchDiscardModal, BranchMergeModal } from './BranchActionModals.js';
-import { BranchConflictResolveModal } from './BranchConflictResolveModal.js';
 
 const BRANCH_STATUS_LABELS: Readonly<Record<string, string>> = {
   waiting_slot: '等待槽位',
@@ -62,9 +59,6 @@ export function BranchStatusBar({
   const [createOpen, setCreateOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
-  const [conflictResolveOpen, setConflictResolveOpen] = useState(false);
-  const [startedResolveRunId, setStartedResolveRunId] = useState<RunId | null>(null);
-  const [resolveModalRunId, setResolveModalRunId] = useState<RunId | null>(null);
   const [targetPickerOpen, setTargetPickerOpen] = useState(false);
   const [targetOptions, setTargetOptions] = useState<readonly WorkspaceBranchInfo[]>([]);
   const [busy, setBusy] = useState(false);
@@ -75,9 +69,6 @@ export function BranchStatusBar({
   const [prevLeaseId, setPrevLeaseId] = useState<string | null>(activeLeaseId);
   if (activeLeaseId !== prevLeaseId) {
     setPrevLeaseId(activeLeaseId);
-    setConflictResolveOpen(false);
-    setStartedResolveRunId(null);
-    setResolveModalRunId(null);
     setTargetPickerOpen(false);
     setOpError(null);
   }
@@ -181,33 +172,6 @@ export function BranchStatusBar({
     }
   };
 
-  const handleQuickResolveConflict = async () => {
-    if (!activeLease) return;
-    if (!client.resolveLeaseConflict) {
-      setOpError('当前客户端不支持智能体解冲突');
-      return;
-    }
-    setBusy(true);
-    setOpError(null);
-    try {
-      const latest = await client.getLease(activeLease.id);
-      const seenSeq = latest?.ok ? latest.value.lastSeq : activeLease.lastSeq;
-      const autoContinue = Boolean(activeLease.targetBranchLocked);
-      const res = await client.resolveLeaseConflict(activeLease.id, {
-        ...(autoContinue ? { autoContinue: true } : {}),
-        seenSeq,
-      });
-      if (!res.ok) {
-        setOpError(res.error.message);
-        return;
-      }
-      setStartedResolveRunId(res.value.runId);
-      onBranchChanged?.(activeLease.id);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   if (!activeLease) {
     if (routeOnly) return null;
     const canPull = Boolean(workspace && owner);
@@ -280,30 +244,14 @@ export function BranchStatusBar({
         : activeLease.blockedError?.code === 'LANDING_VERIFY_FAILED'
           ? '合入前校验命令未通过，请修复后重试合并。'
           : null;
-  const resolveStatus = activeLease.conflictResolveStatus;
-  const isResolvingConflict = isConflict && resolveStatus === 'running';
-  const isConflictResolved = isConflict && resolveStatus === 'resolved';
-  const activeResolveRunId = activeLease.conflictResolveRunId ?? startedResolveRunId;
   const isBusyState =
     busy ||
     activeLease.status === 'mounting' ||
     activeLease.status === 'syncing' ||
     activeLease.status === 'landing' ||
     activeLease.status === 'releasing';
-  const statusPillClass = isConflictResolved
-    ? 'green'
-    : isResolvingConflict
-      ? 'wait'
-      : isConflict
-        ? 'red'
-        : activeLease.status === 'mounted'
-          ? 'green'
-          : 'wait';
-  const statusPillLabel = isConflictResolved
-    ? '冲突已解 · 待合入'
-    : isResolvingConflict
-      ? 'AI 解冲突中'
-      : (BRANCH_STATUS_LABELS[activeLease.status] ?? activeLease.status);
+  const statusPillClass = isConflict ? 'red' : isMounted ? 'green' : 'wait';
+  const statusPillLabel = BRANCH_STATUS_LABELS[activeLease.status] ?? activeLease.status;
 
   const route = (
     <span
@@ -441,71 +389,29 @@ export function BranchStatusBar({
 
       {isConflict && (
         <div
-          className={`notice-banner ${isConflictResolved ? 'ok' : isResolvingConflict ? 'warn' : 'error'}`}
+          className="notice-banner error"
           data-testid="branch-conflict-banner"
           style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
         >
           <div className="col" style={{ gap: 2, minWidth: 0 }}>
             <div className="row" style={{ gap: 6 }}>
               <IconAlertTriangle />
-              <span>
-                {isResolvingConflict
-                  ? 'AI 正在自动解决冲突并校验，完成后将更新合入状态…'
-                  : isConflictResolved
-                    ? `冲突已解决并校验通过，请确认继续合并到 ${targetBranch}。`
-                    : `合并存在冲突${
-                        activeLease.conflictFiles && activeLease.conflictFiles.length > 0
-                          ? `（${activeLease.conflictFiles.length} 个文件）`
-                          : ''
-                      }，可一键由 AI 自动解冲突${activeLease.targetBranchLocked ? '并合入' : ''}，或手动处理后继续合并。`}
-              </span>
+              <span>合并冲突，请在工作树中处理后继续合并。</span>
             </div>
-            {!isResolvingConflict && !isConflictResolved && activeLease.conflictResolveError && (
-              <span className="muted" style={{ fontSize: 12 }}>
-                上次 AI 解冲突未通过：{activeLease.conflictResolveError}
-              </span>
-            )}
+            {activeLease.conflictFiles?.map((file) => (
+              <code key={file} style={{ overflowWrap: 'anywhere' }}>
+                {file}
+              </code>
+            ))}
           </div>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            {!isResolvingConflict && !isConflictResolved && (
-              <>
-                <button
-                  type="button"
-                  className="btn-amber-solid"
-                  data-testid="branch-resolve-conflict-btn"
-                  disabled={isBusyState}
-                  onClick={() => void handleQuickResolveConflict()}
-                >
-                  {activeLease.targetBranchLocked ? 'AI 解冲突并合入' : 'AI 一键解冲突'}
-                </button>
-                <button
-                  type="button"
-                  data-testid="branch-resolve-conflict-custom-btn"
-                  disabled={isBusyState}
-                  onClick={() => setConflictResolveOpen(true)}
-                >
-                  指定智能体…
-                </button>
-              </>
-            )}
-            {activeResolveRunId && (
-              <button
-                type="button"
-                className={isResolvingConflict ? 'btn-amber-outline' : ''}
-                data-testid="branch-resolve-progress-btn"
-                onClick={() => setResolveModalRunId(activeResolveRunId)}
-              >
-                {isResolvingConflict ? '查看解冲突进度' : '查看解冲突记录'}
-              </button>
-            )}
             <button
               type="button"
-              className={isConflictResolved ? 'btn-amber-solid' : ''}
               data-testid="branch-continue-merge-btn"
-              disabled={busy || isResolvingConflict}
+              disabled={busy}
               onClick={() => void handleContinueConflictMerge()}
             >
-              {isConflictResolved ? `确认合入 ${targetBranch}` : '继续合并'}
+              继续合并
             </button>
             <button
               type="button"
@@ -586,26 +492,6 @@ export function BranchStatusBar({
           onBranchRemoved?.();
         }}
         onClose={() => setDiscardOpen(false)}
-      />
-
-      <BranchConflictResolveModal
-        open={conflictResolveOpen}
-        lease={activeLease}
-        onStarted={(result) => {
-          setStartedResolveRunId(result.runId);
-          setResolveModalRunId(result.runId);
-          onBranchChanged?.(activeLease.id);
-        }}
-        onClose={() => setConflictResolveOpen(false)}
-      />
-
-      <NodeConversationModal
-        open={Boolean(resolveModalRunId)}
-        title={`智能体解冲突 · ${branchName}`}
-        subtitle={`${branchName} → ${targetBranch}`}
-        directRunId={resolveModalRunId}
-        lease={activeLease}
-        onClose={() => setResolveModalRunId(null)}
       />
     </div>
   );

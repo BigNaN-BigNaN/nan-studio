@@ -1,6 +1,4 @@
 import type {
-  AgentId,
-  EngineId,
   EventEnvelope,
   LandingStyle,
   LeaseCommand,
@@ -10,7 +8,6 @@ import type {
   LeaseState,
   LockBucketId,
   Result,
-  RunId,
   StudioError,
   WorkspaceId,
 } from '@nan-studio/protocol';
@@ -68,35 +65,9 @@ export type LeaseSignal =
       readonly type: 'ws_op.released';
       readonly reason?: string;
     }
-  | {
-      readonly type: 'conflict_resolve.finished';
-      readonly runId: RunId;
-      readonly ok: true;
-    }
-  | {
-      readonly type: 'conflict_resolve.finished';
-      readonly runId: RunId;
-      readonly ok: false;
-      readonly conflictFiles?: readonly string[];
-      readonly error: string;
-    }
   | { readonly type: 'host.recovered' };
 
-export interface PreprocessedLeaseResolveConflict {
-  readonly type: 'lease.resolve_conflict';
-  readonly leaseId: LeaseId;
-  readonly seenSeq: number;
-  readonly agentId?: AgentId;
-  readonly runId?: RunId;
-  readonly engine?: EngineId;
-  readonly model?: string;
-  readonly prompt?: string;
-  readonly autoContinue?: boolean;
-  readonly conflictFiles?: readonly string[];
-}
-
-export type LeaseCommandInput =
-  PreprocessedLeaseResolveConflict | Exclude<LeaseCommand, { type: 'lease.resolve_conflict' }>;
+export type LeaseCommandInput = LeaseCommand;
 
 export type LeaseInput = AggregateInput<LeaseCommandInput, LeaseSignal>;
 
@@ -139,18 +110,6 @@ export type LeaseEffect =
       readonly owner: LeaseState['owner'];
       readonly workspaceId: WorkspaceId;
       readonly cwd: string | null;
-    }
-  | {
-      readonly kind: 'resolve_conflict';
-      readonly leaseId: LeaseId;
-      readonly runId: RunId;
-      readonly agentId: AgentId;
-      readonly workspaceId: WorkspaceId;
-      readonly effectiveCwd: string;
-      readonly conflictFiles: readonly string[];
-      readonly engine?: EngineId;
-      readonly model?: string;
-      readonly prompt?: string;
     };
 
 function makeEnv<E extends LeaseEvent>(
@@ -353,60 +312,6 @@ export const leaseDecider: Decider<
           return ok([makeEnv(state.id, state.lastSeq + 1, { type: 'landing.aborted', payload: {} }, ctx)]);
         }
 
-        case 'lease.resolve_conflict': {
-          if (cmd.seenSeq !== state.lastSeq) {
-            return err(makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}`, { seenSeq: state.lastSeq }));
-          }
-          if (state.status !== 'conflict') {
-            return err(
-              makeError(
-                'INVALID_STATE_TRANSITION',
-                `仅冲突态分支支持派智能体解冲突，当前状态为 "${state.status}"`,
-              ),
-            );
-          }
-          if (state.conflictResolveStatus === 'running') {
-            return err(
-              makeError('INVALID_STATE_TRANSITION', '当前冲突分支已有智能体正在解冲突，请等待完成或查看进度'),
-            );
-          }
-          const effectiveCwd = state.mount?.effectiveCwd;
-          if (!effectiveCwd) {
-            return err(
-              makeError(
-                'INVALID_STATE_TRANSITION',
-                '当前冲突分支缺少有效的 Worktree 工作目录 (effectiveCwd)',
-              ),
-            );
-          }
-          if (!cmd.agentId) {
-            return err(makeError('AGENT_NOT_FOUND', '未指定用于解冲突的执行智能体'));
-          }
-          const pre = cmd as PreprocessedLeaseResolveConflict;
-          const runId = pre.runId ?? ctx.newId('run');
-          const conflictFiles = pre.conflictFiles ?? state.landing?.conflictFiles ?? [];
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              {
-                type: 'lease.conflict_resolve_started',
-                payload: {
-                  runId,
-                  agentId: cmd.agentId,
-                  effectiveCwd,
-                  conflictFiles,
-                  ...(pre.engine !== undefined ? { engine: pre.engine } : {}),
-                  ...(pre.model !== undefined ? { model: pre.model } : {}),
-                  ...(pre.prompt !== undefined ? { prompt: pre.prompt } : {}),
-                  ...(pre.autoContinue !== undefined ? { autoContinue: pre.autoContinue } : {}),
-                },
-              },
-              ctx,
-            ),
-          ]);
-        }
-
         case 'lease.release': {
           if (cmd.seenSeq !== state.lastSeq) {
             return err(makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}`, { seenSeq: state.lastSeq }));
@@ -559,84 +464,23 @@ export const leaseDecider: Decider<
         ]);
       }
 
-      case 'conflict_resolve.finished': {
-        if (state.status !== 'conflict') return ok([]);
-        if (state.conflictResolveRunId !== sig.runId) return ok([]);
-        if (sig.ok && state.conflictResolveStatus === 'resolved') return ok([]);
-        if (sig.ok) {
-          const autoContinue = Boolean(state.conflictResolveAutoContinue);
-          const events: EventEnvelope<LeaseEvent['type'], LeaseEvent['payload']>[] = [
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              {
-                type: 'lease.conflict_resolved',
-                payload: { runId: sig.runId, autoContinue },
-              },
-              ctx,
-            ),
-          ];
-          if (autoContinue) {
-            const targetBranch = state.landing?.targetBranch ?? state.targetBranch;
-            events.push(
-              makeEnv(
-                state.id,
-                state.lastSeq + 2,
-                {
-                  type: 'landing.started',
-                  payload: {
-                    style: state.landing?.style ?? 'squash',
-                    releaseAfter: state.landing?.releaseAfter ?? true,
-                    ...(targetBranch ? { targetBranch } : {}),
-                    ...(state.landing?.commitMessage !== undefined
-                      ? { commitMessage: state.landing.commitMessage }
-                      : {}),
-                  },
-                },
-                ctx,
-              ),
-            );
-          }
-          return ok(events);
-        }
-        return ok([
-          makeEnv(
-            state.id,
-            state.lastSeq + 1,
-            {
-              type: 'lease.conflict_resolve_failed',
-              payload: {
-                runId: sig.runId,
-                ...(sig.conflictFiles !== undefined ? { conflictFiles: sig.conflictFiles } : {}),
-                error: sig.error,
-              },
-            },
-            ctx,
-          ),
-        ]);
-      }
-
       case 'host.recovered': {
         if (
           state.status === 'conflict' &&
           state.conflictResolveStatus === 'running' &&
           state.conflictResolveRunId
-        ) {
+        )
           return ok([
             makeEnv(
               state.id,
               state.lastSeq + 1,
               {
                 type: 'lease.conflict_resolve_failed',
-                payload: {
-                  runId: state.conflictResolveRunId,
-                  error: '服务重启导致解冲突中断，请重新发起解冲突',
-                },
+                payload: { runId: state.conflictResolveRunId, error: '服务重启，冲突现场已保留' },
               },
               ctx,
             ),
           ]);
-        }
         return ok([]);
       }
     }
@@ -712,19 +556,6 @@ export const leaseDecider: Decider<
         leaseId: stateAfter.id,
         workspaceId: stateAfter.workspaceId,
         strategy: stateAfter.strategy,
-      });
-    } else if (ev.type === 'lease.conflict_resolve_started') {
-      effects.push({
-        kind: 'resolve_conflict',
-        leaseId: stateAfter.id,
-        runId: ev.payload.runId,
-        agentId: ev.payload.agentId,
-        workspaceId: stateAfter.workspaceId,
-        effectiveCwd: ev.payload.effectiveCwd,
-        conflictFiles: ev.payload.conflictFiles,
-        ...(ev.payload.engine !== undefined ? { engine: ev.payload.engine } : {}),
-        ...(ev.payload.model !== undefined ? { model: ev.payload.model } : {}),
-        ...(ev.payload.prompt !== undefined ? { prompt: ev.payload.prompt } : {}),
       });
     } else if (ev.type === 'lease.releasing') {
       effects.push({

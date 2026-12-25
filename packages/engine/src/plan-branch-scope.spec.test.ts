@@ -337,7 +337,12 @@ async function waitUntil(pred: () => Promise<boolean>, timeoutMs = 1500): Promis
 }
 
 describe('EngineHost Plan Canvas v2 integration', () => {
-  function setupEngine(conflictOnce = false, defaultBaseBranch = 'main') {
+  function setupEngine(
+    conflictOnce = false,
+    defaultBaseBranch = 'main',
+    conflictIndex = 0,
+    throwPreflight = false,
+  ) {
     const wsId = asWorkspaceId('ws_v2');
     const eventStore = new InMemoryEventStore();
     const streamStore = new InMemoryStreamStore();
@@ -369,15 +374,8 @@ describe('EngineHost Plan Canvas v2 integration', () => {
           },
         };
       },
-      async runTurn(req, _signal, _sink, hooks) {
+      async runTurn(req) {
         turnRequests.push(req);
-        if (conflictOnce && landCalls.length === 1)
-          await hooks.requestPermission?.({
-            requestId: 'resolve_plan' as never,
-            tool: 'edit_file',
-            category: 'edit',
-            summary: 'Resolve conflict',
-          });
         const reply = `turn-${++turnSeq}:${req.prompt.slice(0, 40)}`;
         return {
           kind: 'completed',
@@ -424,7 +422,28 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       getDefaultWorkspaceId: () => wsId,
     } as unknown as InMemoryCompileEnvReader;
 
+    const repairRequests: { prompt: string; cwd?: string }[] = [];
     const engine = createStudioEngine({
+      assistantPlanner: {
+        async propose(context) {
+          repairRequests.push(context);
+          return {
+            ok: true,
+            value: {
+              summary: '保留合并现场',
+              steps: [
+                {
+                  kind: 'propose_branch',
+                  title: '检查现场',
+                  goal: '检查原分支',
+                  nodeKind: 'run',
+                  agentId: asAgentId('developer'),
+                },
+              ],
+            },
+          };
+        },
+      },
       eventStore,
       streamStore,
       blobStore,
@@ -437,14 +456,20 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       promptAssembler: new SimplePromptAssembler(blobStore),
       credentials: new NoopTurnCredentialIssuer(),
       workspaceOps: {
-        preflightLand: async (req) => ({
-          targetBranch: req.targetBranch ?? 'main',
-          checkedAtMs: 1000,
-          ahead: 1,
-          behind: 0,
-          targetDirty: false,
-          ready: true,
-        }),
+        preflightLand: async (req) => {
+          if (throwPreflight) {
+            throwPreflight = false;
+            throw Error('预检执行失败');
+          }
+          return {
+            targetBranch: req.targetBranch ?? 'main',
+            checkedAtMs: 1000,
+            ahead: 1,
+            behind: 0,
+            targetDirty: false,
+            ready: true,
+          };
+        },
         probeTopology: async () => ({
           ok: true as const,
           value: {
@@ -481,7 +506,11 @@ describe('EngineHost Plan Canvas v2 integration', () => {
           });
           await new Promise((r) => setTimeout(r, 15));
           activeLands--;
-          if (conflictOnce && landCalls.length === 1) {
+          if (
+            conflictOnce &&
+            landCalls[conflictIndex]?.leaseId === req.leaseId &&
+            landCalls.filter((c) => c.leaseId === req.leaseId).length === 1
+          ) {
             return {
               ok: false as const,
               kind: 'conflict' as const,
@@ -504,6 +533,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       compileEnv,
       turnRequests,
       landCalls,
+      repairRequests,
       getMaxConcurrentLands: () => maxConcurrentLands,
     };
   }
@@ -632,7 +662,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     expect(turnRequests.at(-1)?.prompt).toContain('turn-2:');
   });
 
-  it('[PLAN-C04] [PLAN-C05] enforces branch inheritance, cross-branch isolation, merge queue serialization, and main approval gate', async () => {
+  it('[PLAN-C04] [PLAN-C05] enforces branch inheritance, cross-branch isolation, merge queue serialization, and [GIT-Q01] [GIT-L07] automatic main landing', async () => {
     const { wsId, engine, turnRequests, landCalls, getMaxConcurrentLands } = setupEngine();
     const planId = asPlanId('plan_branch_sys');
     await engine.client.dispatch({
@@ -722,7 +752,6 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     });
     expect(turnRequests.at(-1)?.cwd).toBe('/repo');
 
-    // Two branch_merge nodes targeting main both pause at awaiting_approval
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
@@ -730,7 +759,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       kind: 'branch_merge',
       title: 'Merge A to main',
       targetBranch: 'main',
-      requiresApproval: true,
+
       draft: false,
     });
     await engine.client.dispatch({
@@ -740,37 +769,9 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       kind: 'branch_merge',
       title: 'Merge B to main',
       targetBranch: 'main',
-      requiresApproval: true,
+
       draft: false,
     });
-
-    await waitUntil(async () => {
-      const p = await engine.client.getPlan(planId);
-      const merges = p.ok ? p.value.nodes.filter((n) => n.kind === 'branch_merge') : [];
-      return merges.length === 2 && merges.every((m) => m.status === 'awaiting_approval');
-    });
-    expect(landCalls).toHaveLength(0);
-
-    const pMerges = await engine.client.getPlan(planId);
-    if (!pMerges.ok) throw new Error('missing plan');
-    const mergeA = pMerges.value.nodes.find((n) => n.title === 'Merge A to main')!;
-    const mergeB = pMerges.value.nodes.find((n) => n.title === 'Merge B to main')!;
-
-    // Approve both concurrently -> serialized via targetBranchMergeQueues
-    await Promise.all([
-      engine.client.dispatch({
-        type: 'plan.land_approve',
-        planId,
-        planNodeId: mergeA.id,
-        targetBranch: 'main',
-      }),
-      engine.client.dispatch({
-        type: 'plan.land_approve',
-        planId,
-        planNodeId: mergeB.id,
-        targetBranch: 'main',
-      }),
-    ]);
 
     await waitUntil(async () => {
       const p = await engine.client.getPlan(planId);
@@ -781,127 +782,306 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     expect(landCalls).toHaveLength(2);
     expect(getMaxConcurrentLands()).toBe(1);
   });
-
-  it.each(['node', 'branch', 'auto', 'multi'])(
-    '[PLAN-C05] [GIT-R02] resumes a conflicted main merge from %s',
-    async (entry) => {
-      const { wsId, engine, landCalls } = setupEngine(true);
-      const planId = asPlanId('resume_merge');
-      const send = engine.client.dispatch.bind(engine.client);
-      await send({
+  it.each([true, false])(
+    '[GIT-Q02] [PLAN-P12] resumes a multi-source merge at the failed lease only',
+    async (releaseFailed) => {
+      const { wsId, engine, landCalls } = setupEngine(true, 'main', 1);
+      const planId = asPlanId('multi-retry');
+      const plan = () => engine.host.getPlan(planId)!;
+      expect(
+        (
+          await engine.client.dispatch({
+            type: 'plan.create',
+            scope: { kind: 'workspace', workspaceId: wsId },
+            planId,
+            title: '多来源',
+            goal: '按来源恢复',
+          })
+        ).ok,
+      ).toBe(true);
+      for (const branchName of ['feat/first', 'feat/second']) {
+        expect(
+          (
+            await engine.client.dispatch({
+              type: 'plan.branch_add',
+              kind: 'branch_fork',
+              planId,
+              title: branchName,
+              branchName,
+              baseBranch: 'main',
+              draft: false,
+            })
+          ).ok,
+        ).toBe(true);
+      }
+      await waitUntil(
+        async () =>
+          plan().nodes.filter((n) => n.kind === 'branch_fork' && n.status === 'completed').length === 2,
+      );
+      const forks = plan().nodes.filter((n) => n.kind === 'branch_fork');
+      const merge = () => plan().nodes.find((n) => n.kind === 'branch_merge')!;
+      expect(
+        (
+          await engine.client.dispatch({
+            type: 'plan.branch_add',
+            kind: 'branch_merge',
+            title: '合回两个分支',
+            parentNodeIds: forks.map((n) => n.id),
+            planId,
+            targetBranch: 'main',
+            releaseAfter: false,
+            draft: false,
+          })
+        ).ok,
+      ).toBe(true);
+      await waitUntil(async () => merge()?.status === 'failed');
+      expect(merge().failedLeaseId).toBe(forks[1]!.leaseId);
+      if (releaseFailed) {
+        const lost = engine.host.getLease(forks[1]!.leaseId!)!;
+        expect(
+          (await engine.client.dispatch({ type: 'lease.release', leaseId: lost.id, seenSeq: lost.lastSeq }))
+            .ok,
+        ).toBe(true);
+        await waitUntil(async () => engine.host.getLease(lost.id)?.status === 'released');
+        expect(engine.host.getLease(forks[0]!.leaseId!)?.status).toBe('mounted');
+        const request = await engine.client.dispatch({
+          type: 'assistant.chat',
+          planId,
+          anchorNodeId: merge().id,
+          text: '继续规划',
+        });
+        expect(request.ok).toBe(false);
+        if (!request.ok) expect(request.error.message).toContain('失效');
+        expect(plan().repairs ?? []).toHaveLength(0);
+        return;
+      }
+      expect(merge().mergedLeaseIds).toEqual([forks[0]!.leaseId]);
+      expect(
+        (
+          await engine.client.dispatch({
+            type: 'plan.node_retry',
+            planId,
+            planNodeId: merge().id,
+            seenSeq: plan().lastSeq,
+          })
+        ).ok,
+      ).toBe(true);
+      await waitUntil(async () => merge().status === 'completed');
+      expect(landCalls.map((c) => c.leaseId)).toEqual([
+        forks[0]!.leaseId,
+        forks[1]!.leaseId,
+        forks[1]!.leaseId,
+      ]);
+      expect(merge().failedAttempts?.[0]?.leaseId).toBe(forks[1]!.leaseId);
+      expect(merge().failedAttempts?.[0]?.conflictFiles).toEqual(['a.ts']);
+    },
+  );
+  it.each([true, false])(
+    '[GIT-L06] legacy landing terminates on a thrown preflight or a conflict and frees the queue',
+    async (throws) => {
+      const { engine, wsId, landCalls } = setupEngine(!throws, 'main', 0, throws);
+      const planId = asPlanId('legacy-failure');
+      const leaseId = asLeaseId('legacy-source');
+      await engine.client.dispatch({
         type: 'plan.create',
         planId,
         scope: { kind: 'workspace', workspaceId: wsId },
-        title: 'Review',
-        goal: 'Retry',
+        title: '旧版合入',
+        goal: '保留现场',
       });
-      const nodes = () => engine.host.getPlan(planId)!.nodes;
-      await send({
-        type: 'plan.branch_add',
-        planId,
-        kind: 'branch_fork',
-        title: 'Fork',
-        branchName: 'feat/retry',
-        baseBranch: 'main',
-        draft: false,
-      });
-      const fork = () => nodes().find((n) => n.kind === 'branch_fork')!;
-      await waitUntil(async () => Boolean(fork()?.leaseId));
-      const leaseId = fork().leaseId!;
-      if (entry === 'multi') {
-        await send({
-          type: 'plan.branch_add',
-          planId,
-          kind: 'branch_fork',
-          title: 'Second',
-          branchName: 'feat/second',
-          baseBranch: 'main',
-          draft: false,
+      expect(
+        (
+          await engine.client.dispatch({
+            type: 'lease.mount',
+            leaseId,
+            owner: { kind: 'plan', planId },
+            workspaceId: wsId,
+            strategy: 'worktree',
+            branchName: 'feat/legacy',
+            targetBranch: 'main',
+          })
+        ).ok,
+      ).toBe(true);
+      await waitUntil(async () => engine.host.getLease(leaseId)?.status === 'mounted');
+      const land = () => engine.host.getPlan(planId)?.nodes.find((n) => n.kind === 'land');
+      expect(
+        (
+          await engine.client.dispatch({
+            type: 'plan.branch_add',
+            kind: 'land',
+            planId,
+            title: '旧版合入',
+            targetBranch: 'main',
+            draft: false,
+          })
+        ).ok,
+      ).toBe(true);
+      await waitUntil(async () => land()?.status === 'failed');
+      expect(land()).toMatchObject({ failedLeaseId: leaseId, mergeStatus: throws ? 'idle' : 'conflict' });
+      if (throws) expect(land()?.mergeErrorSummary).toContain('预检执行失败');
+      else
+        expect(land()).toMatchObject({
+          mergeConflictFiles: ['a.ts'],
+          mergeErrorSummary: expect.stringContaining('冲突'),
         });
-        await waitUntil(
-          async () =>
-            nodes().filter((n) => n.kind === 'branch_fork' && n.status === 'completed').length === 2,
-        );
-      }
-      await send({
-        type: 'plan.branch_add',
-        planId,
-        parentNodeIds: nodes()
-          .filter((n) => n.kind === 'branch_fork')
-          .map((n) => n.id),
-        kind: 'branch_merge',
-        title: 'Merge',
+      const next = asLeaseId('next-source');
+      await engine.client.dispatch({
+        type: 'lease.mount',
+        leaseId: next,
+        owner: { kind: 'plan', planId: asPlanId('second-landing') },
+        workspaceId: wsId,
+        strategy: 'worktree',
+        branchName: 'feat/next',
         targetBranch: 'main',
-        requiresApproval: true,
-        draft: false,
       });
-      const merge = () => nodes().find((n) => n.kind === 'branch_merge')!;
-      await waitUntil(async () => Boolean(merge()?.preflight?.ready));
-      const approve = () =>
-        send({ type: 'plan.land_approve', planId, planNodeId: merge().id, targetBranch: 'main' });
-      expect(await approve()).toMatchObject({ ok: true });
-      await waitUntil(async () => merge().mergeStatus === 'conflict');
-      const seq = async () => {
-        const lease = await engine.client.getLease(leaseId);
-        if (!lease.ok) throw new Error('Lease missing');
-        return lease.value.lastSeq;
-      };
+      await waitUntil(async () => engine.host.getLease(next)?.status === 'mounted');
       expect(
-        await send({
-          type: 'lease.resolve_conflict',
-          leaseId,
-          seenSeq: await seq(),
-          agentId: asAgentId('developer'),
-          autoContinue: entry === 'auto',
-        }),
-      ).toMatchObject({ ok: true });
-      await waitUntil(async () =>
-        engine.host.getInbox().some((item) => item.kind === 'permission' && item.leaseId === leaseId),
-      );
-      const permission = engine.host
-        .getInbox()
-        .find((item) => item.kind === 'permission' && item.leaseId === leaseId);
-      if (permission?.kind !== 'permission') throw new Error('missing plan approval');
-      expect(permission).toMatchObject({ planId, leaseId });
-      expect(engine.host.getLease(leaseId)?.owner).toEqual({ kind: 'plan', planId });
-      expect(engine.host.listRuns().find((r) => r.id === permission.runId)).toMatchObject({
-        planId,
-        leaseId,
-        status: 'awaiting_permission',
-        origin: { kind: 'lease', leaseId },
-      });
-      expect(
-        await send({
-          type: 'permission.decide',
-          runId: permission.runId,
-          requestId: permission.requestId,
-          decision: 'allow',
-        }),
-      ).toMatchObject({ ok: true });
-      if (entry !== 'auto') {
-        await waitUntil(async () => merge().mergeStatus === 'resolved');
-        expect(merge().status).toBe('awaiting_approval');
-        expect(landCalls).toHaveLength(1);
-        const result =
-          entry === 'node'
-            ? await approve()
-            : await send({ type: 'lease.continue_landing', leaseId, seenSeq: await seq() });
-        expect(result).toMatchObject({ ok: true });
-        if (entry === 'node') expect(await approve()).toMatchObject({ ok: true });
-        if (entry === 'multi') {
-          await waitUntil(async () => merge().sourceLeaseIds?.length === 1);
-          expect(merge().status).toBe('awaiting_approval');
-          expect(merge().sourceLeaseIds).not.toContain(leaseId);
-          expect(await approve()).toMatchObject({ ok: true });
-        }
-      }
-      await waitUntil(async () => merge().status === 'completed');
-      expect(merge()).toMatchObject({ mergeStatus: 'merged', mergeConflictFiles: [] });
-      expect(merge().mergeErrorMessage).toBeUndefined();
-      expect(landCalls).toHaveLength(entry === 'multi' ? 3 : 2);
+        (
+          await engine.client.dispatch({
+            type: 'lease.land',
+            leaseId: next,
+            seenSeq: engine.host.getLease(next)!.lastSeq,
+            releaseAfter: false,
+            targetBranch: 'main',
+          })
+        ).ok,
+      ).toBe(true);
+      expect(landCalls.at(-1)?.leaseId).toBe(next);
     },
   );
 
+  it.each([true, false])(
+    '[GIT-Q02] [GIT-L06] mixed manual and automatic landings release a failed main queue while a parent branch progresses',
+    async (releaseBeforeExecution) => {
+      const { wsId, engine, landCalls, getMaxConcurrentLands, repairRequests, turnRequests } =
+        setupEngine(true);
+      const planId = asPlanId('queue_conflict');
+      expect(
+        (
+          await engine.client.dispatch({
+            type: 'plan.create',
+            scope: { kind: 'workspace', workspaceId: wsId },
+            planId,
+            title: '排队恢复',
+            goal: '验证不同合入来源',
+          })
+        ).ok,
+      ).toBe(true);
+      for (const branchName of ['feat/one', 'feat/two', 'feat/three', 'feat/parent']) {
+        expect(
+          (
+            await engine.client.dispatch({
+              type: 'plan.branch_add',
+              kind: 'branch_fork',
+              title: branchName,
+              branchName,
+              baseBranch: 'main',
+              planId,
+              draft: false,
+            })
+          ).ok,
+        ).toBe(true);
+      }
+      const nodes = () => engine.host.getPlan(planId)?.nodes ?? [];
+      await waitUntil(
+        async () => nodes().filter((n) => n.kind === 'branch_fork' && n.status === 'completed').length === 4,
+      );
+      const [one, two, three] = nodes().filter((n) => n.kind === 'branch_fork');
+      if (!one || !two?.leaseId || !three) throw new Error('来源分支未挂载');
+      await engine.client.dispatch({
+        type: 'plan.branch_add',
+        kind: 'branch_merge',
+        parentNodeId: one.id,
+        title: '首个合回',
+        planId,
+        targetBranch: 'main',
+        draft: false,
+      });
+      const merge = () => nodes().find((n) => n.title === '首个合回');
+      await waitUntil(async () => landCalls.length > 0);
+      const downstream = await engine.client.dispatch({
+        type: 'plan.branch_add',
+        kind: 'run',
+        parentNodeId: merge()!.id,
+        planId,
+        title: '受阻下游',
+        draft: false,
+      });
+      expect(downstream.ok).toBe(true);
+      const lease = engine.host.getLease(two.leaseId)!;
+      const manual = engine.client.dispatch({
+        type: 'lease.land',
+        leaseId: lease.id,
+        seenSeq: lease.lastSeq,
+        targetBranch: 'main',
+        releaseAfter: false,
+      });
+      await engine.client.dispatch({
+        type: 'plan.branch_add',
+        kind: 'branch_merge',
+        parentNodeId: three.id,
+        planId,
+        title: '不同目标',
+        targetBranch: 'feat/parent',
+        draft: false,
+      });
+      expect((await manual).ok).toBe(true);
+      await waitUntil(async () => nodes().find((n) => n.title === '不同目标')?.status === 'completed');
+      expect(merge()).toMatchObject({
+        status: 'failed',
+        mergeStatus: 'conflict',
+        mergeConflictFiles: ['a.ts'],
+      });
+      expect(engine.host.getLease(one.leaseId!)?.status).toBe('conflict');
+      expect(nodes().find((n) => n.title === '受阻下游')?.status).toBe('pending');
+      expect(landCalls.filter((c) => c.targetBranch === 'main').map((c) => c.leaseId)).toEqual([
+        one.leaseId,
+        two.leaseId,
+      ]);
+      expect(getMaxConcurrentLands()).toBe(2);
+
+      // [PLAN-P12] Proposal and execution must both use the failed source, even in conflict.
+      const failed = merge()!;
+      const cwd = engine.host.getLease(one.leaseId!)?.mount?.effectiveCwd;
+      expect(cwd).toBeTruthy();
+      const chat = await engine.client.dispatch({
+        type: 'assistant.chat',
+        planId,
+        anchorNodeId: failed.id,
+        text: '继续规划',
+      });
+      expect(chat.ok).toBe(true);
+      await waitUntil(async () => repairRequests.length > 0);
+      expect(repairRequests[0]?.cwd).toBe(cwd);
+      for (const value of ['a.ts', 'feat/one', 'main', '受阻下游', '执行记录', '产物'])
+        expect(repairRequests[0]?.prompt).toContain(value);
+      await waitUntil(async () => !!engine.host.getPlan(planId)?.repairs?.length);
+      const plan = engine.host.getPlan(planId)!;
+      const proposal = plan.repairs![0]!;
+      if (releaseBeforeExecution) {
+        const source = engine.host.getLease(one.leaseId!)!;
+        await engine.client.dispatch({ type: 'lease.release', leaseId: source.id, seenSeq: source.lastSeq });
+        await waitUntil(async () => engine.host.getLease(source.id)?.status === 'released');
+      }
+      const confirm = await engine.client.dispatch({
+        type: 'plan.repair_confirm',
+        planId,
+        repairId: proposal.id,
+        seenSeq: plan.lastSeq,
+      });
+      expect(confirm.ok).toBe(true);
+      if (releaseBeforeExecution) {
+        await waitUntil(async () => nodes().some((n) => n.repairOf === failed.id && n.status === 'failed'));
+        expect(turnRequests).toHaveLength(0);
+        expect(nodes().find((n) => n.title === '受阻下游')?.status).toBe('pending');
+        return;
+      }
+      await waitUntil(async () => nodes().some((n) => n.repairOf === failed.id && n.status === 'completed'));
+      expect(turnRequests[0]?.cwd).toBe(cwd);
+      expect(merge()).toMatchObject({ status: 'failed', mergeConflictFiles: ['a.ts'] });
+      await waitUntil(async () => nodes().find((n) => n.title === '受阻下游')?.status !== 'pending');
+    },
+  );
   it('[PLAN-P10] [PLAN-C05] respects explicit baseBranch on branch_fork instead of locking back to upstream parent branch', async () => {
     const { wsId, engine } = setupEngine(false, 'develop');
     const planId = asPlanId('plan_explicit_base');

@@ -39,6 +39,7 @@ import type {
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
+  type AttemptId,
   asAgentId,
   asMaterialBatchId,
   asMaterialDraftId,
@@ -57,6 +58,9 @@ import {
   normalizeTaskTags,
   normalizeTaskTitle,
   ok,
+  previewPlanRedraft as projectRedraft,
+  type RepairId,
+  type RepairProposal,
 } from '@nan-studio/protocol';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
 import {
@@ -137,6 +141,7 @@ export type PlanSignal =
   | {
       readonly type: 'land.failed';
       readonly planNodeId: PlanNodeId;
+      readonly failedLeaseId?: LeaseId;
       readonly errorCode: string;
       readonly errorMessage: string;
       readonly conflictFiles?: readonly string[];
@@ -169,6 +174,8 @@ export type PlanSignal =
       readonly mergeStatus?: PlanNodeMergeStatus;
       readonly targetBranch?: string;
       readonly sourceLeaseIds?: readonly LeaseId[];
+      readonly failedLeaseId?: LeaseId;
+      readonly mergedLeaseIds?: readonly LeaseId[];
       readonly mergeConflictFiles?: readonly string[];
       readonly mergeResolveRunId?: RunId | null;
       readonly mergeErrorMessage?: string | null;
@@ -179,6 +186,7 @@ export type PlanSignal =
     }
   | {
       readonly type: 'lock_acquire.synced';
+      readonly dispatchKey?: string;
       readonly planNodeId: PlanNodeId;
       readonly nodeStatus: PlanNodeStatus;
       readonly acquiredBuckets?: readonly LockBucketId[];
@@ -208,15 +216,25 @@ export type PlanSignal =
       readonly lockQueuePosition?: number | null;
       readonly lockHolderSummary?: string | null;
     }
+  | { readonly type: 'node.execution_failed'; readonly planNodeId: PlanNodeId; readonly message: string }
   | { readonly type: 'host.recovered' };
 
 type AssistantChatCommand = Extract<PlanCommand, { type: 'assistant.chat' }>;
 
 export type PlanCommandInput =
-  | Exclude<PlanCommand, AssistantChatCommand>
+  | (Exclude<PlanCommand, AssistantChatCommand> & { readonly heldLockNodeIds?: readonly PlanNodeId[] })
   | (AssistantChatCommand & { readonly sourceMaterials?: readonly AssistantSourceMaterialItem[] });
 
 export type PlanInput = AggregateInput<PlanCommandInput, PlanSignal>;
+// Both preview and confirmation use host-owned holder data. A partial acquisition already counts as execution.
+export function redraftScope(
+  state: PlanState,
+  planNodeId: PlanNodeId,
+  heldLockNodeIds: readonly PlanNodeId[] = [],
+) {
+  const held = new Set(heldLockNodeIds);
+  return projectRedraft(state, planNodeId, held);
+}
 
 export function resolveAssistantChatSelection(state: PlanState, cmd: AssistantChatCommand) {
   const rootId = state.nodes.find((node) => node.kind === 'root')?.id;
@@ -261,13 +279,6 @@ export type PlanEffect =
       readonly nodeId?: FederatedNodeId;
       readonly canvasIsolation: CanvasIsolation;
       readonly dispatchKey?: string;
-    }
-  | {
-      readonly kind: 'preflight_land';
-      readonly planId: PlanId;
-      readonly planNodeId: PlanNodeId;
-      readonly workspaceId?: WorkspaceId;
-      readonly targetBranch?: string;
     }
   | {
       readonly kind: 'execute_land';
@@ -335,13 +346,6 @@ export type PlanEffect =
       readonly dispatchKey?: string;
     }
   | {
-      readonly kind: 'preflight_branch_merge';
-      readonly planId: PlanId;
-      readonly planNodeId: PlanNodeId;
-      readonly workspaceId?: WorkspaceId;
-      readonly targetBranch?: string;
-    }
-  | {
       readonly kind: 'execute_branch_merge';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
@@ -349,7 +353,7 @@ export type PlanEffect =
       readonly targetBranch?: string;
       readonly style: 'merge' | 'squash' | 'ff_only';
       readonly releaseAfter: boolean;
-      readonly approved?: boolean;
+
       readonly dispatchKey?: string;
     }
   | {
@@ -933,15 +937,28 @@ function areJoinDependenciesReady(state: PlanState, joinNode: Extract<PlanNode, 
 }
 
 function isBlockedByUnfedWait(state: PlanState, nodeId: PlanNodeId): boolean {
-  return state.nodes.some((n) => n.kind === 'wait' && n.status !== 'completed' && n.blocks.includes(nodeId));
+  return state.nodes.some(
+    (n) =>
+      n.kind === 'wait' &&
+      n.status !== 'completed' &&
+      n.blocks.includes(nodeId) &&
+      !state.nodes.some((t) => t.id === nodeId && t.repairOf === n.id),
+  );
 }
 
 function areUpstreamParentsReady(state: PlanState, nodeId: PlanNodeId): boolean {
-  const incoming = state.edges.filter((e) => e.to === nodeId && e.kind !== 'join');
+  const incoming = state.edges.filter((e) => e.to === nodeId && e.kind !== 'join' && e.kind !== 'input');
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
+    if (
+      e.kind === 'repair' &&
+      parent?.status === 'failed' &&
+      state.nodes.some((n) => n.id === nodeId && n.repairOf === parent.id)
+    )
+      continue;
     if (!parent) continue;
-    if (!isUpstreamPlanNodeReady(parent)) {
+
+    if (parent.draft || !isUpstreamPlanNodeReady(parent)) {
       return false;
     }
   }
@@ -972,6 +989,7 @@ function areLandDependenciesReady(state: PlanState, landNode: Extract<PlanNode, 
   }
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
+    if (e.kind === 'repair' && parent?.status === 'failed' && landNode.repairOf === parent.id) continue;
     if (!parent) continue;
     if (parent.kind === 'root') {
       if (!checkAllNonDescendantWorks()) return false;
@@ -1016,11 +1034,39 @@ function isUnblockedByCompletedIds(
   nodeId: PlanNodeId,
   completedIds: ReadonlySet<PlanNodeId>,
 ): boolean {
+  if (completedIds.has(nodeId)) return true;
   if (completedIds.size === 0) return false;
-  if (state.edges.some((e) => e.to === nodeId && completedIds.has(e.from))) {
+  if (state.edges.some((e) => e.to === nodeId && completedIds.has(e.from) && e.kind !== 'input')) {
     return true;
   }
   return state.nodes.some((n) => n.kind === 'wait' && completedIds.has(n.id) && n.blocks.includes(nodeId));
+}
+function isUnexecuted(state: PlanState, id: PlanNodeId) {
+  return state.nodes.some(
+    (n) => n.id === id && (n.draft || n.status === 'pending' || n.status === 'waiting') && !n.dispatchKey,
+  );
+}
+export function failedAttempt(state: PlanState, n: PlanNode) {
+  return {
+    attemptId: (n.dispatchKey ?? `${n.id}-${n.failedAttempts?.length ?? 0}`) as AttemptId,
+    failedAtMs: n.failedAtMs ?? state.updatedAtMs,
+    message:
+      ('mergeErrorMessage' in n && n.mergeErrorMessage) ||
+      ('errorMessage' in n && n.errorMessage) ||
+      n.mergeErrorSummary ||
+      ('preflight' in n && n.preflight?.blockerMessage) ||
+      n.deliverySummary ||
+      '执行失败',
+    ...('workId' in n && n.workId ? { workId: n.workId } : {}),
+    ...('runId' in n && n.runId ? { runId: n.runId } : {}),
+    ...(n.failedLeaseId
+      ? { leaseId: n.failedLeaseId }
+      : 'leaseId' in n && n.leaseId
+        ? { leaseId: n.leaseId }
+        : {}),
+    ...(n.dispatchKey ? { dispatchKey: n.dispatchKey } : {}),
+    ...(n.mergeConflictFiles ? { conflictFiles: n.mergeConflictFiles } : {}),
+  };
 }
 
 function buildReadyCascadeEvents(
@@ -1070,7 +1116,12 @@ function buildReadyCascadeEvents(
         !isBlockedByUnfedWait(cur, n.id) &&
         areLandDependenciesReady(cur, n)
       ) {
-        const ev = makeEnv(cur.id, seq++, { type: 'plan.land_ready', payload: { planNodeId: n.id } }, ctx);
+        const ev = makeEnv(
+          cur.id,
+          seq++,
+          { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+          ctx,
+        );
         events.push(ev);
         cur = evolvePlan(cur, ev);
         progressed = true;
@@ -1084,9 +1135,8 @@ function buildReadyCascadeEvents(
         const ev = makeEnv(
           cur.id,
           seq++,
-          n.requiresApproval !== false
-            ? { type: 'plan.land_ready', payload: { planNodeId: n.id } }
-            : { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+          { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+
           ctx,
         );
         events.push(ev);
@@ -1130,10 +1180,10 @@ function buildReadyCascadeEvents(
         cur = evolvePlan(cur, ev);
         progressed = true;
       } else if (
-        n.kind === 'run' &&
+        (n.kind === 'run' || (n.kind === 'planner' && Boolean(n.goal?.trim() || n.failedAttempts?.length))) &&
         !n.draft &&
         n.status === 'pending' &&
-        !n.runId &&
+        (n.kind === 'planner' || !n.runId) &&
         !opts?.excludeWorkNodeIds?.has(n.id) &&
         !isBlockedByUnfedWait(cur, n.id) &&
         areUpstreamParentsReady(cur, n.id) &&
@@ -1147,6 +1197,28 @@ function buildReadyCascadeEvents(
         );
         events.push(ev);
         cur = evolvePlan(cur, ev);
+        if (n.kind === 'planner') {
+          const chat = makeEnv(
+            cur.id,
+            seq++,
+            {
+              type: 'plan.timeline_appended',
+              payload: {
+                entry: {
+                  kind: 'note',
+                  by: 'human',
+                  at: ctx.nowMs,
+                  text: n.goal?.trim() || n.title,
+                  anchorNodeId: n.id,
+                  intent: 'task',
+                },
+              },
+            },
+            ctx,
+          );
+          events.push(chat);
+          cur = evolvePlan(cur, chat);
+        }
         progressed = true;
       } else if (
         n.kind === 'work' &&
@@ -1237,41 +1309,21 @@ function buildBranchForkEffectForNode(
   };
 }
 
-function buildPreflightMergeEffectForNode(
-  stateAfter: PlanState,
-  node: Extract<PlanNode, { kind: 'branch_merge' }>,
-): PlanEffect {
-  const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-  return {
-    kind: 'preflight_branch_merge',
-    planId: stateAfter.id,
-    planNodeId: node.id,
-    ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-    ...(node.targetBranch !== undefined ? { targetBranch: node.targetBranch } : {}),
-  };
-}
-
 function buildExecuteMergeEffectForNode(
   stateAfter: PlanState,
   node: Extract<PlanNode, { kind: 'branch_merge' }>,
-  opts?: {
-    readonly approved?: boolean;
-    readonly style?: 'merge' | 'squash' | 'ff_only';
-    readonly targetBranch?: string;
-    readonly releaseAfter?: boolean;
-  },
 ): PlanEffect {
   const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-  const targetBranch = opts?.targetBranch ?? node.targetBranch;
+  const targetBranch = node.targetBranch;
   return {
     kind: 'execute_branch_merge',
     planId: stateAfter.id,
     planNodeId: node.id,
     ...(wsId !== undefined ? { workspaceId: wsId } : {}),
     ...(targetBranch !== undefined ? { targetBranch } : {}),
-    style: opts?.style ?? node.landingStyle ?? 'squash',
-    releaseAfter: opts?.releaseAfter ?? node.releaseAfter ?? true,
-    ...(opts?.approved !== undefined ? { approved: opts.approved } : {}),
+    style: node.landingStyle ?? 'squash',
+    releaseAfter: node.releaseAfter ?? true,
+
     ...(node.dispatchKey !== undefined ? { dispatchKey: node.dispatchKey } : {}),
   };
 }
@@ -1445,11 +1497,105 @@ export const planDecider: Decider<
         ]);
       }
 
-      if (state.status === 'done' || state.status === 'cancelled') {
+      if (
+        (state.status === 'done' &&
+          !['plan.node_retry', 'plan.repair_confirm', 'assistant.chat'].includes(cmd.type)) ||
+        state.status === 'cancelled'
+      ) {
         return err(makeError('PLAN_ALREADY_TERMINAL', `Plan "${state.id}" is ${state.status}`));
       }
-
       switch (cmd.type) {
+        case 'plan.subgraph_redraft': {
+          const preview = redraftScope(state, cmd.planNodeId, cmd.heldLockNodeIds);
+          if (!preview.nodeIds.length)
+            return err(makeError('INVALID_STATE_TRANSITION', '节点已开始执行，无法转为草稿'));
+          if (
+            cmd.seenSeq !== state.lastSeq ||
+            !Array.isArray(cmd.confirmedNodeIds) ||
+            preview.nodeIds.length !== new Set(cmd.confirmedNodeIds).size ||
+            preview.nodeIds.some((id) => !cmd.confirmedNodeIds.includes(id))
+          )
+            return err(makeError('STALE_VIEW', '规划状态已变化，请重新确认影响范围'));
+          return ok([
+            makeEnv(state.id, state.lastSeq + 1, { type: 'plan.subgraph_redrafted', payload: preview }, ctx),
+          ]);
+        }
+        case 'plan.node_retry': {
+          const n = state.nodes.find((n) => n.id === cmd.planNodeId);
+          if (
+            cmd.seenSeq !== state.lastSeq ||
+            !n ||
+            n.status !== 'failed' ||
+            n.kind === 'root' ||
+            state.nodes.some((x) => x.repairOf === n.id && !x.draft)
+          )
+            return err(makeError('INVALID_STATE_TRANSITION', '节点已不处于可重试的失败状态'));
+          const attempt = failedAttempt(state, n);
+          const event = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            { type: 'plan.node_retry_requested', payload: { planNodeId: n.id, attempt } },
+            ctx,
+          );
+          const next = evolvePlan(state, event);
+          return ok([
+            event,
+            ...buildReadyCascadeEvents(next, ctx, event.seq + 1, { initialCompletedIds: new Set([n.id]) }),
+          ]);
+        }
+        case 'plan.repair_confirm': {
+          const proposal = state.repairs?.find((r) => r.id === cmd.repairId);
+          const n = state.nodes.find((x) => x.id === proposal?.failedNodeId);
+          if (
+            !proposal ||
+            cmd.seenSeq !== state.lastSeq ||
+            !n ||
+            n.status !== 'failed' ||
+            failedAttempt(state, n).attemptId !== proposal.failedAttemptId ||
+            !proposal.draftNodeIds.every(
+              (id) =>
+                state.nodes.some((x) => x.id === id && x.draft && x.repairId === proposal.id) &&
+                state.edges.some(
+                  (e) =>
+                    e.to === id &&
+                    ((e.from === n.id && e.kind === 'repair') || proposal.draftNodeIds.includes(e.from)),
+                ),
+            ) ||
+            state.edges.some(
+              (e) =>
+                e.from === n.id &&
+                e.kind !== 'input' &&
+                e.kind !== 'repair' &&
+                isUnexecuted(state, e.to) &&
+                !proposal.reconnect.some((r) => r.originalEdgeId === e.id),
+            ) ||
+            proposal.reconnect.some(
+              (link) =>
+                !state.edges.some(
+                  (e) => e.id === link.originalEdgeId && e.from === n.id && e.to === link.downstreamNodeId,
+                ) ||
+                !isUnexecuted(state, link.downstreamNodeId) ||
+                isAncestor(state, link.repairTailNodeId, link.downstreamNodeId),
+            )
+          )
+            return err(makeError('INVALID_STATE_TRANSITION', '失败记录或下游依赖已变化，请重新规划'));
+          const ev = makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            { type: 'plan.repair_confirmed', payload: proposal },
+            ctx,
+          );
+          const confirmed = planDecider.decide(
+            evolvePlan(state, ev),
+            {
+              source: 'command',
+              command: { type: 'plan.branch_confirm', planId: state.id, planNodeIds: proposal.draftNodeIds },
+            },
+            ctx,
+          );
+          return confirmed.ok ? ok([ev, ...confirmed.value]) : confirmed;
+        }
+
         case 'plan.claim_handoff': {
           const planNodeId = ctx.newId('plan_node');
           const root = state.nodes.find((node) => node.kind === 'root');
@@ -1509,15 +1655,16 @@ export const planDecider: Decider<
             cmd.kind === 'branch_merge' ||
             cmd.kind === 'lock_acquire' ||
             cmd.kind === 'lock_release';
-          const isDraft = cmd.inlineFlow
-            ? true
-            : cmd.draft !== undefined
-              ? cmd.draft
-              : by === 'assistant'
-                ? state.branchAssist !== 'auto'
-                : isSystemOrPlanner || cmd.kind === 'run'
-                  ? false
-                  : !state.settings.autoConfirmDrafts;
+          const isDraft =
+            (by === 'assistant' && (cmd.kind === 'branch_merge' || cmd.kind === 'land')) || cmd.inlineFlow
+              ? true
+              : cmd.draft !== undefined
+                ? cmd.draft
+                : by === 'assistant'
+                  ? state.branchAssist !== 'auto'
+                  : isSystemOrPlanner || cmd.kind === 'run'
+                    ? false
+                    : !state.settings.autoConfirmDrafts;
           const nodeId = cmd.nodeId ?? state.defaultNodeId;
           const workspaceId = cmd.workspaceId ?? state.defaultWorkspaceId;
 
@@ -1529,6 +1676,7 @@ export const planDecider: Decider<
           const willSpawnImmediately =
             !isDraft &&
             (cmd.kind === 'work' ||
+              cmd.kind === 'planner' ||
               cmd.kind === 'run' ||
               cmd.kind === 'branch_fork' ||
               cmd.kind === 'lock_acquire' ||
@@ -1569,8 +1717,10 @@ export const planDecider: Decider<
               title: cmd.title,
               ...(cmd.goal !== undefined ? { goal: cmd.goal } : {}),
               draft: isDraft,
-              status: isDraft ? 'draft' : cmd.goal?.trim() ? 'running' : 'pending',
-              ...(!isDraft && cmd.goal?.trim() ? { plannerProgress: { kind: 'planning' } as const } : {}),
+              status: isDraft ? 'draft' : willSpawnImmediately && cmd.goal?.trim() ? 'running' : 'pending',
+              ...(!isDraft && willSpawnImmediately && cmd.goal?.trim()
+                ? { plannerProgress: { kind: 'planning' } as const }
+                : {}),
               ...(nodeId !== undefined ? { nodeId } : {}),
               ...(workspaceId !== undefined ? { workspaceId } : {}),
               ...sourceRefFields,
@@ -1609,7 +1759,7 @@ export const planDecider: Decider<
               ...(cmd.targetBranch !== undefined ? { targetBranch: cmd.targetBranch } : {}),
               landingStyle: cmd.landingStyle ?? 'squash',
               releaseAfter: cmd.releaseAfter ?? true,
-              requiresApproval: cmd.requiresApproval ?? true,
+
               ...sourceRefFields,
             };
           } else if (cmd.kind === 'lock_acquire') {
@@ -1729,7 +1879,7 @@ export const planDecider: Decider<
           const outEvents: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [addedEv];
           let afterAdd = evolvePlan(state, addedEv);
           let nextSeq = addedEv.seq + 1;
-          if (cmd.kind === 'planner' && cmd.goal?.trim()) {
+          if (!isDraft && cmd.kind === 'planner' && willSpawnImmediately && cmd.goal?.trim()) {
             const chatEv = makeEnv(
               state.id,
               nextSeq++,
@@ -1752,7 +1902,8 @@ export const planDecider: Decider<
             afterAdd = evolvePlan(afterAdd, chatEv);
           }
           const excl = new Set<PlanNodeId>(
-            cmd.kind === 'work' ||
+            cmd.kind === 'planner' ||
+              cmd.kind === 'work' ||
               cmd.kind === 'run' ||
               cmd.kind === 'branch_fork' ||
               cmd.kind === 'lock_acquire' ||
@@ -1762,6 +1913,7 @@ export const planDecider: Decider<
           );
           const cascade = buildReadyCascadeEvents(afterAdd, ctx, nextSeq, {
             excludeWorkNodeIds: excl,
+            initialCompletedIds: new Set([cnId]),
           });
           return ok([...outEvents, ...cascade]);
         }
@@ -1817,9 +1969,15 @@ export const planDecider: Decider<
 
         case 'plan.branch_patch': {
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
-          if (!target) {
-            return err(makeError('PLAN_NODE_NOT_FOUND', `Plan node "${cmd.planNodeId}" not found`));
-          }
+          if (!target) return err(makeError('PLAN_NODE_NOT_FOUND', '节点不存在'));
+          if (
+            !target.draft &&
+            (target.kind === 'branch_merge' || target.kind === 'land') &&
+            (cmd.targetBranch !== undefined ||
+              cmd.landingStyle !== undefined ||
+              cmd.releaseAfter !== undefined)
+          )
+            return err(makeError('INVALID_STATE_TRANSITION', '请先转为草稿再更改合入配置'));
           if (
             (cmd.inlineFlow !== undefined ||
               (target.kind === 'work' && target.inlineFlow && cmd.flowId !== undefined)) &&
@@ -1901,14 +2059,36 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_confirm': {
+          if (cmd.planNodeIds?.length === 1) {
+            const [id] = cmd.planNodeIds;
+            const failed = state.nodes.find(
+              (n) => n.id === id && n.kind === 'branch_fork' && n.status === 'failed',
+            );
+            if (failed)
+              return planDecider.decide(
+                state,
+                {
+                  source: 'command',
+                  command: {
+                    type: 'plan.node_retry',
+                    planId: state.id,
+                    planNodeId: failed.id,
+                    seenSeq: state.lastSeq,
+                  },
+                },
+                ctx,
+              );
+          }
+          if (state.repairs?.some((r) => cmd.planNodeIds?.some((id) => r.draftNodeIds.includes(id))))
+            return err(makeError('INVALID_STATE_TRANSITION', '请单独确认修复草稿'));
           const targets = state.nodes.filter(
             (n) =>
-              (n.draft ||
-                (n.kind === 'branch_fork' && n.status === 'failed' && cmd.planNodeIds?.length === 1)) &&
+              n.draft &&
+              !state.repairs?.some((p) => p.draftNodeIds.includes(n.id)) &&
               n.kind !== 'root' &&
               (cmd.planNodeIds === undefined || cmd.planNodeIds.includes(n.id)),
           );
-          if (targets.length === 0) return ok([]);
+          if (!targets.length) return ok([]);
           const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
           let cur = state;
           let seq = state.lastSeq + 1;
@@ -1952,13 +2132,25 @@ export const planDecider: Decider<
               spawningAtConfirm.add(n.id);
             }
           }
+          const initialCompletedIds = new Set(targets.map((n) => n.id));
           const cascade = buildReadyCascadeEvents(cur, ctx, seq, {
+            initialCompletedIds,
             excludeWorkNodeIds: spawningAtConfirm,
           });
           return ok([...events, ...cascade]);
         }
 
         case 'plan.branch_remove': {
+          const pendingRepair = state.repairs?.find((p) => p.draftNodeIds.includes(cmd.planNodeId));
+          if (pendingRepair)
+            return ok([
+              makeEnv(
+                state.id,
+                state.lastSeq + 1,
+                { type: 'plan.repair_dismissed', payload: { repairId: pendingRepair.id } },
+                ctx,
+              ),
+            ]);
           const by = cmd.by ?? 'human';
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) {
@@ -2254,6 +2446,8 @@ export const planDecider: Decider<
         }
 
         case 'plan.wait_feed': {
+          if (state.nodes.some((n) => n.id === cmd.planNodeId && n.kind === 'wait' && n.draft && n.redrafted))
+            return err(makeError('INVALID_STATE_TRANSITION', '请先确认等待节点草稿'));
           const target = state.nodes.find((n) => n.id === cmd.planNodeId && n.kind === 'wait');
           if (target?.kind !== 'wait') {
             return err(makeError('PLAN_NODE_NOT_FOUND', `Wait node "${cmd.planNodeId}" not found`));
@@ -2300,137 +2494,6 @@ export const planDecider: Decider<
             }),
           );
           return ok(events);
-        }
-
-        case 'plan.land_preflight': {
-          if (cmd.targetBranch !== undefined && !cmd.targetBranch.trim())
-            return err(makeError('INVALID_COMMAND_PAYLOAD', '请选择目标分支'));
-          const target = state.nodes.find(
-            (n) => n.id === cmd.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge'),
-          );
-          if (!target) {
-            return err(makeError('PLAN_NODE_NOT_FOUND', `Land node "${cmd.planNodeId}" not found`));
-          }
-          if (
-            target.status === 'running' ||
-            target.status === 'completed' ||
-            target.status === 'archived' ||
-            target.draft
-          )
-            return err(makeError('INVALID_STATE_TRANSITION', '当前节点无法重新体检'));
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              {
-                type: 'plan.land_preflight_requested',
-                payload: {
-                  planNodeId: cmd.planNodeId,
-                  ...(cmd.targetBranch?.trim() ? { targetBranch: cmd.targetBranch.trim() } : {}),
-                },
-              },
-              ctx,
-            ),
-          ]);
-        }
-
-        case 'plan.land_approve': {
-          const target = state.nodes.find(
-            (n) => n.id === cmd.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge'),
-          );
-          if (!target || (target.kind !== 'land' && target.kind !== 'branch_merge')) {
-            return err(makeError('PLAN_NODE_NOT_FOUND', `Land node "${cmd.planNodeId}" not found`));
-          }
-          if (target.draft) {
-            return err(makeError('INVALID_STATE_TRANSITION', 'Confirm land draft before approving'));
-          }
-          if (target.kind === 'branch_merge') {
-            if (target.mergeStatus === 'resolving') {
-              return err(makeError('INVALID_STATE_TRANSITION', '正在解决冲突，请等待处理完成'));
-            }
-            // A repeat confirmation must not enqueue a second merge.
-            if (
-              target.status === 'running' &&
-              (target.mergeStatus === 'queued' || target.mergeStatus === 'merging') &&
-              (!cmd.targetBranch || cmd.targetBranch.trim() === target.targetBranch)
-            )
-              return ok([]);
-          }
-          if (
-            target.status !== 'awaiting_approval' &&
-            target.status !== 'pending' &&
-            target.status !== 'failed'
-          ) {
-            return err(
-              makeError(
-                'INVALID_STATE_TRANSITION',
-                target.status === 'running'
-                  ? '正在合入，请等待完成'
-                  : '当前节点无法确认合入，请刷新后查看状态',
-              ),
-            );
-          }
-          const style = cmd.style ?? target.landingStyle ?? 'squash';
-          const targetBranch = cmd.targetBranch?.trim() ?? target.targetBranch;
-          if (
-            (cmd.targetBranch !== undefined && (!targetBranch || targetBranch !== target.targetBranch)) ||
-            (target.preflight && (!target.preflight.ready || target.preflight.targetBranch !== targetBranch))
-          ) {
-            return err(makeError('INVALID_STATE_TRANSITION', '请先对当前目标分支重新体检并通过'));
-          }
-          const releaseAfter = cmd.releaseAfter ?? target.releaseAfter ?? true;
-          return ok([
-            makeEnv(
-              state.id,
-              state.lastSeq + 1,
-              {
-                type: 'plan.land_approved',
-                payload: {
-                  planNodeId: cmd.planNodeId,
-                  style,
-                  ...(targetBranch !== undefined ? { targetBranch } : {}),
-                  releaseAfter,
-                },
-              },
-              ctx,
-            ),
-          ]);
-        }
-
-        case 'plan.land_confirm_manual': {
-          const target = state.nodes.find(
-            (n) => n.id === cmd.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge'),
-          );
-          if (!target || (target.kind !== 'land' && target.kind !== 'branch_merge')) {
-            return err(makeError('PLAN_NODE_NOT_FOUND', `Land node "${cmd.planNodeId}" not found`));
-          }
-          if (target.draft) {
-            return err(makeError('INVALID_STATE_TRANSITION', 'Confirm land draft before completing'));
-          }
-          if (target.status === 'completed') {
-            return ok([]);
-          }
-          const targetBranch = target.targetBranch ?? target.preflight?.targetBranch ?? 'main';
-          const doneEv = makeEnv(
-            state.id,
-            state.lastSeq + 1,
-            {
-              type: 'plan.land_completed',
-              payload: {
-                planNodeId: cmd.planNodeId,
-                targetBranch,
-                note: cmd.note?.trim() || `已人工确认合入 ${targetBranch}`,
-              },
-            },
-            ctx,
-          );
-          const next = evolvePlan(state, doneEv);
-          return ok([
-            doneEv,
-            ...buildReadyCascadeEvents(next, ctx, doneEv.seq + 1, {
-              initialCompletedIds: new Set([cmd.planNodeId]),
-            }),
-          ]);
         }
 
         case 'plan.set_isolation': {
@@ -2621,6 +2684,7 @@ export const planDecider: Decider<
                   ...(cmd.sourceMaterials?.length ? { sourceMaterials: cmd.sourceMaterials } : {}),
                   ...(cmd.intent !== undefined ? { intent: cmd.intent } : {}),
                   ...(effectiveEntry !== undefined ? { entry: effectiveEntry } : {}),
+                  ...(cmd.planningContext ? { planningContext: cmd.planningContext } : {}),
                 },
               },
             },
@@ -2628,6 +2692,7 @@ export const planDecider: Decider<
           );
           if (
             anchorNode?.kind === 'planner' &&
+            cmd.planningContext?.kind !== 'failure_repair' &&
             (cmd.intent === 'task' ||
               cmd.selectionDecision !== undefined ||
               (cmd.intent !== 'material' && anchorNode.status !== 'completed'))
@@ -2655,7 +2720,10 @@ export const planDecider: Decider<
             );
             return ok([chatEv, syncEv]);
           }
-          if (anchorNode?.kind !== 'planner' && cmd.intent !== 'material') {
+          if (
+            (anchorNode?.kind !== 'planner' || cmd.planningContext?.kind === 'failure_repair') &&
+            cmd.intent !== 'material'
+          ) {
             const progressEv = makeEnv(
               state.id,
               state.lastSeq + 2,
@@ -2798,10 +2866,28 @@ export const planDecider: Decider<
 
     // Signals
     const sig = input.signal;
-    if (state.lastSeq === 0) return ok([]);
-
+    if (!state.lastSeq) return ok([]);
+    if ('planNodeId' in sig && state.nodes.some((n) => n.id === sig.planNodeId && n.draft)) return ok([]);
     switch (sig.type) {
+      case 'node.execution_failed': {
+        const n = state.nodes.find((x) => x.id === sig.planNodeId);
+        if (!n || n.draft || n.status === 'completed') return ok([]);
+        return ok([
+          makeEnv(
+            state.id,
+            state.lastSeq + 1,
+            {
+              type: 'plan.node_synced',
+              payload: { planNodeId: n.id, nodeStatus: 'failed', deliverySummary: sig.message },
+            },
+            ctx,
+          ),
+        ]);
+      }
+
       case 'work.linked_status': {
+        const node = state.nodes.find((n) => n.id === sig.planNodeId);
+        if (!node || node.draft || node.failedAttempts?.some((t) => t.workId === sig.workId)) return ok([]);
         const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [
           makeEnv(
             state.id,
@@ -2837,7 +2923,7 @@ export const planDecider: Decider<
 
       case 'work.merge_status': {
         const node = state.nodes.find((n) => n.id === sig.planNodeId);
-        if (!node) return ok([]);
+        if (!node || node.failedAttempts?.some((t) => t.workId === sig.workId)) return ok([]);
         const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [
           makeEnv(
             state.id,
@@ -2897,7 +2983,7 @@ export const planDecider: Decider<
 
       case 'run.linked_status': {
         const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'run');
-        if (!node) return ok([]);
+        if (!node || node.draft || node.failedAttempts?.some((t) => t.runId === sig.runId)) return ok([]);
         const ev = makeEnv(
           state.id,
           state.lastSeq + 1,
@@ -2960,16 +3046,15 @@ export const planDecider: Decider<
       }
 
       case 'branch_merge.synced': {
-        const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'branch_merge');
-        if (!node) return ok([]);
+        const node = state.nodes.find(
+          (n) => n.id === sig.planNodeId && (n.kind === 'branch_merge' || n.kind === 'land'),
+        );
+        if (!node || node.status === 'failed' || node.status === 'completed' || node.draft) return ok([]);
         if (
           sig.preflight &&
+          sig.nodeStatus !== 'failed' &&
           node.kind === 'branch_merge' &&
-          (node.status === 'completed' ||
-            (node.status === 'running' &&
-              (node.requiresApproval !== false ||
-                node.mergeStatus === 'queued' ||
-                node.mergeStatus === 'merging')) ||
+          ((node.status === 'running' && (node.mergeStatus === 'queued' || node.mergeStatus === 'merging')) ||
             node.status === 'archived' ||
             (node.targetBranch && node.targetBranch !== sig.preflight.targetBranch))
         )
@@ -2985,6 +3070,8 @@ export const planDecider: Decider<
               ...(sig.mergeStatus !== undefined ? { mergeStatus: sig.mergeStatus } : {}),
               ...(sig.targetBranch !== undefined ? { targetBranch: sig.targetBranch } : {}),
               ...(sig.sourceLeaseIds !== undefined ? { sourceLeaseIds: sig.sourceLeaseIds } : {}),
+              ...(sig.failedLeaseId ? { failedLeaseId: sig.failedLeaseId } : {}),
+              ...(sig.mergedLeaseIds ? { mergedLeaseIds: sig.mergedLeaseIds } : {}),
               ...(sig.mergeConflictFiles !== undefined ? { mergeConflictFiles: sig.mergeConflictFiles } : {}),
               ...(sig.mergeResolveRunId !== undefined ? { mergeResolveRunId: sig.mergeResolveRunId } : {}),
               ...(sig.mergeErrorMessage !== undefined ? { errorMessage: sig.mergeErrorMessage } : {}),
@@ -3010,7 +3097,8 @@ export const planDecider: Decider<
 
       case 'lock_acquire.synced': {
         const node = state.nodes.find((n) => n.id === sig.planNodeId && n.kind === 'lock_acquire');
-        if (!node) return ok([]);
+        if (!node || node.draft || (sig.dispatchKey !== undefined && sig.dispatchKey !== node.dispatchKey))
+          return ok([]);
         const ev = makeEnv(
           state.id,
           state.lastSeq + 1,
@@ -3128,7 +3216,7 @@ export const planDecider: Decider<
         const node = state.nodes.find(
           (n) => n.id === sig.planNodeId && (n.kind === 'land' || n.kind === 'branch_merge'),
         );
-        if (!node) return ok([]);
+        if (node?.status !== 'running') return ok([]);
         const ev = makeEnv(
           state.id,
           state.lastSeq + 1,
@@ -3167,6 +3255,7 @@ export const planDecider: Decider<
               payload: {
                 planNodeId: sig.planNodeId,
                 errorCode: sig.errorCode,
+                ...(sig.failedLeaseId ? { failedLeaseId: sig.failedLeaseId } : {}),
                 errorMessage: sig.errorMessage,
                 ...(sig.conflictFiles !== undefined ? { conflictFiles: sig.conflictFiles } : {}),
                 ...(sig.preflight !== undefined ? { preflight: sig.preflight } : {}),
@@ -3178,6 +3267,7 @@ export const planDecider: Decider<
       }
 
       case 'wake.fired': {
+        if (!state.waits.some((w) => w.waitId === sig.waitId && w.status === 'armed')) return ok([]);
         return ok([
           makeEnv(
             state.id,
@@ -3266,7 +3356,14 @@ export const planDecider: Decider<
 
         const anchorNode = sig.anchorNodeId ? state.nodes.find((n) => n.id === sig.anchorNodeId) : undefined;
         const hasMissingAnchor = sig.anchorNodeId !== undefined && !anchorNode;
-        const isPlannerAnchor = anchorNode?.kind === 'planner';
+        const latestHumanNote = [...state.timeline]
+          .reverse()
+          .find((e) => e.kind === 'note' && e.by === 'human' && e.anchorNodeId === sig.anchorNodeId);
+        const repairContext = latestHumanNote?.kind === 'note' ? latestHumanNote.planningContext : undefined;
+        const repairing =
+          anchorNode?.status === 'failed' &&
+          (repairContext?.kind === 'failure_repair' || (!repairContext && anchorNode.kind !== 'planner'));
+        const isPlannerAnchor = anchorNode?.kind === 'planner' && !repairing;
         const isAnchoredSubNode = Boolean(anchorNode && anchorNode.kind !== 'root');
         const anchorId = isAnchoredSubNode ? anchorNode!.id : undefined;
         const selectedSourceSet = new Set<string>(
@@ -3385,6 +3482,14 @@ export const planDecider: Decider<
           );
         }
 
+        if (
+          repairing &&
+          sig.proposal.steps.some(
+            (step) =>
+              !['propose_branch', 'propose_branch_merge', 'reply', 'request_human'].includes(step.kind),
+          )
+        )
+          return ok(buildFailureEvents('修复规划仅支持新建串行草稿，请保留现有依赖', []));
         if (sig.proposal.steps.length === 0) {
           return ok(buildFailureEvents('步骤为空', [{ field: 'steps', reason: '步骤为空' }]));
         }
@@ -3402,16 +3507,12 @@ export const planDecider: Decider<
         }
 
         const rootNodeForCheck = state.nodes.find((n) => n.kind === 'root');
-        const latestHumanNote = [...state.timeline]
-          .reverse()
-          .find(
-            (entry) =>
-              entry.kind === 'note' &&
-              entry.by === 'human' &&
-              (sig.anchorNodeId
-                ? entry.anchorNodeId === sig.anchorNodeId
-                : !entry.anchorNodeId || entry.anchorNodeId === rootNodeForCheck?.id),
-          );
+        if (
+          repairContext?.kind === 'failure_repair' &&
+          (anchorNode?.status !== 'failed' ||
+            failedAttempt(state, anchorNode).attemptId !== repairContext.failedAttemptId)
+        )
+          return ok(buildFailureEvents('失败记录已变化，请重新规划', []));
         const integrityIssues = validatePlanProposalIntegrity({
           steps: sig.proposal.steps,
           nodes: state.nodes,
@@ -3715,7 +3816,8 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = isPlannerAnchor || step.inlineFlow ? true : cur.branchAssist !== 'auto';
+            const isDraft =
+              repairing || isPlannerAnchor || step.inlineFlow ? true : cur.branchAssist !== 'auto';
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
             const node: PlanNode =
@@ -3797,7 +3899,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
               kind: 'branch_fork',
@@ -3837,7 +3939,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = isPlannerAnchor ? true : cur.joinAssist !== 'auto';
+            const isDraft = true;
             const node: PlanNode = {
               id: mId,
               kind: 'branch_merge',
@@ -3847,7 +3949,7 @@ export const planDecider: Decider<
               ...(step.targetBranch?.trim() ? { targetBranch: step.targetBranch.trim() } : {}),
               landingStyle: step.landingStyle ?? 'squash',
               releaseAfter: step.releaseAfter ?? true,
-              requiresApproval: true,
+
               ...(cur.defaultWorkspaceId ? { workspaceId: cur.defaultWorkspaceId } : {}),
             };
             const edges: PlanEdge[] = depsRes.deps.map((dep) => ({
@@ -3892,7 +3994,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
               kind: 'lock_acquire',
@@ -3944,7 +4046,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: rId,
               kind: 'lock_release',
@@ -3994,7 +4096,7 @@ export const planDecider: Decider<
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
             }
-            const isDraft = isPlannerAnchor ? true : cur.joinAssist !== 'auto';
+            const isDraft = repairing || isPlannerAnchor || cur.joinAssist !== 'auto';
             const node: PlanNode = {
               id: jId,
               kind: 'join',
@@ -4044,7 +4146,7 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(f.message, [f.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const isDraft = cur.branchAssist === 'propose';
+            const isDraft = repairing || cur.branchAssist === 'propose';
             const node: PlanNode = {
               id: cnId,
               kind: 'work',
@@ -4083,7 +4185,7 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(waitRes.message, [waitRes.issue]));
             }
             const cnId = ctx.newId('plan_node');
-            const isDraft = isPlannerAnchor ? true : cur.branchAssist !== 'auto';
+            const isDraft = repairing || isPlannerAnchor ? true : cur.branchAssist !== 'auto';
             const node: PlanNode = {
               id: cnId,
               kind: 'wait',
@@ -4463,6 +4565,47 @@ export const planDecider: Decider<
             return ok(buildFailureEvents(f.message, [f.issue]));
           }
         }
+        if (repairing && anchorNode) {
+          const drafts = cur.nodes
+            .filter((n) => n.draft && !state.nodes.some((x) => x.id === n.id))
+            .map((n) => n.id);
+          if (drafts.length) {
+            const tails = drafts.filter(
+              (id) => !cur.edges.some((e) => e.from === id && drafts.includes(e.to)),
+            );
+            const tail = tails[0];
+            if (
+              !tail ||
+              tails.length !== 1 ||
+              !cur.edges.some((e) => e.from === anchorNode.id && drafts.includes(e.to))
+            )
+              return ok(buildFailureEvents('修复草稿须从失败节点出发并汇合到一个末端', []));
+            const reconnect = state.edges
+              .filter(
+                (e) =>
+                  e.from === anchorNode.id &&
+                  e.kind !== 'input' &&
+                  e.kind !== 'repair' &&
+                  isUnexecuted(state, e.to),
+              )
+              .map((e) => ({ originalEdgeId: e.id, downstreamNodeId: e.to, repairTailNodeId: tail }));
+            const proposal: RepairProposal = {
+              id: ctx.newId('event') as unknown as RepairId,
+              failedNodeId: anchorNode.id,
+              failedAttemptId: failedAttempt(state, anchorNode).attemptId,
+              draftNodeIds: drafts,
+              reconnect,
+            };
+            const proposed = makeEnv(
+              state.id,
+              seq++,
+              { type: 'plan.repair_proposed', payload: proposal },
+              ctx,
+            );
+            events.push(proposed);
+            cur = evolvePlan(cur, proposed);
+          }
+        }
         if (
           isPlannerAnchor &&
           anchorNode &&
@@ -4504,6 +4647,9 @@ export const planDecider: Decider<
             );
             events.push(doneEv);
             cur = evolvePlan(cur, doneEv);
+            events.push(
+              ...buildReadyCascadeEvents(cur, ctx, seq, { initialCompletedIds: new Set([anchorNode.id]) }),
+            );
           }
         } else if (!isPlannerAnchor && !isMaterialFlow) {
           if (clarificationQuestion && !createdTopology) {
@@ -4569,7 +4715,27 @@ export const planDecider: Decider<
         let cur = state;
         let seq = state.lastSeq + 1;
         for (const n of state.nodes) {
-          if ((n.kind === 'land' || n.kind === 'branch_merge') && n.status === 'running') {
+          if (
+            (n.kind === 'land' || n.kind === 'branch_merge') &&
+            (n.status === 'running' || n.status === 'awaiting_approval')
+          ) {
+            if (
+              (n.status === 'awaiting_approval' || n.mergeStatus === 'queued') &&
+              n.targetBranch?.trim() &&
+              !n.draft &&
+              areUpstreamParentsReady(cur, n.id) &&
+              (n.kind !== 'land' || areLandDependenciesReady(cur, n))
+            ) {
+              const ready = makeEnv(
+                state.id,
+                seq++,
+                { type: 'plan.node_ready', payload: { planNodeId: n.id, dispatchKey: ctx.newId('event') } },
+                ctx,
+              );
+              events.push(ready);
+              cur = evolvePlan(cur, ready);
+              continue;
+            }
             const ev = makeEnv(
               state.id,
               seq++,
@@ -4578,7 +4744,7 @@ export const planDecider: Decider<
                 payload: {
                   planNodeId: n.id,
                   errorCode: 'NODE_INTERRUPTED',
-                  errorMessage: '合入目标分支被服务端重启中断，请重新确认并合入',
+                  errorMessage: '合入目标分支被服务端重启中断，请核对现场后重试',
                 },
               },
               ctx,
@@ -4613,7 +4779,9 @@ export const planDecider: Decider<
         }
         if (cur.status !== 'done' && cur.status !== 'cancelled') {
           const completedIds = new Set<PlanNodeId>(
-            cur.nodes.filter((n) => n.status === 'completed').map((n) => n.id),
+            cur.nodes
+              .filter((n) => n.status === 'completed' || (n.repairOf && n.status === 'pending' && !n.draft))
+              .map((n) => n.id),
           );
           const excludeAlreadyDispatched = new Set<PlanNodeId>(
             cur.nodes
@@ -4643,8 +4811,14 @@ export const planDecider: Decider<
     const ev = { type: envelope.type, payload: envelope.payload } as PlanEvent;
     const effects: PlanEffect[] = [];
 
-    if (ev.type === 'plan.branch_confirmed') {
+    if (ev.type === 'plan.subgraph_redrafted') {
+      for (const id of ev.payload.nodeIds) {
+        if (stateAfter.nodes.some((n) => n.id === id && n.kind === 'lock_acquire'))
+          effects.push({ kind: 'release_plan_locks', planId: stateAfter.id, planNodeId: id });
+      }
+    } else if (ev.type === 'plan.branch_confirmed') {
       const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
+
       if (
         node &&
         !isBlockedByUnfedWait(stateAfter, node.id) &&
@@ -4652,6 +4826,15 @@ export const planDecider: Decider<
       ) {
         if (node.kind === 'work' && !node.workId) {
           effects.push(buildSpawnWorkEffectForNode(stateAfter, node));
+        } else if (node.kind === 'planner' && (node.goal?.trim() || node.failedAttempts?.length)) {
+          effects.push({
+            kind: 'run_planner',
+            planId: stateAfter.id,
+            anchorNodeId: node.id,
+            prompt: node.goal?.trim() || node.title,
+            requestSeq: envelope.seq,
+            intent: 'task',
+          });
         } else if (node.kind === 'run' && !node.runId) {
           effects.push(buildSpawnRunEffectForNode(stateAfter, node));
         } else if (node.kind === 'branch_fork' && !node.leaseId) {
@@ -4676,6 +4859,16 @@ export const planDecider: Decider<
           effects.push(buildSpawnRunEffectForNode(stateAfter, node));
         } else if (node.kind === 'branch_fork' && !node.leaseId) {
           effects.push(buildBranchForkEffectForNode(stateAfter, node));
+        } else if (node.kind === 'land') {
+          effects.push({
+            kind: 'execute_land',
+            planId: stateAfter.id,
+            planNodeId: node.id,
+            style: node.landingStyle ?? 'squash',
+            releaseAfter: node.releaseAfter ?? true,
+            ...(node.targetBranch ? { targetBranch: node.targetBranch } : {}),
+            ...(node.workspaceId ? { workspaceId: node.workspaceId } : {}),
+          });
         } else if (node.kind === 'branch_merge') {
           effects.push(buildExecuteMergeEffectForNode(stateAfter, node));
         } else if (node.kind === 'lock_acquire') {
@@ -4698,43 +4891,6 @@ export const planDecider: Decider<
         kind: 'release_plan_locks',
         planId: stateAfter.id,
       });
-    } else if (ev.type === 'plan.land_ready' || ev.type === 'plan.land_preflight_requested') {
-      const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
-      if (node && node.kind === 'land' && !node.draft) {
-        const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-        effects.push({
-          kind: 'preflight_land',
-          planId: stateAfter.id,
-          planNodeId: node.id,
-          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-          ...(node.targetBranch !== undefined ? { targetBranch: node.targetBranch } : {}),
-        });
-      } else if (node && node.kind === 'branch_merge' && !node.draft) {
-        effects.push(buildPreflightMergeEffectForNode(stateAfter, node));
-      }
-    } else if (ev.type === 'plan.land_approved') {
-      const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
-      if (node && node.kind === 'land') {
-        const wsId = node.workspaceId ?? stateAfter.defaultWorkspaceId;
-        effects.push({
-          kind: 'execute_land',
-          planId: stateAfter.id,
-          planNodeId: node.id,
-          ...(wsId !== undefined ? { workspaceId: wsId } : {}),
-          ...(ev.payload.targetBranch !== undefined ? { targetBranch: ev.payload.targetBranch } : {}),
-          style: ev.payload.style,
-          releaseAfter: ev.payload.releaseAfter,
-        });
-      } else if (node && node.kind === 'branch_merge') {
-        effects.push(
-          buildExecuteMergeEffectForNode(stateAfter, node, {
-            approved: true,
-            style: ev.payload.style,
-            ...(ev.payload.targetBranch !== undefined ? { targetBranch: ev.payload.targetBranch } : {}),
-            releaseAfter: ev.payload.releaseAfter,
-          }),
-        );
-      }
     } else if (ev.type === 'plan.branch_added') {
       const node = ev.payload.node;
       if (

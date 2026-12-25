@@ -213,6 +213,7 @@ export interface GitMergeAbortData {
 }
 
 export interface GitSquashIntoOptions extends GitBaseOptions {
+  readonly expectedTargetCommit?: string;
   readonly sourceBranch: string;
   readonly targetBranch: string;
   readonly message: string;
@@ -226,6 +227,7 @@ export interface GitSquashIntoData {
 }
 
 export interface GitFfIntoOptions extends GitBaseOptions {
+  readonly expectedTargetCommit?: string;
   readonly sourceBranch: string;
   readonly targetBranch: string;
 }
@@ -235,6 +237,7 @@ export interface GitFfIntoData {
 }
 
 export interface GitNoFfIntoOptions extends GitBaseOptions {
+  readonly expectedTargetCommit?: string;
   readonly sourceBranch: string;
   readonly targetBranch: string;
   readonly message: string;
@@ -1870,6 +1873,7 @@ async function verifyCheckedOutCleanTarget(
   gitBin: string,
   repo: string,
   targetBranch: string,
+  expectedTargetCommit?: string,
   signal?: AbortSignal,
 ): Promise<UntimedSysOpResult<never> | undefined> {
   const branchRes = await spawnGitRaw({
@@ -1892,15 +1896,24 @@ async function verifyCheckedOutCleanTarget(
   const stRes = await spawnGitRaw({
     gitBin,
     cwd: repo,
-    args: ['status', '--porcelain=v2', '-z'],
+    args: ['status', '--porcelain=v2', '--branch', '-z'],
     timeoutMs: TIMEOUT_READ_MS,
     maxBufferBytes: MAX_BUFFER_DEFAULT,
     ...(signal ? { signal } : {}),
   });
   const stFail = mapCommonGitFailure<never>(stRes, repo);
   if (stFail) return stFail;
+  if (stRes.code !== 0) return failResult('error', 'Cannot inspect target repository');
+  const records = stRes.stdout.split('\0');
+  if (
+    expectedTargetCommit &&
+    (!records.includes('# branch.oid ' + expectedTargetCommit) ||
+      !records.includes('# branch.head ' + targetBranch))
+  ) {
+    return failResult('blocked', 'Target moved after verification');
+  }
 
-  const isDirty = stRes.stdout.split('\0').some((t) => t.length > 0 && !t.startsWith('# '));
+  const isDirty = records.some((t) => t.length > 0 && !t.startsWith('# '));
   if (isDirty) {
     return failResult('dirty', 'Target repository working tree is dirty');
   }
@@ -1920,7 +1933,13 @@ export async function squashInto(options: GitSquashIntoOptions): Promise<SysOpRe
     if (!prep.ok) return prep.err;
     const { gitBin, repo } = prep.ctx;
 
-    const preErr = await verifyCheckedOutCleanTarget(gitBin, repo, targetBranch, base.signal);
+    const preErr = await verifyCheckedOutCleanTarget(
+      gitBin,
+      repo,
+      targetBranch,
+      optionalString(base.obj, 'expectedTargetCommit'),
+      base.signal,
+    );
     if (preErr) return preErr;
 
     const mergeRes = await spawnGitRaw({
@@ -2006,7 +2025,13 @@ export async function ffInto(options: GitFfIntoOptions): Promise<SysOpResult<Git
     if (!prep.ok) return prep.err;
     const { gitBin, repo } = prep.ctx;
 
-    const preErr = await verifyCheckedOutCleanTarget(gitBin, repo, targetBranch, base.signal);
+    const preErr = await verifyCheckedOutCleanTarget(
+      gitBin,
+      repo,
+      targetBranch,
+      optionalString(base.obj, 'expectedTargetCommit'),
+      base.signal,
+    );
     if (preErr) return preErr;
 
     const mergeRes = await spawnGitRaw({
@@ -2047,7 +2072,13 @@ export async function noFfInto(options: GitNoFfIntoOptions): Promise<SysOpResult
     if (!prep.ok) return prep.err;
     const { gitBin, repo } = prep.ctx;
 
-    const preErr = await verifyCheckedOutCleanTarget(gitBin, repo, targetBranch, base.signal);
+    const preErr = await verifyCheckedOutCleanTarget(
+      gitBin,
+      repo,
+      targetBranch,
+      optionalString(base.obj, 'expectedTargetCommit'),
+      base.signal,
+    );
     if (preErr) return preErr;
 
     const { res: mergeRes, fallbackIdentity } = await runGitWithIdentityFallback({

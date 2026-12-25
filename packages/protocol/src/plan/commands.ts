@@ -16,8 +16,10 @@ import type { CanvasIsolation } from '../workspace/config.js';
 import type { CanvasRect } from './canvas-sidecar.js';
 import type {
   AssistantIntent,
+  AttemptId,
   PlanNodeExecutionMode,
   PlanNodeSourceRefs,
+  RepairId,
   SelectionDecision,
 } from './state.js';
 
@@ -42,6 +44,25 @@ export type ResolveMaterialDraftCommand = {
 );
 
 export type PlanCommand =
+  | {
+      readonly type: 'plan.subgraph_redraft';
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
+      readonly seenSeq: number;
+      readonly confirmedNodeIds: readonly PlanNodeId[];
+    }
+  | {
+      readonly type: 'plan.node_retry';
+      readonly planId: PlanId;
+      readonly planNodeId: PlanNodeId;
+      readonly seenSeq: number;
+    }
+  | {
+      readonly type: 'plan.repair_confirm';
+      readonly planId: PlanId;
+      readonly repairId: RepairId;
+      readonly seenSeq: number;
+    }
   | {
       readonly type: 'plan.create';
       readonly planId?: PlanId;
@@ -89,7 +110,6 @@ export type PlanCommand =
       readonly images?: readonly Attachment[];
       readonly branchName?: string;
       readonly baseBranch?: string;
-      readonly requiresApproval?: boolean;
       readonly lockIds?: readonly string[];
       readonly waitReason?: string;
       readonly wakeAtMs?: number;
@@ -206,26 +226,6 @@ export type PlanCommand =
       readonly attachments?: readonly Attachment[];
     }
   | {
-      readonly type: 'plan.land_preflight';
-      readonly planId: PlanId;
-      readonly planNodeId: PlanNodeId;
-      readonly targetBranch?: string;
-    }
-  | {
-      readonly type: 'plan.land_approve';
-      readonly planId: PlanId;
-      readonly planNodeId: PlanNodeId;
-      readonly style?: 'merge' | 'squash' | 'ff_only';
-      readonly targetBranch?: string;
-      readonly releaseAfter?: boolean;
-    }
-  | {
-      readonly type: 'plan.land_confirm_manual';
-      readonly planId: PlanId;
-      readonly planNodeId: PlanNodeId;
-      readonly note?: string;
-    }
-  | {
       readonly type: 'plan.set_isolation';
       readonly planId: PlanId;
       readonly isolation: CanvasIsolation;
@@ -297,6 +297,13 @@ export type PlanCommand =
       readonly planId: PlanId;
       readonly text: string;
       readonly anchorNodeId?: PlanNodeId;
+      readonly planningContext?:
+        | {
+            readonly kind: 'failure_repair';
+            readonly failedNodeId: PlanNodeId;
+            readonly failedAttemptId: AttemptId;
+          }
+        | { readonly kind: 'normal' };
       readonly images?: readonly Attachment[];
       readonly selectionDecision?: SelectionDecision;
       readonly sourceRefs?: PlanNodeSourceRefs;

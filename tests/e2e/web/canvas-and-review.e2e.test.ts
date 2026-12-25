@@ -1696,6 +1696,89 @@ it('[PLAN-C01] keeps the plan agent menu and execution scoped when another works
   }
 }, 30000);
 
+it('[PLAN-P11] [PLAN-P12] previews an unstarted join and leaves a failed parent intact on cancel', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const srv = sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6500);
+  const planId = asPlanId('redraft-join');
+  try {
+    const created = await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: '交付回归',
+      goal: '验证接回范围',
+    });
+    if (!created.ok) throw Error(created.error.message);
+    const plan = await client.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    const fixture = {
+      ...plan.value,
+      nodes: [
+        {
+          kind: 'branch_merge',
+          id: 'merge',
+          title: '合回主线',
+          draft: false,
+          status: 'failed',
+          mergeErrorMessage: '目标工作区有未提交的修改',
+          targetBranch: 'main',
+        },
+        {
+          kind: 'join',
+          id: 'join',
+          title: '汇合交付',
+          draft: false,
+          status: 'pending',
+          dependsOn: ['merge'],
+        },
+        { kind: 'run', id: 'verify', title: '下游验收', draft: false, status: 'pending' },
+      ],
+      edges: [{ id: 'publish', from: 'join', to: 'verify', kind: 'branch', draft: false }],
+    };
+    await page.route(`**/api/plans/${planId}`, (route) => route.fulfill({ json: { state: fixture } }));
+    await page.route(`**/api/plans/${planId}/redraft-preview/join`, (route) =>
+      route.fulfill({
+        json: {
+          planId,
+          planNodeId: 'join',
+          seenSeq: plan.value.lastSeq,
+          nodeIds: ['join', 'verify'],
+          edgeIds: ['publish'],
+          junctionNodeIds: ['join'],
+          requiresConfirmation: true,
+        },
+      }),
+    );
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const parent = page.getByTestId('plan-node-merge');
+    await parent.getByRole('button', { name: '重试', exact: true }).waitFor();
+    await page.getByTestId('plan-fit-view-btn').click();
+    await page.getByTestId('plan-node-join').click({ button: 'right' });
+    const menu = page.getByTestId('cm-item-plan-node-redraft');
+    await menu.hover();
+    await page.locator('[data-impact="affected"]').first().waitFor();
+    expect(await page.locator('[data-impact="affected"]').count()).toBe(2);
+    expect(await parent.getAttribute('data-impact')).toBe('other');
+    expect(await page.locator('g[data-affected]').count()).toBe(1);
+    await menu.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('汇合交付', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: '取消' }).click();
+    expect(await page.locator('[data-impact]').count()).toBe(0);
+    expect(await parent.getAttribute('data-status')).toBe('failed');
+  } finally {
+    await page.close();
+    client.dispose();
+    await srv.kill();
+  }
+}, 30000);
+
 it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch origin', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
@@ -1750,6 +1833,15 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
       await el('qc-fork-submit-btn').click();
       if (!index) {
         const failed = page.locator('[data-kind="branch_fork"][data-status="failed"]');
+        // [PLAN-P12] Branch failures retain the original diagnostic and share recovery controls.
+        await failed.getByRole('button', { name: '重试', exact: true }).waitFor();
+        await failed.click({ button: 'right' });
+        await el('cm-item-plan-node-retry').waitFor();
+        await el('cm-item-plan-node-repair').click();
+        const assistant = el('drawer-assistant-panel');
+        await assistant.getByText(/基于失败节点/).waitFor();
+        await page.keyboard.press('Escape');
+        await assistant.waitFor({ state: 'hidden' });
         await failed.dblclick();
         const panel = el('drawer-branch-fork-panel');
         expect(await panel.getByRole('alert').innerText()).toContain('pending.txt');

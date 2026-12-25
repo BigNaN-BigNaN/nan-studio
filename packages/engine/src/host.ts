@@ -7,7 +7,6 @@ import type {
   PlanCommandInput,
   PlanEffect,
   PlanSignal,
-  PreprocessedLeaseResolveConflict,
   PreprocessedRunCreate,
   PreprocessedRunSend,
   PreprocessedWorkCreate,
@@ -25,6 +24,7 @@ import {
   canonicalMaterialConfirmDigestInput,
   compile,
   detectLockWaitCycle,
+  failedAttempt,
   initialLockSnapshot,
   leaseDecider,
   lockSchedulerDecider,
@@ -32,6 +32,7 @@ import {
   ownerKeyOf,
   planAttentionNodes,
   planDecider,
+  redraftScope,
   resolveAssistantChatSelection,
   resolveModelConfig,
   runDecider,
@@ -43,7 +44,6 @@ import {
 } from '@nan-studio/core';
 import type {
   AgentConfig,
-  AgentId,
   AnyCommand,
   AnyEnvelope,
   BlobRef,
@@ -53,7 +53,6 @@ import type {
   CompileEnv,
   DispatchAck,
   EngineCapabilities,
-  EngineId,
   EventEnvelope,
   ExecutorSpec,
   ExternalLockAcquireRequest,
@@ -95,9 +94,7 @@ import type {
   ResolvedModelConfig,
   ResolvedResourceLockSpec,
   Result,
-  RunConfig,
   RunId,
-  RunOrigin,
   RunState,
   RunSummary,
   SelectionDecision,
@@ -175,7 +172,6 @@ import type {
   AssistantSourceNodeItem,
   ExternalLockLeaseRecord,
   LandingCommitContext,
-  LeaseConflictPromptInput,
   StudioEnginePorts,
   TurnOutcome,
 } from './ports/index.js';
@@ -321,18 +317,7 @@ export class AggregateHost {
       readonly resolve: (result: 'ready' | 'aborted' | 'failed') => void;
     }
   >();
-  private readonly pendingLeaseConflictSpecs = new Map<
-    RunId,
-    {
-      readonly turnId: TurnId;
-      readonly title: string;
-      readonly openConfig: RunConfig;
-      readonly model: string;
-      readonly inputRef: BlobRef;
-      readonly drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'>;
-    }
-  >();
-  private readonly leaseConflictRunInitPromises = new Map<RunId, Promise<void>>();
+
   private readonly planLockAcquireAborts = new Map<string, AbortController>();
   private readonly planLockUsage = new Map<
     string,
@@ -492,11 +477,25 @@ export class AggregateHost {
               this.leaseLandWaiters.delete(leaseId);
               waiter(leaseAfter);
             }
-            this.syncLinkedPlanFromLease(leaseAfter, envs, Boolean(waiter));
+            this.syncLinkedPlanFromLease(leaseAfter, envs);
           },
           onEffects: (effs) => {
             for (const eff of effs) {
-              void this.executeLeaseEffect(eff);
+              void this.executeLeaseEffect(eff).catch((cause) => {
+                const mailbox = this.leaseMailboxes.get(leaseId);
+                if (mailbox?.getState().status === 'landing') {
+                  void mailbox.enqueueSignal({
+                    type: 'ws_op.landed',
+                    result: {
+                      ok: false,
+                      kind: 'blocked',
+                      error: makeError('LANDING_BLOCKED_DIRTY', `合入执行异常：${String(cause)}`),
+                    },
+                  });
+                  return;
+                }
+                if (mailbox) this.leaseLandWaiters.get(leaseId)?.(mailbox.getState());
+              });
             }
           },
         },
@@ -523,6 +522,30 @@ export class AggregateHost {
           onEffects: (effs) => {
             for (const eff of effs) {
               const p = this.executePlanEffect(eff);
+              if (
+                eff.kind === 'spawn_work' ||
+                eff.kind === 'spawn_run' ||
+                eff.kind === 'execute_land' ||
+                eff.kind === 'execute_branch_merge'
+              ) {
+                void p.catch((cause) => {
+                  const message = cause instanceof Error ? cause.message : String(cause);
+                  const target = this.getOrCreatePlanMailbox(eff.planId);
+                  if (eff.kind === 'spawn_work' || eff.kind === 'spawn_run')
+                    return target.enqueueSignal({
+                      type: 'node.execution_failed',
+                      planNodeId: eff.planNodeId,
+                      message,
+                    });
+                  return target.enqueueSignal({
+                    type: 'land.failed',
+                    planNodeId: eff.planNodeId,
+                    errorCode: 'NODE_INTERRUPTED',
+                    errorMessage: `合入异常：${message}`,
+                  });
+                });
+                continue;
+              }
               if (eff.kind === 'reset_assistant_session') {
                 const tracked = p.finally(() => {
                   if (this.assistantResetPromises.get(eff.planId) === tracked) {
@@ -542,6 +565,40 @@ export class AggregateHost {
   }
 
   async dispatch(command: AnyCommand): Promise<CommandResult<DispatchAck>> {
+    if (command.type !== 'lease.land' && command.type !== 'lease.continue_landing')
+      return this.dispatchDirect(command);
+    const lease = this.leaseMailboxes.get(command.leaseId)?.getState();
+    if (!lease?.lastSeq) return this.dispatchDirect(command);
+    const target =
+      (command.type === 'lease.land' ? command.targetBranch : lease.landing?.targetBranch) ??
+      lease.targetBranch ??
+      lease.mount?.repos[0]?.targetBranch ??
+      this.ports.compileEnv.getWorkspace(lease.workspaceId)?.worktree?.defaultBaseBranch ??
+      'main';
+    let result: CommandResult<DispatchAck> = err(makeError('INVALID_STATE_TRANSITION', '合入请求未执行'));
+    await this.enqueueOnTargetBranchQueue(this.landingKey(lease, target), async () => {
+      if (this.leaseLandWaiters.has(lease.id)) return;
+      const settled = new Promise<LeaseState>((resolve) => {
+        this.leaseLandWaiters.set(lease.id, resolve);
+      });
+      try {
+        result = await this.dispatchDirect(command);
+        if (result.ok && result.value.toSeq > command.seenSeq) {
+          const landed = await settled;
+          if (landed.status !== 'mounted' && landed.status !== 'released')
+            result = err(
+              landed.landing?.blockedError ??
+                landed.error ??
+                makeError('LANDING_BLOCKED_DIRTY', '合入未完成，请核对工作区'),
+            );
+        }
+      } finally {
+        this.leaseLandWaiters.delete(lease.id);
+      }
+    });
+    return result;
+  }
+  private async dispatchDirect(command: AnyCommand): Promise<CommandResult<DispatchAck>> {
     const routed = routeCommand(command, (kind) => this.ports.ids.next(kind));
     const parsed = parseStreamId(routed.streamId);
     if (!parsed) {
@@ -654,11 +711,54 @@ export class AggregateHost {
     }
   }
 
+  heldPlanLockNodes(plan: PlanState) {
+    const holders = new Set(
+      Object.values(this.lockState.buckets).flatMap((bucket) =>
+        bucket.holders.map((holder) => holder.ownerKey),
+      ),
+    );
+    return plan.nodes
+      .filter(
+        (n) =>
+          n.kind === 'lock_acquire' &&
+          holders.has(ownerKeyOf({ kind: 'plan_node', planId: plan.id, planNodeId: n.id })),
+      )
+      .map((n) => n.id);
+  }
   private async preprocessPlanCommand(
     state: PlanState,
     cmd: PlanCommand,
   ): Promise<Result<PlanCommandInput, StudioError>> {
+    if (cmd.type === 'plan.subgraph_redraft')
+      return ok({ ...cmd, heldLockNodeIds: this.heldPlanLockNodes(state) });
+    if (
+      cmd.type === 'plan.branch_add' &&
+      cmd.workspaceId &&
+      cmd.kind === 'branch_merge' &&
+      state.scope.kind === 'workspace' &&
+      cmd.workspaceId !== state.scope.workspaceId
+    )
+      return err(makeError('FORBIDDEN', '请在当前规划的工作区合回'));
+    if (cmd.type === 'plan.create') {
+      const wsId =
+        cmd.scope.kind === 'workspace'
+          ? cmd.scope.workspaceId
+          : (cmd.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId());
+      const ws = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
+      if (ws?.isolation === 'serial' || ws?.isolation === 'direct')
+        return ok({ ...cmd, canvasIsolation: 'direct', settings: { ...cmd.settings, isolation: 'direct' } });
+    }
     if (cmd.type === 'assistant.chat') {
+      const anchor = state.nodes.find((n) => n.id === cmd.anchorNodeId);
+      const planning = cmd.planningContext;
+      if (
+        planning?.kind === 'failure_repair' &&
+        (!anchor ||
+          anchor.id !== planning.failedNodeId ||
+          anchor.status !== 'failed' ||
+          failedAttempt(state, anchor).attemptId !== planning.failedAttemptId)
+      )
+        return err(makeError('INVALID_STATE_TRANSITION', '失败记录已发生变化，请重新规划'));
       if (cmd.sourceRefs !== undefined && !isPlanNodeSourceRefsValid(cmd.sourceRefs)) {
         return err(makeError('INVALID_COMMAND_PAYLOAD', '来源引用格式无效'));
       }
@@ -697,6 +797,69 @@ export class AggregateHost {
             return err(makeError('STORE_UNAVAILABLE', `无法读取或保存素材「${material.title}」的正文快照`));
           }
         }
+      }
+      if (
+        anchor?.status === 'failed' &&
+        (planning?.kind === 'failure_repair' ||
+          (!planning && (anchor.kind !== 'planner' || cmd.intent !== 'task')))
+      ) {
+        const info = failedAttempt(state, anchor);
+        const lease = this.failureLease(state, anchor.id);
+        if (
+          (anchor.failedLeaseId ||
+            anchor.kind === 'branch_merge' ||
+            ('leaseId' in anchor && anchor.leaseId)) &&
+          (!lease?.mount?.effectiveCwd || !['conflict', 'mounted', 'blocked'].includes(lease.status))
+        )
+          return err(makeError('INVALID_STATE_TRANSITION', '本次失败的来源分支已失效，无法继续规划'));
+        if (lease) {
+          try {
+            await this.verifyFailureMount(lease);
+          } catch (cause) {
+            return err(makeError('INVALID_STATE_TRANSITION', String(cause)));
+          }
+        }
+        const related = state.edges.filter((e) => e.from === anchor.id || e.to === anchor.id);
+        const context = {
+          失败节点: anchor.title,
+          失败原因: info.message,
+          冲突文件: info.conflictFiles,
+          执行记录: info,
+          工作目录:
+            lease?.mount?.effectiveCwd ??
+            this.ports.compileEnv.getWorkspace(
+              anchor.workspaceId ??
+                state.defaultWorkspaceId ??
+                this.ports.compileEnv.getDefaultWorkspaceId()!,
+            )?.rootPath,
+          来源分支: lease?.branchName,
+          目标分支: 'targetBranch' in anchor ? anchor.targetBranch : lease?.targetBranch,
+          租约状态: lease?.status,
+          上下游: related.map((e) => {
+            const n = state.nodes.find((n) => n.id === (e.from === anchor.id ? e.to : e.from));
+            return {
+              方向: e.from === anchor.id ? '下游' : '上游',
+              名称: n?.title,
+              类型: n?.kind,
+              状态: n?.status,
+            };
+          }),
+          产物: anchor.artifactRefs ?? [],
+          交付摘要: anchor.deliverySummary?.slice(-3000) ?? '暂无交付摘要',
+        };
+        return ok({
+          ...cmd,
+          planningContext: {
+            kind: 'failure_repair',
+            failedNodeId: anchor.id,
+            failedAttemptId: info.attemptId,
+          },
+          sourceMaterials,
+          text:
+            cmd.text +
+            '\n基于失败节点创建串行修复草稿，保留原失败记录，末端接回未执行下游。\n' +
+            JSON.stringify(context),
+        });
       }
       return ok({ ...cmd, sourceMaterials });
     }
@@ -1047,329 +1210,7 @@ export class AggregateHost {
       return ok(cmd);
     }
 
-    if (cmd.type === 'lease.resolve_conflict') {
-      if (
-        state.lastSeq === 0 ||
-        cmd.seenSeq !== state.lastSeq ||
-        state.status !== 'conflict' ||
-        !state.mount?.effectiveCwd
-      ) {
-        return ok(cmd);
-      }
-      return this.preprocessLeaseResolveConflict(state, cmd, state.mount.effectiveCwd);
-    }
-
     return ok(cmd);
-  }
-
-  private validateConflictAgent(
-    workspaceId: WorkspaceId,
-    agentId: AgentId,
-  ): Result<AgentConfig, StudioError> {
-    if (agentId === ASSISTANT_AGENT_ID) {
-      return err(makeError('PERMISSION_UNSUPPORTED', '统筹助理仅支持只读模式，不能用于解决合并冲突'));
-    }
-    const ag = this.ports.compileEnv.getAgent(agentId, workspaceId);
-    if (!ag) {
-      const envAgent = this.ports.compileEnv.getCompileEnv(workspaceId).agents[agentId];
-      if (envAgent && envAgent.status === 'invalid') {
-        return err(
-          makeError(
-            (envAgent.errorCode as StudioErrorCode | undefined) ?? 'AGENT_UNAVAILABLE',
-            envAgent.errorMessage ?? `智能体 "${agentId}" 不可用`,
-          ),
-        );
-      }
-      return err(makeError('AGENT_NOT_FOUND', `未找到智能体 "${agentId}"`));
-    }
-    if (ag.permission.mode === 'read_only') {
-      return err(
-        makeError('PERMISSION_UNSUPPORTED', `智能体 "${ag.name}" 为只读权限 (read_only)，无法执行冲突解算`),
-      );
-    }
-    return ok(ag);
-  }
-
-  private collectBoundConflictAgents(state: LeaseState): AgentId[] {
-    const out: AgentId[] = [];
-    const seen = new Set<AgentId>();
-    const push = (id?: AgentId) => {
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        out.push(id);
-      }
-    };
-
-    const pushFromWork = (work: WorkState | undefined) => {
-      if (!work) return;
-      const priority: string[] = [];
-      const fallback: string[] = [];
-      for (const n of work.plan.nodes) {
-        if (n.kind !== 'task' || n.executor?.kind !== 'agent') continue;
-        const ns = work.nodes[n.id];
-        if (
-          ns &&
-          (ns.status === 'running' ||
-            ns.status === 'failed' ||
-            ns.status === 'awaiting' ||
-            ns.status === 'completed')
-        ) {
-          priority.push(n.executor.agentRef);
-        } else {
-          fallback.push(n.executor.agentRef);
-        }
-      }
-      for (const id of [...priority, ...fallback]) {
-        push(asAgentId(id));
-      }
-    };
-
-    if (state.owner.kind === 'work') {
-      const work = this.getWork(state.owner.workId);
-      const link = this.planWorkLinks.get(state.owner.workId);
-      const linkedPlan = link ? this.getPlan(link.planId) : undefined;
-      const linkedNode = linkedPlan?.nodes.find((n) => n.id === link?.planNodeId);
-      push(linkedNode?.agentId);
-      pushFromWork(work);
-    } else if (state.owner.kind === 'plan') {
-      const cs = this.getPlan(state.owner.planId);
-      if (cs) {
-        for (const n of cs.nodes) {
-          if (n.mergeStatus === 'conflict') push(n.agentId);
-        }
-        for (const n of cs.nodes) {
-          if (n.kind === 'work' || n.kind === 'run') push(n.agentId);
-        }
-        for (const wid of cs.workIds) {
-          pushFromWork(this.getWork(wid));
-        }
-      }
-    } else if (state.owner.kind === 'run') {
-      const rs = this.getRun(state.owner.runId);
-      if (rs && (rs.origin.kind === 'chat' || rs.origin.kind === 'lease')) {
-        push(rs.origin.agentId);
-      }
-    }
-    return out;
-  }
-
-  private resolveConflictAgent(
-    state: LeaseState,
-    requestedAgentId?: AgentId,
-  ): Result<AgentConfig, StudioError> {
-    if (requestedAgentId) {
-      return this.validateConflictAgent(state.workspaceId, requestedAgentId);
-    }
-
-    for (const candidateId of this.collectBoundConflictAgents(state)) {
-      const v = this.validateConflictAgent(state.workspaceId, candidateId);
-      if (v.ok) return v;
-    }
-
-    const cEnv = this.ports.compileEnv.getCompileEnv(state.workspaceId);
-    const validRoster = Object.values(cEnv.agents)
-      .filter(
-        (a) =>
-          a.status === 'valid' &&
-          (a.id as string) !== (ASSISTANT_AGENT_ID as string) &&
-          (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
-      )
-      .map((a) => this.ports.compileEnv.getAgent(a.id, state.workspaceId))
-      .filter((ag): ag is AgentConfig => Boolean(ag && ag.permission.mode !== 'read_only'));
-
-    validRoster.sort((a, b) => {
-      const aBuiltin = a.layer === 'builtin' ? 1 : 0;
-      const bBuiltin = b.layer === 'builtin' ? 1 : 0;
-      if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin;
-      const aAuto = a.permission.mode === 'auto' ? 0 : 1;
-      const bAuto = b.permission.mode === 'auto' ? 0 : 1;
-      return aAuto - bAuto;
-    });
-
-    if (validRoster[0]) {
-      return ok(validRoster[0]);
-    }
-
-    return err(
-      makeError(
-        'AGENT_NOT_FOUND',
-        '未找到可用于解冲突的非只读执行智能体，请先在智能体中心配置或在弹窗中指定执行智能体',
-      ),
-    );
-  }
-
-  private buildFallbackConflictPrompt(opts: LeaseConflictPromptInput): {
-    readonly prompt: string;
-    readonly systemPrompt?: string;
-  } {
-    const conflictSection =
-      opts.conflictFiles.length > 0
-        ? opts.conflictFiles.map((f) => `- \`${f}\``).join('\n')
-        : '- （当前未检出未解决标记，请使用 `git status` 检查合并状态）';
-    const verifyStep = opts.verifyCommand?.trim()
-      ? `4. 运行项目校验指令：\`${opts.verifyCommand.trim()}\``
-      : '4. 运行项目基础校验/测试命令（如 `pnpm check` 或对应测试脚本）确认修改无误。';
-    const prompt = [
-      '你当前被指派解决工作分支的 Git 合并冲突。',
-      '',
-      '## 冲突上下文',
-      `- Lease ID: \`${opts.leaseId}\``,
-      `- Worktree 工作目录: \`${opts.effectiveCwd}\``,
-      `- 当前分支: \`${opts.branchName ?? '未知'}\``,
-      `- 目标分支: \`${opts.targetBranch ?? '未知'}\``,
-      '- 冲突文件清单:',
-      conflictSection,
-      '',
-      '## 执行与验证步骤',
-      `1. 仅在 \`${opts.effectiveCwd}\` 内解决上述冲突文件中的冲突标记，保持语义正确。`,
-      '2. 执行 `git add` 暂存已解决文件，并用 `git status` / `git diff --check` 核对无残留冲突。',
-      '3. 执行 `git commit --no-edit` 完成当前分支合并提交。',
-      verifyStep,
-      '',
-      '## 安全红线',
-      '- 严禁执行 `lease.land`、`lease.continue_landing` 或自动继续合并，严禁切换或修改目标分支。',
-      opts.autoContinue
-        ? '- 完成后仅输出精简处理摘要，系统将自动复检冲突并继续合入规划分支。'
-        : '- 完成后仅输出精简处理摘要，等待用户人工点击「继续合并」。',
-      ...(opts.userNote?.trim() ? ['', '## 补充指令', opts.userNote.trim()] : []),
-    ].join('\n');
-
-    let systemPrompt: string | undefined;
-    if (opts.agent.persona.trim()) {
-      if (this.ports.promptAssembler.expandPersona) {
-        const exp = this.ports.promptAssembler.expandPersona(opts.agent.persona, {
-          cwd: opts.effectiveCwd,
-          workspaceId: opts.workspaceId,
-        });
-        systemPrompt = exp.ok ? exp.value : opts.agent.persona;
-      } else {
-        systemPrompt = opts.agent.persona;
-      }
-    }
-    return { prompt, ...(systemPrompt !== undefined ? { systemPrompt } : {}) };
-  }
-
-  private async preprocessLeaseResolveConflict(
-    state: LeaseState,
-    cmd: Extract<LeaseCommand, { type: 'lease.resolve_conflict' }>,
-    effectiveCwd: string,
-  ): Promise<Result<PreprocessedLeaseResolveConflict, StudioError>> {
-    const agRes = this.resolveConflictAgent(state, cmd.agentId);
-    if (!agRes.ok) return agRes;
-    const ag = agRes.value;
-
-    const engine: EngineId = cmd.engine ?? ag.engine;
-    const driver = this.ports.engines.get(engine);
-    if (!driver) {
-      return err(makeError('ENGINE_NOT_FOUND', `未注册执行引擎 "${engine}"`));
-    }
-    const status = await driver.probe();
-    if (status && !status.available)
-      return err(makeError('ENGINE_UNAVAILABLE', '所选引擎不可用', { engine }));
-    const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
-    if (!caps.permissionModes.includes('auto')) {
-      return err(makeError('PERMISSION_UNSUPPORTED', `引擎 "${engine}" 不支持解冲突所需的 auto 权限模式`));
-    }
-
-    const resolution = await this.resolveAgentModel({
-      agent: ag,
-      engine,
-      workspaceId: state.workspaceId,
-      ...(status?.catalog ? { catalog: status.catalog } : {}),
-      ...(cmd.model?.trim() ? { legacyModel: cmd.model.trim() } : {}),
-      ...(cmd.modelConfig !== undefined ? { explicit: cmd.modelConfig } : {}),
-    });
-    if (!resolution.ok) return resolution;
-    const resolvedModel = modelIdOf(resolution.value);
-
-    const fallbackFiles = state.landing?.conflictFiles ?? [];
-    const conflictFiles = this.ports.leaseConflictResolver
-      ? await this.ports.leaseConflictResolver.inspectConflicts({ effectiveCwd, fallbackFiles })
-      : fallbackFiles;
-
-    const firstRepo = state.mount?.repos[0];
-    const branchName = state.branchName ?? firstRepo?.branch;
-    const targetBranch =
-      state.landing?.targetBranch ?? state.targetBranch ?? firstRepo?.targetBranch ?? firstRepo?.baseBranch;
-    const ws = this.ports.compileEnv.getWorkspace(state.workspaceId);
-    const verifyCommand = ws?.landing?.verifyCommand;
-
-    const promptInput: LeaseConflictPromptInput = {
-      leaseId: state.id,
-      workspaceId: state.workspaceId,
-      effectiveCwd,
-      ...(branchName ? { branchName } : {}),
-      ...(targetBranch ? { targetBranch } : {}),
-      conflictFiles,
-      ...(verifyCommand ? { verifyCommand } : {}),
-      ...(cmd.autoContinue !== undefined ? { autoContinue: cmd.autoContinue } : {}),
-      agent: ag,
-      ...(cmd.prompt ? { userNote: cmd.prompt } : {}),
-    };
-
-    const built = this.ports.leaseConflictResolver
-      ? this.ports.leaseConflictResolver.buildConflictPrompt(promptInput)
-      : ok(this.buildFallbackConflictPrompt(promptInput));
-    if (!built.ok) return built;
-
-    const inputRef = await this.ports.blobStore.put(
-      new TextEncoder().encode(built.value.prompt),
-      'text/plain',
-    );
-    const runId = cmd.runId ?? this.ports.ids.next('run');
-    const turnId = this.ports.ids.next('turn');
-    const title = `解冲突: ${branchName ?? state.id}${targetBranch ? ` → ${targetBranch}` : ''}`;
-
-    const openConfig: RunConfig = {
-      engine,
-      cwd: effectiveCwd,
-      capabilities: caps,
-      systemPrompt: ag.personaRef,
-      workspaceId: state.workspaceId,
-      leaseId: state.id,
-      model: resolvedModel,
-      resolvedModelConfig: resolution.value,
-      permission: { mode: 'auto' },
-    };
-    const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
-      agentId: ag.id,
-      cwd: effectiveCwd,
-      engine,
-      model: resolvedModel,
-      resolvedModelConfig: resolution.value,
-      prompt: built.value.prompt,
-      ...(built.value.systemPrompt ? { systemPrompt: built.value.systemPrompt } : {}),
-      permission: { mode: 'auto' },
-      timeouts: {
-        idleMs: ag.timeouts.idleSec * 1000,
-        hardMs: ag.timeouts.hardSec !== null ? ag.timeouts.hardSec * 1000 : null,
-      },
-      origin: { kind: 'lease', leaseId: state.id, agentId: ag.id },
-      studioAccess: ag.studioAccess,
-    };
-
-    this.pendingLeaseConflictSpecs.set(runId, {
-      turnId,
-      title,
-      openConfig,
-      model: resolvedModel,
-      inputRef,
-      drive,
-    });
-
-    return ok({
-      ...cmd,
-      agentId: ag.id,
-      runId,
-      engine,
-      model: resolvedModel,
-      conflictFiles,
-    });
-  }
-
-  async waitForLeaseConflictRun(runId: RunId): Promise<void> {
-    const p = this.leaseConflictRunInitPromises.get(runId);
-    if (p) await p;
   }
 
   private async resolveAgentModel(opts: {
@@ -1662,20 +1503,26 @@ export class AggregateHost {
         ? 'target_direct'
         : (templateDoc?.executionMode ?? nodeExecMode ?? 'inherit');
     // Linked flows share the upstream worktree. Explicit target-direct flows stay at the root.
-    if (parentPlanState && linkedPlanNodeId && effectiveExecMode !== 'target_direct') {
+    if (
+      parentPlanState &&
+      linkedPlanNodeId &&
+      (linkedPlanNode?.repairOf || effectiveExecMode !== 'target_direct')
+    ) {
       const scope = resolveInheritedBranchLeaseDetailed(
         parentPlanState,
         linkedPlanNodeId,
         this.getActiveLeasesMap(),
       );
+      const repair = this.repairLease(parentPlanState, linkedPlanNodeId);
       const lease =
-        scope.kind === 'single'
+        repair ??
+        (scope.kind === 'single'
           ? scope.info.lease
           : scope.kind === 'none' && parentPlanIsolation === 'parallel' && resolvedWsId
             ? this.findActivePlanLease(parentPlanState.id, resolvedWsId)
-            : undefined;
+            : undefined);
       if (lease && workspaces[lease.workspaceId]) {
-        if (lease.status !== 'mounted' || !lease.mount?.effectiveCwd) {
+        if ((!repair && lease.status !== 'mounted') || !lease.mount?.effectiveCwd) {
           return err(makeError('INVALID_STATE_TRANSITION', '上游分支工作目录不可用，请先检查分支状态'));
         }
         workspaces[lease.workspaceId] = { leaseId: lease.id, cwd: lease.mount.effectiveCwd };
@@ -2849,10 +2696,6 @@ export class AggregateHost {
       }
 
       case 'report_outcome': {
-        if (eff.origin.kind === 'lease') {
-          await this.handleLeaseConflictRunOutcome(eff.origin.leaseId, eff.runId, eff.outcome);
-          return;
-        }
         if (eff.origin.kind !== 'work') return;
         const workMb = this.getOrCreateWorkMailbox(eff.origin.workId);
         if (eff.outcome.kind === 'completed') {
@@ -3128,130 +2971,69 @@ export class AggregateHost {
         }
         return;
       }
-      case 'resolve_conflict': {
-        const prepared = this.pendingLeaseConflictSpecs.get(eff.runId);
-        this.pendingLeaseConflictSpecs.delete(eff.runId);
-        if (prepared) {
-          const origin: RunOrigin = {
-            kind: 'lease',
-            leaseId: eff.leaseId,
-            agentId: eff.agentId,
-          };
-          const turnOrigin: TurnOrigin = {
-            kind: 'lease',
-            leaseId: eff.leaseId,
-            agentId: eff.agentId,
-          };
-          const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
-            type: 'turn.requested',
-            targetRunId: eff.runId,
-            turnId: prepared.turnId,
-            title: prepared.title,
-            origin: turnOrigin,
-            runOrigin: origin,
-            open: prepared.openConfig,
-            model: prepared.model,
-            permission: { mode: 'auto' },
-            inputRef: prepared.inputRef,
-            mode: 'new',
-            drive: prepared.drive,
-          };
-          this.pendingTurnSpecs.set(prepared.turnId, prepared.drive);
-          this.pendingTurnSignals.set(prepared.turnId, sig);
-          const initPromise = this.getOrCreateRunMailbox(eff.runId)
-            .enqueueSignal(sig)
-            .finally(() => {
-              this.leaseConflictRunInitPromises.delete(eff.runId);
-            });
-          this.leaseConflictRunInitPromises.set(eff.runId, initPromise);
-          await initPromise;
-        } else {
-          const fallbackInit = (async () => {
-            const ag = this.ports.compileEnv.getAgent(eff.agentId, this.getLease(eff.leaseId)?.workspaceId);
-            const leaseState = this.getLease(eff.leaseId);
-            const firstRepo = leaseState?.mount?.repos[0];
-            const branchName = leaseState?.branchName ?? firstRepo?.branch;
-            const targetBranch =
-              leaseState?.landing?.targetBranch ??
-              leaseState?.targetBranch ??
-              firstRepo?.targetBranch ??
-              firstRepo?.baseBranch;
-            const ws = this.ports.compileEnv.getWorkspace(eff.workspaceId);
-            const verifyCommand = ws?.landing?.verifyCommand;
-            const engine: EngineId = eff.engine ?? ag?.engine ?? 'codex';
-            const driver = this.ports.engines.get(engine);
-            const status = driver ? await driver.probe() : undefined;
-            const caps = status?.capabilities ?? DEFAULT_EXT_CAPS;
-            const model = eff.model ?? ag?.model ?? 'default';
-            const fallbackPrompt = [
-              `请解决 Lease ${eff.leaseId} 在 ${eff.effectiveCwd} 的合并冲突。`,
-              ...(eff.conflictFiles.length > 0 ? [`冲突文件：${eff.conflictFiles.join(', ')}`] : []),
-              ...(verifyCommand ? [`校验指令：${verifyCommand}`] : []),
-              '请解决冲突、git add、git commit 并跑校验；严禁调用 lease.land 或自动继续合并。',
-            ].join('\n');
-            const inputRef = await this.ports.blobStore.put(
-              new TextEncoder().encode(fallbackPrompt),
-              'text/plain',
-            );
-            const turnId = this.ports.ids.next('turn');
-            const origin: RunOrigin = { kind: 'lease', leaseId: eff.leaseId, agentId: eff.agentId };
-            const turnOrigin: TurnOrigin = { kind: 'lease', leaseId: eff.leaseId, agentId: eff.agentId };
-            const openConfig: RunConfig = {
-              engine,
-              cwd: eff.effectiveCwd,
-              capabilities: caps,
-              ...(ag ? { systemPrompt: ag.personaRef } : {}),
-              workspaceId: eff.workspaceId,
-              leaseId: eff.leaseId,
-              model,
-              permission: { mode: 'auto' },
-            };
-            const drive: Omit<TurnDriveSpec, 'runId' | 'turnId' | 'session'> = {
-              agentId: eff.agentId,
-              cwd: eff.effectiveCwd,
-              engine,
-              model,
-              prompt: fallbackPrompt,
-              ...(ag?.persona ? { systemPrompt: ag.persona } : {}),
-              permission: { mode: 'auto' },
-              timeouts: {
-                idleMs: (ag?.timeouts.idleSec ?? 1800) * 1000,
-                hardMs:
-                  ag?.timeouts.hardSec !== null && ag?.timeouts.hardSec !== undefined
-                    ? ag.timeouts.hardSec * 1000
-                    : null,
-              },
-              origin,
-              studioAccess: ag?.studioAccess ?? [],
-            };
-            const sig: Extract<RunSignal, { type: 'turn.requested' }> = {
-              type: 'turn.requested',
-              targetRunId: eff.runId,
-              turnId,
-              title: `解冲突: ${branchName ?? eff.leaseId}${targetBranch ? ` → ${targetBranch}` : ''}`,
-              origin: turnOrigin,
-              runOrigin: origin,
-              open: openConfig,
-              model,
-              permission: { mode: 'auto' },
-              inputRef,
-              mode: 'new',
-              drive,
-            };
-            this.pendingTurnSpecs.set(turnId, drive);
-            this.pendingTurnSignals.set(turnId, sig);
-            await this.getOrCreateRunMailbox(eff.runId).enqueueSignal(sig);
-          })().finally(() => {
-            this.leaseConflictRunInitPromises.delete(eff.runId);
-          });
-          this.leaseConflictRunInitPromises.set(eff.runId, fallbackInit);
-          await fallbackInit;
-        }
-        return;
-      }
     }
   }
+  private repairLease(plan: PlanState, id: PlanNodeId) {
+    const n = plan.nodes.find((n) => n.id === id);
+    if (!n?.repairOf) return;
+    const lease = this.failureLease(plan, n.repairOf);
+    const original = plan.nodes.find((x) => x.id === n.repairOf);
+    if (
+      !lease &&
+      (original?.failedLeaseId ||
+        original?.kind === 'branch_merge' ||
+        (original && 'leaseId' in original && original.leaseId))
+    )
+      throw new Error('失败来源分支已失效，请重新选择现场');
+    if (
+      lease &&
+      (!lease.mount?.effectiveCwd ||
+        !['conflict', 'mounted', 'blocked'].includes(lease.status) ||
+        lease.workspaceId !==
+          (n.workspaceId ?? plan.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId()))
+    )
+      throw new Error('修复节点的原分支或工作目录不可用');
+    return lease;
+  }
 
+  private async verifiedRepairLease(plan: PlanState, id: PlanNodeId) {
+    const lease = this.repairLease(plan, id);
+    return this.verifyFailureMount(lease);
+  }
+  private async verifyFailureMount(lease: LeaseState | undefined) {
+    if (!lease) return;
+    const live = await this.ports.workspaceOps?.verify({ leaseId: lease.id, workspaceId: lease.workspaceId });
+    if (
+      !live?.intact ||
+      (live.mount &&
+        (live.mount.repos.length !== lease.mount?.repos.length ||
+          live.mount.effectiveCwd !== lease.mount?.effectiveCwd ||
+          live.mount.repos.some(
+            (repo) =>
+              !lease.mount?.repos.some(
+                (saved) => saved.worktreePath === repo.worktreePath && saved.branch === repo.branch,
+              ),
+          )))
+    ) {
+      throw new Error('修复来源工作树已丢失或发生变化，请检查原分支');
+    }
+    return lease;
+  }
+
+  private failureLease(plan: PlanState, id: PlanNodeId) {
+    const n = plan.nodes.find((n) => n.id === id);
+    if (n?.failedLeaseId) return this.leaseMailboxes.get(n.failedLeaseId)?.getState();
+    if (n?.kind === 'branch_merge') {
+      const remaining = n.sourceLeaseIds?.filter((i) => !n.mergedLeaseIds?.includes(i));
+      return remaining?.length === 1 ? this.leaseMailboxes.get(remaining[0]!)?.getState() : undefined;
+    }
+    if (n && 'leaseId' in n && n.leaseId) return this.leaseMailboxes.get(n.leaseId)?.getState();
+    return (
+      (n?.kind === 'work' && n.workId ? this.findActiveWorkLease(n.workId) : undefined) ??
+      resolveInheritedBranchLease(plan, id, this.getActiveLeasesMap())?.lease ??
+      this.findActivePlanLease(plan.id, n?.workspaceId ?? plan.defaultWorkspaceId)
+    );
+  }
   private async executePlanEffect(eff: PlanEffect): Promise<void> {
     switch (eff.kind) {
       case 'spawn_work': {
@@ -3311,16 +3093,20 @@ export class AggregateHost {
           eff.executionMode === 'target_direct'
             ? 'target_direct'
             : (templateDoc?.executionMode ?? eff.executionMode ?? 'inherit');
-        const inherited =
-          planState && effectiveExecMode !== 'target_direct'
+        const repairLease = await this.verifiedRepairLease(planStateBefore, eff.planNodeId);
+        const inherited = repairLease
+          ? getActiveBranchFromLease(repairLease)
+          : planState && effectiveExecMode !== 'target_direct'
             ? resolveInheritedBranchLease(planState, eff.planNodeId, this.getActiveLeasesMap())
             : undefined;
         const isTargetDirect =
-          effectiveExecMode === 'target_direct' || (!inherited && eff.canvasIsolation === 'direct');
+          (!repairLease && effectiveExecMode === 'target_direct') ||
+          (!inherited && eff.canvasIsolation === 'direct');
         if (
           !isTargetDirect &&
           !inherited &&
           resolvedSpawnWsId &&
+          this.ports.compileEnv.getWorkspace(resolvedSpawnWsId)?.isolation === 'worktree' &&
           eff.canvasIsolation === 'parallel' &&
           planState?.settings.autoMergeToParentBranch !== false
         ) {
@@ -3542,7 +3328,9 @@ export class AggregateHost {
         }
 
         const activeLeases = this.getActiveLeasesMap();
-        const inherited = resolveInheritedBranchLease(planState, eff.planNodeId, activeLeases);
+        const inherited =
+          getActiveBranchFromLease(await this.verifiedRepairLease(planState, eff.planNodeId)) ??
+          resolveInheritedBranchLease(planState, eff.planNodeId, activeLeases);
         const wsCfg = this.ports.compileEnv.getWorkspace(resolvedWsId);
         const effectiveCwd = inherited?.effectiveCwd ?? wsCfg?.rootPath ?? '.';
 
@@ -3757,92 +3545,6 @@ export class AggregateHost {
         return;
       }
 
-      case 'preflight_branch_merge': {
-        const mb = this.getOrCreatePlanMailbox(eff.planId);
-        const planState = mb.getState();
-        const wsId =
-          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
-        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
-        const defaultBaseBranch = wsCfg?.worktree?.defaultBaseBranch ?? 'main';
-        const scope = collectUpstreamBranchLeasesForMerge(
-          planState,
-          eff.planNodeId,
-          this.getActiveLeasesMap(),
-          defaultBaseBranch,
-        );
-        const firstLease = scope.leases[0];
-        let report: LandPreflightReport;
-        if (this.ports.workspaceOps?.preflightLand && wsId && firstLease) {
-          const reports: LandPreflightReport[] = [];
-          for (const source of scope.leases) {
-            const lockedTarget = source.lease.parentBranch ?? source.targetBranch;
-            if (
-              source.branchName === scope.targetBranch ||
-              (source.lease.targetBranchLocked && lockedTarget && lockedTarget !== scope.targetBranch)
-            ) {
-              reports.push({
-                checkedAtMs: this.ports.clock.nowMs(),
-                targetBranch: scope.targetBranch,
-                ...(source.branchName ? { sourceBranch: source.branchName } : {}),
-                ready: false,
-                ahead: 0,
-                behind: 0,
-                targetDirty: false,
-                blockerMessage:
-                  source.branchName === scope.targetBranch
-                    ? '来源分支不能作为自己的合回目标'
-                    : `请合回已锁定的父分支 ${lockedTarget}`,
-              });
-              continue;
-            }
-            reports.push(
-              await this.ports.workspaceOps.preflightLand({
-                workspaceId: wsId,
-                leaseId: source.leaseId,
-                ...(source.branchName ? { branchName: source.branchName } : {}),
-                targetBranch: scope.targetBranch,
-                ...(source.effectiveCwd ? { worktreePath: source.effectiveCwd } : {}),
-              }),
-            );
-          }
-          // Show the first blocker; a clean first source cannot vouch for the rest.
-          const first = reports.find((r) => !r.ready) ?? reports[0]!;
-          report =
-            reports.length === 1
-              ? first
-              : {
-                  ...first,
-                  alreadyLanded: reports.every((r) => r.alreadyLanded),
-                  sourceBranch: scope.leases.map((l) => l.branchName ?? l.leaseId).join('、'),
-                  ...(first.blockerMessage && first.sourceBranch
-                    ? { blockerMessage: `${first.sourceBranch}：${first.blockerMessage}` }
-                    : {}),
-                };
-        } else {
-          report = {
-            checkedAtMs: this.ports.clock.nowMs(),
-            ...(firstLease?.branchName ? { sourceBranch: firstLease.branchName } : {}),
-            targetBranch: scope.targetBranch,
-            ready: false,
-            blockerMessage: !firstLease
-              ? '没有可合回的活跃来源分支，请检查上游拉出分支节点'
-              : '当前工作区无法执行合回体检',
-            ahead: 0,
-            behind: 0,
-            targetDirty: false,
-          };
-        }
-        await mb.enqueueSignal({
-          type: 'branch_merge.synced',
-          planNodeId: eff.planNodeId,
-          nodeStatus: 'awaiting_approval',
-          targetBranch: scope.targetBranch,
-          sourceLeaseIds: scope.leases.map((l) => l.leaseId),
-          preflight: report,
-        });
-        return;
-      }
-
       case 'execute_branch_merge': {
         const mb = this.getOrCreatePlanMailbox(eff.planId);
         const planState = mb.getState();
@@ -3850,30 +3552,34 @@ export class AggregateHost {
           eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
         const defaultBaseBranch = wsCfg?.worktree?.defaultBaseBranch ?? 'main';
-        const scope = collectUpstreamBranchLeasesForMerge(
+        const resolved = collectUpstreamBranchLeasesForMerge(
           planState,
           eff.planNodeId,
           this.getActiveLeasesMap(),
           defaultBaseBranch,
         );
 
-        // Safety invariant: NEVER silently land into the default main/base branch
-        if (scope.isMainTarget && !eff.approved) {
-          await this.executePlanEffect({
-            kind: 'preflight_branch_merge',
-            planId: eff.planId,
-            planNodeId: eff.planNodeId,
-            ...(wsId ? { workspaceId: wsId } : {}),
-            targetBranch: scope.targetBranch,
-          });
-          return;
-        }
-
-        if (scope.leases.length === 0) {
+        const mergeNode = planState.nodes.find((n) => n.id === eff.planNodeId);
+        const done = new Set(mergeNode?.kind === 'branch_merge' ? mergeNode.mergedLeaseIds : []);
+        const scope = { ...resolved, leases: resolved.leases.filter((item) => !done.has(item.leaseId)) };
+        const sources = [...done, ...scope.leases.map((l) => l.leaseId)];
+        if (
+          !scope.leases.length ||
+          scope.leases.some((item) => item.lease.workspaceId !== (wsId ?? scope.leases[0]?.lease.workspaceId))
+        ) {
           await mb.enqueueSignal({
             type: 'branch_merge.synced',
             planNodeId: eff.planNodeId,
             nodeStatus: 'failed',
+            preflight: {
+              checkedAtMs: this.ports.clock.nowMs(),
+              ready: false,
+              targetBranch: scope.targetBranch,
+              ahead: 0,
+              behind: 0,
+              targetDirty: false,
+              blockerMessage: '没有可合回的来源分支',
+            },
             targetBranch: scope.targetBranch,
             sourceLeaseIds: [],
             mergeErrorMessage: '来源分支已失效，合回已停止',
@@ -3881,37 +3587,148 @@ export class AggregateHost {
           return;
         }
 
-        const queueKey = `${wsId ?? 'global'}:${scope.targetBranch}`;
+        let failureSource = scope.leases[0]?.leaseId;
+        const queueKey = this.landingKey(scope.leases[0]!.lease, scope.targetBranch);
         await mb.enqueueSignal({
           type: 'branch_merge.synced',
           planNodeId: eff.planNodeId,
           nodeStatus: 'running',
           mergeStatus: 'queued',
           targetBranch: scope.targetBranch,
-          sourceLeaseIds: scope.leases.map((l) => l.leaseId),
+          mergeConflictFiles: [],
+          sourceLeaseIds: sources,
           mergeErrorMessage: null,
         });
 
         await this.enqueueOnTargetBranchQueue(queueKey, async () => {
+          const firstLease = scope.leases[0];
+          let report: LandPreflightReport;
+          if (this.ports.workspaceOps?.preflightLand && wsId && firstLease) {
+            const reports: LandPreflightReport[] = [];
+            for (const source of scope.leases) {
+              failureSource = source.leaseId;
+              const lockedTarget = source.lease.parentBranch ?? source.targetBranch;
+              if (
+                source.branchName === scope.targetBranch ||
+                (source.lease.targetBranchLocked && lockedTarget && lockedTarget !== scope.targetBranch)
+              ) {
+                reports.push({
+                  checkedAtMs: this.ports.clock.nowMs(),
+                  targetBranch: scope.targetBranch,
+                  ...(source.branchName ? { sourceBranch: source.branchName } : {}),
+                  ready: false,
+                  ahead: 0,
+                  behind: 0,
+                  targetDirty: false,
+                  blockerMessage:
+                    source.branchName === scope.targetBranch
+                      ? '来源分支不能作为自己的合回目标'
+                      : `请合回已锁定的父分支 ${lockedTarget}`,
+                });
+                continue;
+              }
+              if (source.lease.status === 'conflict') {
+                reports.push({
+                  checkedAtMs: this.ports.clock.nowMs(),
+                  targetBranch: scope.targetBranch,
+                  ready: true,
+                  ahead: 0,
+                  behind: 0,
+                  targetDirty: false,
+                });
+                continue;
+              }
+
+              reports.push(
+                await this.ports.workspaceOps.preflightLand({
+                  workspaceId: wsId,
+                  leaseId: source.leaseId,
+                  ...(source.branchName ? { branchName: source.branchName } : {}),
+                  targetBranch: scope.targetBranch,
+                  ...(source.effectiveCwd ? { worktreePath: source.effectiveCwd } : {}),
+                }),
+              );
+            }
+            // Validate every source before the first write.
+            const first = reports.find((r) => !r.ready) ?? reports[0]!;
+            failureSource = scope.leases[reports.indexOf(first)]?.leaseId;
+            report =
+              reports.length === 1
+                ? first
+                : {
+                    ...first,
+                    alreadyLanded: reports.every((r) => r.alreadyLanded),
+                    sourceBranch: scope.leases.map((l) => l.branchName ?? l.leaseId).join('、'),
+                    ...(first.blockerMessage && first.sourceBranch
+                      ? { blockerMessage: `${first.sourceBranch}：${first.blockerMessage}` }
+                      : {}),
+                  };
+          } else {
+            report = {
+              checkedAtMs: this.ports.clock.nowMs(),
+              ...(firstLease?.branchName ? { sourceBranch: firstLease.branchName } : {}),
+              targetBranch: scope.targetBranch,
+              ready: false,
+              blockerMessage: !firstLease
+                ? '没有可合回的活跃来源分支，请检查上游拉出分支节点'
+                : '当前工作区无法执行合回体检',
+              ahead: 0,
+              behind: 0,
+              targetDirty: false,
+            };
+            if (!this.ports.workspaceOps?.preflightLand) report = { ...report, ready: true };
+          }
+          if (!report.ready) {
+            await mb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: eff.planNodeId,
+              nodeStatus: 'failed',
+              ...(failureSource ? { failedLeaseId: failureSource } : {}),
+              mergeStatus: 'idle',
+              preflight: report,
+              mergeErrorMessage: report.blockerMessage ?? '目标分支校验未通过',
+            });
+            return;
+          }
           await mb.enqueueSignal({
             type: 'branch_merge.synced',
+
             planNodeId: eff.planNodeId,
             nodeStatus: 'running',
             mergeStatus: 'merging',
             targetBranch: scope.targetBranch,
-            sourceLeaseIds: scope.leases.map((l) => l.leaseId),
+            sourceLeaseIds: sources,
             mergeErrorMessage: null,
           });
 
-          const mergedNames: string[] = [];
+          const mergedNames: string[] = [...done];
           for (const item of scope.leases) {
+            failureSource = item.leaseId;
             const latestLease = this.leaseMailboxes.get(item.leaseId)?.getState();
-            if (!latestLease || latestLease.status === 'released') continue;
+            if (!latestLease || latestLease.status === 'released') {
+              await mb.enqueueSignal({
+                type: 'branch_merge.synced',
+                planNodeId: eff.planNodeId,
+                nodeStatus: 'failed',
+                ...(failureSource ? { failedLeaseId: failureSource } : {}),
+                mergeErrorMessage: '来源分支已释放',
+              });
+              return;
+            }
+            if (this.leaseLandWaiters.has(item.leaseId)) {
+              await mb.enqueueSignal({
+                type: 'branch_merge.synced',
+                planNodeId: eff.planNodeId,
+                nodeStatus: 'failed',
+                ...(failureSource ? { failedLeaseId: failureSource } : {}),
+                mergeErrorMessage: '来源分支正在合入',
+              });
+              return;
+            }
             const settled = new Promise<LeaseState>((resolve) => {
               this.leaseLandWaiters.set(item.leaseId, resolve);
             });
-            // Continue the existing landing just like the branch comparison dialog.
-            const landRes = await this.dispatch({
+            const landRes = await this.dispatchDirect({
               type: latestLease.status === 'conflict' ? 'lease.continue_landing' : 'lease.land',
               leaseId: item.leaseId,
               seenSeq: latestLease.lastSeq,
@@ -3924,20 +3741,23 @@ export class AggregateHost {
               await mb.enqueueSignal({
                 type: 'branch_merge.synced',
                 planNodeId: eff.planNodeId,
-                nodeStatus: scope.isMainTarget ? 'awaiting_approval' : 'failed',
-                mergeStatus: 'conflict',
+                nodeStatus: 'failed',
+                ...(failureSource ? { failedLeaseId: failureSource } : {}),
+                mergeStatus: 'idle',
+
                 targetBranch: scope.targetBranch,
                 mergeErrorMessage: landRes.error.message,
               });
               return;
             }
             const finalLease = await settled;
-            if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
+            if (finalLease.status !== 'mounted' && finalLease.status !== 'released') {
               await mb.enqueueSignal({
                 type: 'branch_merge.synced',
                 planNodeId: eff.planNodeId,
-                nodeStatus: scope.isMainTarget ? 'awaiting_approval' : 'failed',
-                mergeStatus: 'conflict',
+                nodeStatus: 'failed',
+                ...(failureSource ? { failedLeaseId: failureSource } : {}),
+                mergeStatus: finalLease.status === 'conflict' ? 'conflict' : 'idle',
                 targetBranch: scope.targetBranch,
                 ...(finalLease.landing?.conflictFiles
                   ? { mergeConflictFiles: finalLease.landing.conflictFiles }
@@ -3949,6 +3769,15 @@ export class AggregateHost {
               });
               return;
             }
+            done.add(item.leaseId);
+            await mb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: eff.planNodeId,
+              nodeStatus: 'running',
+              mergeStatus: 'merging',
+              sourceLeaseIds: sources,
+              mergedLeaseIds: [...done],
+            });
             mergedNames.push(item.branchName ?? item.leaseId);
           }
 
@@ -3958,55 +3787,20 @@ export class AggregateHost {
             nodeStatus: 'completed',
             mergeStatus: 'merged',
             targetBranch: scope.targetBranch,
-            sourceLeaseIds: scope.leases.map((l) => l.leaseId),
+            sourceLeaseIds: sources,
             mergedAtMs: this.ports.clock.nowMs(),
             deliverySummary: `已合回 ${mergedNames.join('、')} → ${scope.targetBranch}`,
             mergeErrorMessage: null,
           });
-        });
-        return;
-      }
-
-      case 'preflight_land': {
-        const mb = this.getOrCreatePlanMailbox(eff.planId);
-        const planState = mb.getState();
-        const wsId =
-          eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
-        const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
-        const planLease = wsId ? this.findActivePlanLease(eff.planId, wsId) : undefined;
-        const targetBranch =
-          eff.targetBranch ??
-          planLease?.targetBranch ??
-          planLease?.mount?.repos[0]?.targetBranch ??
-          wsCfg?.worktree?.defaultBaseBranch ??
-          'main';
-        const branchName = planLease?.branchName ?? planLease?.mount?.repos[0]?.branch;
-        const worktreePath = planLease?.mount?.repos[0]?.worktreePath ?? planLease?.mount?.effectiveCwd;
-        let report: LandPreflightReport;
-        if (this.ports.workspaceOps?.preflightLand && wsId) {
-          report = await this.ports.workspaceOps.preflightLand({
-            workspaceId: wsId,
-            ...(planLease ? { leaseId: planLease.id } : {}),
-            ...(branchName ? { branchName } : {}),
-            targetBranch,
-            ...(worktreePath ? { worktreePath } : {}),
+        }).catch(async (cause) => {
+          await mb.enqueueSignal({
+            type: 'branch_merge.synced',
+            planNodeId: eff.planNodeId,
+            nodeStatus: 'failed',
+            ...(failureSource ? { failedLeaseId: failureSource } : {}),
+            mergeStatus: 'idle',
+            mergeErrorMessage: `分支合入异常：${String(cause)}`,
           });
-        } else {
-          report = {
-            checkedAtMs: this.ports.clock.nowMs(),
-            ...(branchName ? { sourceBranch: branchName } : {}),
-            targetBranch,
-            ready: true,
-            alreadyLanded: !planLease,
-            ahead: 0,
-            behind: 0,
-            targetDirty: false,
-          };
-        }
-        await mb.enqueueSignal({
-          type: 'land.preflight_result',
-          planNodeId: eff.planNodeId,
-          report,
         });
         return;
       }
@@ -4026,10 +3820,21 @@ export class AggregateHost {
           'main';
         const branchName = planLease?.branchName ?? planLease?.mount?.repos[0]?.branch;
         const worktreePath = planLease?.mount?.repos[0]?.worktreePath ?? planLease?.mount?.effectiveCwd;
-
         if (!planLease) {
+          if (
+            planState.nodes.some((n) => n.id === eff.planNodeId && n.failedAttempts?.some((t) => t.leaseId))
+          ) {
+            await mb.enqueueSignal({
+              type: 'land.failed',
+              planNodeId: eff.planNodeId,
+              errorCode: 'LEASE_NOT_FOUND',
+              errorMessage: '上次合入的来源分支已失效',
+            });
+            return;
+          }
           await mb.enqueueSignal({
             type: 'land.completed',
+
             planNodeId: eff.planNodeId,
             targetBranch,
             note: `当前规划图无独立工作分支，改动已在目标分支 ${targetBranch} 中`,
@@ -4037,94 +3842,91 @@ export class AggregateHost {
           return;
         }
 
-        if (this.ports.workspaceOps?.preflightLand && wsId) {
-          const preflight = await this.ports.workspaceOps.preflightLand({
-            workspaceId: wsId,
+        try {
+          if (this.ports.workspaceOps?.preflightLand && wsId && planLease.status !== 'conflict') {
+            const preflight = await this.ports.workspaceOps.preflightLand({
+              workspaceId: wsId,
+              leaseId: planLease.id,
+              ...(branchName ? { branchName } : {}),
+              targetBranch,
+              ...(worktreePath ? { worktreePath } : {}),
+            });
+            await mb.enqueueSignal({
+              type: 'land.preflight_result',
+              planNodeId: eff.planNodeId,
+              report: preflight,
+            });
+            if (!preflight.ready) {
+              await mb.enqueueSignal({
+                type: 'land.failed',
+                failedLeaseId: planLease.id,
+                planNodeId: eff.planNodeId,
+                errorCode: preflight.blockerCode ?? 'LANDING_BLOCKED_DIRTY',
+                errorMessage: preflight.blockerMessage ?? '目标分支或当前工作区尚未满足合入条件',
+                ...(preflight.conflictFiles ? { conflictFiles: preflight.conflictFiles } : {}),
+                preflight,
+              });
+              return;
+            }
+            if (preflight.alreadyLanded && planLease.status === 'mounted') {
+              await mb.enqueueSignal({
+                type: 'land.completed',
+                planNodeId: eff.planNodeId,
+                targetBranch,
+                ...(branchName ? { sourceBranch: branchName } : {}),
+                note: `规划分支${branchName ? ` ${branchName}` : ''} 与 ${targetBranch} 已无未合入提交`,
+              });
+              return;
+            }
+          }
+
+          const landRes = await this.dispatch({
+            type: planLease.status === 'conflict' ? 'lease.continue_landing' : 'lease.land',
             leaseId: planLease.id,
-            ...(branchName ? { branchName } : {}),
+            seenSeq: planLease.lastSeq,
+            style: eff.style ?? 'squash',
+            releaseAfter: eff.releaseAfter,
             targetBranch,
-            ...(worktreePath ? { worktreePath } : {}),
           });
-          await mb.enqueueSignal({
-            type: 'land.preflight_result',
-            planNodeId: eff.planNodeId,
-            report: preflight,
-          });
-          if (!preflight.ready) {
+          const finalLease = this.leaseMailboxes.get(planLease.id)?.getState() ?? planLease;
+          if (!landRes.ok || (finalLease.status !== 'mounted' && finalLease.status !== 'released')) {
             await mb.enqueueSignal({
               type: 'land.failed',
               planNodeId: eff.planNodeId,
-              errorCode: preflight.blockerCode ?? 'LANDING_BLOCKED_DIRTY',
-              errorMessage: preflight.blockerMessage ?? '目标分支或当前工作区尚未满足合入条件',
-              ...(preflight.conflictFiles ? { conflictFiles: preflight.conflictFiles } : {}),
-              preflight,
+              failedLeaseId: planLease.id,
+              errorCode: !landRes.ok
+                ? landRes.error.code
+                : finalLease.landing?.conflictFiles?.length
+                  ? 'LANDING_CONFLICT'
+                  : 'LANDING_BLOCKED',
+              errorMessage: finalLease.landing?.conflictFiles?.length
+                ? `合入 ${targetBranch} 存在冲突：${finalLease.landing.conflictFiles.join('、')}`
+                : (finalLease.landing?.blockedError?.message ??
+                  finalLease.error?.message ??
+                  (!landRes.ok ? landRes.error.message : undefined) ??
+                  `合入 ${targetBranch} 被阻塞`),
+              ...(finalLease.landing?.conflictFiles
+                ? { conflictFiles: finalLease.landing.conflictFiles }
+                : {}),
             });
             return;
           }
-          if (preflight.alreadyLanded) {
-            if (eff.releaseAfter && planLease.status === 'mounted') {
-              await this.dispatch({
-                type: 'lease.release',
-                leaseId: planLease.id,
-                seenSeq: planLease.lastSeq,
-                dirty: 'discard',
-              });
-            }
-            await mb.enqueueSignal({
-              type: 'land.completed',
-              planNodeId: eff.planNodeId,
-              targetBranch,
-              ...(branchName ? { sourceBranch: branchName } : {}),
-              note: `规划分支${branchName ? ` ${branchName}` : ''} 与 ${targetBranch} 已无未合入提交`,
-            });
-            return;
-          }
-        }
-
-        const settled = new Promise<LeaseState>((resolve) => {
-          this.leaseLandWaiters.set(planLease.id, resolve);
-        });
-        const landRes = await this.dispatch({
-          type: 'lease.land',
-          leaseId: planLease.id,
-          seenSeq: planLease.lastSeq,
-          style: eff.style ?? 'squash',
-          releaseAfter: eff.releaseAfter,
-          targetBranch,
-        });
-        if (!landRes.ok) {
-          this.leaseLandWaiters.delete(planLease.id);
+          await mb.enqueueSignal({
+            type: 'land.completed',
+            planNodeId: eff.planNodeId,
+            targetBranch,
+            ...(branchName ? { sourceBranch: branchName } : {}),
+            note: `已将 ${branchName ?? '规划分支'} 合入 ${targetBranch}`,
+          });
+        } catch (cause) {
           await mb.enqueueSignal({
             type: 'land.failed',
             planNodeId: eff.planNodeId,
-            errorCode: landRes.error.code,
-            errorMessage: landRes.error.message,
+            failedLeaseId: planLease.id,
+            errorCode: 'GIT_FAILED',
+            errorMessage: `合入执行异常：${String(cause)}`,
           });
-          return;
         }
-        const finalLease = await settled;
-        if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
-          await mb.enqueueSignal({
-            type: 'land.failed',
-            planNodeId: eff.planNodeId,
-            errorCode: finalLease.landing?.conflictFiles?.length ? 'LANDING_CONFLICT' : 'LANDING_BLOCKED',
-            errorMessage:
-              finalLease.landing?.blockedError?.message ??
-              finalLease.error?.message ??
-              (finalLease.landing?.conflictFiles?.length
-                ? `合入 ${targetBranch} 存在冲突：${finalLease.landing.conflictFiles.join(', ')}`
-                : `合入 ${targetBranch} 被阻塞`),
-            ...(finalLease.landing?.conflictFiles ? { conflictFiles: finalLease.landing.conflictFiles } : {}),
-          });
-          return;
-        }
-        await mb.enqueueSignal({
-          type: 'land.completed',
-          planNodeId: eff.planNodeId,
-          targetBranch,
-          ...(branchName ? { sourceBranch: branchName } : {}),
-          note: `已将 ${branchName ?? '规划分支'} 合入 ${targetBranch}`,
-        });
         return;
       }
 
@@ -4249,13 +4051,16 @@ export class AggregateHost {
               ? 'target_direct'
               : (anchorTemplateDoc?.executionMode ?? anchorNodeFound.executionMode)
             : undefined;
+        const anchorLease =
+          anchorNodeFound?.status === 'failed' ? this.failureLease(state, anchorNodeFound.id) : undefined;
         const currentBranch =
-          anchorEffectiveExecMode === 'target_direct' || state.canvasIsolation === 'direct'
+          anchorLease?.branchName ??
+          (anchorEffectiveExecMode === 'target_direct' || state.canvasIsolation === 'direct'
             ? targetBranch
             : (subNodeWorkLease?.branchName ??
               subNodeWorkLease?.mount?.repos[0]?.branch ??
               planBranch ??
-              targetBranch);
+              targetBranch));
         const repo0 = activePlanLease?.mount?.repos[0];
         const mergedNodes = state.nodes
           .filter((n) => n.mergeStatus === 'merged')
@@ -4275,6 +4080,7 @@ export class AggregateHost {
           ...(mergedNodes.length > 0 ? { mergedNodes } : {}),
         };
         const effectiveTurnCwd =
+          anchorLease?.mount?.effectiveCwd ??
           subNodeWorkLease?.mount?.effectiveCwd ??
           (isScopedSubNode && anchorNodeFound?.kind === 'work' && anchorEffectiveExecMode !== 'target_direct'
             ? activePlanLease?.mount?.effectiveCwd
@@ -4578,6 +4384,7 @@ export class AggregateHost {
       case 'execute_lock_acquire': {
         const planMb = this.getOrCreatePlanMailbox(eff.planId);
         const planState = planMb.getState();
+        const attemptKey = planState.nodes.find((n) => n.id === eff.planNodeId)?.dispatchKey;
         const wsId =
           eff.workspaceId ?? planState.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         const wsCfg = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
@@ -4585,6 +4392,7 @@ export class AggregateHost {
         if (wsCfg && !isWorkspaceResourceLocksEnabled(wsCfg)) {
           await planMb.enqueueSignal({
             type: 'lock_acquire.synced',
+            ...(attemptKey ? { dispatchKey: attemptKey } : {}),
             planNodeId: eff.planNodeId,
             nodeStatus: 'completed',
             acquiredBuckets: [],
@@ -4605,6 +4413,7 @@ export class AggregateHost {
           if (!resolvedRes.ok) {
             await planMb.enqueueSignal({
               type: 'lock_acquire.synced',
+              ...(attemptKey ? { dispatchKey: attemptKey } : {}),
               planNodeId: eff.planNodeId,
               nodeStatus: 'failed',
               waitingBucket: null,
@@ -4622,6 +4431,7 @@ export class AggregateHost {
         if (specs.length === 0) {
           await planMb.enqueueSignal({
             type: 'lock_acquire.synced',
+            ...(attemptKey ? { dispatchKey: attemptKey } : {}),
             planNodeId: eff.planNodeId,
             nodeStatus: 'completed',
             acquiredBuckets: [],
@@ -4658,6 +4468,7 @@ export class AggregateHost {
             onWait: (bucket, queuePosition, holderSummary) => {
               void planMb.enqueueSignal({
                 type: 'lock_acquire.synced',
+                ...(attemptKey ? { dispatchKey: attemptKey } : {}),
                 planNodeId: eff.planNodeId,
                 nodeStatus: 'waiting',
                 waitingBucket: bucket,
@@ -4672,9 +4483,11 @@ export class AggregateHost {
             this.planLockAcquireAborts.delete(abortKey);
           }
         }
+        if (ac.signal.aborted || planMb.getState().nodes.find((n) => n.id === eff.planNodeId)?.draft) return;
         if (!acqRes.ok) {
           await planMb.enqueueSignal({
             type: 'lock_acquire.synced',
+            ...(attemptKey ? { dispatchKey: attemptKey } : {}),
             planNodeId: eff.planNodeId,
             nodeStatus: acqRes.reason === 'deadlock' ? 'failed' : 'cancelled',
             waitingBucket: null,
@@ -4710,6 +4523,7 @@ export class AggregateHost {
         });
         await planMb.enqueueSignal({
           type: 'lock_acquire.synced',
+          ...(attemptKey ? { dispatchKey: attemptKey } : {}),
           planNodeId: eff.planNodeId,
           nodeStatus: 'completed',
           acquiredBuckets: acqRes.buckets,
@@ -5018,6 +4832,7 @@ export class AggregateHost {
       if (!link) continue;
       const mb = this.getOrCreatePlanMailbox(link.planId);
       const curNode = mb.getState().nodes.find((n) => n.id === link.planNodeId);
+      if (curNode?.failedAttempts?.some((t) => t.workId === ws.id)) continue;
       if (curNode?.kind === 'work' && curNode.workStatus === ws.status) continue;
       void mb.enqueueSignal({
         type: 'work.linked_status',
@@ -5050,6 +4865,9 @@ export class AggregateHost {
     return map;
   }
 
+  private landingKey(lease: LeaseState, target: string) {
+    return [lease.workspaceId, target.trim().replace(/^refs\/heads\//, '')].join(':');
+  }
   private enqueueOnTargetBranchQueue(queueKey: string, task: () => Promise<void>): Promise<void> {
     const prev = this.targetBranchMergeQueues.get(queueKey) ?? Promise.resolve();
     const next = prev
@@ -5070,7 +4888,14 @@ export class AggregateHost {
     const link = this.planRunLinks.get(rs.id);
     if (!link) return;
     const planMb = this.planMailboxes.get(link.planId);
-    if (!planMb || planMb.getState().lastSeq === 0) return;
+    if (
+      !planMb ||
+      planMb.getState().lastSeq === 0 ||
+      planMb
+        .getState()
+        .nodes.some((n) => n.id === link.planNodeId && n.failedAttempts?.some((t) => t.runId === rs.id))
+    )
+      return;
     let latestSummary: string | undefined;
     for (let i = rs.turns.length - 1; i >= 0; i--) {
       const t = rs.turns[i];
@@ -5103,11 +4928,7 @@ export class AggregateHost {
     });
   }
 
-  private syncLinkedPlanFromLease(
-    leaseAfter: LeaseState,
-    envs: readonly AnyEnvelope[],
-    queuedLanding: boolean,
-  ): void {
+  private syncLinkedPlanFromLease(leaseAfter: LeaseState, envs: readonly AnyEnvelope[]): void {
     const nodeLink = this.planNodeLeaseLinks.get(leaseAfter.id);
     if (nodeLink) {
       const planMb = this.planMailboxes.get(nodeLink.planId);
@@ -5136,101 +4957,8 @@ export class AggregateHost {
             });
           }
         }
-        // Also refresh any branch_merge node tracking this leaseId
-        for (const mn of planState.nodes) {
-          if (mn.kind !== 'branch_merge' || !mn.sourceLeaseIds?.includes(leaseAfter.id)) continue;
-          if (mn.status === 'completed' || mn.status === 'archived') continue;
-          if (mn.targetBranch && leaseAfter.targetBranch && mn.targetBranch !== leaseAfter.targetBranch)
-            continue;
-          if (envs.some((e) => e.type === 'landing.completed')) {
-            // The plan queue owns completion across all sources. A direct merge only covers one.
-            if (queuedLanding && mn.mergeStatus === 'merging') continue;
-            const remaining = mn.sourceLeaseIds.filter(
-              (id) => id !== leaseAfter.id && this.leaseMailboxes.get(id)?.getState().status !== 'released',
-            );
-            if (remaining.length) {
-              void planMb.enqueueSignal({
-                type: 'branch_merge.synced',
-                planNodeId: mn.id,
-                nodeStatus: 'awaiting_approval',
-                mergeStatus: 'idle',
-                sourceLeaseIds: remaining,
-                mergeErrorMessage: null,
-              });
-              continue;
-            }
-            void planMb.enqueueSignal({
-              type: 'branch_merge.synced',
-              planNodeId: mn.id,
-              nodeStatus: 'completed',
-              mergeStatus: 'merged',
-              mergedAtMs: this.ports.clock.nowMs(),
-              mergeConflictFiles: [],
-              mergeResolveRunId: null,
-              mergeErrorMessage: null,
-            });
-          } else if (envs.some((e) => e.type === 'landing.started')) {
-            // Auto-continue can emit conflict_resolved and landing.started together.
-            if (mn.mergeStatus === 'merging') continue;
-            void planMb.enqueueSignal({
-              type: 'branch_merge.synced',
-              planNodeId: mn.id,
-              nodeStatus: 'running',
-              mergeStatus: 'merging',
-              mergeErrorMessage: null,
-            });
-          } else if (envs.some((e) => e.type === 'lease.conflict_resolve_started')) {
-            void planMb.enqueueSignal({
-              type: 'branch_merge.synced',
-              planNodeId: mn.id,
-              nodeStatus: mn.status,
-              mergeStatus: 'resolving',
-              mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
-              mergeErrorMessage: null,
-            });
-          } else if (envs.some((e) => e.type === 'lease.conflict_resolved')) {
-            void planMb.enqueueSignal({
-              type: 'branch_merge.synced',
-              planNodeId: mn.id,
-              nodeStatus: 'awaiting_approval',
-              mergeStatus: 'resolved',
-              mergeConflictFiles: [],
-              mergeErrorMessage: null,
-            });
-          } else if (
-            envs.some(
-              (e) =>
-                e.type === 'landing.conflict' ||
-                e.type === 'lease.sync_conflict' ||
-                e.type === 'lease.conflict_resolve_failed' ||
-                e.type === 'landing.blocked',
-            )
-          ) {
-            void planMb.enqueueSignal({
-              type: 'branch_merge.synced',
-              planNodeId: mn.id,
-              nodeStatus: mn.requiresApproval !== false ? 'awaiting_approval' : 'failed',
-              mergeStatus: 'conflict',
-              ...(leaseAfter.landing?.conflictFiles
-                ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
-                : {}),
-              mergeErrorMessage: leaseAfter.conflictResolveError ?? leaseAfter.error?.message ?? '合回冲突',
-            });
-          } else if (envs.some((e) => e.type === 'landing.aborted')) {
-            void planMb.enqueueSignal({
-              type: 'branch_merge.synced',
-              planNodeId: mn.id,
-              nodeStatus: mn.requiresApproval !== false ? 'awaiting_approval' : 'pending',
-              mergeStatus: 'idle',
-              mergeConflictFiles: [],
-              mergeResolveRunId: null,
-              mergeErrorMessage: null,
-            });
-          }
-        }
       }
     }
-
     if (leaseAfter.owner.kind !== 'work' || !leaseAfter.targetBranchLocked) return;
     const link = this.planWorkLinks.get(leaseAfter.owner.workId);
     if (!link) return;
@@ -5261,52 +4989,6 @@ export class AggregateHost {
         workId,
         mergeStatus: 'merging',
         mergeErrorSummary: null,
-        ...(targetBranch ? { targetBranch } : {}),
-      });
-      return;
-    }
-
-    if (envs.some((e) => e.type === 'lease.conflict_resolve_started')) {
-      void planMb.enqueueSignal({
-        type: 'work.merge_status',
-        planNodeId: link.planNodeId,
-        workId,
-        mergeStatus: 'resolving',
-        ...(leaseAfter.landing?.conflictFiles
-          ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
-          : {}),
-        mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
-        mergeErrorSummary: null,
-        ...(targetBranch ? { targetBranch } : {}),
-      });
-      return;
-    }
-
-    if (envs.some((e) => e.type === 'lease.conflict_resolved')) {
-      void planMb.enqueueSignal({
-        type: 'work.merge_status',
-        planNodeId: link.planNodeId,
-        workId,
-        mergeStatus: 'resolved',
-        mergeConflictFiles: [],
-        mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
-        mergeErrorSummary: null,
-        ...(targetBranch ? { targetBranch } : {}),
-      });
-      return;
-    }
-
-    if (envs.some((e) => e.type === 'lease.conflict_resolve_failed')) {
-      void planMb.enqueueSignal({
-        type: 'work.merge_status',
-        planNodeId: link.planNodeId,
-        workId,
-        mergeStatus: 'conflict',
-        ...(leaseAfter.landing?.conflictFiles
-          ? { mergeConflictFiles: leaseAfter.landing.conflictFiles }
-          : {}),
-        mergeResolveRunId: leaseAfter.conflictResolveRunId ?? null,
-        mergeErrorSummary: leaseAfter.conflictResolveError ?? 'AI 解冲突失败',
         ...(targetBranch ? { targetBranch } : {}),
       });
       return;
@@ -5353,101 +5035,6 @@ export class AggregateHost {
     }
   }
 
-  private async handleLeaseConflictRunOutcome(
-    leaseId: LeaseId,
-    runId: RunId,
-    outcome:
-      | { readonly kind: 'completed'; readonly finalText: string }
-      | { readonly kind: 'failed'; readonly error: StudioError }
-      | { readonly kind: 'aborted' },
-  ): Promise<void> {
-    const leaseMb = this.leaseMailboxes.get(leaseId);
-    if (!leaseMb) return;
-    const leaseState = leaseMb.getState();
-    if (leaseState.status !== 'conflict' || leaseState.conflictResolveRunId !== runId) {
-      return;
-    }
-
-    if (outcome.kind === 'failed') {
-      await leaseMb.enqueueSignal({
-        type: 'conflict_resolve.finished',
-        runId,
-        ok: false,
-        error: outcome.error.message || '解冲突智能体执行失败',
-      });
-      return;
-    }
-
-    if (outcome.kind === 'aborted') {
-      await leaseMb.enqueueSignal({
-        type: 'conflict_resolve.finished',
-        runId,
-        ok: false,
-        error: '解冲突已中止',
-      });
-      return;
-    }
-
-    const effectiveCwd = leaseState.mount?.effectiveCwd;
-    if (!effectiveCwd) {
-      await leaseMb.enqueueSignal({
-        type: 'conflict_resolve.finished',
-        runId,
-        ok: false,
-        error: '缺少有效的 Worktree 工作目录，无法校验解冲突结果',
-      });
-      return;
-    }
-
-    const ws = this.ports.compileEnv.getWorkspace(leaseState.workspaceId);
-    const verifyCommand = ws?.landing?.verifyCommand;
-
-    try {
-      const resolver = this.ports.leaseConflictResolver;
-      if (resolver?.verifyConflictResolved) {
-        const verified = await resolver.verifyConflictResolved({
-          effectiveCwd,
-          ...(verifyCommand ? { verifyCommand } : {}),
-        });
-        if (!verified.ok) {
-          await leaseMb.enqueueSignal({
-            type: 'conflict_resolve.finished',
-            runId,
-            ok: false,
-            ...(verified.conflictFiles ? { conflictFiles: verified.conflictFiles } : {}),
-            error: verified.error,
-          });
-          return;
-        }
-      } else if (resolver) {
-        const remaining = await resolver.inspectConflicts({ effectiveCwd });
-        if (remaining.length > 0) {
-          await leaseMb.enqueueSignal({
-            type: 'conflict_resolve.finished',
-            runId,
-            ok: false,
-            conflictFiles: remaining,
-            error: `仍有 ${remaining.length} 个文件未解决冲突`,
-          });
-          return;
-        }
-      }
-
-      await leaseMb.enqueueSignal({
-        type: 'conflict_resolve.finished',
-        runId,
-        ok: true,
-      });
-    } catch (cause) {
-      await leaseMb.enqueueSignal({
-        type: 'conflict_resolve.finished',
-        runId,
-        ok: false,
-        error: cause instanceof Error ? cause.message : String(cause),
-      });
-    }
-  }
-
   private maybeEnqueueAutoMergeToParentBranch(planId: PlanId, planNodeId: PlanNodeId, workId: WorkId): void {
     const planState = this.planMailboxes.get(planId)?.getState();
     if (!planState || planState.lastSeq === 0) return;
@@ -5474,7 +5061,7 @@ export class AggregateHost {
       targetBranch: parentBranch,
     });
 
-    const queueKey = `${workLease.workspaceId}:${parentBranch}`;
+    const queueKey = this.landingKey(workLease, parentBranch);
     void this.enqueueOnTargetBranchQueue(queueKey, async () => {
       try {
         const latestLease = this.leaseMailboxes.get(workLease.id)?.getState();
@@ -5493,7 +5080,7 @@ export class AggregateHost {
           this.leaseLandWaiters.set(workLease.id, resolve);
         });
 
-        const landRes = await this.dispatch({
+        const landRes = await this.dispatchDirect({
           type: 'lease.land',
           leaseId: workLease.id,
           seenSeq: latestLease.lastSeq,
@@ -5516,7 +5103,7 @@ export class AggregateHost {
         }
 
         const finalLease = await settled;
-        if (finalLease.status === 'conflict' || finalLease.status === 'blocked') {
+        if (finalLease.status !== 'mounted' && finalLease.status !== 'released') {
           await planMb.enqueueSignal({
             type: 'work.merge_status',
             planNodeId,
@@ -6902,16 +6489,6 @@ export class AggregateHost {
             reason: n.waitArm.reason,
             createdAtMs: cs.updatedAtMs,
           });
-        } else if (n.kind === 'land' && n.status === 'awaiting_approval') {
-          items.push({
-            kind: 'wait',
-            id: `land:${cs.id}:${n.id}`,
-            planId: cs.id,
-            planNodeId: n.id,
-            label: `[合入主线] ${n.title}`,
-            reason: n.preflight?.blockerMessage ?? `等待人工确认合入 ${n.targetBranch ?? 'main'}`,
-            createdAtMs: cs.updatedAtMs,
-          });
         }
       }
     }
@@ -7455,6 +7032,10 @@ export class InProcessStudioClient implements StudioClient {
     return ok(this.host.listLeases());
   }
 
+  async previewPlanRedraft(planId: PlanId, planNodeId: PlanNodeId) {
+    const plan = await this.getPlan(planId);
+    return plan.ok ? ok(redraftScope(plan.value, planNodeId, this.host.heldPlanLockNodes(plan.value))) : plan;
+  }
   async getPlan(planId: PlanId): Promise<CommandResult<PlanState>> {
     const c = this.host.getPlan(planId);
     return c ? ok(c) : err(makeError('PLAN_NOT_FOUND', `Plan "${planId}" not found`));

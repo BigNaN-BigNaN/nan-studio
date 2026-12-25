@@ -507,39 +507,6 @@ export interface FederationRouter {
   ): Promise<Result<{ readonly summary?: string }, StudioError>>;
 }
 
-export interface LeaseConflictPromptInput {
-  readonly leaseId: LeaseId;
-  readonly workspaceId: WorkspaceId;
-  readonly effectiveCwd: string;
-  readonly branchName?: string;
-  readonly targetBranch?: string;
-  readonly conflictFiles: readonly string[];
-  readonly verifyCommand?: string;
-  readonly autoContinue?: boolean;
-  readonly agent: AgentConfig;
-  readonly userNote?: string;
-}
-
-export interface LeaseConflictPromptOutput {
-  readonly prompt: string;
-  readonly systemPrompt?: string;
-}
-
-export interface LeaseConflictResolver {
-  inspectConflicts(opts: {
-    readonly effectiveCwd: string;
-    readonly fallbackFiles?: readonly string[];
-  }): Promise<readonly string[]>;
-  verifyConflictResolved?(opts: {
-    readonly effectiveCwd: string;
-    readonly verifyCommand?: string;
-  }): Promise<
-    | { readonly ok: true }
-    | { readonly ok: false; readonly conflictFiles?: readonly string[]; readonly error: string }
-  >;
-  buildConflictPrompt(opts: LeaseConflictPromptInput): Result<LeaseConflictPromptOutput, StudioError>;
-}
-
 export interface ExternalLockLeaseRecord {
   readonly bucket: LockBucketId;
   readonly owner: Extract<LockOwner, { kind: 'external' }>;
@@ -565,7 +532,7 @@ export interface StudioEnginePorts {
   readonly promptAssembler: PromptAssembler;
   readonly credentials: TurnCredentialIssuer;
   readonly workspaceOps?: WorkspaceOps;
-  readonly leaseConflictResolver?: LeaseConflictResolver;
+
   readonly assistantPlanner?: AssistantPlanner;
   readonly planCanvasSidecar?: PlanCanvasSidecarPort;
   readonly federationRouter?: FederationRouter;

@@ -90,10 +90,9 @@ export function resolveEffectiveMergeStatus(
   if (node.mergeStatus === 'merged') return 'merged';
   if (branchSummary?.status === 'landing') return 'merging';
   if (branchSummary?.status === 'conflict') {
-    if (branchSummary.conflictResolveStatus === 'running') return 'resolving';
-    if (branchSummary.conflictResolveStatus === 'resolved') return 'resolved';
     return 'conflict';
   }
+  if (node.mergeStatus === 'resolved' || node.mergeStatus === 'resolving') return 'conflict';
   return node.mergeStatus ?? 'idle';
 }
 

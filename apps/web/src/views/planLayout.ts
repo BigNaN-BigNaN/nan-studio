@@ -12,7 +12,16 @@ export interface PlanRenderEdge {
   readonly id: string;
   readonly from: string;
   readonly to: PlanNodeId;
-  readonly kind: 'branch' | 'wait' | 'join' | 'wait_blocks' | 'land' | 'input' | 'sys' | 'source_ref';
+  readonly kind:
+    | 'branch'
+    | 'wait'
+    | 'join'
+    | 'wait_blocks'
+    | 'land'
+    | 'input'
+    | 'sys'
+    | 'source_ref'
+    | 'repair';
   readonly dashed: boolean;
   readonly sourceIsMaterial?: boolean;
 }

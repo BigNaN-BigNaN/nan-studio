@@ -216,8 +216,10 @@ export function EngineeringStatusModal({
                         领先 {lease.ahead ?? 0} / 落后 {lease.behind ?? 0}
                       </span>
                       {lease.dirty && <span className="pill yellow">有未提交改动</span>}
-                      {lease.status === 'conflict' && (
-                        <span className="pill red">冲突文件 {lease.conflictFiles?.length ?? 0}</span>
+                      {lease.status === 'conflict' && Boolean(lease.conflictFiles?.length) && (
+                        <span className="pill red" title={lease.conflictFiles?.join('\n')}>
+                          冲突文件 {lease.conflictFiles?.length}
+                        </span>
                       )}
                       {lease.status === 'blocked' && lease.blockedError && (
                         <span className="pill yellow">受阻：{lease.blockedError.message}</span>

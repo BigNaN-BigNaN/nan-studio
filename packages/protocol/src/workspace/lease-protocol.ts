@@ -55,18 +55,6 @@ export type LeaseCommand =
       readonly seenSeq: number;
     }
   | {
-      readonly type: 'lease.resolve_conflict';
-      readonly leaseId: LeaseId;
-      readonly seenSeq: number;
-      readonly agentId?: AgentId;
-      readonly runId?: RunId;
-      readonly engine?: EngineId;
-      readonly modelConfig?: import('../config/model.js').ModelConfig;
-      readonly model?: string;
-      readonly prompt?: string;
-      readonly autoContinue?: boolean;
-    }
-  | {
       readonly type: 'lease.release';
       readonly leaseId: LeaseId;
       readonly seenSeq: number;

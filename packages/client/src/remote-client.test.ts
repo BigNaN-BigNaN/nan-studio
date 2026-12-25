@@ -16,7 +16,6 @@ import type {
   WsServerFrame,
 } from '@nan-studio/protocol';
 import {
-  asAgentId,
   asAgentRef,
   asEventId,
   asFederatedNodeId,
@@ -744,7 +743,7 @@ describe('RemoteStudioClient', () => {
     await client.getCliJob('job_1');
     await client.sendCliJobInput('job_1', 'https://cb');
     await client.cancelCliJob('job_1');
-    await client.resolveLeaseConflict(leaseId, { agentId: asAgentId('coder') });
+
     await client.getUsageStats({
       workspaceId: wsId,
       engine: 'codex',
@@ -797,7 +796,7 @@ describe('RemoteStudioClient', () => {
       'GET /api/cli-jobs/job_1',
       'POST /api/cli-jobs/job_1/input',
       'POST /api/cli-jobs/job_1/cancel',
-      'POST /api/leases/l_1/resolve-conflict',
+
       'GET /api/usage/stats?workspaceId=ws_1&engine=codex&originKind=chat&sinceMs=100&untilMs=200',
     ]);
 

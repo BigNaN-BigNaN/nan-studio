@@ -31,9 +31,10 @@ import {
   isWorkspaceResourceLocksEnabled,
   makeAssistantNodeRunId,
   makeStreamId,
+  previewPlanRedraft,
+  type RedraftPreview,
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BranchConflictResolveModal } from '../components/branch/BranchConflictResolveModal.js';
 import { BranchDiffModal, type BranchDiffModalItem } from '../components/branch/BranchDiffView.js';
 import { BranchStatusBar } from '../components/branch/BranchStatusBar.js';
 import { AssistantChatPanel } from '../components/canvas/AssistantChatPanel.js';
@@ -72,6 +73,14 @@ import {
   prepareMaterialContext,
 } from '../components/canvas/materialContent.js';
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
+import {
+  FailureActions,
+  isLanding,
+  landingLabel,
+  previewRepairEdges,
+  RecoveryContext,
+  RedraftDialog,
+} from '../components/canvas/NodeRecovery.js';
 import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
 import { useCanvasView } from '../components/canvas/useCanvasView.js';
@@ -314,17 +323,6 @@ export function RuntimeCanvasShell() {
   const [quickCreateBranchesLoading, setQuickCreateBranchesLoading] = useState(false);
 
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
-  const [customConflictModal, setCustomConflictModal] = useState<{
-    readonly lease: LeaseSummary;
-    readonly planNodeId: PlanNodeId;
-  } | null>(null);
-  const [conflictProgressModal, setConflictProgressModal] = useState<{
-    readonly runId: RunId;
-    readonly title: string;
-    readonly subtitle?: string;
-    readonly lease?: LeaseSummary;
-  } | null>(null);
-  const [batchResolvingConflicts, setBatchResolvingConflicts] = useState(false);
   const [convModalState, setConvModalState] = useState<{
     readonly open: boolean;
     readonly planNodeId: PlanNodeId | null;
@@ -342,7 +340,6 @@ export function RuntimeCanvasShell() {
   const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, PlanNodeExecutionMode>>({});
   const [draftGateEdits, setDraftGateEdits] = useState<Record<string, boolean>>({});
   const [draftParentEdits, setDraftParentEdits] = useState<Record<string, string>>({});
-  const [submittingMerge, setSubmittingMerge] = useState<PlanNodeId | null>(null);
   const [draftLandTargetEdits, setDraftLandTargetEdits] = useState<Record<string, string>>({});
   const [draftLandStyleEdits, setDraftLandStyleEdits] = useState<
     Record<string, 'merge' | 'squash' | 'ff_only'>
@@ -360,13 +357,15 @@ export function RuntimeCanvasShell() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [multiSelectedIds, setMultiSelectedIds] = useState<readonly PlanNodeId[]>([]);
   const [showArchived, setShowArchived] = useState(false);
+  const planMeta = plans.find((p) => p.id === activePlanId);
   const canvas = useCanvasView(
     client,
     activePlanId,
     showArchived,
-    plans.find((p) => p.id === activePlanId),
+    planMeta,
     Boolean(
-      planModal ||
+      (planMeta?.draftCount && planMeta.attentionNodes?.some((n) => n.kind === 'failed')) ||
+        planModal ||
         assistant.kind !== 'closed' ||
         planFlowModalState.kind === 'open' ||
         convModalState.open ||
@@ -890,7 +889,7 @@ export function RuntimeCanvasShell() {
       closePanels();
       setSelectedPlanNodeId(nodeId);
       setAssistant(
-        activePlan?.nodes.some((n) => n.id === nodeId && n.kind === 'root')
+        activePlan?.nodes.some((n) => n.id === nodeId && n.kind === 'root' && n.status !== 'failed')
           ? { kind: 'global' }
           : { kind: 'node', id: nodeId },
       );
@@ -922,6 +921,11 @@ export function RuntimeCanvasShell() {
     [activePlan],
   );
 
+  const presentedEdges = useMemo(
+    () =>
+      activePlan ? previewRepairEdges(canvas.projected?.edges ?? activePlan.edges, activePlan.repairs) : [],
+    [activePlan, canvas.projected],
+  );
   const draftNodes = useMemo(() => (activePlan ? activePlan.nodes.filter((n) => n.draft) : []), [activePlan]);
   const waitingNodesCount = useMemo(
     () =>
@@ -942,6 +946,33 @@ export function RuntimeCanvasShell() {
     },
     [activePlan],
   );
+
+  const [repairBusy, setRepairBusy] = useState(false);
+  const repairLock = useRef(false);
+  async function confirmDrafts(ids: readonly PlanNodeId[]) {
+    if (!activePlan || repairLock.current) return false;
+    const repair = activePlan.repairs?.find((r) => r.draftNodeIds.some((id) => ids.includes(id)));
+    if (repair && ids.some((id) => !repair.draftNodeIds.includes(id))) {
+      handleOpenNodeChat(repair.failedNodeId);
+      setCanvasOpError({ message: '修复草稿需要单独确认，请核对接回范围。' });
+      return false;
+    }
+    if (!repair)
+      return runPlanCommand({ type: 'plan.branch_confirm', planId: activePlan.id, planNodeIds: ids });
+    repairLock.current = true;
+    setRepairBusy(true);
+    try {
+      return await runPlanCommand({
+        type: 'plan.repair_confirm',
+        repairId: repair.id,
+        seenSeq: activePlan.lastSeq,
+        planId: activePlan.id,
+      });
+    } finally {
+      repairLock.current = false;
+      setRepairBusy(false);
+    }
+  }
 
   const [savingDraft, setSavingDraft] = useState(false);
   async function submitDraft(confirm: boolean) {
@@ -988,13 +1019,9 @@ export function RuntimeCanvasShell() {
           ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
         });
         if (!saved) return false;
+        if (!confirm) return true;
       }
-      if (!confirm) return true;
-      return await runPlanCommand({
-        type: 'plan.branch_confirm',
-        planId: activePlan.id,
-        planNodeIds: [selectedPlanNode.id],
-      });
+      return await confirmDrafts([selectedPlanNode.id]);
     } finally {
       setSavingDraft(false);
     }
@@ -1024,15 +1051,8 @@ export function RuntimeCanvasShell() {
   };
 
   const handleConfirmAllDrafts = async () => {
-    if (!activePlan || draftNodes.length === 0) return;
-    const res = await dispatchResult({
-      type: 'plan.branch_confirm',
-      planId: activePlan.id,
-      planNodeIds: draftNodes.map((n) => n.id),
-    });
-    if (res.ok) {
-      setAssistant({ kind: 'closed' });
-    }
+    if (!activePlan || !draftNodes.length) return;
+    if (await confirmDrafts(draftNodes.map((n) => n.id))) setAssistant({ kind: 'closed' });
   };
 
   const mountedWorkIds = useMemo(() => {
@@ -1060,84 +1080,6 @@ export function RuntimeCanvasShell() {
     return map;
   }, [planMountedLeases]);
 
-  const conflictedWorkLeases = useMemo(
-    () =>
-      planMountedLeases.filter(
-        (l) =>
-          l.status === 'conflict' &&
-          l.conflictResolveStatus !== 'running' &&
-          l.conflictResolveStatus !== 'resolved',
-      ),
-    [planMountedLeases],
-  );
-
-  const resolvingWorkLeases = useMemo(
-    () => planMountedLeases.filter((l) => l.status === 'conflict' && l.conflictResolveStatus === 'running'),
-    [planMountedLeases],
-  );
-
-  const handleQuickResolveWorkConflict = useCallback(
-    async (_planNodeId: PlanNodeId, lease: LeaseSummary) => {
-      if (!client.resolveLeaseConflict) {
-        setCanvasOpError({ message: '当前客户端不支持智能体解冲突' });
-        return;
-      }
-      setCanvasOpError(null);
-      const latest = await client.getLease(lease.id);
-      const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
-      const res = await client.resolveLeaseConflict(lease.id, {
-        autoContinue: Boolean(lease.targetBranchLocked),
-        seenSeq,
-      });
-      if (!res.ok) {
-        setCanvasOpError({ message: res.error.message });
-      }
-    },
-    [client],
-  );
-
-  const handleBatchResolveConflicts = useCallback(async () => {
-    if (!client.resolveLeaseConflict || conflictedWorkLeases.length === 0) return;
-    setBatchResolvingConflicts(true);
-    setCanvasOpError(null);
-    try {
-      const errors: string[] = [];
-      for (const lease of conflictedWorkLeases) {
-        const latest = await client.getLease(lease.id);
-        const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
-        const res = await client.resolveLeaseConflict(lease.id, {
-          autoContinue: Boolean(lease.targetBranchLocked),
-          seenSeq,
-        });
-        if (!res.ok) {
-          errors.push(`${lease.branchName ?? lease.id}: ${res.error.message}`);
-        }
-      }
-      if (errors.length > 0) {
-        setCanvasOpError({ message: errors.join('；') });
-      }
-    } finally {
-      setBatchResolvingConflicts(false);
-    }
-  }, [client, conflictedWorkLeases]);
-
-  const handleContinueWorkMerge = useCallback(
-    async (_planNodeId: PlanNodeId, lease: LeaseSummary) => {
-      setCanvasOpError(null);
-      const latest = await client.getLease(lease.id);
-      const seenSeq = latest.ok ? latest.value.lastSeq : lease.lastSeq;
-      const res = await dispatchResult({
-        type: 'lease.continue_landing',
-        leaseId: lease.id,
-        seenSeq,
-      });
-      if (!res.ok) {
-        setCanvasOpError({ message: res.error.message });
-      }
-    },
-    [client, dispatchResult],
-  );
-
   const handleAbortWorkMerge = useCallback(
     async (_planNodeId: PlanNodeId, lease: LeaseSummary) => {
       setCanvasOpError(null);
@@ -1153,25 +1095,6 @@ export function RuntimeCanvasShell() {
       }
     },
     [client, dispatchResult],
-  );
-
-  const handleOpenCustomResolveConflict = useCallback((planNodeId: PlanNodeId, lease: LeaseSummary) => {
-    setCustomConflictModal({ planNodeId, lease });
-  }, []);
-
-  const handleOpenWorkResolveProgress = useCallback(
-    (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => {
-      const node = activePlan?.nodes.find((n) => n.id === planNodeId);
-      const branchLabel = lease?.branchName ?? node?.title ?? '工作分支';
-      const targetLabel = lease?.targetBranch ?? lease?.parentBranch;
-      setConflictProgressModal({
-        runId,
-        title: `智能体解冲突 · ${branchLabel}`,
-        ...(targetLabel ? { subtitle: `${branchLabel} → ${targetLabel}` } : {}),
-        ...(lease ? { lease } : {}),
-      });
-    },
-    [activePlan],
   );
 
   const handleOpenWorkBranchDiff = useCallback(
@@ -1252,6 +1175,10 @@ export function RuntimeCanvasShell() {
       if (!node) return;
       setSelectedPlanNodeId(node.id);
       closePanels();
+      if (node.status === 'failed' && node.kind !== 'branch_fork') {
+        setPlanModal(isLanding(node) ? 'land' : 'overview');
+        return;
+      }
       if (node.kind === 'root') {
         setAssistant({ kind: 'global' });
         return;
@@ -1286,13 +1213,6 @@ export function RuntimeCanvasShell() {
       }
       if (node.kind === 'land' || node.kind === 'branch_merge') {
         setPlanModal('land');
-        if (!node.draft && (node.status === 'awaiting_approval' || node.status === 'failed')) {
-          void runPlanCommand({
-            type: 'plan.land_preflight',
-            planId: activePlan.id,
-            planNodeId: node.id,
-          });
-        }
         return;
       }
       if (node.kind === 'work') {
@@ -1308,7 +1228,7 @@ export function RuntimeCanvasShell() {
         });
       }
     },
-    [activePlan, closePanels, openWorkNodeModal, runPlanCommand],
+    [activePlan, closePanels, openWorkNodeModal],
   );
 
   useEffect(() => {
@@ -1324,15 +1244,7 @@ export function RuntimeCanvasShell() {
       setAssistant({ kind: 'global' });
     } else if (homeFocus.leaseId) {
       selectLease(homeFocus.leaseId);
-      if (homeFocus.runId) {
-        const lease = leases.find((l) => l.id === homeFocus.leaseId);
-        setConflictProgressModal({
-          runId: homeFocus.runId,
-          title: '解决分支冲突',
-          ...(lease ? { lease } : {}),
-          subtitle: lease?.branchName ?? node?.title ?? activePlan.brief.title,
-        });
-      } else setPlanModal('leases');
+      setPlanModal('leases');
     } else if (homeFocus.branch && node?.kind !== 'branch_merge' && node?.kind !== 'land') {
       setEngineeringStatusOpen(true);
     } else if (node) {
@@ -1366,7 +1278,6 @@ export function RuntimeCanvasShell() {
     handleDoubleClickPlanNode,
     openWorkNodeModal,
     selectLease,
-    leases,
     runs,
   ]);
 
@@ -1866,8 +1777,6 @@ export function RuntimeCanvasShell() {
 
       if (payload.kind === 'branch_merge') {
         const targetBranch = payload.targetBranch || defaultBase;
-        const isActiveCanvasBranch = quickCreateBranchDefaults.canvasActiveBranches.includes(targetBranch);
-        const isMain = !isActiveCanvasBranch && targetBranch === defaultBase;
         const parentNodeIds = isMultiselect
           ? srcNodes.map((n) => n.id)
           : isTab
@@ -1882,8 +1791,7 @@ export function RuntimeCanvasShell() {
             targetBranch,
             landingStyle: payload.landingStyle,
             releaseAfter: payload.releaseAfter,
-            requiresApproval: isMain,
-            draft: false,
+            draft: true,
             ...(parentNodeIds.length > 0 ? { parentNodeIds } : { detached: true }),
           },
           { desiredPos },
@@ -1902,13 +1810,12 @@ export function RuntimeCanvasShell() {
       client,
       mergedWorkStatesById,
       quickCreate,
-      quickCreateBranchDefaults.canvasActiveBranches,
       forkSources,
       runPlanCommand,
     ],
   );
 
-  const handleOpenLandGate = useCallback(
+  const handleOpenLandingDetails = useCallback(
     (nodeId: PlanNodeId) => {
       if (!activePlan) return;
       setSelectedPlanNodeId(nodeId);
@@ -1918,18 +1825,8 @@ export function RuntimeCanvasShell() {
         return;
       }
       setPlanModal('land');
-      if (
-        (targetNode?.kind === 'land' || targetNode?.kind === 'branch_merge') &&
-        (targetNode.status === 'awaiting_approval' || targetNode.status === 'failed')
-      ) {
-        void runPlanCommand({
-          type: 'plan.land_preflight',
-          planId: activePlan.id,
-          planNodeId: nodeId,
-        });
-      }
     },
-    [activePlan, runPlanCommand],
+    [activePlan],
   );
 
   const updatePlanMeta = async (patch: {
@@ -1985,9 +1882,142 @@ export function RuntimeCanvasShell() {
       convModalState.planNodeId === selectedPlanNode.id
     )
       handleDoubleClickPlanNode(selectedPlanNode.id);
-    if (planModal === 'overview' && selectedPlanNode?.kind === 'run' && selectedPlanNode.runId)
-      handleDoubleClickPlanNode(selectedPlanNode.id);
   }, [planModal, convModalState, selectedPlanNode, handleDoubleClickPlanNode]);
+
+  const [hoverRange, setHoverRange] = useState<RedraftPreview | null>(null);
+  const [confirmRange, setConfirmRange] = useState<RedraftPreview | null>(null);
+  const [draftNotice, setDraftNotice] = useState('');
+  useEffect(() => {
+    if (!draftNotice) return undefined;
+    const timer = window.setTimeout(() => setDraftNotice(''), 3000);
+    return () => window.clearTimeout(timer);
+  }, [draftNotice]);
+  const redraftLock = useRef(false);
+  const [redrafting, setRedrafting] = useState(false);
+  const [busyNodes, setBusyNodes] = useState<ReadonlySet<PlanNodeId>>(new Set());
+  const retryLocks = useRef(new Set<PlanNodeId>());
+  async function retry(node: CanvasNode) {
+    if (!activePlan || retryLocks.current.has(node.id)) return;
+    retryLocks.current.add(node.id);
+    setBusyNodes(new Set(retryLocks.current));
+    try {
+      if (
+        await runPlanCommand({
+          type: 'plan.node_retry',
+          planId: activePlan.id,
+          planNodeId: node.id,
+          seenSeq: activePlan.lastSeq,
+        })
+      )
+        closePanels();
+    } finally {
+      retryLocks.current.delete(node.id);
+      setBusyNodes(new Set(retryLocks.current));
+    }
+  }
+  const branches = useMemo(
+    () => new Map(leases.flatMap((l) => (l.branchName ? [[l.id, l.branchName] as const] : []))),
+    [leases],
+  );
+  const recovery = {
+    retry,
+    plan: handleOpenNodeChat,
+    details: (node: CanvasNode) => handleDoubleClickPlanNode(node.id),
+    busy: busyNodes,
+    branches,
+    preview: confirmRange?.planId === activePlan?.id ? confirmRange : hoverRange,
+  };
+  function failureMenu(node: CanvasNode): ContextMenuItem[] {
+    if (node.status !== 'failed') return [];
+    return [
+      {
+        kind: 'item',
+        id: 'plan-node-retry',
+        label: '重试',
+        disabled: busyNodes.has(node.id),
+        onSelect: () => retry(node),
+      },
+      {
+        kind: 'item',
+        id: 'plan-node-repair',
+        label: '继续规划',
+        disabled: busyNodes.has(node.id),
+        onSelect: () => handleOpenNodeChat(node.id),
+      },
+    ];
+  }
+  async function applyRedraft(range: RedraftPreview) {
+    if (redraftLock.current) return;
+    redraftLock.current = true;
+    setRedrafting(true);
+    try {
+      const ok = await runPlanCommand({
+        type: 'plan.subgraph_redraft',
+        planId: range.planId,
+        planNodeId: range.planNodeId,
+        seenSeq: range.seenSeq,
+        confirmedNodeIds: range.nodeIds,
+      });
+      if (!ok) await refresh();
+      else {
+        closePanels();
+        setDraftNotice(`已将 ${range.nodeIds.length} 个节点转为草稿，确认后恢复调度`);
+      }
+    } finally {
+      redraftLock.current = false;
+      setRedrafting(false);
+      setConfirmRange(null);
+      setHoverRange(null);
+    }
+  }
+  function redraftMenu(node: CanvasNode): ContextMenuItem[] {
+    if (!activePlan) return [];
+    if (node.kind === 'root' || node.draft || !['pending', 'waiting'].includes(node.status)) return [];
+    const planId = activePlan.id;
+    const seenSeq = activePlan.lastSeq;
+    const range = canvas.full ? previewPlanRedraft(canvas.full, node.id) : undefined;
+    if (range && !range.nodeIds.length) return [];
+    return [
+      {
+        kind: 'item',
+        id: 'plan-node-redraft',
+        label: '将此节点及下游转为草稿',
+        disabled: redrafting,
+        onPreview: () => {
+          let live = true;
+          if (range) setHoverRange(range);
+          else
+            void client.previewPlanRedraft?.(planId, node.id).then((r) => {
+              if (live && r.ok && r.value.seenSeq === seenSeq) setHoverRange(r.value);
+            });
+          return () => {
+            live = false;
+            setHoverRange(null);
+          };
+        },
+        onSelect: async () => {
+          if (!client.previewPlanRedraft) {
+            setCanvasOpError({ message: '请更新客户端以预览草稿范围' });
+            return;
+          }
+          const result = await client.previewPlanRedraft(planId, node.id);
+          if (!result.ok) {
+            setCanvasOpError({ message: result.error.message });
+            await refresh();
+            return;
+          }
+          if (result.value.seenSeq !== seenSeq) {
+            setCanvasOpError({ message: '画布已更新，请重新确认影响范围' });
+            await refresh();
+            return;
+          }
+          if (activePlanRef.current?.id !== planId) return;
+          if (result.value.requiresConfirmation) setConfirmRange(result.value);
+          else await applyRedraft(result.value);
+        },
+      },
+    ];
+  }
 
   const convModalWork = useMemo(() => {
     if (!convModalState.workId) return null;
@@ -2204,6 +2234,8 @@ export function RuntimeCanvasShell() {
       const node = activePlan.nodes.find((n) => n.id === targetNodeId);
       if (!node) return null;
       const items: ContextMenuItem[] = [
+        ...failureMenu(node),
+        ...redraftMenu(node),
         ...(activePlan.nodes.filter((n) => n.kind !== 'root' && multiSelectedIds.includes(n.id)).length >= 2
           ? [
               {
@@ -2230,7 +2262,7 @@ export function RuntimeCanvasShell() {
 
       if (['planner', 'root', 'run', 'work', 'branch_fork'].includes(node.kind))
         items.push(materialMenu(setMaterialAction, { node }));
-      if (node.kind === 'planner') {
+      if (node.kind === 'planner' && node.status !== 'failed') {
         items.push({
           kind: 'item',
           id: 'plan-node-open-planner',
@@ -2253,8 +2285,8 @@ export function RuntimeCanvasShell() {
         items.push({
           kind: 'item',
           id: 'plan-node-open-merge',
-          label: '检查并合回',
-          onSelect: () => handleOpenLandGate(node.id),
+          label: '查看合回详情',
+          onSelect: () => handleOpenLandingDetails(node.id),
         });
       }
 
@@ -2274,13 +2306,9 @@ export function RuntimeCanvasShell() {
           {
             kind: 'item',
             id: 'plan-node-confirm-draft',
-            label: '确认草稿',
+            label: node.repairId ? '确认整组修复草稿' : '确认草稿',
             onSelect: () => {
-              void runPlanCommand({
-                type: 'plan.branch_confirm',
-                planId: activePlan.id,
-                planNodeIds: [node.id],
-              });
+              void confirmDrafts([node.id]);
             },
           },
           {
@@ -2352,8 +2380,8 @@ export function RuntimeCanvasShell() {
         items.push({
           kind: 'item',
           id: 'plan-node-open-land',
-          label: '检查并合入',
-          onSelect: () => handleOpenLandGate(node.id),
+          label: '查看合入详情',
+          onSelect: () => handleOpenLandingDetails(node.id),
         });
       }
       if (node.kind === 'work' || (node.kind === 'run' && node.runId)) {
@@ -2768,56 +2796,9 @@ export function RuntimeCanvasShell() {
       </header>
 
       {/* Main Split: Canvas Left + Resizable Assistant Panel Right */}
+
       <div className="canvas-body-split" ref={splitContainerRef}>
         <section className="canvas-pane-center">
-          {(conflictedWorkLeases.length > 0 || resolvingWorkLeases.length > 0) && (
-            <div className="plan-conflict-alert-bar" data-testid="plan-conflict-alert-bar">
-              <div className="row" style={{ gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
-                {conflictedWorkLeases.length > 0 && (
-                  <span className="pill red mono">{conflictedWorkLeases.length} 个子工作合入冲突</span>
-                )}
-                {resolvingWorkLeases.length > 0 && (
-                  <span className="pill wait mono merge-resolving-pill">
-                    {resolvingWorkLeases.length} 个正在 AI 解冲突…
-                  </span>
-                )}
-                <span className="muted" style={{ fontSize: 12 }}>
-                  {conflictedWorkLeases.length > 0
-                    ? '可一键自动匹配执行智能体解冲突、校验并继续合入规划分支。'
-                    : 'AI 解冲突完成后将自动复检并继续合入规划分支。'}
-                </span>
-              </div>
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                {conflictedWorkLeases.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn-amber-solid"
-                    data-testid="plan-batch-resolve-conflicts-btn"
-                    disabled={batchResolvingConflicts}
-                    onClick={() => void handleBatchResolveConflicts()}
-                  >
-                    {batchResolvingConflicts
-                      ? '正在派发…'
-                      : conflictedWorkLeases.length > 1
-                        ? `一键全部 AI 解冲突并合入 (${conflictedWorkLeases.length})`
-                        : 'AI 解冲突并合入'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="plan-conflict-open-branches-btn"
-                  onClick={() => {
-                    const first = conflictedWorkLeases[0] ?? resolvingWorkLeases[0];
-                    if (first) selectLease(first.id);
-                    setPlanModal('leases');
-                  }}
-                >
-                  查看分支对比
-                </button>
-              </div>
-            </div>
-          )}
-
           {currentCatalog?.error && (
             <div role="alert" className="pill red">
               {currentCatalog.error}
@@ -2857,91 +2838,101 @@ export function RuntimeCanvasShell() {
                 松开鼠标以添加为画布素材
               </div>
             )}
-            <PlanTopologyCanvas
-              key={activePlan.id}
-              planId={activePlan.id}
-              emptyGuide={
-                !panelOpen && !quickCreate.open && !materialAction && pendingAssistantPlanId !== activePlan.id
-                  ? {
-                      onChat: openAssistant,
-                      onCreate: (x, y) => openQuickCreateDetached(x, y, true),
-                      onMaterial: (x, y) =>
-                        setMaterialAction({ mode: 'text', anchor: { x, y, centered: true } }),
-                    }
-                  : undefined
-              }
-              sidecarClient={client}
-              previewWorkspaceId={planWorkspaceId}
-              session={canvas.session}
-              nodes={canvas.projected?.nodes ?? activePlan.nodes}
-              edges={canvas.projected?.edges ?? activePlan.edges}
-              workStatesById={mergedWorkStatesById}
-              flows={canvasConfig?.flows ?? []}
-              agents={canvasConfig?.agents ?? []}
-              selectedNodeId={selectedPlanNodeId}
-              focusTarget={focusTarget}
-              runs={runs}
-              multiSelectedIds={multiSelectedIds}
-              showArchived={showArchived}
-              mountedWorkIds={mountedWorkIds}
-              branchByWorkId={branchByWorkId}
-              allChildWorksCompleted={allChildWorksCompleted}
-              planStatus={activePlan.status}
-              anchoredChatNodeId={plannerDrawerNodeId}
-              onOpenNodeChat={handleOpenNodeChat}
-              onSelectNode={handleSelectCanvasNode}
-              onOpenNodeLocks={handleOpenNodeLocks}
-              onSidecarSaveError={(message) => setCanvasOpError({ message })}
-              onDoubleClickPlanNode={handleDoubleClickPlanNode}
-              onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
-              onOpenSubGateModal={handleOpenSubGateModal}
-              onToggleMultiSelect={(nodeId, checked) =>
-                setMultiSelectedIds((prev) =>
-                  checked ? [...new Set([...prev, nodeId])] : prev.filter((id) => id !== nodeId),
-                )
-              }
-              onOpenFlowModal={handleOpenFlowModal}
-              onOpenLandGate={handleOpenLandGate}
-              onQuickResolveWorkConflict={handleQuickResolveWorkConflict}
-              onOpenCustomResolveConflict={handleOpenCustomResolveConflict}
-              onContinueWorkMerge={handleContinueWorkMerge}
-              onAbortWorkMerge={handleAbortWorkMerge}
-              onOpenWorkResolveProgress={handleOpenWorkResolveProgress}
-              onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
-              onClearMultiSelection={() => setMultiSelectedIds([])}
-              onConfirmDraftNode={async (nodeId) => {
-                await runPlanCommand({
-                  type: 'plan.branch_confirm',
-                  planId: activePlan.id,
-                  planNodeIds: [nodeId],
-                });
-              }}
-              onRequestTabCreate={openQuickCreateTab}
-              onDeriveFromSelection={openQuickCreateMultiselect}
-              onDeleteSelectedPlanNodes={handleDeleteSelectedPlanNodes}
-              onMergeSelectedBranches={(selectedNodes, anchorClient) => {
-                const defaultBase = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
-                const preview = buildDerivedNodeContextPrompt({
-                  selectedNodes,
-                  selectedMaterials: [],
-                  workStatesById: mergedWorkStatesById,
-                });
-                setQuickCreate({
-                  open: true,
-                  mode: 'multiselect',
-                  anchorClient,
-                  selectedNodes,
-                  selectedMaterials: [],
-                  contextSummaryLabel: `合回所选 ${selectedNodes.length} 个分支`,
-                  contextPreviewText: preview,
-                  initialItemType: 'branch_merge',
-                });
-                void defaultBase;
-              }}
-              canvasActionsRef={canvasActionsRef}
-              onConnectWire={handleConnectWire}
-            />
+            {draftNotice && (
+              <div className="draft-notice" role="status">
+                {draftNotice}
+              </div>
+            )}
+            {confirmRange?.planId === activePlan.id && (
+              <RedraftDialog
+                plan={activePlan}
+                preview={confirmRange}
+                confirm={() => void applyRedraft(confirmRange)}
+                cancel={() => setConfirmRange(null)}
+                busy={redrafting}
+              />
+            )}
 
+            <RecoveryContext.Provider value={recovery}>
+              <PlanTopologyCanvas
+                key={activePlan.id}
+                session={canvas.session}
+                agents={canvasConfig?.agents ?? []}
+                planId={activePlan.id}
+                emptyGuide={
+                  !panelOpen &&
+                  !quickCreate.open &&
+                  !materialAction &&
+                  pendingAssistantPlanId !== activePlan.id
+                    ? {
+                        onChat: openAssistant,
+                        onCreate: (x, y) => openQuickCreateDetached(x, y, true),
+                        onMaterial: (x, y) =>
+                          setMaterialAction({ mode: 'text', anchor: { x, y, centered: true } }),
+                      }
+                    : undefined
+                }
+                sidecarClient={client}
+                previewWorkspaceId={planWorkspaceId}
+                nodes={canvas.projected?.nodes ?? activePlan.nodes}
+                workStatesById={mergedWorkStatesById}
+                flows={canvasConfig?.flows ?? []}
+                edges={presentedEdges}
+                selectedNodeId={selectedPlanNodeId}
+                focusTarget={focusTarget}
+                runs={runs}
+                multiSelectedIds={multiSelectedIds}
+                showArchived={showArchived}
+                mountedWorkIds={mountedWorkIds}
+                branchByWorkId={branchByWorkId}
+                allChildWorksCompleted={allChildWorksCompleted}
+                planStatus={activePlan.status}
+                anchoredChatNodeId={plannerDrawerNodeId}
+                onOpenNodeChat={handleOpenNodeChat}
+                onSelectNode={handleSelectCanvasNode}
+                onOpenNodeLocks={handleOpenNodeLocks}
+                onSidecarSaveError={(message) => setCanvasOpError({ message })}
+                onDoubleClickPlanNode={handleDoubleClickPlanNode}
+                onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
+                onOpenSubGateModal={handleOpenSubGateModal}
+                onToggleMultiSelect={(nodeId, checked) =>
+                  setMultiSelectedIds((prev) =>
+                    checked ? [...new Set([...prev, nodeId])] : prev.filter((id) => id !== nodeId),
+                  )
+                }
+                onOpenFlowModal={handleOpenFlowModal}
+                onAbortWorkMerge={handleAbortWorkMerge}
+                onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
+                onClearMultiSelection={() => setMultiSelectedIds([])}
+                onConfirmDraftNode={async (nodeId) => {
+                  await confirmDrafts([nodeId]);
+                }}
+                onRequestTabCreate={openQuickCreateTab}
+                onDeriveFromSelection={openQuickCreateMultiselect}
+                onDeleteSelectedPlanNodes={handleDeleteSelectedPlanNodes}
+                onMergeSelectedBranches={(selectedNodes, anchorClient) => {
+                  const defaultBase = defaultMountWorkspace?.worktree?.defaultBaseBranch ?? 'main';
+                  const preview = buildDerivedNodeContextPrompt({
+                    selectedNodes,
+                    selectedMaterials: [],
+                    workStatesById: mergedWorkStatesById,
+                  });
+                  setQuickCreate({
+                    open: true,
+                    mode: 'multiselect',
+                    anchorClient,
+                    selectedNodes,
+                    selectedMaterials: [],
+                    contextSummaryLabel: `合回所选 ${selectedNodes.length} 个分支`,
+                    contextPreviewText: preview,
+                    initialItemType: 'branch_merge',
+                  });
+                  void defaultBase;
+                }}
+                canvasActionsRef={canvasActionsRef}
+                onConnectWire={handleConnectWire}
+              />
+            </RecoveryContext.Provider>
             <PlanFlowModal
               open={planFlowModalState.kind === 'open' && Boolean(planFlowModalNode)}
               planNode={planFlowModalNode}
@@ -2962,11 +2953,7 @@ export function RuntimeCanvasShell() {
                 setPlanFlowModalState({ kind: 'closed' });
                 void handleOpenSubGateModal(planNodeId, workId, nodeId);
               }}
-              onQuickResolveWorkConflict={handleQuickResolveWorkConflict}
-              onOpenCustomResolveConflict={handleOpenCustomResolveConflict}
-              onContinueWorkMerge={handleContinueWorkMerge}
               onAbortWorkMerge={handleAbortWorkMerge}
-              onOpenWorkResolveProgress={handleOpenWorkResolveProgress}
               onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
             />
 
@@ -3147,6 +3134,75 @@ export function RuntimeCanvasShell() {
                 onClose={() => setPlanModal(null)}
               >
                 <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
+                  {selectedPlanNode && selectedPlanNode.kind !== 'branch_fork' && (
+                    <RecoveryContext.Provider value={recovery}>
+                      <FailureActions node={selectedPlanNode} detail />
+                    </RecoveryContext.Provider>
+                  )}
+                  {selectedPlanNode?.status === 'failed' &&
+                    selectedPlanNode.kind === 'branch_merge' &&
+                    selectedPlanNode.sourceLeaseIds
+                      ?.flatMap((id) => leases.filter((l) => l.id === id))
+                      .map(
+                        (l) =>
+                          l && (
+                            <div className="row" key={l.id} style={{ flexWrap: 'wrap', gap: 6 }}>
+                              <span style={{ overflowWrap: 'anywhere' }}>{l.branchName}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenWorkBranchDiff(selectedPlanNode.id, l)}
+                              >
+                                查看分支差异
+                              </button>
+                              {l.status === 'conflict' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleAbortWorkMerge(selectedPlanNode.id, l)}
+                                >
+                                  中止合并
+                                </button>
+                              )}
+                            </div>
+                          ),
+                      )}
+
+                  {selectedPlanNode?.status === 'failed' &&
+                    selectedPlanNode.kind === 'work' &&
+                    selectedPlanNode.workId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closePanels();
+                          openWorkNodeModal(
+                            selectedPlanNode.id,
+                            selectedPlanNode.workId,
+                            null,
+                            'conversation',
+                          );
+                        }}
+                      >
+                        查看执行记录
+                      </button>
+                    )}
+                  {selectedPlanNode?.status === 'failed' &&
+                    selectedPlanNode.kind === 'run' &&
+                    selectedPlanNode.runId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closePanels();
+                          setConvModalState({
+                            open: true,
+                            planNodeId: selectedPlanNode.id,
+                            directRunId: selectedPlanNode.runId ?? null,
+                            initialTab: 'conversation',
+                          });
+                        }}
+                      >
+                        查看执行记录
+                      </button>
+                    )}
+
                   {planModal === 'overview' && selectedPlanNode && (
                     <>
                       <h3>{selectedPlanNode.title}</h3>
@@ -3166,7 +3222,7 @@ export function RuntimeCanvasShell() {
                           </button>
                         </>
                       ) : (
-                        <p>尚未创建会话</p>
+                        selectedPlanNode.status !== 'failed' && <p>尚未创建会话</p>
                       )}
                     </>
                   )}
@@ -3392,7 +3448,10 @@ export function RuntimeCanvasShell() {
                                 placeholder="描述任务目标和交付要求"
                                 value={draftGoalEdits[selectedPlanNode.id] ?? selectedPlanNode.goal ?? ''}
                                 onChange={(e) =>
-                                  setDraftGoalEdits((p) => ({ ...p, [selectedPlanNode.id]: e.target.value }))
+                                  setDraftGoalEdits((p) => ({
+                                    ...p,
+                                    [selectedPlanNode.id]: e.target.value,
+                                  }))
                                 }
                               />
                             </label>
@@ -3410,10 +3469,11 @@ export function RuntimeCanvasShell() {
                                 />
                               </div>
                             )}
-                            {selectedPlanNode.kind === 'land' && (
+                            {(selectedPlanNode.kind === 'land' ||
+                              selectedPlanNode.kind === 'branch_merge') && (
                               <>
                                 <label className="col" style={{ gap: 3 }}>
-                                  <span className="muted">目标主线分支</span>
+                                  <span className="muted">目标分支</span>
                                   <input
                                     data-testid="drawer-draft-land-target-input"
                                     value={
@@ -3469,13 +3529,14 @@ export function RuntimeCanvasShell() {
                                       }))
                                     }
                                   />
-                                  <span>合入后自动清理规划分支 worktree</span>
+                                  <span>合入后自动清理来源工作树</span>
                                 </label>
                               </>
                             )}
                             {selectedPlanNode.kind !== 'wait' &&
                               selectedPlanNode.kind !== 'join' &&
-                              selectedPlanNode.kind !== 'land' && (
+                              selectedPlanNode.kind !== 'land' &&
+                              selectedPlanNode.kind !== 'branch_merge' && (
                                 <>
                                   {selectedPlanNode.kind === 'work' && (
                                     <>
@@ -3842,11 +3903,7 @@ export function RuntimeCanvasShell() {
                             type="button"
                             className="btn-amber-solid"
                             onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.branch_confirm',
-                                planId: activePlan.id,
-                                planNodeIds: [selectedPlanNode.id],
-                              }).then((ok) => {
+                              void confirmDrafts([selectedPlanNode.id]).then((ok) => {
                                 if (ok) setPlanModal(null);
                               })
                             }
@@ -3877,6 +3934,12 @@ export function RuntimeCanvasShell() {
 
                   {planModal === 'branch_fork' && selectedPlanNode?.kind === 'branch_fork' && (
                     <div className="card-subtle col drawer-panel" data-testid="drawer-branch-fork-panel">
+                      {selectedPlanNode && (
+                        <RecoveryContext.Provider value={recovery}>
+                          <FailureActions node={selectedPlanNode} detail />
+                        </RecoveryContext.Provider>
+                      )}
+
                       <strong>拉出分支：{selectedPlanNode.title}</strong>
                       <div className="col mono" style={{ gap: 4, fontSize: 12 }}>
                         <span>目标分支名：{selectedPlanNode.branchName ?? '（自动生成）'}</span>
@@ -3903,20 +3966,6 @@ export function RuntimeCanvasShell() {
                         )}
                       </div>
                       <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                        {selectedPlanNode.status === 'failed' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void runPlanCommand({
-                                type: 'plan.branch_confirm',
-                                planId: activePlan.id,
-                                planNodeIds: [selectedPlanNode.id],
-                              })
-                            }
-                          >
-                            重新检查并拉出
-                          </button>
-                        )}
                         {selectedPlanNode.leaseId && selectedPlanNode.status === 'completed' && (
                           <button
                             type="button"
@@ -4007,290 +4056,29 @@ export function RuntimeCanvasShell() {
                     (selectedPlanNode?.kind === 'land' || selectedPlanNode?.kind === 'branch_merge') && (
                       <div className="card-subtle col drawer-panel" data-testid="drawer-land-panel">
                         <strong>
-                          {selectedPlanNode.kind === 'branch_merge' ? '合回分支' : '合入目标分支'}
+                          {landingLabel(selectedPlanNode)} ·{' '}
+                          {selectedPlanNode.targetBranch ?? planLease?.targetBranch ?? '上游父分支'}
                         </strong>
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          {selectedPlanNode.kind === 'branch_merge'
-                            ? '合回上游功能分支。修改目标后请重新体检，完成后将放行下游节点。'
-                            : `将规划分支（${planLease?.branchName ?? '当前分支'}）合入目标分支，完成后放行下游节点。`}
-                        </span>
-                        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                          <label className="col" style={{ gap: 3, flex: 1, minWidth: 150 }}>
-                            <span className="muted">目标分支</span>
-                            <input
-                              data-testid="drawer-land-target-input"
-                              disabled={
-                                selectedPlanNode.status === 'completed' ||
-                                selectedPlanNode.status === 'running'
-                              }
-                              value={
-                                draftLandTargetEdits[selectedPlanNode.id] ??
-                                selectedPlanNode.targetBranch ??
-                                planLease?.targetBranch ??
-                                'main'
-                              }
-                              onChange={(e) =>
-                                setDraftLandTargetEdits((p) => ({
-                                  ...p,
-                                  [selectedPlanNode.id]: e.target.value,
-                                }))
-                              }
-                            />
-                          </label>
-                          <label className="col" style={{ gap: 3, flex: 1, minWidth: 160 }}>
-                            <span className="muted">合入方式</span>
-                            <select
-                              data-testid="drawer-land-style-select"
-                              disabled={
-                                selectedPlanNode.status === 'completed' ||
-                                selectedPlanNode.status === 'running'
-                              }
-                              value={
-                                draftLandStyleEdits[selectedPlanNode.id] ??
-                                selectedPlanNode.landingStyle ??
-                                'merge'
-                              }
-                              onChange={(e) =>
-                                setDraftLandStyleEdits((p) => ({
-                                  ...p,
-                                  [selectedPlanNode.id]: e.target.value as 'merge' | 'squash' | 'ff_only',
-                                }))
-                              }
+                        <span>依赖就绪后自动合入，全部来源成功后放行下游。</span>
+                        {selectedPlanNode.deliverySummary}
+                        {selectedPlanNode.kind === 'land' && planLease && (
+                          <div className="row">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenWorkBranchDiff(selectedPlanNode.id, planLease)}
                             >
-                              <option value="merge">保留提交合并 (--no-ff)</option>
-                              <option value="squash">压平单提交合并 (squash)</option>
-                              <option value="ff_only">仅快进合并 (ff-only)</option>
-                            </select>
-                          </label>
-                        </div>
-                        <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12.5 }}>
-                          <input
-                            type="checkbox"
-                            disabled={
-                              selectedPlanNode.status === 'completed' || selectedPlanNode.status === 'running'
-                            }
-                            checked={
-                              draftLandReleaseEdits[selectedPlanNode.id] ??
-                              selectedPlanNode.releaseAfter ??
-                              true
-                            }
-                            onChange={(e) =>
-                              setDraftLandReleaseEdits((p) => ({
-                                ...p,
-                                [selectedPlanNode.id]: e.target.checked,
-                              }))
-                            }
-                          />
-                          <span>合入后自动清理规划分支 worktree</span>
-                        </label>
-
-                        {(() => {
-                          const targetBr = (
-                            draftLandTargetEdits[selectedPlanNode.id] ??
-                            selectedPlanNode.targetBranch ??
-                            planLease?.targetBranch ??
-                            'main'
-                          ).trim();
-                          const pf =
-                            selectedPlanNode.preflight?.targetBranch === targetBr
-                              ? selectedPlanNode.preflight
-                              : undefined;
-                          const merging =
-                            submittingMerge === selectedPlanNode.id || selectedPlanNode.status === 'running';
-                          const resolving = selectedPlanNode.mergeStatus === 'resolving';
-                          const styleVal =
-                            draftLandStyleEdits[selectedPlanNode.id] ??
-                            selectedPlanNode.landingStyle ??
-                            'merge';
-                          const releaseVal =
-                            draftLandReleaseEdits[selectedPlanNode.id] ??
-                            selectedPlanNode.releaseAfter ??
-                            true;
-                          return (
-                            <>
-                              <div
-                                className={`land-preflight-card ${pf ? (pf.ready ? 'is-ready' : 'is-blocked') : ''}`}
-                                data-testid="drawer-land-preflight-card"
+                              查看分支差异
+                            </button>
+                            {planLease.status === 'conflict' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleAbortWorkMerge(selectedPlanNode.id, planLease)}
                               >
-                                {selectedPlanNode.status === 'completed' ? (
-                                  <div className="col" style={{ gap: 4 }}>
-                                    <strong>已完成合入：{selectedPlanNode.targetBranch ?? targetBr}</strong>
-                                    <span className="muted" style={{ fontSize: 12 }}>
-                                      {selectedPlanNode.deliverySummary ?? '已合入目标分支，下游节点已放行。'}
-                                    </span>
-                                  </div>
-                                ) : merging ? (
-                                  <strong>正在合入，请等待完成…</strong>
-                                ) : resolving ? (
-                                  <strong>正在解决冲突，请等待处理完成…</strong>
-                                ) : !pf ? (
-                                  <span className="muted">
-                                    点击「重新体检」检查目标分支工作区是否干净、是否存在冲突。
-                                  </span>
-                                ) : pf.ready ? (
-                                  <div className="col" style={{ gap: 4 }}>
-                                    <strong>
-                                      {selectedPlanNode.kind === 'branch_merge' &&
-                                      selectedPlanNode.mergeStatus === 'conflict'
-                                        ? (selectedPlanNode.mergeErrorMessage ??
-                                          '合入遇到冲突，请处理后继续合入')
-                                        : selectedPlanNode.mergeStatus === 'resolved'
-                                          ? '冲突已解决，请确认合入'
-                                          : pf.alreadyLanded
-                                            ? `目标分支 ${pf.targetBranch} 已包含全部改动`
-                                            : `体检通过，可合入 ${pf.targetBranch}`}
-                                    </strong>
-                                    <span className="mono muted" style={{ fontSize: 12 }}>
-                                      {pf.sourceBranch
-                                        ? `${pf.sourceBranch} → ${pf.targetBranch}`
-                                        : pf.targetBranch}{' '}
-                                      {selectedPlanNode.kind === 'branch_merge' &&
-                                      (selectedPlanNode.sourceLeaseIds?.length ?? 0) > 1
-                                        ? null
-                                        : ` · +${pf.ahead} 领先 / -${pf.behind} 落后`}
-                                    </span>
-                                  </div>
-                                ) : (
-                                  <div className="col" style={{ gap: 5 }}>
-                                    <strong>
-                                      合入前置体检受阻：{pf.blockerMessage ?? '目标分支暂不可合入'}
-                                    </strong>
-                                    {pf.hint && <span style={{ fontSize: 12 }}>{pf.hint}</span>}
-                                    {pf.targetDirtyFiles && pf.targetDirtyFiles.length > 0 && (
-                                      <ul className="land-dirty-files-list mono">
-                                        {pf.targetDirtyFiles.map((f) => (
-                                          <li key={f}>{f}</li>
-                                        ))}
-                                      </ul>
-                                    )}
-                                    {pf.conflictFiles && pf.conflictFiles.length > 0 && (
-                                      <ul className="land-dirty-files-list mono">
-                                        {pf.conflictFiles.map((f) => (
-                                          <li key={f}>冲突: {f}</li>
-                                        ))}
-                                      </ul>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                                {selectedPlanNode.status !== 'completed' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      data-testid="drawer-land-preflight-btn"
-                                      disabled={
-                                        !targetBr ||
-                                        merging ||
-                                        resolving ||
-                                        (selectedPlanNode.status !== 'awaiting_approval' &&
-                                          selectedPlanNode.status !== 'failed')
-                                      }
-                                      onClick={() =>
-                                        void runPlanCommand({
-                                          type: 'plan.land_preflight',
-                                          targetBranch: targetBr,
-                                          planId: activePlan.id,
-                                          planNodeId: selectedPlanNode.id,
-                                        })
-                                      }
-                                    >
-                                      重新体检
-                                    </button>
-                                    {(
-                                      selectedPlanNode.kind === 'branch_merge'
-                                        ? selectedPlanNode.sourceLeaseIds?.length
-                                        : planLease
-                                    ) ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const id =
-                                            selectedPlanNode.kind === 'branch_merge'
-                                              ? selectedPlanNode.sourceLeaseIds?.[0]
-                                              : planLease?.id;
-                                          if (id) selectLease(id);
-                                          setPlanModal('leases');
-                                        }}
-                                      >
-                                        查看分支差异
-                                      </button>
-                                    ) : null}
-                                    <button
-                                      type="button"
-                                      className="btn-amber-solid"
-                                      data-testid="drawer-land-approve-btn"
-                                      disabled={
-                                        merging ||
-                                        resolving ||
-                                        (selectedPlanNode.status !== 'awaiting_approval' &&
-                                          selectedPlanNode.status !== 'failed') ||
-                                        !pf?.ready
-                                      }
-                                      onClick={async () => {
-                                        setSubmittingMerge(selectedPlanNode.id);
-                                        try {
-                                          await runPlanCommand({
-                                            type: 'plan.land_approve',
-                                            planId: activePlan.id,
-                                            planNodeId: selectedPlanNode.id,
-                                            targetBranch: targetBr,
-                                            style: styleVal,
-                                            releaseAfter: releaseVal,
-                                          });
-                                        } finally {
-                                          setSubmittingMerge(null);
-                                        }
-                                      }}
-                                    >
-                                      {merging ? '正在合入…' : `确认合入 ${targetBr}`}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-testid="drawer-land-manual-btn"
-                                      disabled={
-                                        selectedPlanNode.status === 'running' ||
-                                        targetBr !==
-                                          (selectedPlanNode.targetBranch ??
-                                            selectedPlanNode.preflight?.targetBranch ??
-                                            'main')
-                                      }
-                                      onClick={() =>
-                                        void runPlanCommand({
-                                          type: 'plan.land_confirm_manual',
-                                          planId: activePlan.id,
-                                          planNodeId: selectedPlanNode.id,
-                                        }).then((ok) => {
-                                          if (ok) setPlanModal(null);
-                                        })
-                                      }
-                                    >
-                                      已手动合入，标记完成
-                                    </button>
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  className="danger"
-                                  data-testid="drawer-land-remove-btn"
-                                  onClick={() =>
-                                    void runPlanCommand({
-                                      type: 'plan.branch_remove',
-                                      planId: activePlan.id,
-                                      planNodeId: selectedPlanNode.id,
-                                      by: 'human',
-                                    }).then((ok) => {
-                                      if (ok) setPlanModal(null);
-                                    })
-                                  }
-                                >
-                                  {selectedPlanNode.draft ? '删除虚线' : '移除/归档'}
-                                </button>
-                              </div>
-                            </>
-                          );
-                        })()}
+                                中止合并
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -4433,6 +4221,31 @@ export function RuntimeCanvasShell() {
                 }
                 onClose={() => setAssistant({ kind: 'closed' })}
               >
+                {activePlan.repairs
+                  ?.filter((p) => p.failedNodeId === plannerDrawerNodeId)
+                  .map((p) => (
+                    <div className="card-subtle col" key={p.id} style={{ overflowWrap: 'anywhere' }}>
+                      <strong>修复草稿 · {p.draftNodeIds.length} 个节点</strong>
+                      {p.draftNodeIds.map((id) => (
+                        <button key={id} type="button" onClick={() => handleDoubleClickPlanNode(id)}>
+                          {activePlan.nodes.find((n) => n.id === id)?.title}
+                        </button>
+                      ))}
+                      {p.reconnect.map((link) => (
+                        <span key={link.originalEdgeId}>
+                          {activePlan.nodes.find((n) => n.id === link.repairTailNodeId)?.title} → 接回{' '}
+                          {activePlan.nodes.find((n) => n.id === link.downstreamNodeId)?.title}
+                        </span>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={repairBusy}
+                        onClick={() => void confirmDrafts(p.draftNodeIds)}
+                      >
+                        确认草稿并继续
+                      </button>
+                    </div>
+                  ))}
                 <div className="planner-node-drawer-body">
                   {canvas.full && (
                     <AssistantChatPanel
@@ -4625,9 +4438,10 @@ export function RuntimeCanvasShell() {
                       type="button"
                       className="btn-amber-outline"
                       data-testid="confirm-all-drafts-btn"
+                      disabled={repairBusy}
                       onClick={() => void handleConfirmAllDrafts()}
                     >
-                      <span>确认并开跑</span>
+                      <span>{activePlan.repairs?.length ? '确认修复草稿并继续' : '确认草稿'}</span>
                     </button>
                   )}
                 </div>
@@ -4656,9 +4470,10 @@ export function RuntimeCanvasShell() {
                       type="button"
                       className="btn-amber-solid confirm-run-btn"
                       data-testid="confirm-all-drafts-btn"
+                      disabled={repairBusy}
                       onClick={() => void handleConfirmAllDrafts()}
                     >
-                      <span>确认并开跑</span>
+                      <span>{activePlan.repairs?.length ? '确认修复草稿并继续' : '确认草稿'}</span>
                     </button>
                   )}
                   {draftNodes.length === 0 && allChildWorksCompleted && planMountedLeases.length > 0 && (
@@ -4712,35 +4527,6 @@ export function RuntimeCanvasShell() {
         onExtractDiffMaterial={handleExtractMaterial}
         onClose={() => setPlanModal(null)}
       />
-
-      {customConflictModal && (
-        <BranchConflictResolveModal
-          open
-          lease={leases.find((l) => l.id === customConflictModal.lease.id) ?? customConflictModal.lease}
-          defaultAutoContinue={Boolean(customConflictModal.lease.targetBranchLocked)}
-          onStarted={(result) => {
-            const currentLease =
-              leases.find((l) => l.id === customConflictModal.lease.id) ?? customConflictModal.lease;
-            handleOpenWorkResolveProgress(customConflictModal.planNodeId, result.runId, currentLease);
-          }}
-          onClose={() => setCustomConflictModal(null)}
-        />
-      )}
-
-      {conflictProgressModal && (
-        <NodeConversationModal
-          open
-          title={conflictProgressModal.title}
-          {...(conflictProgressModal.subtitle ? { subtitle: conflictProgressModal.subtitle } : {})}
-          directRunId={conflictProgressModal.runId}
-          lease={
-            conflictProgressModal.lease
-              ? (leases.find((l) => l.id === conflictProgressModal.lease?.id) ?? conflictProgressModal.lease)
-              : null
-          }
-          onClose={() => setConflictProgressModal(null)}
-        />
-      )}
 
       <CreatePlanModal
         open={createModalOpen}

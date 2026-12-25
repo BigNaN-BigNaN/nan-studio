@@ -14,7 +14,6 @@ import type {
   PlanNodeId,
   PlanNodeSourceRefs,
   PlanStatus,
-  RunId,
   RunSummary,
   WorkId,
   WorkState,
@@ -50,6 +49,7 @@ import {
 import {
   type MutableRefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -143,6 +143,7 @@ import {
 import { bundleCurve, type PlanRfEdgeData, projectEdges } from './groupEdges.js';
 import { computeMaterialBatchRects } from './materialBatchLayout.js';
 import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } from './materialContent.js';
+import { FailureActions, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
 import { CardCollapseButton, type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
@@ -211,12 +212,7 @@ export interface PlanTopologyCanvasProps {
   readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) => void;
   readonly onToggleMultiSelect: (nodeId: PlanNodeId, checked: boolean) => void;
   readonly onOpenFlowModal: (nodeId: string) => void;
-  readonly onOpenLandGate?: (nodeId: PlanNodeId) => void;
-  readonly onQuickResolveWorkConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenCustomResolveConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
-  readonly onContinueWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenWorkResolveProgress?: (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => void;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
   readonly onClearMultiSelection?: () => void;
   readonly onConfirmDraftNode?: (nodeId: PlanNodeId) => void | Promise<void>;
@@ -356,12 +352,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly onOpenNodeLocks?: (nodeId: PlanNodeId) => void;
   readonly onOpenSubGateModal?: (planNodeId: PlanNodeId, workId: WorkId, nodeId?: string) => void;
   readonly onOpenFlowModal: (nodeId: string) => void;
-  readonly onOpenLandGate?: (nodeId: PlanNodeId) => void;
-  readonly onQuickResolveWorkConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenCustomResolveConflict?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
-  readonly onContinueWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
-  readonly onOpenWorkResolveProgress?: (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) => void;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
 }
 
@@ -550,20 +541,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     onOpenNodeLocks,
     onOpenSubGateModal,
     onOpenFlowModal,
-    onOpenLandGate,
-    onQuickResolveWorkConflict,
-    onOpenCustomResolveConflict,
-    onContinueWorkMerge,
     onAbortWorkMerge,
-    onOpenWorkResolveProgress,
     onOpenWorkBranchDiff,
   } = data;
 
   const updateNodeInternals = useUpdateNodeInternals();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const lastMeasuredSizeRef = useRef<{ width: number; height: number } | null>(null);
-  const [conflictMenuOpen, setConflictMenuOpen] = useState(false);
-  const [mergeActionBusy, setMergeActionBusy] = useState(false);
   const [confirmDraftBusy, setConfirmDraftBusy] = useState(false);
   const region = data.region;
   const stagesOpen = !!display.stagesOpen;
@@ -604,14 +588,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     branchSummary?.conflictFiles && branchSummary.conflictFiles.length > 0
       ? branchSummary.conflictFiles
       : (node.mergeConflictFiles ?? []);
-  const effectiveResolveRunId = branchSummary?.conflictResolveRunId ?? node.mergeResolveRunId;
-  const effectiveMergeError = branchSummary?.conflictResolveError ?? node.mergeErrorSummary;
-
-  useEffect(() => {
-    if (effectiveMergeStatus !== 'conflict' && conflictMenuOpen) {
-      setConflictMenuOpen(false);
-    }
-  }, [effectiveMergeStatus, conflictMenuOpen]);
+  const effectiveMergeError = node.mergeErrorSummary;
 
   const isDraftPending = Boolean(node.draft) && (node.status === 'pending' || node.status === 'draft');
   const statusText = data.attention
@@ -621,14 +598,18 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       : node.kind === 'root' && node.status === 'running' && rootSettlingHint
         ? '子工作已完成'
         : (NODE_STATUS_LABELS[node.status] ?? node.status);
+  const recovery = useContext(RecoveryContext);
+  const impact = recovery?.preview
+    ? recovery.preview.nodeIds.includes(node.id)
+      ? 'affected'
+      : 'other'
+    : undefined;
 
   const statusTone = isDraftPending
     ? 'draft'
     : effectiveMergeStatus === 'conflict' || node.status === 'failed'
       ? 'red'
-      : effectiveMergeStatus === 'resolving' ||
-          node.status === 'awaiting_approval' ||
-          node.status === 'waiting'
+      : (node.status === 'awaiting_approval' && !isLanding(node)) || node.status === 'waiting'
         ? 'amber'
         : node.status === 'running'
           ? 'blue'
@@ -639,11 +620,6 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   const hasPendingGate =
     node.kind === 'work' && (data.projected ? data.attention === 'approval' : pendingGates.length > 0);
   const firstPendingGate = pendingGates[0];
-  const hasMergeAttention =
-    node.kind === 'work' &&
-    (effectiveMergeStatus === 'conflict' ||
-      effectiveMergeStatus === 'resolving' ||
-      effectiveMergeStatus === 'resolved');
 
   const compactStatus = !isCardCollapsed
     ? undefined
@@ -701,6 +677,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         data-cm-type="plan-node"
         data-cm-node-id={node.id}
         data-plan-node-id={node.id}
+        data-impact={impact}
         data-testid={`plan-node-${node.id}`}
         data-kind="planner"
         data-status={node.status}
@@ -723,6 +700,8 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           <span className="muted">{plannerStatusText}</span>
         </div>
         <strong className="plan-planner-goal">{summary}</strong>
+        {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
+        <FailureActions node={node} />
         {data.projected && (
           <>
             <LoadHint region={region} area="card" />
@@ -739,11 +718,6 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               {display.bodyExpanded ? '收起正文' : '展开正文'}
             </button>
           </>
-        )}
-        {node.status === 'failed' && node.deliverySummary && (
-          <span className="plan-planner-error" data-testid={`plan-node-error-${node.id}`}>
-            {node.deliverySummary}
-          </span>
         )}
         {shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
           <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
@@ -794,8 +768,10 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       data-cm-type="plan-node"
       data-cm-node-id={node.id}
       data-plan-node-id={node.id}
+      data-impact={impact}
       data-testid={`plan-node-${node.id}`}
       data-kind={node.kind}
+      data-repair={node.repairOf || undefined}
       data-status={node.status}
       data-draft={node.draft ? 'true' : 'false'}
       data-multi-selected={isChecked ? 'true' : 'false'}
@@ -848,18 +824,6 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               <span className="plan-work-collapsed-title" title={node.title}>
                 {node.title}
               </span>
-            )}
-            {!isCardCollapsed && node.kind === 'branch_merge' && node.mergeStatus === 'queued' && (
-              <span className="pill wait mono">排队合回</span>
-            )}
-            {!isCardCollapsed && node.kind === 'branch_merge' && node.mergeStatus === 'merging' && (
-              <span className="pill wait mono">合回中…</span>
-            )}
-            {!isCardCollapsed && node.kind === 'branch_merge' && node.mergeStatus === 'conflict' && (
-              <span className="pill red mono">合回冲突</span>
-            )}
-            {!isCardCollapsed && node.kind === 'branch_merge' && node.mergeStatus === 'merged' && (
-              <span className="pill green mono">已合回</span>
             )}
             {!isCardCollapsed && nodeLockWait(node) && (
               <ResourceLockWaitBadge node={node} onOpen={onOpenNodeLocks} />
@@ -936,19 +900,6 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 → {node.targetBranch ?? 'main'}
               </span>
             )}
-            {!isCardCollapsed && node.kind === 'land' && node.preflight && (
-              <span
-                className={`pill mono ${node.preflight.ready ? 'green' : 'red'}`}
-                data-testid={`land-preflight-badge-${node.id}`}
-                title={node.preflight.blockerMessage ?? '目标分支体检结果'}
-              >
-                {node.preflight.ready
-                  ? node.preflight.alreadyLanded
-                    ? '已与主线同步'
-                    : `主线可合入${node.preflight.ahead > 0 ? ` (+${node.preflight.ahead})` : ''}`
-                  : '主线阻塞'}
-              </span>
-            )}
             {!isCardCollapsed && node.status === 'superseded' && (
               <span className="pill red" data-testid={`superseded-badge-${node.id}`}>
                 已替代
@@ -959,25 +910,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 待确认提议
               </span>
             )}
-            {!isCardCollapsed && effectiveMergeStatus === 'resolving' && (
-              <span
-                className="pill wait mono merge-resolving-pill"
-                data-testid={`merge-status-${node.id}`}
-                title="AI 智能体正在 Worktree 内自动解冲突并校验"
-              >
-                AI 解冲突中…
-              </span>
-            )}
-            {!isCardCollapsed && effectiveMergeStatus === 'resolved' && (
-              <span
-                className="pill green mono"
-                data-testid={`merge-status-${node.id}`}
-                title="冲突已解决并通过校验，等待确认合入"
-              >
-                冲突已解 · 待合入
-              </span>
-            )}
-            {!isCardCollapsed && effectiveMergeStatus === 'conflict' && (
+            {!isCardCollapsed && effectiveMergeStatus === 'conflict' && node.status !== 'failed' && (
               <span
                 className="pill red mono"
                 data-testid={`merge-status-${node.id}`}
@@ -1039,7 +972,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 }}
                 onDoubleClick={(e) => e.stopPropagation()}
               >
-                {confirmDraftBusy ? '启动中…' : '✓ 拍板启动'}
+                {confirmDraftBusy ? '提交中…' : node.repairId ? '确认整组修复草稿' : '确认草稿'}
               </button>
             )}
             {isCardCollapsed && !compactStatus && node.kind === 'work' && node.stepProgress && (
@@ -1051,7 +984,11 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               <span
                 className={`pill ${isDraftPending ? 'draft' : node.kind === 'root' && rootSettlingHint ? 'green' : ''}`}
               >
-                {isCardCollapsed ? (compactStatus ?? statusText) : statusText}
+                {isLanding(node) && node.status !== 'failed'
+                  ? landingLabel(node)
+                  : isCardCollapsed
+                    ? (compactStatus ?? statusText)
+                    : statusText}
               </span>
             )}
           </div>
@@ -1121,11 +1058,6 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             workId={node.kind === 'work' ? node.workId : undefined}
           />
         )}
-        {!isCardCollapsed && effectiveMergeStatus === 'conflict' && effectiveMergeError && (
-          <div className="plan-node-error-hint" title={effectiveMergeError}>
-            {effectiveMergeError}
-          </div>
-        )}
 
         {!isCardCollapsed && (
           <div
@@ -1153,182 +1085,16 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                   去审批
                 </button>
               )}
-              {hasMergeAttention &&
-                effectiveMergeStatus === 'conflict' &&
-                branchSummary &&
-                onQuickResolveWorkConflict && (
-                  <>
-                    <button
-                      type="button"
-                      className="plan-node-inline-btn btn-amber-solid"
-                      data-testid={`work-quick-resolve-${node.id}`}
-                      disabled={mergeActionBusy}
-                      title="自动匹配智能体解冲突、校验并继续合入规划分支"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setConflictMenuOpen(false);
-                        setMergeActionBusy(true);
-                        void Promise.resolve(onQuickResolveWorkConflict(node.id, branchSummary)).finally(() =>
-                          setMergeActionBusy(false),
-                        );
-                      }}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                    >
-                      {mergeActionBusy ? '派发中…' : 'AI 解冲突并合入'}
-                    </button>
-                    <button
-                      type="button"
-                      className="plan-node-inline-btn"
-                      data-testid={`work-conflict-menu-btn-${node.id}`}
-                      aria-label="更多冲突处理选项"
-                      title="更多冲突处理选项"
-                      disabled={mergeActionBusy}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setConflictMenuOpen((v) => !v);
-                      }}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                    >
-                      ▾
-                    </button>
-                    {conflictMenuOpen && (
-                      <div
-                        className="plan-node-conflict-menu"
-                        role="menu"
-                        data-testid={`work-conflict-menu-${node.id}`}
-                      >
-                        {onOpenCustomResolveConflict && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="plan-node-conflict-menu-item"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConflictMenuOpen(false);
-                              onOpenCustomResolveConflict(node.id, branchSummary);
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                          >
-                            指定智能体 / 补充要求…
-                          </button>
-                        )}
-                        {onOpenWorkBranchDiff && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="plan-node-conflict-menu-item"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConflictMenuOpen(false);
-                              onOpenWorkBranchDiff(node.id, branchSummary);
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                          >
-                            查看冲突 Diff
-                          </button>
-                        )}
-                        {effectiveResolveRunId && onOpenWorkResolveProgress && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="plan-node-conflict-menu-item"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConflictMenuOpen(false);
-                              onOpenWorkResolveProgress(node.id, effectiveResolveRunId, branchSummary);
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                          >
-                            查看上次解冲突记录
-                          </button>
-                        )}
-                        {onContinueWorkMerge && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="plan-node-conflict-menu-item"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConflictMenuOpen(false);
-                              setMergeActionBusy(true);
-                              void Promise.resolve(onContinueWorkMerge(node.id, branchSummary)).finally(() =>
-                                setMergeActionBusy(false),
-                              );
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                          >
-                            仅继续合入
-                          </button>
-                        )}
-                        {onAbortWorkMerge && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="plan-node-conflict-menu-item danger"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConflictMenuOpen(false);
-                              setMergeActionBusy(true);
-                              void Promise.resolve(onAbortWorkMerge(node.id, branchSummary)).finally(() => {
-                                setMergeActionBusy(false);
-                              });
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                          >
-                            中止合并
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </>
-                )}
-              {effectiveMergeStatus === 'resolving' && effectiveResolveRunId && onOpenWorkResolveProgress && (
-                <button
-                  type="button"
-                  className="plan-node-inline-btn btn-amber-outline"
-                  data-testid={`work-resolve-progress-${node.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenWorkResolveProgress(node.id, effectiveResolveRunId, branchSummary);
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                >
-                  看进度
+              {effectiveMergeStatus === 'conflict' && branchSummary && onOpenWorkBranchDiff && (
+                <button type="button" onClick={() => onOpenWorkBranchDiff(node.id, branchSummary)}>
+                  查看分支差异
                 </button>
               )}
-              {effectiveMergeStatus === 'resolved' && branchSummary && onContinueWorkMerge && (
-                <button
-                  type="button"
-                  className="plan-node-inline-btn btn-amber-solid"
-                  data-testid={`work-continue-merge-${node.id}`}
-                  disabled={mergeActionBusy}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMergeActionBusy(true);
-                    void Promise.resolve(onContinueWorkMerge(node.id, branchSummary)).finally(() =>
-                      setMergeActionBusy(false),
-                    );
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                >
-                  {mergeActionBusy ? '合入中…' : '继续合入'}
-                </button>
-              )}
-              {node.kind === 'land' &&
-                !node.draft &&
-                node.status === 'awaiting_approval' &&
-                onOpenLandGate && (
-                  <button
-                    type="button"
-                    className="plan-node-inline-btn accent"
-                    data-testid={`land-open-gate-${node.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenLandGate(node.id);
-                    }}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                  >
-                    检查并合入
+              {effectiveMergeStatus === 'conflict' &&
+                branchSummary?.status === 'conflict' &&
+                onAbortWorkMerge && (
+                  <button type="button" onClick={() => void onAbortWorkMerge(node.id, branchSummary)}>
+                    中止合并
                   </button>
                 )}
             </div>
@@ -1342,7 +1108,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             {customBranchTitle && <strong className="plan-planner-goal">{node.title}</strong>}
             {node.kind === 'branch_fork' ? (
               <div className="canvas-branch">
-                {node.errorMessage ? (
+                {node.errorMessage && node.status !== 'failed' ? (
                   <span
                     role="alert"
                     className="pill red"
@@ -1361,8 +1127,14 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 <code data-testid={`fork-branch-badge-${node.id}`}>{node.branchName || '自动命名'}</code>
               </div>
             ) : node.kind === 'branch_merge' ? (
-              <div className="canvas-branch">
-                <span>合入目标</span>
+              <div className="canvas-branch" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                <span>
+                  {node.sourceLeaseIds
+                    ?.map((id) => recovery?.branches?.get(id))
+                    .filter(Boolean)
+                    .join('、') || '合入目标'}{' '}
+                  →
+                </span>
                 <code data-testid={`merge-target-badge-${node.id}`}>{node.targetBranch || '上游父分支'}</code>
               </div>
             ) : node.kind === 'join' && joinPresentation ? (
@@ -1413,6 +1185,8 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             )}
           </>
         )}
+        {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
+        <FailureActions node={node} />
       </div>
 
       {node.kind === 'work' && !isCardCollapsed && onResizeCard && (
@@ -1463,20 +1237,23 @@ function PlanOrthogonalEdge({
 }: EdgeProps<Edge<PlanRfEdgeData>>) {
   const edgeKind = data?.renderEdge?.kind;
   const isSourceRef = edgeKind === 'source_ref' || !!data?.originals?.some((id) => id.startsWith('origin-'));
+  const recovery = useContext(RecoveryContext);
   const isBack = Boolean(data?.isBack);
   const isDimmed = Boolean(data?.isDimmed);
   const isFlowing = Boolean(data?.isFlowing);
   const labelText =
     data?.label ??
-    (edgeKind === 'source_ref'
-      ? '引用'
-      : edgeKind === 'wait_blocks'
-        ? '阻塞'
-        : edgeKind === 'join'
-          ? '汇合'
-          : edgeKind === 'land'
-            ? '合入'
-            : undefined);
+    (edgeKind === 'repair'
+      ? '修复'
+      : edgeKind === 'source_ref'
+        ? '引用'
+        : edgeKind === 'wait_blocks'
+          ? '阻塞'
+          : edgeKind === 'join'
+            ? '汇合'
+            : edgeKind === 'land'
+              ? '合入'
+              : undefined);
 
   const edgeGroupClass =
     `${isDimmed ? 'is-focus-dimmed' : ''} ${isFlowing ? 'is-flowing-edge' : ''} ${isSourceRef ? 'is-source-ref-edge' : ''}`.trim();
@@ -1495,6 +1272,14 @@ function PlanOrthogonalEdge({
 
   const route =
     !edgeKind && routeMatches(data?.route, sourceX, sourceY, targetX, targetY) ? data?.route : undefined;
+  const isAffected =
+    (recovery?.preview &&
+      (recovery.preview.edgeIds.some((edgeId) => edgeId === data?.renderEdge?.id) ||
+        (data?.renderEdge &&
+          (edgeKind === 'join' || edgeKind === 'wait_blocks') &&
+          recovery.preview.nodeIds.some((id) => id === data.renderEdge?.from) &&
+          recovery.preview.nodeIds.includes(data.renderEdge.to)))) ||
+    undefined;
   const label = route?.label;
   const badge = data?.count && data.count > 1;
   const blocked = (x: number, y: number) =>
@@ -1512,6 +1297,7 @@ function PlanOrthogonalEdge({
   return (
     <>
       <g
+        data-affected={isAffected}
         data-edge-kind={data?.renderEdge?.id.startsWith('origin-') ? 'origin' : (edgeKind ?? 'subflow')}
         className={edgeGroupClass || undefined}
       >
@@ -1525,7 +1311,11 @@ function PlanOrthogonalEdge({
           path={route ? roundedOrthogonalPath(route.points) : path}
           interactionWidth={edgeKind ? 20 : 0}
           {...(markerEnd !== undefined ? { markerEnd } : {})}
-          {...(style !== undefined ? { style } : {})}
+          {...(isAffected
+            ? { style: { ...style, stroke: 'var(--accent)', strokeWidth: 4, opacity: 1 } }
+            : style !== undefined
+              ? { style }
+              : {})}
         />
       </g>
       {labelText && (badge || !blocked(labelX, labelY)) ? (
@@ -1678,12 +1468,7 @@ export function PlanTopologyCanvas({
   onOpenSubGateModal,
   onToggleMultiSelect,
   onOpenFlowModal,
-  onOpenLandGate,
-  onQuickResolveWorkConflict,
-  onOpenCustomResolveConflict,
-  onContinueWorkMerge,
   onAbortWorkMerge,
-  onOpenWorkResolveProgress,
   onOpenWorkBranchDiff,
   onClearMultiSelection,
   onConfirmDraftNode,
@@ -2072,28 +1857,18 @@ export function PlanTopologyCanvas({
   const callbacksRef = useRef({
     onToggleMultiSelect,
     onOpenFlowModal,
-    onOpenLandGate,
     onOpenNodeChat,
     onOpenSubGateModal,
-    onQuickResolveWorkConflict,
-    onOpenCustomResolveConflict,
-    onContinueWorkMerge,
     onAbortWorkMerge,
-    onOpenWorkResolveProgress,
     onOpenWorkBranchDiff,
     onConfirmDraftNode,
   });
   callbacksRef.current = {
     onToggleMultiSelect,
     onOpenFlowModal,
-    onOpenLandGate,
     onOpenNodeChat,
     onOpenSubGateModal,
-    onQuickResolveWorkConflict,
-    onOpenCustomResolveConflict,
-    onContinueWorkMerge,
     onAbortWorkMerge,
-    onOpenWorkResolveProgress,
     onOpenWorkBranchDiff,
     onConfirmDraftNode,
   };
@@ -2106,11 +1881,6 @@ export function PlanTopologyCanvas({
     (nodeId: string) => callbacksRef.current.onOpenFlowModal(nodeId),
     [],
   );
-  const stableOpenLandGate = useCallback(
-    (nodeId: PlanNodeId) => callbacksRef.current.onOpenLandGate?.(nodeId),
-    [],
-  );
-  const canOpenLandGate = Boolean(onOpenLandGate);
   const stableOpenNodeChat = useCallback(
     (nodeId: PlanNodeId) => callbacksRef.current.onOpenNodeChat?.(nodeId),
     [],
@@ -2122,36 +1892,12 @@ export function PlanTopologyCanvas({
     [],
   );
   const canOpenSubGateModal = Boolean(onOpenSubGateModal);
-  const stableQuickResolveWorkConflict = useCallback(
-    (planNodeId: PlanNodeId, lease: LeaseSummary) =>
-      callbacksRef.current.onQuickResolveWorkConflict?.(planNodeId, lease),
-    [],
-  );
-  const canQuickResolveWorkConflict = Boolean(onQuickResolveWorkConflict);
-  const stableOpenCustomResolveConflict = useCallback(
-    (planNodeId: PlanNodeId, lease: LeaseSummary) =>
-      callbacksRef.current.onOpenCustomResolveConflict?.(planNodeId, lease),
-    [],
-  );
-  const canOpenCustomResolveConflict = Boolean(onOpenCustomResolveConflict);
-  const stableContinueWorkMerge = useCallback(
-    (planNodeId: PlanNodeId, lease: LeaseSummary) =>
-      callbacksRef.current.onContinueWorkMerge?.(planNodeId, lease),
-    [],
-  );
-  const canContinueWorkMerge = Boolean(onContinueWorkMerge);
   const stableAbortWorkMerge = useCallback(
     (planNodeId: PlanNodeId, lease: LeaseSummary) =>
       callbacksRef.current.onAbortWorkMerge?.(planNodeId, lease),
     [],
   );
   const canAbortWorkMerge = Boolean(onAbortWorkMerge);
-  const stableOpenWorkResolveProgress = useCallback(
-    (planNodeId: PlanNodeId, runId: RunId, lease?: LeaseSummary) =>
-      callbacksRef.current.onOpenWorkResolveProgress?.(planNodeId, runId, lease),
-    [],
-  );
-  const canOpenWorkResolveProgress = Boolean(onOpenWorkResolveProgress);
   const stableOpenWorkBranchDiff = useCallback(
     (planNodeId: PlanNodeId, lease: LeaseSummary) =>
       callbacksRef.current.onOpenWorkBranchDiff?.(planNodeId, lease),
@@ -2789,18 +2535,7 @@ export function PlanTopologyCanvas({
             ...(canOpenNodeChat ? { onOpenNodeChat: stableOpenNodeChat } : {}),
             ...(canOpenSubGateModal ? { onOpenSubGateModal: stableOpenSubGateModal } : {}),
             onOpenFlowModal: stableOpenFlowModal,
-            ...(canOpenLandGate ? { onOpenLandGate: stableOpenLandGate } : {}),
-            ...(canQuickResolveWorkConflict
-              ? { onQuickResolveWorkConflict: stableQuickResolveWorkConflict }
-              : {}),
-            ...(canOpenCustomResolveConflict
-              ? { onOpenCustomResolveConflict: stableOpenCustomResolveConflict }
-              : {}),
-            ...(canContinueWorkMerge ? { onContinueWorkMerge: stableContinueWorkMerge } : {}),
             ...(canAbortWorkMerge ? { onAbortWorkMerge: stableAbortWorkMerge } : {}),
-            ...(canOpenWorkResolveProgress
-              ? { onOpenWorkResolveProgress: stableOpenWorkResolveProgress }
-              : {}),
             ...(canOpenWorkBranchDiff ? { onOpenWorkBranchDiff: stableOpenWorkBranchDiff } : {}),
           },
         });
@@ -3071,18 +2806,8 @@ export function PlanTopologyCanvas({
       canOpenSubGateModal,
       stableOpenSubGateModal,
       stableOpenFlowModal,
-      canOpenLandGate,
-      stableOpenLandGate,
-      canQuickResolveWorkConflict,
-      stableQuickResolveWorkConflict,
-      canOpenCustomResolveConflict,
-      stableOpenCustomResolveConflict,
-      canContinueWorkMerge,
-      stableContinueWorkMerge,
       canAbortWorkMerge,
       stableAbortWorkMerge,
-      canOpenWorkResolveProgress,
-      stableOpenWorkResolveProgress,
       canOpenWorkBranchDiff,
       stableOpenWorkBranchDiff,
       outgoingNodeIdSet,
@@ -4235,7 +3960,7 @@ export function PlanTopologyCanvas({
           onNodeMouseLeave={() => setHoveredNodeId(null)}
           onSelectionChange={handleSelectionChange}
           onNodeClick={(ev, node) => {
-            if (ev.target instanceof Element && ev.target.closest('.bb-collapse-btn')) return;
+            if ((ev.target as HTMLElement)?.closest('button, input, select, textarea, label')) return;
             if (node.data.kindTag === 'group') return;
             if (node.data.kindTag === 'bbMaterial') {
               const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;

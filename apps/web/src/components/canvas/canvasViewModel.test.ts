@@ -1,4 +1,4 @@
-import { asPlanNodeId, asRunId, asWorkspaceId, type PlanNodeId } from '@nan-studio/protocol';
+import { asPlanNodeId, asRunId, asWorkId, asWorkspaceId, type PlanNodeId } from '@nan-studio/protocol';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -709,6 +709,37 @@ describe('multi-select annotation reconciliation & unified delete [PLAN-B06] [PL
     expect(isMarkdownMaterialBodyOverLimit(118)).toBe(false);
     expect(isMarkdownMaterialBodyOverLimit(119)).toBe(true);
   });
+
+  it.each(['resolving', 'resolved'] as const)(
+    '[PLAN-B17] [GIT-R01] 历史合入状态 %s 在缺失租约摘要时仍阻塞汇合',
+    (mergeStatus) => {
+      const dep = {
+        id: asPlanNodeId('source'),
+        folded: false,
+        workId: asWorkId('previous-work'),
+        kind: 'work',
+        title: '历史分支',
+        status: 'completed',
+        draft: false,
+        mergeStatus,
+      } as const;
+      const join = {
+        id: asPlanNodeId('join'),
+        kind: 'join',
+        title: '汇合',
+        status: 'waiting',
+        draft: false,
+        dependsOn: [dep.id],
+      } as const;
+      const card = buildJoinCardPresentation([dep, join], join, {});
+      expect(card.progressText).toBe('已完成 0/1');
+      expect(card.badgeLabel).toBe('上游冲突');
+      expect(card.blockSummary).toContain('合入冲突');
+      expect(card.details).toMatchObject([
+        { id: dep.id, ready: false, statusLabel: '合入冲突', mergeStatus: 'conflict' },
+      ]);
+    },
+  );
 
   it('[PLAN-B17] builds join card presentation with completion count, block priority, and empty/invalid states', () => {
     const depA = {

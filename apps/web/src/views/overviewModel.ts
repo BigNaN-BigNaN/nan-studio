@@ -11,7 +11,6 @@ import {
   makeAssistantNodeRunId,
   type PlanId,
   type PlanNodeId,
-  type PlanState,
   type PlanSummary,
   type RunId,
   type RunSummary,
@@ -19,6 +18,7 @@ import {
   type WorkId,
   type WorkSummary,
 } from '@nan-studio/protocol';
+import type { CanvasNode, CanvasPlan } from '../components/canvas/canvasDisplayTypes.js';
 import { toolCategoryLabel } from '../studio/toolCategoryLabel.js';
 import { formatActiveDuration, resolveEffectiveActiveDurationMs } from '../studio/usageFormatters.js';
 
@@ -404,7 +404,10 @@ export function workbench({ plans, works, runs, leases, inbox }: Sources, now: n
   return { attention, running };
 }
 
-export function resolveFocusNode(plan: PlanState, focus: HomeFocus) {
+export function resolveFocusNode<N extends CanvasNode>(
+  plan: Pick<CanvasPlan, 'id'> & { readonly nodes: readonly N[] },
+  focus: HomeFocus,
+) {
   const root = plan.nodes.find((n) => n.kind === 'root')?.id;
   return plan.nodes.find((n) => {
     if (focus.nodeId) return n.id === focus.nodeId;

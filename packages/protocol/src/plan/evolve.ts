@@ -88,6 +88,159 @@ export function evolvePlan(
   const now = envelope.occurredAtMs;
 
   switch (ev.type) {
+    case 'plan.subgraph_redrafted': {
+      const p = ev.payload;
+      return withPlanTiming(
+        {
+          ...state,
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+          waits: state.waits.filter(
+            (w) =>
+              !state.nodes.some(
+                (n) => n.kind === 'wait' && p.nodeIds.includes(n.id) && n.waitArm.waitId === w.waitId,
+              ),
+          ),
+          nodes: state.nodes.map((n) => {
+            if (!p.nodeIds.includes(n.id)) return n;
+            const {
+              dispatchKey: _dispatch,
+              lockWaitOwnerKey: _lockOwner,
+              lockWaitBucket: _lockBucket,
+              ...base
+            } = n;
+            if (base.kind === 'lock_acquire') {
+              const {
+                waitingBucket: _bucket,
+                waitingOwnerKey: _owner,
+                queuePosition: _position,
+                holderSummary: _summary,
+                ...clean
+              } = base;
+              return { ...clean, redrafted: true, draft: true, status: 'draft' as const };
+            }
+
+            return { ...base, redrafted: true, draft: true, status: 'draft' as const };
+          }),
+          edges: state.edges.map((edge) =>
+            p.nodeIds.includes(edge.to) && edge.kind !== 'input' ? { ...edge, draft: true } : edge,
+          ),
+        },
+        now,
+      );
+    }
+    case 'plan.node_retry_requested': {
+      const p = ev.payload;
+      return withPlanTiming(
+        {
+          ...state,
+          lastSeq: envelope.seq,
+          updatedAtMs: now,
+          nodes: state.nodes.map((n): PlanNode => {
+            if (n.id !== p.planNodeId) return n;
+            const {
+              dispatchKey: _key,
+              failedLeaseId: _origin,
+              mergeStatus: _merge,
+              mergeConflictFiles: _files,
+              mergeErrorSummary: _message,
+              deliverySummary: _summary,
+              ...rest
+            } = n;
+            const base = {
+              ...rest,
+              failedAttempts: [...(n.failedAttempts ?? []), p.attempt],
+
+              status: n.kind === 'wait' ? ('waiting' as const) : ('pending' as const),
+            };
+            if (base.kind === 'work') {
+              const { workId: _work, workStatus: _status, ...next } = base;
+              return next;
+            }
+            if (base.kind === 'run') {
+              const { runId: _run, ...next } = base;
+              return { ...next, turnCount: 0 };
+            }
+            if (base.kind === 'branch_fork') {
+              const { leaseId: _lease, errorMessage: _error, ...next } = base;
+              return next;
+            }
+            if (base.kind === 'branch_merge') {
+              const { mergeErrorMessage: _error, ...next } = base;
+              return next;
+            }
+            if (base.kind === 'lock_acquire' || base.kind === 'lock_release') {
+              const { errorMessage: _error, ...next } = base;
+              return next;
+            }
+            if (base.kind === 'planner') {
+              const { plannerProgress: _progress, pendingClarificationId: _pending, ...next } = base;
+              return next;
+            }
+            return base;
+          }),
+        },
+        now,
+      );
+    }
+    case 'plan.repair_dismissed': {
+      const proposal = state.repairs?.find((r) => r.id === ev.payload.repairId);
+      const ids = proposal?.draftNodeIds ?? [];
+      return {
+        ...state,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        repairs: state.repairs?.filter((r) => r.id !== ev.payload.repairId) ?? [],
+        nodes: state.nodes.filter((n) => !ids.includes(n.id)),
+        edges: state.edges.filter((e) => !ids.includes(e.from) && !ids.includes(e.to)),
+      };
+    }
+    case 'plan.repair_proposed': {
+      const proposal = ev.payload;
+      return {
+        ...state,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        repairs: [...(state.repairs ?? []), proposal],
+        nodes: state.nodes.map((n) =>
+          proposal.draftNodeIds.includes(n.id)
+            ? { ...n, repairOf: proposal.failedNodeId, repairId: proposal.id }
+            : n,
+        ),
+        edges: state.edges.map((e) =>
+          e.from === proposal.failedNodeId && proposal.draftNodeIds.includes(e.to)
+            ? { ...e, kind: 'repair' as const }
+            : e,
+        ),
+      };
+    }
+    case 'plan.repair_confirmed': {
+      const p = ev.payload;
+      return {
+        ...state,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        repairs: state.repairs?.filter((r) => r.id !== p.id) ?? [],
+        nodes: state.nodes.map((n) => {
+          if (n.id === p.failedNodeId && n.kind === 'wait')
+            return {
+              ...n,
+              blocks: n.blocks.filter((id) => !p.reconnect.some((r) => r.downstreamNodeId === id)),
+            };
+          const link = p.reconnect.find((r) => r.downstreamNodeId === n.id);
+          if (link && n.kind === 'join')
+            return {
+              ...n,
+              dependsOn: n.dependsOn.map((id) => (id === p.failedNodeId ? link.repairTailNodeId : id)),
+            };
+          return n;
+        }),
+        edges: state.edges.map((e) => {
+          const link = p.reconnect.find((r) => r.originalEdgeId === e.id);
+          return link ? { ...e, from: link.repairTailNodeId } : e;
+        }),
+      };
+    }
     case 'plan.created': {
       const p = ev.payload;
       const nodes: PlanNode[] = [];
@@ -304,6 +457,11 @@ export function evolvePlan(
 
     case 'plan.branch_confirmed': {
       const p = ev.payload;
+      const confirmed = state.nodes.find((n) => n.id === p.planNodeId);
+      const newlyArmed =
+        confirmed?.kind === 'wait' && !state.waits.some((w) => w.waitId === confirmed.waitArm.waitId)
+          ? [confirmed.waitArm]
+          : [];
       const nextWorkIds =
         p.workId && !state.workIds.includes(p.workId) ? [...state.workIds, p.workId] : state.workIds;
       const addedTimeline: TimelineEntry[] = p.workId
@@ -312,9 +470,13 @@ export function evolvePlan(
       return withPlanTiming(
         {
           ...state,
+          waits: [...state.waits, ...newlyArmed],
           nodes: state.nodes.map((n) => {
             if (n.id !== p.planNodeId) return n;
-            const dispatchFields = p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {};
+            const dispatchFields = {
+              ...(n.redrafted ? { redrafted: false } : {}),
+              ...(p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {}),
+            };
             if (n.kind === 'work') {
               return {
                 ...n,
@@ -343,9 +505,7 @@ export function evolvePlan(
             if (n.kind === 'lock_acquire' || n.kind === 'lock_release') {
               return { ...n, ...dispatchFields, draft: false, status: 'pending' };
             }
-            if (n.kind === 'planner') {
-              return { ...n, ...dispatchFields, draft: false, status: 'pending' };
-            }
+            if (n.kind === 'planner') return { ...n, ...dispatchFields, draft: false, status: 'pending' };
             return { ...n, ...dispatchFields, draft: false, status: 'waiting' };
           }),
           edges: state.edges.map((e) => (e.to === p.planNodeId ? { ...e, draft: false } : e)),
@@ -573,15 +733,20 @@ export function evolvePlan(
             n.id === p.planNodeId
               ? {
                   ...n,
+                  ...(n.kind === 'branch_merge' || n.kind === 'land'
+                    ? { mergeStatus: 'queued' as const }
+                    : {}),
                   ...(p.dispatchKey !== undefined ? { dispatchKey: p.dispatchKey } : {}),
                   draft: false,
                   status:
                     n.kind === 'work' ||
                     n.kind === 'run' ||
+                    n.kind === 'land' ||
                     n.kind === 'branch_fork' ||
                     n.kind === 'branch_merge' ||
                     n.kind === 'lock_acquire' ||
-                    n.kind === 'lock_release'
+                    n.kind === 'lock_release' ||
+                    (n.kind === 'planner' && Boolean(n.goal?.trim() || n.failedAttempts?.length))
                       ? 'running'
                       : n.status,
                 }
@@ -652,7 +817,9 @@ export function evolvePlan(
                   ...n,
                   draft: false,
                   status: 'running',
-                  ...(n.kind === 'branch_merge' ? { mergeStatus: 'queued' as const } : {}),
+                  ...(n.kind === 'branch_merge' || n.kind === 'land'
+                    ? { mergeStatus: 'queued' as const }
+                    : {}),
                   landingStyle: p.style,
                   releaseAfter: p.releaseAfter,
                   ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
@@ -680,7 +847,9 @@ export function evolvePlan(
                   targetBranch: p.targetBranch,
                   landedAtMs: now,
                   ...(p.landedCommit !== undefined ? { landedCommit: p.landedCommit } : {}),
-                  ...(n.kind === 'branch_merge' ? { mergeStatus: 'merged' as const } : {}),
+                  ...(n.kind === 'branch_merge' || n.kind === 'land'
+                    ? { mergeStatus: 'merged' as const }
+                    : {}),
                   deliverySummary: p.note ?? `已合入 ${p.targetBranch}`,
                 }
               : n,
@@ -732,16 +901,14 @@ export function evolvePlan(
                   });
             return {
               ...n,
-              status:
-                n.kind === 'branch_merge' && n.requiresApproval === false ? 'failed' : 'awaiting_approval',
+              failedAtMs: now,
+              ...(p.failedLeaseId ? { failedLeaseId: p.failedLeaseId } : {}),
+              status: 'failed',
               preflight: nextPreflight,
-              ...(n.kind === 'branch_merge'
-                ? {
-                    mergeStatus: p.conflictFiles?.length ? ('conflict' as const) : ('idle' as const),
-                    mergeErrorMessage: p.errorMessage,
-                    ...(p.conflictFiles !== undefined ? { mergeConflictFiles: p.conflictFiles } : {}),
-                  }
-                : {}),
+              mergeErrorSummary: p.errorMessage,
+              ...(p.conflictFiles?.length ? { mergeConflictFiles: p.conflictFiles } : {}),
+              mergeStatus: p.conflictFiles?.length ? ('conflict' as const) : ('idle' as const),
+              ...(n.kind === 'branch_merge' ? { mergeErrorMessage: p.errorMessage } : {}),
             };
           }),
           timeline: [
@@ -771,6 +938,7 @@ export function evolvePlan(
           workIds: nextWorkIds,
           nodes: state.nodes.map((n) => {
             if (n.id !== p.planNodeId) return n;
+
             const status =
               p.nodeStatus ?? (p.workStatus ? mapWorkStatusToPlanNodeStatus(p.workStatus) : n.status);
             const nextMergeConflictFiles =
@@ -793,7 +961,6 @@ export function evolvePlan(
                 : p.mergeErrorSummary !== undefined
                   ? p.mergeErrorSummary
                   : p.mergeStatus === 'merged' ||
-                      p.mergeStatus === 'resolving' ||
                       p.mergeStatus === 'merging' ||
                       p.mergeStatus === 'resolved' ||
                       p.mergeStatus === 'idle'
@@ -822,6 +989,7 @@ export function evolvePlan(
             const base = {
               ...restNode,
               draft: false,
+              ...(status === 'failed' ? { failedAtMs: now } : {}),
               status,
               ...(nextDeliverySummary !== undefined ? { deliverySummary: nextDeliverySummary } : {}),
               ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
@@ -872,7 +1040,9 @@ export function evolvePlan(
               return {
                 ...mergeRest,
                 ...(p.targetBranch !== undefined ? { targetBranch: p.targetBranch } : {}),
+                ...(p.failedLeaseId ? { failedLeaseId: p.failedLeaseId } : {}),
                 ...(p.sourceLeaseIds !== undefined ? { sourceLeaseIds: p.sourceLeaseIds } : {}),
+                ...(p.mergedLeaseIds ? { mergedLeaseIds: p.mergedLeaseIds } : {}),
                 ...(p.preflight !== undefined ? { preflight: p.preflight } : {}),
                 ...(p.landedCommit !== undefined ? { landedCommit: p.landedCommit } : {}),
                 ...(p.mergeStatus === 'merged' ? { landedAtMs: p.mergedAtMs ?? now } : {}),

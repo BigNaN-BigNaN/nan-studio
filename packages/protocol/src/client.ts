@@ -51,7 +51,7 @@ import type {
 import type { PlanCommand } from './plan/commands.js';
 import type { PlanEvent } from './plan/events.js';
 import type { PlanState, PlanSummary } from './plan/state.js';
-import type { DiffFileResult, DiffQuery, DiffSummaryResult } from './review/diff.js';
+import type { DiffFileResult, DiffSummaryResult } from './review/diff.js';
 import type { DecisionChainItem } from './review/review.js';
 import type { RunCommand } from './run/commands.js';
 import type { RunEvent } from './run/events.js';
@@ -85,7 +85,7 @@ import type {
   WorkspaceInspectResult,
   WorkspaceTopology,
 } from './workspace/config.js';
-import type { LeaseState, LeaseSummary } from './workspace/lease.js';
+import type { LeaseState } from './workspace/lease.js';
 import type { LeaseCommand, LeaseEvent } from './workspace/lease-protocol.js';
 import type {
   ExternalLockAcquireRequest,
@@ -211,7 +211,7 @@ export function routeCommand(
     case 'lease.land':
     case 'lease.continue_landing':
     case 'lease.abort_landing':
-    case 'lease.resolve_conflict':
+
     case 'lease.release':
       return { streamId: makeStreamId('lease', cmd.leaseId), command: cmd };
 
@@ -227,6 +227,9 @@ export function routeCommand(
     case 'plan.branch_patch':
     case 'plan.edge_add':
     case 'plan.edge_remove':
+    case 'plan.subgraph_redraft':
+    case 'plan.node_retry':
+    case 'plan.repair_confirm':
     case 'plan.branch_confirm':
     case 'plan.branch_remove':
     case 'plan.branch_fork_alternative':
@@ -237,9 +240,7 @@ export function routeCommand(
     case 'plan.join_patch':
     case 'plan.join_remove':
     case 'plan.wait_feed':
-    case 'plan.land_preflight':
-    case 'plan.land_approve':
-    case 'plan.land_confirm_manual':
+
     case 'plan.set_isolation':
     case 'plan.set_assist':
     case 'plan.set_settings':
@@ -281,8 +282,12 @@ export interface StudioClient {
   listRuns?(): Promise<CommandResult<readonly RunSummary[]>>;
   deleteRun?(runId: RunId): Promise<CommandResult<void>>;
   getLease?(leaseId: LeaseId): Promise<CommandResult<LeaseState>>;
-  listLeases?(): Promise<CommandResult<readonly LeaseSummary[]>>;
+  previewPlanRedraft?(
+    planId: PlanId,
+    planNodeId: import('./plan/state.js').RedraftPreview['planNodeId'],
+  ): Promise<CommandResult<import('./plan/state.js').RedraftPreview>>;
   getPlan?(planId: PlanId): Promise<CommandResult<PlanState>>;
+
   listPlans?(): Promise<CommandResult<readonly PlanSummary[]>>;
   deletePlan?(planId: PlanId): Promise<CommandResult<void>>;
   getPlanCanvasDisplaySnapshot?(planId: PlanId): Promise<CommandResult<CanvasDisplaySnapshot>>;
@@ -389,11 +394,7 @@ export interface ExtendedStudioClient extends StudioClient {
     path: string,
     opts?: { readonly relPath?: string; readonly vs?: 'worktree' | 'targetBranch' },
   ): Promise<CommandResult<DiffFileResult>>;
-  resolveLeaseConflict?(
-    leaseId: LeaseId,
-    input?: ResolveLeaseConflictInput,
-  ): Promise<CommandResult<ResolveLeaseConflictResult>>;
-  queryDiffSummary?(query: DiffQuery): Promise<CommandResult<DiffSummaryResult>>;
+
   getDecisionChain(workId: WorkId): Promise<CommandResult<readonly DecisionChainItem[]>>;
   getConfigSnapshot(workspaceId?: WorkspaceId): Promise<CommandResult<ConfigSnapshotPublic>>;
   putConfig(

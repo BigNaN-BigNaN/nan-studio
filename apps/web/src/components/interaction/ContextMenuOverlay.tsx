@@ -44,6 +44,10 @@ export function ContextMenuOverlay() {
 
   const items = contextMenu?.items ?? [];
 
+  const highlighted = items[activeIdx];
+  useEffect(() => {
+    return highlighted?.kind === 'item' ? highlighted.onPreview?.() : undefined;
+  }, [highlighted]);
   const activeSubmenu = useMemo(() => {
     if (!openSubmenuId) return null;
     const hit = items.find((it) => it.kind === 'submenu' && it.id === openSubmenuId);

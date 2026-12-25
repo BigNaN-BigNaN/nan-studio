@@ -1307,7 +1307,6 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
           title: '合回 main',
           dependsOn: ['b1', 'b2'],
           targetBranch: 'main',
-          requiresApproval: true,
         },
       ],
     });

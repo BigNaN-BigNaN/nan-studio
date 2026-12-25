@@ -145,13 +145,16 @@ export const dispatchCommandSchema = z
       'lease.land',
       'lease.continue_landing',
       'lease.abort_landing',
-      'lease.resolve_conflict',
+
       'lease.release',
       'plan.create',
       'plan.branch_add',
       'plan.branch_patch',
       'plan.edge_add',
       'plan.edge_remove',
+      'plan.subgraph_redraft',
+      'plan.node_retry',
+      'plan.repair_confirm',
       'plan.branch_confirm',
       'plan.branch_remove',
       'plan.branch_fork_alternative',
@@ -162,9 +165,7 @@ export const dispatchCommandSchema = z
       'plan.join_patch',
       'plan.join_remove',
       'plan.wait_feed',
-      'plan.land_preflight',
-      'plan.land_approve',
-      'plan.land_confirm_manual',
+
       'plan.set_isolation',
       'plan.set_assist',
       'plan.set_settings',
@@ -188,6 +189,41 @@ export const dispatchCommandSchema = z
       (cmd.type !== 'run.create' || !modelConfigSchema.safeParse(rec['modelConfig']).success)
     )
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '模型配置无效或当前会话已冻结' });
+    if (
+      cmd.type === 'plan.subgraph_redraft' ||
+      cmd.type === 'plan.node_retry' ||
+      cmd.type === 'plan.repair_confirm'
+    ) {
+      const id = cmd.type === 'plan.repair_confirm' ? cmd['repairId'] : cmd['planNodeId'];
+      if (
+        typeof cmd['seenSeq'] !== 'number' ||
+        typeof id !== 'string' ||
+        !id.trim() ||
+        typeof cmd['planId'] !== 'string' ||
+        !cmd['planId'].trim() ||
+        !Number.isSafeInteger(cmd['seenSeq']) ||
+        cmd['seenSeq'] < 1 ||
+        (cmd['type'] === 'plan.subgraph_redraft' &&
+          (!Array.isArray(cmd['confirmedNodeIds']) ||
+            !cmd['confirmedNodeIds'].every((x) => typeof x === 'string' && x.trim())))
+      )
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: '请刷新规划后重新确认节点范围' });
+    }
+    if (cmd.type === 'assistant.chat' && rec['planningContext'] !== undefined) {
+      const context = z
+        .discriminatedUnion('kind', [
+          z.object({ kind: z.literal('normal') }).strict(),
+          z
+            .object({
+              kind: z.literal('failure_repair'),
+              failedNodeId: z.string().trim().min(1),
+              failedAttemptId: z.string().trim().min(1),
+            })
+            .strict(),
+        ])
+        .safeParse(rec['planningContext']);
+      if (!context.success) ctx.addIssue({ code: z.ZodIssueCode.custom, message: '失败节点或尝试编号无效' });
+    }
     if (cmd.type === 'assistant.abort') {
       if (typeof rec['planId'] !== 'string' || !rec['planId'].trim()) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'assistant.abort requires planId' });
@@ -309,18 +345,6 @@ export const orphanGcBodySchema = z
   .object({
     path: z.string().min(1),
     mode: z.enum(['snapshot', 'force']),
-  })
-  .readonly();
-
-export const resolveLeaseConflictBodySchema = z
-  .object({
-    agentId: z.string().min(1).optional(),
-    engine: z.enum(['agy', 'cursor', 'codebuddy', 'codex', 'native']).optional(),
-    model: z.string().min(1).optional(),
-    modelConfig: modelConfigSchema.optional(),
-    prompt: z.string().optional(),
-    autoContinue: z.boolean().optional(),
-    seenSeq: z.number().int().nonnegative().optional(),
   })
   .readonly();
 

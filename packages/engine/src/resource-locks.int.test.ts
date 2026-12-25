@@ -642,6 +642,70 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
     expect(snap.buckets[ext.bucket]?.holders ?? []).toHaveLength(0);
   });
 
+  it('[PLAN-P11] cancels a global lock waiter, replays the draft and reacquires only on confirmation', async () => {
+    const events = new InMemoryEventStore(),
+      ids = new SequentialIds(),
+      alivePids = new Set([1001]);
+    const opts = { events, ids, alivePids, resourceLocksEnabled: true };
+    const { engine, wsId, wsId2 } = createLockTestEngine(opts);
+    const held = await engine.host.acquireExternalLock({
+      workspaceId: wsId,
+      lockId: 'global:shared-cli',
+      label: 'outside',
+      pid: 1001,
+    });
+    expect(held.granted).toBe(true);
+    const planId = asPlanId('redraft-lock');
+    await engine.host.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: wsId2 },
+      title: '等待锁',
+      goal: '退回草稿',
+    });
+    await engine.host.dispatch({
+      type: 'plan.branch_add',
+      kind: 'lock_acquire',
+      title: '申请全局锁',
+      planId,
+      lockIds: ['shared-cli'],
+      draft: false,
+    });
+    const lock = () => engine.host.getPlan(planId)?.nodes.find((n) => n.kind === 'lock_acquire');
+    await waitFor(() => lock()?.status === 'waiting');
+    const node = lock()!;
+    const preview = await engine.client.previewPlanRedraft(planId, node.id);
+    if (!preview.ok) throw Error(preview.error.message);
+    expect(preview.value.nodeIds).toEqual([node.id]);
+    expect(Object.values(engine.host.getLocks().buckets).some((bucket) => bucket.holders.length > 0)).toBe(
+      true,
+    );
+    expect(
+      (
+        await engine.host.dispatch({
+          type: 'plan.subgraph_redraft',
+          planId,
+          planNodeId: node.id,
+          confirmedNodeIds: [node.id],
+          seenSeq: preview.value.seenSeq,
+        })
+      ).ok,
+    ).toBe(true);
+    await waitFor(() => Object.values(engine.host.getLocks().buckets).every((b) => !b.waiters.length));
+    expect(lock()).toMatchObject({ draft: true, status: 'draft' });
+    expect(lock()?.waitingBucket).toBeUndefined();
+    alivePids.delete(1001);
+    engine.host.getLocks();
+    const restored = createLockTestEngine(opts).engine;
+    await restored.host.recoverAll();
+    const restoredLock = () => restored.host.getPlan(planId)?.nodes.find((n) => n.id === node.id);
+    expect(restoredLock()?.status).toBe('draft');
+    expect(
+      (await restored.host.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [node.id] })).ok,
+    ).toBe(true);
+    await waitFor(() => restoredLock()?.status === 'completed');
+    expect(restoredLock()?.dispatchKey).not.toEqual(node.dispatchKey);
+  });
   it('[PLAN-C06] [GIT-Q06] blocks downstream on lock_acquire, allows re-entrant child, and sweeps dead PID external locks', async () => {
     const alivePids = new Set<number>([1001]);
     const { engine, wsId } = createLockTestEngine({
@@ -747,11 +811,10 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       kind: 'branch_merge',
       title: 'merge',
       targetBranch: 'main',
-      requiresApproval: true,
       draft: false,
     });
     const merge = () => engine.host.getPlan(planId)?.nodes.find((n) => n.kind === 'branch_merge');
-    await waitFor(() => Boolean(merge()?.preflight));
+    await waitFor(() => merge()?.status === 'failed');
     expect(merge()?.preflight).toMatchObject({
       ready: false,
       blockerMessage: expect.stringContaining('来源分支'),
@@ -1065,11 +1128,10 @@ describe('EngineHost resource lock scheduling and workspace strategy integration
       kind: 'branch_merge',
       title: 'Merge both',
       targetBranch: 'main',
-      requiresApproval: true,
       draft: false,
     });
     const merge = () => engine.host.getPlan(planId)?.nodes.find((n) => n.kind === 'branch_merge');
-    await waitFor(() => Boolean(merge()?.preflight));
+    await waitFor(() => merge()?.status === 'failed');
     expect(checked).toEqual(expect.arrayContaining(['feat/a', 'feat/b']));
     expect(merge()?.preflight?.ready).toBe(false);
     await engine.host.dispatch({

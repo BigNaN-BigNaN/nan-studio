@@ -28,7 +28,6 @@ import {
   ConfigManager,
   DefaultAssistantPlanner,
   DefaultEngineRegistry,
-  DefaultLeaseConflictResolver,
   DefaultNodeRunner,
   DefaultPromptAssembler,
   DefaultWorkspaceOps,
@@ -318,10 +317,7 @@ export async function startStudioServer(
         defaultCwd: homeDir,
       },
     );
-    const leaseConflictResolver = new DefaultLeaseConflictResolver(
-      () => configManager!.getSnapshot(),
-      () => engines.listCached(),
-    );
+
     const nodeRunner = new DefaultNodeRunner({
       engines,
       compileEnv,
@@ -344,7 +340,7 @@ export async function startStudioServer(
       promptAssembler,
       credentials: turnCredentials,
       workspaceOps,
-      leaseConflictResolver,
+
       assistantPlanner,
       planCanvasSidecar: planCanvasSidecars,
       isPidAlive: defaultIsPidAlive,

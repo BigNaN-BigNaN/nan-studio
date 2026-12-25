@@ -38,6 +38,20 @@ import type {
 
 export type PlanEvent =
   | {
+      readonly type: 'plan.repair_dismissed';
+      readonly payload: { readonly repairId: import('./state.js').RepairId };
+    }
+  | { readonly type: 'plan.subgraph_redrafted'; readonly payload: import('./state.js').RedraftPreview }
+  | {
+      readonly type: 'plan.node_retry_requested';
+      readonly payload: {
+        readonly planNodeId: PlanNodeId;
+        readonly attempt: import('./state.js').FailedAttempt;
+      };
+    }
+  | { readonly type: 'plan.repair_proposed'; readonly payload: import('./state.js').RepairProposal }
+  | { readonly type: 'plan.repair_confirmed'; readonly payload: import('./state.js').RepairProposal }
+  | {
       readonly type: 'plan.created';
       readonly payload: {
         readonly planId: PlanId;
@@ -232,6 +246,7 @@ export type PlanEvent =
       readonly payload: {
         readonly planNodeId: PlanNodeId;
         readonly errorCode: string;
+        readonly failedLeaseId?: LeaseId;
         readonly errorMessage: string;
         readonly conflictFiles?: readonly string[];
         readonly preflight?: LandPreflightReport;
@@ -249,7 +264,9 @@ export type PlanEvent =
         readonly turnCount?: number;
         readonly nodeStatus?: PlanNodeStatus;
         readonly leaseId?: LeaseId;
+        readonly failedLeaseId?: LeaseId;
         readonly sourceLeaseIds?: readonly LeaseId[];
+        readonly mergedLeaseIds?: readonly LeaseId[];
         readonly branchName?: string;
         readonly baseBranch?: string;
         readonly targetBranch?: string;

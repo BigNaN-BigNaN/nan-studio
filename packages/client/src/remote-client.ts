@@ -64,8 +64,6 @@ import type {
   PlanSummary,
   RegisterWorkspaceInput,
   RegisterWorkspaceResult,
-  ResolveLeaseConflictInput,
-  ResolveLeaseConflictResult,
   RunId,
   RunState,
   RunSummary,
@@ -506,6 +504,15 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     });
   }
 
+  previewPlanRedraft(
+    planId: PlanId,
+    planNodeId: import('@nan-studio/protocol').PlanNodeId,
+  ): Promise<CommandResult<import('@nan-studio/protocol').RedraftPreview>> {
+    return this.requestJson(
+      'GET',
+      `/api/plans/${encodeURIComponent(planId)}/redraft-preview/${encodeURIComponent(planNodeId)}`,
+    );
+  }
   getPlan(planId: PlanId): Promise<CommandResult<PlanState>> {
     return this.requestJson('GET', `/api/plans/${encodeURIComponent(planId)}`, {
       map: (raw) => unwrapField<PlanState>(raw, 'state'),
@@ -770,15 +777,6 @@ export class RemoteStudioClient implements ExtendedStudioClient {
       vs: opts?.vs,
     });
     return this.requestJson('GET', `/api/leases/${encodeURIComponent(leaseId)}/diff/file${q}`);
-  }
-
-  resolveLeaseConflict(
-    leaseId: LeaseId,
-    input?: ResolveLeaseConflictInput,
-  ): Promise<CommandResult<ResolveLeaseConflictResult>> {
-    return this.requestJson('POST', `/api/leases/${encodeURIComponent(leaseId)}/resolve-conflict`, {
-      json: input ?? {},
-    });
   }
 
   queryDiffSummary(query: DiffQuery): Promise<CommandResult<DiffSummaryResult>> {

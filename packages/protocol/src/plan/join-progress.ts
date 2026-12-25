@@ -58,7 +58,7 @@ export function canAuthorizeExternalJoinSource(
 }
 
 export function isUpstreamPlanNodeReady(node: PlanNode): boolean {
-  if (node.kind === 'root' || node.kind === 'planner') return true;
+  if (node.kind === 'root') return true;
   if (node.status !== 'completed') return false;
   if (
     node.mergeStatus === 'queued' ||
@@ -116,16 +116,16 @@ export function classifyJoinDependency(
       statusLabel: '类型无效',
     };
   }
-  if (dep.mergeStatus === 'conflict' || dep.mergeStatus === 'resolving') {
+  if (dep.mergeStatus === 'conflict' || dep.mergeStatus === 'resolving' || dep.mergeStatus === 'resolved') {
     return {
       id: dep.id,
       title: dep.title,
       kind: dep.kind,
       status: dep.status,
-      mergeStatus: dep.mergeStatus,
+      mergeStatus: 'conflict',
       ready: false,
       blockReason: 'conflict',
-      statusLabel: dep.mergeStatus === 'resolving' ? '解冲突中' : '合入冲突',
+      statusLabel: '合入冲突',
     };
   }
   if (dep.status === 'failed') {
@@ -152,7 +152,7 @@ export function classifyJoinDependency(
       statusLabel: '已取消',
     };
   }
-  if (dep.mergeStatus === 'queued' || dep.mergeStatus === 'merging' || dep.mergeStatus === 'resolved') {
+  if (dep.mergeStatus === 'queued' || dep.mergeStatus === 'merging') {
     return {
       id: dep.id,
       title: dep.title,

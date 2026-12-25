@@ -1,0 +1,74 @@
+.draft-notice {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+  padding: 8px 12px;
+  border-radius: 8px;
+  z-index: 30;
+  width: max-content;
+  max-width: 88%;
+}
+.failure-actions {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  white-space: normal;
+}
+.failure-actions button,
+.redraft-dialog button {
+  min-height: 38px;
+}
+.failure-actions .failure-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--muted);
+}
+.plan-rf-node:has(.failure-actions) {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+.plan-rf-node.plan-planner-square:has(.failure-actions) {
+  width: 220px;
+  aspect-ratio: auto;
+}
+.plan-rf-node[data-impact="affected"] {
+  outline: 3px solid var(--accent);
+}
+.plan-rf-node[data-impact="other"] {
+  opacity: 0.4;
+}
+.plan-rf-node[data-draft="true"] {
+  border-style: dashed;
+}
+
+.redraft-dialog {
+  width: min(420px, 90vw);
+  max-height: 80dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+}
+.redraft-dialog::backdrop {
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+}

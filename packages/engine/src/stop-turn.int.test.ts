@@ -927,11 +927,16 @@ describe('StudioEngineHost stop-turn integration', () => {
       const w = await engine.client.getWork(workA);
       if (!w.ok) return undefined;
       const n = w.value.nodes[asNodeId('step_a')];
-      return n?.status === 'running' && w.value.heldLocks.length > 0 ? n : undefined;
+      if (n?.status !== 'running' || !n.runId || !w.value.heldLocks.length) return undefined;
+      // Work marks a step running before the run mailbox has persisted its first turn.
+      return engine.host.getRun(n.runId)?.turns.length ? n : undefined;
     });
     if (aRunning.status !== 'running' || !aRunning.runId) return;
 
-    await engine.client.dispatch({ type: 'run.abort', runId: aRunning.runId, turnId: aRunning.turnId });
+    expect(
+      (await engine.client.dispatch({ type: 'run.abort', runId: aRunning.runId, turnId: aRunning.turnId }))
+        .ok,
+    ).toBe(true);
     await waitUntil(async () => {
       const w = await engine.client.getWork(workA);
       return w.ok && w.value.nodes[asNodeId('step_a')]?.status === 'stopped' && w.value.heldLocks.length === 0
@@ -970,7 +975,8 @@ describe('StudioEngineHost stop-turn integration', () => {
       const w = await engine.client.getWork(workB);
       if (!w.ok) return undefined;
       const n = w.value.nodes[asNodeId('step_b')];
-      return n?.status === 'running' && w.value.heldLocks.length > 0 ? n : undefined;
+      if (n?.status !== 'running' || !n.runId || !w.value.heldLocks.length) return undefined;
+      return engine.host.getRun(n.runId)?.turns.length ? n : undefined;
     });
     if (bRunning.status !== 'running' || !bRunning.runId) return;
 

@@ -1677,7 +1677,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     const initialSpawns = confirmEffects.filter((e) => e.kind === 'spawn_work');
     expect(initialSpawns.map((e) => e.planNodeId)).toEqual([wA.id, wB.id]);
 
-    // Complete & merge wA and wB -> Join auto-completes and Land Gate transitions to awaiting_approval + preflight_land
+    // Complete & merge wA and wB -> Join auto-completes and landing starts automatically
     s = step(
       s,
       {
@@ -1716,37 +1716,11 @@ describe('planDecider topological tree & latches (T0)', () => {
       bDoneEffects.push(...planDecider.react(s, ev));
     }
     expect(s.nodes.find((n) => n.id === joinNode.id)?.status).toBe('completed');
-    expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('awaiting_approval');
-    expect(bDoneEffects.some((e) => e.kind === 'preflight_land' && e.planNodeId === landNode.id)).toBe(true);
-    expect(bDoneEffects.some((e) => e.kind === 'spawn_work')).toBe(false);
-
-    // Approve Land Gate -> emits execute_land
-    const approveRes = planDecider.decide(
-      s,
-      {
-        source: 'command',
-        command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id },
-      },
-      ctx,
-    );
-    expect(approveRes.ok).toBe(true);
-    if (!approveRes.ok) return;
-    const approveEffects: PlanEffect[] = [];
-    for (const ev of approveRes.value) {
-      s = planDecider.evolve(s, ev);
-      approveEffects.push(...planDecider.react(s, ev));
-    }
     expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('running');
-    expect(approveEffects).toEqual([
-      expect.objectContaining({
-        kind: 'execute_land',
-        planNodeId: landNode.id,
-        style: 'merge',
-        releaseAfter: true,
-      }),
-    ]);
-
-    // If landing fails -> stays awaiting_approval and does NOT spawn release work
+    expect(bDoneEffects).toContainEqual(
+      expect.objectContaining({ kind: 'execute_land', planNodeId: landNode.id }),
+    );
+    // If landing fails -> fails and does NOT spawn release work
     const failRes = planDecider.decide(
       s,
       {
@@ -1766,52 +1740,17 @@ describe('planDecider topological tree & latches (T0)', () => {
       s = planDecider.evolve(s, ev);
       expect(planDecider.react(s, ev)).toEqual([]);
     }
-    expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('awaiting_approval');
-
-    // [PLAN-C05] A blocked report cannot be approved until a fresh check succeeds.
-    expect(
-      planDecider.decide(
-        s,
-        { source: 'command', command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id } },
-        ctx,
-      ).ok,
-    ).toBe(false);
-    s = step(
+    expect(s.nodes.find((n) => n.id === landNode.id)?.status).toBe('failed');
+    const retry = planDecider.decide(
       s,
       {
         source: 'command',
-        command: { type: 'plan.land_preflight', planId: s.id, planNodeId: landNode.id, targetBranch: 'main' },
+        command: { type: 'plan.node_retry', planId: s.id, planNodeId: landNode.id, seenSeq: s.lastSeq },
       },
       ctx,
     );
-    s = step(
-      s,
-      {
-        source: 'signal',
-        signal: {
-          type: 'land.preflight_result',
-          planNodeId: landNode.id,
-          report: {
-            targetBranch: 'main',
-            ready: true,
-            checkedAtMs: 1,
-            ahead: 1,
-            behind: 0,
-            targetDirty: false,
-          },
-        },
-      },
-      ctx,
-    );
-    // Re-approve & complete landing -> Land Gate completes and spawns target_direct release work!
-    s = step(
-      s,
-      {
-        source: 'command',
-        command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id },
-      },
-      ctx,
-    );
+    if (!retry.ok) throw retry.error;
+    for (const ev of retry.value) s = planDecider.evolve(s, ev);
     const landedRes = planDecider.decide(
       s,
       {
@@ -2272,7 +2211,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(s.nodes.length).toBe(nodeCountBefore);
   });
 
-  it('defaults land node landingStyle and plan.land_approve style to squash', () => {
+  it('defaults land node landingStyle and execution style to squash', () => {
     const ctx = makeCtx();
     let s = step(
       planDecider.initial,
@@ -2310,24 +2249,8 @@ describe('planDecider topological tree & latches (T0)', () => {
     const landNode = s.nodes.find((n) => n.kind === 'land')!;
     expect(landNode.kind === 'land' ? landNode.landingStyle : undefined).toBe('squash');
 
-    const approveRes = planDecider.decide(
-      s,
-      { source: 'command', command: { type: 'plan.land_approve', planId: s.id, planNodeId: landNode.id } },
-      ctx,
-    );
-    expect(approveRes.ok).toBe(true);
-    if (!approveRes.ok) return;
-    s = planDecider.evolve(s, approveRes.value[0]!);
-    const effects = planDecider.react(s, approveRes.value[0]!);
-    expect(effects).toEqual([
-      expect.objectContaining({
-        kind: 'execute_land',
-        planNodeId: landNode.id,
-        style: 'squash',
-      }),
-    ]);
+    expect(landNode.status).toBe('running');
   });
-
   it('assistant.reset clears scoped timeline chat entries while preserving isolation/settings/other anchors and emits reset_assistant_session', () => {
     const ctx = makeCtx();
     let s = step(

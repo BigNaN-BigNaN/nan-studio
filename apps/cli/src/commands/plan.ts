@@ -77,6 +77,63 @@ export async function runPlanCommand(
         json,
       );
     }
+    if (action === 'redraft' || action === 'retry' || action === 'repair-confirm' || action === 'replan') {
+      const id = args.positionals[2],
+        target = args.positionals[3];
+      if (!id || !target)
+        return emitResult(
+          action,
+          err(makeError('INVALID_COMMAND_PAYLOAD', '请指定规划和节点或修复编号')),
+          json,
+        );
+      const planId = asPlanId(id),
+        planNodeId = asPlanNodeId(target);
+      const result = await client.getPlan(planId);
+      if (!result.ok) return emitResult(action, result, json);
+      const seenSeq = result.value.lastSeq;
+      if (action === 'retry')
+        return emitResult(
+          action,
+          await client.dispatch({ type: 'plan.node_retry', planId, planNodeId, seenSeq }),
+          json,
+        );
+      if (action === 'repair-confirm')
+        return emitResult(
+          action,
+          await client.dispatch({
+            type: 'plan.repair_confirm',
+            planId,
+            repairId: target as import('@nan-studio/protocol').RepairId,
+            seenSeq,
+          }),
+          json,
+        );
+      if (action === 'replan')
+        return emitResult(
+          action,
+          await client.dispatch({
+            type: 'assistant.chat',
+            planId,
+            anchorNodeId: planNodeId,
+            text: args.positionals[4] ?? '根据失败原因继续规划修复节点',
+          }),
+          json,
+        );
+      const preview = await client.previewPlanRedraft(planId, planNodeId);
+      if (!preview.ok || strFlag(args, 'confirm-seq') !== String(preview.value.seenSeq))
+        return emitResult(action, preview, json);
+      return emitResult(
+        action,
+        await client.dispatch({
+          type: 'plan.subgraph_redraft',
+          planId,
+          planNodeId,
+          seenSeq: preview.value.seenSeq,
+          confirmedNodeIds: preview.value.nodeIds,
+        }),
+        json,
+      );
+    }
     if (action === 'chat') {
       const planId = args.positionals[2];
       const text = strFlag(args, 'text') ?? args.positionals.slice(3).join(' ');
