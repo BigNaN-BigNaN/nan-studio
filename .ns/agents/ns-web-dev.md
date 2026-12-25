@@ -1,8 +1,12 @@
 ---
 schemaVersion: 1
 name: "NaN-Studio Web UI 开发"
-engine: codex
-model: "gpt-6.2-sol"
+engine: agy
+modelProfiles:
+  {
+    "activeProfileId": "default",
+    "profiles": [ { "id": "default", "name": "默认方案", "engine": "agy", "modelConfig": {} } ]
+  }
 permission: auto
 description: "负责 apps/web 纯协议展示层、简体中文交互实现与视觉修复，并执行截图自检"
 tags:
