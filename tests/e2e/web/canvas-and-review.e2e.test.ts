@@ -1202,7 +1202,11 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('qc-prompt-submit-btn').click();
     const bugfixPlanner = page.locator('[data-kind="planner"]').first();
     await bugfixPlanner.waitFor({ state: 'visible' });
-    await bugfixPlanner.dblclick();
+    // The card can grow as details arrive. Select it first, then double-click its stable title.
+    const plannerTitle = bugfixPlanner.locator('.plan-rf-node-title');
+    await plannerTitle.click();
+    await expect.poll(() => bugfixPlanner.evaluate((el) => el.classList.contains('selected'))).toBe(true);
+    await plannerTitle.dblclick();
     await page.getByTestId('planner-node-drawer').waitFor({ state: 'visible' });
     await page.getByTestId('drawer-assistant-panel').waitFor({ state: 'visible' });
     await page.waitForTimeout(300);
