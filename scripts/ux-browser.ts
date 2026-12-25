@@ -185,19 +185,31 @@ async function waitForServerJson(homeDir: string, timeoutMs = 25_000): Promise<S
   throw new Error(`等待沙箱服务启动超时（${path}）`);
 }
 
-async function startSandboxServer(sandboxHome: string): Promise<{ child: ChildProcess; info: ServerInfo }> {
+export async function startSandboxServer(
+  sandboxHome: string,
+): Promise<{ child: ChildProcess; info: ServerInfo }> {
   const cliEntry = join(ROOT, 'apps', 'cli', 'src', 'main.ts');
+  // The isolated server owns its channel, home and credentials even when an agent launches it.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('NAN_STUDIO_')),
+  );
   const child = spawn(
     process.execPath,
     ['--import', 'tsx', cliEntry, 'server', 'run', '--channel', 'test', '--home', sandboxHome, '--port', '0'],
     {
       cwd: ROOT,
+      env,
       stdio: 'ignore',
       windowsHide: true,
     },
   );
-  const info = await waitForServerJson(sandboxHome);
-  return { child, info };
+  try {
+    const info = await waitForServerJson(sandboxHome);
+    return { child, info };
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
 }
 
 async function runDaemon(args: readonly string[]): Promise<void> {
