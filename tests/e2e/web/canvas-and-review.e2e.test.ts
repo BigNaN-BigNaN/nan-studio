@@ -309,7 +309,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     const beforePlanner = await plannerCard.boundingBox();
     if (!beforeMaterial || !beforePlanner) throw new Error('缺少选区节点');
     const drop = { x: beforeMaterial.x + 96, y: beforeMaterial.y + 116 };
-    await page.mouse.move(beforeMaterial.x + 6, beforeMaterial.y + 44);
+    await page.mouse.move(beforeMaterial.x + 6, beforeMaterial.y + beforeMaterial.height - 8);
     await page.mouse.down();
     await page.mouse.move(drop.x, drop.y, { steps: 16 });
     await page.mouse.up();
@@ -356,6 +356,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(await page.locator('[data-edge-kind="source_ref"]').count()).toBe(2);
     expect(await inspector.isVisible()).toBe(false);
 
+    await expect.poll(() => derived.getAttribute('data-status'), { timeout: 10000 }).toBe('completed');
     // [PLAN-B06] The single material context menu also works without a typed prompt.
     await material.click({ button: 'right' });
     await page.getByRole('menuitem', { name: '基于此素材创建节点' }).click();
@@ -413,13 +414,14 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await draftNode.waitFor({ state: 'visible' });
 
     // Single-clicking draft node selects it cleanly without opening draft modal
-    await draftNode.click();
+    await page.getByTestId('plan-fit-view-btn').click();
+    await draftNode.click({ position: { x: 14, y: 12 } });
     expect(await page.getByTestId('canvas-selection-bar').count()).toBe(0);
     expect(await page.getByTestId('plan-draft-modal').count()).toBe(0);
 
     // Right-clicking draft node opens context menu -> 编辑草稿 opens Draft editor modal
     await page.waitForTimeout(200);
-    await draftNode.click({ button: 'right' });
+    await draftNode.click({ button: 'right', position: { x: 14, y: 12 } });
     const editDraftItem = page.getByRole('menuitem', { name: '编辑草稿' });
     await editDraftItem.waitFor({ state: 'visible' });
     await editDraftItem.click();
@@ -1297,7 +1299,7 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     const initial = await geometry();
     const summaryHeight = await body.evaluate((el) => el.clientHeight);
     await toggle.click();
-    expect(await body.evaluate((el) => el.clientHeight)).toBe(400);
+    await expect.poll(() => body.evaluate((el) => el.clientHeight)).toBe(400);
     expect(await body.textContent()).toContain('全文末尾');
     await body.hover();
     const top = () => body.evaluate((el) => el.scrollTop);
@@ -1316,7 +1318,7 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     await page.mouse.up();
     expect(await geometry()).toEqual(initial);
     await toggle.click();
-    expect(await body.evaluate((el) => el.clientHeight)).toBe(summaryHeight);
+    await expect.poll(() => body.evaluate((el) => el.clientHeight)).toBe(summaryHeight);
     expect(await top()).toBe(0);
     await toggle.click();
     expect(await top()).toBe(0);
@@ -2041,6 +2043,27 @@ it('[PLAN-P11] [PLAN-P12] previews an unstarted join and leaves a failed parent 
       edges: [{ id: 'publish', from: 'join', to: 'verify', kind: 'branch', draft: false }],
     };
     await page.route(`**/api/plans/${planId}`, (route) => route.fulfill({ json: { state: fixture } }));
+    await page.route(`**/api/plans/${planId}/canvas-summary`, async (route) => {
+      const response = await route.fetch();
+      const summary = await response.json();
+      const entries = fixture.nodes.map((n) => ({ ...n, detailVersion: '-', pendingProposal: false }));
+      await route.fulfill({
+        json: {
+          ...summary,
+          nodeIndex: entries,
+          cards: entries,
+          edges: fixture.edges.map((e) => ({
+            from: { kind: 'node', id: e.from },
+            to: { kind: 'node', id: e.to },
+            family: 'topology',
+            count: 1,
+            pattern: 'dashed',
+            edgeId: e.id,
+            edgeKind: e.kind,
+          })),
+        },
+      });
+    });
     await page.route(`**/api/plans/${planId}/redraft-preview/join`, (route) =>
       route.fulfill({
         json: {
@@ -2125,7 +2148,7 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
       await page.getByRole('menuitem', { name: '拉出分支' }).click();
       const bases = el('qc-fork-base-select');
       await bases.waitFor();
-      expect(await bases.locator('option').count()).toBe(index + 1);
+      await expect.poll(() => bases.locator('option').count()).toBe(index + 1);
       if (index) await bases.selectOption({ index: 1 });
       await el('qc-fork-branch-input').fill(name);
       const pending = join(repoDir, 'pending.txt');
@@ -2364,10 +2387,11 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
     materials: [],
     strokes: [],
     workOverrides: {},
+    // Keep the subtractive marquee clear of the two foreground work cards.
     annotations: [
       {
         id: 'anno-a',
-        x: 120,
+        x: 458,
         y: 120,
         width: 260,
         height: 180,
@@ -2376,7 +2400,7 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
       },
       {
         id: 'anno-b',
-        x: 40,
+        x: -245,
         y: 220,
         width: 180,
         height: 110,
@@ -2407,7 +2431,7 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
   try {
     await page.goto(await mintRedeemUrl(info), { waitUntil: 'domcontentloaded' });
     await page.getByTestId('studio-app').waitFor({ state: 'visible' });
-    const planEntry = page.getByRole('button', { name: '打开任务 多选联动测试规划' });
+    const planEntry = page.getByTestId(`sidebar-task-plan-${planId}`);
     await planEntry.waitFor({ state: 'visible' });
     await planEntry.click();
     await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
@@ -2887,6 +2911,17 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     // [PLAN-B28] Superseded-only history remains discoverable from the blank pane.
     const old = { ...legacy, nodes: [{ ...legacy.nodes[0], kind: 'run', status: 'superseded' }] };
     const pattern = `**/api/plans/${planId}`;
+    const summaryPattern = pattern + '/canvas-summary';
+    const replaySummary = async (state: typeof legacy) => {
+      await page.route(summaryPattern, async (route) => {
+        const response = await route.fetch();
+        const entries = state.nodes.map((n) => ({ ...n, detailVersion: '-', pendingProposal: false }));
+        await route.fulfill({
+          json: { ...(await response.json()), nodeIndex: entries, cards: entries, edges: [] },
+        });
+      });
+    };
+    await replaySummary(old);
     await page.route(pattern, (route) => route.fulfill({ json: { state: old } }));
     await page.getByTestId(`sidebar-task-plan-${planId}`).click();
     await guide.waitFor();
@@ -2896,10 +2931,14 @@ it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll
     expect(await guide.count()).toBe(0);
     await page.getByTestId('nav-home').click();
     await page.unroute(pattern);
+    await page.unroute(summaryPattern);
+    await replaySummary(legacy);
     await page.route(pattern, (route) => route.fulfill({ json: { state: legacy } }));
     await page.getByTestId(`sidebar-task-plan-${planId}`).click();
     const card = page.locator('[data-kind="root"]');
-    await card.click({ timeout: 5000 });
+    await card.waitFor();
+    await page.getByTestId('plan-fit-view-btn').click();
+    await card.click({ timeout: 5000, position: { x: 8, y: 8 } });
     const history = page.getByTestId('drawer-assistant-panel').getByText('历史讨论记录', { exact: false });
     await history.waitFor({ timeout: 4000 });
     expect(await guide.count()).toBe(0);

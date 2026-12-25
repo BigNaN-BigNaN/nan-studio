@@ -1,10 +1,12 @@
 import {
   asCanvasGroupId,
+  asLeaseId,
   asLockBucketId,
   asNodeId,
   asPlanEdgeId,
   asPlanId,
   asPlanNodeId,
+  asRunId,
   asWorkId,
   type CanvasViewScope,
   computeJoinProgress,
@@ -94,6 +96,24 @@ function summary() {
   return result.value;
 }
 describe('[PLAN-B27] projected canvas', () => {
+  it('[PLAN-B07] retains the conversation identity without loading the entire plan', () => {
+    const runId = asRunId('existing-chat');
+    const view = project({
+      ...plan,
+      edges: [],
+      nodes: [{ id: id(1), title: '对话', kind: 'run', draft: false, status: 'completed', runId }],
+    });
+    expect(view.nodeIndex[0]?.runId).toBe(runId);
+  });
+  it('[PLAN-C05] preserves the lease needed to select a mounted fork', () => {
+    const leaseId = asLeaseId('existing-fork');
+    const view = project({
+      ...plan,
+      edges: [],
+      nodes: [{ id: id(1), title: '来源', kind: 'branch_fork', draft: false, status: 'completed', leaseId }],
+    });
+    expect(view.nodeIndex[0]?.leaseId).toBe(leaseId);
+  });
   it('[PLAN-B09] [PLAN-B25] returns exactly 55 cards, counts references and isolates hidden topology', () => {
     const before = structuredClone(plan);
     const s = summary();

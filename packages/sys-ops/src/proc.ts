@@ -973,6 +973,8 @@ export async function shellExec(options: ShellExecOptions): Promise<SysOpResult<
     }
 
     const isPosix = process.platform !== 'win32';
+    // Cancellation may arrive while checking cwd or resolving the Windows shell.
+    if (signal?.aborted) return failResult('aborted', 'Command aborted');
     const child = spawn(spawnBin, spawnArgs, {
       ...(cwd !== undefined ? { cwd } : {}),
       env: buildSpawnEnv(rawEnv),

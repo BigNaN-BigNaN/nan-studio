@@ -297,6 +297,19 @@ describe('sys-ops integration tests (AC-S1..S10)', () => {
     expect(grandchildAlive).toBe(false);
   });
 
+  it('[WORK-R02] does not spawn a command cancelled during cwd validation', async () => {
+    const cwd = makeTempDir('abort-before-launch');
+    const controller = new AbortController();
+    const pending = proc.shellExec({
+      cwd,
+      command: "node -e \"require('fs').writeFileSync('started', 'yes')\"",
+      signal: controller.signal,
+    });
+    controller.abort();
+    expect(await pending).toMatchObject({ ok: false, status: 'aborted' });
+    expect(existsSync(join(cwd, 'started'))).toBe(false);
+  });
+
   it('AC-S6: PS 5.1 short-circuit rewriting, Chinese decoding (UTF-8 & GB18030), and idle/hard timeouts', async () => {
     // Rewriter unit checks: preserves quotes & parens, rewrites top-level && / ||
     const untouched = proc.rewritePs51Command('Write-Output "a && b" ; (echo "c || d")');

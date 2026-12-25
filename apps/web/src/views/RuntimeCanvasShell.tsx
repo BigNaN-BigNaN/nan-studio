@@ -340,6 +340,7 @@ export function RuntimeCanvasShell() {
     readonly workId?: WorkId;
     readonly workNodeId?: string | null;
     readonly directRunId?: RunId | null;
+    readonly conflict?: boolean;
     readonly initialTab?: 'conversation' | 'diff';
   }>({ open: false, planNodeId: null });
 
@@ -547,11 +548,21 @@ export function RuntimeCanvasShell() {
     });
   }, [client, activeWorkId, refresh]);
 
-  const planChildWorkIdsKey = convModalState.open
-    ? (convModalState.workId ?? '')
+  const panelWorkId = convModalState.open
+    ? convModalState.workId
     : planFlowModalState.kind === 'open'
-      ? (canvas.session?.summary.cards.find((n) => n.id === planFlowModalState.planNodeId)?.workId ?? '')
-      : '';
+      ? canvas.session?.summary.cards.find((n) => n.id === planFlowModalState.planNodeId)?.workId
+      : undefined;
+  const planChildWorkIdsKey = [
+    ...new Set([
+      ...(panelWorkId ? [panelWorkId] : []),
+      ...(canvas.session?.summary.cards.flatMap((n) =>
+        n.attention === 'approval' && n.workId ? [n.workId] : [],
+      ) ?? []),
+    ]),
+  ]
+    .sort()
+    .join(',');
   useEffect(() => {
     setWorkStatesById({});
     setWorkLoadErrorsById({});
@@ -1325,6 +1336,15 @@ export function RuntimeCanvasShell() {
     if (node) handleLocatePlanNode(node.id);
     if (homeFocus.globalAssistant) {
       setAssistant({ kind: 'global' });
+    } else if (homeFocus.leaseId && homeFocus.runId) {
+      closePanels();
+      selectLease(homeFocus.leaseId);
+      setConvModalState({
+        open: true,
+        planNodeId: node?.id ?? null,
+        directRunId: homeFocus.runId,
+        conflict: true,
+      });
     } else if (homeFocus.leaseId) {
       selectLease(homeFocus.leaseId);
       setPlanModal('leases');
@@ -1357,6 +1377,7 @@ export function RuntimeCanvasShell() {
     activePlanId,
     homeFocus,
     consumeHomeFocus,
+    closePanels,
     handleLocatePlanNode,
     handleDoubleClickPlanNode,
     openWorkNodeModal,
@@ -3117,7 +3138,11 @@ export function RuntimeCanvasShell() {
             {/* Only one node inspector is visible at a time. */}
             <NodeConversationModal
               open={convModalState.open && !planModal && assistant.kind === 'closed'}
-              title={convModalPlanNode?.title ?? convModalWork?.title ?? '节点对话'}
+              title={
+                convModalState.conflict
+                  ? '解决分支冲突'
+                  : (convModalPlanNode?.title ?? convModalWork?.title ?? '节点对话')
+              }
               inCanvas
               key={
                 convModalState.directRunId ?? convModalState.workId ?? convModalState.planNodeId ?? 'empty'

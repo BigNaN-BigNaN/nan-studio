@@ -157,12 +157,16 @@ describe('DefaultNodeRunner', () => {
     const ac = new AbortController();
     const chunks: string[] = [];
 
-    setTimeout(() => ac.abort(), 150);
+    // Abort after the nested process is running, independently of shell startup speed.
     const cmd = `node -e "console.log('running'); setTimeout(() => {}, 30000)"`;
     const outcome = await runner.execute(makeShellRequest(cmd, worktreeCwd), ac.signal, {
-      write: (_kind, data) => chunks.push(data),
+      write: (_kind, data) => {
+        chunks.push(data);
+        if (chunks.join('').includes('running')) ac.abort();
+      },
     });
 
+    expect(chunks.join('')).toContain('running');
     expect(outcome).toEqual({ kind: 'aborted' });
   });
 

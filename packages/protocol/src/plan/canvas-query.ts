@@ -1,4 +1,4 @@
-import type { CanvasGroupId, NodeId, PlanId, PlanNodeId, WorkId } from '../kernel/brand.js';
+import type { CanvasGroupId, LeaseId, NodeId, PlanId, PlanNodeId, RunId, WorkId } from '../kernel/brand.js';
 import type { StudioError } from '../kernel/error.js';
 import type { AttemptRecord, NodeState, WorkStatus } from '../work/state.js';
 import type { CanvasMaterialNode, PlanCanvasSidecarState } from './canvas-sidecar.js';
@@ -29,6 +29,8 @@ export type CanvasAttentionKind = 'approval' | 'conflict' | 'failed' | 'input' |
 export interface CanvasNodeIndexEntry
   extends Pick<PlanNode, 'id' | 'title' | 'kind' | 'status' | 'draft' | 'latestCompletedReply'> {
   readonly workId?: WorkId;
+  readonly runId?: RunId;
+  readonly leaseId?: LeaseId;
   readonly detailVersion: string;
   readonly attention?: CanvasAttentionKind;
 }

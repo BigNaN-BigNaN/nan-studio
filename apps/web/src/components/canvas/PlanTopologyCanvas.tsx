@@ -3799,7 +3799,10 @@ export function PlanTopologyCanvas({
           }
         }}
         className="plan-rf-stage"
-        style={{ visibility: viewInitialized ? 'visible' : 'hidden' }}
+        style={{
+          visibility:
+            viewInitialized || (displayReady && flowReady && rfNodes.length === 0) ? 'visible' : 'hidden',
+        }}
         data-cm-type="plan-pane"
         data-bb-tool={effectiveBbTool}
       >

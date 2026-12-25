@@ -54,6 +54,8 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
     status: node.status,
     draft: node.draft,
     ...(node.latestCompletedReply ? { latestCompletedReply: node.latestCompletedReply } : {}),
+    ...(node.kind === 'branch_fork' && node.leaseId ? { leaseId: node.leaseId } : {}),
+    ...(node.kind === 'run' && node.runId ? { runId: node.runId } : {}),
     ...(node.kind === 'work' && node.workId ? { workId: node.workId } : {}),
     ...(issue ? { attention: issue } : {}),
     detailVersion: work ? String(work.lastSeq) : '-',

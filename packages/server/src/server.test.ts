@@ -760,6 +760,10 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
   });
 
   it('supports DELETE /api/runs/:id, DELETE /api/plans/:id (with active lease guard), persistence across restart, 403 token check, and prompt-trees CRUD + preview override', async () => {
+    vi.stubEnv(
+      'PATH',
+      join(import.meta.dirname, '../../../tests/fakes/engines') + delimiter + process.env['PATH'],
+    );
     const home = makeTempHome('nan-srv-delete-pt-');
     const wsRoot = makeTempHome('nan-srv-delete-ws-');
     const started = await startStudioServer({
@@ -794,7 +798,7 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
       workspaceId: asWorkspaceId('ws_del'),
       title: 'Delete me run',
     });
-    expect(rCreate.ok).toBe(true);
+    expect(rCreate).toMatchObject({ ok: true });
 
     const rSend = await client.dispatch({
       type: 'run.send',
@@ -1835,14 +1839,16 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
       }));
     expect(members).toHaveLength(2);
     const group = { id: asCanvasGroupId('g'), name: '组 1', anchor: { x: -50, y: 39 }, members };
-    const root = snapshot.value.nodes.find((node) => node.kind === 'root')!;
+    expect(snapshot.value.nodes.some((node) => node.kind === 'root')).toBe(false);
     for (const invalid of [
       { groups: [{ ...group, id: 'constructor' }] },
       { groups: [{ ...group, name: '  ' }] },
       { groups: [{ ...group, anchor: { x: 1 } }] },
       { groups: [{ ...group, members: members.slice(1) }] },
       { groups: [{ ...group, members: [...members, members[0]] }] },
-      { groups: [{ ...group, members: [...members, { nodeId: root.id, offset: group.anchor }] }] },
+      {
+        groups: [{ ...group, members: [...members, { nodeId: asPlanNodeId('root'), offset: group.anchor }] }],
+      },
       { groups: [{ ...group, members: [...members, { nodeId: 'missing', offset: group.anchor }] }] },
       { groups: [{ ...group, members: [...members, { nodeId: 'third', offset: { y: 2 } }] }] },
       { groups: [group, { ...group, id: 'other' }] },
