@@ -73,6 +73,8 @@ export interface PlanCanvasSummary {
     | 'id'
     | 'status'
     | 'scope'
+    | 'recoveries'
+    | 'repairs'
     | 'canvasIsolation'
     | 'workTypeId'
     | 'defaultWorkspaceId'

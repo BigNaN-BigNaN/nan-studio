@@ -3,6 +3,7 @@ import type {
   Attachment,
   EngineId,
   PlanId,
+  RecoveryPolicy,
   RunId,
   WorkspaceId,
   WorkTypeConfig,
@@ -18,6 +19,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useInteraction } from '../../interaction/InteractionContext.js';
 import { useStudio } from '../../studio/StudioContext.js';
+import { RecoverySettings } from '../canvas/RecoverySettings.js';
 import { PromptComposer } from '../common/PromptComposer.js';
 import { ModelConfigField, modelPayload } from '../ModelSelect.js';
 export type LaunchMode = 'chat' | 'plan';
@@ -63,6 +65,8 @@ export function LaunchTaskModal({
   const mode = initialMode;
   const heading = mode === 'plan' ? '新建规划' : '新建单聊';
   const [title, setTitle] = useState('');
+  const preset = workTypes.find((w) => w.id === 'code-feature') ?? workTypes[0];
+  const [recovery, setRecovery] = useState<RecoveryPolicy>();
   // Chat state
   const [agentId, setAgentId] = useState<string>(
     agents.find((a) => a.id !== STUDIO_GUIDE_AGENT_ID)?.id ?? agents[0]?.id ?? STUDIO_GUIDE_AGENT_ID,
@@ -170,11 +174,13 @@ export function LaunchTaskModal({
   const handleSubmitPlan = async () => {
     if (submitting || !snapshot) return;
     const cleanTitle = title.trim() || `规划 ${plans.length + 1}`;
-    const wt = workTypes.find((w) => w.id === 'code-feature') ?? workTypes[0];
+    const wt = preset;
     const base = wt?.defaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
     const ws = workspaces.find((w) => w.id === workspaceId);
     const planSettings = {
       ...base,
+      ...(recovery ? { recovery } : {}),
+      ...(ws && ws.isolation !== 'worktree' ? { isolation: 'direct' as const } : {}),
       manualDrag: ws?.canvas?.manualDrag ?? base.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? base.topologyEditAssist ?? 'off',
     };
@@ -284,6 +290,9 @@ export function LaunchTaskModal({
           </div>
         )}
 
+        {mode === 'plan' && (
+          <RecoverySettings policy={recovery ?? preset?.defaultSettings.recovery} onChange={setRecovery} />
+        )}
         {mode === 'chat' && workspaces.length > 0 && (
           <div className="col" style={{ gap: 10 }} data-testid="launch-panel-chat">
             <div className="grid-2" style={{ gap: 10 }}>

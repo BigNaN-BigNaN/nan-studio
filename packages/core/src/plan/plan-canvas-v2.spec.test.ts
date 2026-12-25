@@ -747,6 +747,387 @@ it('[PLAN-C02] retains a temporary flow across edits, dispatches only on confirm
 });
 
 describe('画布失败恢复', () => {
+  it.each([-1, 0, 1])(
+    '[PLAN-P14] [PLAN-P12] [PLAN-C09] five sources share one site, failed chain index %i',
+    (failureIndex) => {
+      const ctx = makeCtx();
+      const base = createBasePlan(ctx);
+      const sources = Array.from({ length: 5 }, (_, i) => asPlanNodeId(`source-${i}`));
+      const join = asPlanNodeId('all');
+      const state: PlanState = {
+        ...base,
+        settings: { ...base.settings, recovery: { mode: 'automatic', scope: 'join_first', maxAttempts: 2 } },
+        nodes: [
+          ...base.nodes,
+          ...sources.map((id, i) => ({
+            id,
+            kind: 'work' as const,
+            folded: false,
+            title: id,
+            draft: false,
+            ...(i === 4
+              ? { status: 'running' as const }
+              : {
+                  status: 'failed' as const,
+                  mergeStatus: 'conflict' as const,
+                  mergeConflictFiles: [`${id}.ts`],
+                }),
+          })),
+          { id: join, kind: 'join', title: '统一汇合', draft: false, status: 'waiting', dependsOn: sources },
+        ],
+        edges: sources.map((id) => ({
+          id: asPlanEdgeId(`edge-${id}`),
+          from: id,
+          to: join,
+          kind: 'join',
+          draft: false,
+        })),
+      };
+      const check = { source: 'signal', signal: { type: 'recovery.check' } } as const;
+      const waiting = step(state, check, ctx).state;
+      expect(waiting.recoveries?.[0]?.phase.status).toBe('waiting_upstreams');
+      expect(step(waiting, check, ctx).events).toHaveLength(0);
+      const ready = step(
+        {
+          ...waiting,
+          nodes: waiting.nodes.map((n) =>
+            n.id === sources[4] ? { ...n, status: 'completed', deliverySummary: '可复用' } : n,
+          ),
+        },
+        check,
+        ctx,
+      ).state;
+      const rec = ready.recoveries![0]!;
+      expect(rec).toMatchObject({
+        attemptsUsed: 1,
+        successfulNodeIds: [sources[4]],
+        phase: { status: 'planning' },
+      });
+      expect(rec.failures).toHaveLength(4);
+      expect(step(ready, check, ctx).events).toHaveLength(0);
+      const anchorNodeId = sources[0]!;
+      const chat = step(
+        ready,
+        {
+          source: 'command',
+          command: {
+            type: 'assistant.chat',
+            planId: base.id,
+            anchorNodeId,
+            text: '统一修复',
+            planningContext: {
+              kind: 'failure_repair',
+              recoveryId: rec.id,
+              failedNodeId: anchorNodeId,
+              failedAttemptId: rec.failures[0]!.attemptId,
+            },
+          },
+        },
+        ctx,
+      );
+      const proposed = step(
+        chat.state,
+        {
+          source: 'signal',
+          signal: {
+            type: 'planner.proposed',
+            anchorNodeId,
+            proposal: {
+              summary: '集中验证',
+              steps:
+                failureIndex < 0
+                  ? [{ kind: 'propose_branch', nodeKind: 'run', title: '集中冒烟', goal: '复用已完成产物' }]
+                  : [0, 1, 2].map((i) => ({
+                      kind: 'propose_branch' as const,
+                      nodeKind: 'run' as const,
+                      title: '修复',
+                      goal: '验证',
+                      tempId: `repair${i}`,
+                      ...(i ? { parentNodeId: asPlanNodeId(`repair${i - 1}`) } : {}),
+                    })),
+            },
+          },
+        },
+        ctx,
+      );
+      expect(proposed.state.repairs).toHaveLength(1);
+      expect(proposed.state.repairs![0]?.reconnect).toHaveLength(4);
+      const confirmed = step(
+        proposed.state,
+        { source: 'signal', signal: { type: 'recovery.result', id: rec.id, result: 'granted' } },
+        ctx,
+      );
+      const group = proposed.state.repairs![0]!.draftNodeIds;
+      const tail = group.at(-1)!;
+      expect(step(confirmed.state, check, ctx).events).toHaveLength(0);
+      if (failureIndex >= 0) {
+        let cur = confirmed.state;
+        for (let i = 0; i < failureIndex; i++)
+          cur = step(
+            cur,
+            {
+              source: 'signal',
+              signal: {
+                type: 'run.linked_status',
+                planNodeId: group[i]!,
+                runId: asRunId(`step${i}`),
+                nodeStatus: 'completed',
+              },
+            },
+            ctx,
+          ).state;
+        const failId = group[failureIndex]!;
+        cur = step(
+          cur,
+          {
+            source: 'signal',
+            signal: { type: 'node.execution_failed', planNodeId: failId, message: '修复失败' },
+          },
+          ctx,
+        ).state;
+        cur = step(cur, check, ctx).state;
+        const retry = cur.recoveries!.at(-1)!;
+        expect(retry).toMatchObject({
+          target: rec.target,
+          attemptsUsed: 2,
+          phase: { status: 'planning' },
+          failures: [{ nodeId: failId }],
+        });
+        expect(cur.recoveries?.some((r) => r.phase.status === 'running')).toBe(false);
+        expect(step(cur, check, ctx).events).toHaveLength(0);
+        const context = {
+          kind: 'failure_repair' as const,
+          recoveryId: retry.id,
+          failedNodeId: failId,
+          failedAttemptId: retry.failures[0]!.attemptId,
+        };
+        const next = step(
+          cur,
+          {
+            source: 'command',
+            command: {
+              type: 'assistant.chat',
+              planId: base.id,
+              anchorNodeId: failId,
+              text: '继续修复',
+              planningContext: context,
+            },
+          },
+          ctx,
+        );
+        const retryDraft = step(
+          next.state,
+          {
+            source: 'signal',
+            signal: {
+              type: 'planner.proposed',
+              anchorNodeId: failId,
+              proposal: {
+                summary: '再次修复',
+                steps: [{ kind: 'propose_branch', title: '重新验证', goal: '验证', nodeKind: 'run' }],
+              },
+            },
+          },
+          ctx,
+        );
+        const retryNode = retryDraft.state.repairs![0]!.draftNodeIds[0]!;
+        cur = step(
+          retryDraft.state,
+          { source: 'signal', signal: { type: 'recovery.result', id: retry.id, result: 'granted' } },
+          ctx,
+        ).state;
+        cur = step(
+          cur,
+          {
+            source: 'signal',
+            signal: { type: 'node.execution_failed', planNodeId: retryNode, message: '再次失败' },
+          },
+          ctx,
+        ).state;
+        cur = step(cur, check, ctx).state;
+        expect(cur.recoveries!.at(-1)).toMatchObject({
+          target: rec.target,
+          attemptsUsed: 2,
+          phase: { status: 'paused', reason: 'limit_reached' },
+        });
+        expect(cur.recoveries?.some((r) => r.phase.status === 'running')).toBe(false);
+        expect(step(cur, check, ctx).events).toHaveLength(0);
+        return;
+      }
+      expect(
+        step(
+          confirmed.state,
+          { source: 'signal', signal: { type: 'recovery.result', id: rec.id, result: 'granted' } },
+          ctx,
+        ).events,
+      ).toHaveLength(0);
+      const interrupted = step(
+        confirmed.state,
+        { source: 'signal', signal: { type: 'host.recovered' } },
+        ctx,
+      );
+      expect(interrupted.state.recoveries?.[0]?.phase).toMatchObject({
+        status: 'paused',
+        reason: 'interrupted',
+      });
+      expect(confirmed.effects.map((e) => e.kind)).toEqual(['spawn_run']);
+      expect(confirmed.state.nodes.find((n) => n.id === join)).toMatchObject({
+        dependsOn: [tail, sources[4]],
+      });
+      expect(confirmed.state.edges.filter((e) => e.to === join)).toHaveLength(2);
+      expect(confirmed.state.nodes.filter((n) => n.status === 'failed')).toHaveLength(4);
+      const downstream = step(
+        confirmed.state,
+        {
+          source: 'signal',
+          signal: {
+            type: 'run.linked_status',
+            planNodeId: tail,
+            runId: asRunId('repaired'),
+            nodeStatus: 'completed',
+          },
+        },
+        ctx,
+      );
+      expect(downstream.state.nodes.find((n) => n.id === join)?.status).toBe('completed');
+      expect(
+        step(
+          downstream.state,
+          {
+            source: 'signal',
+            signal: {
+              type: 'run.linked_status',
+              planNodeId: tail,
+              runId: asRunId('repaired'),
+              nodeStatus: 'completed',
+            },
+          },
+          ctx,
+        ).effects,
+      ).toHaveLength(0);
+      const finished = step(
+        {
+          ...confirmed.state,
+          nodes: confirmed.state.nodes.map((n) => (n.id === tail ? { ...n, status: 'completed' } : n)),
+        },
+        check,
+        ctx,
+      );
+      expect(finished.state.recoveries?.[0]?.phase.status).toBe('succeeded');
+      expect(step(finished.state, check, ctx).events).toHaveLength(0);
+      const replayed = [...confirmed.events, ...finished.events].reduce<PlanState>(
+        (s, e) => planDecider.evolve(s, e),
+        proposed.state,
+      );
+      expect(replayed.repairedAttempts).toEqual(finished.state.repairedAttempts);
+      const restored = step(replayed, { source: 'signal', signal: { type: 'host.recovered' } }, ctx);
+      expect(restored.events.filter((e) => e.type === 'plan.recovery_changed')).toHaveLength(0);
+      expect(step(restored.state, check, ctx).events).toHaveLength(0);
+      expect(Object.keys(finished.state.repairedAttempts ?? {})).toHaveLength(4);
+    },
+  );
+  it('[PLAN-P13] limits repair chains and keeps both historical attempts after an explicit reset', () => {
+    const ctx = makeCtx(),
+      base = createBasePlan(ctx);
+    const first = asPlanNodeId('failed');
+    const state: PlanState = {
+      ...base,
+      nodes: [
+        ...base.nodes,
+        { kind: 'work', folded: false, id: first, title: '失败', draft: false, status: 'failed' },
+      ],
+    };
+    const check = { source: 'signal', signal: { type: 'recovery.check' } } as const;
+    expect(step(state, check, ctx).events).toHaveLength(0);
+    for (const limit of [0, 11, 1.5, Number.NaN]) {
+      const invalid = planDecider.decide(
+        state,
+        {
+          source: 'command',
+          command: {
+            type: 'plan.set_settings',
+            planId: state.id,
+            settings: { recovery: { mode: 'automatic', scope: 'node', maxAttempts: limit } },
+          },
+        },
+        ctx,
+      );
+      expect(invalid).toMatchObject({ ok: false, error: { code: 'RECOVERY_POLICY_INVALID' } });
+    }
+
+    let cur: PlanState = {
+      ...state,
+      settings: { ...base.settings, recovery: { mode: 'automatic', scope: 'node', maxAttempts: 2 } },
+    };
+    for (let i = 1; i <= 2; i++) {
+      cur = step(cur, check, ctx).state;
+      const record = cur.recoveries!.at(-1)!;
+      expect(record.attemptsUsed).toBe(i);
+      expect(record.phase.status).toBe('planning');
+      const anchorNodeId = record.failures[0]!.nodeId;
+      const chat = step(
+        cur,
+        {
+          source: 'command',
+          command: {
+            type: 'assistant.chat',
+            planId: cur.id,
+            anchorNodeId,
+            text: '统一修复',
+            planningContext: {
+              kind: 'failure_repair',
+              recoveryId: record.id,
+              failedNodeId: anchorNodeId,
+              failedAttemptId: record.failures[0]!.attemptId,
+            },
+          },
+        },
+        ctx,
+      );
+      const proposal = step(
+        chat.state,
+        {
+          source: 'signal',
+          signal: {
+            type: 'planner.proposed',
+            anchorNodeId,
+            proposal: {
+              summary: '检查',
+              steps: [{ kind: 'propose_branch', title: '修复', nodeKind: 'run', goal: '测试' }],
+            },
+          },
+        },
+        ctx,
+      );
+      const tail = proposal.state.repairs![0]!.draftNodeIds[0]!;
+      cur = step(
+        proposal.state,
+        { source: 'signal', signal: { type: 'recovery.result', id: record.id, result: 'granted' } },
+        ctx,
+      ).state;
+      cur = step(
+        cur,
+        {
+          source: 'signal',
+          signal: { type: 'node.execution_failed', planNodeId: tail, message: '冒烟失败' },
+        },
+        ctx,
+      ).state;
+    }
+    cur = step(cur, check, ctx).state;
+    const last = cur.recoveries!.at(-1)!;
+    expect(last).toMatchObject({ attemptsUsed: 2, phase: { status: 'paused', reason: 'limit_reached' } });
+    expect(step(cur, check, ctx).events).toHaveLength(0);
+    const reset = step(
+      cur,
+      {
+        source: 'command',
+        command: { type: 'plan.recovery_reset', planId: cur.id, recoveryId: last.id, seenSeq: cur.lastSeq },
+      },
+      ctx,
+    );
+    expect(step(reset.state, check, ctx).state.recoveries?.at(-1)?.attemptsUsed).toBe(1);
+  });
   it('[PLAN-P11] previews a junction, rejects a stale view and persists a draft across replay', () => {
     const ctx = makeCtx();
     const s = createBasePlan(ctx);

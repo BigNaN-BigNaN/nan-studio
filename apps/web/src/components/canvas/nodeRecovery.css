@@ -72,3 +72,69 @@
 .redraft-dialog::backdrop {
   background: color-mix(in srgb, var(--bg) 45%, transparent);
 }
+
+.recovery-settings {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.recovery-settings label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+  align-items: center;
+  gap: 5px;
+}
+.recovery-settings select {
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+}
+@media (max-width: 600px) {
+  .recovery-settings label {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.recovery-detail,
+.recovery-drawer {
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 36vh;
+  flex-shrink: 0;
+}
+.recovery-drawer .recovery-detail {
+  max-height: none;
+  overflow: visible;
+}
+.recovery-drawer {
+  display: grid;
+  gap: 8px;
+}
+.recovery-drawer:not(:empty) {
+  padding: 10px;
+}
+.recovery-drawer:empty {
+  display: none;
+}
+.recovery-detail summary {
+  cursor: pointer;
+}
+.recovery-lock-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 10px;
+  align-items: end;
+}
+.recovery-lock-form label:not(.row) {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.recovery-lock-form input {
+  min-width: 0;
+}
+.recovery-lock-form button {
+  min-height: 40px;
+}

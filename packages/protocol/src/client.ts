@@ -229,6 +229,9 @@ export function routeCommand(
     case 'plan.edge_remove':
     case 'plan.subgraph_redraft':
     case 'plan.node_retry':
+    case 'plan.recovery_cancel':
+    case 'plan.recovery_reset':
+    case 'plan.recovery_dismiss':
     case 'plan.repair_confirm':
     case 'plan.branch_confirm':
     case 'plan.branch_remove':

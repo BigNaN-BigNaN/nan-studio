@@ -37,6 +37,7 @@ import type {
 } from './state.js';
 
 export type PlanEvent =
+  | { readonly type: 'plan.recovery_changed'; readonly payload: import('./state.js').PlanRecovery }
   | {
       readonly type: 'plan.repair_dismissed';
       readonly payload: { readonly repairId: import('./state.js').RepairId };

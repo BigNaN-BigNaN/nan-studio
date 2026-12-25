@@ -242,6 +242,8 @@ export function canvasSummary(
     plan: {
       id,
       status,
+      recoveries: plan.recoveries ?? [],
+      repairs: plan.repairs ?? [],
       title: plan.brief.title,
       scope: owner,
       canvasIsolation,

@@ -574,6 +574,10 @@ export class ConfigManager {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         return err(makeError('CONFIG_INVALID', '设置文件必须是对象'));
       const data = raw as Record<string, unknown>;
+      if (Array.isArray(data['globalResourceLocks']) && data['recoveryLockInitialized'] !== true) {
+        data['recoveryLockInitialized'] = true;
+        content = JSON.stringify(data, null, 2);
+      }
       const engines = data['engines'];
       if (engines !== undefined && (!engines || typeof engines !== 'object' || Array.isArray(engines)))
         return err(makeError('CONFIG_INVALID', '引擎设置必须是对象'));

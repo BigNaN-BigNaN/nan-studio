@@ -9,11 +9,13 @@ import type {
 } from '@nan-studio/protocol';
 import {
   asPlanId,
+  DEFAULT_RECOVERY_POLICY,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   isWorkspaceResourceLocksEnabled,
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { RecoverySettings } from './RecoverySettings.js';
 
 export interface CreatePlanModalProps {
   readonly open: boolean;
@@ -59,6 +61,7 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
     setSelectedWorkTypeId(wtId);
     setSettings({
       ...base,
+      ...(ws && ws.isolation !== 'worktree' ? { isolation: 'direct' as const } : {}),
       manualDrag: ws?.canvas?.manualDrag ?? base.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? base.topologyEditAssist ?? 'off',
     });
@@ -77,6 +80,8 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
     const ws = workspaces.find((w) => w.id === workspaceId);
     setSettings({
       ...wt.defaultSettings,
+      isolation: ws && ws.isolation !== 'worktree' ? 'direct' : wt.defaultSettings.isolation,
+      recovery: settings.recovery ?? DEFAULT_RECOVERY_POLICY,
       manualDrag: ws?.canvas?.manualDrag ?? wt.defaultSettings.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? wt.defaultSettings.topologyEditAssist ?? 'off',
     });
@@ -89,6 +94,11 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
     if (ws) {
       setSettings((prev) => ({
         ...prev,
+        isolation:
+          ws.isolation === 'worktree'
+            ? (workTypes.find((t) => t.id === selectedWorkTypeId)?.defaultSettings.isolation ??
+              DEFAULT_WORK_EXECUTION_SETTINGS.isolation)
+            : 'direct',
         manualDrag: ws.canvas?.manualDrag ?? false,
         topologyEditAssist: ws.canvas?.topologyEditAssist ?? 'off',
       }));
@@ -272,6 +282,10 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
               </div>
             );
           })()}
+          <RecoverySettings
+            policy={settings.recovery}
+            onChange={(recovery) => setSettings((prev) => ({ ...prev, recovery }))}
+          />
           <div className="settings-form-grid">
             <label className="col" style={{ gap: 3 }}>
               <span className="muted">门禁策略</span>
@@ -281,9 +295,9 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                   setSettings((prev) => ({ ...prev, gatePolicy: e.target.value as GatePolicy }))
                 }
               >
-                <option value="required">required（强制 Gate）</option>
-                <option value="optional">optional（可选 Gate）</option>
-                <option value="none">none（免 Gate）</option>
+                <option value="required">必须通过</option>
+                <option value="optional">可选</option>
+                <option value="none">无需检查</option>
               </select>
             </label>
             <label className="col" style={{ gap: 3 }}>
@@ -294,9 +308,9 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                   setSettings((prev) => ({ ...prev, branchAssist: e.target.value as AssistMode }))
                 }
               >
-                <option value="propose">propose（草稿预览建议）</option>
-                <option value="auto">auto（自动拉起）</option>
-                <option value="off">off（关闭）</option>
+                <option value="propose">草稿预览建议</option>
+                <option value="auto">自动拉起</option>
+                <option value="off">关闭</option>
               </select>
             </label>
             <label className="col" style={{ gap: 3 }}>
@@ -307,9 +321,9 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                   setSettings((prev) => ({ ...prev, joinAssist: e.target.value as AssistMode }))
                 }
               >
-                <option value="propose">propose（草稿预览建议）</option>
-                <option value="auto">auto（自动挂载）</option>
-                <option value="off">off（关闭）</option>
+                <option value="propose">草稿预览建议</option>
+                <option value="auto">自动挂载</option>
+                <option value="off">关闭</option>
               </select>
             </label>
             <label className="col" style={{ gap: 3 }}>
@@ -323,9 +337,9 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                   }))
                 }
               >
-                <option value="off">off（仅人工删改）</option>
-                <option value="propose">propose（画布提议）</option>
-                <option value="auto">auto（自动改草稿）</option>
+                <option value="off">仅人工删改</option>
+                <option value="propose">在画布上提议</option>
+                <option value="auto">自动改草稿</option>
               </select>
             </label>
             <label className="row" style={{ gap: 6, cursor: 'pointer', alignSelf: 'end', paddingBottom: 6 }}>
@@ -334,7 +348,7 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
                 checked={Boolean(settings.manualDrag)}
                 onChange={(e) => setSettings((prev) => ({ ...prev, manualDrag: e.target.checked }))}
               />
-              <span>开启画布全手拉模式</span>
+              <span>开启画布手动拖拽模式</span>
             </label>
           </div>
           <label className="col" style={{ gap: 3 }}>

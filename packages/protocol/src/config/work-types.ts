@@ -32,7 +32,30 @@ export type KnownFacetKey =
 
 export type FacetKey = KnownFacetKey | (string & {});
 
+export interface RecoveryPolicy {
+  readonly mode: 'manual' | 'assisted' | 'automatic';
+  readonly scope: 'node' | 'join_first';
+  readonly maxAttempts: number;
+}
+export const DEFAULT_RECOVERY_POLICY: RecoveryPolicy = {
+  mode: 'manual',
+  scope: 'join_first',
+  maxAttempts: 3,
+};
+export function isRecoveryPolicy(value: unknown): value is RecoveryPolicy {
+  if (!value || typeof value !== 'object') return false;
+  const { mode, scope, maxAttempts } = value as Partial<RecoveryPolicy>;
+  return (
+    (mode === 'manual' || mode === 'assisted' || mode === 'automatic') &&
+    (scope === 'node' || scope === 'join_first') &&
+    typeof maxAttempts === 'number' &&
+    Number.isInteger(maxAttempts) &&
+    maxAttempts >= 1 &&
+    maxAttempts <= 10
+  );
+}
 export interface WorkExecutionSettings {
+  readonly recovery?: RecoveryPolicy;
   readonly isolation: CanvasIsolation;
   readonly lockPolicy: LockPolicy;
   readonly requiredLocks: readonly string[];
@@ -48,6 +71,7 @@ export interface WorkExecutionSettings {
 }
 
 export const DEFAULT_WORK_EXECUTION_SETTINGS: WorkExecutionSettings = {
+  recovery: DEFAULT_RECOVERY_POLICY,
   isolation: 'parallel',
   lockPolicy: 'advisory',
   requiredLocks: [],

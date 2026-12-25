@@ -9,9 +9,14 @@ import type {
   WorkExecutionSettings,
   WorkTypeConfig,
 } from '@nan-studio/protocol';
-import { DEFAULT_WORK_EXECUTION_SETTINGS, isWorkspaceResourceLocksEnabled } from '@nan-studio/protocol';
+import {
+  DEFAULT_RECOVERY_POLICY,
+  DEFAULT_WORK_EXECUTION_SETTINGS,
+  isWorkspaceResourceLocksEnabled,
+} from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { RecoverySettings } from './RecoverySettings.js';
 
 export interface WorkSettingsAndPromptPanelProps {
   readonly activePlan: PlanState;
@@ -115,7 +120,11 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
     setWorkTypeId(nextId);
     const found = workTypes.find((w) => w.id === nextId);
     if (found) {
-      setDraftSettings(found.defaultSettings);
+      setDraftSettings((prev) => ({
+        ...found.defaultSettings,
+        isolation: prev.isolation,
+        recovery: prev.recovery ?? DEFAULT_RECOVERY_POLICY,
+      }));
       setLocksInput(found.defaultSettings.requiredLocks.join(', '));
     }
   };
@@ -143,6 +152,7 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
     });
   };
 
+  const typeChanged = workTypeId !== (activePlan.workTypeId || 'code-feature');
   const handleSaveSettings = async (confirmDiscard = false) => {
     setSaving(true);
     setSaveError(null);
@@ -241,7 +251,7 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
           >
             {workTypes.map((wt) => (
               <option key={wt.id} value={wt.id}>
-                {wt.name} ({wt.id}) [{wt.layer}]
+                {wt.name}（{wt.layer === 'global' ? '全局' : wt.layer === 'workspace' ? '工作区' : '内置'}）
               </option>
             ))}
           </select>
@@ -310,6 +320,13 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
           );
         })()}
 
+        {typeChanged && <span className="muted">请先保存工作类型，再调整恢复策略。</span>}
+        <fieldset disabled={typeChanged || saving} style={{ border: 0, minWidth: 0, margin: 0, padding: 0 }}>
+          <RecoverySettings
+            policy={draftSettings.recovery}
+            onChange={(recovery) => setDraftSettings((prev) => ({ ...prev, recovery }))}
+          />
+        </fieldset>
         <div className="settings-form-grid">
           <label className="col" style={{ gap: 3 }}>
             <span className="muted">门禁策略</span>
@@ -323,9 +340,9 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
                 }))
               }
             >
-              <option value="required">required</option>
-              <option value="optional">optional</option>
-              <option value="none">none</option>
+              <option value="required">必须通过</option>
+              <option value="optional">可选</option>
+              <option value="none">无需检查</option>
             </select>
           </label>
 
@@ -341,9 +358,9 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
                 }))
               }
             >
-              <option value="merge_local">merge_local</option>
-              <option value="push_branch">push_branch</option>
-              <option value="keep_branch">keep_branch</option>
+              <option value="merge_local">本地合并</option>
+              <option value="push_branch">推送分支</option>
+              <option value="keep_branch">保留分支</option>
             </select>
           </label>
 
@@ -358,9 +375,9 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
                 }))
               }
             >
-              <option value="propose">propose</option>
-              <option value="auto">auto</option>
-              <option value="off">off</option>
+              <option value="propose">生成提议</option>
+              <option value="auto">自动执行</option>
+              <option value="off">关闭</option>
             </select>
           </label>
 
@@ -375,9 +392,9 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
                 }))
               }
             >
-              <option value="propose">propose</option>
-              <option value="auto">auto</option>
-              <option value="off">off</option>
+              <option value="propose">生成提议</option>
+              <option value="auto">自动执行</option>
+              <option value="off">关闭</option>
             </select>
           </label>
 
@@ -393,9 +410,9 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
                 }))
               }
             >
-              <option value="off">off（关闭）</option>
-              <option value="propose">propose（画布提议）</option>
-              <option value="auto">auto（自动改草稿）</option>
+              <option value="off">关闭</option>
+              <option value="propose">在画布上提议</option>
+              <option value="auto">自动改草稿</option>
             </select>
           </label>
         </div>
@@ -416,7 +433,7 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
             checked={Boolean(draftSettings.manualDrag)}
             onChange={(e) => setDraftSettings((prev) => ({ ...prev, manualDrag: e.target.checked }))}
           />
-          <span>启用画布全手拉模式（manualDrag）</span>
+          <span>启用画布手动拖拽模式</span>
         </label>
 
         <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
@@ -425,7 +442,7 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
             checked={draftSettings.autoConfirmDrafts}
             onChange={(e) => setDraftSettings((prev) => ({ ...prev, autoConfirmDrafts: e.target.checked }))}
           />
-          <span>人工创建分支时默认跳过草稿确认（autoConfirmDrafts）</span>
+          <span>人工创建分支时默认跳过草稿确认</span>
         </label>
 
         <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
@@ -436,13 +453,13 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
               setDraftSettings((prev) => ({ ...prev, autoMergeToParentBranch: e.target.checked }))
             }
           />
-          <span>子分支完成后自动排队合入规划图分支（autoMergeToParentBranch）</span>
+          <span>子分支完成后自动排队合入规划图分支</span>
         </label>
 
         {/* Extensible Custom Facets */}
         <div className="col" style={{ gap: 6, paddingTop: 4, borderTop: '1px solid var(--border)' }}>
           <span className="muted" style={{ fontSize: 11.5 }}>
-            扩展流程 Facet（用于自定义提示词 `when` 命中规则）
+            扩展流程条件（用于匹配自定义提示词）
           </span>
           {extraFacetEntries.length > 0 && (
             <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
@@ -464,7 +481,7 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
             <input
               style={{ flex: 1 }}
               data-testid="settings-extra-facet-key"
-              placeholder="facet 键名（如 deployMode）"
+              placeholder="条件名称（如部署方式）"
               value={extraKey}
               onChange={(e) => setExtraKey(e.target.value)}
             />

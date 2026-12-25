@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import type { AssistantPromptTreeConfig, PromptContributionNode } from '@nan-studio/protocol';
 import { appendContributionNode, findContributionNode, updateContributionNode } from '@nan-studio/protocol';
 
-export const BUILTIN_ASSISTANT_PROMPT_TREE_VERSION = 6;
+export const BUILTIN_ASSISTANT_PROMPT_TREE_VERSION = 7;
 
 export const DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE: readonly PromptContributionNode[] = [
   {
@@ -49,6 +49,13 @@ export const DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE: readonly PromptContribution
     title: '规划纠错',
     assetKey: 'orchestrator-plan-repair',
     when: { facets: { interactionMode: ['plan_root', 'plan_node'], branchAssist: ['propose', 'auto'] } },
+  },
+  {
+    id: 'plan.auto-recovery',
+    kind: 'asset',
+    title: '自动修复规划',
+    assetKey: 'orchestrator-auto-recovery',
+    when: { facets: { interactionMode: ['plan_node'], branchAssist: ['propose', 'auto'] } },
   },
   {
     id: 'plan.flow-policy',
@@ -129,17 +136,20 @@ export function upgradeAssistantTree(
         visit(item.children, existing?.kind === 'group' ? item.id : null);
         continue;
       }
-      const introduced = [
-        'base.persona',
-        'plan.root-protocol',
-        'plan.node-focus',
-        'plan.flow-policy',
-        'slot.workspace-context',
-        'slot.roster',
-        'slot.plan-context',
-      ].includes(item.id)
-        ? 5
-        : 6;
+      const introduced =
+        item.id === 'plan.auto-recovery'
+          ? 7
+          : [
+                'base.persona',
+                'plan.root-protocol',
+                'plan.node-focus',
+                'plan.flow-policy',
+                'slot.workspace-context',
+                'slot.roster',
+                'slot.plan-context',
+              ].includes(item.id)
+            ? 5
+            : 6;
       const known = config.baseBuiltinIds?.includes(item.id) ?? introduced <= config.baseBuiltinVersion;
       if (existing || known) continue;
       nodes = appendContributionNode(nodes, parent, item);

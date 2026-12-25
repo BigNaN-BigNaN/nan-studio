@@ -8,7 +8,11 @@ import {
 } from '@nan-studio/protocol';
 import { useEffect, useState } from 'react';
 import { ISOLATION_LABELS } from '../../studio/workspaceLabels.js';
-import { ResourceLockMonitor, workspaceLockBuckets } from '../locks/ResourceLockStatus.js';
+import {
+  ResourceLockMonitor,
+  ResourceLockStatus,
+  workspaceLockBuckets,
+} from '../locks/ResourceLockStatus.js';
 
 export type EngineeringStatusTab = 'worktrees' | 'locks';
 
@@ -81,7 +85,11 @@ export function EngineeringStatusModal({
   const worktreeEnabled = workspace?.isolation === 'worktree';
   const locksEnabled = isWorkspaceResourceLocksEnabled(workspace);
   const relevantBuckets = workspaceLockBuckets(locks, workspace);
-  const activeLockCount = relevantBuckets.filter((b) => b.holders.length > 0 || b.waiters.length > 0).length;
+  const globalRepair = Object.values(locks?.buckets ?? {}).find(
+    (b) => b.resource?.scope === 'global' && b.resource.id === 'auto-recovery',
+  );
+  const occupied = relevantBuckets.filter((b) => b.holders.length > 0 || b.waiters.length > 0).length;
+  const activeLockCount = occupied + (locks?.landingQueues?.length ?? 0);
 
   const handleGotoSettings = () => {
     if (workspace) {
@@ -150,7 +158,7 @@ export function EngineeringStatusModal({
             className={`nan-seg-btn ${tab === 'locks' ? 'active' : ''}`}
             onClick={() => setTab('locks')}
           >
-            工作区资源锁状态（{activeLockCount}）
+            资源锁与合回队列（{activeLockCount}）
           </button>
         </div>
 
@@ -232,7 +240,27 @@ export function EngineeringStatusModal({
           </div>
         ) : (
           <div className="col" style={{ gap: 8 }} data-testid="engineering-panel-locks">
-            {!locksEnabled && activeLockCount === 0 ? (
+            {locks?.landingQueues?.map((queue) => (
+              <section
+                key={`${queue.repository}#${queue.targetBranch}`}
+                className="col"
+                style={{ gap: 6, overflowWrap: 'anywhere' }}
+              >
+                <strong>系统合回队列 · {queue.targetBranch}（固定容量 1）</strong>
+                <span className="muted">{queue.repository}</span>
+                {queue.members.map((m) => (
+                  <span key={m.leaseId}>
+                    {m.status === 'running' ? '正在合回' : `排队第 ${m.position} 位`} ·{' '}
+                    {m.planNodeId && activePlan.id === m.planId
+                      ? (activePlan.nodes.find((n) => n.id === m.planNodeId)?.title ?? m.leaseId)
+                      : m.leaseId}
+                  </span>
+                ))}
+              </section>
+            ))}
+            {!workspace && globalRepair ? (
+              <ResourceLockStatus bucket={globalRepair} />
+            ) : !locksEnabled && relevantBuckets.length === 0 ? (
               <div className="empty-state-box">
                 <strong>当前工作区未启用资源锁调度</strong>
                 <p className="muted" style={{ margin: '6px 0 10px' }}>

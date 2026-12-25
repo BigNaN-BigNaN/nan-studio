@@ -50,6 +50,7 @@ import {
   evolvePlan,
   initialPlanState,
   isPlanNodeSourceRefsValid,
+  isRecoveryPolicy,
   isUpstreamPlanNodeReady,
   isValidJoinDependencyNode,
   makeAssistantNodeRunId,
@@ -58,7 +59,9 @@ import {
   normalizeTaskTags,
   normalizeTaskTitle,
   ok,
+  type PlanRecovery,
   previewPlanRedraft as projectRedraft,
+  type RecoveryId,
   type RepairId,
   type RepairProposal,
 } from '@nan-studio/protocol';
@@ -70,7 +73,15 @@ import {
 } from './material-drafts.js';
 import { validatePlanProposalIntegrity } from './proposal-validation.js';
 
+import { failedSource, recoveryUpdates, validSources } from './recovery.js';
 export type PlanSignal =
+  | { readonly type: 'recovery.check' }
+  | {
+      readonly type: 'recovery.result';
+      readonly id: RecoveryId;
+      readonly result: 'granted' | 'failed' | 'interrupted';
+      readonly message?: string;
+    }
   | {
       readonly type: 'work.linked_status';
       readonly planNodeId: PlanNodeId;
@@ -504,6 +515,8 @@ function mergeWorkExecutionSettings(
     overrides?.topologyEditAssist ?? patch?.topologyEditAssist ?? base.topologyEditAssist ?? 'off';
   const manualDrag = overrides?.manualDrag ?? patch?.manualDrag ?? base.manualDrag ?? false;
   return {
+    recovery:
+      overrides?.recovery ?? patch?.recovery ?? base.recovery ?? DEFAULT_WORK_EXECUTION_SETTINGS.recovery!,
     isolation: overrides?.isolation ?? patch?.isolation ?? base.isolation,
     lockPolicy: overrides?.lockPolicy ?? patch?.lockPolicy ?? base.lockPolicy,
     requiredLocks: overrides?.requiredLocks ?? patch?.requiredLocks ?? base.requiredLocks,
@@ -531,6 +544,7 @@ function collectChangedSettingsKeys(
 ): readonly string[] {
   const changed: string[] = [];
   if (nextWorkTypeId !== undefined && nextWorkTypeId !== prevWorkTypeId) changed.push('workTypeId');
+  if (JSON.stringify(prev.recovery) !== JSON.stringify(next.recovery)) changed.push('recovery');
   if (prev.isolation !== next.isolation) changed.push('isolation');
   if (prev.lockPolicy !== next.lockPolicy) changed.push('lockPolicy');
   if (JSON.stringify(prev.requiredLocks) !== JSON.stringify(next.requiredLocks)) {
@@ -947,12 +961,21 @@ function isBlockedByUnfedWait(state: PlanState, nodeId: PlanNodeId): boolean {
 }
 
 function areUpstreamParentsReady(state: PlanState, nodeId: PlanNodeId): boolean {
+  const repairId = state.nodes.find((n) => n.id === nodeId)?.repairId;
+  if (
+    repairId &&
+    state.recoveries?.some(
+      (r) => r.confirmedRepairId === repairId && ['cancelled', 'paused'].includes(r.phase.status),
+    )
+  )
+    return false;
   const incoming = state.edges.filter((e) => e.to === nodeId && e.kind !== 'join' && e.kind !== 'input');
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
     if (
       e.kind === 'repair' &&
-      parent?.status === 'failed' &&
+      parent &&
+      failedSource(parent) &&
       state.nodes.some((n) => n.id === nodeId && n.repairOf === parent.id)
     )
       continue;
@@ -989,7 +1012,7 @@ function areLandDependenciesReady(state: PlanState, landNode: Extract<PlanNode, 
   }
   for (const e of incoming) {
     const parent = state.nodes.find((n) => n.id === e.from);
-    if (e.kind === 'repair' && parent?.status === 'failed' && landNode.repairOf === parent.id) continue;
+    if (e.kind === 'repair' && parent && failedSource(parent) && landNode.repairOf === parent.id) continue;
     if (!parent) continue;
     if (parent.kind === 'root') {
       if (!checkAllNonDescendantWorks()) return false;
@@ -1374,6 +1397,67 @@ export const planDecider: Decider<
     if (input.source === 'command') {
       const cmd = input.command;
 
+      if (
+        (cmd.type === 'plan.create' || cmd.type === 'plan.set_settings') &&
+        cmd.settings?.recovery !== undefined &&
+        !isRecoveryPolicy(cmd.settings.recovery)
+      )
+        return err(makeError('RECOVERY_POLICY_INVALID', '恢复策略、范围或次数无效'));
+      const changed = (record: PlanRecovery) =>
+        makeEnv(state.id, state.lastSeq + 1, { type: 'plan.recovery_changed', payload: record }, ctx);
+      if (
+        cmd.type === 'plan.recovery_reset' ||
+        cmd.type === 'plan.recovery_cancel' ||
+        cmd.type === 'plan.recovery_dismiss'
+      ) {
+        const rec = state.recoveries?.find((r) => r.id === cmd.recoveryId);
+        if (
+          !rec ||
+          cmd.seenSeq !== state.lastSeq ||
+          rec.phase.status === 'succeeded' ||
+          rec.phase.status === 'superseded'
+        )
+          return err(makeError('INVALID_STATE_TRANSITION', '恢复记录已变化'));
+        if (cmd.type === 'plan.recovery_dismiss' && rec.phase.status === 'running')
+          return err(makeError('INVALID_STATE_TRANSITION', '执行期间请使用取消修复'));
+        if (cmd.type === 'plan.recovery_reset') {
+          if (rec.phase.status !== 'paused' && rec.phase.status !== 'cancelled')
+            return err(makeError('RECOVERY_ALREADY_ACTIVE', '请先停止当前修复'));
+          if (!validSources(state, rec, failedAttempt))
+            return err(makeError('RECOVERY_SOURCE_STALE', '失败来源已改变，请重试当前失败节点'));
+          const pending = state.repairs?.find((d) => d.recoveryId === rec.id);
+          const reset = changed({ ...rec, attemptsUsed: 0, phase: { status: 'waiting_upstreams' } });
+          if (!pending) return ok([reset]);
+          return ok([
+            reset,
+            makeEnv(
+              state.id,
+              reset.seq + 1,
+              { type: 'plan.repair_dismissed', payload: { repairId: pending.id } },
+              ctx,
+            ),
+          ]);
+        }
+
+        const event = changed({
+          ...rec,
+          phase:
+            cmd.type === 'plan.recovery_cancel'
+              ? { status: 'cancelled' }
+              : { status: 'paused', reason: 'dismissed' },
+        });
+        if ('repairId' in rec.phase && rec.phase.status !== 'running')
+          return ok([
+            event,
+            makeEnv(
+              state.id,
+              event.seq + 1,
+              { type: 'plan.repair_dismissed', payload: { repairId: rec.phase.repairId } },
+              ctx,
+            ),
+          ]);
+        return ok([event]);
+      }
       if (cmd.type === 'plan.create') {
         if (state.lastSeq > 0) {
           return err(makeError('INVALID_STATE_TRANSITION', `Plan "${state.id}" already exists`));
@@ -1521,11 +1605,19 @@ export const planDecider: Decider<
           ]);
         }
         case 'plan.node_retry': {
+          if (
+            state.recoveries?.some(
+              (r) =>
+                ['running', 'waiting_lock'].includes(r.phase.status) &&
+                r.failures.some((f) => f.nodeId === cmd.planNodeId),
+            )
+          )
+            return err(makeError('RECOVERY_ALREADY_ACTIVE', '请先取消当前修复'));
           const n = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (
             cmd.seenSeq !== state.lastSeq ||
             !n ||
-            n.status !== 'failed' ||
+            !failedSource(n) ||
             n.kind === 'root' ||
             state.nodes.some((x) => x.repairOf === n.id && !x.draft)
           )
@@ -1545,13 +1637,30 @@ export const planDecider: Decider<
         }
         case 'plan.repair_confirm': {
           const proposal = state.repairs?.find((r) => r.id === cmd.repairId);
+          const rec = state.recoveries?.find((r) => r.id === proposal?.recoveryId);
+          const sources =
+            proposal?.failures?.map((f) => f.nodeId) ?? (proposal ? [proposal.failedNodeId] : []);
           const n = state.nodes.find((x) => x.id === proposal?.failedNodeId);
           if (
             !proposal ||
             cmd.seenSeq !== state.lastSeq ||
             !n ||
-            n.status !== 'failed' ||
+            !failedSource(n) ||
+            (proposal.recoveryId && (!rec || !validSources(state, rec, failedAttempt))) ||
             failedAttempt(state, n).attemptId !== proposal.failedAttemptId ||
+            (rec &&
+              'nodeIds' in rec.phase &&
+              (proposal.draftNodeIds.some(
+                (id) => !('nodeIds' in rec.phase) || !rec.phase.nodeIds.includes(id),
+              ) ||
+                proposal.draftNodeIds.some(
+                  (id, index) =>
+                    state.edges.filter((e) => e.to === id).length !== 1 ||
+                    !state.edges.some(
+                      (e) =>
+                        e.to === id && e.from === (proposal.draftNodeIds[index - 1] ?? proposal.failedNodeId),
+                    ),
+                ))) ||
             !proposal.draftNodeIds.every(
               (id) =>
                 state.nodes.some((x) => x.id === id && x.draft && x.repairId === proposal.id) &&
@@ -1563,7 +1672,7 @@ export const planDecider: Decider<
             ) ||
             state.edges.some(
               (e) =>
-                e.from === n.id &&
+                sources.includes(e.from) &&
                 e.kind !== 'input' &&
                 e.kind !== 'repair' &&
                 isUnexecuted(state, e.to) &&
@@ -1572,13 +1681,25 @@ export const planDecider: Decider<
             proposal.reconnect.some(
               (link) =>
                 !state.edges.some(
-                  (e) => e.id === link.originalEdgeId && e.from === n.id && e.to === link.downstreamNodeId,
+                  (e) =>
+                    e.id === link.originalEdgeId &&
+                    sources.includes(e.from) &&
+                    e.to === link.downstreamNodeId,
                 ) ||
                 !isUnexecuted(state, link.downstreamNodeId) ||
                 isAncestor(state, link.repairTailNodeId, link.downstreamNodeId),
             )
           )
-            return err(makeError('INVALID_STATE_TRANSITION', '失败记录或下游依赖已变化，请重新规划'));
+            return err(
+              makeError(
+                rec ? 'RECOVERY_SOURCE_STALE' : 'INVALID_STATE_TRANSITION',
+                '失败记录或下游依赖已变化，请重新规划',
+              ),
+            );
+          if (rec && rec.phase.status === 'awaiting_confirmation')
+            return ok([changed({ ...rec, phase: { ...rec.phase, status: 'waiting_lock' } })]);
+          if (rec && rec.phase.status !== 'running')
+            return err(makeError('RECOVERY_ALREADY_ACTIVE', '修复尚未取得执行权'));
           const ev = makeEnv(
             state.id,
             state.lastSeq + 1,
@@ -2636,6 +2757,19 @@ export const planDecider: Decider<
         }
 
         case 'assistant.chat': {
+          if (cmd.planningContext?.kind === 'failure_repair' && cmd.planningContext.recoveryId) {
+            const recovery = state.recoveries?.find(
+              (r) =>
+                r.id ===
+                (cmd.planningContext?.kind === 'failure_repair' ? cmd.planningContext.recoveryId : undefined),
+            );
+            if (
+              recovery?.phase.status !== 'planning' ||
+              recovery.failures[0]?.nodeId !== cmd.anchorNodeId ||
+              !validSources(state, recovery, failedAttempt)
+            )
+              return err(makeError('INVALID_STATE_TRANSITION', '本次修复已停止或失败记录已变化'));
+          }
           const anchorNode = cmd.anchorNodeId
             ? state.nodes.find((n) => n.id === cmd.anchorNodeId)
             : undefined;
@@ -2868,7 +3002,70 @@ export const planDecider: Decider<
     const sig = input.signal;
     if (!state.lastSeq) return ok([]);
     if ('planNodeId' in sig && state.nodes.some((n) => n.id === sig.planNodeId && n.draft)) return ok([]);
+    const changed = (r: PlanRecovery, seq = state.lastSeq + 1) =>
+      makeEnv(state.id, seq, { type: 'plan.recovery_changed', payload: r }, ctx);
     switch (sig.type) {
+      case 'recovery.check':
+        return ok(
+          recoveryUpdates(state, failedAttempt, () => ctx.newId('event') as unknown as RecoveryId, false).map(
+            (r, i) => changed(r, state.lastSeq + 1 + i),
+          ),
+        );
+      case 'recovery.result': {
+        const rec = state.recoveries?.find((r) => r.id === sig.id);
+        if (
+          !rec ||
+          !['planning', 'waiting_lock', 'running', 'awaiting_confirmation'].includes(rec.phase.status)
+        )
+          return ok([]);
+        if (sig.result === 'granted' && rec.phase.status !== 'waiting_lock') return ok([]);
+        if (
+          sig.result === 'granted' &&
+          rec.phase.status === 'waiting_lock' &&
+          state.settings.recovery?.mode !== 'manual' &&
+          validSources(state, rec, failedAttempt) &&
+          state.status === 'active'
+        ) {
+          const chain = [...(rec.chainNodeIds ?? [])];
+          const index = chain.indexOf(rec.failures[0]!.nodeId);
+          if (index >= 0) chain.splice(index, 1, ...rec.phase.nodeIds);
+          else chain.push(...rec.phase.nodeIds);
+          const start = changed({
+            ...rec,
+            confirmedRepairId: rec.phase.repairId,
+            phase: { ...rec.phase, status: 'running', nodeIds: chain },
+          });
+          const confirmed = planDecider.decide(
+            evolvePlan(state, start),
+            {
+              source: 'command',
+              command: {
+                type: 'plan.repair_confirm',
+                planId: state.id,
+                repairId: rec.phase.repairId,
+                seenSeq: start.seq,
+              },
+            },
+            ctx,
+          );
+          if (confirmed.ok) return ok([start, ...confirmed.value]);
+        }
+        return ok([
+          changed({
+            ...rec,
+            phase: {
+              status: 'paused',
+              reason:
+                sig.result === 'interrupted'
+                  ? 'interrupted'
+                  : sig.result === 'granted'
+                    ? 'source_unavailable'
+                    : 'planning_failed',
+              ...(sig.message ? { message: sig.message } : {}),
+            },
+          }),
+        ]);
+      }
       case 'node.execution_failed': {
         const n = state.nodes.find((x) => x.id === sig.planNodeId);
         if (!n || n.draft || n.status === 'completed') return ok([]);
@@ -3361,8 +3558,12 @@ export const planDecider: Decider<
           .find((e) => e.kind === 'note' && e.by === 'human' && e.anchorNodeId === sig.anchorNodeId);
         const repairContext = latestHumanNote?.kind === 'note' ? latestHumanNote.planningContext : undefined;
         const repairing =
-          anchorNode?.status === 'failed' &&
+          anchorNode &&
+          failedSource(anchorNode) &&
           (repairContext?.kind === 'failure_repair' || (!repairContext && anchorNode.kind !== 'planner'));
+        const recoveryId = repairContext?.kind === 'failure_repair' ? repairContext.recoveryId : undefined;
+        const activeRecovery = recoveryId ? state.recoveries?.find((r) => r.id === recoveryId) : undefined;
+
         const isPlannerAnchor = anchorNode?.kind === 'planner' && !repairing;
         const isAnchoredSubNode = Boolean(anchorNode && anchorNode.kind !== 'root');
         const anchorId = isAnchoredSubNode ? anchorNode!.id : undefined;
@@ -3392,6 +3593,13 @@ export const planDecider: Decider<
           ];
         };
 
+        if (
+          recoveryId &&
+          (!repairing ||
+            activeRecovery?.phase.status !== 'planning' ||
+            !validSources(state, activeRecovery, failedAttempt))
+        )
+          return ok(appendCompletedIfNeeded([]));
         const buildFailureEvents = (
           errorText: string,
           issues: readonly ProposalValidationIssue[],
@@ -3483,6 +3691,14 @@ export const planDecider: Decider<
         }
 
         if (
+          activeRecovery &&
+          sig.proposal.steps.some(
+            (step) =>
+              step.kind !== 'propose_branch' && step.kind !== 'reply' && step.kind !== 'request_human',
+          )
+        )
+          return ok(buildFailureEvents('自动修复仅允许任务草稿，合回由系统按原授权重新排队', []));
+        if (
           repairing &&
           sig.proposal.steps.some(
             (step) =>
@@ -3509,7 +3725,8 @@ export const planDecider: Decider<
         const rootNodeForCheck = state.nodes.find((n) => n.kind === 'root');
         if (
           repairContext?.kind === 'failure_repair' &&
-          (anchorNode?.status !== 'failed' ||
+          (!anchorNode ||
+            !failedSource(anchorNode) ||
             failedAttempt(state, anchorNode).attemptId !== repairContext.failedAttemptId)
         )
           return ok(buildFailureEvents('失败记录已变化，请重新规划', []));
@@ -4573,17 +4790,91 @@ export const planDecider: Decider<
             const tails = drafts.filter(
               (id) => !cur.edges.some((e) => e.from === id && drafts.includes(e.to)),
             );
-            const tail = tails[0];
+            let tail = tails[0];
             if (
               !tail ||
               tails.length !== 1 ||
               !cur.edges.some((e) => e.from === anchorNode.id && drafts.includes(e.to))
             )
               return ok(buildFailureEvents('修复草稿须从失败节点出发并汇合到一个末端', []));
+            const recovery = activeRecovery;
+            const sources = recovery?.failures.map((f) => f.nodeId) ?? [anchorNode.id];
+            if (
+              recovery &&
+              (!validSources(state, recovery, failedAttempt) ||
+                drafts.some((id) => {
+                  const draft = cur.nodes.find((n) => n.id === id);
+                  return (
+                    !draft ||
+                    !['work', 'run'].includes(draft.kind) ||
+                    (draft.workspaceId &&
+                      draft.workspaceId !== (anchorNode.workspaceId ?? state.defaultWorkspaceId))
+                  );
+                }))
+            )
+              return ok(buildFailureEvents('修复来源失效或需要新的合入授权', []));
+            const sourceByDraft: Record<PlanNodeId, PlanNodeId> = {};
+            if (recovery) {
+              const sites = new Map<string, PlanNodeId>();
+              for (const sourceId of sources) {
+                const source = state.nodes.find((n) => n.id === sourceId)!;
+                const site =
+                  source.failedLeaseId ??
+                  ('leaseId' in source ? source.leaseId : undefined) ??
+                  source.workspaceId ??
+                  state.defaultWorkspaceId ??
+                  'shared';
+                if (!sites.has(site)) sites.set(site, source.id);
+              }
+              const locations = [...sites.values()];
+              if (
+                locations.length > drafts.length ||
+                drafts.some(
+                  (id, i) =>
+                    cur.edges.filter((e) => e.to === id).length !== 1 ||
+                    !cur.edges.some((e) => e.to === id && e.from === (drafts[i - 1] ?? anchorNode.id)),
+                )
+              )
+                return ok(buildFailureEvents('须为每个独立现场提供串行修复任务，并指定统一验证现场', []));
+              for (const [index, id] of drafts.entries())
+                sourceByDraft[id] = locations[index] ?? anchorNode.id;
+              // Only the original, confirmed destinations may be replayed. They are never model output.
+              for (const id of sources) {
+                const original = state.nodes.find((n) => n.id === id);
+                if (original?.kind !== 'branch_merge') continue;
+                if (!original.targetBranch || !original.sourceLeaseIds?.length || original.requiresApproval)
+                  return ok(buildFailureEvents('合回授权或来源不完整，请人工确认', []));
+                const retryId = ctx.newId('plan_node');
+                const node: PlanNode = {
+                  id: retryId,
+                  title: `重新执行：${original.title}`,
+                  kind: 'branch_merge',
+                  draft: true,
+                  status: 'draft',
+                  targetBranch: original.targetBranch,
+                  sourceLeaseIds: original.sourceLeaseIds,
+                  mergedLeaseIds: original.mergedLeaseIds ?? [],
+                  landingStyle: original.landingStyle ?? 'squash',
+                  releaseAfter: original.releaseAfter ?? true,
+                  ...(original.workspaceId ? { workspaceId: original.workspaceId } : {}),
+                };
+                const added = makeEnv(
+                  state.id,
+                  seq++,
+                  { type: 'plan.branch_added', payload: buildAddedBranchPayload(node, tail, 'sys', true) },
+                  ctx,
+                );
+                events.push(added);
+                cur = evolvePlan(cur, added);
+                drafts.push(retryId);
+                sourceByDraft[retryId] = id;
+                tail = retryId;
+              }
+            }
             const reconnect = state.edges
               .filter(
                 (e) =>
-                  e.from === anchorNode.id &&
+                  sources.includes(e.from) &&
                   e.kind !== 'input' &&
                   e.kind !== 'repair' &&
                   isUnexecuted(state, e.to),
@@ -4591,6 +4882,14 @@ export const planDecider: Decider<
               .map((e) => ({ originalEdgeId: e.id, downstreamNodeId: e.to, repairTailNodeId: tail }));
             const proposal: RepairProposal = {
               id: ctx.newId('event') as unknown as RepairId,
+              ...(recovery
+                ? {
+                    recoveryId: recovery.id,
+                    failures: recovery.failures,
+                    successfulNodeIds: recovery.successfulNodeIds,
+                    sourceByDraft,
+                  }
+                : {}),
               failedNodeId: anchorNode.id,
               failedAttemptId: failedAttempt(state, anchorNode).attemptId,
               draftNodeIds: drafts,
@@ -4604,6 +4903,19 @@ export const planDecider: Decider<
             );
             events.push(proposed);
             cur = evolvePlan(cur, proposed);
+            if (recovery) {
+              const phase = {
+                status:
+                  state.settings.recovery?.mode === 'automatic' && recovery.policy.mode === 'automatic'
+                    ? ('waiting_lock' as const)
+                    : ('awaiting_confirmation' as const),
+                repairId: proposal.id,
+                nodeIds: drafts,
+              };
+              const update = changed({ ...recovery, phase }, seq++);
+              events.push(update);
+              cur = evolvePlan(cur, update);
+            }
           }
         }
         if (
@@ -4714,6 +5026,16 @@ export const planDecider: Decider<
         const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
         let cur = state;
         let seq = state.lastSeq + 1;
+        for (const record of recoveryUpdates(
+          state,
+          failedAttempt,
+          () => ctx.newId('event') as unknown as RecoveryId,
+          true,
+        )) {
+          const change = changed(record, seq++);
+          events.push(change);
+          cur = evolvePlan(cur, change);
+        }
         for (const n of state.nodes) {
           if (
             (n.kind === 'land' || n.kind === 'branch_merge') &&

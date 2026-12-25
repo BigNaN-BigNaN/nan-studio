@@ -3548,9 +3548,54 @@ samp {
   align-items: start;
 }
 
-@media (max-width: 1180px) {
+.assistant-settings {
+  container: assistant / inline-size;
+  min-width: 0;
+}
+
+@container assistant (max-width: 948px) {
   .assistant-blocks-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .assistant-blocks-grid > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+@container assistant (max-width: 640px) {
+  .row,
+  .assistant-tree-row {
+    flex-wrap: wrap;
+  }
+  .row > *,
+  .col,
+  select,
+  input,
+  textarea,
+  button {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .pill,
+  button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .assistant-tree-row .assistant-tree-select {
+    flex: 1 1 130px;
+    flex-wrap: nowrap;
+    min-height: 36px;
+  }
+  .assistant-tree-select .pill {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .assistant-tree-row > .row {
+    margin-left: auto;
+  }
+  .assistant-tree-row > .row button {
+    min-height: 36px;
+    min-width: 36px;
   }
 }
 

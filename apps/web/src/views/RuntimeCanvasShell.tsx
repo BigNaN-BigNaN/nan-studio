@@ -16,6 +16,7 @@ import type {
   PlanNodeExecutionMode,
   PlanNodeId,
   PlanNodeSourceRefs,
+  PlanRecovery,
   RunId,
   WorkId,
   WorkState,
@@ -75,11 +76,15 @@ import {
 import { NodeConversationModal } from '../components/canvas/NodeConversationModal.js';
 import {
   FailureActions,
+  hasFailure,
   isLanding,
   landingLabel,
   previewRepairEdges,
   RecoveryContext,
+  type RecoveryControl,
+  RecoveryStatus,
   RedraftDialog,
+  recoveryFor,
 } from '../components/canvas/NodeRecovery.js';
 import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
@@ -1175,7 +1180,7 @@ export function RuntimeCanvasShell() {
       if (!node) return;
       setSelectedPlanNodeId(node.id);
       closePanels();
-      if (node.status === 'failed' && node.kind !== 'branch_fork') {
+      if (hasFailure(node) && node.kind !== 'branch_fork') {
         setPlanModal(isLanding(node) ? 'land' : 'overview');
         return;
       }
@@ -1919,7 +1924,32 @@ export function RuntimeCanvasShell() {
     () => new Map(leases.flatMap((l) => (l.branchName ? [[l.id, l.branchName] as const] : []))),
     [leases],
   );
+
+  const drawerRecovery = plannerDrawerNodeId
+    ? recoveryFor(activePlan?.recoveries, plannerDrawerNodeId)
+    : undefined;
   const recovery = {
+    records: activePlan?.recoveries ?? [],
+    active: activePlan,
+    locks,
+    pending: repairBusy,
+    confirm: confirmDrafts,
+    control: async (record: PlanRecovery, type: RecoveryControl) => {
+      if (!activePlan || repairLock.current) return false;
+      repairLock.current = true;
+      setRepairBusy(true);
+      try {
+        return await runPlanCommand({
+          type,
+          planId: activePlan.id,
+          recoveryId: record.id,
+          seenSeq: activePlan.lastSeq,
+        });
+      } finally {
+        repairLock.current = false;
+        setRepairBusy(false);
+      }
+    },
     retry,
     plan: handleOpenNodeChat,
     details: (node: CanvasNode) => handleDoubleClickPlanNode(node.id),
@@ -1928,7 +1958,7 @@ export function RuntimeCanvasShell() {
     preview: confirmRange?.planId === activePlan?.id ? confirmRange : hoverRange,
   };
   function failureMenu(node: CanvasNode): ContextMenuItem[] {
-    if (node.status !== 'failed') return [];
+    if (!hasFailure(node)) return [];
     return [
       {
         kind: 'item',
@@ -4221,31 +4251,40 @@ export function RuntimeCanvasShell() {
                 }
                 onClose={() => setAssistant({ kind: 'closed' })}
               >
-                {activePlan.repairs
-                  ?.filter((p) => p.failedNodeId === plannerDrawerNodeId)
-                  .map((p) => (
-                    <div className="card-subtle col" key={p.id} style={{ overflowWrap: 'anywhere' }}>
-                      <strong>修复草稿 · {p.draftNodeIds.length} 个节点</strong>
-                      {p.draftNodeIds.map((id) => (
-                        <button key={id} type="button" onClick={() => handleDoubleClickPlanNode(id)}>
-                          {activePlan.nodes.find((n) => n.id === id)?.title}
+                <div className="recovery-drawer">
+                  <RecoveryContext.Provider value={recovery}>
+                    {drawerRecovery && <RecoveryStatus record={drawerRecovery} detail drawer />}
+                  </RecoveryContext.Provider>
+                  {activePlan.repairs
+                    ?.filter(
+                      (p) =>
+                        p.failedNodeId === plannerDrawerNodeId ||
+                        p.failures?.some((f) => f.nodeId === plannerDrawerNodeId),
+                    )
+                    .map((p) => (
+                      <div className="card-subtle col" key={p.id} style={{ overflowWrap: 'anywhere' }}>
+                        <strong>修复草稿 · {p.draftNodeIds.length} 个节点</strong>
+                        {p.draftNodeIds.map((id) => (
+                          <button key={id} type="button" onClick={() => handleDoubleClickPlanNode(id)}>
+                            编辑草稿 · {activePlan.nodes.find((n) => n.id === id)?.title}
+                          </button>
+                        ))}
+                        {p.reconnect.map((link) => (
+                          <span key={link.originalEdgeId}>
+                            {activePlan.nodes.find((n) => n.id === link.repairTailNodeId)?.title} → 接回{' '}
+                            {activePlan.nodes.find((n) => n.id === link.downstreamNodeId)?.title}
+                          </span>
+                        ))}
+                        <button
+                          type="button"
+                          disabled={repairBusy}
+                          onClick={() => void confirmDrafts(p.draftNodeIds)}
+                        >
+                          确认草稿并继续
                         </button>
-                      ))}
-                      {p.reconnect.map((link) => (
-                        <span key={link.originalEdgeId}>
-                          {activePlan.nodes.find((n) => n.id === link.repairTailNodeId)?.title} → 接回{' '}
-                          {activePlan.nodes.find((n) => n.id === link.downstreamNodeId)?.title}
-                        </span>
-                      ))}
-                      <button
-                        type="button"
-                        disabled={repairBusy}
-                        onClick={() => void confirmDrafts(p.draftNodeIds)}
-                      >
-                        确认草稿并继续
-                      </button>
-                    </div>
-                  ))}
+                      </div>
+                    ))}
+                </div>
                 <div className="planner-node-drawer-body">
                   {canvas.full && (
                     <AssistantChatPanel

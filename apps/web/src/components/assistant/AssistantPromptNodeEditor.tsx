@@ -264,7 +264,13 @@ export function AssistantPromptNodeEditor({
   };
 
   return (
-    <div className="card-subtle col" style={{ gap: 10 }} data-testid="assistant-node-editor">
+    <div
+      className="card-subtle col"
+      style={{ gap: 10 }}
+      id="assistant-node-editor"
+      tabIndex={-1}
+      data-testid="assistant-node-editor"
+    >
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
         <div className="row" style={{ gap: 6 }}>
           <span className="pill accent">{node.kind}</span>

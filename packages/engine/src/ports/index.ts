@@ -235,6 +235,7 @@ export interface LandingCommitContext {
 }
 
 export interface WorkspaceOps {
+  repositoryKeys?(id: WorkspaceId, paths: readonly string[]): Promise<readonly string[]>;
   probeTopology(workspaceId: WorkspaceId): Promise<Result<WorkspaceTopology, StudioError>>;
   listBranches?(workspaceId: WorkspaceId): Promise<Result<WorkspaceBranchesResult, StudioError>>;
   mount(opts: {

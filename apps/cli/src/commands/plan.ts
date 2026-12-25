@@ -5,7 +5,9 @@ import {
   asPlanNodeId,
   asRunId,
   asWorkspaceId,
+  DEFAULT_RECOVERY_POLICY,
   err,
+  isRecoveryPolicy,
   makeError,
 } from '@nan-studio/protocol';
 import { boolFlag, type ParsedArgs, strFlag } from '../args.js';
@@ -33,6 +35,58 @@ export async function runPlanCommand(
       if (!id)
         return emitResult('plan.show', err(makeError('INVALID_COMMAND_PAYLOAD', 'Missing planId')), json);
       return emitResult('plan.show', await client.getPlan(asPlanId(id)), json);
+    }
+    if (action === 'recovery') {
+      const id = args.positionals[2];
+      if (!id) return emitResult(action, err(makeError('INVALID_COMMAND_PAYLOAD', '请指定规划编号')), json);
+      const planId = asPlanId(id);
+      const result = await client.getPlan(planId);
+      if (!result.ok) return emitResult(action, result, json);
+      const plan = result.value;
+      const control = args.positionals[3];
+      const policy = plan.settings.recovery ?? DEFAULT_RECOVERY_POLICY;
+      if (!control)
+        return emitResult(action, { ok: true, value: { policy, recoveries: plan.recoveries ?? [] } }, json);
+      if (control === 'set') {
+        const recovery = {
+          mode: strFlag(args, 'mode') ?? policy.mode,
+          scope: strFlag(args, 'scope') ?? policy.scope,
+          maxAttempts: Number(strFlag(args, 'max') ?? policy.maxAttempts),
+        };
+        if (!isRecoveryPolicy(recovery))
+          return emitResult(
+            action,
+            err(makeError('INVALID_COMMAND_PAYLOAD', '恢复策略、范围或次数无效')),
+            json,
+          );
+        return emitResult(
+          action,
+          await client.dispatch({ type: 'plan.set_settings', planId, settings: { recovery } }),
+          json,
+        );
+      }
+      const record = plan.recoveries?.find((r) => r.id === args.positionals[4]);
+      if (!record || !['reset', 'cancel', 'dismiss'].includes(control))
+        return emitResult(
+          action,
+          err(makeError('INVALID_COMMAND_PAYLOAD', '请指定重置、取消或放弃操作及恢复编号')),
+          json,
+        );
+      return emitResult(
+        action,
+        await client.dispatch({
+          type:
+            control === 'reset'
+              ? 'plan.recovery_reset'
+              : control === 'cancel'
+                ? 'plan.recovery_cancel'
+                : 'plan.recovery_dismiss',
+          planId,
+          recoveryId: record.id,
+          seenSeq: plan.lastSeq,
+        }),
+        json,
+      );
     }
     if (action === 'create') {
       const title = strFlag(args, 'title') ?? args.positionals[2] ?? 'Untitled Plan';

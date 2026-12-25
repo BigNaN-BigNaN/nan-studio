@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asWorkspaceId, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
+import { getDefaultAssistantPromptTreeConfig, upgradeAssistantTree } from '../config/builtin-defaults.js';
 import { loadConfigSnapshot } from '../config/loader.js';
 import {
   assembleAssistantPrompt,
@@ -27,6 +28,25 @@ afterEach(() => {
 });
 
 describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Safe Expansion)', () => {
+  it('[WS-R06] supplies a default global recovery lock and honors override, disable and explicit deletion', () => {
+    const homeDir = makeTempHome();
+    const read = () =>
+      loadConfigSnapshot({ homeDir, channel: 'dev', generation: 1, nowMs: 1000 }).settings
+        .globalResourceLocks;
+    expect(read()).toMatchObject([{ id: 'auto-recovery', capacity: 1, enabled: true }]);
+    writeFileSync(
+      join(homeDir, 'config', 'settings.json'),
+      JSON.stringify({ schemaVersion: 1, globalResourceLocks: [{ id: 'existing', capacity: 2 }] }),
+    );
+    expect(read()?.map((r) => r.id)).toEqual(['existing', 'auto-recovery']);
+    for (const rules of [[{ id: 'auto-recovery', capacity: 2, enabled: false }], []]) {
+      writeFileSync(
+        join(homeDir, 'config', 'settings.json'),
+        JSON.stringify({ schemaVersion: 1, recoveryLockInitialized: true, globalResourceLocks: rules }),
+      );
+      expect(read()).toMatchObject(rules);
+    }
+  });
   it('[WS-A01] respects the planning policy asset, workspace overrides and disabled blocks', () => {
     const homeDir = makeTempHome();
     const ws = mkdtempSync(join(tmpdir(), 'nan-policy-'));
@@ -48,7 +68,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     );
     const snapshot = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'w' },
-      interactionMode: 'plan_root',
+      interactionMode: 'plan_node',
       workTypeId: 'code-feature',
       settings: { branchAssist: 'propose' },
     });
@@ -56,6 +76,34 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     const opts = { workTypeId: 'code-feature', snapshot, configSnapshot: load() };
     const initial = assembleAssistantPrompt(opts);
     expect(initial.systemPrompt).toContain('四引擎与界面联调');
+    expect(initial.systemPrompt).toContain('自动修复规划');
+    const global = join(homeDir, 'config', 'assets', 'prompts');
+    mkdirSync(global, { recursive: true });
+    const filename = 'orchestrator-auto-recovery.md';
+    const header = '---\nschemaVersion: 1\nname: 自动修复规划\nkind: prompt\n---\n';
+    writeFileSync(join(global, filename), `${header}全局修复正文`);
+    const assembled = () => assembleAssistantPrompt({ ...opts, configSnapshot: load() });
+    expect(assembled().systemPrompt).toContain('全局修复正文');
+    writeFileSync(join(dir, filename), `${header}项目修复正文`);
+    expect(assembled().systemPrompt).toContain('项目修复正文');
+    expect(assembled().systemPrompt).not.toContain('全局修复正文');
+    const tree = getDefaultAssistantPromptTreeConfig();
+    const old = {
+      ...tree,
+      baseBuiltinVersion: 6,
+      nodes: tree.nodes.filter((n) => n.id !== 'plan.auto-recovery'),
+    };
+    const upgraded = upgradeAssistantTree(old, new Map());
+    expect(upgraded.nodes.filter((n) => n.id === 'plan.auto-recovery')).toHaveLength(1);
+    const disabledRepair = assembleAssistantPrompt({
+      ...opts,
+      configSnapshot: load(),
+      treeOverride: upgraded.nodes.map((n) => (n.id === 'plan.auto-recovery' ? { ...n, enabled: false } : n)),
+    });
+    expect(disabledRepair.systemPrompt).not.toContain('项目修复正文');
+    rmSync(join(dir, filename));
+    rmSync(join(global, filename));
+    expect(assembled().systemPrompt).toContain('自动修复规划');
     expect(initial.trace.find((t) => t.id === 'plan.flow-policy')?.status).toBe('hit');
     writeFileSync(
       join(dir, 'orchestrator-plan-flow.md'),

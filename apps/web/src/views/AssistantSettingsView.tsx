@@ -164,6 +164,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
   );
 
   const builtinNodes = builtinTreeEntry?.config?.nodes ?? [];
+  const recoveryBlock = findContributionNode(draftNodes, 'plan.auto-recovery');
   const builtinNode = selectedNode && findContributionNode(builtinNodes, selectedNode.id);
   const missingBuiltins = useMemo(
     () => diffMissingBuiltinNodes(draftNodes, builtinNodes),
@@ -340,7 +341,9 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
               <span className="pill" style={{ fontSize: 10, padding: '1px 5px' }}>
                 {KIND_LABELS[node.kind]}
               </span>
-              <span className="assistant-tree-title">{node.title}</span>
+              <span className="assistant-tree-title" title={node.title}>
+                {node.title}
+              </span>
               {hasWhen && (
                 <span className="pill accent" style={{ fontSize: 10, padding: '1px 5px' }}>
                   条件
@@ -392,7 +395,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
     });
 
   return (
-    <div className="col" style={{ gap: 14 }} data-testid="assistant-settings-view">
+    <div className="assistant-settings col" style={{ gap: 14 }} data-testid="assistant-settings-view">
       {statusError && <div className="notice-banner red">{statusError}</div>}
 
       {/* Card 1: Assistant Basic Configuration */}
@@ -708,6 +711,17 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
           <div className="card-subtle col" style={{ gap: 8 }} data-testid="assistant-tree-panel">
             <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
               <strong>积木结构树</strong>
+              {recoveryBlock && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedNodeId(recoveryBlock.id);
+                    requestAnimationFrame(() => document.getElementById('assistant-node-editor')?.focus());
+                  }}
+                >
+                  自动修复规划 · {recoveryBlock.enabled === false ? '已停用' : '已启用'}
+                </button>
+              )}
               <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
                 <button type="button" style={{ fontSize: 11 }} onClick={() => handleAddNode(null, 'group')}>
                   +分组

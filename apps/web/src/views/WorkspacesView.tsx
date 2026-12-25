@@ -117,6 +117,7 @@ export function WorkspacesView() {
     if (!config) return;
     const nextSettings = {
       ...config.settings,
+      recoveryLockInitialized: true,
       globalResourceLocks: nextGlobalLocks,
     };
     const res = await client.putConfig(
@@ -1386,7 +1387,11 @@ export function WorkspacesView() {
                                                   defaultValue={rule.capacity ?? 1}
                                                   aria-label={`${rule.id} 申请上限`}
                                                   onBlur={(e) => {
-                                                    const nextCap = Math.max(1, Number(e.target.value) || 1);
+                                                    const nextCap = Math.min(
+                                                      64,
+                                                      Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                                                    );
+                                                    e.target.value = String(nextCap);
                                                     if (nextCap !== (rule.capacity ?? 1)) {
                                                       void handleUpsertLockRule(w.id, {
                                                         ...rule,
@@ -1501,52 +1506,141 @@ export function WorkspacesView() {
                 跨工作区共享上限与队列；调低上限保留已有占用，低于新上限后继续发放
               </span>
             </div>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <span className="muted">
+                全局修复锁跨规划生效，独立于工作区开关。系统合回队列始终按仓库和目标分支串行。
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void saveGlobalLocks(
+                    [
+                      ...globalLocks.filter((lock) => lock.id !== 'auto-recovery'),
+                      {
+                        id: 'auto-recovery',
+                        scope: 'global',
+                        label: '全局修复锁',
+                        enabled: true,
+                        capacity: 1,
+                      },
+                    ],
+                    '已恢复默认修复锁',
+                  )
+                }
+              >
+                恢复默认修复锁
+              </button>
+            </div>
             {globalLocks.length === 0 ? (
               <div className="muted" style={{ fontSize: 12 }}>
                 当前通道尚未定义全局资源锁。
               </div>
             ) : (
               <div className="col" style={{ gap: 6 }}>
-                {globalLocks.map((rule) => (
-                  <div
-                    key={rule.id}
-                    className="row"
-                    style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 12 }}
-                  >
-                    <div className="row" style={{ gap: 6 }}>
-                      <input
-                        type="checkbox"
-                        checked={rule.enabled !== false}
-                        onChange={(e) => void handleUpsertGlobalLock({ ...rule, enabled: e.target.checked })}
-                      />
-                      <span className="pill mono">{rule.id}</span>
-                      <span>{rule.label ?? rule.id}</span>
-                      <span className="pill mono">上限 {rule.capacity ?? 1}</span>
-                    </div>
-                    <div className="row" style={{ gap: 6 }}>
-                      <input
-                        type="number"
-                        min={1}
-                        max={64}
-                        style={{ width: 64 }}
-                        defaultValue={rule.capacity ?? 1}
-                        onBlur={(e) => {
-                          const nextCap = Math.max(1, Number(e.target.value) || 1);
-                          if (nextCap !== (rule.capacity ?? 1)) {
-                            void handleUpsertGlobalLock({ ...rule, capacity: nextCap });
+                {globalLocks.map((rule) =>
+                  rule.id === 'auto-recovery' ? (
+                    <form
+                      key={[rule.id, rule.capacity, rule.label, rule.description].join('/')}
+                      className="recovery-lock-form"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const fields = new FormData(event.currentTarget);
+                        void handleUpsertGlobalLock({
+                          ...rule,
+                          label: String(fields.get('label')).trim() || '全局修复锁',
+                          description: String(fields.get('description')).trim(),
+                          capacity: Number(fields.get('capacity')),
+                        });
+                      }}
+                    >
+                      <label className="row" style={{ gap: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled !== false}
+                          onChange={(event) =>
+                            void handleUpsertGlobalLock({ ...rule, enabled: event.target.checked })
                           }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="danger"
-                        onClick={() => void handleDeleteGlobalLock(rule.id)}
-                      >
-                        删除
-                      </button>
+                        />
+                        启用全局修复锁
+                      </label>
+                      <label>
+                        名称
+                        <input name="label" required defaultValue={rule.label ?? '全局修复锁'} />
+                      </label>
+                      <label>
+                        容量
+                        <input
+                          name="capacity"
+                          type="number"
+                          required
+                          min={1}
+                          max={64}
+                          defaultValue={rule.capacity ?? 1}
+                        />
+                      </label>
+                      <label>
+                        说明
+                        <input name="description" defaultValue={rule.description} />
+                      </label>
+                      <div className="row" style={{ gap: 8 }}>
+                        <button type="submit">保存修复锁</button>
+                        <button
+                          className="danger"
+                          type="button"
+                          onClick={() => void handleDeleteGlobalLock(rule.id)}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div
+                      key={rule.id}
+                      className="row"
+                      style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 12 }}
+                    >
+                      <div className="row" style={{ gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`启用${rule.label ?? rule.id}`}
+                          checked={rule.enabled !== false}
+                          onChange={(e) =>
+                            void handleUpsertGlobalLock({ ...rule, enabled: e.target.checked })
+                          }
+                        />
+                        <span className="pill mono">{rule.id}</span>
+                        <span>{rule.label ?? rule.id}</span>
+                        <span className="pill mono">上限 {rule.capacity ?? 1}</span>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        <input
+                          type="number"
+                          min={1}
+                          max={64}
+                          style={{ width: 64 }}
+                          defaultValue={rule.capacity ?? 1}
+                          onBlur={(e) => {
+                            const nextCap = Math.min(
+                              64,
+                              Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                            );
+                            e.target.value = String(nextCap);
+                            if (nextCap !== (rule.capacity ?? 1)) {
+                              void handleUpsertGlobalLock({ ...rule, capacity: nextCap });
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={() => void handleDeleteGlobalLock(rule.id)}
+                        >
+                          删除
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ),
+                )}
               </div>
             )}
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>

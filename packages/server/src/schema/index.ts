@@ -26,6 +26,7 @@ import {
   isCanvasDisplayKeyValid,
   isCanvasTurnEditedBodyValid,
   isPlanNodeSourceRefsValid,
+  isRecoveryPolicy,
   type PlanCanvasSidecarState,
   type PlanNodeSourceRefs,
   type WsClientFrame,
@@ -154,6 +155,9 @@ export const dispatchCommandSchema = z
       'plan.edge_remove',
       'plan.subgraph_redraft',
       'plan.node_retry',
+      'plan.recovery_reset',
+      'plan.recovery_cancel',
+      'plan.recovery_dismiss',
       'plan.repair_confirm',
       'plan.branch_confirm',
       'plan.branch_remove',
@@ -184,17 +188,35 @@ export const dispatchCommandSchema = z
   .passthrough()
   .superRefine((cmd, ctx) => {
     const rec = cmd as Record<string, unknown>;
+    if (cmd.type === 'plan.create' || cmd.type === 'plan.set_settings') {
+      const settings = rec['settings'];
+      if (
+        settings !== undefined &&
+        (!settings ||
+          typeof settings !== 'object' ||
+          Array.isArray(settings) ||
+          ('recovery' in settings && !isRecoveryPolicy(settings.recovery)))
+      )
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: '恢复策略、范围或次数无效' });
+    }
     if (
       rec['modelConfig'] !== undefined &&
       (cmd.type !== 'run.create' || !modelConfigSchema.safeParse(rec['modelConfig']).success)
     )
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: '模型配置无效或当前会话已冻结' });
     if (
+      cmd.type === 'plan.recovery_reset' ||
+      cmd.type === 'plan.recovery_cancel' ||
+      cmd.type === 'plan.recovery_dismiss' ||
       cmd.type === 'plan.subgraph_redraft' ||
       cmd.type === 'plan.node_retry' ||
       cmd.type === 'plan.repair_confirm'
     ) {
-      const id = cmd.type === 'plan.repair_confirm' ? cmd['repairId'] : cmd['planNodeId'];
+      const id = cmd.type.startsWith('plan.recovery_')
+        ? cmd['recoveryId']
+        : cmd.type === 'plan.repair_confirm'
+          ? cmd['repairId']
+          : cmd['planNodeId'];
       if (
         typeof cmd['seenSeq'] !== 'number' ||
         typeof id !== 'string' ||

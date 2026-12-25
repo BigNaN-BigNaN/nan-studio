@@ -599,7 +599,41 @@ export interface FailedAttempt {
   readonly leaseId?: LeaseId;
   readonly conflictFiles?: readonly string[];
 }
+export type RecoveryId = string & { readonly __recovery: unique symbol };
+export interface PlanRecovery {
+  readonly chainNodeIds?: readonly PlanNodeId[];
+  readonly confirmedRepairId?: RepairId;
+  readonly id: RecoveryId;
+  readonly target: { readonly kind: 'join' | 'node'; readonly nodeId: PlanNodeId };
+  readonly failures: readonly { readonly nodeId: PlanNodeId; readonly attemptId: AttemptId }[];
+  readonly successfulNodeIds: readonly PlanNodeId[];
+  readonly attemptsUsed: number;
+  readonly waitingNodeIds?: readonly PlanNodeId[];
+  readonly policy: import('../config/work-types.js').RecoveryPolicy;
+  readonly phase:
+    | { readonly status: 'waiting_upstreams' | 'planning' | 'cancelled' | 'superseded' | 'succeeded' }
+    | {
+        readonly status: 'awaiting_confirmation' | 'waiting_lock' | 'running';
+        readonly repairId: RepairId;
+        readonly nodeIds: readonly PlanNodeId[];
+      }
+    | {
+        readonly status: 'paused';
+        readonly reason:
+          | 'limit_reached'
+          | 'planning_failed'
+          | 'source_unavailable'
+          | 'dismissed'
+          | 'interrupted'
+          | 'approval_required';
+        readonly message?: string;
+      };
+}
 export interface RepairProposal {
+  readonly sourceByDraft?: Readonly<Record<PlanNodeId, PlanNodeId>>;
+  readonly recoveryId?: RecoveryId;
+  readonly failures?: PlanRecovery['failures'];
+  readonly successfulNodeIds?: readonly PlanNodeId[];
   readonly id: RepairId;
   readonly failedNodeId: PlanNodeId;
   readonly failedAttemptId: AttemptId;
@@ -620,6 +654,8 @@ export interface RedraftPreview {
   readonly requiresConfirmation: boolean;
 }
 export interface PlanState {
+  readonly repairedAttempts?: Readonly<Record<PlanNodeId, AttemptId>>;
+  readonly recoveries?: readonly PlanRecovery[];
   readonly repairs?: readonly RepairProposal[];
   readonly id: PlanId;
   readonly scope:

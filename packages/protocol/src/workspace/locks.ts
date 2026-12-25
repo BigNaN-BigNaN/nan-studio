@@ -90,7 +90,21 @@ export interface LockBucketState {
   readonly waiters: readonly LockWaiter[];
 }
 
+export interface LandingQueueMember {
+  readonly leaseId: LeaseId;
+  readonly targetBranch: string;
+  readonly planId?: PlanId;
+  readonly planNodeId?: PlanNodeId;
+  readonly status: 'queued' | 'running';
+  readonly position: number;
+}
 export interface LockSnapshot {
+  readonly landingQueues?: readonly {
+    readonly repository: string;
+    readonly targetBranch: string;
+    readonly capacity: 1;
+    readonly members: readonly LandingQueueMember[];
+  }[];
   readonly buckets: Readonly<Record<LockBucketId, LockBucketState>>;
   readonly updatedAtMs: number;
   readonly revision?: number;

@@ -132,6 +132,18 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     return this.getSnapshot().workspacesById.get(workspaceId);
   }
 
+  async repositoryKeys(id: WorkspaceId, paths: readonly string[]) {
+    const ws = this.getWs(id);
+    if (!ws) return [id];
+    const dirs = await Promise.all(
+      paths.map(async (path) => {
+        const repo = resolve(ws.rootPath, path);
+        const dir = await git.gitDir({ repo });
+        return resolve(repo, dir.data?.commonDir ?? '.git');
+      }),
+    );
+    return [...new Set(dirs)].sort();
+  }
   private resolveWorktreeBase(ws: WorkspaceConfig): string {
     if (ws.worktree?.baseDir) return resolve(ws.worktree.baseDir);
     const slug =
@@ -815,19 +827,26 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
         `nan-landing-${createHash('sha256').update(targetBranch).digest('hex')}.lock`,
       );
 
-      if (existsSync(lockFile)) {
-        const lockRaw = readFileSync(lockFile, 'utf8');
+      const deadline = Date.now() + 30_000;
+      while (existsSync(lockFile) && Date.now() < deadline) {
+        let lockRaw: string;
+        try {
+          lockRaw = readFileSync(lockFile, 'utf8');
+        } catch (cause) {
+          if (!existsSync(lockFile)) continue;
+          throw cause;
+        }
         const oldPid = Number(lockRaw.trim());
+        if (!Number.isInteger(oldPid) || oldPid <= 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
+          continue;
+        }
         const alive =
           Number.isInteger(oldPid) && oldPid > 0 ? (await proc.isAlive({ pid: oldPid })).data?.alive : false;
         if (!alive) {
           rmSync(lockFile, { force: true });
         } else {
-          return {
-            ok: false as const,
-            kind: 'blocked' as const,
-            error: makeError('LANDING_LOCK_TIMEOUT', 'Another landing operation holds nan-landing.lock'),
-          };
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
         }
       }
 

@@ -28,6 +28,7 @@ import {
 } from './assistantPlannerViewModel.js';
 import { formatMaterialDisplayTitle } from './canvasSidecarStore.js';
 import { type ConfirmMaterialDraftSelection, MaterialDraftConfirmList } from './MaterialDraftConfirmList.js';
+import { hasFailure } from './NodeRecovery.js';
 
 export interface AssistantChatPanelProps {
   readonly activePlan: PlanState;
@@ -194,7 +195,7 @@ export function AssistantChatPanel({
       }
       const res = await dispatchResult({
         type: 'assistant.chat',
-        ...(anchorNode?.status === 'failed'
+        ...(anchorNode && hasFailure(anchorNode)
           ? {
               planningContext: {
                 kind: 'failure_repair' as const,
@@ -359,7 +360,7 @@ export function AssistantChatPanel({
 
   const topSlot = (
     <>
-      {anchorNode?.status === 'failed' && (
+      {anchorNode && hasFailure(anchorNode) && (
         <div className="card-subtle" style={{ overflowWrap: 'anywhere', fontSize: 12 }}>
           基于失败节点：{anchorNode.title} · 规划时携带失败原因、执行记录、工作目录、上下游和产物
         </div>

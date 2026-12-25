@@ -6,6 +6,7 @@ import {
   compile,
   defaultModelProfiles,
   isModelConfig,
+  isRecoveryPolicy,
   resolveModelConfig,
   validateCanvasSidecar,
   validateModelProfiles,
@@ -116,6 +117,7 @@ const KNOWN_SETTINGS_KEYS = new Set([
   'logging',
   'channels',
   'theme',
+  'recoveryLockInitialized',
   'globalResourceLocks',
 ]);
 
@@ -386,6 +388,10 @@ export function computeEngineDefaultsMap(
 
 export function defaultSettingsFor(channel: RuntimeChannel): SettingsConfig {
   return {
+    recoveryLockInitialized: true,
+    globalResourceLocks: [
+      { id: 'auto-recovery', scope: 'global', label: '全局修复锁', capacity: 1, enabled: true },
+    ],
     schemaVersion: 1,
     server: { port: defaultPortFor(channel) },
     timeouts: { idleSec: 1800, hardSec: null },
@@ -822,7 +828,14 @@ function parseSettingsFile(
       ? { providers: data['providers'] as NonNullable<SettingsConfig['providers']> }
       : {}),
     assistant: assistantSettings,
-    ...(globalResourceLocks !== undefined ? { globalResourceLocks } : {}),
+    recoveryLockInitialized: true,
+    globalResourceLocks: [
+      ...(globalResourceLocks ?? []),
+      ...(data['recoveryLockInitialized'] !== true &&
+      !globalResourceLocks?.some((lock) => lock.id === 'auto-recovery')
+        ? (defaults.globalResourceLocks ?? [])
+        : []),
+    ],
     logging:
       data['logging'] && typeof data['logging'] === 'object'
         ? {
@@ -1579,6 +1592,7 @@ export function parseWorkTypeJson(
   }
 
   const defaultSettings: WorkExecutionSettings = {
+    ...(isRecoveryPolicy(rawSettings['recovery']) ? { recovery: rawSettings['recovery'] } : {}),
     isolation,
     lockPolicy,
     requiredLocks,

@@ -88,6 +88,7 @@ export interface SettingsConfig {
   };
   readonly channels: readonly unknown[];
   readonly theme?: ThemeSettings;
+  readonly recoveryLockInitialized?: boolean;
   readonly globalResourceLocks?: readonly ResourceLockRule[];
 }
 

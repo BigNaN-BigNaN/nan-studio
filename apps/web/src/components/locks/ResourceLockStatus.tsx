@@ -14,7 +14,8 @@ export function workspaceLockBuckets(locks: LockSnapshot | null, workspace?: Wor
   return Object.values(locks?.buckets ?? {}).filter(({ resource }) =>
     resource?.scope === 'workspace'
       ? resource.workspaceId === workspace.id
-      : resource?.scope === 'global' && workspace.globalLockRefs?.includes(resource.id),
+      : resource?.scope === 'global' &&
+        (resource.id === 'auto-recovery' || workspace.globalLockRefs?.includes(resource.id)),
   );
 }
 

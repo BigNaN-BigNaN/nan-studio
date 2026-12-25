@@ -183,6 +183,13 @@ export function evolvePlan(
         now,
       );
     }
+    case 'plan.recovery_changed':
+      return {
+        ...state,
+        lastSeq: envelope.seq,
+        updatedAtMs: now,
+        recoveries: [...(state.recoveries ?? []).filter((r) => r.id !== ev.payload.id), ev.payload],
+      };
     case 'plan.repair_dismissed': {
       const proposal = state.repairs?.find((r) => r.id === ev.payload.repairId);
       const ids = proposal?.draftNodeIds ?? [];
@@ -204,7 +211,11 @@ export function evolvePlan(
         repairs: [...(state.repairs ?? []), proposal],
         nodes: state.nodes.map((n) =>
           proposal.draftNodeIds.includes(n.id)
-            ? { ...n, repairOf: proposal.failedNodeId, repairId: proposal.id }
+            ? {
+                ...n,
+                repairOf: proposal.sourceByDraft?.[n.id] ?? proposal.failedNodeId,
+                repairId: proposal.id,
+              }
             : n,
         ),
         edges: state.edges.map((e) =>
@@ -216,13 +227,18 @@ export function evolvePlan(
     }
     case 'plan.repair_confirmed': {
       const p = ev.payload;
+      const sources = p.failures?.map((f) => f.nodeId) ?? [p.failedNodeId];
+      const repairedAttempts = { ...state.repairedAttempts };
+      for (const f of p.failures ?? [{ nodeId: p.failedNodeId, attemptId: p.failedAttemptId }])
+        repairedAttempts[f.nodeId] = f.attemptId;
       return {
         ...state,
         lastSeq: envelope.seq,
         updatedAtMs: now,
+        repairedAttempts,
         repairs: state.repairs?.filter((r) => r.id !== p.id) ?? [],
         nodes: state.nodes.map((n) => {
-          if (n.id === p.failedNodeId && n.kind === 'wait')
+          if (sources.includes(n.id) && n.kind === 'wait')
             return {
               ...n,
               blocks: n.blocks.filter((id) => !p.reconnect.some((r) => r.downstreamNodeId === id)),
@@ -231,14 +247,21 @@ export function evolvePlan(
           if (link && n.kind === 'join')
             return {
               ...n,
-              dependsOn: n.dependsOn.map((id) => (id === p.failedNodeId ? link.repairTailNodeId : id)),
+              dependsOn: [
+                ...new Set(n.dependsOn.map((id) => (sources.includes(id) ? link.repairTailNodeId : id))),
+              ],
             };
           return n;
         }),
-        edges: state.edges.map((e) => {
-          const link = p.reconnect.find((r) => r.originalEdgeId === e.id);
-          return link ? { ...e, from: link.repairTailNodeId } : e;
-        }),
+        edges: state.edges
+          .filter((e) => {
+            const link = p.reconnect.find((r) => r.originalEdgeId === e.id);
+            return !link || p.reconnect.find((r) => r.downstreamNodeId === link.downstreamNodeId) === link;
+          })
+          .map((e) => {
+            const link = p.reconnect.find((r) => r.originalEdgeId === e.id);
+            return link ? { ...e, from: link.repairTailNodeId } : e;
+          }),
       };
     }
     case 'plan.created': {

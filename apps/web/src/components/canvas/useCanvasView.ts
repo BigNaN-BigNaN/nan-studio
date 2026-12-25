@@ -66,7 +66,7 @@ function project(
     ...meta,
     ...summary.plan,
     lastSeq: summary.version.planSeq,
-    repairs: undefined,
+    repairs: summary.plan.repairs ?? [],
     workIds: summary.nodeIndex.flatMap((n) => (n.workId ? [n.workId] : [])),
     brief: { title: summary.plan.title },
     nodes,

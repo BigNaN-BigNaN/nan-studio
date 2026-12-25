@@ -58,6 +58,12 @@ export type PlanCommand =
       readonly seenSeq: number;
     }
   | {
+      readonly type: 'plan.recovery_reset' | 'plan.recovery_cancel' | 'plan.recovery_dismiss';
+      readonly planId: PlanId;
+      readonly recoveryId: import('./state.js').RecoveryId;
+      readonly seenSeq: number;
+    }
+  | {
       readonly type: 'plan.repair_confirm';
       readonly planId: PlanId;
       readonly repairId: RepairId;
@@ -302,6 +308,7 @@ export type PlanCommand =
             readonly kind: 'failure_repair';
             readonly failedNodeId: PlanNodeId;
             readonly failedAttemptId: AttemptId;
+            readonly recoveryId?: import('./state.js').RecoveryId;
           }
         | { readonly kind: 'normal' };
       readonly images?: readonly Attachment[];
