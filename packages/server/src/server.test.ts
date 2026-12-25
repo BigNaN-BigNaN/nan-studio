@@ -24,6 +24,7 @@ import {
   asWorkId,
   asWorkspaceId,
   BUILTIN_THEMES,
+  CONFIG_IF_MATCH_ABSENT,
   createEmptyCanvasSidecar,
   makeAssistantNodeRunId,
 } from '@nan-studio/protocol';
@@ -267,6 +268,63 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     if (!badPut.ok) {
       expect(badPut.error.code).toBe('CONFIG_CONFLICT');
     }
+
+    // If-None-Match: * prevents concurrent creation; stale If-Match rejects writes/deletes after removal
+    const treeDoc = JSON.stringify({
+      schemaVersion: 1,
+      id: 'assistant',
+      baseBuiltinVersion: 5,
+      baseBuiltinIds: ['plan.branch'],
+      nodes: [{ kind: 'inline', id: 'plan.branch', title: '规则', text: '内容' }],
+    });
+    const createdTree = await client.putConfig(
+      'prompt-trees',
+      'assistant',
+      treeDoc,
+      CONFIG_IF_MATCH_ABSENT,
+      'global',
+    );
+    expect(createdTree.ok).toBe(true);
+    const secondCreate = await client.putConfig(
+      'prompt-trees',
+      'assistant',
+      treeDoc,
+      CONFIG_IF_MATCH_ABSENT,
+      'global',
+    );
+    expect(secondCreate.ok).toBe(false);
+    if (!secondCreate.ok) {
+      expect(secondCreate.error.code).toBe('CONFIG_CONFLICT');
+    }
+    const deletedTree = await client.deleteConfig(
+      'prompt-trees',
+      'assistant',
+      createdTree.ok ? createdTree.value.etag : '',
+      'global',
+    );
+    expect(deletedTree.ok).toBe(true);
+    const staleAfterDelete = await client.putConfig(
+      'prompt-trees',
+      'assistant',
+      treeDoc,
+      createdTree.ok ? createdTree.value.etag : '',
+      'global',
+    );
+    expect(staleAfterDelete.ok).toBe(false);
+    if (!staleAfterDelete.ok) {
+      expect(staleAfterDelete.error.code).toBe('CONFIG_CONFLICT');
+    }
+    const contradictory = await fetch(`${started.value.baseUrl}/api/config/prompt-trees/assistant`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${started.value.info.token}`,
+        'Content-Type': 'application/json',
+        'If-Match': '*',
+        'If-None-Match': '*',
+      },
+      body: JSON.stringify({ content: treeDoc, layer: 'global' }),
+    });
+    expect(contradictory.status).toBe(400);
 
     // Browser ticket -> cookie redemption
     const ticketRes = await fetch(`${started.value.baseUrl}/api/auth/ticket`, {

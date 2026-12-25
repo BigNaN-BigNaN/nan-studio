@@ -677,11 +677,16 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('agent-center-view').waitFor({ state: 'visible' });
     await page.getByTestId('hub-tab-assistant').click();
     await page.getByTestId('assistant-settings-view').waitFor({ state: 'visible' });
+    await page.getByTestId('assistant-basic-toggle').click();
     await page.getByTestId('assistant-readonly-badge').waitFor({ state: 'visible' });
+    await page.getByTestId('assistant-open-preview-btn').click();
+    await page.getByTestId('assistant-preview-pane').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-preview-sections').waitFor({ state: 'visible', timeout: 10_000 });
     const previewSectionsText = await page.getByTestId('assistant-preview-sections').textContent();
     expect(previewSectionsText).toContain('Plan 规划对话与拆分支契约');
     expect(previewSectionsText).not.toContain('智能体与 Prompt 资产规划规范');
+    await page.getByTestId('assistant-preview-close-btn').click();
+    await page.getByTestId('assistant-preview-pane').waitFor({ state: 'hidden' });
 
     await page.getByTestId('assistant-open-studio-guide-btn').click();
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });

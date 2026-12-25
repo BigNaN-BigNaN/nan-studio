@@ -9,6 +9,8 @@ import type { PromptTreeCatalogEntry, WorkTypeCatalogEntry } from './work-types.
 
 export const ASSISTANT_AGENT_ID: AgentId = asAgentId('__assistant__');
 export const STUDIO_GUIDE_AGENT_ID: AgentId = asAgentId('studio-guide');
+/** Precondition sentinel asserting the target config layer does not yet exist. */
+export const CONFIG_IF_MATCH_ABSENT = '__absent__';
 
 export type ConfigKind =
   'settings' | 'workspaces' | 'agents' | 'flows' | 'assets' | 'work-types' | 'themes' | 'prompt-trees';

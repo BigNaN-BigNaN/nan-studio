@@ -26,6 +26,7 @@ import type {
   WorkspaceId,
 } from '@nan-studio/protocol';
 import {
+  CONFIG_IF_MATCH_ABSENT,
   err,
   makeError,
   normalizeAssistantPromptTreeConfig,
@@ -435,6 +436,39 @@ export class ConfigManager {
     return undefined;
   }
 
+  private checkIfMatch(
+    kind: ConfigKind,
+    id: string,
+    layer: 'global' | 'workspace',
+    ifMatch: string | undefined,
+  ): Result<void, StudioError> {
+    if (ifMatch === undefined || ifMatch === '*') return ok(undefined);
+    const curEtag = this.getCurrentEtag(kind, id, layer);
+    if (ifMatch === CONFIG_IF_MATCH_ABSENT) {
+      if (curEtag === undefined) return ok(undefined);
+      return err(
+        makeError('CONFIG_CONFLICT', `If-Match mismatch: target already exists with ${curEtag}`, {
+          expectedEtag: curEtag,
+        }),
+      );
+    }
+    if (curEtag === undefined) {
+      return err(
+        makeError('CONFIG_CONFLICT', `If-Match mismatch: target is absent, got ${ifMatch}`, {
+          expectedEtag: CONFIG_IF_MATCH_ABSENT,
+        }),
+      );
+    }
+    if (ifMatch !== curEtag) {
+      return err(
+        makeError('CONFIG_CONFLICT', `If-Match mismatch: expected ${curEtag}, got ${ifMatch}`, {
+          expectedEtag: curEtag,
+        }),
+      );
+    }
+    return ok(undefined);
+  }
+
   private catalogFor: (engine: EngineId) => ModelCatalog | undefined = () => undefined;
 
   setModelCatalogProvider(provider: (engine: EngineId) => ModelCatalog | undefined) {
@@ -701,21 +735,11 @@ export class ConfigManager {
         }
       }
     }
-    const curEtag = this.getCurrentEtag(opts.kind, opts.id, opts.layer);
-    if (
-      opts.ifMatch !== undefined &&
-      curEtag !== undefined &&
-      opts.ifMatch !== '*' &&
-      opts.ifMatch !== curEtag
-    ) {
-      return err(
-        makeError('CONFIG_CONFLICT', `If-Match mismatch: expected ${curEtag}, got ${opts.ifMatch}`, {
-          expectedEtag: curEtag,
-        }),
-      );
-    }
+    const targetLayer = opts.layer ?? 'global';
+    const matchRes = this.checkIfMatch(opts.kind, opts.id, targetLayer, opts.ifMatch);
+    if (!matchRes.ok) return matchRes;
 
-    const targetRes = this.resolveTargetPath(opts.kind, opts.id, opts.layer ?? 'global');
+    const targetRes = this.resolveTargetPath(opts.kind, opts.id, targetLayer);
     if (!targetRes.ok) return targetRes;
     const targetPath = targetRes.value;
     mkdirSync(dirname(targetPath), { recursive: true });
@@ -741,20 +765,10 @@ export class ConfigManager {
         makeError('CONFIG_INVALID', `Invalid theme id "${opts.id}"; must match /^[a-z0-9][a-z0-9_-]{0,63}$/`),
       );
     }
-    const curEtag = this.getCurrentEtag(opts.kind, opts.id, opts.layer);
-    if (
-      opts.ifMatch !== undefined &&
-      curEtag !== undefined &&
-      opts.ifMatch !== '*' &&
-      opts.ifMatch !== curEtag
-    ) {
-      return err(
-        makeError('CONFIG_CONFLICT', `If-Match mismatch: expected ${curEtag}, got ${opts.ifMatch}`, {
-          expectedEtag: curEtag,
-        }),
-      );
-    }
-    const targetRes = this.resolveTargetPath(opts.kind, opts.id, opts.layer ?? 'global');
+    const targetLayer = opts.layer ?? 'global';
+    const matchRes = this.checkIfMatch(opts.kind, opts.id, targetLayer, opts.ifMatch);
+    if (!matchRes.ok) return matchRes;
+    const targetRes = this.resolveTargetPath(opts.kind, opts.id, targetLayer);
     if (!targetRes.ok) return targetRes;
     const targetPath = targetRes.value;
 

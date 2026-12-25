@@ -20,6 +20,7 @@ import {
   asWorkId,
   asWorkspaceId,
   BUILTIN_THEMES,
+  CONFIG_IF_MATCH_ABSENT,
   type IdKind,
   type IdOf,
   STUDIO_GUIDE_AGENT_ID,
@@ -264,6 +265,133 @@ describe('config, builtin parity & assets (T2)', () => {
     });
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.error.code).toBe('CONFIG_CONFLICT');
+  });
+
+  it('[WS-C02] [WS-A01] distinguishes absent target precondition from unconditional writes across concurrent create and delete', () => {
+    const home = makeHome();
+    const wsRoot = join(home, 'repo');
+    mkdirSync(join(wsRoot, '.ns', 'prompt-trees'), { recursive: true });
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws1',
+        workspaces: [{ id: 'ws1', title: 'Repo', rootPath: wsRoot, configMode: 'repo', isolation: 'serial' }],
+      }),
+    );
+    const mgr = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'dev' });
+
+    const treeDoc = (title: string) =>
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'assistant',
+        baseBuiltinVersion: 5,
+        baseBuiltinIds: ['plan.branch'],
+        nodes: [{ kind: 'inline', id: 'plan.branch', title, text: title }],
+      });
+
+    // Global override does not exist yet (only builtin exists).
+    const firstGlobal = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      content: treeDoc('全局首建'),
+      ifMatch: CONFIG_IF_MATCH_ABSENT,
+    });
+    expect(firstGlobal.ok).toBe(true);
+    const globalEtag = firstGlobal.ok ? firstGlobal.value.etag : '';
+
+    // Workspace override is still absent; omitting layer defaults to global and must see globalEtag (not workspace/builtin).
+    const concurrentGlobal = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      content: treeDoc('并发覆盖'),
+      ifMatch: CONFIG_IF_MATCH_ABSENT,
+    });
+    expect(concurrentGlobal.ok).toBe(false);
+    if (!concurrentGlobal.ok) {
+      expect(concurrentGlobal.error.code).toBe('CONFIG_CONFLICT');
+      expect(concurrentGlobal.error.details).toMatchObject({ expectedEtag: globalEtag });
+    }
+
+    // Creating workspace override with CONFIG_IF_MATCH_ABSENT succeeds because workspace layer is absent.
+    const firstWs = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      content: treeDoc('工作区首建'),
+      ifMatch: CONFIG_IF_MATCH_ABSENT,
+    });
+    expect(firstWs.ok).toBe(true);
+    const wsEtag = firstWs.ok ? firstWs.value.etag : '';
+
+    // Concurrent create on workspace fails with CONFIG_CONFLICT and reports actual etag.
+    const concurrentWs = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      content: treeDoc('工作区并发'),
+      ifMatch: CONFIG_IF_MATCH_ABSENT,
+    });
+    expect(concurrentWs.ok).toBe(false);
+    if (!concurrentWs.ok) {
+      expect(concurrentWs.error.code).toBe('CONFIG_CONFLICT');
+      expect(concurrentWs.error.details).toMatchObject({ expectedEtag: wsEtag });
+    }
+
+    // Delete workspace override with matching etag succeeds.
+    const delWs = mgr.deleteConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      ifMatch: wsEtag,
+    });
+    expect(delWs.ok).toBe(true);
+
+    // Subsequent stale save after concurrent delete must fail with CONFIG_CONFLICT.
+    const stalePutAfterDel = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      content: treeDoc('删除后旧写入'),
+      ifMatch: wsEtag,
+    });
+    expect(stalePutAfterDel.ok).toBe(false);
+    if (!stalePutAfterDel.ok) {
+      expect(stalePutAfterDel.error.code).toBe('CONFIG_CONFLICT');
+      expect(stalePutAfterDel.error.details).toMatchObject({ expectedEtag: CONFIG_IF_MATCH_ABSENT });
+    }
+
+    // Subsequent stale delete after concurrent delete must also fail with CONFIG_CONFLICT.
+    const staleDelAfterDel = mgr.deleteConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      ifMatch: wsEtag,
+    });
+    expect(staleDelAfterDel.ok).toBe(false);
+    if (!staleDelAfterDel.ok) {
+      expect(staleDelAfterDel.error.code).toBe('CONFIG_CONFLICT');
+      expect(staleDelAfterDel.error.details).toMatchObject({ expectedEtag: CONFIG_IF_MATCH_ABSENT });
+    }
+
+    // Deleting an already-absent target with CONFIG_IF_MATCH_ABSENT is a no-op ok.
+    const absentDel = mgr.deleteConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'workspace',
+      ifMatch: CONFIG_IF_MATCH_ABSENT,
+    });
+    expect(absentDel.ok).toBe(true);
+
+    // Explicit '*' remains unconditional for CLI / internal compatibility.
+    const unconditional = mgr.putConfig({
+      kind: 'prompt-trees',
+      id: 'assistant',
+      layer: 'global',
+      content: treeDoc('无条件覆盖'),
+      ifMatch: '*',
+    });
+    expect(unconditional.ok).toBe(true);
   });
 
   it('syncs external assets and returns ASSETS_SYNC_FAILED on malformed MCP (AC-A3)', () => {

@@ -39,6 +39,7 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  CONFIG_IF_MATCH_ABSENT,
   canBeSelectedJoinDependency,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   IMAGE_LIMITS,
@@ -1402,7 +1403,15 @@ export class StudioHttpServer {
         sendError(res, 403, makeError('FORBIDDEN', `No write scope for config kind "${kind}"`));
         return;
       }
-      const ifMatch = typeof req.headers['if-match'] === 'string' ? req.headers['if-match'] : undefined;
+      const rawIfMatch =
+        typeof req.headers['if-match'] === 'string' ? req.headers['if-match'].trim() : undefined;
+      const ifNoneMatch =
+        typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'].trim() : undefined;
+      if (ifNoneMatch === '*' && rawIfMatch !== undefined && rawIfMatch !== CONFIG_IF_MATCH_ABSENT) {
+        sendError(res, 400, makeError('CONFIG_INVALID', 'Conflicting If-Match and If-None-Match headers'));
+        return;
+      }
+      const ifMatch = ifNoneMatch === '*' ? CONFIG_IF_MATCH_ABSENT : rawIfMatch;
       if (method === 'PUT') {
         const body = await this.parseJsonBody(req, res);
         if (body === undefined) return;

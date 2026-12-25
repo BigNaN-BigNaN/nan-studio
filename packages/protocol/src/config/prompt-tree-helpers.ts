@@ -109,6 +109,145 @@ export function moveContributionNodeSibling(
   );
 }
 
+interface LocatedContributionNode {
+  readonly node: PromptContributionNode;
+  readonly parentId: string | null;
+  readonly index: number;
+}
+
+function hasDescendantId(node: PromptContributionNode, targetId: string): boolean {
+  if (node.kind !== 'group') return false;
+  for (const child of node.children) {
+    if (child.id === targetId || hasDescendantId(child, targetId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanTreeForMove(
+  nodes: readonly PromptContributionNode[],
+  nodeId: string,
+  targetParentId: string | null,
+): {
+  readonly hasDuplicateId: boolean;
+  readonly source: LocatedContributionNode | undefined;
+  readonly targetParent: LocatedContributionNode | undefined;
+} {
+  const seenIds = new Set<string>();
+  let hasDuplicateId = false;
+  let source: LocatedContributionNode | undefined;
+  let targetParent: LocatedContributionNode | undefined;
+
+  const walk = (list: readonly PromptContributionNode[], parentId: string | null) => {
+    for (let i = 0; i < list.length; i += 1) {
+      const n = list[i];
+      if (!n) continue;
+      if (seenIds.has(n.id)) {
+        hasDuplicateId = true;
+        return;
+      }
+      seenIds.add(n.id);
+      if (n.id === nodeId) {
+        source = { node: n, parentId, index: i };
+      }
+      if (targetParentId !== null && n.id === targetParentId) {
+        targetParent = { node: n, parentId, index: i };
+      }
+      if (n.kind === 'group') {
+        walk(n.children, n.id);
+        if (hasDuplicateId) return;
+      }
+    }
+  };
+
+  walk(nodes, null);
+  return { hasDuplicateId, source, targetParent };
+}
+
+function reorderContributionArray(
+  list: readonly PromptContributionNode[],
+  fromIndex: number,
+  toIndex: number,
+): readonly PromptContributionNode[] {
+  const next = [...list];
+  const [item] = next.splice(fromIndex, 1);
+  if (!item) return list;
+  next.splice(toIndex, 0, item);
+  return next;
+}
+
+function updateGroupChildrenById(
+  nodes: readonly PromptContributionNode[],
+  groupId: string,
+  transform: (children: readonly PromptContributionNode[]) => readonly PromptContributionNode[],
+): readonly PromptContributionNode[] {
+  let changed = false;
+  const next = nodes.map((n) => {
+    if (n.kind !== 'group') return n;
+    if (n.id === groupId) {
+      const updatedChildren = transform(n.children);
+      if (updatedChildren === n.children) return n;
+      changed = true;
+      return { ...n, children: updatedChildren };
+    }
+    const updatedChildren = updateGroupChildrenById(n.children, groupId, transform);
+    if (updatedChildren === n.children) return n;
+    changed = true;
+    return { ...n, children: updatedChildren };
+  });
+  return changed ? next : nodes;
+}
+
+export function moveContributionNode(
+  nodes: readonly PromptContributionNode[],
+  opts: {
+    readonly nodeId: string;
+    readonly targetParentId: string | null;
+    readonly targetIndex: number;
+  },
+): readonly PromptContributionNode[] {
+  const { nodeId, targetParentId, targetIndex } = opts;
+  if (!Number.isInteger(targetIndex) || targetIndex < 0) return nodes;
+  if (targetParentId === nodeId) return nodes;
+
+  const { hasDuplicateId, source, targetParent } = scanTreeForMove(nodes, nodeId, targetParentId);
+  if (hasDuplicateId || !source) return nodes;
+
+  let targetLength = nodes.length;
+  if (targetParentId !== null) {
+    if (targetParent?.node.kind !== 'group') return nodes;
+    if (hasDescendantId(source.node, targetParentId)) return nodes;
+    targetLength = targetParent.node.children.length;
+  }
+
+  if (source.parentId === targetParentId) {
+    if (targetIndex > targetLength - 1 || targetIndex === source.index) return nodes;
+    const reorder = (list: readonly PromptContributionNode[]) =>
+      reorderContributionArray(list, source.index, targetIndex);
+    return targetParentId === null ? reorder(nodes) : updateGroupChildrenById(nodes, targetParentId, reorder);
+  }
+
+  if (targetIndex > targetLength) return nodes;
+
+  const remove = (list: readonly PromptContributionNode[]) => {
+    const next = [...list];
+    next.splice(source.index, 1);
+    return next;
+  };
+  const insert = (list: readonly PromptContributionNode[]) => {
+    const next = [...list];
+    next.splice(targetIndex, 0, source.node);
+    return next;
+  };
+
+  const withoutSource =
+    source.parentId === null ? remove(nodes) : updateGroupChildrenById(nodes, source.parentId, remove);
+  return targetParentId === null
+    ? insert(withoutSource)
+    : updateGroupChildrenById(withoutSource, targetParentId, insert);
+}
+
 function collectContributionIds(nodes: readonly PromptContributionNode[], out: Set<string>): void {
   for (const n of nodes) {
     out.add(n.id);

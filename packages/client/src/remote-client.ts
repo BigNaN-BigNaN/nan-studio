@@ -92,7 +92,7 @@ import type {
   WsClientFrame,
   WsServerFrame,
 } from '@nan-studio/protocol';
-import { err, makeError, ok } from '@nan-studio/protocol';
+import { CONFIG_IF_MATCH_ABSENT, err, makeError, ok } from '@nan-studio/protocol';
 
 export interface RemoteStudioClientOptions {
   readonly baseUrl: string;
@@ -816,8 +816,10 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     ifMatch: string,
     layer?: 'global' | 'workspace',
   ): Promise<CommandResult<{ readonly etag: string }>> {
+    const headers: Record<string, string> =
+      ifMatch === CONFIG_IF_MATCH_ABSENT ? { 'If-None-Match': '*' } : { 'If-Match': ifMatch };
     return this.requestJson('PUT', `/api/config/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`, {
-      headers: { 'If-Match': ifMatch },
+      headers,
       json: { content, ...(layer ? { layer } : {}) },
     });
   }
@@ -829,11 +831,13 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     layer?: 'global' | 'workspace',
   ): Promise<CommandResult<void>> {
     const q = buildQuery({ layer });
+    const headers: Record<string, string> =
+      ifMatch === CONFIG_IF_MATCH_ABSENT ? { 'If-None-Match': '*' } : { 'If-Match': ifMatch };
     const res = await this.requestRaw(
       'DELETE',
       `/api/config/${encodeURIComponent(kind)}/${encodeURIComponent(id)}${q}`,
       {
-        headers: { 'If-Match': ifMatch },
+        headers,
       },
     );
     if (!res.ok) return res;

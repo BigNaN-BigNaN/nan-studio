@@ -614,4 +614,248 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     );
     expect(slots.workspaceContext).toContain('- 仓库状态：分支 `');
   });
+
+  it('[WS-A01] preserves fixed assembly baseline for full text, section order, and skip trace', () => {
+    const home = makeTempHome();
+    const ws = mkdtempSync(join(tmpdir(), 'nan-prompt-baseline-'));
+    temps.push(ws);
+    mkdirSync(join(ws, '.ns', 'assets', 'prompts'), { recursive: true });
+    mkdirSync(join(ws, '.ns', 'agents'), { recursive: true });
+    writeFileSync(
+      join(ws, '.ns', 'agents', 'dev.md'),
+      '---\nschemaVersion: 1\nname: 开发\nengine: native\nmodel: fake\npermission: ask\n---\n开发',
+    );
+    writeFileSync(
+      join(ws, '.ns', 'assets', 'prompts', 'fixed-rule.md'),
+      '---\nschemaVersion: 1\nname: 固定规则\nkind: prompt\n---\n固定规则正文',
+    );
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        activeWorkspaceId: 'ws-base',
+        workspaces: [
+          {
+            id: 'ws-base',
+            title: 'Baseline WS',
+            rootPath: ws,
+            configMode: 'repo',
+            isolation: 'worktree',
+          },
+        ],
+      }),
+    );
+
+    const configSnapshot = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
+    const snapshot = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'ws-base' },
+      interactionMode: 'plan_root',
+      workTypeId: 'code-feature',
+      settings: { branchAssist: 'propose' },
+      extraSlots: {
+        workspaceContext: '工作区固定内容',
+        roster: '',
+      },
+    });
+
+    const fixedTree = [
+      {
+        id: 'group.base',
+        kind: 'group' as const,
+        title: '角色与规则',
+        autoHeading: true,
+        headingLevel: 2 as const,
+        children: [
+          { id: 'base.persona', kind: 'persona' as const, title: '助理人设' },
+          {
+            id: 'rule.fixed',
+            kind: 'asset' as const,
+            title: '固定规则',
+            assetKey: 'fixed-rule',
+          },
+          {
+            id: 'rule.disabled',
+            kind: 'inline' as const,
+            title: '已禁用规则',
+            text: '不应出现',
+            enabled: false,
+          },
+          {
+            id: 'rule.mode-skip',
+            kind: 'inline' as const,
+            title: '仅节点规则',
+            text: '仅节点可见',
+            when: { facets: { interactionMode: ['plan_node'] } },
+          },
+          {
+            id: 'rule.missing-asset',
+            kind: 'asset' as const,
+            title: '缺失资产',
+            assetKey: 'missing-rule',
+          },
+          {
+            id: 'inline.empty',
+            kind: 'inline' as const,
+            title: '空规则',
+            text: '   ',
+          },
+        ],
+      },
+      {
+        id: 'group.slots',
+        kind: 'group' as const,
+        title: '上下文槽位',
+        autoHeading: false,
+        children: [
+          {
+            id: 'slot.workspace',
+            kind: 'slot' as const,
+            title: '工作区槽位',
+            slotKey: 'workspaceContext',
+            prefix: '## 工作区',
+          },
+          {
+            id: 'slot.roster',
+            kind: 'slot' as const,
+            title: '空名册槽位',
+            slotKey: 'roster',
+            prefix: '## 名册',
+          },
+        ],
+      },
+      {
+        id: 'group.pruned',
+        kind: 'group' as const,
+        title: '空分组',
+        children: [
+          {
+            id: 'pruned.inline',
+            kind: 'inline' as const,
+            title: '被条件跳过',
+            text: 'hidden',
+            when: { facets: { branchAssist: ['off'] } },
+          },
+        ],
+      },
+      {
+        id: 'inline.tail',
+        kind: 'inline' as const,
+        title: '末尾规则',
+        text: '末尾固定内容',
+      },
+    ];
+
+    const res = assembleAssistantPrompt({
+      workTypeId: 'code-feature',
+      snapshot,
+      configSnapshot,
+      assistantPersona: '固定人设正文',
+      workspacePath: ws,
+      treeOverride: fixedTree,
+    });
+
+    const expectedPrompt = [
+      '## 角色与规则\n\n固定人设正文\n\n固定规则正文',
+      '## 工作区\n工作区固定内容',
+      '末尾固定内容',
+    ].join('\n\n');
+
+    expect(res.systemPrompt).toBe(expectedPrompt);
+    expect(res.totalChars).toBe(expectedPrompt.length);
+    expect(res.estimatedTokens).toBe(Math.ceil(expectedPrompt.length / 3.5));
+    expect(res.sections).toBeDefined();
+    if (!res.sections) {
+      throw new Error('expected res.sections to be defined');
+    }
+    expect(res.sections.map((s) => ({ nodeId: s.nodeId, kind: s.kind, groupTitle: s.groupTitle }))).toEqual([
+      { nodeId: 'base.persona', kind: 'persona', groupTitle: '角色与规则' },
+      { nodeId: 'rule.fixed', kind: 'asset', groupTitle: '角色与规则' },
+      { nodeId: 'slot.workspace', kind: 'slot', groupTitle: '上下文槽位' },
+      { nodeId: 'inline.tail', kind: 'inline', groupTitle: undefined },
+    ]);
+    expect(
+      res.trace.map((t) => ({
+        id: t.id,
+        status: t.status,
+        reason: t.reason,
+      })),
+    ).toEqual([
+      { id: 'base.persona', status: 'hit', reason: undefined },
+      { id: 'rule.fixed', status: 'hit', reason: undefined },
+      { id: 'rule.disabled', status: 'skip', reason: 'enabled=false' },
+      { id: 'rule.mode-skip', status: 'skip', reason: 'facet.interactionMode=plan_root 不在 [plan_node]' },
+      { id: 'rule.missing-asset', status: 'skip', reason: '未找到提示词资产 "missing-rule"' },
+      { id: 'inline.empty', status: 'skip', reason: '内容为空' },
+      { id: 'group.base', status: 'hit', reason: undefined },
+      { id: 'slot.workspace', status: 'hit', reason: undefined },
+      { id: 'slot.roster', status: 'skip', reason: 'slot.roster 为空' },
+      { id: 'group.slots', status: 'hit', reason: undefined },
+      { id: 'pruned.inline', status: 'skip', reason: 'facet.branchAssist=propose 不在 [off]' },
+      { id: 'group.pruned', status: 'skip', reason: '组内无命中子节点（已剪枝）' },
+      { id: 'inline.tail', status: 'hit', reason: undefined },
+    ]);
+
+    // Default tree baseline under fixed plan_node scenario stays strictly ordered & deterministic
+    const nodeSnapshot = buildAssistantFacetSnapshot({
+      scope: { kind: 'workspace', workspaceId: 'ws-base' },
+      interactionMode: 'plan_node',
+      workTypeId: 'code-feature',
+      settings: { branchAssist: 'propose' },
+      extraSlots: {
+        workspaceContext: '工作区固定内容',
+        roster: '名册固定内容',
+        planContext: '规划固定内容',
+      },
+    });
+    const runA = assembleAssistantPrompt({
+      workTypeId: 'code-feature',
+      snapshot: nodeSnapshot,
+      configSnapshot,
+      assistantPersona: '固定人设正文',
+      workspacePath: ws,
+    });
+    const runB = assembleAssistantPrompt({
+      workTypeId: 'code-feature',
+      snapshot: nodeSnapshot,
+      configSnapshot,
+      assistantPersona: '固定人设正文',
+      workspacePath: ws,
+    });
+    expect(runA).toEqual(runB);
+    expect(runA.sections).toBeDefined();
+    if (!runA.sections) {
+      throw new Error('expected runA.sections to be defined');
+    }
+    expect(runA.sections.map((s) => s.nodeId)).toEqual([
+      'base.persona',
+      'plan.node-focus',
+      'plan.branch',
+      'plan.example',
+      'plan.repair',
+      'plan.auto-recovery',
+      'plan.flow-policy',
+      'slot.workspace-context',
+      'slot.roster',
+      'slot.plan-context',
+    ]);
+    expect(runA.trace.map((t) => ({ id: t.id, status: t.status, reason: t.reason }))).toEqual([
+      { id: 'base.persona', status: 'hit', reason: undefined },
+      {
+        id: 'plan.root-protocol',
+        status: 'skip',
+        reason: 'facet.interactionMode=plan_node 不在 [plan_root]',
+      },
+      { id: 'plan.node-focus', status: 'hit', reason: undefined },
+      { id: 'group.base', status: 'hit', reason: undefined },
+      { id: 'plan.branch', status: 'hit', reason: undefined },
+      { id: 'plan.example', status: 'hit', reason: undefined },
+      { id: 'plan.repair', status: 'hit', reason: undefined },
+      { id: 'plan.auto-recovery', status: 'hit', reason: undefined },
+      { id: 'plan.flow-policy', status: 'hit', reason: undefined },
+      { id: 'slot.workspace-context', status: 'hit', reason: undefined },
+      { id: 'slot.roster', status: 'hit', reason: undefined },
+      { id: 'slot.plan-context', status: 'hit', reason: undefined },
+      { id: 'group.slots', status: 'hit', reason: undefined },
+    ]);
+  });
 });

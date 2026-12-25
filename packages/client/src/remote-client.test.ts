@@ -26,6 +26,7 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  CONFIG_IF_MATCH_ABSENT,
 } from '@nan-studio/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteStudioClient } from './index.js';
@@ -806,6 +807,14 @@ describe('RemoteStudioClient', () => {
     expect(delCall?.headers['If-Match']).toBe('etag_2');
     const fedCall = calls.find((c) => c.url.endsWith('/api/federation/commands'));
     expect(fedCall?.headers['Idempotency-Key']).toBe('fed-key-1');
+
+    calls.length = 0;
+    await client.putConfig('prompt-trees', 'assistant', '{}', CONFIG_IF_MATCH_ABSENT, 'workspace');
+    await client.deleteConfig('prompt-trees', 'assistant', CONFIG_IF_MATCH_ABSENT, 'workspace');
+    expect(calls[0]?.headers['If-None-Match']).toBe('*');
+    expect(calls[0]?.headers['If-Match']).toBeUndefined();
+    expect(calls[1]?.headers['If-None-Match']).toBe('*');
+    expect(calls[1]?.headers['If-Match']).toBeUndefined();
   });
 
   it('supports establishBrowserSession and authenticated fetchBlob for remote proxy image previews', async () => {

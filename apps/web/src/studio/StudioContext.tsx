@@ -186,6 +186,10 @@ function parseInitialRoute(): {
   };
 }
 
+export type ConfigReloadResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
+
 export interface StudioContextValue {
   readonly client: RemoteStudioClient;
   readonly authRequired: boolean;
@@ -259,7 +263,7 @@ export interface StudioContextValue {
   forceReleaseLock(req: ForceReleaseLockRequest): Promise<CommandResult<{ readonly ok: true }>>;
   probeEngines(force?: boolean): Promise<readonly EngineStatus[]>;
   refreshEngineModels(engineId: EngineId): Promise<EngineModelsResult | null>;
-  reloadConfig(): Promise<void>;
+  reloadConfig(): Promise<ConfigReloadResult>;
   refresh(): Promise<void>;
   loginWithToken(token: string): Promise<boolean>;
 }
@@ -983,13 +987,24 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     return data;
   }, []);
 
-  const reloadConfig = useCallback(async () => {
+  const reloadConfig = useCallback(async (): Promise<ConfigReloadResult> => {
     const c = clientRef.current;
-    if (!c) return;
-    const res = await c.reloadConfig();
-    if (res.ok) {
-      setConfig(res.value);
-      setActiveWorkspaceId(res.value.activeWorkspaceId ?? res.value.workspaces[0]?.id ?? null);
+    if (!c) {
+      return { ok: false, error: { code: 'CLIENT_NOT_READY', message: '客户端尚未就绪' } };
+    }
+    try {
+      const res = await c.reloadConfig();
+      if (res.ok) {
+        setConfig(res.value);
+        setActiveWorkspaceId(res.value.activeWorkspaceId ?? res.value.workspaces[0]?.id ?? null);
+        return { ok: true };
+      }
+      return { ok: false, error: { code: res.error.code, message: res.error.message } };
+    } catch (err) {
+      return {
+        ok: false,
+        error: { code: 'RELOAD_FAILED', message: err instanceof Error ? err.message : String(err) },
+      };
     }
   }, []);
 
