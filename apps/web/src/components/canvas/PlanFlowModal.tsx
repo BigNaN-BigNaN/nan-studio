@@ -281,6 +281,7 @@ function ExecutionStepDetails({
   return (
     <>
       <CanvasNodeSecondLine
+        showEmpty
         meta={{
           agentAlias: agentAlias ?? '—',
           modelTooltip: projectionLabel(node?.runtime?.modelProjection, model),

@@ -342,7 +342,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // [CHAT-A05] Creation returns to the directory. Click row directly to open unified direct-edit dialog.
     await page.getByTestId('agent-item-developer').click();
     await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
-    expect(await page.getByTestId('agent-edit-name-input').inputValue()).toBe('自建工程师');
+    await expect.poll(() => page.getByTestId('agent-edit-name-input').inputValue()).toBe('自建工程师');
     await page.getByTestId('agent-engine-default-warning').waitFor({ state: 'visible' });
     expect(await page.getByTestId('assets-override-guide').count()).toBe(0);
     await page.getByTestId('agent-detail-tab-assets').click();
@@ -1250,7 +1250,7 @@ it('[CHAT-T13] unifies compact transcript, single scroll layer, unread indicator
         await client.dispatch({
           type: 'run.send',
           runId,
-          text: `第 ${i} 轮测试提问：请输出足够长的内容以便验证滚动容器与回到底部悬浮提示。\n${'测试内容段落 '.repeat(12)}`,
+          text: `第 ${i} 轮测试提问：请输出足够长的内容以便验证滚动容器与回到底部悬浮提示。\n${'测试内容段落\n'.repeat(8)}`,
         })
       ).ok,
     ).toBe(true);

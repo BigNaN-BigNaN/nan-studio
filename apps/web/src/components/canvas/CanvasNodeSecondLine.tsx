@@ -5,9 +5,11 @@ import type { NodeSecondLineMeta } from './canvasViewModel.js';
 export function CanvasNodeSecondLine({
   meta,
   work,
+  showEmpty = false,
 }: {
   readonly meta: NodeSecondLineMeta;
   readonly work?: boolean;
+  readonly showEmpty?: boolean;
 }) {
   const isActivelyRunning = Boolean(meta.timing && meta.timing.activeSegmentStartedAtMs !== null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -57,7 +59,13 @@ export function CanvasNodeSecondLine({
       </div>
     );
   }
-  if (meta.agentAlias === '—' && meta.tokenText === '—' && !meta.hasDurationData) return null;
+  if (meta.agentAlias === '—' && meta.tokenText === '—' && !meta.hasDurationData) {
+    return showEmpty ? (
+      <div className="canvas-usage mono" data-testid="canvas-node-second-line">
+        —
+      </div>
+    ) : null;
+  }
 
   return (
     <div className="canvas-usage mono" data-testid="canvas-node-second-line">

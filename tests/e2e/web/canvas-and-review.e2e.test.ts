@@ -416,13 +416,14 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     // Single-clicking draft node selects it cleanly without opening draft modal
     await page.getByTestId('plan-fit-view-btn').click();
-    await draftNode.click({ position: { x: 14, y: 12 } });
+    const draftTitle = draftNode.getByText('Draft Branch', { exact: true });
+    await draftTitle.click();
     expect(await page.getByTestId('canvas-selection-bar').count()).toBe(0);
     expect(await page.getByTestId('plan-draft-modal').count()).toBe(0);
 
     // Right-clicking draft node opens context menu -> 编辑草稿 opens Draft editor modal
     await page.waitForTimeout(200);
-    await draftNode.click({ button: 'right', position: { x: 14, y: 12 } });
+    await draftTitle.click({ button: 'right' });
     const editDraftItem = page.getByRole('menuitem', { name: '编辑草稿' });
     await editDraftItem.waitFor({ state: 'visible' });
     await editDraftItem.click();
@@ -561,7 +562,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         await assertNoOverlappingBoxes(page, '[data-plan-node-id]');
         await page.getByTestId('plan-fit-view-btn').click();
         await page.waitForTimeout(250);
-        // [PLAN-B11] Stage details occupy their own space above usage and output.
+        // [PLAN-B11] Stage details sit between work information and actions without overlapping output.
         const workCard = page.getByTestId(`plan-node-${w1.id}`);
         const toggle = workCard.getByRole('button', { name: /阶段/ });
         await toggle.click({ timeout: 3500 });
@@ -569,10 +570,21 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
         await stageList.waitFor({ state: 'visible', timeout: 3500 });
         const layout = await workCard.evaluate((card) => {
           const stages = card.querySelector('.canvas-stage-list')!.getBoundingClientRect();
-          const usage = card.querySelector('.canvas-usage')!.getBoundingClientRect();
+          // A work without recorded usage or agent metadata has no second line.
+          const info = (
+            card.querySelector('[data-testid="canvas-node-second-line"]') ??
+            card.querySelector('.plan-node-head-row')!
+          ).getBoundingClientRect();
+          const actions = card.querySelector('.canvas-secondary')!.getBoundingClientRect();
           const preview = card.querySelector('.canvas-preview')?.getBoundingClientRect();
-          return { bottom: stages.bottom, next: Math.min(usage.top, preview?.top ?? usage.top) };
+          return {
+            previous: info.bottom,
+            top: stages.top,
+            bottom: stages.bottom,
+            next: Math.min(actions.top, preview?.top ?? actions.top),
+          };
         });
+        expect(layout.previous).toBeLessThanOrEqual(layout.top);
         expect(layout.bottom).toBeLessThanOrEqual(layout.next);
         await toggle.click();
         await stageList.waitFor({ state: 'hidden' });

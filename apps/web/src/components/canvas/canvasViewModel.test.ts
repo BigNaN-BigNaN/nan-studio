@@ -541,6 +541,9 @@ it('[PLAN-B11] buildNodeSecondLineMeta formats agent alias, model tooltip, token
     runs: [],
   });
   expect(renderToStaticMarkup(createElement(CanvasNodeSecondLine, { meta: empty }))).toBe('');
+  expect(
+    renderToStaticMarkup(createElement(CanvasNodeSecondLine, { meta: empty, showEmpty: true })),
+  ).toContain('>—</div>');
   expect(empty).toEqual({
     agentAlias: '—',
     modelTooltip: '模型：—',
