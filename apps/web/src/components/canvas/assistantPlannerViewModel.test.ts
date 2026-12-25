@@ -1,4 +1,5 @@
 import {
+  type AttemptId,
   asPlanId,
   asPlanNodeId,
   asTurnId,
@@ -45,6 +46,32 @@ function makePlannerNode(status: PlanNode['status'], deliverySummary?: string): 
 }
 
 describe('assistantPlannerViewModel [PLAN-C02]', () => {
+  it('[PLAN-P12] retries only the original request from legacy repair notes', () => {
+    const suffix = `\n基于失败节点创建串行修复草稿，保留原失败记录，末端接回未执行下游。\n${JSON.stringify({ 失败节点: '任务', 失败原因: '报错', 执行记录: { attemptId: 'a', message: '报错' } })}`;
+    const retry = (id: string) =>
+      deriveAssistantPlannerViewState({
+        scopedTimeline: [
+          {
+            kind: 'note',
+            at: 1,
+            by: 'human',
+            text: `继续${suffix}${suffix}`,
+            planningContext: {
+              kind: 'failure_repair',
+              failedNodeId: asPlanNodeId('node'),
+              failedAttemptId: id as AttemptId,
+            },
+          },
+          { kind: 'note', at: 2, by: 'assistant', text: '失败', validationError: '失败' },
+        ],
+        turns: [],
+        inputTexts: {},
+        sending: false,
+      }).failure?.retryText;
+    expect(retry('a')).toBe('继续');
+    expect(retry('b')).toBe(`继续${suffix}${suffix}`);
+  });
+
   it('formats validation issues with step index and field in Simplified Chinese', () => {
     expect(
       formatValidationIssue({

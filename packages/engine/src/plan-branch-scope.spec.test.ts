@@ -440,7 +440,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       getDefaultWorkspaceId: () => wsId,
     } as unknown as InMemoryCompileEnvReader;
 
-    const repairRequests: { prompt: string; cwd?: string }[] = [];
+    const repairRequests: { prompt: string; repairBrief?: { text: string }; cwd?: string }[] = [];
     const engine = createStudioEngine({
       assistantPlanner: {
         async propose(context) {
@@ -1555,9 +1555,13 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       expect(repairRequests[0]).toMatchObject({ repairPolicy: { managed: false, anchorId: failed.id } });
       expect(repairRequests[0]?.cwd).toBe(cwd);
       for (const value of ['a.ts', 'feat/one', 'main', '受阻下游', '执行记录', '产物'])
-        expect(repairRequests[0]?.prompt).toContain(value);
+        expect(repairRequests[0]?.repairBrief?.text).toContain(value);
+      expect(repairRequests[0]?.prompt).toBe('继续规划');
       await waitUntil(async () => !!engine.host.getPlan(planId)?.repairs?.length);
       const plan = engine.host.getPlan(planId)!;
+      expect(plan.timeline).toContainEqual(
+        expect.objectContaining({ kind: 'note', by: 'human', anchorNodeId: failed.id, text: '继续规划' }),
+      );
       const proposal = plan.repairs![0]!;
       if (releaseBeforeExecution) {
         const source = engine.host.getLease(one.leaseId!)!;

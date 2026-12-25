@@ -382,6 +382,8 @@ export interface AssistantSourceNodeItem {
 export type { AssistantSourceMaterialItem } from '@nan-studio/protocol';
 
 export interface AssistantContext {
+  /** Model-only context. Never concatenate with the human request in storage. */
+  readonly repairBrief?: { readonly attemptId: string; readonly text: string };
   readonly repairPolicy?: import('@nan-studio/core').RepairProposalPolicy;
   readonly engineOverride?: EngineId;
   readonly frozenModelConfig?: import('@nan-studio/protocol').ResolvedModelConfig;

@@ -107,6 +107,29 @@ function groupTurnCycles(
   return cycles;
 }
 
+// Older clients stored the generated diagnostic suffix in the human note, sometimes repeatedly.
+function originalRequest(note: Extract<TimelineEntry, { kind: 'note' }>): string {
+  const context = note.planningContext;
+  if (context?.kind !== 'failure_repair') return note.text;
+  const marker = '\n基于失败节点创建串行修复草稿，保留原失败记录，末端接回未执行下游。\n';
+  let text = note.text;
+  for (let index = text.lastIndexOf(marker); index >= 0; index = text.lastIndexOf(marker)) {
+    try {
+      const data = JSON.parse(text.slice(index + marker.length));
+      if (
+        data?.执行记录?.attemptId !== context.failedAttemptId ||
+        typeof data.失败节点 !== 'string' ||
+        data.失败原因 !== data.执行记录.message
+      )
+        break;
+      text = text.slice(0, index);
+    } catch {
+      break;
+    }
+  }
+  return text;
+}
+
 /**
  * Derive planner execution phase, failure diagnostics, and per-turn validity
  * purely from protocol timeline, run turns, and anchor node state.
@@ -159,7 +182,7 @@ export function deriveAssistantPlannerViewState(opts: {
         (isPlannerNodeFailed && lastOutcome?.kind !== 'decision')),
   );
 
-  const retryText = lastHumanNote?.text ?? anchorNode?.goal;
+  const retryText = lastHumanNote ? originalRequest(lastHumanNote) : anchorNode?.goal;
   const retryImages = lastHumanNote?.images;
 
   const failure: AssistantPlannerFailure | undefined = hasActiveFailure

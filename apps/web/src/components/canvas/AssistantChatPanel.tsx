@@ -362,7 +362,7 @@ export function AssistantChatPanel({
     <>
       {anchorNode && hasFailure(anchorNode) && (
         <div className="card-subtle" style={{ overflowWrap: 'anywhere', fontSize: 12 }}>
-          基于失败节点：{anchorNode.title} · 规划时携带失败原因、执行记录、工作目录、上下游和产物
+          基于失败节点：{anchorNode.title} · 同一次失败的后续追问沿用已有诊断
         </div>
       )}
       {(activePlan.pendingFlowDrafts?.length ?? 0) > 0 && (

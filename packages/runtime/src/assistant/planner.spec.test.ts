@@ -1128,7 +1128,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     }
   });
 
-  it('[PLAN-P13] runs DefaultAssistantPlanner.propose() in plan_node mode through parsePlanProposal with roster and anchor guard', async () => {
+  it('[PLAN-P12] [PLAN-P13] runs DefaultAssistantPlanner.propose() in plan_node mode through parsePlanProposal with roster and anchor guard', async () => {
     const baseSnap = makeSnapshot();
     const devCfg: AgentConfig = {
       ...makeOrchestratorAgent(),
@@ -1284,6 +1284,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
         interactionMode: 'plan_node',
         anchorNode: { id: 'anchor_1', kind: 'work', title: '失败任务', status: 'failed', draft: false },
         repairPolicy: { anchorId: 'anchor_1', managed: true, siteCount: 2 },
+        repairBrief: { attemptId: 'failed-a', text: '独特诊断记录' },
         executeFormalTurn: async (req) => {
           prompts.push(req.prompt);
           const steps =
@@ -1301,6 +1302,39 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       },
       new AbortController().signal,
     );
+    expect(prompts[0]).toContain('独特诊断记录');
+    expect(prompts.slice(1).join('')).not.toContain('独特诊断记录');
+    for (const [attemptId, isContinuation, includeBrief] of [
+      ['failed-a', true, false],
+      ['failed-b', true, true],
+      ['failed-b', true, false],
+      ['failed-b', false, true],
+    ] as const) {
+      const sent: string[] = [];
+      await planner.propose(
+        {
+          planId: 'recover',
+          prompt: '继续讨论',
+          scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
+          interactionMode: 'plan_node',
+          anchorNode: { id: 'anchor_1', kind: 'work', title: '失败任务', status: 'failed', draft: false },
+          isContinuation,
+          repairBrief: { attemptId, text: '独特诊断记录' },
+          executeFormalTurn: async (req) => {
+            sent.push(req.prompt);
+            expect(req.displayPrompt).toBe('继续讨论');
+            return {
+              kind: 'completed',
+              finalText: '收到',
+              transcript: { turnId: ids.next('turn'), parts: [] },
+            };
+          },
+        },
+        new AbortController().signal,
+      );
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.includes('独特诊断记录')).toBe(includeBrief);
+    }
     expect(prompts[0]).toContain('本轮失败修复约束');
     expect(prompts[1]).toContain('锁和合回由系统');
     expect(prompts[2]).toContain('2 个独立现场');

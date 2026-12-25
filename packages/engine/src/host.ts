@@ -1184,34 +1184,6 @@ export class AggregateHost {
             return err(makeError('INVALID_STATE_TRANSITION', String(cause)));
           }
         }
-        const related = state.edges.filter((e) => e.from === anchor.id || e.to === anchor.id);
-        const context = {
-          失败节点: anchor.title,
-          失败原因: info.message,
-          冲突文件: info.conflictFiles,
-          执行记录: info,
-          工作目录:
-            lease?.mount?.effectiveCwd ??
-            this.ports.compileEnv.getWorkspace(
-              anchor.workspaceId ??
-                state.defaultWorkspaceId ??
-                this.ports.compileEnv.getDefaultWorkspaceId()!,
-            )?.rootPath,
-          来源分支: lease?.branchName,
-          目标分支: 'targetBranch' in anchor ? anchor.targetBranch : lease?.targetBranch,
-          租约状态: lease?.status,
-          上下游: related.map((e) => {
-            const n = state.nodes.find((n) => n.id === (e.from === anchor.id ? e.to : e.from));
-            return {
-              方向: e.from === anchor.id ? '下游' : '上游',
-              名称: n?.title,
-              类型: n?.kind,
-              状态: n?.status,
-            };
-          }),
-          产物: anchor.artifactRefs ?? [],
-          交付摘要: anchor.deliverySummary?.slice(-3000) ?? '暂无交付摘要',
-        };
         return ok({
           ...cmd,
           planningContext: {
@@ -1223,10 +1195,6 @@ export class AggregateHost {
               : {}),
           },
           sourceMaterials,
-          text:
-            cmd.text +
-            '\n基于失败节点创建串行修复草稿，保留原失败记录，末端接回未执行下游。\n' +
-            JSON.stringify(context),
         });
       }
       return ok({ ...cmd, sourceMaterials });
@@ -3399,6 +3367,40 @@ export class AggregateHost {
     return lease;
   }
 
+  // Keep diagnostics out of human notes, display inputs and manual retry text.
+  private repairBrief(state: PlanState, anchor: PlanNode) {
+    const info = failedAttempt(state, anchor);
+    const lease = this.failureLease(state, anchor.id);
+    const related = state.edges.filter((e) => e.from === anchor.id || e.to === anchor.id);
+    const context = {
+      失败节点: anchor.title,
+      失败原因: info.message,
+      冲突文件: info.conflictFiles,
+      执行记录: info,
+      工作目录:
+        lease?.mount?.effectiveCwd ??
+        this.ports.compileEnv.getWorkspace(
+          anchor.workspaceId ?? state.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId()!,
+        )?.rootPath,
+      来源分支: lease?.branchName,
+      目标分支: 'targetBranch' in anchor ? anchor.targetBranch : lease?.targetBranch,
+      租约状态: lease?.status,
+      上下游: related.map((e) => {
+        const n = state.nodes.find((n) => n.id === (e.from === anchor.id ? e.to : e.from));
+        return {
+          方向: e.from === anchor.id ? '下游' : '上游',
+          名称: n?.title,
+          类型: n?.kind,
+          状态: n?.status,
+        };
+      }),
+      产物: anchor.artifactRefs ?? [],
+      交付摘要: anchor.deliverySummary?.slice(-3000) ?? '暂无交付摘要',
+    };
+
+    return { attemptId: info.attemptId, text: JSON.stringify(context) };
+  }
+
   private failureLease(plan: PlanState, id: PlanNodeId) {
     const n = plan.nodes.find((n) => n.id === id);
     if (n?.failedLeaseId) return this.leaseMailboxes.get(n.failedLeaseId)?.getState();
@@ -4650,6 +4652,9 @@ export class AggregateHost {
               planId: eff.planId,
               prompt: eff.prompt,
               ...(eff.repairPolicy ? { repairPolicy: eff.repairPolicy } : {}),
+              ...(eff.repairPolicy && anchorNodeFound
+                ? { repairBrief: this.repairBrief(state, anchorNodeFound) }
+                : {}),
               scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
               interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
               ...(rootNodeId ? { rootNodeId } : {}),

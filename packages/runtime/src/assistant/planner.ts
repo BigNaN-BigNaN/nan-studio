@@ -1136,6 +1136,7 @@ export function parsePlanProposal(
 }
 
 interface SessionContextDigest {
+  deliveredRepairAttempt?: string;
   readonly policySummary: string;
   readonly nodesSummaryText: string;
 }
@@ -1313,17 +1314,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   private buildDrivePromptForTurn(
     ctx: AssistantContext,
     interactionMode: AssistantInteractionMode,
-    workTypeId: string,
-    settings: WorkExecutionSettings,
+    currentDigest: SessionContextDigest,
+    prevDigest: SessionContextDigest | undefined,
   ): string {
-    const isSubNode = interactionMode === 'plan_node' && ctx.anchorNode;
-    const sessionKey =
-      ctx.sessionKey ??
-      (isSubNode ? `assistant_${ctx.planId}_${ctx.anchorNode!.id}` : `assistant_${ctx.planId}`);
-    const currentDigest = this.buildSessionDigest(ctx, interactionMode, workTypeId, settings);
-    const prevDigest = this.lastSessionDigestByKey.get(sessionKey);
-    this.lastSessionDigestByKey.set(sessionKey, currentDigest);
-
     const materialContext = this.buildMaterialTurnContext(ctx);
     const userInstructionBlock = materialContext
       ? `${materialContext}\n\n[用户最新指令]\n${ctx.prompt}`
@@ -1538,9 +1531,20 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const systemPrompt = preview.systemPrompt;
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
+    const isSubNode = interactionMode === 'plan_node' && ctx.anchorNode;
+    const sessionKey =
+      ctx.sessionKey ??
+      (isSubNode ? `assistant_${ctx.planId}_${ctx.anchorNode!.id}` : `assistant_${ctx.planId}`);
+    const currentDigest = this.buildSessionDigest(ctx, interactionMode, workTypeId, mergedSettings);
+    const prevDigest = this.lastSessionDigestByKey.get(sessionKey);
+    this.lastSessionDigestByKey.set(sessionKey, currentDigest);
+
     const policy = ctx.repairPolicy;
+    const brief = ctx.repairBrief;
+    const known = !!(brief && ctx.isContinuation && prevDigest?.deliveredRepairAttempt === brief.attemptId);
+    if (known && brief) currentDigest.deliveredRepairAttempt = brief.attemptId;
     const originalPrompt =
-      this.buildDrivePromptForTurn(ctx, interactionMode, workTypeId, mergedSettings) +
+      this.buildDrivePromptForTurn(ctx, interactionMode, currentDigest, prevDigest) +
       (policy
         ? [
             '',
@@ -1581,7 +1585,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined,
     );
 
-    let prompt = originalPrompt;
+    let prompt =
+      brief && !known ? `${originalPrompt}\n\n[本次失败现场，仅供规划参考]\n${brief.text}` : originalPrompt;
     let firstFailure:
       | {
           readonly rawResponse: string;
@@ -1687,6 +1692,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           steps: [{ kind: 'reply', markdown: outcome.finalText }],
         });
       }
+
+      if (brief) currentDigest.deliveredRepairAttempt = brief.attemptId;
 
       // If no worker agents or flows exist in workspace, guide user to studio-guide immediately
       // when the model attempts to propose branches (retrying cannot conjure worker agents).
