@@ -24,7 +24,12 @@ if (!result.ok) throw Error(JSON.stringify(result.error));
 const plan = result.value;
 const approve = 'VERDICT: APPROVE';
 const reject = 'VERDICT: REJECT';
-function run(arch: string, answers: Record<string, string> = {}, inputs: Record<string, string[]> = {}) {
+function run(
+  arch: string,
+  answers: Record<string, string | null> = {},
+  inputs: Record<string, string[]> = {},
+  approveManual = false,
+) {
   let seq = 0;
   const ctx = { nowMs: 1, newId: <K extends IdKind>(k: K) => (k + ++seq) as IdOf<K> };
   let state = workDecider.initial;
@@ -60,11 +65,29 @@ function run(arch: string, answers: Record<string, string> = {}, inputs: Record<
   for (let i = 0; i < plan.nodes.length; i++) {
     const running = Object.values(state.nodes).filter((n) => n.status === 'running');
     const n = running[0];
+    if (state.status === 'awaiting_approval') {
+      const gate = Object.values(state.nodes).find((x) => x.status === 'awaiting');
+      if (!gate) throw Error('Expected a manual gate');
+      expect(gate.id).toBe('manual');
+      steps.push(gate.id);
+      if (!approveManual) return steps.slice(2);
+      apply({
+        source: 'command',
+        command: {
+          type: 'node.approve',
+          workId,
+          nodeId: gate.id,
+          attempt: gate.attempt,
+          comment: 'Evidence verified',
+        },
+      });
+      continue;
+    }
     if (!n) break;
     steps.push(n.id);
-    if (n.id === 'blocked') return steps;
+
     if (n.id === 'parallel_core') expect(running.map((x) => x.id)).toContain('parallel_web');
-    const summary = n.id === 'arch' ? arch : (answers[n.id] ?? approve);
+    const summary = n.id === 'arch' ? arch : answers[n.id] === null ? null : (answers[n.id] ?? approve);
     apply({
       source: 'signal',
       signal: {
@@ -72,7 +95,7 @@ function run(arch: string, answers: Record<string, string> = {}, inputs: Record<
         nodeId: n.id,
         turnId: n.turnId,
         runId: null,
-        outcome: { kind: 'completed', output: { summary } },
+        outcome: summary === null ? { kind: 'completed' } : { kind: 'completed', output: { summary } },
       },
     });
   }
@@ -127,10 +150,89 @@ describe('[WORK-B07] feature workflow', () => {
       'gate_check',
     ]);
   });
-  it('blocks missing or conflicting decisions and failed rechecks', () => {
-    for (const code_review of ['', reject, approve + reject])
-      expect(run('', { code_review }).at(-1)).toBe('blocked');
-    for (const step of ['visual_recheck', 'code_recheck'])
-      expect(run('', { visual_qa: reject, [step]: reject }).at(-1)).toBe('blocked');
+  const verify = 'VERDICT: VERIFY';
+  const core = `${reject} [FIX:CORE]`;
+  const web = `${reject} [FIX:WEB]`;
+  it('supplements only missing evidence without a development turn', () => {
+    expect(run('', { visual_qa: verify }).slice(4)).toEqual(['visual_recheck', 'gate_check']);
+    expect(run('[ROUTE:CORE_ONLY]', { core_review: verify }).slice(2)).toEqual([
+      'code_recheck',
+      'gate_check',
+    ]);
+    expect(run('', { visual_qa: verify, code_review: verify }).slice(4)).toEqual([
+      'visual_recheck',
+      'code_recheck',
+      'gate_check',
+    ]);
+    expect(run('', { visual_qa: verify, visual_recheck: reject }).slice(4)).toEqual([
+      'visual_recheck',
+      'fix_web_2',
+      'visual_recheck_2',
+      'code_recheck_2',
+      'gate_check',
+    ]);
+  });
+  it('uses only current findings when ownership changes and can pass on round three', () => {
+    const inputs: Record<string, string[]> = {};
+    expect(run('', { code_review: web, code_recheck: core, code_recheck_2: web }, inputs).slice(4)).toEqual([
+      'fix_web',
+      'visual_recheck',
+      'code_recheck',
+      'fix_core_2',
+      'code_recheck_2',
+      'fix_web_3',
+      'visual_recheck_3',
+      'code_recheck_3',
+      'gate_check',
+    ]);
+    expect(inputs['fix_core_2']).toEqual(['code_recheck', 'visual_recheck']);
+    expect(inputs['fix_web_3']).toEqual(['code_recheck_2']);
+  });
+  it('waits for manual resolution on ambiguous verdicts or missing ownership', () => {
+    for (const code_review of [
+      '',
+      reject,
+      approve + reject,
+      approve + verify,
+      verify + reject,
+      `${approve} [FIX:WEB]`,
+    ]) {
+      expect(run('', { code_review }).slice(4)).toEqual(['manual']);
+    }
+    expect(run('', { visual_qa: reject, visual_recheck: '' }).at(-1)).toBe('manual');
+    expect(run('', { code_review: core, code_recheck: reject }).at(-1)).toBe('manual');
+  });
+  // Completed nodes expose an artifacts list even if no output was reported.
+  // A missing review must never be treated like an unselected branch.
+  it('requires both reviews after a web fix even if a runner returns no output', () => {
+    for (const step of ['visual_recheck', 'code_recheck']) {
+      expect(run('', { visual_qa: reject, fix_web: null, [step]: null }).slice(4)).toEqual([
+        'fix_web',
+        'visual_recheck',
+        'code_recheck',
+        'manual',
+      ]);
+    }
+  });
+  it('caps unresolved fixes and evidence collection, requiring approval before the final check', () => {
+    const answers = {
+      visual_qa: reject,
+      visual_recheck: reject,
+      visual_recheck_2: reject,
+      visual_recheck_3: reject,
+    };
+    const stalled = run('', answers);
+    expect(stalled.filter((x) => x.startsWith('fix_web'))).toHaveLength(3);
+    expect(stalled.at(-1)).toBe('manual');
+    expect(stalled).not.toContain('gate_check');
+    expect(run('', answers, {}, true)).toEqual([...stalled, 'gate_check']);
+    expect(
+      run('', {
+        code_review: verify,
+        code_recheck: verify,
+        code_recheck_2: verify,
+        code_recheck_3: verify,
+      }).slice(4),
+    ).toEqual(['code_recheck', 'code_recheck_2', 'code_recheck_3', 'manual']);
   });
 });

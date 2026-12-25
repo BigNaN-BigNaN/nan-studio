@@ -3,7 +3,7 @@
   "id": "ns-feature-auto",
   "name": "NaN-Studio 全自动跨端开发流",
   "profile": "blueprint",
-  "description": "架构判定范围，按需串行或并行开发，按归属修复并复核，最终统一执行 pnpm check",
+  "description": "按需开发，首次全面审查，最多三轮定向修复或补验。未解决时等待人工确认，通过后统一执行 pnpm check。",
   "nodes": [
     {
       "id": "start",
@@ -140,7 +140,7 @@
         "kind": "agent",
         "agentRef": "ns-code-reviewer",
         "prompt": {
-          "template": "只读核查实际改动、AC、测试与规格。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。驳回时第二行按阻塞问题归属写 [FIX:CORE] 或 [FIX:WEB]，两端都有则两者都写。列出分级问题和依据，不引用旧裁决，限 1200 字。全量检查由末尾统一执行，本阶段只核验相关证据；未解决的并行冲突或缺失验收项必须驳回。"
+          "template": "首次全面审查实际改动、AC、边界、规格与测试。采用三态裁决，主动补验缺失证据。全量检查由末尾统一执行。"
         }
       },
       "contextFrom": [
@@ -162,7 +162,7 @@
         "kind": "agent",
         "agentRef": "ns-code-reviewer",
         "prompt": {
-          "template": "只读核查实际改动、AC、测试与规格。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。驳回时第二行按阻塞问题归属写 [FIX:CORE] 或 [FIX:WEB]，两端都有则两者都写。列出分级问题和依据，不引用旧裁决，限 1200 字。全量检查由末尾统一执行，本阶段只核验相关证据；未解决的并行冲突或缺失验收项必须驳回。"
+          "template": "首次全面审查实际改动、AC、边界、规格与测试。采用三态裁决，主动补验缺失证据。全量检查由末尾统一执行。"
         }
       },
       "contextFrom": [
@@ -184,7 +184,7 @@
         "kind": "agent",
         "agentRef": "ns-visual-qa",
         "prompt": {
-          "template": "完整验收多视口、深浅主题及关键交互，复用当前版本有效截图，补验缺失项。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。列出分级问题与证据，不引用旧裁决，限 1200 字。"
+          "template": "首次全面视觉验收，核查关键交互及多尺寸双色截图。采用三态裁决，主动补验缺失证据。全量检查由末尾统一执行。"
         }
       },
       "contextFrom": [
@@ -203,30 +203,32 @@
     {
       "id": "valid_review",
       "kind": "branch",
-      "name": "审查结论与归属完整？",
-      "condition": "((contains(nodes.core_review.summary, 'VERDICT: APPROVE') != contains(nodes.core_review.summary, 'VERDICT: REJECT')) || ((contains(nodes.code_review.summary, 'VERDICT: APPROVE') != contains(nodes.code_review.summary, 'VERDICT: REJECT')) && (contains(nodes.visual_qa.summary, 'VERDICT: APPROVE') != contains(nodes.visual_qa.summary, 'VERDICT: REJECT')))) && (!(contains(nodes.core_review.summary, 'VERDICT: REJECT') || contains(nodes.code_review.summary, 'VERDICT: REJECT')) || (contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:CORE]')) || (contains(nodes.core_review.summary, '[FIX:WEB]') || contains(nodes.code_review.summary, '[FIX:WEB]')))"
+      "name": "初审结论与归属完整？",
+      "condition": "(((contains(nodes.core_review.summary, 'VERDICT: APPROVE') || contains(nodes.core_review.summary, 'VERDICT: VERIFY')) != contains(nodes.core_review.summary, 'VERDICT: REJECT')) && !(contains(nodes.core_review.summary, 'VERDICT: APPROVE') && contains(nodes.core_review.summary, 'VERDICT: VERIFY')) && (contains(nodes.core_review.summary, 'VERDICT: REJECT') == (contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.core_review.summary, '[FIX:WEB]')))) || ((((contains(nodes.code_review.summary, 'VERDICT: APPROVE') || contains(nodes.code_review.summary, 'VERDICT: VERIFY')) != contains(nodes.code_review.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_review.summary, 'VERDICT: APPROVE') && contains(nodes.code_review.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_review.summary, 'VERDICT: REJECT') == (contains(nodes.code_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:WEB]')))) && (((contains(nodes.visual_qa.summary, 'VERDICT: APPROVE') || contains(nodes.visual_qa.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_qa.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_qa.summary, 'VERDICT: APPROVE') && contains(nodes.visual_qa.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted",
+      "kind": "branch",
+      "name": "初审全部通过？",
+      "condition": "contains(nodes.core_review.summary, 'VERDICT: APPROVE') || (contains(nodes.code_review.summary, 'VERDICT: APPROVE') && contains(nodes.visual_qa.summary, 'VERDICT: APPROVE'))"
     },
     {
       "id": "need_fix_core",
       "kind": "branch",
-      "name": "需核心修复？",
-      "condition": "(contains(nodes.core_review.summary, 'VERDICT: REJECT') || contains(nodes.code_review.summary, 'VERDICT: REJECT')) && (contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:CORE]'))"
+      "name": "第1轮 · 需核心修复？",
+      "condition": "(contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:CORE]'))"
     },
     {
       "id": "fix_core",
       "kind": "task",
-      "name": "核心问题修复",
+      "name": "第1轮 · 核心定向修复",
       "executor": {
         "kind": "agent",
         "agentRef": "ns-core-dev",
         "prompt": {
-          "template": "仅修复核心阻塞项。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。"
+          "template": "仅修复核心阻塞项。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。沿用工作树现有改动，按编号仅处理最新未关闭项，不重做已通过部分。"
         }
       },
-      "contextFrom": [
-        "plan",
-        "arch"
-      ],
       "contextFromOptional": [
         "core_review",
         "code_review",
@@ -236,24 +238,20 @@
     {
       "id": "need_fix_web",
       "kind": "branch",
-      "name": "需前端或视觉修复？",
-      "condition": "contains(nodes.visual_qa.summary, 'VERDICT: REJECT') || ((contains(nodes.core_review.summary, 'VERDICT: REJECT') || contains(nodes.code_review.summary, 'VERDICT: REJECT')) && (contains(nodes.core_review.summary, '[FIX:WEB]') || contains(nodes.code_review.summary, '[FIX:WEB]')))"
+      "name": "第1轮 · 需前端修复？",
+      "condition": "contains(nodes.visual_qa.summary, 'VERDICT: REJECT') || (contains(nodes.core_review.summary, '[FIX:WEB]') || contains(nodes.code_review.summary, '[FIX:WEB]'))"
     },
     {
       "id": "fix_web",
       "kind": "task",
-      "name": "前端与视觉修复",
+      "name": "第1轮 · 前端定向修复",
       "executor": {
         "kind": "agent",
         "agentRef": "ns-web-dev",
         "prompt": {
-          "template": "仅修复前端阻塞项，沙箱验证受影响交互并截图。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。"
+          "template": "仅修复前端阻塞项，沙箱验证受影响交互并截图。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。沿用工作树现有改动，按编号仅处理最新未关闭项，不重做已通过部分。"
         }
       },
-      "contextFrom": [
-        "plan",
-        "arch"
-      ],
       "contextFromOptional": [
         "core_review",
         "code_review",
@@ -262,45 +260,22 @@
       ]
     },
     {
-      "id": "fixed_core",
+      "id": "need_visual_recheck",
       "kind": "branch",
-      "name": "已修复核心？",
-      "condition": "exists(nodes.fix_core.output)"
+      "name": "第1轮 · 需视觉复核或补验？",
+      "condition": "exists(nodes.fix_web.artifacts) || contains(nodes.visual_qa.summary, 'VERDICT: VERIFY')"
     },
     {
       "id": "visual_recheck",
       "kind": "task",
-      "name": "视觉修复复核",
+      "name": "第1轮 · 视觉复核或补验",
       "executor": {
         "kind": "agent",
         "agentRef": "ns-visual-qa",
         "prompt": {
-          "template": "逐项复核修复。完整验收多视口、深浅主题及关键交互，复用当前版本有效截图，补验缺失项。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。列出分级问题与证据，不引用旧裁决，限 1200 字。"
+          "template": "三态裁决，增量复核。只补拍缺失或受影响的场景，实测相关交互和回归，沿用问题编号。"
         }
       },
-      "contextFrom": [
-        "plan",
-        "fix_web"
-      ],
-      "contextFromOptional": [
-        "visual_qa"
-      ]
-    },
-    {
-      "id": "code_recheck",
-      "kind": "task",
-      "name": "修复后代码复核",
-      "executor": {
-        "kind": "agent",
-        "agentRef": "ns-code-reviewer",
-        "prompt": {
-          "template": "逐项复核修复与回归。只读核查实际改动、AC、测试与规格。首行写唯一结论 VERDICT: APPROVE 或 VERDICT: REJECT，末行重复相同结论。驳回时第二行按阻塞问题归属写 [FIX:CORE] 或 [FIX:WEB]，两端都有则两者都写。列出分级问题和依据，不引用旧裁决，限 1200 字。全量检查由末尾统一执行，本阶段只核验相关证据；未解决的并行冲突或缺失验收项必须驳回。"
-        }
-      },
-      "contextFrom": [
-        "plan",
-        "arch"
-      ],
       "contextFromOptional": [
         "core_review",
         "code_review",
@@ -310,21 +285,258 @@
       ]
     },
     {
-      "id": "accepted",
+      "id": "need_code_recheck",
       "kind": "branch",
-      "name": "复核全部通过？",
-      "condition": "contains(nodes.code_recheck.summary, 'VERDICT: APPROVE') && !contains(nodes.code_recheck.summary, 'VERDICT: REJECT') && (!exists(nodes.fix_web.output) || (contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE') && !contains(nodes.visual_recheck.summary, 'VERDICT: REJECT')))"
+      "name": "第1轮 · 需代码复核或补验？",
+      "condition": "(exists(nodes.fix_core.artifacts) || exists(nodes.fix_web.artifacts) || contains(nodes.core_review.summary, 'VERDICT: VERIFY') || contains(nodes.code_review.summary, 'VERDICT: VERIFY'))"
     },
     {
-      "id": "blocked",
+      "id": "code_recheck",
       "kind": "task",
-      "name": "审查信息不完整或复核未通过，停止交付",
+      "name": "第1轮 · 代码复核或补验",
       "executor": {
-        "kind": "sys_op",
-        "op": "proc.shellExec",
-        "args": {
-          "command": "node -e \"throw Error('Review incomplete or rejected')\""
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "三态裁决，增量复核。仅核查最新未关闭项、证据和本轮改动的回归，按编号核销。视觉结论由视觉节点单独裁决。"
         }
+      },
+      "contextFromOptional": [
+        "core_review",
+        "code_review",
+        "visual_qa",
+        "fix_core",
+        "fix_web"
+      ]
+    },
+    {
+      "id": "valid_review_2",
+      "kind": "branch",
+      "name": "第1轮复核结论与归属完整？",
+      "condition": "(exists(nodes.code_recheck.output) || exists(nodes.visual_recheck.output)) && (!exists(nodes.code_recheck.artifacts) || (((contains(nodes.code_recheck.summary, 'VERDICT: APPROVE') || contains(nodes.code_recheck.summary, 'VERDICT: VERIFY')) != contains(nodes.code_recheck.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_recheck.summary, 'VERDICT: APPROVE') && contains(nodes.code_recheck.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_recheck.summary, 'VERDICT: REJECT') == (contains(nodes.code_recheck.summary, '[FIX:CORE]') || contains(nodes.code_recheck.summary, '[FIX:WEB]'))))) && (!exists(nodes.visual_recheck.artifacts) || (((contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE') || contains(nodes.visual_recheck.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_recheck.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE') && contains(nodes.visual_recheck.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted_2",
+      "kind": "branch",
+      "name": "第1轮复核全部通过？",
+      "condition": "(!exists(nodes.code_recheck.output) || contains(nodes.code_recheck.summary, 'VERDICT: APPROVE')) && (!exists(nodes.visual_recheck.output) || contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE'))"
+    },
+    {
+      "id": "need_fix_core_2",
+      "kind": "branch",
+      "name": "第2轮 · 需核心修复？",
+      "condition": "(contains(nodes.code_recheck.summary, '[FIX:CORE]'))"
+    },
+    {
+      "id": "fix_core_2",
+      "kind": "task",
+      "name": "第2轮 · 核心定向修复",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "仅修复核心阻塞项。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。沿用工作树现有改动，按编号仅处理最新未关闭项，不重做已通过部分。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck",
+        "visual_recheck"
+      ]
+    },
+    {
+      "id": "need_fix_web_2",
+      "kind": "branch",
+      "name": "第2轮 · 需前端修复？",
+      "condition": "contains(nodes.visual_recheck.summary, 'VERDICT: REJECT') || (contains(nodes.code_recheck.summary, '[FIX:WEB]'))"
+    },
+    {
+      "id": "fix_web_2",
+      "kind": "task",
+      "name": "第2轮 · 前端定向修复",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "仅修复前端阻塞项，沙箱验证受影响交互并截图。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。沿用工作树现有改动，按编号仅处理最新未关闭项，不重做已通过部分。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck",
+        "visual_recheck",
+        "fix_core_2"
+      ]
+    },
+    {
+      "id": "need_visual_recheck_2",
+      "kind": "branch",
+      "name": "第2轮 · 需视觉复核或补验？",
+      "condition": "exists(nodes.fix_web_2.artifacts) || contains(nodes.visual_recheck.summary, 'VERDICT: VERIFY')"
+    },
+    {
+      "id": "visual_recheck_2",
+      "kind": "task",
+      "name": "第2轮 · 视觉复核或补验",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-visual-qa",
+        "prompt": {
+          "template": "三态裁决，增量复核。只补拍缺失或受影响的场景，实测相关交互和回归，沿用问题编号。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck",
+        "visual_recheck",
+        "fix_core_2",
+        "fix_web_2"
+      ]
+    },
+    {
+      "id": "need_code_recheck_2",
+      "kind": "branch",
+      "name": "第2轮 · 需代码复核或补验？",
+      "condition": "(exists(nodes.fix_core_2.artifacts) || exists(nodes.fix_web_2.artifacts) || contains(nodes.code_recheck.summary, 'VERDICT: VERIFY'))"
+    },
+    {
+      "id": "code_recheck_2",
+      "kind": "task",
+      "name": "第2轮 · 代码复核或补验",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "三态裁决，增量复核。仅核查最新未关闭项、证据和本轮改动的回归，按编号核销。视觉结论由视觉节点单独裁决。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck",
+        "visual_recheck",
+        "fix_core_2",
+        "fix_web_2"
+      ]
+    },
+    {
+      "id": "valid_review_3",
+      "kind": "branch",
+      "name": "第2轮复核结论与归属完整？",
+      "condition": "(exists(nodes.code_recheck_2.output) || exists(nodes.visual_recheck_2.output)) && (!exists(nodes.code_recheck_2.artifacts) || (((contains(nodes.code_recheck_2.summary, 'VERDICT: APPROVE') || contains(nodes.code_recheck_2.summary, 'VERDICT: VERIFY')) != contains(nodes.code_recheck_2.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_recheck_2.summary, 'VERDICT: APPROVE') && contains(nodes.code_recheck_2.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_recheck_2.summary, 'VERDICT: REJECT') == (contains(nodes.code_recheck_2.summary, '[FIX:CORE]') || contains(nodes.code_recheck_2.summary, '[FIX:WEB]'))))) && (!exists(nodes.visual_recheck_2.artifacts) || (((contains(nodes.visual_recheck_2.summary, 'VERDICT: APPROVE') || contains(nodes.visual_recheck_2.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_recheck_2.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_recheck_2.summary, 'VERDICT: APPROVE') && contains(nodes.visual_recheck_2.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted_3",
+      "kind": "branch",
+      "name": "第2轮复核全部通过？",
+      "condition": "(!exists(nodes.code_recheck_2.output) || contains(nodes.code_recheck_2.summary, 'VERDICT: APPROVE')) && (!exists(nodes.visual_recheck_2.output) || contains(nodes.visual_recheck_2.summary, 'VERDICT: APPROVE'))"
+    },
+    {
+      "id": "need_fix_core_3",
+      "kind": "branch",
+      "name": "第3轮 · 需核心修复？",
+      "condition": "(contains(nodes.code_recheck_2.summary, '[FIX:CORE]'))"
+    },
+    {
+      "id": "fix_core_3",
+      "kind": "task",
+      "name": "第3轮 · 核心定向修复",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-core-dev",
+        "prompt": {
+          "template": "仅修复核心阻塞项。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。沿用工作树现有改动，按编号仅处理最新未关闭项，不重做已通过部分。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck_2",
+        "visual_recheck_2"
+      ]
+    },
+    {
+      "id": "need_fix_web_3",
+      "kind": "branch",
+      "name": "第3轮 · 需前端修复？",
+      "condition": "contains(nodes.visual_recheck_2.summary, 'VERDICT: REJECT') || (contains(nodes.code_recheck_2.summary, '[FIX:WEB]'))"
+    },
+    {
+      "id": "fix_web_3",
+      "kind": "task",
+      "name": "第3轮 · 前端定向修复",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-web-dev",
+        "prompt": {
+          "template": "仅修复前端阻塞项，沙箱验证受影响交互并截图。本流程由末尾统一执行 pnpm check。按契约更新本人负责的规格，运行相关测试和 pnpm check:specs。仅报告改动、验收依据、验证结果与风险，限 800 字，不粘贴日志。沿用工作树现有改动，按编号仅处理最新未关闭项，不重做已通过部分。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck_2",
+        "visual_recheck_2",
+        "fix_core_3"
+      ]
+    },
+    {
+      "id": "need_visual_recheck_3",
+      "kind": "branch",
+      "name": "第3轮 · 需视觉复核或补验？",
+      "condition": "exists(nodes.fix_web_3.artifacts) || contains(nodes.visual_recheck_2.summary, 'VERDICT: VERIFY')"
+    },
+    {
+      "id": "visual_recheck_3",
+      "kind": "task",
+      "name": "第3轮 · 视觉复核或补验",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-visual-qa",
+        "prompt": {
+          "template": "三态裁决，增量复核。只补拍缺失或受影响的场景，实测相关交互和回归，沿用问题编号。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck_2",
+        "visual_recheck_2",
+        "fix_core_3",
+        "fix_web_3"
+      ]
+    },
+    {
+      "id": "need_code_recheck_3",
+      "kind": "branch",
+      "name": "第3轮 · 需代码复核或补验？",
+      "condition": "(exists(nodes.fix_core_3.artifacts) || exists(nodes.fix_web_3.artifacts) || contains(nodes.code_recheck_2.summary, 'VERDICT: VERIFY'))"
+    },
+    {
+      "id": "code_recheck_3",
+      "kind": "task",
+      "name": "第3轮 · 代码复核或补验",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-code-reviewer",
+        "prompt": {
+          "template": "三态裁决，增量复核。仅核查最新未关闭项、证据和本轮改动的回归，按编号核销。视觉结论由视觉节点单独裁决。"
+        }
+      },
+      "contextFromOptional": [
+        "code_recheck_2",
+        "visual_recheck_2",
+        "fix_core_3",
+        "fix_web_3"
+      ]
+    },
+    {
+      "id": "valid_review_4",
+      "kind": "branch",
+      "name": "第3轮复核结论与归属完整？",
+      "condition": "(exists(nodes.code_recheck_3.output) || exists(nodes.visual_recheck_3.output)) && (!exists(nodes.code_recheck_3.artifacts) || (((contains(nodes.code_recheck_3.summary, 'VERDICT: APPROVE') || contains(nodes.code_recheck_3.summary, 'VERDICT: VERIFY')) != contains(nodes.code_recheck_3.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_recheck_3.summary, 'VERDICT: APPROVE') && contains(nodes.code_recheck_3.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_recheck_3.summary, 'VERDICT: REJECT') == (contains(nodes.code_recheck_3.summary, '[FIX:CORE]') || contains(nodes.code_recheck_3.summary, '[FIX:WEB]'))))) && (!exists(nodes.visual_recheck_3.artifacts) || (((contains(nodes.visual_recheck_3.summary, 'VERDICT: APPROVE') || contains(nodes.visual_recheck_3.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_recheck_3.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_recheck_3.summary, 'VERDICT: APPROVE') && contains(nodes.visual_recheck_3.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted_4",
+      "kind": "branch",
+      "name": "第3轮复核全部通过？",
+      "condition": "(!exists(nodes.code_recheck_3.output) || contains(nodes.code_recheck_3.summary, 'VERDICT: APPROVE')) && (!exists(nodes.visual_recheck_3.output) || contains(nodes.visual_recheck_3.summary, 'VERDICT: APPROVE'))"
+    },
+    {
+      "id": "manual",
+      "kind": "gate",
+      "name": "人工处理：核对各项复核记录，解决所有阻塞并补齐证据后再批准",
+      "gate": {
+        "form": "both"
       }
     },
     {
@@ -369,20 +581,59 @@
     {"from": "review_join", "to": "valid_review"},
     {"from": "review_fork", "to": "visual_qa"},
     {"from": "visual_qa", "to": "review_join"},
-    {"from": "valid_review", "to": "need_fix_core", "exit": "true"},
-    {"from": "valid_review", "to": "blocked", "exit": "false"},
+    {"from": "valid_review", "to": "accepted", "exit": "true"},
+    {"from": "valid_review", "to": "manual", "exit": "false"},
+    {"from": "accepted", "to": "gate_check", "exit": "true"},
+    {"from": "accepted", "to": "need_fix_core", "exit": "false"},
     {"from": "need_fix_core", "to": "fix_core", "exit": "true"},
     {"from": "need_fix_core", "to": "need_fix_web", "exit": "false"},
     {"from": "fix_core", "to": "need_fix_web"},
     {"from": "need_fix_web", "to": "fix_web", "exit": "true"},
-    {"from": "need_fix_web", "to": "fixed_core", "exit": "false"},
-    {"from": "fixed_core", "to": "code_recheck", "exit": "true"},
-    {"from": "fixed_core", "to": "gate_check", "exit": "false"},
-    {"from": "fix_web", "to": "visual_recheck"},
-    {"from": "visual_recheck", "to": "code_recheck"},
-    {"from": "code_recheck", "to": "accepted"},
-    {"from": "accepted", "to": "gate_check", "exit": "true"},
-    {"from": "accepted", "to": "blocked", "exit": "false"},
+    {"from": "need_fix_web", "to": "need_visual_recheck", "exit": "false"},
+    {"from": "fix_web", "to": "need_visual_recheck"},
+    {"from": "need_visual_recheck", "to": "visual_recheck", "exit": "true"},
+    {"from": "need_visual_recheck", "to": "need_code_recheck", "exit": "false"},
+    {"from": "visual_recheck", "to": "need_code_recheck"},
+    {"from": "need_code_recheck", "to": "code_recheck", "exit": "true"},
+    {"from": "need_code_recheck", "to": "valid_review_2", "exit": "false"},
+    {"from": "code_recheck", "to": "valid_review_2"},
+    {"from": "valid_review_2", "to": "accepted_2", "exit": "true"},
+    {"from": "valid_review_2", "to": "manual", "exit": "false"},
+    {"from": "accepted_2", "to": "gate_check", "exit": "true"},
+    {"from": "accepted_2", "to": "need_fix_core_2", "exit": "false"},
+    {"from": "need_fix_core_2", "to": "fix_core_2", "exit": "true"},
+    {"from": "need_fix_core_2", "to": "need_fix_web_2", "exit": "false"},
+    {"from": "fix_core_2", "to": "need_fix_web_2"},
+    {"from": "need_fix_web_2", "to": "fix_web_2", "exit": "true"},
+    {"from": "need_fix_web_2", "to": "need_visual_recheck_2", "exit": "false"},
+    {"from": "fix_web_2", "to": "need_visual_recheck_2"},
+    {"from": "need_visual_recheck_2", "to": "visual_recheck_2", "exit": "true"},
+    {"from": "need_visual_recheck_2", "to": "need_code_recheck_2", "exit": "false"},
+    {"from": "visual_recheck_2", "to": "need_code_recheck_2"},
+    {"from": "need_code_recheck_2", "to": "code_recheck_2", "exit": "true"},
+    {"from": "need_code_recheck_2", "to": "valid_review_3", "exit": "false"},
+    {"from": "code_recheck_2", "to": "valid_review_3"},
+    {"from": "valid_review_3", "to": "accepted_3", "exit": "true"},
+    {"from": "valid_review_3", "to": "manual", "exit": "false"},
+    {"from": "accepted_3", "to": "gate_check", "exit": "true"},
+    {"from": "accepted_3", "to": "need_fix_core_3", "exit": "false"},
+    {"from": "need_fix_core_3", "to": "fix_core_3", "exit": "true"},
+    {"from": "need_fix_core_3", "to": "need_fix_web_3", "exit": "false"},
+    {"from": "fix_core_3", "to": "need_fix_web_3"},
+    {"from": "need_fix_web_3", "to": "fix_web_3", "exit": "true"},
+    {"from": "need_fix_web_3", "to": "need_visual_recheck_3", "exit": "false"},
+    {"from": "fix_web_3", "to": "need_visual_recheck_3"},
+    {"from": "need_visual_recheck_3", "to": "visual_recheck_3", "exit": "true"},
+    {"from": "need_visual_recheck_3", "to": "need_code_recheck_3", "exit": "false"},
+    {"from": "visual_recheck_3", "to": "need_code_recheck_3"},
+    {"from": "need_code_recheck_3", "to": "code_recheck_3", "exit": "true"},
+    {"from": "need_code_recheck_3", "to": "valid_review_4", "exit": "false"},
+    {"from": "code_recheck_3", "to": "valid_review_4"},
+    {"from": "valid_review_4", "to": "accepted_4", "exit": "true"},
+    {"from": "valid_review_4", "to": "manual", "exit": "false"},
+    {"from": "accepted_4", "to": "gate_check", "exit": "true"},
+    {"from": "accepted_4", "to": "manual", "exit": "false"},
+    {"from": "manual", "to": "gate_check", "exit": "approve"},
     {"from": "gate_check", "to": "end"}
   ]
 }
