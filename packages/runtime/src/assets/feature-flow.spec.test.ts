@@ -29,6 +29,12 @@ function run(
   answers: Record<string, string | null> = {},
   inputs: Record<string, string[]> = {},
   approveManual = false,
+  timing: {
+    advance?: Record<string, number>;
+    parallel?: string[][];
+    codeFirst?: boolean;
+    approveExtensions?: number;
+  } = {},
 ) {
   let seq = 0;
   const ctx = { nowMs: 1, newId: <K extends IdKind>(k: K) => (k + ++seq) as IdOf<K> };
@@ -64,13 +70,19 @@ function run(
   const steps: string[] = [];
   for (let i = 0; i < plan.nodes.length; i++) {
     const running = Object.values(state.nodes).filter((n) => n.status === 'running');
-    const n = running[0];
+    if (running.length > 1) timing.parallel?.push(running.map((n) => n.id));
+    const n = (timing.codeFirst && running.find((node) => node.id.startsWith('code_recheck'))) || running[0];
     if (state.status === 'awaiting_approval') {
       const gate = Object.values(state.nodes).find((x) => x.status === 'awaiting');
       if (!gate) throw Error('Expected a manual gate');
-      expect(gate.id).toBe('manual');
       steps.push(gate.id);
-      if (!approveManual) return steps.slice(2);
+      if (gate.id === 'manual') {
+        if (!approveManual) return steps.slice(2);
+      } else {
+        expect(gate.id).toMatch(/^extend(_[23])?$/);
+        if (steps.filter((id) => id.startsWith('extend')).length > (timing.approveExtensions ?? 0))
+          return steps.slice(2);
+      }
       apply({
         source: 'command',
         command: {
@@ -85,6 +97,7 @@ function run(
     }
     if (!n) break;
     steps.push(n.id);
+    ctx.nowMs += timing.advance?.[n.id] ?? 0;
 
     if (n.id === 'parallel_core') expect(running.map((x) => x.id)).toContain('parallel_web');
     const summary = n.id === 'arch' ? arch : answers[n.id] === null ? null : (answers[n.id] ?? approve);
@@ -153,6 +166,58 @@ describe('[WORK-B07] feature workflow', () => {
   const verify = 'VERDICT: VERIFY';
   const core = `${reject} [FIX:CORE]`;
   const web = `${reject} [FIX:WEB]`;
+  it('[WORK-B07] starts both reviewers together and waits for the later result in every round', () => {
+    const parallel: string[][] = [];
+    const steps = run(
+      '',
+      { visual_qa: reject, visual_recheck: reject, visual_recheck_2: reject },
+      {},
+      false,
+      { parallel, codeFirst: true },
+    );
+    expect(parallel).toEqual([
+      ['code_review', 'visual_qa'],
+      ['visual_recheck', 'code_recheck'],
+      ['visual_recheck_2', 'code_recheck_2'],
+      ['visual_recheck_3', 'code_recheck_3'],
+    ]);
+    expect(steps.slice(-3)).toEqual(['code_recheck_3', 'visual_recheck_3', 'gate_check']);
+  });
+  it('[WORK-B08] counts overlapping review time once and stops at the single-side threshold', () => {
+    const route = '[ROUTE:WEB_ONLY]';
+    const advance = { impl_web: 20 * 60000, code_review: 4 * 60000, visual_qa: 59999 };
+    expect(run(route, { visual_qa: reject }, {}, false, { advance }).at(-1)).toBe('gate_check');
+    advance.visual_qa++;
+    expect(run(route, { visual_qa: reject }, {}, false, { advance }).slice(-2)).toEqual([
+      'visual_qa',
+      'extend',
+    ]);
+    expect(run(route, {}, {}, false, { advance }).at(-1)).toBe('gate_check');
+    expect(
+      run('[ROUTE:CORE_ONLY]', { core_review: core }, {}, false, { advance: { impl_core: 1500000 } }).at(-1),
+    ).toBe('extend');
+  });
+  it.each(['[ROUTE:SEQUENTIAL]', '[ROUTE:PARALLEL]'])(
+    '[WORK-B08] %s prompts before each extra round, never skips required checks',
+    (route) => {
+      const advance = { plan: 29 * 60000, fix_web: 60000 };
+      const answers = { code_review: web, code_recheck: web, code_recheck_2: web };
+      expect(run(route, answers, {}, false, { advance, approveExtensions: 1 }).slice(-5)).toEqual([
+        'extend_2',
+        'fix_web_2',
+        'visual_recheck_2',
+        'code_recheck_2',
+        'extend_3',
+      ]);
+      expect(run(route, answers, {}, false, { advance, approveExtensions: 2 }).slice(-5)).toEqual([
+        'extend_3',
+        'fix_web_3',
+        'visual_recheck_3',
+        'code_recheck_3',
+        'gate_check',
+      ]);
+    },
+  );
   it('supplements only missing evidence without a development turn', () => {
     expect(run('', { visual_qa: verify }).slice(4)).toEqual(['visual_recheck', 'gate_check']);
     expect(run('[ROUTE:CORE_ONLY]', { core_review: verify }).slice(2)).toEqual([

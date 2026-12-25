@@ -41,9 +41,28 @@ export function getActiveBlackboardValue(
   return undefined;
 }
 
+// Only settled task attempts have a duration here. Gates and engine-only
+// decisions have no turn. Merge overlaps so concurrent reviews count once.
+function executedMs(nodes: EvalContext['nodes']): number {
+  const intervals = Object.values(nodes)
+    .flatMap((node) =>
+      node.history.filter((attempt) => attempt.turnId && attempt.endedAtMs > attempt.startedAtMs),
+    )
+    .sort((a, b) => a.startedAtMs - b.startedAtMs);
+  let total = 0;
+  let end = 0;
+  for (const attempt of intervals) {
+    total += Math.max(0, attempt.endedAtMs - Math.max(end, attempt.startedAtMs));
+    end = Math.max(end, attempt.endedAtMs);
+  }
+  return total;
+}
+
 export function resolveBindingValue(refRaw: BindingRef, ctx: EvalContext): JsonValue | undefined {
   const optional = refRaw.endsWith('?');
   const ref = optional ? refRaw.slice(0, -1) : refRaw;
+
+  if (ref === 'work.executedMs') return executedMs(ctx.nodes);
 
   if (ref.startsWith('input.')) {
     const key = ref.slice(6);
@@ -157,7 +176,7 @@ export function evalExpr(ast: ExprAst, ctx: EvalContext): JsonValue {
 /**
  * Minimal pure expression parser for Blueprint branch conditions:
  * supports literals, refs (`vars.x`, `input.y`, `files.a.head.b`, `nodes.n.summary`),
- * comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), `!`, `&&`, `||`, `exists(...)`, `contains(a, b)`.
+ * cumulative settled task time (`work.executedMs`), comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), `!`, `&&`, `||`, `exists(...)`, `contains(a, b)`.
  */
 export function parseExpr(raw: string): ExprAst {
   const s = raw.trim();
