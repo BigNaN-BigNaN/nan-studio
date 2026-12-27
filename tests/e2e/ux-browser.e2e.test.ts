@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createTestSandbox } from '@nan-studio/test-sandbox';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,7 +8,49 @@ import { startSandboxServer } from '../../scripts/ux-browser.ts';
 const ROOT = resolve(import.meta.dirname, '../..');
 const SCRIPT = resolve(ROOT, 'scripts/ux-browser.ts');
 
-describe('ux:browser CLI safety guards', () => {
+describe('ux:browser CLI', () => {
+  it('[REL-D02] [UX-02] reassigns a hidden sidebar ref to the visible canvas control on resize', async () => {
+    const sb = createTestSandbox();
+    const session = `ux02-${process.pid}`;
+    const run = async (...args: string[]) => {
+      const result = await sb.spawnNode(SCRIPT, [...args, '--session', session], { cwd: ROOT }).wait();
+      expect(result.code, result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const html = `
+      <style>@media (max-width: 600px) { aside { display: none } }</style>
+      ${'<button>工具</button>'.repeat(17)}
+      <aside><button>添加标签</button></aside>
+      <button onclick="document.title = this.textContent">适应画布</button>
+      <span data-ux-ref="e99"></span>
+      <button style="visibility: hidden">隐藏</button>
+      <div style="opacity: 0"><button>透明</button></div>
+      <button style="pointer-events: none">不可点击</button>
+      <div inert><button>不可交互</button></div>
+      <button disabled>禁用</button>`;
+    try {
+      // Installed Chromium browsers need a local app data directory in the sandbox profile.
+      if (process.platform === 'win32') mkdirSync(resolve(sb.home, 'AppData/Local'), { recursive: true });
+      await run('start', '--url', `data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      expect(await run('snapshot')).toContain('[e18] <button> 添加标签');
+      await run('viewport', '390x844');
+      expect(await run('snapshot')).toContain('[e18] <button> 适应画布');
+      const refs = await run(
+        'eval',
+        "[...document.querySelectorAll('[data-ux-ref]')].map(el => el.dataset.uxRef)",
+      );
+      expect(JSON.parse(refs).value).toEqual(Array.from({ length: 18 }, (_, i) => `e${i + 1}`));
+      await run('click', 'e18');
+      expect(JSON.parse(await run('eval', 'document.title')).value).toBe('适应画布');
+    } finally {
+      try {
+        await run('stop');
+      } finally {
+        await sb.dispose();
+      }
+    }
+  });
+
   it('[REL-D02] starts an isolated sandbox from an agent with another channel credential', async () => {
     const sb = createTestSandbox();
     vi.stubEnv('NAN_STUDIO_CRED_CHANNEL', 'prod');

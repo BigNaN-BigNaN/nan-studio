@@ -384,26 +384,26 @@ async function runDaemon(args: readonly string[]): Promise<void> {
         }
         case 'snapshot': {
           const snap = await page.evaluate(() => {
+            // A previous target may now be hidden, non-interactive or past the snapshot limit.
+            for (const el of document.querySelectorAll('[data-ux-ref]')) {
+              el.removeAttribute('data-ux-ref');
+            }
             const items: string[] = [];
-            const els = document.querySelectorAll(
-              'button, a, input, textarea, select, [role="button"], [role="option"], [role="tab"], [data-testid]',
+            const els = document.querySelectorAll<HTMLElement>(
+              'button, a[href], input, textarea, select, [role="button"], [role="option"], [role="tab"]',
             );
             let idx = 1;
-            for (const el of els) {
-              const htmlEl = el as HTMLElement;
+            for (const htmlEl of els) {
               const rect = htmlEl.getBoundingClientRect();
               if (rect.width === 0 || rect.height === 0) continue;
+              if (
+                !htmlEl.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
+                getComputedStyle(htmlEl).pointerEvents === 'none' ||
+                htmlEl.matches(':disabled') ||
+                htmlEl.closest('[inert], [aria-disabled="true"]')
+              )
+                continue;
               const tag = htmlEl.tagName.toLowerCase();
-              const isInteractive =
-                tag === 'button' ||
-                tag === 'a' ||
-                tag === 'input' ||
-                tag === 'textarea' ||
-                tag === 'select' ||
-                htmlEl.getAttribute('role') === 'button' ||
-                htmlEl.getAttribute('role') === 'option' ||
-                htmlEl.getAttribute('role') === 'tab';
-              if (!isInteractive) continue;
               const ref = `e${idx++}`;
               htmlEl.setAttribute('data-ux-ref', ref);
               const label = (
