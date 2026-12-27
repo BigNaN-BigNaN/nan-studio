@@ -156,6 +156,9 @@
   min-height: 0;
   gap: 12px;
 }
+.material-preview-picker {
+  display: none;
+}
 .material-preview nav {
   flex: 0 0 clamp(120px, 17%, 164px);
   overflow: auto;
@@ -225,6 +228,13 @@
 @media (max-width: 640px) {
   .material-preview {
     flex-direction: column;
+  }
+  .material-preview-picker {
+    display: block;
+    flex: none;
+  }
+  .material-preview-picker + nav {
+    display: none;
   }
   .material-preview nav {
     flex: 0 1 auto;

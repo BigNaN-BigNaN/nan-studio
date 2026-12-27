@@ -1393,7 +1393,7 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     await thumb.dblclick();
     const single = page.getByRole('dialog', { name: '文件' });
     await single.getByRole('link', { name: '下载原件' }).waitFor();
-    expect(await single.locator('nav, input[type=range]').count()).toBe(0);
+    expect(await single.locator('nav, select, input[type=range]').count()).toBe(0);
     const image = single.locator('article img');
     await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(120);
     expect(
@@ -4172,8 +4172,16 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
       .toBe(20);
     if (process.env['MULTI_PREVIEW_SHOT'])
       await preview.screenshot({ path: process.env['MULTI_PREVIEW_SHOT'] });
-    await tree.getByRole('button', { name: 'report.txt' }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const filePicker = preview.getByRole('combobox', { name: '切换预览文件' });
+    await filePicker.waitFor();
+    expect(await tree.isVisible()).toBe(false);
+    expect(await filePicker.locator('option:checked').textContent()).toBe('art/01.svg');
+    await filePicker.selectOption({ label: 'report.txt' });
     await preview.getByText('本轮复验记录').waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tree.waitFor();
+    expect(await tree.getByRole('button', { name: 'report.txt' }).getAttribute('aria-pressed')).toBe('true');
     await preview.getByRole('button', { name: '关闭' }).click();
     await card.getByText('⚡ 接力规划').click({ button: 'right' });
     await page.getByRole('menuitem', { name: '切出素材' }).hover();

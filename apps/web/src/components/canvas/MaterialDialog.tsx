@@ -672,6 +672,20 @@ export function MaterialDialog({
           </>
         ) : m ? (
           <div className="material-preview">
+            {(snap?.kind === 'files' || snap?.kind === 'image') && snap.items.length > 1 && (
+              <select
+                className="material-preview-picker"
+                aria-label="切换预览文件"
+                value={index}
+                onChange={(e) => setIndex(Number(e.target.value))}
+              >
+                {snap.items.map((item, i) => (
+                  <option key={`${item.blob.sha256}-${item.name}`} value={i}>
+                    {item.name || `第 ${i + 1} 项`}
+                  </option>
+                ))}
+              </select>
+            )}
             {snap?.kind === 'files' && snap.items.length > 1 && (
               <nav aria-label="文件列表">
                 <FileTree
