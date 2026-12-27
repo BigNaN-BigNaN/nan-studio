@@ -987,7 +987,7 @@ export const canvasWorkBoxOverrideSchema = cardDisplaySchema
     displayTitle: z.string().trim().min(1).optional(),
     width: z.number().finite().positive().optional(),
     height: z.number().finite().positive().optional(),
-    position: canvasPointSchema.optional(),
+    position: canvasPointSchema.extend({ automatic: z.literal(true).optional() }).optional(),
     stagesOpen: z.boolean().optional(),
     stageHistoryOpen: z.boolean().optional(),
   })

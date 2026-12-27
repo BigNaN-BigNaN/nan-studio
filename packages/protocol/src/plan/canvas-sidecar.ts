@@ -241,7 +241,8 @@ export interface CanvasCardDisplayState extends CanvasGroupDisplayState {
 
 export interface CanvasWorkBoxOverride extends CanvasCardDisplayState {
   readonly displayTitle?: string;
-  readonly position?: CanvasPoint;
+  /** Missing on manual and legacy coordinates. Keep the origin atomic with the point. */
+  readonly position?: CanvasPoint & { readonly automatic?: true | undefined };
   readonly width?: number;
   readonly height?: number;
   readonly stagesOpen?: boolean;
@@ -366,13 +367,15 @@ function cardDisplay(entry: Record<string, unknown>): CanvasCardDisplayState {
 function workDisplay(entry: Record<string, unknown>): CanvasWorkBoxOverride {
   const { width, height, stagesOpen, stageHistoryOpen } = entry;
   // Early sidecars stored the coordinate pair directly on the override.
-  const position = normalizeCanvasPoint('position' in entry ? entry['position'] : entry);
+  const raw = entry['position'];
+  const position = normalizeCanvasPoint('position' in entry ? raw : entry);
+  const automatic = isDisplayRecord(raw) && raw['automatic'] === true;
   return {
     ...cardDisplay(entry),
     ...(typeof entry['displayTitle'] === 'string' && entry['displayTitle'].trim()
       ? { displayTitle: entry['displayTitle'].trim() }
       : {}),
-    ...(position ? { position } : {}),
+    ...(position ? { position: automatic ? { ...position, automatic: true } : position } : {}),
     ...(typeof width === 'number' && Number.isFinite(width) && width > 0 ? { width } : {}),
     ...(typeof height === 'number' && Number.isFinite(height) && height > 0 ? { height } : {}),
     ...(typeof stagesOpen === 'boolean' ? { stagesOpen } : {}),

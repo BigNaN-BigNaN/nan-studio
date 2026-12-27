@@ -23,6 +23,8 @@ import {
   collectMaterialSourceRefs,
   createEmptyCanvasSidecar,
   normalizeCanvasGroups,
+  rectsOverlap,
+  resolveRectAgainstObstacles,
 } from '@nan-studio/protocol';
 import {
   Background,
@@ -157,7 +159,7 @@ import { bundleCurve, type PlanRfEdgeData, projectEdges } from './groupEdges.js'
 import { computeMaterialBatchRects } from './materialBatchLayout.js';
 import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } from './materialContent.js';
 import { isPicture } from './materialPreview.js';
-import { FailureActions, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
+import { FailureActions, hasFailure, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
 import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import { incomingEdgeReason, NODE_STATUS_LABELS } from './planEdgeMenu.js';
@@ -1616,6 +1618,7 @@ export function PlanTopologyCanvas({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [expandedLayerId, setExpandedLayerId] = useState<string | null>(null);
   const measuredGroups = useRef(new Map<string, string>());
+  const measuredCards = useRef(new Map<string, number | 'failed'>());
 
   const effectiveBbTool: BlackboardTool = spacePanning && bbTool !== 'pen' ? 'hand' : bbTool;
   const saveQueueRef = useRef<SidecarSaveQueue | null>(null);
@@ -1684,6 +1687,7 @@ export function PlanTopologyCanvas({
   useEffect(() => {
     positionsRef.current = {};
     measuredGroups.current.clear();
+    measuredCards.current.clear();
     setExpandedLayerId(null);
     routesRef.current = {};
     lastTopoKeyRef.current = '';
@@ -3470,6 +3474,41 @@ export function PlanTopologyCanvas({
           return;
         }
       }
+      // Only check the first measurement of a failure. Opening its body or
+      // resizing it afterwards must not restart collision avoidance.
+      const next = new Map<string, number | 'failed'>();
+      const moved: Record<string, { x: number; y: number }> = {};
+      for (const { id, data, measured: size } of current) {
+        if (data.kindTag !== 'planNode' || data.frame || data.node.relayOwner || !size?.height || !size.width)
+          continue;
+        const position = sidecarRef.current.workOverrides[id]?.position;
+        if (!position?.automatic) continue;
+        const before = measuredCards.current.get(id);
+        // The status render can precede React Flow's resize notification.
+        if (!hasFailure(data.node) || before === size.height) {
+          next.set(id, size.height);
+          continue;
+        }
+        next.set(id, 'failed');
+        if (before === 'failed' || (before !== undefined && before > size.height)) continue;
+        const box = visible.get(id);
+        if (!box || position.x !== box.x || position.y !== box.y) continue;
+        if (groups.some((g) => g.members.some((m) => m.nodeId === id))) continue;
+        const obstacles = Array.from(visible.values()).filter((other) => other !== box);
+        for (const g of groups)
+          if (!sidecarRef.current.groupOverrides?.[g.id]?.collapsed)
+            obstacles.push(groupBounds(g, visible, sidecarRef.current.groupOverrides?.[g.id]?.expandedSize));
+        if (!obstacles.some((other) => rectsOverlap(box, other))) continue;
+        const placed = resolveRectAgainstObstacles(box, obstacles, PLAN_SPACING.vertical);
+        visible.set(id, placed);
+        moved[id] = { x: placed.x, y: placed.y };
+      }
+      measuredCards.current = next;
+      const queue = saveQueueRef.current;
+      if (queue && Object.keys(moved).length) {
+        positionsRef.current = { ...positionsRef.current, ...moved };
+        publishSidecar(queue.rememberLayout(sidecarRef.current, moved, 'failure'));
+      }
       const focus = pendingMember.current;
       if (!focus) return;
       const target = measured.get(focus);
@@ -3501,6 +3540,7 @@ export function PlanTopologyCanvas({
     layouting,
     topologyKey,
     updateSidecar,
+    publishSidecar,
     projectionRects,
     visibleIds,
   ]);

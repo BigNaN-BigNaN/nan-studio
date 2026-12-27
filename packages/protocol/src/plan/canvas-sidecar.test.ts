@@ -19,6 +19,25 @@ import {
 } from './canvas-sidecar.js';
 
 describe('canvas display recovery', () => {
+  it('[PLAN-B10] [PLAN-B11] UX-04 仅保留明确标记的自动位置，旧坐标按手动位置保护', () => {
+    const point = { x: -30, y: 48 };
+    const auto = { ...point, automatic: true };
+    const state = normalizeCanvasDisplayState({
+      workOverrides: {
+        draft: { position: auto },
+        manual: { position: point },
+        legacy: auto,
+        invalid: { position: { ...point, automatic: 'true' } },
+      },
+    });
+    expect(state.workOverrides).toEqual({
+      draft: { position: auto },
+      manual: { position: point },
+      legacy: { position: point },
+      invalid: { position: point },
+    });
+  });
+
   it('[PLAN-B09] [PLAN-B25] recovers the first viable group and assigns each member once', () => {
     const anchor = { x: -2, y: 8 };
     const member = (nodeId: string) => ({ nodeId, offset: { x: 12, y: -6 } });

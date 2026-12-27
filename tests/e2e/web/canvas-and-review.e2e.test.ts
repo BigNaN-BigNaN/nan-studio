@@ -2403,6 +2403,125 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
   }
 }, 30000);
 
+it('[PLAN-B10] [PLAN-B11] [PLAN-P12] UX-04 并列拉出草稿失败增高后，两个失败原因与四个恢复按钮均可见可点', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const rootPath = await sb.createGitRepo('fork-growth', { initialFiles: { 'fixture.txt': 'base\n' } });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  const workspaceId = asWorkspaceId('ws-growth');
+  const planId = asPlanId('plan-growth');
+  const leaseId = asLeaseId('lease-parent');
+  const parent = 'plan/qa-parent';
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw Error(snap.error.message);
+    const workspace = {
+      id: workspaceId,
+      title: '验收样本',
+      rootPath,
+      isolation: 'worktree',
+      worktree: { baseDir: sb.worktreesDir },
+    };
+    const configured = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({ schemaVersion: 1, workspaces: [workspace] }),
+      snap.value.workspacesEtag,
+    );
+    if (!configured.ok) throw Error(configured.error.message);
+    const dispatch = async (cmd: Parameters<typeof client.dispatch>[0]) => {
+      const result = await client.dispatch(cmd);
+      if (!result.ok) throw Error(result.error.message);
+    };
+    await dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId },
+      title: '失败卡验证',
+      goal: '验收',
+    });
+    const add = { type: 'plan.branch_add', planId, draft: true, kind: 'branch_fork' } as const;
+    await dispatch({ ...add, title: '无效来源', branchName: 'qa/invalid', baseBranch: 'missing-base' });
+    await page.goto(await mintRedeemUrl(info));
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const cards = page.locator('[data-kind="branch_fork"]');
+    const lower = cards.filter({ hasText: 'qa/invalid' });
+    const upper = cards.filter({ hasText: 'qa/child' });
+    const confirm = () => cards.getByRole('button', { name: '确认草稿', exact: true }).click();
+    const fitCanvas = async () => {
+      await page.getByTestId('plan-fit-view-btn').click();
+      await page.waitForTimeout(300);
+    };
+    await confirm();
+    expect(await lower.locator('.failure-summary').innerText()).toContain('来源已失效');
+    await lower.locator('.canvas-body-toggle').click();
+    await lower.locator('.canvas-preview').waitFor();
+    await dispatch({
+      type: 'lease.mount',
+      leaseId,
+      owner: { kind: 'plan', planId },
+      workspaceId,
+      strategy: 'worktree',
+      branchName: parent,
+      targetBranch: 'main',
+    });
+    await expect
+      .poll(async () => {
+        const lease = await client.getLease(leaseId);
+        return lease.ok && lease.value.status;
+      })
+      .toBe('mounted');
+    const lease = await client.getLease(leaseId);
+    if (!lease.ok || !lease.value.mount) throw Error('未挂载父工作树');
+    await dispatch({ ...add, title: '有效来源', branchName: 'qa/child', baseBranch: parent });
+    await upper.waitFor();
+    await fitCanvas();
+    const gap = async () =>
+      (await lower.evaluate((el) => el.getBoundingClientRect().top)) -
+      (await upper.evaluate((el) => el.getBoundingClientRect().bottom));
+    expect(await gap()).toBeGreaterThan(0);
+    const lowerPosition = () =>
+      lower.evaluate((el) => el.closest<HTMLElement>('.react-flow__node')!.style.transform);
+    const original = await lowerPosition();
+    const draftHeight = await upper.evaluate((el) => el.offsetHeight);
+    const id = await upper.getAttribute('data-plan-node-id');
+    if (!id) throw Error('缺少草稿标识');
+    await expect
+      .poll(async () => {
+        const saved = await client.getPlanCanvasDisplaySnapshot(planId);
+        return saved.ok && saved.value.state.workOverrides[id]?.position?.automatic;
+      })
+      .toBe(true);
+    writeFileSync(join(lease.value.mount.effectiveCwd, 'fixture.txt'), 'dirty\n');
+    await confirm();
+    expect(await upper.locator('.failure-summary').innerText()).toContain('fixture.txt');
+    await expect.poll(gap).toBeGreaterThan(0);
+    expect(await upper.evaluate((el) => el.offsetHeight)).toBeGreaterThan(draftHeight);
+    await fitCanvas();
+    expect(await gap()).toBeGreaterThan(0);
+    expect(await lowerPosition()).toBe(original);
+    for (const card of [upper, lower]) {
+      for (const name of ['重试', '继续规划']) {
+        const button = card.getByRole('button', { name, exact: true });
+        expect(await button.isEnabled()).toBe(true);
+        expect(
+          await button.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') === el;
+          }),
+        ).toBe(true);
+      }
+    }
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 30000);
+
 it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方屏标题栏', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
