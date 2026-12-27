@@ -112,12 +112,17 @@ jobs:
           RELEASE_PLAN: ${{ steps.tag.outputs.plan }}
         run: |
           set -euo pipefail
-          for attempt in 1 2 3 4 5 6; do
+          # Registry reads can lag a successful publish by several minutes.
+          for attempt in {1..41}; do
             if npm view nan-studio dist-tags --json --prefer-online --registry=https://registry.npmjs.org/ | node scripts/release-tags.mjs verify; then
               exit 0
             fi
-            sleep 5
+            if (( attempt < 41 )); then
+              echo "Waiting for npm tag propagation ($attempt/41)"
+              sleep 15
+            fi
           done
+          echo "::error::Publish completed but tag verification timed out. Check the registry. Do not republish."
           exit 1
 
       - name: Create GitHub Release
