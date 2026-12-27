@@ -3,6 +3,14 @@ import { readFileSync } from 'node:fs';
 const stable = (version) => /^\d+\.\d+\.9999$/.test(version);
 const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
+// npm view --json returns an object in npm 11 and a one-item array in npm 12.
+function singleResult(data) {
+  const rows = Array.isArray(data) ? data : [data];
+  if (rows.length !== 1 || !rows[0] || typeof rows[0] !== 'object' || Array.isArray(rows[0]))
+    throw Error('npm 查询必须返回唯一的包记录');
+  return rows[0];
+}
+
 function isNewer(version, previous) {
   const [nextCore, ...nextSuffix] = version.split('-');
   const [oldCore, ...oldSuffix] = previous.split('-');
@@ -23,7 +31,8 @@ function isNewer(version, previous) {
 }
 
 // The app's release line reserves patch 9999 for stable builds.
-export function planRelease(version, snapshot, requested = 'auto') {
+export function planRelease(version, data, requested = 'auto') {
+  const snapshot = singleResult(data);
   const versions = snapshot.versions;
   const tags = snapshot['dist-tags'];
   if (
@@ -55,7 +64,8 @@ export function planRelease(version, snapshot, requested = 'auto') {
   return { version, primary, mirror, latest, preview };
 }
 
-export function verifyTags(plan, tags) {
+export function verifyTags(plan, data) {
+  const tags = singleResult(data);
   for (const key of ['latest', 'preview']) {
     if (!plan[key] || tags[key] !== plan[key])
       throw Error(`npm ${key} 预期 ${plan[key]}，实际 ${tags[key] ?? '未设置'}。请核对标签，不要重复发包。`);

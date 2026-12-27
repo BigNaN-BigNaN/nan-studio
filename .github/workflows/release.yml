@@ -89,16 +89,17 @@ jobs:
           echo "npm target: $plan" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish nan-studio to npm (OIDC Trusted Publishing)
+        if: steps.tag.outputs.plan != ''
         working-directory: dist-release
         env:
-          DIST_TAG: ${{ fromJSON(steps.tag.outputs.plan).primary }}
+          DIST_TAG: ${{ fromJSON(steps.tag.outputs.plan || '{}').primary }}
         run: npm publish --provenance --access public --registry=https://registry.npmjs.org/ --tag "$DIST_TAG"
 
       - name: Point preview to the same package before the first stable release
-        if: fromJSON(steps.tag.outputs.plan).mirror
+        if: fromJSON(steps.tag.outputs.plan || '{}').mirror
         working-directory: dist-release
         env:
-          VERSION: ${{ fromJSON(steps.tag.outputs.plan).version }}
+          VERSION: ${{ fromJSON(steps.tag.outputs.plan || '{}').version }}
         run: |
           npm dist-tag add "nan-studio@$VERSION" preview --registry=https://registry.npmjs.org/ || {
             echo "::error::Package already published. Check Allow npm dist-tag and repair the preview tag only. Do not republish."
