@@ -6280,6 +6280,9 @@ body.is-resizing-col {
 
 .plan-multiselect-delete-modal {
   width: min(440px, 100%);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: var(--radius-lg);
   padding: 18px 20px;
   display: flex;
   flex-direction: column;

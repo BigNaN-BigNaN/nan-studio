@@ -351,6 +351,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly region?: import('./canvasQueries.js').Region | undefined;
   readonly projected?: boolean;
   readonly attention?: import('@nan-studio/protocol').CanvasAttentionKind | undefined;
+  readonly failureSummary?: string | undefined;
   readonly node: CanvasNode;
   readonly hasOutgoingEdges?: boolean;
   readonly secondLineMeta?: NodeSecondLineMeta;
@@ -808,7 +809,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             )}
           </div>
           {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
-          <FailureActions node={node} />
+          <FailureActions node={node} summary={data.failureSummary} />
           {data.projected && (
             <>
               <LoadHint region={region} area="card" />
@@ -1221,7 +1222,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             <span className="muted">暂无正文</span>
           ) : null}
           {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
-          <FailureActions node={node} />
+          <FailureActions node={node} summary={data.failureSummary} />
         </div>
       </div>
       {bodyToggle}
@@ -2507,7 +2508,8 @@ export function PlanTopologyCanvas({
           height: resolvedSize.height,
         });
         const branchSummary = node.kind === 'work' && node.workId ? branchByWorkId?.[node.workId] : undefined;
-        const cardJoin = cardIndex.get(node.id)?.join;
+        const card = cardIndex.get(node.id);
+        const cardJoin = card?.join;
         const joinPresentation = session
           ? cardJoin
             ? projectedJoin(cardJoin)
@@ -2650,7 +2652,8 @@ export function PlanTopologyCanvas({
               : {}),
             region: session?.regions.get(node.id),
             projected: !!session,
-            attention: cardIndex.get(node.id)?.attention,
+            attention: card?.attention,
+            failureSummary: card?.failureSummary,
             node,
             hasOutgoingEdges: outgoingNodeIdSet.has(node.id),
             ...(secondLineMeta !== undefined ? { secondLineMeta } : {}),
@@ -4413,7 +4416,7 @@ export function PlanTopologyCanvas({
               data-testid="multiselect-delete-confirm-dialog"
             >
               <h4>确认批量删除</h4>
-              <p className="muted">
+              <p>
                 {formatMultiDeleteConfirmMessage({
                   nodeCount: multiSelectedIds.filter((id) => id !== 'root').length,
                   materialCount: sidecar.materials.filter((m) => selectedSidecarIds.includes(m.id)).length,

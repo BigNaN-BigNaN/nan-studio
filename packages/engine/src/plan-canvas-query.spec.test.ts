@@ -96,6 +96,38 @@ function summary() {
   return result.value;
 }
 describe('[PLAN-B27] projected canvas', () => {
+  it('[GIT-L06] 只向可见失败卡提供简短原因，普通阻塞不标作冲突', () => {
+    const failed = { status: 'failed', draft: false, title: '合回', kind: 'branch_merge' } as const;
+    const input: PlanState = {
+      ...plan,
+      edges: [],
+      nodes: [
+        {
+          ...failed,
+          id: id(1),
+          mergeErrorMessage: '完整执行日志',
+          mergeConflictFiles: ['fixture.txt', 'second.txt'],
+        },
+        { ...failed, id: id(2), kind: 'branch_fork', errorMessage: '来源已失效' },
+        { ...failed, id: id(3), mergeErrorMessage: '目标已前移', mergeConflictFiles: [] },
+        { ...failed, id: id(4), mergeErrorSummary: '旧记录的失败原因' },
+        { ...failed, id: id(5), deliverySummary: '验证失败'.repeat(200) },
+        { ...failed, id: id(6), status: 'completed', mergeErrorMessage: '历史失败' },
+      ],
+    };
+    const { cards, nodeIndex } = project(input);
+    expect(cards.map((c) => c.failureSummary)).toEqual([
+      '冲突 2 个文件 · fixture.txt',
+      '来源已失效',
+      '目标已前移',
+      '旧记录的失败原因',
+      `${'验证失败'.repeat(60)}…`,
+      undefined,
+    ]);
+    expect(JSON.stringify(nodeIndex)).not.toContain('failureSummary');
+    expect(JSON.stringify(project(input, collapsed))).not.toMatch(/fixture.txt|来源已失效/);
+  });
+
   it('[PLAN-B07] retains the conversation identity without loading the entire plan', () => {
     const runId = asRunId('existing-chat');
     const view = project({

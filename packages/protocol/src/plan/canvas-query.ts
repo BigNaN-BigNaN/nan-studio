@@ -104,6 +104,7 @@ export interface PlanCanvasSummary {
   readonly nodeIndex: readonly CanvasNodeIndexEntry[];
   readonly cards: readonly (CanvasNodeIndexEntry & {
     readonly mergeStatus?: PlanNode['mergeStatus'];
+    readonly failureSummary?: string;
     readonly workStatus?: WorkStatus;
     readonly stepProgress?: string;
     readonly pendingProposal: boolean;

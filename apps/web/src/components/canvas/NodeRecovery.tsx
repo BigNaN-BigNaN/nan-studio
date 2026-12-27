@@ -58,9 +58,11 @@ export function landingLabel(node: CanvasNode) {
 
 export function FailureActions({
   node,
+  summary,
   detail = false,
 }: {
   readonly node: CanvasNode;
+  readonly summary?: string | undefined;
   readonly detail?: boolean;
 }) {
   const actions = useContext(RecoveryContext);
@@ -77,7 +79,7 @@ export function FailureActions({
           record.phase.status,
         ),
     );
-  const reason = failureReason(node);
+  const reason = summary || failureReason(node);
   const files = node.mergeConflictFiles?.length
     ? node.mergeConflictFiles
     : 'preflight' in node

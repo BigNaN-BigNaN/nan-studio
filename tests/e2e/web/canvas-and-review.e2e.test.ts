@@ -2359,6 +2359,8 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
       await el('qc-fork-submit-btn').click();
       if (!index) {
         const failed = page.locator('[data-kind="branch_fork"][data-status="failed"]');
+        // [GIT-L06] The compact card must explain the failure before the drawer loads.
+        expect(await failed.locator('.failure-summary').innerText()).toContain('pending.txt');
         // [PLAN-P12] Branch failures retain the original diagnostic and share recovery controls.
         await failed.getByRole('button', { name: '重试', exact: true }).waitFor();
         await failed.click({ button: 'right' });
@@ -2398,6 +2400,144 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
     await page.close();
     client.dispose();
     await srv.kill();
+  }
+}, 30000);
+
+it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方屏标题栏', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const rootPath = await sb.createGitRepo('canvas-conflict', { initialFiles: { 'fixture.txt': 'base\n' } });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1080, height: 1080 } });
+  page.setDefaultTimeout(8000);
+  const el = (id: string) => page.getByTestId(id);
+  const workspaceId = asWorkspaceId('ws-conflict');
+  const planId = asPlanId('plan-conflict');
+  const leaseId = asLeaseId('lease-parent');
+  const parent = 'plan/qa-parent-for-canvas';
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    const workspace = {
+      id: workspaceId,
+      title: '验收样本',
+      rootPath,
+      isolation: 'worktree',
+      worktree: { baseDir: sb.worktreesDir },
+    };
+    const configured = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({ schemaVersion: 1, workspaces: [workspace] }),
+      snap.value.workspacesEtag,
+    );
+    if (!configured.ok) throw new Error(configured.error.message);
+    const dispatch = async (cmd: Parameters<typeof client.dispatch>[0]) => {
+      const result = await client.dispatch(cmd);
+      if (!result.ok) throw new Error(result.error.message);
+    };
+    await dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId },
+      title: '分支与接力验收',
+      goal: '验收',
+    });
+    await dispatch({
+      type: 'lease.mount',
+      leaseId,
+      owner: { kind: 'plan', planId },
+      workspaceId,
+      strategy: 'worktree',
+      branchName: parent,
+      targetBranch: 'main',
+    });
+    await expect
+      .poll(async () => {
+        const lease = await client.getLease(leaseId);
+        return lease.ok && lease.value.status;
+      })
+      .toBe('mounted');
+    const add = { type: 'plan.branch_add', planId, draft: false } as const;
+    await dispatch({
+      ...add,
+      kind: 'branch_fork',
+      title: '子分支',
+      branchName: 'qa/child',
+      baseBranch: parent,
+    });
+    const getNode = async (kind: string) => {
+      const plan = await client.getPlan(planId);
+      if (!plan.ok) throw new Error(plan.error.message);
+      return plan.value.nodes.find((n) => n.kind === kind);
+    };
+    await expect.poll(async () => (await getNode('branch_fork'))?.status).toBe('completed');
+    const fork = await getNode('branch_fork');
+    if (fork?.kind !== 'branch_fork' || !fork.leaseId) throw Error('缺少子分支');
+    for (const id of [leaseId, fork.leaseId]) {
+      const lease = await client.getLease(id);
+      if (!lease.ok || !lease.value.mount) throw Error('分支挂载失败');
+      const cwd = lease.value.mount.effectiveCwd;
+      writeFileSync(join(cwd, 'fixture.txt'), id);
+      expect((await sb.runGit(cwd, ['commit', '-am', id])).code).toBe(0);
+    }
+    await dispatch({
+      ...add,
+      kind: 'branch_merge',
+      title: '合回',
+      parentNodeId: fork.id,
+      targetBranch: parent,
+      draft: true,
+    });
+    const merge = await getNode('branch_merge');
+    if (!merge) throw Error('缺少合回草稿');
+    await dispatch({ ...add, kind: 'wait', title: '等待放行', blocks: [merge.id] });
+    await page.goto(await mintRedeemUrl(info));
+    await el(`sidebar-task-plan-${planId}`).click();
+    await el('confirm-all-drafts-btn').click();
+    const footer = el('canvas-draft-bar');
+    expect(await footer.innerText()).toContain('1 个等待');
+    await page.locator('[data-kind="wait"]').dblclick();
+    await el('drawer-wait-note-input').fill('QA-13');
+    await el('drawer-wait-feed-btn').click();
+    await el('drawer-wait-panel').waitFor({ state: 'hidden' });
+    const summary = el(`plan-node-${merge.id}`).locator('.failure-summary');
+    expect(await summary.innerText()).toContain('冲突 1 个文件 · fixture.txt');
+    expect(await footer.innerText()).not.toContain('个等待');
+    await summary.click();
+    await page.locator('.failure-actions code').filter({ hasText: 'fixture.txt' }).waitFor();
+    await page.keyboard.press('Escape');
+    await el('nav-refresh-btn').click();
+    await el('brand-home-btn').click();
+    await el(`sidebar-task-plan-${planId}`).click();
+    await summary.waitFor();
+    expect(await footer.innerText()).not.toContain('个等待');
+    await el('branch-route-badge').waitFor();
+    await assertNoOverlappingBoxes(page, '.plan-header-info > *, .plan-header-actions > button');
+    for (const id of [
+      'stage-plan-title-text',
+      'stage-plan-title-edit-btn',
+      'stage-plan-pin-btn',
+      'plan-open-leases-btn',
+      'plan-assistant-btn',
+    ]) {
+      expect(
+        await el(id).evaluate((element) => {
+          const r = element.getBoundingClientRect();
+          return (
+            r.width > 0 && element.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+          );
+        }),
+        id,
+      ).toBe(true);
+    }
+    await el('plan-open-leases-btn').click();
+    await el('branch-diff-switcher').waitFor();
+  } finally {
+    await page.close();
+    client.dispose();
   }
 }, 30000);
 
@@ -2530,6 +2670,14 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
   expect(snap.ok).toBe(true);
   if (!snap.ok) return;
   const wsId = asWorkspaceId('ws-ms');
+  const theme = { mode: 'system', lightId: 'studio-indigo-light', darkId: 'studio-indigo-dark' };
+  const settings = await client.putConfig(
+    'settings',
+    'settings',
+    JSON.stringify({ ...snap.value.settings, theme }),
+    snap.value.settingsEtag,
+  );
+  expect(settings.ok).toBe(true);
   await client.putConfig(
     'workspaces',
     'workspaces',
@@ -2739,7 +2887,35 @@ it('[PLAN-B06] [PLAN-B13] supports layered marquee selection, additive/subtracti
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
       );
       expect(overflow, `Horizontal overflow at ${vp.name}`).toBe(false);
-      await page.screenshot({ path: join(shotDir, `${vp.name}-light.png`) });
+      // UX-03: the cascade warning must remain readable over selected cards and annotations.
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(
+          (scheme) => getComputedStyle(document.documentElement).colorScheme === scheme,
+          colorScheme,
+        );
+        const [surface, text] = await page
+          .getByTestId('multiselect-delete-confirm-dialog')
+          .evaluate(
+            (dialog) =>
+              [
+                getComputedStyle(dialog).backgroundColor,
+                getComputedStyle(dialog.querySelector('p')!).color,
+              ] as const,
+          );
+        const luminance = (rgb: string) => {
+          expect(rgb).toMatch(/^rgb\(/);
+          const [r, g, b] = rgb
+            .match(/\d+/g)!
+            .map((v) => Number(v) / 255)
+            .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+          return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+        };
+        const bg = luminance(surface);
+        const fg = luminance(text);
+        expect((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)).toBeGreaterThanOrEqual(4.5);
+        await page.screenshot({ path: join(shotDir, `${vp.name}-${colorScheme}.png`) });
+      }
     }
 
     await page.setViewportSize({ width: 1440, height: 900 });
