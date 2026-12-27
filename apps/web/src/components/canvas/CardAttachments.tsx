@@ -1,6 +1,8 @@
+import { isWebFile } from '@nan-studio/protocol';
 import { keyAttachments } from '../common/attachmentKeys.js';
 import type { CanvasNode } from './canvasDisplayTypes.js';
 import { deliveryGroups, type FilesRequest } from './DeliveryDialog.js';
+import { WebOpen } from './WebMaterial.js';
 
 export function cardAttachments(
   node: CanvasNode,
@@ -46,18 +48,20 @@ export function cardAttachments(
         <div className="nowheel">
           {groups.map((g, group) =>
             keyAttachments(g.items).map(({ att: file, key }, item) => (
-              <button
-                key={g.key + ':' + key}
-                type="button"
-                title={g.label + ' · ' + file.name}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  open({ node, selection: { group, item } });
-                }}
-              >
-                {file.name}
-              </button>
+              <span key={g.key + ':' + key} className="canvas-attachment">
+                <button
+                  type="button"
+                  title={g.label + ' · ' + file.name}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    open({ node, selection: { group, item } });
+                  }}
+                >
+                  {file.name}
+                </button>
+                {isWebFile(file) && <WebOpen files={g.items} entry={file} delivery />}
+              </span>
             )),
           )}
         </div>

@@ -122,6 +122,18 @@ export interface CanvasMaterialNode {
   readonly snapshot: CanvasMaterialSnapshot;
 }
 
+export function isWebFile(item: Attachment) {
+  return /\.html?$/i.test(item.name ?? '') || /^text\/html(?:;|$)/i.test(item.blob.mime);
+}
+
+export function webMaterialFiles(material: CanvasMaterialNode): readonly Attachment[] {
+  if (material.snapshot.kind === 'files') return material.snapshot.items;
+  const source = material.source;
+  if (source.kind === 'artifact' && source.blobRef)
+    return [{ name: source.path ?? 'index', blob: source.blobRef }];
+  return [];
+}
+
 export function resolveCanvasMaterialBody(
   snapshot: CanvasMaterialSnapshot,
   version: 'current' | 'original' = 'current',

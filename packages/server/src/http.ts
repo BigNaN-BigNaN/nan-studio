@@ -116,6 +116,8 @@ import {
   workspaceRegisterBodySchema,
 } from './schema/index.js';
 
+import { previewPrefix, WebPreviews } from './web-preview.js';
+
 interface IdempotencyEntry {
   readonly bodyHash: string;
   readonly status: number;
@@ -124,6 +126,18 @@ interface IdempotencyEntry {
 }
 
 const MIME_MAP: Record<string, string> = {
+  '.htm': 'text/html; charset=utf-8',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.jpeg': 'image/jpeg',
+  '.avif': 'image/avif',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.ogg': 'audio/ogg',
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
@@ -287,6 +301,7 @@ export interface StudioHttpDeps {
 export class StudioHttpServer {
   readonly server: Server;
   private readonly webAssets: Map<string, { readonly body: Buffer; readonly mime: string }>;
+  private readonly previews = new WebPreviews();
   private readonly idempotency = new Map<string, IdempotencyEntry>();
   private readonly cleanupTimer: ReturnType<typeof setInterval>;
   private readonly materialExtractor: MaterialExtractionService;
@@ -323,6 +338,7 @@ export class StudioHttpServer {
     });
 
     this.cleanupTimer = setInterval(() => {
+      this.previews.expire(Date.now());
       const cutoff = Date.now() - 10 * 60_000;
       for (const [k, v] of this.idempotency) {
         if (v.createdAtMs < cutoff) this.idempotency.delete(k);
@@ -344,6 +360,15 @@ export class StudioHttpServer {
 
     // Host / Origin CSRF guard on all requests
     const hostErr = this.deps.auth.checkHostAndOrigin(req);
+    // Sandboxed module and data requests send an opaque Origin. Only a scoped
+    // GET can use this path, never an API, session or static bundle fallback.
+    if (
+      method === 'GET' &&
+      path.startsWith(previewPrefix) &&
+      (!hostErr || (hostErr.code === 'ORIGIN_REJECTED' && req.headers.origin === 'null'))
+    ) {
+      return this.previews.serve(path, res, this.deps.blobs, MIME_MAP);
+    }
     if (hostErr) {
       sendError(res, 403, hostErr);
       return;
@@ -383,6 +408,7 @@ export class StudioHttpServer {
         method === 'POST' &&
         ([
           '/api/snapshot',
+          '/api/web-previews',
           '/api/auth/ticket',
           '/api/auth/session',
           '/api/auth/logout',
@@ -533,6 +559,29 @@ export class StudioHttpServer {
     res: ServerResponse,
     subject: AuthSubject,
   ): Promise<void> {
+    if (path === '/api/web-previews' && method === 'POST') {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权预览网页'));
+        return;
+      }
+      const body = await this.parseJsonBody(req, res);
+      if (body === undefined) return;
+      const origin = req.headers.origin ?? 'http://' + req.headers.host;
+      const location =
+        URL.canParse(origin) && /^https?:\/\//.test(origin)
+          ? this.previews.register(body, new URL(origin).origin)
+          : undefined;
+      if (!location) {
+        sendError(
+          res,
+          400,
+          makeError('INVALID_COMMAND_PAYLOAD', '网页入口或文件路径无效，请检查重名文件和相对路径。'),
+        );
+        return;
+      }
+      sendJson(res, 200, { path: location });
+      return;
+    }
     if (path === '/api/portable' && method === 'POST') {
       if (subject.kind !== 'admin' && subject.kind !== 'browser') {
         sendError(res, 403, makeError('FORBIDDEN', '无权操作'));

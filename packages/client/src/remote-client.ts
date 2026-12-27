@@ -694,6 +694,18 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return ok(res.value as BlobRef);
   }
 
+  async createWebPreview(
+    entry: string,
+    files: readonly { path: string; sha256: string }[],
+    signal?: AbortSignal,
+  ): Promise<CommandResult<string>> {
+    const res = await this.requestJson<{ path: string }>('POST', '/api/web-previews', {
+      json: { entry, files },
+      signal,
+    });
+    return res.ok ? ok(this.baseUrl + res.value.path) : res;
+  }
+
   getBlobUrl(sha256: string): string {
     return `${this.baseUrl}/api/blobs/${encodeURIComponent(sha256)}`;
   }

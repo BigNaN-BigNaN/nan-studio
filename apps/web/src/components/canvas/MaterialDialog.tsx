@@ -4,13 +4,15 @@ import {
   collectMaterialSourceRefs,
   type ExtractedMaterialDraft,
   IMAGE_LIMITS,
+  isWebFile,
   makeAssistantNodeRunId,
   type PlanId,
   type RunId,
   type TurnRecord,
   type WorkspaceId,
+  webMaterialFiles,
 } from '@nan-studio/protocol';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import { parseUnifiedDiffRows } from '../branch/BranchDiffView.js';
@@ -30,6 +32,8 @@ import {
   type MaterialBodyEdit,
 } from './materialContent.js';
 import { isMarkdownFile, isPicture, pictureUrl } from './materialPreview.js';
+import { WebDocument } from './WebMaterial.js';
+import { webEntry, webPath } from './webFiles.js';
 import './material.css';
 
 type Mode = 'text' | 'image' | 'files' | 'turn' | 'latest' | 'diff' | 'detail';
@@ -191,7 +195,12 @@ export function MaterialDialog({
   const [choices, setChoices] = useState<Choice[]>([]);
   const [choice, setChoice] = useState(0);
   const [turns, setTurns] = useState<readonly TurnRecord[]>([]);
-  const [index, setIndex] = useState(0);
+  const webFiles = useMemo(() => (m ? webMaterialFiles(m) : []), [m]);
+  const [index, setIndex] = useState(() => {
+    const entry = webEntry(webFiles) ?? webFiles.find(isWebFile);
+    return entry ? webFiles.indexOf(entry) : 0;
+  });
+  const page = webFiles[index];
   const [diffFiles, setDiffFiles] = useState<string[]>([]);
   const [selected, setSelected] = useState<Attachment[]>([]);
   const [error, setError] = useState('');
@@ -432,7 +441,7 @@ export function MaterialDialog({
             f.type || 'application/octet-stream',
           );
           if (!res.ok) throw Error(res.error.message);
-          items.push({ blob: res.value, name: f.name });
+          items.push({ blob: res.value, name: f.webkitRelativePath || f.name });
         }
         if (!items.length) throw Error('请先选择内容');
         if (
@@ -478,7 +487,9 @@ export function MaterialDialog({
   }
   const heading =
     m && !copy
-      ? getMaterialKindLabel(m.source.kind)
+      ? webFiles.length === 1 && page && isWebFile(page)
+        ? '网页'
+        : getMaterialKindLabel(m.source.kind)
       : isText
         ? '文本'
         : mode === 'diff'
@@ -725,7 +736,14 @@ export function MaterialDialog({
               </nav>
             )}
             <article className={image ? 'material-preview-image' : undefined}>
-              {image ? (
+              {page && isWebFile(page) ? (
+                <WebDocument
+                  key={webPath(page) + page.blob.sha256}
+                  entry={page}
+                  files={webFiles}
+                  source={text}
+                />
+              ) : image ? (
                 <img
                   alt={image.name ?? '图片'}
                   src={pictureUrl(client.getBlobUrl(image.blob.sha256), image)}

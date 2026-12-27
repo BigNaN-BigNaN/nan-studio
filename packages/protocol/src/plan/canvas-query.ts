@@ -6,6 +6,7 @@ import type { JoinDependencyDetail, JoinProgress, PlanEdge, PlanNode, PlanState 
 
 export type CanvasMaterialDisplay = Omit<CanvasMaterialNode, 'snapshot' | 'source'> & {
   readonly kind: CanvasMaterialNode['source']['kind'];
+  readonly hasWebPage?: true | undefined;
 };
 export type CanvasDisplayState = Omit<PlanCanvasSidecarState, 'materials'> & {
   readonly materials: readonly CanvasMaterialDisplay[];

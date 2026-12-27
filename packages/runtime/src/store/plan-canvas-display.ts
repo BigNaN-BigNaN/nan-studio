@@ -6,23 +6,27 @@ import type {
   PlanCanvasSidecarSnapshot,
   PlanCanvasSidecarState,
 } from '@nan-studio/protocol';
-import { err, makeError, ok } from '@nan-studio/protocol';
+import { err, isWebFile, makeError, ok, webMaterialFiles } from '@nan-studio/protocol';
 
 export function canvasDisplay({ state, revision }: PlanCanvasSidecarSnapshot): CanvasDisplaySnapshot {
   return {
     revision,
     state: {
       ...state,
-      materials: state.materials.map(({ id, x, y, width, height, title, createdAtMs, source }) => ({
-        id,
-        x,
-        y,
-        width,
-        height,
-        title,
-        createdAtMs,
-        kind: source.kind,
-      })),
+      materials: state.materials.map((m) => {
+        const { id, x, y, width, height, title, createdAtMs, source } = m;
+        return {
+          ...(webMaterialFiles(m).some(isWebFile) ? { hasWebPage: true as const } : {}),
+          id,
+          x,
+          y,
+          width,
+          height,
+          title,
+          createdAtMs,
+          kind: source.kind,
+        };
+      }),
     },
   };
 }

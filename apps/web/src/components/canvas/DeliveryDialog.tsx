@@ -3,14 +3,17 @@ import {
   type Attachment,
   type ExtractedMaterialDraft,
   IMAGE_LIMITS,
+  isWebFile,
   type PlanNodeId,
 } from '@nan-studio/protocol';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { BlobImage } from '../common/BlobImage.js';
 import type { CanvasNode } from './canvasDisplayTypes.js';
 import { customDraft } from './materialContent.js';
 import { isPicture, isSvg, pictureUrl } from './materialPreview.js';
+import { WebOpen } from './WebMaterial.js';
+import { linkedFiles } from './webFiles.js';
 
 export interface FileSelection {
   group: number;
@@ -82,7 +85,7 @@ export function DeliveryDialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [index, setIndex] = useState(selection?.group ?? 0);
-  const groups = deliveryGroups(node);
+  const groups = useMemo(() => deliveryGroups(node), [node]);
   const group = groups[index];
   useEffect(() => {
     const dialog = ref.current;
@@ -144,12 +147,37 @@ function DeliverySelection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const all = selected.size === items.length;
+  const picked = useMemo(() => items.filter((_, i) => selected.has(i)), [items, selected]);
+  const inspect = !all && !(separate && picked.length > 1) && picked.some(isWebFile);
+  const [include, setInclude] = useState(true);
+  const [links, setLinks] = useState<{
+    picked: readonly Attachment[];
+    extra: readonly Attachment[];
+    failed?: boolean;
+  }>();
+  const pending = inspect && links?.picked !== picked;
+  const extra = inspect && links?.picked === picked ? links.extra : [];
+  useEffect(() => {
+    if (!inspect) return;
+    const controller = new AbortController();
+    void linkedFiles(client, items, picked, controller.signal).then(
+      (extra) => {
+        if (!controller.signal.aborted) setLinks({ picked, extra });
+      },
+      () => {
+        if (!controller.signal.aborted) setLinks({ picked, extra: [], failed: true });
+      },
+    );
+    return () => controller.abort();
+  }, [client, items, inspect, picked]);
   const mounted = useRef<HTMLDivElement>(null);
   async function save(derive: boolean) {
     setBusy(true);
     try {
-      const picked = items.filter((_, i) => selected.has(i));
-      const batches = separate ? picked.map((item) => [item]) : [picked];
+      const batches =
+        separate && picked.length > 1
+          ? picked.map((item) => [item])
+          : [include ? [...picked, ...extra] : picked];
       const drafts = await Promise.all(
         batches.map(async (files): Promise<ExtractedMaterialDraft> => {
           // Previewable files such as SVG must remain files when they cannot be image attachments.
@@ -163,7 +191,7 @@ function DeliverySelection({
             files.reduce((sum, item) => sum + item.blob.size, 0) <= IMAGE_LIMITS.MAX_TOTAL_IMAGE_BYTES;
           const kind = asImages ? 'image' : 'files';
           const draft = await customDraft(
-            files.length === 1 ? files[0]!.name : `${title} · ${files.length} 个文件`,
+            files.length === 1 || picked.length === 1 ? files[0]!.name! : `${title} · ${files.length} 个文件`,
             { kind, items: files },
             source,
           );
@@ -201,8 +229,29 @@ function DeliverySelection({
         </label>
         <span aria-live="polite">
           已选 {selected.size} / {items.length}
+          {include && extra.length > 0 && ' · 共包含 ' + (selected.size + extra.length) + ' 个文件'}
         </span>
       </div>
+      {pending ? (
+        <small className="delivery-links">正在查找关联资源…</small>
+      ) : inspect && links?.failed ? (
+        <small className="delivery-links">无法识别关联资源，请手动勾选。</small>
+      ) : (
+        extra.length > 0 && (
+          <div className="delivery-links">
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={include}
+                onChange={(ev) => setInclude(ev.target.checked)}
+              />
+              同时包含关联资源（{extra.length}）
+            </label>
+            <small>仅包含识别到的引用，动态加载的文件可手动勾选。</small>
+          </div>
+        )
+      )}
       <section>
         {items.map(({ blob, name }, i) => (
           <div className="delivery-file" key={name + blob.sha256}>
@@ -210,6 +259,9 @@ function DeliverySelection({
               <input
                 type="checkbox"
                 disabled={busy}
+                ref={(el) => {
+                  if (el) el.indeterminate = include && extra.includes(items[i]!);
+                }}
                 checked={selected.has(i)}
                 onChange={() => {
                   const next = new Set(selected);
@@ -219,8 +271,10 @@ function DeliverySelection({
                 }}
               />
               <span title={name}>{name}</span>
+              {include && extra.includes(items[i]!) && <small>随网页包含</small>}
             </label>
             <small>{blob.size < 1024 ? `${blob.size} B` : `${(blob.size / 1024).toFixed(1)} KB`}</small>
+            {isWebFile(items[i]!) && <WebOpen files={items} entry={items[i]} delivery />}
             <DeliveryActions blob={blob} name={name} client={client} />
           </div>
         ))}
@@ -241,13 +295,13 @@ function DeliverySelection({
             <small aria-live="polite">将生成 {separate ? selected.size : 1} 份素材</small>
           </div>
         )}
-        <button type="button" disabled={busy || !selected.size} onClick={() => void save(true)}>
+        <button type="button" disabled={busy || pending || !selected.size} onClick={() => void save(true)}>
           转为素材并创建工作
         </button>
         <button
           type="button"
           className="mat-save"
-          disabled={busy || !selected.size}
+          disabled={busy || pending || !selected.size}
           onClick={() => void save(false)}
         >
           转为素材

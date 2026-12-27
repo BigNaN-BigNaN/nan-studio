@@ -29,7 +29,7 @@ export function visibleTargets(summary: PlanCanvasSummary, state: PlanCanvasSide
     if (n.workId && n.detailVersion !== '-' && display?.stagesOpen) targets.push({ ...base, kind: 'stages' });
   }
   for (const m of state.materials)
-    if (!state.materialOverrides?.[m.id]?.collapsed)
+    if (!state.materialOverrides?.[m.id]?.collapsed || ('hasWebPage' in m && m.hasWebPage))
       targets.push({ kind: 'material-body', materialId: m.id });
   return targets;
 }

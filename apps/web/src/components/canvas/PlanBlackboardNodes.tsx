@@ -1,4 +1,9 @@
-import type { CanvasCardDisplayState, CanvasMaterialNode } from '@nan-studio/protocol';
+import {
+  type CanvasCardDisplayState,
+  type CanvasMaterialNode,
+  isWebFile,
+  webMaterialFiles,
+} from '@nan-studio/protocol';
 import { Handle, type Node, type NodeProps, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
@@ -15,6 +20,7 @@ import {
 import { isMarkdownMaterialBodyOverLimit, isMaterialBodyOverLimit } from './canvasViewModel.js';
 import { fetchMaterialBlobText, fullBlob, fullText, type MaterialBodyEdit } from './materialContent.js';
 import { isMarkdownFile, isPicture, pictureUrl } from './materialPreview.js';
+import { WebOpen } from './WebMaterial.js';
 
 export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbMaterial';
@@ -118,10 +124,12 @@ function LoadedMaterial({
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   const snap = material.snapshot;
+  const webFiles = useMemo(() => webMaterialFiles(material), [material]);
+  const web = webFiles.some(isWebFile);
   const file = snap.kind === 'files' && snap.items.length === 1 ? snap.items[0] : undefined;
   const picture =
     snap.kind === 'image' ? snap.items[0] : snap.kind === 'files' ? snap.items.find(isPicture) : undefined;
-  const mdFile = file && isMarkdownFile(file) ? file : undefined;
+  const mdFile = !web && file && isMarkdownFile(file) ? file : undefined;
   const isMarkdownMaterial = !!mdFile || snap.kind === 'text' || snap.kind === 'turn';
   const contentBlob = mdFile?.blob ?? (isMarkdownMaterial ? fullBlob(material) : undefined);
   const contentBlobSha = contentBlob?.sha256;
@@ -163,7 +171,7 @@ function LoadedMaterial({
   const summaryText = isMarkdownMaterial
     ? resolvedMarkdownText
     : formatMaterialSnapshotSummary(material, 600);
-  const kindLabel = getMaterialKindLabel(material.source.kind);
+  const kindLabel = web ? '网页' : getMaterialKindLabel(material.source.kind);
   const displayTitle = formatMaterialDisplayTitle(material);
   const sourceMeta = formatMaterialSourceMeta(material);
   const hashShort = material.source.snapshotHash.slice(0, 8);
@@ -176,12 +184,13 @@ function LoadedMaterial({
     const fullH = el.scrollHeight;
     if (wasClamped) el.classList.add('is-clamped');
     const exceeds =
+      !web &&
       !picture &&
       (isMarkdownMaterial
         ? isMarkdownMaterialBodyOverLimit(fullH)
         : isMaterialBodyOverLimit(summaryText, fullH));
     setIsLongContent(exceeds);
-  }, [isMarkdownMaterial, summaryText, picture]);
+  }, [isMarkdownMaterial, summaryText, picture, web]);
 
   useLayoutEffect(() => {
     updateNodeInternals(material.id);
@@ -242,6 +251,7 @@ function LoadedMaterial({
           {material.source.kind === 'diff' ? <IconGitBranch /> : <IconDocument />}
           {kindLabel}
         </span>
+        {web && !collapsed && <WebOpen files={webFiles} />}
         {!collapsed && edited && <span className="material-edited">已编辑</span>}
         {!!tasks.length && (
           <span
@@ -259,6 +269,7 @@ function LoadedMaterial({
             #{hashShort}
           </span>
         )}
+        {web && collapsed && <WebOpen files={webFiles} />}
       </div>
       <CardResizeGrip onSize={data.onSize} minHeight={collapsed ? 46 : 112} />
       {!collapsed && (
@@ -275,7 +286,9 @@ function LoadedMaterial({
             className={`bb-material-body ${isMarkdownMaterial ? 'is-markdown' : ''} ${showClamp ? 'is-clamped' : ''} ${expandedPreview ? 'is-expanded nowheel nodrag nopan' : ''}`.trim()}
             data-testid={`material-body-${material.id}`}
           >
-            {picture ? (
+            {web ? (
+              <WebOpen files={webFiles} thumbnail />
+            ) : picture ? (
               <img
                 className="mat-thumb"
                 alt={material.title}

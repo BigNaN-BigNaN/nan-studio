@@ -4803,3 +4803,266 @@ it('[PLAN-B14] running start cards animate without incoming edges and respect re
     await ctx.close();
   }
 });
+
+it('[PLAN-F01] [PLAN-F03] [PLAN-B03] 网页附件和素材可独立打开，关联资源按轮次保留，画布不运行脚本', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const planId = asPlanId('web-material');
+  const ctx = await (await getBrowser()).newContext({ viewport: { width: 1440, height: 900 } });
+  try {
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: '网页交付',
+          goal: '测试网页交付',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          title: '本轮验收',
+          draft: true,
+        })
+      ).ok,
+    ).toBe(true);
+    const plan = await client.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    const node = plan.value.nodes.find((n) => n.kind === 'work')!;
+    async function upload(name: string, body: string) {
+      const blob = await client.uploadBlob(new TextEncoder().encode(body), 'application/octet-stream');
+      if (!blob.ok) throw Error(blob.error.message);
+      return { name, blob: blob.value };
+    }
+    const items = await Promise.all([
+      upload(
+        '验收/index.HTML',
+        '<!doctype html><title>验收</title><link rel="stylesheet" href="style.css"><main><h1>第二轮验收</h1><img src="../art/图.svg"><button>开始</button></main><script type="module" src="app.js"></script>',
+      ),
+      upload(
+        '验收/style.css',
+        'body{background:#133842;color:white;margin:8%;font:26px sans-serif}button{display:block;font-size:20px;padding:8px 24px}',
+      ),
+      upload(
+        '验收/app.js',
+        'import {label} from "./lib.js";const data=await fetch("./data.json").then(r=>r.json());const b=document.querySelector("button");b.textContent=label;b.onclick=()=>b.textContent=data.result;',
+      ),
+      upload('验收/lib.js', 'export const label="复验";'),
+      upload('验收/data.json', '{"result":"通过"}'),
+      upload(
+        'art/图.svg',
+        '<svg width="120" height="80" xmlns="http://www.w3.org/2000/svg"><circle cx="40" cy="40" r="40" fill="orange"/></svg>',
+      ),
+      upload('无关.txt', '不要带出'),
+    ]);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(7000);
+    await page.route('**/api/plans/' + planId + '/canvas-summary', async (route) => {
+      const summary = await (await route.fetch()).json();
+      const withFiles = (n: { id: string }) =>
+        n.id === node.id
+          ? {
+              ...n,
+              artifactRefs: items.map((f) => ({
+                nodeId: node.id,
+                path: f.name,
+                blob: f.blob,
+                deliveryRound: 2,
+              })),
+            }
+          : n;
+      await route.fulfill({
+        json: {
+          ...summary,
+          nodeIndex: summary.nodeIndex.map(withFiles),
+          cards: summary.cards.map(withFiles),
+        },
+      });
+    });
+    const entry = new URL(await mintRedeemUrl(info));
+    entry.searchParams.set('next', '/?view=work&plan=' + planId);
+    await page.goto(entry.href, { waitUntil: 'networkidle' });
+    const work = page.getByTestId('plan-node-' + node.id);
+    await work.locator('.canvas-body-toggle').click();
+    const open = async (button: ReturnType<Page['locator']>) => {
+      const popup = page.waitForEvent('popup');
+      await button.click();
+      const tab = await popup;
+      tab.setDefaultTimeout(6000);
+      await tab.getByRole('button', { name: '复验' }).click();
+      await tab.getByText('通过').waitFor();
+      expect(await tab.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(120);
+      expect(
+        await tab.evaluate(() => [
+          window.origin,
+          window.opener === null,
+          getComputedStyle(document.body).backgroundColor,
+        ]),
+      ).toEqual(['null', true, 'rgb(19, 56, 66)']);
+      await tab.close();
+    };
+    await open(work.getByRole('button', { name: '打开网页', exact: true }));
+    await work.getByRole('button', { name: '验收/index.HTML' }).click();
+    const files = page.getByRole('dialog', { name: '交付文件' });
+    const include = files.getByRole('checkbox', { name: '同时包含关联资源（5）' });
+    await include.waitFor();
+    await include.uncheck();
+    expect(await files.getByText('随网页包含').count()).toBe(0);
+    await include.check();
+    if (process.env['WEB_MATERIAL_SHOTS'])
+      await files.screenshot({ path: process.env['WEB_MATERIAL_SHOTS'] + '/delivery.png' });
+    await files.getByRole('button', { name: '转为素材', exact: true }).click();
+    const card = page.locator('.bb-material').first();
+    await card.getByText(/6 个文件/).waitFor();
+    await expect
+      .poll(() => card.locator('img').evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBe(1024);
+    expect(await card.locator('iframe').count()).toBe(0);
+    if (process.env['WEB_MATERIAL_SHOTS'])
+      await card.screenshot({ path: process.env['WEB_MATERIAL_SHOTS'] + '/card.png' });
+    await open(card.getByRole('button', { name: '打开网页预览图' }));
+    await card.locator('.bb-material-source-meta').dblclick();
+    const dialog = page.getByRole('dialog', { name: '文件' });
+    const preview = dialog.frameLocator('iframe');
+    await preview.getByRole('button', { name: '复验' }).click();
+    await preview.getByText('通过').waitFor();
+    if (process.env['WEB_MATERIAL_SHOTS'])
+      await dialog.screenshot({ path: process.env['WEB_MATERIAL_SHOTS'] + '/detail.png' });
+    await dialog.getByRole('button', { name: '查看源码' }).click();
+    await dialog
+      .locator('pre')
+      .getByText(/<!doctype html>/)
+      .waitFor();
+    await dialog.getByRole('button', { name: '网页预览' }).click();
+    await open(dialog.getByRole('button', { name: '新标签页打开' }));
+    await dialog.getByRole('button', { name: '关闭' }).click();
+    await card.getByRole('button', { name: '收起素材' }).click();
+    await expect
+      .poll(async () => {
+        const view = await client.getPlanCanvasSidecar(planId);
+        if (!view.ok) return false;
+        const m = view.value.materials[0];
+        return !!m && view.value.materialOverrides?.[m.id]?.collapsed;
+      })
+      .toBe(true);
+    await page.reload({ waitUntil: 'networkidle' });
+    await card.getByRole('button', { name: '展开素材' }).waitFor();
+    await open(card.getByRole('button', { name: '打开网页', exact: true }));
+  } finally {
+    client.dispose();
+    await ctx.close();
+  }
+});
+
+it('[PLAN-B03] 单页折叠仍可打开，多入口先选择，独立预览仅使用快照文件', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const baseUrl = 'http://' + info.host + ':' + info.port;
+  const client = new RemoteStudioClient({ baseUrl, token: info.token });
+  const planId = asPlanId('web-entries');
+  const ctx = await (await getBrowser()).newContext({ viewport: { width: 1380, height: 850 } });
+  try {
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: '多入口预览',
+          goal: '预览',
+        })
+      ).ok,
+    ).toBe(true);
+    const upload = async (name: string, title: string) => {
+      const body =
+        '<title>' +
+        title +
+        '</title><h1>' +
+        title +
+        '</h1><script>document.querySelector("h1").textContent+="已就绪"</script>';
+      const res = await client.uploadBlob(new TextEncoder().encode(body), 'text/html; charset=utf-8');
+      if (!res.ok) throw Error(res.error.message);
+      return { name, blob: res.value };
+    };
+    const first = await upload('a.htm', '关卡一');
+    const second = await upload('b.html', '关卡二');
+    const saved = await client.savePlanCanvasSidecar(planId, {
+      schemaVersion: 1,
+      workOverrides: {},
+      strokes: [],
+      materials: [[first], [first, second]].map((items, i) => ({
+        id: 'site-' + i,
+        title: i ? '关卡合集' : '试玩',
+        x: 60 + i * 380,
+        y: 60,
+        width: 290,
+        height: 220,
+        createdAtMs: i + 1,
+        source: { kind: 'files', snapshotHash: items.at(-1)!.blob.sha256 },
+        snapshot: { kind: 'files', items },
+      })),
+      materialOverrides: { 'site-0': { collapsed: true } },
+    });
+    expect(saved.ok).toBe(true);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(6000);
+    const entry = new URL(await mintRedeemUrl(info));
+    entry.searchParams.set('next', '/?view=work&plan=' + planId);
+    await page.goto(entry.href, { waitUntil: 'networkidle' });
+    const card = page.getByTestId('canvas-material-site-0');
+    await card.getByRole('button', { name: '展开素材' }).waitFor();
+    const open = async (button: ReturnType<Page['locator']>, text: string) => {
+      const next = page.waitForEvent('popup');
+      await button.click();
+      const popup = await next;
+      await popup.getByText(text).waitFor({ timeout: 6000 });
+      const url = new URL('missing.html', popup.url());
+      const response = await ctx.request.get(url.href);
+      expect(response.status()).toBe(404);
+      await popup.close();
+    };
+    await open(card.getByRole('button', { name: '打开网页', exact: true }), '关卡一已就绪');
+    await card.locator('.bb-material-kind-badge').dblclick();
+    const dialog = page.getByRole('dialog', { name: '网页' });
+    await dialog.frameLocator('iframe').getByText('关卡一已就绪').waitFor();
+    expect(await dialog.locator('nav,select').count()).toBe(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const buttons = dialog.locator('.web-tools');
+    await buttons.waitFor();
+    expect(await buttons.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    if (process.env['WEB_MATERIAL_SHOTS'])
+      await dialog.screenshot({ path: process.env['WEB_MATERIAL_SHOTS'] + '/mobile.png' });
+    await dialog.getByRole('button', { name: '关闭' }).click();
+    await page.setViewportSize({ width: 1380, height: 850 });
+    await page.getByTitle('复位适应画布').click();
+    const multi = page.getByTestId('canvas-material-site-1');
+    await multi.getByRole('button', { name: '打开网页', exact: true }).click();
+    const chooser = page.getByRole('dialog', { name: '选择网页入口' });
+    await chooser.getByRole('button', { name: 'a.htm' }).waitFor();
+    await open(chooser.getByRole('button', { name: 'b.html' }), '关卡二已就绪');
+    const invalid = await client.createWebPreview('a.htm', [
+      { path: 'a.htm', sha256: first.blob.sha256 },
+      { path: 'a.htm', sha256: second.blob.sha256 },
+    ]);
+    expect(invalid.ok).toBe(false);
+    const noAuth = await fetch(baseUrl + '/api/web-previews', { method: 'POST', body: '{}' });
+    expect(noAuth.status).toBe(401);
+  } finally {
+    client.dispose();
+    await ctx.close();
+  }
+});

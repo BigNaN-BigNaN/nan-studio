@@ -1131,7 +1131,10 @@ export const canvasDisplayWriteSchema = z
       .extend({
         materials: z.array(
           materialShape
-            .extend({ kind: z.enum(['text', 'files', 'image', 'turn', 'artifact', 'diff']) })
+            .extend({
+              kind: z.enum(['text', 'files', 'image', 'turn', 'artifact', 'diff']),
+              hasWebPage: z.literal(true).optional(),
+            })
             .strict(),
         ),
       })
