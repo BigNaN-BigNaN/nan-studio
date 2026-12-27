@@ -113,7 +113,8 @@ describe('config, builtin parity & assets (T2)', () => {
     const ids = upgraded.nodes.map((n) => n.id);
     expect(ids).not.toContain('plan.example');
     expect(ids).not.toContain('plan.flow-policy');
-    expect(ids).toContain('plan.repair');
+    expect(ids).not.toContain('plan.repair');
+    expect(ids).toContain('plan.materials');
     expect(upgradeAssistantTree(upgraded, new Map())).toEqual(upgraded);
   });
   it('keeps embedded builtin studio-guide agent and assets byte-for-byte identical to resources/builtin', () => {
@@ -177,7 +178,7 @@ describe('config, builtin parity & assets (T2)', () => {
     expect(expandedGuide.ok).toBe(true);
     if (expandedGuide.ok) {
       expect(expandedGuide.value).toContain('严禁直接修改业务功能代码');
-      expect(expandedGuide.value).toContain('轻量流（Lite Flow）');
+      expect(expandedGuide.value).toContain('子规划（Sub Plan）');
       expect(expandedGuide.value).toContain('Repo');
     }
     expect(snap0.promptTreesById.get('assistant')?.layer).toBe('builtin');
@@ -824,9 +825,9 @@ describe('config, builtin parity & assets (T2)', () => {
       expect.arrayContaining([
         'w.inline',
         'plan.branch',
-        'plan.example',
-        'plan.repair',
-        'plan.node-focus',
+        'plan.materials',
+        'plan.selection',
+        'plan.root-protocol',
         'slot.plan-context',
       ]),
     );
@@ -855,7 +856,7 @@ describe('config, builtin parity & assets (T2)', () => {
     expect(mgr.getSnapshot().promptTreesById.get('assistant')?.layer).toBe('builtin');
   });
 
-  it('enforces Lite Flow compile save gate (AC-F1, AC-F2, AC-F7) and live validateConfigContent', () => {
+  it('enforces Sub Plan compile save gate (AC-F1, AC-F2, AC-F7) and live validateConfigContent', () => {
     const home = makeHome();
     const wsRoot = join(home, 'repo-flow');
     mkdirSync(join(wsRoot, '.ns'), { recursive: true });
@@ -907,7 +908,7 @@ describe('config, builtin parity & assets (T2)', () => {
     const liveDiags = mgr.validateConfigContent('flows', badLite);
     expect(liveDiags.some((d) => d.code === 'PROFILE_FEATURE_FORBIDDEN')).toBe(true);
 
-    // 2. Valid Lite Flow succeeds without sidecar (AC-F1)
+    // 2. Valid Sub Plan succeeds without sidecar (AC-F1)
     const goodLite = JSON.stringify({
       schemaVersion: 1,
       id: 'bugfix-lite',
@@ -960,12 +961,29 @@ describe('config, builtin parity & assets (T2)', () => {
   });
 });
 
-it('[WS-C04] [CHAT-A08] loads ten legacy agents, persists manual profile switches and rejects broken aliases', () => {
+it('[WS-C04] [CHAT-A08] loads workspace agents, persists manual profile switches and rejects broken aliases', () => {
   const home = makeHome();
   const manager = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
   const agents = resolve(import.meta.dirname, '../../../../.ns/agents');
   const files = readdirSync(agents).filter((f) => f.endsWith('.md'));
-  expect(files).toHaveLength(10);
+  expect(files).toContain('ns-dev.md');
+  expect(files).toEqual(
+    expect.arrayContaining(
+      [
+        'ns-architect',
+        'ns-code-reviewer',
+        'ns-core-dev',
+        'ns-dev',
+        'ns-product-chat',
+        'ns-product',
+        'ns-visual-qa',
+        'ns-web-dev',
+        'ns-web-iter',
+        'release-preparer',
+        'release-publisher',
+      ].map((id) => id + '.md'),
+    ),
+  );
   for (const file of files) {
     const entry = parseAgentMarkdown(
       file.slice(0, -3),
@@ -974,8 +992,10 @@ it('[WS-C04] [CHAT-A08] loads ten legacy agents, persists manual profile switche
       manager.getSnapshot().settings,
       { homeDir: home, channel: 'test', generation: 1, nowMs: 1 },
     );
-    expect(entry.config?.modelProfiles?.profiles, JSON.stringify(entry.diagnostics)).toHaveLength(1);
-    expect(entry.config?.modelProfiles?.profiles[0].modelConfig.model).toBe(entry.config?.rawModel);
+    const modelProfiles = entry.config?.modelProfiles;
+    const active = modelProfiles?.profiles.find((p) => p.id === modelProfiles.activeProfileId);
+    expect(active, JSON.stringify(entry.diagnostics)).toBeDefined();
+    expect(active?.modelConfig.model).toBe(entry.config?.rawModel);
   }
   expect(
     manager.putConfig({

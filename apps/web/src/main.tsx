@@ -8,6 +8,8 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
 import { InteractionProvider } from './interaction/InteractionContext.js';
+import { PlanTransfer } from './PlanTransfer.js';
+import { SnapshotBar } from './SnapshotBar.js';
 import { StudioProvider } from './studio/StudioContext.js';
 import { applyCachedThemeEarly } from './studio/themeRuntime.js';
 
@@ -18,6 +20,8 @@ createRoot(document.getElementById('root')!).render(
     <StudioProvider>
       <InteractionProvider>
         <App />
+        {!document.documentElement.dataset['snapshot'] && <PlanTransfer />}
+        {document.documentElement.dataset['snapshot'] && <SnapshotBar />}
       </InteractionProvider>
     </StudioProvider>
   </StrictMode>,

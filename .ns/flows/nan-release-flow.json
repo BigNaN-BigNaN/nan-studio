@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "nan-release-flow",
-  "name": "NaN-Studio 自动发版流",
+  "name": "发布 · 版本发布（需确认）",
   "profile": "lite",
   "executionMode": "target_direct",
-  "description": "主分支前置守卫 -> 发版准备与版本审计 -> 本地门禁与 npm pack 冒烟预检 -> 人工发版门禁 -> 确定性脚本提交打标推送触发 GitHub Actions OIDC 发 npm",
+  "description": "检查主分支、版本、工程门禁与打包结果。人工确认后才提交、打标并推送。",
   "nodes": [
     {
       "id": "start",

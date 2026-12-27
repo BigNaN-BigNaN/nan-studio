@@ -155,7 +155,7 @@ export function WorkStageView() {
   if (!activeWork) {
     return (
       <div className="empty-state-box" style={{ margin: 'auto' }} data-testid="work-stage-empty">
-        <strong>正在加载轻度流…</strong>
+        <strong>正在加载子规划…</strong>
       </div>
     );
   }
@@ -188,7 +188,7 @@ export function WorkStageView() {
       await dispatchResult({
         type: 'work.cancel',
         workId: activeWork.id as WorkId,
-        reason: '用户从轻度流作战台取消',
+        reason: '用户从子规划作战台取消',
       });
     } finally {
       setBusy(false);
@@ -217,7 +217,7 @@ export function WorkStageView() {
               返回所属规划图
             </button>
           )}
-          <span className="pill accent">轻度流</span>
+          <span className="pill accent">子规划</span>
           <InlineTitleEditor
             title={activeWork.title}
             onSave={(nextTitle) => updateMeta({ title: nextTitle })}

@@ -38,6 +38,7 @@ export type CanvasMaterialSource =
       readonly kind: 'text' | 'files' | 'image';
       readonly snapshotHash: string;
       readonly planNodeId?: PlanNodeId;
+      readonly deliveryRound?: number;
       readonly sourceRefs?: PlanNodeSourceRefs;
     }
   | {

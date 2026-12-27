@@ -9,12 +9,13 @@ import type {
   ResolvedEngineDefaults,
   ResolvedModelConfig,
 } from '@nan-studio/protocol';
-import { type CSSProperties, useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
 import './modelFields.css';
 import { useStudio } from '../studio/StudioContext.js';
 import { IconRefresh } from './Icons.js';
 
 export interface ModelSelectProps {
+  readonly compactPicker?: boolean;
   readonly engineMeta?: EngineStatus;
   readonly aliases?: Readonly<Record<string, string>>;
   readonly configuredDefault?: ResolvedEngineDefaults;
@@ -69,6 +70,7 @@ export function ModelSelect({
   configuredDefault,
   value,
   onChange,
+  compactPicker,
   commitMode = 'change',
   variantMode = 'flat',
   disabled = false,
@@ -135,6 +137,19 @@ export function ModelSelect({
     return found.label !== found.id ? `${found.label} (${found.id})` : found.id;
   }, [selectValue, defaultLabel, aliases, options]);
 
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!compactPicker) return;
+    const close = (e: Event) => {
+      if (menu.current?.open && !menu.current.contains(e.target as Node)) menu.current.open = false;
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('focusin', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('focusin', close);
+    };
+  }, [compactPicker]);
   if (customMode) {
     const inputValue = commitMode === 'confirm' ? draftValue : value;
     const commitDraft = () => {
@@ -176,6 +191,90 @@ export function ModelSelect({
     );
   }
 
+  if (compactPicker) {
+    const matches = (title: string) => title.toLowerCase().includes(query.trim().toLowerCase());
+    const items = [
+      ...aliasEntries.map(([name, target]) => ({ id: '@' + name, label: '@' + name + ' → ' + target })),
+      ...options,
+    ].filter((m) => matches(m.label + ' ' + m.id));
+    const close = () => {
+      if (menu.current) {
+        menu.current.open = false;
+        menu.current.querySelector('summary')?.focus();
+      }
+    };
+    const choice = (id: string, label: string) => (
+      <button
+        type="button"
+        key={id}
+        aria-pressed={id === selectValue}
+        onClick={() => {
+          close();
+          onChange(id);
+        }}
+      >
+        {label}
+      </button>
+    );
+    return (
+      <details
+        ref={menu}
+        className="compact-model-picker"
+        inert={disabled}
+        onToggle={(e) => {
+          setQuery('');
+          if (e.currentTarget.open) e.currentTarget.querySelector('input')?.focus();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            close();
+          }
+        }}
+      >
+        <summary data-testid={testId} title={selectedTitle}>
+          <span>{options.find((m) => m.id === selectValue)?.label || selectValue || defaultLabel}</span>▾
+        </summary>
+        <div className="compact-model-menu">
+          <div className="row">
+            <input
+              type="search"
+              placeholder="搜索模型或别名"
+              aria-label="搜索模型"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {onRefreshModels && (
+              <button
+                type="button"
+                title="刷新模型列表"
+                aria-label="刷新模型列表"
+                disabled={refreshing}
+                onClick={onRefreshModels}
+              >
+                <IconRefresh />
+              </button>
+            )}
+          </div>
+          <div className="compact-model-options">
+            {!query && choice('', defaultLabel)}
+            {items.map((m) => choice(m.id, m.label === m.id ? m.id : m.label + ' · ' + m.id))}
+            {query && !items.length && <small>没有匹配的模型</small>}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              setCustomMode(true);
+            }}
+          >
+            自定义输入模型 ID…
+          </button>
+          {engineMeta?.catalog && <small className="muted">{catalogLabel(engineMeta.catalog)}</small>}
+        </div>
+      </details>
+    );
+  }
   return (
     <div className="row model-picker-row" style={{ gap: 6, minWidth: 0, ...style }}>
       {(options.length > 12 || aliasEntries.length > 12) && (
@@ -820,40 +919,47 @@ export function ModelConfigField({
   );
   return (
     <div className="model-field" style={props.style}>
-      <ModelSelect
-        {...props}
-        {...(catalog && engineMeta ? { engineMeta: { ...engineMeta, catalog } } : {})}
-        {...(!props.onRefreshModels && engine
-          ? {
-              refreshing: loading,
-              onRefreshModels: () => {
-                setLoading(true);
-                void refreshEngineModels(engine).finally(() => setLoading(false));
-              },
+      <div
+        className={props.compactPicker ? 'assistant-model-field' : undefined}
+        style={props.compactPicker ? undefined : { display: 'contents' }}
+      >
+        {' '}
+        {props.compactPicker && <span>默认模型</span>}
+        <ModelSelect
+          {...props}
+          {...(catalog && engineMeta ? { engineMeta: { ...engineMeta, catalog } } : {})}
+          {...(!props.onRefreshModels && engine
+            ? {
+                refreshing: loading,
+                onRefreshModels: () => {
+                  setLoading(true);
+                  void refreshEngineModels(engine).finally(() => setLoading(false));
+                },
+              }
+            : {})}
+          value={model}
+          onChange={(next) => {
+            const targetGroup = findGroup(catalog, next.startsWith('@') ? aliases?.[next.slice(1)] : next);
+            if (isGrouped) {
+              const res = resolveGroupChange({
+                current: value,
+                selectedId: next,
+                ...(targetGroup ? { group: targetGroup } : {}),
+                ...(engine ? { engine } : {}),
+              });
+              setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
+              onChange(res.next);
+              return;
             }
-          : {})}
-        value={model}
-        onChange={(next) => {
-          const targetGroup = findGroup(catalog, next.startsWith('@') ? aliases?.[next.slice(1)] : next);
-          if (isGrouped) {
-            const res = resolveGroupChange({
-              current: value,
-              selectedId: next,
-              ...(targetGroup ? { group: targetGroup } : {}),
-              ...(engine ? { engine } : {}),
-            });
-            setNotice(res.resetIncompatible ? '已重置不兼容参数' : '');
-            onChange(res.next);
-            return;
-          }
-          const nextValue = changeModel(value, next, targetGroup);
-          setNotice(
-            Object.keys(value).some((k) => k !== 'model' && !(k in nextValue)) ? '已重置不兼容参数' : '',
-          );
-          onChange(nextValue);
-        }}
-      />
-      {catalog && (
+            const nextValue = changeModel(value, next, targetGroup);
+            setNotice(
+              Object.keys(value).some((k) => k !== 'model' && !(k in nextValue)) ? '已重置不兼容参数' : '',
+            );
+            onChange(nextValue);
+          }}
+        />
+      </div>
+      {catalog && !props.compactPicker && (
         <small className="muted">
           {full
             ? catalogLabel(catalog)
@@ -863,7 +969,7 @@ export function ModelConfigField({
           {model && !group ? ' · 目录未收录' : ''}
         </small>
       )}
-      {preview && (
+      {preview && !props.compactPicker && (
         <small className="muted">
           {
             {

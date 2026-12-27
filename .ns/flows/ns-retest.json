@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-retest",
+  "name": "回归 · 修复后复验（自动接力）",
+  "profile": "lite",
+  "description": "复用全量检查，逐项复验上轮缺陷，再交给缺陷分析接力。清单完整且为空时结束。",
+  "relay": {
+    "prompt": "ns-fix-relay",
+    "asset": true,
+    "auto": true
+  },
+  "nodes": [],
+  "edges": [],
+  "subPlan": [
+    {
+      "kind": "work",
+      "id": "verify",
+      "parents": [],
+      "title": "全量回归与逐项复验",
+      "flowId": "ns-regression",
+      "includeGate": false,
+      "goal": "逐条复验上轮问题并记录原编号、实际结果及证据。\n\n{{work.goal}}"
+    }
+  ]
+}

@@ -12,6 +12,7 @@ import type {
 import { asAgentRef, asNodeId } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { RelayFields } from '../canvas/RelayFields.js';
 import { ModelConfigField, modelPayload } from '../ModelSelect.js';
 import {
   type ClientFlowDiagnostic,
@@ -66,7 +67,7 @@ export function LiteFlowEditorModal({
   const defaultAgentId = agents[0]?.id ?? 'developer';
 
   const [doc, setDoc] = useState<FlowDocument>(() =>
-    createBlankLiteFlow('my-lite-flow', '新轻度流', defaultAgentId),
+    createBlankLiteFlow('my-lite-flow', '新子规划', defaultAgentId),
   );
   const [layer, setLayer] = useState<'workspace' | 'global'>('workspace');
   const [positions, setPositions] = useState<Record<string, FlowPoint>>({});
@@ -108,7 +109,7 @@ export function LiteFlowEditorModal({
       setLayer(entry.layer === 'global' ? 'global' : 'workspace');
     } else {
       const uniqueId = `flow-${Date.now().toString(36)}`;
-      initDoc = createBlankLiteFlow(uniqueId, '新轻度流', defaultAgentId);
+      initDoc = createBlankLiteFlow(uniqueId, '新子规划', defaultAgentId);
       setPositions({});
       setHasCustomLayout(false);
       setLayer(initialLayer ?? (config?.activeWorkspaceId ? 'workspace' : 'global'));
@@ -419,6 +420,10 @@ export function LiteFlowEditorModal({
       targetDoc = parsed;
       setDoc(parsed);
     }
+    if (targetDoc.relay && !targetDoc.relay.prompt.trim()) {
+      setErrorMsg('请填写接力指令或选择提示词资产');
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -450,7 +455,7 @@ export function LiteFlowEditorModal({
         );
       }
       setServerDiags([]);
-      setStatusMsg(`已保存轻度流 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
+      setStatusMsg(`已保存子规划 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
       await refresh();
       onSaved?.(targetDoc.id, targetDoc);
       if (runAfter) {
@@ -543,7 +548,7 @@ export function LiteFlowEditorModal({
 
   return (
     <div className="modal-backdrop" data-testid="lite-flow-editor-modal">
-      <button type="button" className="modal-scrim-btn" aria-label="关闭轻度流编辑器" onClick={onClose} />
+      <button type="button" className="modal-scrim-btn" aria-label="关闭子规划编辑器" onClick={onClose} />
       <div className="card col lf-editor-modal">
         {/* Header */}
         <header className="row lf-editor-head" style={{ justifyContent: 'space-between' }}>
@@ -552,11 +557,11 @@ export function LiteFlowEditorModal({
               data-testid="lf-editor-name-input"
               className="lf-title-input"
               value={doc.name}
-              placeholder="轻度流名称…"
+              placeholder="子规划名称…"
               onChange={(e) => updateDoc((p) => ({ ...p, name: e.target.value }))}
             />
             <span className="pill accent">
-              {onSaveLocal ? '临时流程' : '轻度流'} · {doc.profile}
+              {onSaveLocal ? '临时流程' : '子规划'} · {doc.profile}
             </span>
             <span className="pill mono">{doc.id}</span>
             <span className="pill">{layer === 'workspace' ? '工作区' : '全局'}</span>
@@ -771,13 +776,34 @@ export function LiteFlowEditorModal({
                   <span className="muted">一句话描述</span>
                   <textarea
                     rows={3}
-                    placeholder="说明这条轻度流的适用场景和交付物…"
+                    placeholder="说明这条子规划的适用场景和交付物…"
                     value={doc.description ?? ''}
                     onChange={(e) => updateDoc((p) => ({ ...p, description: e.target.value }))}
                   />
                 </label>
                 <div className="card-subtle col" style={{ gap: 4, fontSize: 12 }}>
-                  <strong>轻度流规则提示</strong>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!doc.relay}
+                      onChange={(e) => {
+                        const enabled = e.currentTarget.checked;
+                        updateDoc((p) => {
+                          const { relay, ...rest } = p;
+                          return enabled ? { ...rest, relay: relay ?? { prompt: '' } } : rest;
+                        });
+                      }}
+                    />{' '}
+                    流程结束后接力
+                  </label>
+                  {doc.relay && (
+                    <RelayFields
+                      value={doc.relay}
+                      assets={config?.assets ?? []}
+                      onChange={(relay) => updateDoc((p) => ({ ...p, relay }))}
+                    />
+                  )}
+                  <strong>子规划规则提示</strong>
                   <span className="muted">· 支持 start / end / task / gate / fork / join</span>
                   <span className="muted">· 支持 Gate 人工打回边（回跳到上游支配任务）</span>
                   <span className="muted">· 拖拽节点右侧圆点到目标节点即可连线</span>
@@ -793,7 +819,7 @@ export function LiteFlowEditorModal({
               <div className="col" style={{ gap: 10 }}>
                 <strong className="section-title">入参定义 (inputSchema)</strong>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  运行轻度流时自动渲染表单，节点提示词里用 <span className="mono">{'{{input.<key>}}'}</span>{' '}
+                  运行子规划时自动渲染表单，节点提示词里用 <span className="mono">{'{{input.<key>}}'}</span>{' '}
                   引用。
                 </span>
                 <div className="col" style={{ gap: 6 }}>

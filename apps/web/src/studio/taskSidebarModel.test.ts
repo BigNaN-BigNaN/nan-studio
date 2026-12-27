@@ -78,7 +78,7 @@ describe('taskSidebarModel', () => {
   const sampleWorks: readonly WorkSummary[] = [
     {
       id: asWorkId('work-child-in-plan'),
-      title: '规划图内部子轻度流（不应出现在侧栏）',
+      title: '规划图内部子子规划（不应出现在侧栏）',
       status: 'running',
       workspaceId: ws1.id,
       planId: asPlanId('plan-wait'),
@@ -89,7 +89,7 @@ describe('taskSidebarModel', () => {
     },
     {
       id: asWorkId('work-standalone-done'),
-      title: '已完成独立轻度流',
+      title: '已完成独立子规划',
       status: 'completed',
       workspaceId: ws1.id,
       flowProfile: 'lite',
@@ -100,7 +100,7 @@ describe('taskSidebarModel', () => {
     },
     {
       id: asWorkId('work-standalone-active'),
-      title: '运行中独立轻度流',
+      title: '运行中独立子规划',
       status: 'running',
       workspaceId: ws2.id,
       flowProfile: 'lite',
@@ -293,7 +293,7 @@ describe('taskSidebarModel', () => {
     const worksList: readonly WorkSummary[] = [
       {
         id: childWorkId,
-        title: '未带 planId 的子轻度流',
+        title: '未带 planId 的子子规划',
         status: 'awaiting_approval',
         workspaceId: ws1.id,
         activeNodeNames: ['Gate A'],
@@ -302,7 +302,7 @@ describe('taskSidebarModel', () => {
       },
       {
         id: standaloneWorkId,
-        title: '需授权的独立轻度流',
+        title: '需授权的独立子规划',
         status: 'running',
         workspaceId: ws2.id,
         activeNodeNames: ['Impl'],
@@ -337,7 +337,7 @@ describe('taskSidebarModel', () => {
         kind: 'gate',
         id: 'gate-1',
         workId: childWorkId,
-        workTitle: '未带 planId 的子轻度流',
+        workTitle: '未带 planId 的子子规划',
         nodeId: asNodeId('gate1'),
         nodeName: 'Gate A',
         attempt: 1,

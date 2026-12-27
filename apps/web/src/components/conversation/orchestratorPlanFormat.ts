@@ -241,9 +241,9 @@ function formatStepToAction(step: Record<string, unknown>): OrchestratorActionIt
       };
     }
     case 'draft_lite_flow': {
-      const id = asNonEmptyString(step['id']) ?? '轻度流草案';
+      const id = asNonEmptyString(step['id']) ?? '子规划草案';
       const layer = step['layer'] === 'global' ? '全局层' : '工作区层';
-      return { kind, icon: '📐', label: '轻度流草案', title: id, meta: [layer] };
+      return { kind, icon: '📐', label: '子规划草案', title: id, meta: [layer] };
     }
     case 'draft_materials': {
       const items = Array.isArray(step['items']) ? step['items'] : [];

@@ -29,6 +29,9 @@ function createJoinHarness(opts?: {
   readonly workspaceConfigs?: Readonly<Record<string, WorkspaceConfig>>;
   readonly workspaceOps?: WorkspaceOps;
   readonly assistantPlanner?: AssistantPlanner;
+  readonly sampleFiles?: boolean;
+  readonly templates?: Record<string, unknown>;
+  readonly relayPrompt?: (id: string) => string | undefined;
   readonly eventStore?: InMemoryEventStore;
   readonly ids?: SequentialIds;
   readonly onNodeExecute?: (nodeName: string, goal: string, cwd?: string) => void;
@@ -36,6 +39,14 @@ function createJoinHarness(opts?: {
   const eventStore = opts?.eventStore ?? new InMemoryEventStore();
   const streamStore = new InMemoryStreamStore();
   const blobStore = new InMemoryBlobStore();
+  if (opts?.sampleFiles)
+    Object.assign(blobStore, {
+      deliveryDirectory: () => '/sandbox/outputs',
+      localTextPath: () => '/sandbox/blobs/sample',
+      collectDelivery: () => [
+        { nodeId: 'local', path: 'test.md', blob: { sha256: 'sample', mime: 'text/plain', size: 6 } },
+      ],
+    });
   const clock = new FakeClock(5000);
   const timer = new FakeTimer(true);
   const ids = opts?.ids ?? new SequentialIds();
@@ -69,6 +80,7 @@ function createJoinHarness(opts?: {
   const compileEnv: InMemoryCompileEnvReader = {
     getCompileEnv: () => ({
       configGeneration: 1,
+      templates: opts?.templates ?? {},
       agents: {
         [devAgent.id]: {
           id: devAgent.id,
@@ -145,6 +157,7 @@ function createJoinHarness(opts?: {
     credentials: new NoopTurnCredentialIssuer(),
     ...(opts?.workspaceOps ? { workspaceOps: opts.workspaceOps } : {}),
     ...(opts?.assistantPlanner ? { assistantPlanner: opts.assistantPlanner } : {}),
+    ...(opts?.relayPrompt ? { relayPrompt: opts.relayPrompt } : {}),
   });
 
   return {
@@ -692,4 +705,391 @@ describe('Engine Multi-Node Join Scheduling, Restart Recovery & Workspace Strate
     expect(executedCwds).toEqual(['/repo/git']);
     void asLeaseId;
   });
+});
+
+it('[PLAN-R02] [PLAN-R03] [PLAN-F02] [PLAN-R07] relay executes nested planning, preserves downstream order and replays once', async () => {
+  const prompts: string[] = [];
+  const jobs: string[] = [];
+  const h = createJoinHarness({
+    sampleFiles: true,
+    onNodeExecute: (_, goal) => jobs.push(goal),
+    relayPrompt: (id) => (id === 'check' ? '读取检查结果' : undefined),
+    assistantPlanner: {
+      async propose(req) {
+        prompts.push(req.prompt);
+        if (prompts.length === 1)
+          return ok({
+            summary: '继续',
+            steps: [
+              {
+                kind: 'propose_branch',
+                title: '修复',
+                goal: '修复',
+                agentId: asAgentId('developer'),
+                includeGate: false,
+                relayPrompt: '重新验证',
+              },
+            ],
+          });
+        return ok({ summary: '无需后续工作，验证通过', steps: [{ kind: 'reply', markdown: '验证通过' }] });
+      },
+    },
+  });
+  const planId = asPlanId('relay-chain');
+  const { client, host } = h.engine;
+  const current = () => host.getPlan(planId)!;
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    title: '联验',
+    goal: '联验',
+    scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+    settings: { branchAssist: 'auto' },
+  });
+  await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'work',
+    title: '检查',
+    goal: '检查',
+    draft: true,
+    includeGate: false,
+  });
+  const source = current().nodes.find((n) => n.title === '检查')!;
+  await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'work',
+    title: '归档',
+    goal: '归档',
+    parentNodeId: source.id,
+    draft: false,
+    includeGate: false,
+  });
+  expect(
+    (
+      await client.dispatch({
+        type: 'plan.branch_patch',
+        planId,
+        planNodeId: source.id,
+        relay: { prompt: 'check', asset: true, auto: true },
+      })
+    ).ok,
+  ).toBe(true);
+  await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [source.id] });
+  await flushMicrotasks(18);
+  expect(
+    prompts,
+    current()
+      .nodes.map((n) => [n.title, n.status, n.deliverySummary])
+      .join(';'),
+  ).toHaveLength(2);
+  expect(prompts[0]).toContain('读取检查结果');
+  expect(prompts[0]).toContain('test.md');
+  expect(jobs[0]).toContain('/sandbox/outputs');
+  expect(jobs[1]).toContain('/sandbox/blobs/sample');
+  expect(prompts[1]).not.toContain('读取检查结果');
+  expect(prompts[1]).toContain('重新验证');
+  expect(current().nodes.find((n) => n.title === '归档')?.status).toBe('completed');
+  expect(h.getExecutedCount()).toBe(3);
+  const replay = createJoinHarness({ eventStore: h.eventStore, ids: h.ids });
+  await replay.engine.host.recoverAll();
+  await flushMicrotasks();
+  expect(replay.getExecutedCount()).toBe(0);
+  expect(replay.engine.host.getPlan(planId)?.nodes.filter((n) => n.relay)).toHaveLength(2);
+});
+
+it('[WORK-H01] [WORK-H02] restores one new relay per flow instance and blocks on an unavailable asset', async () => {
+  let calls = 0;
+  const h = createJoinHarness({
+    templates: { sample: { relay: { asset: true, prompt: 'missing' } } },
+    assistantPlanner: {
+      async propose() {
+        calls++;
+        return ok({ summary: '无需后续工作', steps: [] });
+      },
+    },
+  });
+  const { client, host } = h.engine;
+  const planId = asPlanId('flow-relay');
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    title: '模板',
+    goal: '模板',
+    scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+  });
+  for (const title of ['甲', '乙'])
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          title,
+          kind: 'work',
+          flowId: 'sample',
+          draft: true,
+          includeGate: false,
+          goal: '运行',
+        })
+      ).ok,
+    ).toBe(true);
+  const nodes = host.getPlan(planId)!.nodes;
+  expect(new Set(nodes.filter((n) => n.relay).map((n) => n.relay?.source)).size).toBe(2);
+  const source = nodes.find((n) => n.title === '甲')!;
+  await client.dispatch({ type: 'plan.branch_patch', planId, planNodeId: source.id, flowId: '' });
+  await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [source.id] });
+  await flushMicrotasks();
+  expect(calls).toBe(0);
+  const relay = host.getPlan(planId)!.nodes.find((n) => n.relay?.source === source.id)!;
+  expect(
+    relay.status,
+    JSON.stringify(host.getPlan(planId)!.nodes.map((n) => [n.title, n.status, n.deliverySummary])),
+  ).toBe('failed');
+  expect(relay.deliverySummary).toContain('missing');
+});
+
+it.each([true, false])(
+  '[PLAN-R10] [PLAN-R11] three outer nodes run ten changes, two repairs and a clean retest within shared limits, isolated=%s',
+  async (isolated) => {
+    const lands: string[] = [];
+    const mountCalls: string[] = [];
+    const fakeOps: WorkspaceOps = {
+      async probeTopology(targetWsId) {
+        return ok({ workspaceId: targetWsId, kind: 'single_git' as const, repos: [], probedAtMs: 5000 });
+      },
+      async mount(opts) {
+        mountCalls.push(opts.leaseId);
+        return ok({
+          effectiveCwd: `/wt/${opts.leaseId}`,
+          repos: [
+            {
+              relPath: '.',
+              worktreePath: `/wt/${opts.leaseId}`,
+              branch: opts.branchName ?? 'feat/b',
+              targetBranch: opts.targetBranch ?? 'main',
+              baseCommit: 'abc',
+              dirty: false,
+              ahead: 0,
+              behind: 0,
+            },
+          ],
+        });
+      },
+      async sync() {
+        return { ok: false, error: makeError('GIT_FAILED', 'noop') };
+      },
+      async land(req) {
+        lands.push(req.targetBranch ?? '');
+        return { ok: true };
+      },
+      async abortLanding() {},
+      async release() {},
+      async verify() {
+        return { intact: true };
+      },
+    };
+
+    const prompts: string[] = [];
+    const h = createJoinHarness({
+      ...(isolated
+        ? {
+            workspaceOps: fakeOps,
+            workspaceConfigs: {
+              'ws-1': {
+                id: asWorkspaceId('ws-1'),
+                title: '隔离',
+                rootPath: '/repo',
+                isolation: 'worktree' as const,
+                worktree: { maxSlots: 16, defaultBaseBranch: 'main' },
+              },
+            },
+          }
+        : {}),
+      sampleFiles: true,
+      assistantPlanner: {
+        async propose(req) {
+          prompts.push(req.prompt);
+          if (prompts.length > 2)
+            return ok({
+              summary: '无需后续工作，BugList 为空',
+              steps: [{ kind: 'reply' as const, markdown: '结束' }],
+            });
+          const fix = prompts.length === 2;
+          const tasks = Array.from({ length: fix ? 2 : 10 }, (_, i) => ({
+            kind: 'propose_branch' as const,
+            tempId: 'job' + i,
+            title: (fix ? '修复' : '需求') + i,
+            goal: '开发并自测',
+            agentId: asAgentId('developer'),
+            includeGate: false,
+          }));
+          return ok({
+            summary: '拆分',
+            steps: [
+              ...(isolated
+                ? tasks.flatMap((t, i) => [
+                    { kind: 'propose_branch_fork' as const, tempId: 'fork' + i, title: '拉分支' + i },
+                    { ...t, parentNodeId: asPlanNodeId('fork' + i) },
+                  ])
+                : tasks),
+              {
+                kind: isolated ? ('propose_branch_merge' as const) : ('propose_join' as const),
+                title: '汇合',
+                tempId: 'all',
+                dependsOn: tasks.map((t) => asPlanNodeId(t.tempId)),
+              },
+              {
+                kind: 'propose_branch' as const,
+                title: '回归',
+                goal: '输出BugList',
+                agentId: asAgentId('developer'),
+                includeGate: false,
+                parentNodeId: asPlanNodeId('all'),
+                ...(fix ? { relayPrompt: '复验清单' } : {}),
+              },
+            ],
+          });
+        },
+      },
+    });
+    const { client, host } = h.engine;
+    const planId = asPlanId('three');
+    const current = () => host.getPlan(planId)!;
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      title: '验收',
+      goal: '验收',
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      settings: { branchAssist: 'auto', maxConcurrentWorks: 3, maxRelayRounds: 2 },
+    });
+    await client.dispatch({
+      type: 'plan.branch_add',
+      kind: 'work',
+      title: '截图',
+      goal: '截图',
+      planId,
+      draft: true,
+      includeGate: false,
+      relay: { prompt: '开发', auto: true },
+    });
+    const src = current().nodes.find((n) => n.title === '截图')!;
+    const first = current().nodes.find((n) => n.relay)!;
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_patch',
+          planId,
+          planNodeId: first.id,
+          relay: { prompt: '修复', auto: true },
+        })
+      ).ok,
+    ).toBe(true);
+    await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [src.id] });
+    await flushMicrotasks(80);
+    const dump = () =>
+      current()
+        .nodes.map((n) => [n.title, n.status, 'errorMessage' in n ? n.errorMessage : '', n.deliverySummary])
+        .join(';');
+    expect(prompts, dump()).toHaveLength(2);
+    expect(prompts[1]).toContain('test.md');
+    expect(h.getExecutedCount(), dump()).toBe(15);
+    let peak = 0;
+    for (const { current: state } of host.projectPlanEvents(
+      await h.eventStore.read(makeStreamId('plan', planId), 0),
+    )) {
+      const executing = state.nodes.filter(
+        (n) => n.kind === 'work' && (n.status === 'running' || (n.status === 'pending' && !!n.dispatchKey)),
+      );
+      peak = Math.max(peak, executing.length);
+    }
+    expect(peak).toBe(3);
+    if (isolated) {
+      expect(lands).toHaveLength(12);
+      expect(lands).not.toContain('main');
+      expect(new Set(lands).size).toBe(1);
+      expect(new Set(mountCalls).size).toBe(13);
+    }
+    expect(current().nodes.filter((n) => !n.relayOwner && n.kind !== 'root')).toHaveLength(3);
+    await client.dispatch({ type: 'plan.set_settings', planId, settings: { maxRelayRounds: 3 } });
+    await flushMicrotasks(15);
+    expect(prompts, dump()).toHaveLength(3);
+    expect(
+      current()
+        .nodes.filter((n) => n.relay)
+        .every((n) => n.status === 'completed'),
+      dump(),
+    ).toBe(true);
+  },
+);
+
+it('[PLAN-R12] executes nested template instances and passes the goal to their leaves', async () => {
+  const jobs: string[] = [];
+  const templates = {
+    outer: {
+      id: 'outer',
+      name: '外层',
+      subPlan: [{ id: 'inner', kind: 'work', flowId: 'inner', title: '内层', parents: [] }],
+    },
+    inner: {
+      id: 'inner',
+      name: '内层',
+      subPlan: [
+        {
+          id: 'test',
+          kind: 'work',
+          title: '验证',
+          goal: '自测 {{work.goal}}',
+          agentId: 'developer',
+          includeGate: false,
+          parents: [],
+        },
+      ],
+    },
+  };
+  const h = createJoinHarness({ templates, onNodeExecute: (_, goal) => jobs.push(goal) });
+  const planId = asPlanId('subplan');
+  const { client, host } = h.engine;
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    title: '验收',
+    goal: '验收',
+    scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+  });
+  for (const goal of ['第一项', '第二项']) {
+    const r = await client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      title: '子规划',
+      flowId: 'outer',
+      goal,
+      draft: false,
+    });
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+  }
+  await flushMicrotasks(22);
+  const nodes = host.getPlan(planId)!.nodes;
+  expect(jobs, JSON.stringify(nodes).slice(-1600)).toHaveLength(2);
+  expect(jobs.join('')).toContain('自测 第一项');
+  expect(jobs.join('')).toContain('自测 第二项');
+  expect(nodes.filter((n) => n.relayOwner && n.status === 'completed')).toHaveLength(4);
+  templates.inner.subPlan[0] = Object.assign(templates.inner.subPlan[0]!, {
+    flowId: 'outer',
+    agentId: undefined,
+  });
+  expect(
+    (
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'work',
+        title: '无效',
+        flowId: 'outer',
+        draft: false,
+      })
+    ).ok,
+  ).toBe(false);
 });

@@ -169,6 +169,7 @@ export type PlanSignal =
     }
   | {
       readonly type: 'run.linked_status';
+      readonly artifactRefs?: readonly ArtifactTransferRef[];
       readonly latestCompletedReply?: CompletedReplyRef | null;
       readonly planNodeId: PlanNodeId;
       readonly runId: RunId;
@@ -589,6 +590,8 @@ function mergeWorkExecutionSettings(
     overrides?.topologyEditAssist ?? patch?.topologyEditAssist ?? base.topologyEditAssist ?? 'off';
   const manualDrag = overrides?.manualDrag ?? patch?.manualDrag ?? base.manualDrag ?? false;
   return {
+    maxConcurrentWorks: patch?.maxConcurrentWorks ?? base.maxConcurrentWorks ?? 10,
+    maxRelayRounds: patch?.maxRelayRounds ?? base.maxRelayRounds ?? 20,
     recovery:
       overrides?.recovery ?? patch?.recovery ?? base.recovery ?? DEFAULT_WORK_EXECUTION_SETTINGS.recovery!,
     isolation: overrides?.isolation ?? patch?.isolation ?? base.isolation,
@@ -626,6 +629,8 @@ function collectChangedSettingsKeys(
   }
   if (prev.landingMode !== next.landingMode) changed.push('landingMode');
   if (prev.gatePolicy !== next.gatePolicy) changed.push('gatePolicy');
+  if (prev.maxConcurrentWorks !== next.maxConcurrentWorks) changed.push('maxConcurrentWorks');
+  if (prev.maxRelayRounds !== next.maxRelayRounds) changed.push('maxRelayRounds');
   if (prev.branchAssist !== next.branchAssist) changed.push('branchAssist');
   if (prev.joinAssist !== next.joinAssist) changed.push('joinAssist');
   if ((prev.topologyEditAssist ?? 'off') !== (next.topologyEditAssist ?? 'off')) {
@@ -1055,6 +1060,12 @@ function areUpstreamParentsReady(state: PlanState, nodeId: PlanNodeId): boolean 
       continue;
     if (!parent) continue;
 
+    if (
+      parent.kind === 'planner' &&
+      parent.status === 'waiting' &&
+      state.nodes.some((n) => n.id === nodeId && n.relayOwner === parent.id)
+    )
+      continue;
     if (parent.draft || !isUpstreamPlanNodeReady(parent)) {
       return false;
     }
@@ -1132,6 +1143,15 @@ function isUnblockedByCompletedIds(
   completedIds: ReadonlySet<PlanNodeId>,
 ): boolean {
   if (completedIds.has(nodeId)) return true;
+  const pending = state.nodes.find((n) => n.id === nodeId);
+  if (
+    pending &&
+    (pending.kind === 'work' || pending.kind === 'run') &&
+    !pending.dispatchKey &&
+    pending.status === 'pending' &&
+    completedIds.size
+  )
+    return true;
   if (completedIds.size === 0) return false;
   if (state.edges.some((e) => e.to === nodeId && completedIds.has(e.from))) {
     return true;
@@ -1161,9 +1181,30 @@ export function failedAttempt(state: PlanState, n: PlanNode) {
       : 'leaseId' in n && n.leaseId
         ? { leaseId: n.leaseId }
         : {}),
+    ...(n.artifactRefs ? { artifactRefs: n.artifactRefs } : {}),
+    ...(n.deliverySummary ? { deliverySummary: n.deliverySummary } : {}),
     ...(n.dispatchKey ? { dispatchKey: n.dispatchKey } : {}),
     ...(n.mergeConflictFiles ? { conflictFiles: n.mergeConflictFiles } : {}),
   };
+}
+
+function hasWorkSlot(state: PlanState) {
+  return (
+    state.nodes.filter(
+      (n) =>
+        (n.kind === 'work' || n.kind === 'run') &&
+        !n.draft &&
+        (n.status === 'running' ||
+          ((n.status === 'pending' || n.status === 'draft') && !!n.dispatchKey) ||
+          n.status === 'awaiting_approval' ||
+          n.status === 'waiting'),
+    ).length < (state.settings.maxConcurrentWorks ?? 10)
+  );
+}
+function validLimits(settings: Partial<WorkExecutionSettings>) {
+  return [settings.maxConcurrentWorks, settings.maxRelayRounds].every(
+    (x) => x === undefined || (Number.isSafeInteger(x) && x > 0),
+  );
 }
 
 function buildReadyCascadeEvents(
@@ -1181,7 +1222,39 @@ function buildReadyCascadeEvents(
   let seq = startSeq;
   for (let iter = 0; iter < cur.nodes.length + 2; iter++) {
     let progressed = false;
+    for (const relay of cur.nodes) {
+      if (relay.kind !== 'planner' || relay.status !== 'waiting') continue;
+      const children = cur.nodes.filter((n) => n.relayOwner === relay.id);
+      if (!children.length || !children.every((n) => !n.draft && isUpstreamPlanNodeReady(n))) continue;
+      const done = makeEnv(
+        cur.id,
+        seq++,
+        {
+          type: 'plan.node_synced',
+          payload: {
+            planNodeId: relay.id,
+            nodeStatus: 'completed',
+            deliverySummary: [
+              relay.deliverySummary,
+              ...children
+                .filter((n) => n.kind !== 'join' && n.deliverySummary)
+                .map((n) => n.title + '：' + n.deliverySummary),
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            artifactRefs: children.flatMap((n) => (n.kind === 'join' ? [] : (n.artifactRefs ?? []))),
+          },
+        },
+        ctx,
+      );
+      events.push(done);
+      cur = evolvePlan(cur, done);
+      completedIds.add(relay.id);
+      progressed = true;
+    }
     for (const n of cur.nodes) {
+      if (n.relay && (cur.relayRounds ?? 0) >= (cur.settings.maxRelayRounds ?? 20)) continue;
+      if ((n.kind === 'work' || n.kind === 'run') && (n.dispatchKey || !hasWorkSlot(cur))) continue;
       if (
         n.kind === 'join' &&
         !n.draft &&
@@ -1501,7 +1574,14 @@ export const planDecider: Decider<
     ctx,
   ): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
     if (input.source === 'command') {
-      const cmd = input.command;
+      const original = input.command;
+      const successor = (id: PlanNodeId) => state.nodes.find((n) => n.relay?.source === id)?.id ?? id;
+      const cmd =
+        original.type === 'plan.edge_add'
+          ? { ...original, fromNodeId: successor(original.fromNodeId) }
+          : (original.type === 'plan.join_add' || original.type === 'plan.join_patch') && original.dependsOn
+            ? { ...original, dependsOn: [...new Set(original.dependsOn.map(successor))] }
+            : original;
 
       if (
         (cmd.type === 'plan.create' || cmd.type === 'plan.set_settings') &&
@@ -1568,6 +1648,8 @@ export const planDecider: Decider<
         if (state.lastSeq > 0) {
           return err(makeError('INVALID_STATE_TRANSITION', `Plan "${state.id}" already exists`));
         }
+        if (cmd.settings && !validLimits(cmd.settings))
+          return err(makeError('INVALID_COMMAND_PAYLOAD', '并发和接力次数必须为正整数'));
         const planId = cmd.planId ?? ctx.newId('plan');
         const workTypeId = cmd.workTypeId ?? 'code-feature';
         const settings = mergeWorkExecutionSettings(DEFAULT_WORK_EXECUTION_SETTINGS, cmd.settings, {
@@ -1752,11 +1834,23 @@ export const planDecider: Decider<
             state.nodes.some((x) => x.repairOf === n.id && !x.draft)
           )
             return err(makeError('INVALID_STATE_TRANSITION', '节点已不处于可重试的失败状态'));
+          if (
+            cmd.plannerPrompt !== undefined &&
+            (n.kind !== 'planner' || typeof cmd.plannerPrompt !== 'string' || !cmd.plannerPrompt.trim())
+          )
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '请为规划任务填写重试指令'));
           const attempt = failedAttempt(state, n);
           const event = makeEnv(
             state.id,
             state.lastSeq + 1,
-            { type: 'plan.node_retry_requested', payload: { planNodeId: n.id, attempt } },
+            {
+              type: 'plan.node_retry_requested',
+              payload: {
+                planNodeId: n.id,
+                attempt,
+                ...(cmd.plannerPrompt ? { plannerPrompt: cmd.plannerPrompt.trim() } : {}),
+              },
+            },
             ctx,
           );
           const next = evolvePlan(state, event);
@@ -1954,6 +2048,10 @@ export const planDecider: Decider<
               return err(makeError('PLAN_NODE_NOT_FOUND', `Parent plan node "${pid}" not found`));
             }
           }
+          for (const [idx, id] of parentIds.entries()) {
+            const relay = state.nodes.find((n) => n.relay?.source === id);
+            if (relay) parentIds[idx] = relay.id;
+          }
           const isSystemOrPlanner =
             cmd.kind === 'planner' ||
             cmd.kind === 'branch_fork' ||
@@ -1979,6 +2077,7 @@ export const planDecider: Decider<
 
           const cnId = ctx.newId('plan_node');
           const willSpawnImmediately =
+            (!['work', 'run'].includes(cmd.kind) || hasWorkSlot(state)) &&
             !isDraft &&
             (cmd.kind === 'work' ||
               cmd.kind === 'planner' ||
@@ -2019,6 +2118,13 @@ export const planDecider: Decider<
             node = {
               id: cnId,
               kind: 'planner',
+              ...(cmd.subPlan
+                ? {
+                    subPlan: cmd.subPlan,
+                    ...(cmd.previewSubPlan ? { previewSubPlan: true } : {}),
+                    ...(cmd.flowId ? { flowId: cmd.flowId } : {}),
+                  }
+                : {}),
               title: cmd.title,
               ...(plannerGoal !== undefined ? { goal: plannerGoal } : {}),
               draft: isDraft,
@@ -2180,7 +2286,7 @@ export const planDecider: Decider<
             },
             ctx,
           );
-          if (isDraft) return ok([addedEv]);
+          if (isDraft && !cmd.relay) return ok([addedEv]);
           const outEvents: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [addedEv];
           let afterAdd = evolvePlan(state, addedEv);
           let nextSeq = addedEv.seq + 1;
@@ -2216,10 +2322,25 @@ export const planDecider: Decider<
               ? [cnId]
               : [],
           );
-          const cascade = buildReadyCascadeEvents(afterAdd, ctx, nextSeq, {
-            excludeWorkNodeIds: excl,
-            initialCompletedIds: new Set([cnId]),
-          });
+          const cascade = isDraft
+            ? []
+            : buildReadyCascadeEvents(afterAdd, ctx, nextSeq, {
+                excludeWorkNodeIds: excl,
+                initialCompletedIds: new Set([cnId]),
+              });
+          if (cmd.relay) {
+            const after = cascade.reduce((s, e) => evolvePlan(s, e), afterAdd);
+            const attach = planDecider.decide(
+              after,
+              {
+                source: 'command',
+                command: { type: 'plan.branch_patch', planId: after.id, planNodeId: cnId, relay: cmd.relay },
+              },
+              ctx,
+            );
+            if (!attach.ok) return attach;
+            return ok([...outEvents, ...cascade, ...attach.value]);
+          }
           return ok([...outEvents, ...cascade]);
         }
 
@@ -2232,6 +2353,7 @@ export const planDecider: Decider<
           if (!fromNode || !toNode) {
             return err(makeError('PLAN_NODE_NOT_FOUND', 'Source or target plan node not found'));
           }
+          if (toNode.relay) return err(makeError('INVALID_STATE_TRANSITION', '接力由来源节点触发'));
           if (toNode.kind === 'root') {
             return err(makeError('INVALID_STATE_TRANSITION', 'Cannot connect incoming edge to root node'));
           }
@@ -2278,6 +2400,7 @@ export const planDecider: Decider<
           if (!edge) return ok([]);
           const target = state.nodes.find((n) => n.id === edge.to);
           if (!target) return err(makeError('PLAN_NODE_NOT_FOUND', '目标节点不存在'));
+          if (target.relay) return err(makeError('INVALID_STATE_TRANSITION', '请通过关闭接力恢复原下游'));
           const removed = makeEnv(
             state.id,
             state.lastSeq + 1,
@@ -2288,8 +2411,51 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_patch': {
+          if (cmd.relay !== undefined) {
+            const source = state.nodes.find((n) => n.id === cmd.planNodeId);
+            const existing = state.nodes.find((n) => n.relay?.source === cmd.planNodeId);
+            const settings = cmd.relay;
+            if (
+              !source ||
+              !['run', 'work', 'join', 'planner'].includes(source.kind) ||
+              (source.relay && source.status !== 'pending') ||
+              source.status === 'completed' ||
+              (existing && existing.status !== 'pending')
+            )
+              return err(makeError('INVALID_STATE_TRANSITION', '仅可调整尚未触发的接力'));
+            if (settings === null && !existing) return ok([]);
+            if (
+              settings !== null &&
+              (typeof settings?.prompt !== 'string' ||
+                !settings.prompt.trim() ||
+                (settings.auto !== undefined && typeof settings.auto !== 'boolean') ||
+                (settings.asset !== undefined && typeof settings.asset !== 'boolean'))
+            )
+              return err(makeError('INVALID_COMMAND_PAYLOAD', '请填写接力指令或提示词资产'));
+            if (state.edges.some((e) => e.from === (existing?.id ?? source.id) && !isUnexecuted(state, e.to)))
+              return err(makeError('INVALID_STATE_TRANSITION', '下游已经启动'));
+            return ok([
+              makeEnv(
+                state.id,
+                state.lastSeq + 1,
+                {
+                  type: 'plan.branch_patched',
+                  payload: {
+                    planNodeId: source.id,
+                    relayChange: {
+                      id: existing?.id ?? ctx.newId('plan_node'),
+                      edgeId: ctx.newId('plan_edge'),
+                      settings,
+                    },
+                  },
+                },
+                ctx,
+              ),
+            ]);
+          }
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (!target) return err(makeError('PLAN_NODE_NOT_FOUND', '节点不存在'));
+          if (target.relay) return err(makeError('INVALID_STATE_TRANSITION', '请通过编辑接力调整指令'));
           if (
             !target.draft &&
             (target.kind === 'branch_merge' || target.kind === 'land') &&
@@ -2363,6 +2529,23 @@ export const planDecider: Decider<
             },
             ctx,
           );
+          if (cmd.flowRelay && (cmd.inlineFlow || cmd.flowId)) {
+            const attach = planDecider.decide(
+              evolvePlan(state, patchedEv),
+              {
+                source: 'command',
+                command: {
+                  type: 'plan.branch_patch',
+                  planId: state.id,
+                  planNodeId: target.id,
+                  relay: cmd.flowRelay,
+                },
+              },
+              ctx,
+            );
+            if (!attach.ok) return attach;
+            return ok([patchedEv, ...attach.value]);
+          }
           if (newParentEdgeId !== undefined) return editIncomingEdges(state, target, patchedEv, ctx);
           return Object.keys(patchedEv.payload).length === 1 ? ok([]) : ok([patchedEv]);
         }
@@ -2403,6 +2586,7 @@ export const planDecider: Decider<
           let seq = state.lastSeq + 1;
           for (const t of targets) {
             const willSpawnNow =
+              (!['work', 'run'].includes(t.kind) || hasWorkSlot(cur)) &&
               ((t.kind === 'work' && !t.workId) ||
                 (t.kind === 'run' && !t.runId) ||
                 (t.kind === 'branch_fork' && !t.leaseId) ||
@@ -2450,6 +2634,21 @@ export const planDecider: Decider<
         }
 
         case 'plan.branch_remove': {
+          const relay = state.nodes.find((n) => n.id === cmd.planNodeId)?.relay;
+          if (relay)
+            return planDecider.decide(
+              state,
+              {
+                source: 'command',
+                command: {
+                  type: 'plan.branch_patch',
+                  planId: state.id,
+                  planNodeId: relay.source,
+                  relay: null,
+                },
+              },
+              ctx,
+            );
           const pendingRepair = state.repairs?.find((p) => p.draftNodeIds.includes(cmd.planNodeId));
           if (pendingRepair)
             return ok([
@@ -2870,6 +3069,8 @@ export const planDecider: Decider<
           if (by === 'assistant') {
             return err(makeError('FORBIDDEN', 'Assistant cannot modify plan execution settings directly'));
           }
+          if (!validLimits(cmd.settings))
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '并发和接力次数必须为正整数'));
           const nextSettings = mergeWorkExecutionSettings(state.settings, cmd.settings);
           const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
           let seq = state.lastSeq + 1;
@@ -2927,6 +3128,23 @@ export const planDecider: Decider<
               ctx,
             ),
           );
+          if (changedKeys.includes('maxConcurrentWorks') || changedKeys.includes('maxRelayRounds')) {
+            const updated = events.reduce((s, e) => evolvePlan(s, e), state);
+            events.push(
+              ...buildReadyCascadeEvents(updated, ctx, seq, {
+                initialCompletedIds: new Set(
+                  updated.nodes
+                    .filter(
+                      (n) =>
+                        n.status === 'pending' &&
+                        !n.dispatchKey &&
+                        (n.relay || n.kind === 'work' || n.kind === 'run'),
+                    )
+                    .map((n) => n.id),
+                ),
+              }),
+            );
+          }
           return ok(events);
         }
 
@@ -3391,6 +3609,7 @@ export const planDecider: Decider<
                   ? { latestCompletedReply: null }
                   : {}),
               nodeStatus: sig.nodeStatus,
+              ...(sig.artifactRefs ? { artifactRefs: sig.artifactRefs } : {}),
               ...(sig.deliverySummary !== undefined ? { deliverySummary: sig.deliverySummary } : {}),
               ...(sig.turnCount !== undefined ? { turnCount: sig.turnCount } : {}),
               ...(sig.leaseId !== undefined ? { leaseId: sig.leaseId } : {}),
@@ -3979,9 +4198,16 @@ export const planDecider: Decider<
               step.kind === 'propose_join' ||
               step.kind === 'arm_wait',
           );
-        const origin =
+        const tracksChildren =
+          anchorNode?.relay ||
+          (anchorNode?.kind === 'planner' && anchorNode.subPlan) ||
+          state.nodes.some((n) => n.relay && n.relay.source === anchorId);
+        const origin: Pick<PlanNode, 'plannerDraftOrigin' | 'relayOwner'> =
           replacement && anchorId
-            ? { plannerDraftOrigin: { anchorNodeId: anchorId, requestSeq: sig.requestSeq ?? seq } }
+            ? {
+                ...(tracksChildren ? { relayOwner: anchorId } : {}),
+                plannerDraftOrigin: { anchorNodeId: anchorId, requestSeq: sig.requestSeq ?? seq },
+              }
             : {};
         if (origin.plannerDraftOrigin) {
           const [first, ...rest] = replaceableDrafts(state, origin.plannerDraftOrigin, sig.proposal);
@@ -4229,6 +4455,7 @@ export const planDecider: Decider<
 
         let clarificationQuestion: AssistantDecisionQuestion | undefined;
         let createdTopology = false;
+        const relays = new Map<PlanNodeId, readonly import('@nan-studio/protocol').RelaySettings[]>();
 
         for (const [stepIndex, step] of sig.proposal.steps.entries()) {
           if (step.kind === 'propose_branch') {
@@ -4264,8 +4491,18 @@ export const planDecider: Decider<
               repairing || isPlannerAnchor || step.inlineFlow ? true : cur.branchAssist !== 'auto';
             const includeGate =
               step.includeGate !== undefined ? step.includeGate : cur.settings.gatePolicy === 'required';
-            const node: PlanNode =
-              step.nodeKind === 'run'
+            const node: PlanNode = step.subPlan
+              ? {
+                  id: cnId,
+                  kind: 'planner',
+                  title: step.title,
+                  goal: step.goal || step.title,
+                  subPlan: step.subPlan,
+                  ...(step.flowId ? { flowId: step.flowId } : {}),
+                  draft: isDraft,
+                  status: isDraft ? 'draft' : 'pending',
+                }
+              : step.nodeKind === 'run'
                 ? {
                     id: cnId,
                     kind: 'run',
@@ -4308,17 +4545,30 @@ export const planDecider: Decider<
                         ? { workspaceId: cur.defaultWorkspaceId }
                         : {}),
                   };
+            const parent = cur.nodes.find((n) => n.id === parentRes.nodeId);
+            const ready = !isDraft && (!parent || isUpstreamPlanNodeReady(parent)) && hasWorkSlot(cur);
             const bEv = makeEnv(
               cur.id,
               seq++,
               {
                 type: 'plan.branch_added',
-                payload: buildAddedBranchPayload(node, parentRes.nodeId, 'branch', isDraft),
+                payload: buildAddedBranchPayload(
+                  ready ? { ...node, dispatchKey: ctx.newId('event') } : node,
+                  parentRes.nodeId,
+                  'branch',
+                  isDraft,
+                ),
               },
               ctx,
             );
             events.push(bEv);
             cur = evolvePlan(cur, bEv);
+            if (step.flowRelay) relays.set(cnId, [step.flowRelay]);
+            if (step.relayChain) relays.set(cnId, step.relayChain);
+            if (typeof step.relayPrompt === 'string' && step.relayPrompt.trim())
+              relays.set(cnId, [
+                { prompt: step.relayPrompt.trim(), auto: !!anchorNode?.relay?.settings.auto },
+              ]);
             downstreamNodeIds.add(cnId);
             createdTopology = true;
           } else if (step.kind === 'propose_branch_fork') {
@@ -4387,6 +4637,12 @@ export const planDecider: Decider<
             const node: PlanNode = {
               id: mId,
               kind: 'branch_merge',
+              ...(!step.targetBranch?.trim() &&
+              cur.settings.autoMergeToParentBranch !== false &&
+              (anchorNode?.relay?.settings.auto ||
+                (anchorNode?.kind === 'planner' && anchorNode.subPlan && !anchorNode.previewSubPlan))
+                ? { parentOnly: true }
+                : {}),
               title: step.title?.trim() || (step.targetBranch ? `合回 ${step.targetBranch}` : '合回分支'),
               draft: isDraft,
               status: isDraft ? 'draft' : 'pending',
@@ -4536,6 +4792,7 @@ export const planDecider: Decider<
               return ok(buildFailureEvents(depsRes.message, [depsRes.issue]));
             }
             const jId = ctx.newId('plan_node');
+            if (step.relayChain) relays.set(jId, step.relayChain);
             const tempRes = registerTempId(stepIndex, step.tempId, jId);
             if (!tempRes.ok) {
               return ok(buildFailureEvents(tempRes.message, [tempRes.issue]));
@@ -4573,14 +4830,6 @@ export const planDecider: Decider<
             downstreamNodeIds.add(jId);
             createdTopology = true;
           } else if (step.kind === 'spawn_work') {
-            if (isAnchoredSubNode) {
-              const f = formatStepFailure(
-                stepIndex,
-                'kind',
-                '节点会话仅允许从当前锚点向下追加，不支持 spawn_work',
-              );
-              return ok(buildFailureEvents(f.message, [f.issue]));
-            }
             if (cur.branchAssist === 'off') {
               const f = formatStepFailure(stepIndex, 'kind', '当前已关闭分支协助（branchAssist=off）');
               return ok(buildFailureEvents(f.message, [f.issue]));
@@ -4653,10 +4902,6 @@ export const planDecider: Decider<
             downstreamNodeIds.add(cnId);
             createdTopology = true;
           } else if (step.kind === 'propose_patch_node') {
-            if (isAnchoredSubNode) {
-              const f = formatStepFailure(stepIndex, 'kind', '节点会话禁止改删既有节点');
-              return ok(buildFailureEvents(f.message, [f.issue]));
-            }
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') {
               const f = formatStepFailure(
@@ -4718,10 +4963,6 @@ export const planDecider: Decider<
               cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'propose_remove_node') {
-            if (isAnchoredSubNode) {
-              const f = formatStepFailure(stepIndex, 'kind', '节点会话禁止改删既有节点');
-              return ok(buildFailureEvents(f.message, [f.issue]));
-            }
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') {
               const f = formatStepFailure(
@@ -4772,10 +5013,6 @@ export const planDecider: Decider<
               cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'propose_fork_alternative') {
-            if (isAnchoredSubNode) {
-              const f = formatStepFailure(stepIndex, 'kind', '节点会话禁止改删既有节点');
-              return ok(buildFailureEvents(f.message, [f.issue]));
-            }
             const topologyEditAssist = cur.settings.topologyEditAssist ?? 'off';
             if (topologyEditAssist === 'off') {
               const f = formatStepFailure(
@@ -4841,17 +5078,9 @@ export const planDecider: Decider<
               cur = evolvePlan(cur, propEv);
             }
           } else if (step.kind === 'draft_lite_flow') {
-            if (isAnchoredSubNode) {
-              const f = formatStepFailure(
-                stepIndex,
-                'kind',
-                '节点会话仅允许从当前锚点向下追加，不支持 draft_lite_flow',
-              );
-              return ok(buildFailureEvents(f.message, [f.issue]));
-            }
             // Enforce workspace ACL (AC-S4): workspace-scoped Plan cannot propose global layer
             if (cur.scope.kind === 'workspace' && step.layer === 'global') {
-              const f = formatStepFailure(stepIndex, 'layer', '工作区级规划禁止提议全局层轻度流');
+              const f = formatStepFailure(stepIndex, 'layer', '工作区级规划禁止提议全局层子规划');
               return ok(buildFailureEvents(f.message, [f.issue]));
             }
             const draftId = `fd_${ctx.newId('event')}`;
@@ -4984,10 +5213,6 @@ export const planDecider: Decider<
             events.push(tEv);
             cur = evolvePlan(cur, tEv);
           } else if (step.kind === 'suggest_land') {
-            if (isAnchoredSubNode) {
-              const f = formatStepFailure(stepIndex, 'kind', '节点会话不支持 suggest_land');
-              return ok(buildFailureEvents(f.message, [f.issue]));
-            }
             // 'suggest_land' NEVER emits lease.land — only records timeline suggestion (AC-S5)
             const targetRef = step.planNodeId ?? step.leaseId ?? '当前分支';
             const noteText = step.reason?.trim()
@@ -5153,6 +5378,40 @@ export const planDecider: Decider<
             events.push(clarifyEv);
             cur = evolvePlan(cur, clarifyEv);
           } else {
+            for (const [initial, chain] of relays) {
+              let source = initial;
+              for (const settings of chain) {
+                const attach = planDecider.decide(
+                  cur,
+                  {
+                    source: 'command',
+                    command: {
+                      type: 'plan.branch_patch',
+                      planId: cur.id,
+                      planNodeId: source,
+                      relay: settings,
+                    },
+                  },
+                  ctx,
+                );
+                if (!attach.ok) return ok(buildFailureEvents(attach.error.message, []));
+                for (const ev of attach.value) {
+                  events.push(ev);
+                  cur = evolvePlan(cur, ev);
+                  seq = ev.seq + 1;
+                }
+                const next = cur.nodes.find((n) => n.relay?.source === source);
+                if (!next) return ok(buildFailureEvents('无法创建接力', []));
+                source = next.id;
+              }
+            }
+            const children = tracksChildren ? cur.nodes.filter((n) => n.relayOwner === anchorNode.id) : [];
+            if (
+              anchorNode.relay &&
+              !children.length &&
+              !sig.proposal.summary?.trim().startsWith('无需后续工作')
+            )
+              return ok(buildFailureEvents('接力没有给出结论', []));
             const doneEv = makeEnv(
               cur.id,
               seq++,
@@ -5160,7 +5419,13 @@ export const planDecider: Decider<
                 type: 'plan.node_synced',
                 payload: {
                   planNodeId: anchorNode.id,
-                  nodeStatus: 'completed',
+                  nodeStatus: children.length ? 'waiting' : 'completed',
+                  ...(anchorNode.relay
+                    ? {
+                        artifactRefs:
+                          cur.nodes.find((n) => n.id === anchorNode.relay?.source)?.artifactRefs ?? [],
+                      }
+                    : {}),
                   deliverySummary: sig.proposal.summary,
                   plannerProgress: { kind: 'succeeded' },
                 },
@@ -5169,6 +5434,33 @@ export const planDecider: Decider<
             );
             events.push(doneEv);
             cur = evolvePlan(cur, doneEv);
+            if (
+              (anchorNode.relay?.settings.auto ||
+                (anchorNode.kind === 'planner' && anchorNode.subPlan && !anchorNode.previewSubPlan)) &&
+              children.length &&
+              children.every(
+                (n) =>
+                  !!n.relay ||
+                  (n.kind === 'planner' && !!n.subPlan) ||
+                  (n.kind === 'branch_merge' && n.parentOnly === true) ||
+                  ['work', 'run', 'join', 'branch_fork', 'lock_acquire', 'lock_release'].includes(n.kind),
+              )
+            ) {
+              const confirm = planDecider.decide(
+                cur,
+                {
+                  source: 'command',
+                  command: {
+                    type: 'plan.branch_confirm',
+                    planId: cur.id,
+                    planNodeIds: children.filter((n) => n.draft).map((n) => n.id),
+                  },
+                },
+                ctx,
+              );
+              if (!confirm.ok) return confirm;
+              return ok([...events, ...confirm.value]);
+            }
             events.push(
               ...buildReadyCascadeEvents(cur, ctx, seq, { initialCompletedIds: new Set([anchorNode.id]) }),
             );
@@ -5350,6 +5642,12 @@ export const planDecider: Decider<
       }
     } else if (ev.type === 'plan.branch_confirmed') {
       const node = stateAfter.nodes.find((n) => n.id === ev.payload.planNodeId);
+      if (
+        node &&
+        (node.kind === 'work' || node.kind === 'run' || node.kind === 'planner') &&
+        !ev.payload.dispatchKey
+      )
+        return effects;
 
       if (
         node &&
@@ -5425,6 +5723,8 @@ export const planDecider: Decider<
       });
     } else if (ev.type === 'plan.branch_added') {
       const node = ev.payload.node;
+      if ((node.kind === 'work' || node.kind === 'run') && !node.dispatchKey && !hasWorkSlot(stateAfter))
+        return effects;
       if (
         !node.draft &&
         !isBlockedByUnfedWait(stateAfter, node.id) &&

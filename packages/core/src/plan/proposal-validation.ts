@@ -126,7 +126,7 @@ const REFERENCE_INTENT_RE =
   /(?:仅|只|单纯|仅仅)\s*(?:参考|总结|归纳|整理|汇总|提取|读取|分析|起草)|不需要?\s*等待|不用\s*等|不等待|立即\s*起草|直接\s*(?:起草|总结|整理|生成|基于当前)|reference\s*only|without\s*waiting/i;
 
 const JOIN_INTENT_RE =
-  /(?:等|等待|待)(?:选中|上述|这些|所有|全部|前后端|各|两|多)?.*?(?:全部)?(?:完成|结束|跑完|通过|就绪|合入)(?:后|之后|以后)|全部完成后|汇合(?:后|执行|启动|单任务|轻度流|流程)?|执行依赖|等待上游|\bjoin\b|wait\s+for\s+(?:all|selected|both)/i;
+  /(?:等|等待|待)(?:选中|上述|这些|所有|全部|前后端|各|两|多)?.*?(?:全部)?(?:完成|结束|跑完|通过|就绪|合入)(?:后|之后|以后)|全部完成后|汇合(?:后|执行|启动|单任务|子规划|流程)?|执行依赖|等待上游|\bjoin\b|wait\s+for\s+(?:all|selected|both)/i;
 
 export function stripDerivedContextPrefix(prompt: string): string {
   const trimmed = prompt.trim();
@@ -829,16 +829,6 @@ export function validatePlanProposalIntegrity(
       }
 
       case 'spawn_work': {
-        if (isAnchoredSubNode) {
-          issues.push(
-            makeIssue('节点会话仅允许从当前锚点向下追加，不支持 spawn_work', {
-              stepIndex,
-              field: 'kind',
-              code: 'DEPENDENCY_OUT_OF_SCOPE',
-            }),
-          );
-          continue;
-        }
         if (input.branchAssist === 'off') {
           issues.push(makeIssue('当前已关闭分支协助（branchAssist=off）', { stepIndex, field: 'kind' }));
           continue;
@@ -853,11 +843,12 @@ export function validatePlanProposalIntegrity(
       case 'propose_patch_node':
       case 'propose_remove_node':
       case 'propose_fork_alternative': {
-        if (isAnchoredSubNode) {
+        // Forking the anchor creates a sibling outside the selected branch.
+        if (anchorId && (step.planNodeId !== anchorId || step.kind === 'propose_fork_alternative')) {
           issues.push(
-            makeIssue('节点会话禁止改删既有节点', {
+            makeIssue('目标或分叉位置超出当前节点范围', {
               stepIndex,
-              field: 'kind',
+              field: 'planNodeId',
               code: 'DEPENDENCY_OUT_OF_SCOPE',
             }),
           );
@@ -889,36 +880,14 @@ export function validatePlanProposalIntegrity(
       }
 
       case 'draft_lite_flow': {
-        if (isAnchoredSubNode) {
-          issues.push(
-            makeIssue('节点会话仅允许从当前锚点向下追加，不支持 draft_lite_flow', {
-              stepIndex,
-              field: 'kind',
-              code: 'DEPENDENCY_OUT_OF_SCOPE',
-            }),
-          );
-          continue;
-        }
         if (input.scope.kind === 'workspace' && step.layer === 'global') {
-          issues.push(makeIssue('工作区级规划禁止提议全局层轻度流', { stepIndex, field: 'layer' }));
+          issues.push(makeIssue('工作区级规划禁止提议全局层子规划', { stepIndex, field: 'layer' }));
           continue;
         }
         break;
       }
 
-      case 'suggest_land': {
-        if (isAnchoredSubNode) {
-          issues.push(
-            makeIssue('节点会话不支持 suggest_land', {
-              stepIndex,
-              field: 'kind',
-              code: 'DEPENDENCY_OUT_OF_SCOPE',
-            }),
-          );
-          continue;
-        }
-        break;
-      }
+      case 'suggest_land':
 
       case 'draft_materials':
       case 'reply':

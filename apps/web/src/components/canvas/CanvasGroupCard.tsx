@@ -5,6 +5,7 @@ import type { editGroups, groupSummary } from './canvasGroups.js';
 
 export type GroupData = {
   kindTag: 'group';
+  save?: () => void;
   pending?: { pending: boolean; retry: () => void } | null;
   group: CanvasNodeGroup;
   collapsed: boolean;
@@ -221,6 +222,17 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
                   移出分组 · {names.get(m.nodeId)}
                 </button>
               ))}
+              {data.save && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenu(false);
+                    data.save?.();
+                  }}
+                >
+                  分组另存为子规划
+                </button>
+              )}
               <button type="button" onClick={() => edit({ kind: 'dissolve', group })}>
                 解散分组
               </button>

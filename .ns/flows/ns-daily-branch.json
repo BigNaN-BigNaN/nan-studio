@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-daily-branch",
+  "name": "开发 · 单需求（新分支）",
+  "profile": "lite",
+  "description": "日常入口。拉独立分支，开发、自测并执行 pnpm check。完成后保留分支。",
+  "nodes": [],
+  "edges": [],
+  "subPlan": [
+    {
+      "id": "fork",
+      "kind": "branch_fork",
+      "title": "拉出需求分支",
+      "parents": []
+    },
+    {
+      "id": "dev",
+      "kind": "work",
+      "title": "开发、自测与工程检查",
+      "goal": "{{work.goal}}",
+      "parents": [
+        "fork"
+      ],
+      "flowId": "ns-dev-fast",
+      "includeGate": false
+    }
+  ]
+}

@@ -2,7 +2,7 @@ import type { PlanNode } from '@nan-studio/protocol';
 
 export const NODE_KIND_LABELS: Readonly<Record<PlanNode['kind'], string>> = {
   root: '规划',
-  work: '轻度流',
+  work: '子规划',
   run: '对话',
   planner: '规划任务',
   branch_fork: '拉出分支',

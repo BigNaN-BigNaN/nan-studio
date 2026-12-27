@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-batch-dev",
+  "name": "批量 · 单项开发或修复",
+  "profile": "blueprint",
+  "description": "由接力按分支调用。每项只自测，缺陷须先复现再复验。合回后统一跑全量检查。",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "task",
+      "kind": "task",
+      "name": "实现与针对性自测",
+      "delivery": true,
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-dev",
+        "prompt": {
+          "template": "在已分配的分支内完成这一项任务。如为缺陷，先按清单复现，修复后按原路径逐条复验并保留缺陷编号。如为需求，实现后仅自测受影响功能。交付改动范围、自测步骤、结果和证据，不自行合回。工程门禁由批量汇合后的统一回归执行。\n\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "结束"
+    }
+  ],
+  "edges": [
+    {
+      "from": "start",
+      "to": "task"
+    },
+    {
+      "from": "task",
+      "to": "end"
+    }
+  ]
+}

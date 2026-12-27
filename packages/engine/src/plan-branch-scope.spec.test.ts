@@ -280,7 +280,7 @@ describe('plan-branch-scope helpers', () => {
         {
           id: workNodeId,
           kind: 'work',
-          title: '轻度流修复',
+          title: '子规划修复',
           draft: false,
           status: 'completed',
           folded: true,
@@ -327,7 +327,7 @@ describe('plan-branch-scope helpers', () => {
     ]).toEqual([ancestor]);
     const ctx = buildStructuredUpstreamContext(plan, targetId, { [workId]: workState });
     expect(ctx).toContain('[上游上下文]');
-    expect(ctx).toContain('【轻度流 · 轻度流修复】');
+    expect(ctx).toContain('【子规划 · 子规划修复】');
     expect(ctx).toContain('定位到状态竞态原因');
     expect(ctx).toContain('回归测试全部通过');
     expect(ctx).toContain('采用串行队列合入方案');

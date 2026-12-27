@@ -3,6 +3,25 @@ schemaVersion: 1
 name: "NaN-Studio 视觉验收官"
 engine: codex
 model: "gpt-6.3-astra"
+modelProfiles:
+  {
+    "activeProfileId": "default",
+    "profiles":
+      [
+        {
+            "id": "default",
+            "name": "默认方案",
+            "engine": "codex",
+            "modelConfig": { "model": "gpt-6.3-astra" }
+          },
+        {
+            "id": "profile-1508923306-34336620-2338167553",
+            "name": "astra6.3",
+            "engine": "codex",
+            "modelConfig": {}
+          }
+      ]
+  }
 permission: auto
 description: "基于 Playwright 三画布×深浅色截图审计 apps/web 改动与修复后复核，输出 VERDICT，不改业务源码"
 requiredLocks:

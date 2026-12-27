@@ -1,3 +1,4 @@
+import { ExecutionLimits } from '../components/canvas/ExecutionLimits.js';
 import { ResourceLockMonitor } from '../components/locks/ResourceLockStatus.js';
 import { WorkspaceMcp } from './WorkspaceMcp.js';
 import './workspaces.css';
@@ -546,6 +547,8 @@ export function WorkspacesView() {
         ? {
             ...w,
             canvas: {
+              ...w.canvas,
+              ...patch,
               manualDrag: patch.manualDrag ?? w.canvas?.manualDrag ?? false,
               topologyEditAssist: patch.topologyEditAssist ?? w.canvas?.topologyEditAssist ?? 'off',
             },
@@ -956,6 +959,10 @@ export function WorkspacesView() {
                             fontSize: 12,
                           }}
                         >
+                          <ExecutionLimits
+                            value={w.canvas ?? {}}
+                            onChange={(patch) => void handleUpdateWorkspaceCanvas(w.id, patch)}
+                          />{' '}
                           <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
                             <input
                               type="checkbox"

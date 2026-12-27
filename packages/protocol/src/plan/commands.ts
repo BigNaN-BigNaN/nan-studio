@@ -70,6 +70,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.node_retry';
+      readonly plannerPrompt?: string;
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
       readonly seenSeq: number;
@@ -105,6 +106,9 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_add';
+      readonly subPlan?: import('./state.js').PlanProposal;
+      readonly previewSubPlan?: boolean;
+      readonly relay?: import('../flow/source.js').RelaySettings;
       readonly plannerInput?: PlannerInput;
       readonly planId: PlanId;
       readonly parentNodeId?: PlanNodeId;
@@ -145,6 +149,8 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_patch';
+      readonly flowRelay?: import('../flow/source.js').RelaySettings;
+      readonly relay?: import('../flow/source.js').RelaySettings | null;
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
       readonly title?: string;

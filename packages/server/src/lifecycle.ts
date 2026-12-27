@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createStudioEngine, type StudioEngine } from '@nan-studio/engine';
 import type {
   BuildInfo,
@@ -52,6 +52,7 @@ import {
 import { AuthManager, InMemoryTurnCredentialIssuer } from './auth.js';
 import { HubFederationService } from './federation/index.js';
 import { StudioHttpServer } from './http.js';
+import { restoreShareOutcomes } from './portable.js';
 import { WsGateway } from './ws.js';
 
 declare const __NAN_BUILD_VERSION__: string | undefined;
@@ -244,6 +245,8 @@ export async function startStudioServer(
     // 3. Open SQLite & run migrations + projections
     const eventStore = new SqliteEventStore(db, runtimeDir);
     eventStore.initAndMigrate();
+    const frozen = !!db.prepare("SELECT value FROM meta WHERE key='frozen_plan'").get();
+    if (frozen && channel === 'prod') throw Error('不能在正式环境启动规划快照');
 
     // 4. Process registry + repair unclosed stream logs
     const processes = new ProcessRegistry(db);
@@ -251,7 +254,7 @@ export async function startStudioServer(
     const blobs = new FsBlobStore(runtimeDir);
     const planCanvasSidecars = new FsPlanCanvasSidecarStore(runtimeDir, blobs);
     const streamStore = new JsonlStreamStore(runtimeDir, db);
-    streamStore.repairUnclosedLogs();
+    if (!frozen) streamStore.repairUnclosedLogs();
 
     // 5. Load config snapshot & watch config dirs
     configManager = new ConfigManager({ homeDir, runtimeDir, channel });
@@ -343,6 +346,10 @@ export async function startStudioServer(
 
       assistantPlanner,
       planCanvasSidecar: planCanvasSidecars,
+      relayPrompt: (id, ws) => {
+        const asset = configManager!.getSnapshot(ws).assetsByKind.prompts.get(id);
+        return asset?.status === 'invalid' ? undefined : asset?.content;
+      },
       isPidAlive: defaultIsPidAlive,
       externalLockLeases: new SqliteExternalLockLeaseStore(db),
       federationRouter: {
@@ -365,7 +372,26 @@ export async function startStudioServer(
     });
 
     // 7. Recover aggregates
-    await engine.host.recoverAll();
+    const snapshotEvents = frozen ? (await eventStore.readGlobal(0, -1)).map((r) => r.envelope) : [];
+    const snapshot = frozen
+      ? {
+          name: basename(homeDir),
+          withRepo: existsSync(join(homeDir, 'workspace', '.git')),
+          position: snapshotEvents.length,
+          events: snapshotEvents.map((e) => ({
+            type: e.type,
+            stream: e.streamId,
+            seq: e.seq,
+            at: e.occurredAtMs,
+          })),
+          seek(position: number) {
+            engine.host.replaySnapshot(snapshotEvents.slice(0, position));
+            this.position = position;
+          },
+        }
+      : undefined;
+    if (snapshot) snapshot.seek(snapshot.position);
+    else await engine.host.recoverAll((initial) => restoreShareOutcomes(runtimeDir, initial));
     unsubs.push(
       configManager.subscribe((change) => {
         if (change.kind === 'settings' || change.kind === 'workspaces') engine.host.syncLockCapacities();
@@ -469,6 +495,7 @@ export async function startStudioServer(
     );
 
     httpServer = new StudioHttpServer({
+      ...(snapshot ? { snapshot } : {}),
       instanceId,
       build,
       auth,

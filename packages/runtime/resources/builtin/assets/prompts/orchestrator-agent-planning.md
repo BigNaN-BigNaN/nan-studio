@@ -49,4 +49,4 @@ tags:
      - 写入 Prompt：`PUT $NAN_STUDIO_URL/api/config/assets/prompts%2F<id>`（Headers: `Authorization: Bearer $NAN_STUDIO_TOKEN`, `If-Match: *`, Body JSON: `{ "content": "...", "layer": "workspace" }`）
      - 写入智能体：`PUT $NAN_STUDIO_URL/api/config/agents/<id>`（Headers: `Authorization: Bearer $NAN_STUDIO_TOKEN`, `If-Match: *`, Body JSON: `{ "content": "...", "layer": "workspace" }`）
    - 若直接写入 `.ns/assets/prompts/*.md` 或 `.ns/agents/*.md` 文件，有服务连接时写入后调用 `POST $NAN_STUDIO_URL/api/config/reload` 刷新快照并检查 `diagnostics` 中无错误诊断。无法重载时明确标记「已写入，未验证生效」。
-4. **诚实汇报**：完成后简明列出新建/修改的 Prompt 资产 ID、智能体 ID、引擎、权限与后续可串联的轻量流建议。
+4. **诚实汇报**：完成后简明列出新建/修改的 Prompt 资产 ID、智能体 ID、引擎、权限与后续可串联的子规划建议。

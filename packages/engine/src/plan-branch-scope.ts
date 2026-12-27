@@ -304,7 +304,7 @@ export function buildStructuredUpstreamContext(
 
     if (pNode.kind === 'work') {
       const ws = pNode.workId ? worksById[pNode.workId] : undefined;
-      const parts: string[] = [`- 【轻度流 · ${pNode.title}】（状态：${pNode.status}）`];
+      const parts: string[] = [`- 【子规划 · ${pNode.title}】（状态：${pNode.status}）`];
       if (pNode.stepProgress) parts.push(`  进度：${pNode.stepProgress}`);
       if (ws) {
         const stepLines: string[] = [];

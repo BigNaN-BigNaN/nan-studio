@@ -86,19 +86,6 @@ const ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
   'request_human',
 ]);
 
-const PLAN_NODE_ALLOWED_STEP_KINDS = new Set<AssistantStep['kind']>([
-  'propose_branch',
-  'propose_branch_fork',
-  'propose_branch_merge',
-  'propose_lock_acquire',
-  'propose_lock_release',
-  'propose_join',
-  'arm_wait',
-  'draft_materials',
-  'reply',
-  'request_human',
-]);
-
 const TEMP_ID_STEP_KINDS = new Set<AssistantStep['kind']>([
   'propose_branch',
   'propose_branch_fork',
@@ -266,6 +253,39 @@ function normalizeStepForValidation(
   return step;
 }
 
+// A failed derivation needs its selected template, not the entire catalog.
+export function correctionFlowContext(raw: string, templates: CompileEnv['templates'] | undefined): string {
+  if (!templates) return '';
+  for (const candidate of extractJsonCandidates(raw)) {
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(candidate);
+    } catch {
+      continue;
+    }
+    if (!isRecord(envelope) || !Array.isArray(envelope['steps'])) continue;
+    const seen = new Set<string>();
+    const lines: string[] = [];
+    for (const step of envelope['steps']) {
+      if (!isRecord(step) || step['kind'] !== 'propose_branch' || !isRecord(step['deriveFlow'])) continue;
+      const id = step['deriveFlow']['base'];
+      if (!isNonEmptyString(id) || seen.has(id) || !Object.hasOwn(templates, id)) continue;
+      const flow = templates[id] as FlowDocument;
+      if (!Array.isArray(flow.nodes) || !Array.isArray(flow.edges)) continue;
+      seen.add(id);
+      lines.push(
+        '模板 ' +
+          id +
+          '：' +
+          flow.nodes.map((n) => n.id + '(' + n.name + ')').join('、') +
+          '；' +
+          flow.edges.map((e) => e.from + '→' + e.to).join('、'),
+      );
+    }
+    return lines.length ? '\n本次派生所用模板结构（仅供参考）：\n' + lines.join('\n').slice(0, 4000) : '';
+  }
+  return '';
+}
 function expandDeriveFlow(
   step: Record<string, unknown>,
   stepIndex: number,
@@ -397,6 +417,7 @@ function validateStepFields(
       if (!checkOptionalString('tempId')) valid = false;
       if (!checkOptionalString('parentNodeId')) valid = false;
       if (!checkOptionalString('agentId')) valid = false;
+      if (!checkOptionalString('relayPrompt')) valid = false;
       if (!checkOptionalString('flowId')) valid = false;
       if (!checkOptionalString('workspaceId')) valid = false;
       if (!checkOptionalString('nodeId')) valid = false;
@@ -408,7 +429,7 @@ function validateStepFields(
         issues.push({
           stepIndex,
           field: 'nodeKind',
-          reason: 'nodeKind="run" 对话节点不能绑定 flowId 或临时轻度流',
+          reason: 'nodeKind="run" 对话节点不能绑定 flowId 或临时子规划',
         });
         valid = false;
       }
@@ -772,8 +793,7 @@ function buildFailureProposal(
 export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptions): ProposalAnalysisResult {
   const trimmed = rawText.trim();
   const anchorId = opts?.anchorNodeId?.trim() || undefined;
-  const isPlanNode = opts?.interactionMode === 'plan_node' || Boolean(anchorId);
-  const effectiveTopologyEditAssist: AssistMode = isPlanNode ? 'off' : (opts?.topologyEditAssist ?? 'off');
+  const effectiveTopologyEditAssist: AssistMode = opts?.topologyEditAssist ?? 'off';
   const templates = opts?.env?.templates ?? opts?.templates;
 
   let parsedEnvelope: Record<string, unknown> | undefined;
@@ -860,14 +880,6 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
     }
     const step: AssistantStep = stepObj;
 
-    if (isPlanNode && !PLAN_NODE_ALLOWED_STEP_KINDS.has(step.kind)) {
-      issues.push({
-        stepIndex: i,
-        field: 'kind',
-        reason: `节点会话仅允许从当前锚点向下追加，禁止操作 "${step.kind}"`,
-      });
-      continue;
-    }
     if (
       opts?.branchAssist === 'off' &&
       (step.kind === 'propose_branch' ||
@@ -908,25 +920,6 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
       continue;
     }
 
-    if (
-      isPlanNode &&
-      !anchorId &&
-      (step.kind === 'propose_branch' ||
-        step.kind === 'propose_branch_fork' ||
-        step.kind === 'propose_branch_merge' ||
-        step.kind === 'propose_lock_acquire' ||
-        step.kind === 'propose_lock_release' ||
-        step.kind === 'propose_join' ||
-        step.kind === 'arm_wait')
-    ) {
-      issues.push({
-        stepIndex: i,
-        field: 'anchorNodeId',
-        reason: '节点会话缺少有效锚点，无法挂载下游节点',
-      });
-      continue;
-    }
-
     if (opts?.scope?.kind === 'workspace') {
       if (
         (step.kind === 'propose_branch' ||
@@ -945,7 +938,7 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
         issues.push({
           stepIndex: i,
           field: 'layer',
-          reason: '工作区级规划禁止提议全局层轻度流',
+          reason: '工作区级规划禁止提议全局层子规划',
         });
       }
     }
@@ -970,7 +963,7 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
         issues.push({
           stepIndex: i,
           field: 'flowId',
-          reason: `轻度流 "${step.flowId}" 不存在，请核对名册`,
+          reason: `子规划 "${step.flowId}" 不存在，请核对名册`,
         });
       }
       if (step.inlineFlow !== undefined) {
@@ -1080,7 +1073,7 @@ export function analyzePlanProposal(rawText: string, opts?: ProposalAnalyzeOptio
           ? { hasPendingClarification: opts.hasPendingClarification }
           : {}),
         ...(opts?.userPrompt !== undefined ? { userPrompt: opts.userPrompt } : {}),
-        skipExternalExistenceCheck: !hasKnownTopology && !isPlanNode,
+        skipExternalExistenceCheck: !hasKnownTopology && !anchorId,
       }),
     ];
     for (const iss of integrityIssues) {
@@ -1167,15 +1160,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
   ) {}
 
   private resolveInteractionMode(ctx: Omit<AssistantContext, 'executeFormalTurn'>): AssistantInteractionMode {
-    if (ctx.interactionMode) return ctx.interactionMode;
-    const isSubNode = Boolean(
-      ctx.anchorNode &&
-        ctx.anchorNode.kind !== 'root' &&
-        (!ctx.rootNodeId || ctx.anchorNode.id !== ctx.rootNodeId),
-    );
-    return isSubNode ? 'plan_node' : 'plan_root';
+    return ctx.interactionMode ?? 'plan';
   }
-
   private resolveMergedSettings(
     ctx: Omit<AssistantContext, 'executeFormalTurn'>,
     snap: ConfigSnapshot,
@@ -1206,17 +1192,16 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
 
   private buildSessionDigest(
     ctx: AssistantContext,
-    interactionMode: AssistantInteractionMode,
     workTypeId: string,
     settings: WorkExecutionSettings,
   ): SessionContextDigest {
-    if (interactionMode === 'plan_node' && ctx.anchorNode) {
+    const nodeDetails: string[] = [];
+    if (ctx.anchorNode && ctx.anchorNode.kind !== 'root') {
       const n = ctx.anchorNode;
-      const policySummary =
-        `status=${n.draft ? 'draft' : n.status}${n.stepProgress ? ` (${n.stepProgress})` : ''}` +
-        ` | branchAssist=${settings.branchAssist} | joinAssist=${settings.joinAssist}` +
-        (ctx.resolvedSelectionIntent ? ` | selectionIntent=${ctx.resolvedSelectionIntent}` : '');
-      const nodeDetails: string[] = [];
+      nodeDetails.push(
+        `当前节点 ${n.id} status=${n.draft ? 'draft' : n.status}${n.stepProgress ? ` (${n.stepProgress})` : ''}` +
+          (ctx.resolvedSelectionIntent ? ` | selectionIntent=${ctx.resolvedSelectionIntent}` : ''),
+      );
       if (n.goal?.trim()) nodeDetails.push(`本节点目标：${n.goal.trim()}`);
       if (n.mergeStatus && n.mergeStatus !== 'idle') {
         nodeDetails.push(`自动合入规划分支状态：${n.mergeStatus}`);
@@ -1235,22 +1220,19 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           `分支上下文：current=${gc.currentBranch ?? '-'} | plan=${gc.planBranch ?? '-'} | target=${gc.targetBranch ?? '-'} | mode=${gc.executionMode ?? 'inherit'}`,
         );
       }
-      return {
-        policySummary,
-        nodesSummaryText: nodeDetails.join('\n'),
-      };
     }
-
     const autoMerge = settings.autoMergeToParentBranch ?? true;
     const policySummary =
       `workType=${workTypeId} | isolation=${settings.isolation}` +
       (settings.isolation === 'parallel' ? `(autoMerge=${autoMerge})` : '') +
       ` | lock=${settings.lockPolicy}${settings.requiredLocks.length > 0 ? `(${settings.requiredLocks.join(',')})` : ''}` +
-      ` | gate=${settings.gatePolicy} | branchAssist=${settings.branchAssist}`;
+      ` | gate=${settings.gatePolicy} | branchAssist=${settings.branchAssist} | joinAssist=${settings.joinAssist} | topologyEditAssist=${settings.topologyEditAssist ?? 'off'}`;
     const nonRoot = (ctx.nodesSummary ?? []).filter((n) => n.kind !== 'root');
     const nodesSummaryText =
       nonRoot.length === 0
-        ? '（尚无子工作节点）'
+        ? nodeDetails.length
+          ? ''
+          : '（暂无规划节点）'
         : nonRoot
             .map((n) => {
               const mergePart =
@@ -1258,7 +1240,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
               return `- id=${n.id} | [${n.kind}] ${n.title} | ${n.draft ? 'draft' : n.status}${mergePart}`;
             })
             .join('\n');
-    return { policySummary, nodesSummaryText };
+    return { policySummary, nodesSummaryText: [nodesSummaryText, ...nodeDetails].filter(Boolean).join('\n') };
   }
 
   private buildMaterialTurnContext(ctx: AssistantContext): string {
@@ -1313,7 +1295,6 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
 
   private buildDrivePromptForTurn(
     ctx: AssistantContext,
-    interactionMode: AssistantInteractionMode,
     currentDigest: SessionContextDigest,
     prevDigest: SessionContextDigest | undefined,
   ): string {
@@ -1336,9 +1317,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       return userInstructionBlock;
     }
 
-    const deltaLines: string[] = [
-      interactionMode === 'plan_node' ? '[当前节点最新状态更新]' : '[画布最新状态更新]',
-    ];
+    const deltaLines: string[] = ['[画布最新状态更新]'];
     if (!prevDigest || prevDigest.policySummary !== currentDigest.policySummary) {
       deltaLines.push(`最新策略/状态：${currentDigest.policySummary}（若与前序轮次不同，以本轮为准）`);
     }
@@ -1440,7 +1419,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const { workTypeId, mergedSettings } = this.resolveMergedSettings(ctx, snap);
     const workTypeEntry = snap.workTypesById.get(workTypeId);
     const workType =
-      interactionMode === 'plan_root' && workTypeEntry?.status === 'valid' ? workTypeEntry.config : undefined;
+      interactionMode !== 'chat' && workTypeEntry?.status === 'valid' ? workTypeEntry.config : undefined;
 
     const runtimeSlots = buildAssistantRuntimeSlots(
       snap,
@@ -1452,7 +1431,10 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
       },
     );
+    const workspaceId = ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : snap.activeWorkspaceId;
     const facetSnapshot = buildAssistantFacetSnapshot({
+      worktree: !!workspaceId && snap.workspacesById.get(workspaceId)?.isolation === 'worktree',
+      managedRecovery: ctx.repairPolicy?.managed ?? false,
       scope: ctx.scope,
       interactionMode,
       workTypeId,
@@ -1531,11 +1513,10 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const systemPrompt = preview.systemPrompt;
 
     const cwd = ctx.cwd ?? this.ports.defaultCwd;
-    const isSubNode = interactionMode === 'plan_node' && ctx.anchorNode;
+    const anchor = ctx.anchorNode?.kind === 'root' ? undefined : ctx.anchorNode;
     const sessionKey =
-      ctx.sessionKey ??
-      (isSubNode ? `assistant_${ctx.planId}_${ctx.anchorNode!.id}` : `assistant_${ctx.planId}`);
-    const currentDigest = this.buildSessionDigest(ctx, interactionMode, workTypeId, mergedSettings);
+      ctx.sessionKey ?? (anchor ? `assistant_${ctx.planId}_${anchor.id}` : `assistant_${ctx.planId}`);
+    const currentDigest = this.buildSessionDigest(ctx, workTypeId, mergedSettings);
     const prevDigest = this.lastSessionDigestByKey.get(sessionKey);
     this.lastSessionDigestByKey.set(sessionKey, currentDigest);
 
@@ -1544,7 +1525,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
     const known = !!(brief && ctx.isContinuation && prevDigest?.deliveredRepairAttempt === brief.attemptId);
     if (known && brief) currentDigest.deliveredRepairAttempt = brief.attemptId;
     const originalPrompt =
-      this.buildDrivePromptForTurn(ctx, interactionMode, currentDigest, prevDigest) +
+      this.buildDrivePromptForTurn(ctx, currentDigest, prevDigest) +
       (policy
         ? [
             '',
@@ -1574,12 +1555,12 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
       hardMs: cfg.timeouts.hardSec !== null ? cfg.timeouts.hardSec * 1000 : null,
     };
 
-    // Plan canvas assistant conversations (plan_root & plan_node) are strictly read-only advisors/planners:
+    // Plan canvas assistant conversations (plan) are strictly read-only advisors/planners:
     // code modifications must ONLY execute inside confirmed Work branches, never directly from the chat bubble.
     const planReadOnlyPermission: PermissionPolicy = { mode: 'read_only' };
     const hasWorkerAgent = snap.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID);
     const hasValidFlow = snap.flows.some((f) => f.status === 'valid');
-    const isPlanNode = interactionMode === 'plan_node';
+
     const env = snapshotToCompileEnv(
       snap,
       ctx.scope.kind === 'workspace' ? ctx.scope.workspaceId : undefined,
@@ -1703,9 +1684,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
           templates: env.templates,
           branchAssist: mergedSettings.branchAssist,
           joinAssist: mergedSettings.joinAssist,
-          topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
+          topologyEditAssist: mergedSettings.topologyEditAssist ?? 'off',
           interactionMode,
-          ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
+          ...(anchor ? { anchorNodeId: anchor.id } : {}),
         });
         const attemptedBranch =
           preParse.steps.some((s) => s.kind === 'propose_branch') ||
@@ -1717,7 +1698,7 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
             .map((s) => s.markdown.trim())
             .filter(Boolean);
           const guideNotice =
-            '⚠️ 当前工作区尚未配置业务执行智能体或轻度流（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先从「新建任务」进入「单聊」，选择内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
+            '⚠️ 当前工作区尚未配置业务执行智能体或子规划（统筹助理仅负责只读规划，内置 `studio-guide` 仅负责配置与答疑，均不直接下场修改业务代码）。\n\n请先从「新建任务」进入「单聊」，选择内置智能体 **Studio 配置与答疑（`studio-guide`）** 为当前工作区创建开发智能体，再来规划图拆分支派活。';
           return ok({
             summary: '需先创建工作区执行智能体后再拆分支派活',
             steps: [
@@ -1747,9 +1728,9 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         ...(ctx.rootNodeId ? { rootNodeId: ctx.rootNodeId } : {}),
         branchAssist: mergedSettings.branchAssist,
         joinAssist: mergedSettings.joinAssist,
-        topologyEditAssist: isPlanNode ? 'off' : (mergedSettings.topologyEditAssist ?? 'off'),
+        topologyEditAssist: mergedSettings.topologyEditAssist ?? 'off',
         interactionMode,
-        ...(isPlanNode && ctx.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
+        ...(anchor ? { anchorNodeId: anchor.id } : {}),
         ...(ctx.intent !== undefined ? { intent: ctx.intent } : {}),
         repairPolicy: ctx.repairPolicy,
         isRetry: attempt > 0,
@@ -1803,7 +1784,8 @@ export class DefaultAssistantPlanner implements AssistantPlanner {
         originalPrompt +
         `\n上次规划校验失败：${analysis.validationError}。` +
         `请保留合法来源节点引用并修复全部错误后重新输出单个完整 JSON 提案。` +
-        `上次输出：${outcome.finalText.slice(0, 12000)}`;
+        `上次输出：${outcome.finalText.slice(0, 12000)}` +
+        correctionFlowContext(outcome.finalText, env.templates);
     }
   }
 }
@@ -1815,7 +1797,7 @@ export function checkProposal(
   ctx?: AssistantContext,
 ): string | undefined {
   const resolvedEnv = env();
-  const isPlanNode = ctx?.interactionMode === 'plan_node' || Boolean(ctx?.anchorNode);
+
   const analysis = analyzePlanProposal(text, {
     repairPolicy: ctx?.repairPolicy,
     templates: resolvedEnv.templates,
@@ -1833,7 +1815,7 @@ export function checkProposal(
     ...(ctx?.rootNodeId ? { rootNodeId: ctx.rootNodeId } : {}),
     ...(ctx?.branchAssist ? { branchAssist: ctx.branchAssist } : {}),
     ...(ctx?.joinAssist ? { joinAssist: ctx.joinAssist } : {}),
-    topologyEditAssist: isPlanNode ? 'off' : (ctx?.topologyEditAssist ?? 'off'),
+    topologyEditAssist: ctx?.topologyEditAssist ?? 'off',
     ...(ctx?.interactionMode ? { interactionMode: ctx.interactionMode } : {}),
     ...(ctx?.anchorNode ? { anchorNodeId: ctx.anchorNode.id } : {}),
     ...(ctx?.intent !== undefined ? { intent: ctx.intent } : {}),

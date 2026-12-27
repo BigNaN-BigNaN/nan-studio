@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "ns-feature-auto",
-  "name": "NaN-Studio 全自动跨端开发流",
+  "name": "开发 · 跨端复杂需求",
   "profile": "blueprint",
-  "description": "首次全面审查，最多三轮定向修复或补验，代码和视觉并行复核。单端累计执行 25 分钟、跨端 30 分钟后，逐轮确认再继续。最终统一执行 pnpm check。",
+  "description": "需要产品设计、跨端实现、代码与视觉复核时使用。最多三轮自动修正，仍有问题转人工。",
   "nodes": [
     {
       "id": "start",

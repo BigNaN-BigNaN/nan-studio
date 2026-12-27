@@ -13,6 +13,12 @@ modelProfiles:
             "name": "默认方案",
             "engine": "codex",
             "modelConfig": { "model": "gpt-6.3-astra" }
+          },
+        {
+            "id": "profile-3393915188-1020771357-1621731677",
+            "name": "astra6.3",
+            "engine": "codex",
+            "modelConfig": {}
           }
       ]
   }

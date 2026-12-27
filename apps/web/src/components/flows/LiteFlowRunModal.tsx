@@ -1,5 +1,5 @@
 import type { FlowDocument, JsonValue } from '@nan-studio/protocol';
-import { asWorkId } from '@nan-studio/protocol';
+import { asPlanId, asWorkId } from '@nan-studio/protocol';
 import { useEffect, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { summarizeFlowDocument } from './flowGraphLayout.js';
@@ -12,7 +12,7 @@ export interface LiteFlowRunModalProps {
 }
 
 export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModalProps) {
-  const { dispatchResult, openInCanvas, refresh } = useStudio();
+  const { dispatchResult, openInCanvas, refresh, activeWorkspaceId } = useStudio();
   const [title, setTitle] = useState('');
   const [goal, setGoal] = useState('');
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
@@ -73,6 +73,39 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
     setSubmitting(true);
     setErrorMsg(null);
     try {
+      if (doc.subPlan || doc.relay) {
+        const planId = asPlanId('plan-run-' + Date.now().toString(36));
+        const created = await dispatchResult({
+          type: 'plan.create',
+          planId,
+          title: cleanTitle,
+          goal: cleanGoal,
+          scope: activeWorkspaceId
+            ? { kind: 'workspace', workspaceId: activeWorkspaceId }
+            : { kind: 'global' },
+        });
+        if (!created.ok) {
+          setErrorMsg(created.error.message);
+          return;
+        }
+        const attached = await dispatchResult({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          flowId,
+          title: cleanTitle,
+          goal: cleanGoal,
+          draft: false,
+        });
+        if (!attached.ok) {
+          setErrorMsg(attached.error.message);
+          return;
+        }
+        await refresh();
+        onClose();
+        openInCanvas({ planId });
+        return;
+      }
       const workId = asWorkId(`work-${Date.now().toString(36)}`);
       const created = await dispatchResult({
         type: 'work.create',
@@ -108,7 +141,7 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
       <div className="card col" style={{ width: 'min(540px, 94vw)', gap: 12, zIndex: 1 }}>
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="col" style={{ gap: 2 }}>
-            <span className="section-title">运行轻度流 · {doc.name}</span>
+            <span className="section-title">运行子规划 · {doc.name}</span>
             <span className="muted" style={{ fontSize: 12 }}>
               {flowId} · {summarizeFlowDocument(doc)}
             </span>

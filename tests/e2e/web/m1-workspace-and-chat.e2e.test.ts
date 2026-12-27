@@ -679,18 +679,52 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('assistant-settings-view').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-basic-toggle').click();
     await page.getByTestId('assistant-readonly-badge').waitFor({ state: 'visible' });
+    const basic = page.getByTestId('assistant-basic-panel');
+    await basic.getByTestId('assistant-model-select').click();
+    const search = basic.getByLabel('搜索模型');
+    await search.fill('missing-model-for-search');
+    await search.press('Escape');
+    expect(await search.isVisible()).toBe(false);
+    const branch = basic.getByRole('group', { name: '分支协助' });
+    const originalMode = await branch.locator('[aria-pressed=true]').innerText();
+    await branch.getByText('自动').click();
+    expect(await branch.getByText('自动').getAttribute('aria-pressed')).toBe('true');
+    await branch.getByText(originalMode).click();
+    // [WS-A01] Inherited and local conditions share a list. Open an asset before choosing a replacement.
+    const rules = page.getByTestId('assistant-when-details');
+    const directory = page.getByTestId('assistant-tree-panel');
+    await directory.locator('button[title="可用执行资源名册"]').click();
+    expect(await rules.locator('.condition-link').allTextContents()).toEqual(['当', '且', '且']);
+    expect(await rules.locator('.condition-op').allTextContents()).toEqual(['或']);
+    await directory.locator('button[title="多节点协作"]').click();
+    expect(await rules.textContent()).toContain('继承自 特殊处理');
+    expect(await rules.locator('.condition-value').last().textContent()).toContain('已选中');
+    expect(await rules.locator('.assistant-rule-summary').count()).toBe(0);
+    await page.getByTestId('assistant-node-inline-editor').locator('[data-token-kind="prompt_ref"]').click();
+    const detail = page.getByTestId('prompt-insert-modal');
+    await detail.getByTestId('agent-prompt-expanded-preview').waitFor();
+    expect(await detail.locator('.nan-prompt-pick-list').count()).toBe(0);
+    expect(await detail.textContent()).not.toContain('无需参数');
+    await detail.getByRole('button', { name: '更换', exact: true }).click();
+    await detail.getByTestId('prompt-pick-orchestrator-plan-root').click();
+    await detail.getByRole('button', { name: '取消', exact: true }).click();
+    expect(await page.getByTestId('assistant-node-inline-editor').textContent()).toContain('多节点协作');
     await page.getByTestId('assistant-open-preview-btn').click();
     await page.getByTestId('assistant-preview-pane').waitFor({ state: 'visible' });
     await page.getByTestId('assistant-preview-sections').waitFor({ state: 'visible', timeout: 10_000 });
     const previewSectionsText = await page.getByTestId('assistant-preview-sections').textContent();
-    expect(previewSectionsText).toContain('Plan 规划对话与拆分支契约');
+    expect(previewSectionsText).toContain('规划对话与提案格式');
+    expect(previewSectionsText).toContain('素材整理与需求澄清');
+    expect(previewSectionsText).not.toContain('自动修复规划');
     expect(previewSectionsText).not.toContain('智能体与 Prompt 资产规划规范');
+    await page.getByRole('navigation', { name: '章节目录' }).getByText('素材整理与需求澄清').click();
+    await page.getByTestId('assistant-preview-view-raw').click();
+    await page.getByTestId('assistant-preview-raw').waitFor();
     await page.getByTestId('assistant-preview-close-btn').click();
     await page.getByTestId('assistant-preview-pane').waitFor({ state: 'hidden' });
 
-    await page.getByTestId('assistant-open-studio-guide-btn').click();
-    await page.getByTestId('agent-edit-modal').waitFor({ state: 'visible' });
-    await page.getByTestId('agent-edit-cancel-btn').click();
+    expect(await page.getByTestId('assistant-open-studio-guide-btn').count()).toBe(0);
+    await page.getByTestId('hub-tab-agents').click();
     // Builtin customize -> dirty cancel confirm -> save override -> lineage restore default [CHAT-A04][CHAT-A05]
     await page.getByTestId('agent-item-studio-guide').click();
     await page.getByTestId('agent-edit-desc-input').fill('临时自定义描述');
@@ -718,7 +752,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByRole('button', { name: '展开预览' }).click();
     const guideExpandedText = await page.getByTestId('agent-prompt-expanded-preview').textContent();
     expect(guideExpandedText).toContain('智能体与 Prompt 资产规划规范');
-    expect(guideExpandedText).toContain('轻量流');
+    expect(guideExpandedText).toContain('子规划');
     await page.getByTestId('agent-edit-cancel-btn').click();
     expect(await page.getByTestId('agent-row-studio-guide').getByTestId('agent-start-chat-btn').count()).toBe(
       0,
@@ -896,7 +930,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await client.dispatch({
       type: 'work.create',
       workId: doneWorkId,
-      title: '已完成轻度流',
+      title: '已完成子规划',
       goal: 'Completed standalone work',
       workspaceId: wsId,
       source: {
@@ -979,7 +1013,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // A plan opens without an independent flow creation tab.
     await page.getByTestId('nav-home').click();
     await page.getByTestId('home-workbench').waitFor();
-    expect(await page.getByTestId('home-workbench').getByText('已完成轻度流').count()).toBe(0);
+    expect(await page.getByTestId('home-workbench').getByText('已完成子规划').count()).toBe(0);
     await page.getByTestId('sidebar-new-plan-btn').click();
     expect(await page.getByTestId('launch-chat-agent-select').count()).toBe(0);
     expect(await page.getByTestId('launch-mode-work').count()).toBe(0);

@@ -121,7 +121,7 @@ export function CommandPalette() {
     for (const w of [...works].filter((item) => !item.planId).sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
       entityEntries.push({
         id: `work:${w.id}`,
-        kindLabel: '轻度流',
+        kindLabel: '子规划',
         title: w.title || w.id,
         subtitle: `${w.status} · ${w.id}`,
         searchText: `${w.title} ${w.id} ${(w.tags ?? []).join(' ')}`.toLowerCase(),

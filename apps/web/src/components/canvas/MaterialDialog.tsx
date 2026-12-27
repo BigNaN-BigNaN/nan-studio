@@ -6,7 +6,6 @@ import {
   IMAGE_LIMITS,
   makeAssistantNodeRunId,
   type PlanId,
-  type PlanNode,
   type RunId,
   type TurnRecord,
   type WorkspaceId,
@@ -30,6 +29,7 @@ import {
   fullText,
   type MaterialBodyEdit,
 } from './materialContent.js';
+import { isMarkdownFile, isPicture, pictureUrl } from './materialPreview.js';
 import './material.css';
 
 type Mode = 'text' | 'image' | 'files' | 'turn' | 'latest' | 'diff' | 'detail';
@@ -45,6 +45,7 @@ export interface MaterialAction {
 export function materialMenu(
   open: (v: MaterialAction) => void,
   base: Omit<MaterialAction, 'mode'>,
+  delivery?: { count: number; open: () => void },
 ): ContextMenuItem {
   const n = base.node;
   const children: ContextMenuItem[] = [];
@@ -56,6 +57,13 @@ export function materialMenu(
     item('latest', n.kind === 'work' && !base.step ? '最终交付结论' : '最新回复');
     item('turn', n.kind === 'work' && !base.step ? '选择步骤与轮次…' : '选择对话轮次…');
   }
+  if (delivery)
+    children.push({
+      kind: 'item',
+      id: 'delivery-files',
+      label: `交付文件（${delivery.count}）`,
+      onSelect: delivery.open,
+    });
   item('files', !n ? '文件' : n.kind === 'work' ? '选择产物或文件…' : '选择文件…');
   item('image', n ? '图片与对话附件…' : '图片');
   if ((n?.kind === 'work' && n.workId) || (n && 'leaseId' in n && n.leaseId)) item('diff', '代码改动…');
@@ -102,6 +110,12 @@ export function MaterialSourcesBar({
             onClick={() => onLocate({ kind: 'node', id: nid })}
           >
             定位来源{targetNode ? ` · ${targetNode.title}` : ''}
+            {material &&
+            'deliveryRound' in material.source &&
+            material.source.deliveryRound &&
+            nid === material.source.planNodeId
+              ? ' · 第 ' + material.source.deliveryRound + ' 轮'
+              : ''}
             {material?.source.kind === 'turn' && nid === material.source.planNodeId
               ? ` · 第 ${material.source.turnIndex + 1} 轮`
               : ''}
@@ -331,6 +345,10 @@ export function MaterialDialog({
   }, [client, runId, mode]);
   useEffect(() => {
     if (!m || copy || isEditableMaterial) return;
+    if (snap?.kind === 'files' && snap.items[index] && isPicture(snap.items[index]!)) {
+      setLoading(false);
+      return;
+    }
     const blob = snap?.kind === 'files' ? snap.items[index]?.blob : fullBlob(m);
     if (!blob) return;
     let live = true;
@@ -472,7 +490,8 @@ export function MaterialDialog({
             : mode === 'files'
               ? '文件'
               : '对话结论';
-  const image = snap?.kind === 'image' ? snap.items[index] : undefined;
+  const file = snap?.kind === 'files' ? snap.items[index] : undefined;
+  const image = snap?.kind === 'image' ? snap.items[index] : file && isPicture(file) ? file : undefined;
   const download =
     snap?.kind === 'files'
       ? snap.items[index]?.blob
@@ -701,16 +720,18 @@ export function MaterialDialog({
                     value={zoom}
                     onChange={(e) => setZoom(Number(e.target.value))}
                   />
-                  <a href={client.getBlobUrl(image.blob.sha256)} target="_blank" rel="noreferrer">
-                    查看原图
-                  </a>
+                  {!file && (
+                    <a href={client.getBlobUrl(image.blob.sha256)} target="_blank" rel="noreferrer">
+                      查看原图
+                    </a>
+                  )}
                   <img
                     alt={image.name ?? '图片'}
                     style={{ width: `${zoom * 100}%`, maxWidth: 'none' }}
-                    src={client.getBlobUrl(image.blob.sha256)}
+                    src={pictureUrl(client.getBlobUrl(image.blob.sha256), image)}
                   />
                 </>
-              ) : snap?.kind === 'turn' || snap?.kind === 'text' ? (
+              ) : snap?.kind === 'turn' || snap?.kind === 'text' || (file && isMarkdownFile(file)) ? (
                 <MarkdownView text={text} />
               ) : snap?.kind === 'diff' ? (
                 <pre>

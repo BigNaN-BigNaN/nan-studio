@@ -158,7 +158,7 @@ export function BranchCreateModal({
               {parentBranch}
             </div>
             <span className="muted" style={{ fontSize: 12 }}>
-              所属规划图已拉取工作分支，子轻度流必须从父规划图分支拉出，且后续只能合并回该父分支，禁止越级修改目标分支。
+              所属规划图已拉取工作分支，子子规划必须从父规划图分支拉出，且后续只能合并回该父分支，禁止越级修改目标分支。
             </span>
           </div>
         ) : (
@@ -380,7 +380,7 @@ export function BranchMergeModal({ open, lease, onMerged, onClose }: BranchMerge
           {isLocked && (
             <div className="muted" style={{ fontSize: 12 }} data-testid="branch-merge-lock-reason">
               目标分支已锁定为父规划图分支「{lease.parentBranch ?? selectedTarget}
-              」，子轻度流只能合并回规划图分支，禁止越级合并到主分支。
+              」，子子规划只能合并回规划图分支，禁止越级合并到主分支。
             </div>
           )}
         </div>

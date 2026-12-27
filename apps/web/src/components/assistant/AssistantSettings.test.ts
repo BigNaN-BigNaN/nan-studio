@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { AssistantPromptNodeEditor } from './AssistantPromptNodeEditor.js';
 import { AssistantPromptOutline } from './AssistantPromptOutline.js';
-import { AssistantPromptPreviewPane } from './AssistantPromptPreviewPane.js';
+import { AssistantPromptPreviewPane, PreviewText } from './AssistantPromptPreviewPane.js';
 import {
   assetDraftKeyFor,
   beginPreviewRequest,
@@ -19,6 +19,7 @@ import {
   createInitialLayerTreeDraftState,
   createInitialPreviewRequestState,
   createInitialSettingsDraftMeta,
+  describePromptBody,
   forceClearLayerTreeDraft,
   formatAssistantConflictBanner,
   formatWhenSummary,
@@ -40,6 +41,7 @@ import {
   runAssistantCombinedSave,
   runAssistantConflictReload,
   runAssistantLayerReset,
+  scopePreview,
   setLayerTreeConflict,
   setLayerTreeDraft,
   setSettingsDraftConflict,
@@ -81,7 +83,7 @@ const sampleTree: readonly PromptContributionNode[] = [
         title: '自动修复规划',
         assetKey: 'orchestrator-auto-recovery',
         when: {
-          facets: { interactionMode: ['plan_node'], branchAssist: ['propose', 'auto'] },
+          facets: { interactionMode: ['plan'], branchAssist: ['propose', 'auto'] },
         },
       },
       {
@@ -123,10 +125,10 @@ describe('助理提示词功能工作台', () => {
     expect(formatWhenSummary(undefined)).toBe('始终生效');
     expect(
       formatWhenSummary({
-        facets: { interactionMode: ['plan_node'], branchAssist: ['propose', 'auto'] },
+        facets: { interactionMode: ['plan'], branchAssist: ['propose', 'auto'] },
         hasSlots: ['roster'],
       }),
-    ).toBe('交互模式为规划子节点；分支协助为建议、自动；需有「环境名册」');
+    ).toBe('交互模式为规划对话；分支协助为建议、自动；需有「环境名册」');
     expect(formatWhenSummary({ facets: { customKey: ['v1'] } })).toBe('customKey为v1');
     expect(hasPersonaNode(sampleTree)).toBe(true);
     expect(hasPersonaNode([{ id: 'x', kind: 'inline', title: 't', text: '' }])).toBe(false);
@@ -242,14 +244,15 @@ describe('助理提示词功能工作台', () => {
     expect(personaHtml).not.toContain('前往编辑助理人设');
     expect(personaHtml).toContain('生效条件');
     expect(personaHtml).toContain('始终生效');
-    expect(personaHtml).toContain('高级设置');
+    expect(personaHtml).not.toContain('高级设置');
+    expect(personaHtml.indexOf('生效条件')).toBeLessThan(personaHtml.indexOf('助理人设正文'));
 
     const assetNode = {
       id: 'plan.auto-recovery',
       kind: 'asset' as const,
       title: '自动修复规划',
       assetKey: 'orchestrator-auto-recovery',
-      when: { facets: { interactionMode: ['plan_node'] } },
+      when: { facets: { interactionMode: ['plan'] } },
     };
     const assetHtml = renderToStaticMarkup(
       createElement(AssistantPromptNodeEditor, {
@@ -268,7 +271,10 @@ describe('助理提示词功能工作台', () => {
         onAssetSaved: vi.fn(async () => {}),
       }),
     );
-    expect(assetHtml).toContain('交互模式为规划子节点');
+    expect(assetHtml).toContain('规划对话');
+    expect(assetHtml).not.toContain('assistant-rule-summary');
+    expect(assetHtml).not.toContain('快速设置');
+    expect(assetHtml).toContain('编辑交互模式');
     expect(assetHtml).toContain('与内置版本对比');
     expect(assetHtml).toContain('采用内置规则设置');
     expect(assetHtml).toContain('保存正文到工作区层');
@@ -289,7 +295,11 @@ describe('助理提示词功能工作台', () => {
       }),
     );
     expect(brokenHtml).toContain('引用的提示词「deleted-prompt」不存在');
-    expect(brokenHtml).toContain('deleted-prompt（已失效）');
+    expect(brokenHtml).toContain('请点击胶囊更换');
+    expect(assetHtml).not.toContain('assistant-node-assetkey-select');
+    expect(assetHtml).toContain('assistant-node-inline-editor');
+    expect(assetHtml).toContain('插入动态上下文');
+    expect(assetHtml.indexOf('生效条件')).toBeLessThan(assetHtml.indexOf('assistant-node-inline-editor'));
   });
 
   it('[WS-A01] preserves per-layer tree drafts and ignores stale clear revisions', () => {
@@ -861,6 +871,28 @@ describe('助理提示词功能工作台', () => {
       warnings: [],
     });
 
+    const item = { id: 't', title: '本项', kind: 'inline' as const, text: '内容' };
+    const group = { id: 'g', title: '分组', kind: 'group' as const, children: [item], autoHeading: true };
+    expect(describePromptBody({ ...item, text: '目标 {{context.planBrief}}' }, [], '')).toBe(
+      '目标 【工作摘要（Brief）】',
+    );
+    const section = { nodeId: 't', title: '本项', kind: 'inline' as const, text: '内容', chars: 2 };
+    const all = {
+      ...mkPreview('完整内容'),
+      sections: [section, { ...section, nodeId: 'peer', text: '其他项' }],
+    };
+    expect(scopePreview(all, [group], item).systemPrompt).toBe('内容');
+    expect(scopePreview(all, [group], group).systemPrompt).toBe('## 分组\n\n内容');
+    const blocked = scopePreview(
+      {
+        ...mkPreview('其他项'),
+        trace: [{ kind: 'group', id: 'g', title: '分组', status: 'skip', reason: '已关闭', chars: 0 }],
+      },
+      [group],
+      item,
+    );
+    expect(blocked.systemPrompt).toBe('');
+    expect(blocked.trace[0]?.reason).toBe('已关闭');
     const req1 = beginPreviewRequest(createInitialPreviewRequestState());
     const req2 = beginPreviewRequest(req1);
     // Out-of-order response from req1 must be ignored
@@ -963,12 +995,19 @@ describe('助理提示词功能工作台', () => {
       }),
     );
     expect(opened).toContain('role="dialog"');
-    expect(opened).toContain('拼装预览');
-    expect(opened).toContain('规划根节点');
-    expect(opened).toContain('规划子节点');
+    expect(opened).toContain('完整提示词预览');
+    expect(opened).toContain('>规划对话</option>');
     expect(opened).toContain('分段视图');
     expect(opened).toContain('全文原文');
     expect(opened).toContain('复制全文');
     expect(opened).toContain('助理人设有未保存修改，当前预览使用已保存的人设。');
   });
+});
+
+it('[WS-A01] 资源名册逐项阅读，正文中的竖线保留', () => {
+  const html = renderToStaticMarkup(
+    createElement(PreviewText, { text: '- 可派活智能体（Agents）：`a` (甲 | 乙) | `b` (丙)' }),
+  );
+  expect(html).toContain('<dt>a</dt><dd>甲 | 乙</dd>');
+  expect(html).toContain('<dt>b</dt><dd>丙</dd>');
 });

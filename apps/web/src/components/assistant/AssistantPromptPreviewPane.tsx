@@ -13,15 +13,21 @@ import {
   beginPreviewRequest,
   canCopyPreview,
   createInitialPreviewRequestState,
+  describePromptBody,
+  getFacetKeyLabel,
+  getFacetValueLabel,
+  getSlotLabel,
   invalidatePreviewRequest,
   NODE_KIND_LABELS,
   nextTrapFocusIndex,
   type PreviewRequestState,
   resolvePreviewFailure,
   resolvePreviewSuccess,
+  scopePreview,
 } from './assistantPromptOutlineModel.js';
-
 export interface AssistantPromptPreviewPaneProps {
+  readonly persona?: string;
+  readonly target?: PromptContributionNode;
   readonly open: boolean;
   readonly onClose: () => void;
   readonly treeNodes: readonly PromptContributionNode[];
@@ -46,17 +52,20 @@ export function AssistantPromptPreviewPane({
   treeNodes,
   config,
   activeWorkspaceId,
+  persona = '',
+  target,
   personaDirty = false,
 }: AssistantPromptPreviewPaneProps) {
   const { client } = useStudio();
   const { copyToClipboard } = useInteraction();
 
-  const [interactionMode, setInteractionMode] = useState<AssistantInteractionMode>('plan_root');
+  const [interactionMode, setInteractionMode] = useState<AssistantInteractionMode>('plan');
   const [previewWorkspaceId, setPreviewWorkspaceId] = useState<string>(
     activeWorkspaceId ?? config?.workspaces[0]?.id ?? '',
   );
   const [workTypeId, setWorkTypeId] = useState<string>('');
   const [simulateLeaseMounted, setSimulateLeaseMounted] = useState(false);
+  const [showSource, setSource] = useState(false);
   const [viewMode, setViewMode] = useState<'capsules' | 'raw'>('capsules');
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [showSkippedTrace, setShowSkippedTrace] = useState(false);
@@ -68,7 +77,24 @@ export function AssistantPromptPreviewPane({
   const triggerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
 
-  const preview = reqState.preview;
+  const preview = useMemo(
+    () => (target && reqState.preview ? scopePreview(reqState.preview, treeNodes, target) : reqState.preview),
+    [target, reqState.preview, treeNodes],
+  );
+  const heading = target ? `预览 · ${target.title}` : '完整提示词预览';
+  const [settings, setSettings] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const sections = preview?.sections ?? [];
+  const skipped = preview?.trace.find((t) => t.status === 'skip');
+  const reason = skipped?.reason ?? '';
+  const key = reason.split('=')[0]?.slice(6) ?? '';
+  const explanation = reason.startsWith('facet.')
+    ? `${getFacetKeyLabel(key)}不匹配，当前为${getFacetValueLabel(preview?.snapshot.facets[key] ?? null)}`
+    : reason.startsWith('slot.')
+      ? `${getSlotLabel(reason.slice(5).split(' ')[0] ?? '')}为空`
+      : reason === 'enabled=false'
+        ? '已停用'
+        : reason;
   const loading = reqState.status === 'loading';
   const error = reqState.error;
   const copyAllowed = canCopyPreview(reqState);
@@ -81,6 +107,11 @@ export function AssistantPromptPreviewPane({
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      setSource(false);
+      setSettings(false);
+      setViewMode('capsules');
+      setCollapsedSections({});
+      setShowSkippedTrace(false);
       triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const raf = requestAnimationFrame(() => {
         if (closeBtnRef.current) {
@@ -151,8 +182,8 @@ export function AssistantPromptPreviewPane({
       const res = await client.previewAssistantPrompt({
         interactionMode,
         ...(previewWorkspaceId ? { workspaceId: asWorkspaceId(previewWorkspaceId) } : {}),
-        ...(interactionMode === 'plan_root' && workTypeId ? { workTypeId } : {}),
-        ...(interactionMode === 'plan_root' ? { simulateLeaseMounted } : {}),
+        ...(interactionMode !== 'chat' && workTypeId ? { workTypeId } : {}),
+        ...(interactionMode !== 'chat' ? { simulateLeaseMounted } : {}),
         treeOverride: treeNodes,
       });
       if (mySeq !== seqRef.current) return;
@@ -203,19 +234,19 @@ export function AssistantPromptPreviewPane({
         className="assistant-preview-drawer"
         role="dialog"
         aria-modal="true"
-        aria-label="拼装预览"
+        aria-label={heading}
         data-testid="assistant-preview-pane"
       >
         <div className="assistant-preview-head">
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: 15 }}>拼装预览</strong>
+            <strong style={{ fontSize: 15 }}>{heading}</strong>
             {preview && !reqState.stale && (
               <>
-                <span className="pill mono" data-testid="assistant-preview-chars">
+                <span className="muted" data-testid="assistant-preview-chars">
                   {preview.totalChars} 字
                 </span>
                 {preview.estimatedTokens !== undefined && (
-                  <span className="pill mono" data-testid="assistant-preview-tokens">
+                  <span className="muted" data-testid="assistant-preview-tokens">
                     约 {preview.estimatedTokens} Token
                   </span>
                 )}
@@ -230,7 +261,7 @@ export function AssistantPromptPreviewPane({
           <div className="row" style={{ gap: 6 }}>
             <button
               type="button"
-              disabled={!copyAllowed}
+              disabled={showSource || !copyAllowed || !preview?.systemPrompt}
               data-testid="assistant-preview-copy-btn"
               onClick={() => {
                 if (copyAllowed && preview?.systemPrompt) {
@@ -257,34 +288,29 @@ export function AssistantPromptPreviewPane({
 
         <div className="assistant-preview-controls">
           <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <div className="nan-seg" role="tablist" aria-label="交互场景模拟">
-              <button
-                type="button"
-                role="tab"
-                data-testid="assistant-preview-mode-plan-root"
-                className={`nan-seg-btn ${interactionMode === 'plan_root' ? 'active' : ''}`}
-                onClick={() => setInteractionMode('plan_root')}
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <select
+                aria-label="预览场景"
+                value={interactionMode}
+                onChange={(e) => setInteractionMode(e.target.value as AssistantInteractionMode)}
               >
-                规划根节点
-              </button>
-              <button
-                type="button"
-                role="tab"
-                data-testid="assistant-preview-mode-plan-node"
-                className={`nan-seg-btn ${interactionMode === 'plan_node' ? 'active' : ''}`}
-                onClick={() => setInteractionMode('plan_node')}
-              >
-                规划子节点
+                <option value="chat">普通对话</option>
+                <option value="plan">规划对话</option>
+              </select>
+              <button type="button" aria-expanded={settings} onClick={() => setSettings(!settings)}>
+                场景设置 {settings ? '▴' : '▾'}
               </button>
             </div>
-
             <div className="nan-seg" role="tablist" aria-label="预览展示模式">
               <button
                 type="button"
                 role="tab"
                 data-testid="assistant-preview-view-capsules"
-                className={`nan-seg-btn ${viewMode === 'capsules' ? 'active' : ''}`}
-                onClick={() => setViewMode('capsules')}
+                className={`nan-seg-btn ${!showSource && viewMode === 'capsules' ? 'active' : ''}`}
+                onClick={() => {
+                  setSource(false);
+                  setViewMode('capsules');
+                }}
               >
                 分段视图
               </button>
@@ -292,175 +318,255 @@ export function AssistantPromptPreviewPane({
                 type="button"
                 role="tab"
                 data-testid="assistant-preview-view-raw"
-                className={`nan-seg-btn ${viewMode === 'raw' ? 'active' : ''}`}
-                onClick={() => setViewMode('raw')}
+                className={`nan-seg-btn ${!showSource && viewMode === 'raw' ? 'active' : ''}`}
+                onClick={() => {
+                  setSource(false);
+                  setViewMode('raw');
+                }}
               >
-                全文原文
+                {target ? '最终内容' : '全文原文'}
               </button>
+              {target && (
+                <button
+                  type="button"
+                  role="tab"
+                  className={showSource ? 'nan-seg-btn active' : 'nan-seg-btn'}
+                  onClick={() => setSource(true)}
+                >
+                  原始内容
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <label className="row" style={{ gap: 6 }}>
-              <span className="muted" style={{ fontSize: 12 }}>
-                目标工作区
-              </span>
-              <select
-                data-testid="assistant-preview-workspace-select"
-                value={previewWorkspaceId}
-                onChange={(e) => setPreviewWorkspaceId(e.target.value)}
-              >
-                <option value="">全局视角</option>
-                {(config?.workspaces ?? []).map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+          {settings && (
+            <div className="row" style={{ gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <label className="row" style={{ gap: 6 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  目标工作区
+                </span>
+                <select
+                  data-testid="assistant-preview-workspace-select"
+                  value={previewWorkspaceId}
+                  onChange={(e) => setPreviewWorkspaceId(e.target.value)}
+                >
+                  <option value="">全局视角</option>
+                  {(config?.workspaces ?? []).map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-            {interactionMode === 'plan_root' && (
-              <>
-                <label className="row" style={{ gap: 6 }}>
-                  <span className="muted" style={{ fontSize: 12 }}>
-                    工作类型
-                  </span>
-                  <select value={workTypeId} onChange={(e) => setWorkTypeId(e.target.value)}>
-                    <option value="">默认</option>
-                    {workTypes.map((wt) => (
-                      <option key={wt.id} value={wt.id}>
-                        {wt.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={simulateLeaseMounted}
-                    onChange={(e) => setSimulateLeaseMounted(e.target.checked)}
-                  />
-                  <span style={{ fontSize: 12 }}>模拟已有工作分支</span>
-                </label>
-              </>
-            )}
-          </div>
+              {interactionMode !== 'chat' && (
+                <>
+                  <label className="row" style={{ gap: 6 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      工作类型
+                    </span>
+                    <select value={workTypeId} onChange={(e) => setWorkTypeId(e.target.value)}>
+                      <option value="">默认</option>
+                      {workTypes.map((wt) => (
+                        <option key={wt.id} value={wt.id}>
+                          {wt.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={simulateLeaseMounted}
+                      onChange={(e) => setSimulateLeaseMounted(e.target.checked)}
+                    />
+                    <span style={{ fontSize: 12 }}>模拟已有工作分支</span>
+                  </label>
+                </>
+              )}
+            </div>
+          )}
           {personaDirty && (
             <div className="notice-banner ask" data-testid="assistant-preview-persona-dirty">
               助理人设有未保存修改，当前预览使用已保存的人设。
             </div>
           )}
-          <span className="muted" style={{ fontSize: 11.5 }}>
-            场景模拟仅用于预览，不影响实际执行与工作区策略。
-          </span>
         </div>
-
-        <div className="assistant-preview-body">
-          {error && <div className="notice-banner red">{error}</div>}
-
-          {preview?.warnings && preview.warnings.length > 0 && (
-            <div className="col" style={{ gap: 4 }} data-testid="assistant-preview-warnings">
-              {preview.warnings.map((w) => (
-                <div key={`${w.code}-${w.nodeId ?? ''}`} className="notice-banner ask">
-                  {w.message}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {loading && !preview && (
-            <div className="muted" style={{ padding: 16, fontSize: 13 }}>
-              正在生成预览...
-            </div>
-          )}
-
-          {preview && viewMode === 'raw' && (
-            <pre className="prompt-preview-pre assistant-preview-raw" data-testid="assistant-preview-raw">
-              {preview.systemPrompt}
-            </pre>
-          )}
-
-          {preview && viewMode === 'capsules' && (
-            <div className="col" style={{ gap: 8 }} data-testid="assistant-preview-sections">
-              {(preview.sections ?? []).map((sec) => {
-                const collapsed = Boolean(collapsedSections[sec.nodeId]);
-                return (
-                  <div
-                    key={sec.nodeId}
-                    className="assistant-preview-section"
-                    data-testid={`assistant-preview-section-${sec.nodeId}`}
-                  >
-                    <div
-                      className="row"
-                      style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}
-                    >
-                      <button
-                        type="button"
-                        className="assistant-preview-section-toggle"
-                        onClick={() => setCollapsedSections((p) => ({ ...p, [sec.nodeId]: !p[sec.nodeId] }))}
-                      >
-                        <span className="muted">{collapsed ? '▸' : '▾'}</span>
-                        <strong style={{ fontSize: 13 }}>{sec.title}</strong>
-                        {sec.groupTitle && (
-                          <span className="muted" style={{ fontSize: 12 }}>
-                            {sec.groupTitle}
-                          </span>
-                        )}
-                      </button>
-                      <div className="row" style={{ gap: 4 }}>
-                        <span className="pill">{NODE_KIND_LABELS[sec.kind]}</span>
-                        {sec.layer && <span className="pill accent">{LAYER_SHORT[sec.layer]}</span>}
-                        <span className="muted mono" style={{ fontSize: 11.5 }}>
-                          {sec.chars} 字
-                        </span>
-                      </div>
-                    </div>
-                    {!collapsed && (
-                      <pre className="prompt-preview-pre" style={{ maxHeight: 260, margin: 0 }}>
-                        {sec.text}
-                      </pre>
-                    )}
-                  </div>
-                );
-              })}
-
-              {skippedItems.length > 0 && (
-                <div className="col" style={{ gap: 6, marginTop: 4 }}>
+        <div className="assistant-reader">
+          {!showSource && viewMode === 'capsules' && sections.length > 1 && (
+            <nav aria-label="章节目录">
+              {sections.map((sec, index) => (
+                <div key={sec.nodeId}>
+                  {sec.groupTitle && sections[index - 1]?.groupTitle !== sec.groupTitle && (
+                    <strong>{sec.groupTitle}</strong>
+                  )}
                   <button
                     type="button"
-                    style={{ alignSelf: 'flex-start', fontSize: 12 }}
-                    data-testid="assistant-preview-skipped-toggle"
-                    onClick={() => setShowSkippedTrace((v) => !v)}
+                    onClick={() => {
+                      setCollapsedSections((prev) => ({ ...prev, [sec.nodeId]: false }));
+                      requestAnimationFrame(() => {
+                        const el = bodyRef.current?.querySelectorAll<HTMLButtonElement>(
+                          '.assistant-preview-section-toggle',
+                        )[index];
+                        el?.focus({ preventScroll: true });
+                        el?.scrollIntoView({ block: 'start' });
+                      });
+                    }}
                   >
-                    {showSkippedTrace ? '收起' : '展开'}已跳过项（{skippedItems.length}）
+                    {sec.title}
                   </button>
-                  {showSkippedTrace &&
-                    skippedItems.map((item) => (
-                      <div key={item.id} className="prompt-trace-item skip">
-                        <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
-                          <span>
-                            <span className="pill" style={{ marginRight: 6 }}>
-                              跳过
-                            </span>
-                            {item.title}
-                          </span>
+                </div>
+              ))}
+            </nav>
+          )}
+          <div className="assistant-preview-body" ref={bodyRef} key={showSource ? 'source' : viewMode}>
+            {target && preview && !reqState.stale && !preview.systemPrompt && !showSource && (
+              <div className="muted">
+                当前场景未加载 · {skipped?.title ?? target.title} · {explanation || '没有可用内容'}
+              </div>
+            )}
+            {error && <div className="notice-banner red">{error}</div>}
+
+            {preview?.warnings && preview.warnings.length > 0 && (
+              <div className="col" style={{ gap: 4 }} data-testid="assistant-preview-warnings">
+                {preview.warnings.map((w) => (
+                  <div key={`${w.code}-${w.nodeId ?? ''}`} className="notice-banner ask">
+                    {w.message}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {loading && !preview && (
+              <div className="muted" style={{ padding: 16, fontSize: 13 }}>
+                正在生成预览...
+              </div>
+            )}
+
+            {target && showSource && (
+              <pre className="assistant-preview-raw">
+                {describePromptBody(target, config?.assets ?? [], persona) || '使用内置人设'}
+              </pre>
+            )}
+            {preview && !showSource && viewMode === 'raw' && (
+              <pre className="assistant-preview-raw" data-testid="assistant-preview-raw">
+                {preview.systemPrompt}
+              </pre>
+            )}
+
+            {preview && !showSource && viewMode === 'capsules' && (
+              <div className="col" style={{ gap: 8 }} data-testid="assistant-preview-sections">
+                {(preview.sections ?? []).map((sec) => {
+                  const collapsed = Boolean(collapsedSections[sec.nodeId]);
+                  return (
+                    <div
+                      key={sec.nodeId}
+                      className="assistant-preview-section"
+                      data-testid={`assistant-preview-section-${sec.nodeId}`}
+                    >
+                      <div
+                        className="row"
+                        style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}
+                      >
+                        <button
+                          type="button"
+                          className="assistant-preview-section-toggle"
+                          aria-expanded={!collapsed}
+                          onClick={() =>
+                            setCollapsedSections((p) => ({ ...p, [sec.nodeId]: !p[sec.nodeId] }))
+                          }
+                        >
+                          <span className="muted">{collapsed ? '▸' : '▾'}</span>
+                          <strong style={{ fontSize: 16 }}>{sec.title}</strong>
+                        </button>
+                        <div className="row" style={{ gap: 4 }}>
+                          <span className="pill">{NODE_KIND_LABELS[sec.kind]}</span>
+                          {sec.layer && <span className="pill accent">{LAYER_SHORT[sec.layer]}</span>}
                           <span className="muted mono" style={{ fontSize: 11.5 }}>
-                            {item.id}
+                            {sec.chars} 字
                           </span>
                         </div>
-                        {item.reason && (
-                          <div className="muted" style={{ fontSize: 11.5 }}>
-                            原因：{item.reason}
-                          </div>
-                        )}
                       </div>
-                    ))}
-                </div>
-              )}
-            </div>
-          )}
+                      {!collapsed && <PreviewText text={sec.text} />}
+                    </div>
+                  );
+                })}
+
+                {skippedItems.length > 0 && (
+                  <div className="col" style={{ gap: 6, marginTop: 4 }}>
+                    <button
+                      type="button"
+                      style={{ alignSelf: 'flex-start', fontSize: 12 }}
+                      data-testid="assistant-preview-skipped-toggle"
+                      onClick={() => setShowSkippedTrace((v) => !v)}
+                    >
+                      {showSkippedTrace ? '收起' : '展开'}已跳过项（{skippedItems.length}）
+                    </button>
+                    {showSkippedTrace &&
+                      skippedItems.map((item) => (
+                        <div key={item.id} className="prompt-trace-item skip">
+                          <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
+                            <span>
+                              <span className="pill" style={{ marginRight: 6 }}>
+                                跳过
+                              </span>
+                              {item.title}
+                            </span>
+                            <span className="muted mono" style={{ fontSize: 11.5 }}>
+                              {item.id}
+                            </span>
+                          </div>
+                          {item.reason && (
+                            <div className="muted" style={{ fontSize: 11.5 }}>
+                              原因：{item.reason}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+export function PreviewText({ text }: { text: string }) {
+  return (
+    <div className="assistant-reading-text">
+      {Array.from(text.matchAll(/^[^\n]*/gm), (match) => {
+        const line = match[0].replace(/\r$/, '');
+        const roster = /^- (可派活智能体（Agents）|Flows)：(`.+)$/.exec(line);
+        if (roster?.[2]) {
+          const entries = roster[2]
+            .split(/ \| (?=`[^`]+` \()/)
+            .map((entry) => /^`([^`]+)` \((.*)\)$/.exec(entry));
+          if (entries.every(Boolean))
+            return (
+              <div key={match.index}>
+                <strong>
+                  {roster[1] === 'Flows' ? '子规划' : '可派活智能体'} · {entries.length}
+                </strong>
+                <dl>
+                  {entries.map(
+                    (entry) =>
+                      entry && (
+                        <div key={entry[1]}>
+                          <dt>{entry[1]}</dt>
+                          <dd>{entry[2]}</dd>
+                        </div>
+                      ),
+                  )}
+                </dl>
+              </div>
+            );
+        }
+        if (/^#{1,4} /.test(line)) return <strong key={match.index}>{line.replace(/^#+ /, '')}</strong>;
+        return <div key={match.index}>{line || <br />}</div>;
+      })}
     </div>
   );
 }

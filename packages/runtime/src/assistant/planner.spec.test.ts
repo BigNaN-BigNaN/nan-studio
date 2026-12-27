@@ -1027,7 +1027,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     }
   });
 
-  it('[PLAN-A05] [PLAN-C02] enforces plan_node downward-only append atomically (rejects mixed batches with edits/cross-branch/out-of-scope joins)', () => {
+  it('[PLAN-A05] [PLAN-C02] enforces plan downward-only append atomically (rejects mixed batches with edits/cross-branch/out-of-scope joins)', () => {
     const validRaw = JSON.stringify({
       summary: 'Anchored child split',
       steps: [
@@ -1067,7 +1067,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     });
 
     const validPlan = parsePlanProposal(validRaw, {
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       anchorNodeId: 'anchor_1',
       branchAssist: 'propose',
       joinAssist: 'propose',
@@ -1085,6 +1085,19 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
       'request_human',
     ]);
 
+    for (const anchorNodeId of [undefined, 'anchor_1']) {
+      const patch = JSON.stringify({
+        summary: 'Edit',
+        steps: [{ kind: 'propose_patch_node', planNodeId: 'anchor_1', title: 'Updated' }],
+      });
+      const context = { ...(anchorNodeId ? { anchorNodeId } : {}), interactionMode: 'plan' as const };
+      expect(
+        parsePlanProposal(patch, { ...context, topologyEditAssist: 'auto' }).validationError,
+      ).toBeUndefined();
+      expect(
+        parsePlanProposal(patch, { ...context, topologyEditAssist: 'off' }).validationError,
+      ).toBeDefined();
+    }
     // Mixed batch with unauthorized cross-branch/edit steps fails atomically with structured issues
     const mixedInvalidRaw = JSON.stringify({
       summary: 'Anchored child split with hijack',
@@ -1115,7 +1128,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     });
 
     const rejected = analyzePlanProposal(mixedInvalidRaw, {
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       anchorNodeId: 'anchor_1',
       branchAssist: 'propose',
       joinAssist: 'propose',
@@ -1123,12 +1136,12 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     });
     expect(rejected.kind).toBe('invalid_proposal');
     if (rejected.kind === 'invalid_proposal') {
-      expect(rejected.issues.map((iss) => iss.stepIndex)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(rejected.issues.map((iss) => iss.stepIndex)).toEqual([1, 2, 3, 5, 6]);
       expect(rejected.proposal.steps.every((s) => s.kind === 'reply')).toBe(true);
     }
   });
 
-  it('[PLAN-P12] [PLAN-P13] runs DefaultAssistantPlanner.propose() in plan_node mode through parsePlanProposal with roster and anchor guard', async () => {
+  it('[PLAN-P12] [PLAN-P13] runs DefaultAssistantPlanner.propose() in plan mode through parsePlanProposal with roster and anchor guard', async () => {
     const baseSnap = makeSnapshot();
     const devCfg: AgentConfig = {
       ...makeOrchestratorAgent(),
@@ -1224,7 +1237,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
         planId: 'c-plan-node',
         prompt: '在这个节点下拆分一个补单测分支',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         branchAssist: 'propose',
         joinAssist: 'propose',
         topologyEditAssist: 'auto',
@@ -1249,7 +1262,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
         planId: 'retry',
         prompt: '拆分',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_root',
+        interactionMode: 'plan',
         executeFormalTurn: async () => {
           attempts++;
           return {
@@ -1281,7 +1294,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
         planId: 'recover',
         prompt: '失败记录中提及新建分支并合回',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNode: { id: 'anchor_1', kind: 'work', title: '失败任务', status: 'failed', draft: false },
         repairPolicy: { anchorId: 'anchor_1', managed: true, siteCount: 2 },
         repairBrief: { attemptId: 'failed-a', text: '独特诊断记录' },
@@ -1316,7 +1329,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
           planId: 'recover',
           prompt: '继续讨论',
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-          interactionMode: 'plan_node',
+          interactionMode: 'plan',
           anchorNode: { id: 'anchor_1', kind: 'work', title: '失败任务', status: 'failed', draft: false },
           isContinuation,
           repairBrief: { attemptId, text: '独特诊断记录' },
@@ -1340,7 +1353,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
     expect(prompts[2]).toContain('2 个独立现场');
     expect(repaired).toMatchObject({ ok: true, value: { steps: [{ tempId: 'one' }, { tempId: 'two' }] } });
     expect(capturedSystemPrompts[0]).toContain('deriveFlow');
-    expect(capturedSystemPrompts[0]?.match(/## 规划粒度与任务级临时轻度流/g)).toHaveLength(1);
+    expect(capturedSystemPrompts[0]?.match(/## 任务拆分与执行资源选择/g)).toHaveLength(1);
     if (res.ok) {
       expect(res.value.steps.map((s) => s.kind)).toEqual(['propose_branch', 'reply']);
       expect(res.value.steps[0]?.kind === 'propose_branch' ? res.value.steps[0].title : '').toBe('子任务 A');
@@ -1369,7 +1382,7 @@ describe('DefaultAssistantPlanner & parsePlanProposal (M4)', () => {
         {
           kind: 'propose_branch',
           tempId: 'b2',
-          title: '轻度流验证',
+          title: '子规划验证',
           goal: '运行验证流程',
           nodeKind: 'work',
           parentNodeId: 'f1',
@@ -1830,7 +1843,7 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
       expect(afterRoot.value.nodes.filter((n) => n.kind === 'branch_merge')).toHaveLength(1);
     }
 
-    // 2. Detached planner node runs in plan_node mode and creates draft children attached to planner node
+    // 2. Detached planner node runs in plan mode and creates draft children attached to planner node
     await engine.client.dispatch({
       type: 'plan.branch_add',
       planId,
@@ -1864,7 +1877,7 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
         true,
       );
 
-      // 3. Ordinary work node (plan_node) repairs unambiguous action/sourceNodeId and rejects out-of-subtree parent
+      // 3. Ordinary work node (plan) repairs unambiguous action/sourceNodeId and rejects out-of-subtree parent
       scriptedResponses.push(
         JSON.stringify({
           summary: 'Ordinary node cross-branch attempt',
@@ -1950,7 +1963,7 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
   it('[PLAN-A06] distinguishes material vs task intent, enforces whole-batch draft_materials validation, and allows material drafts without worker agents or branchAssist', async () => {
     const emptySnap = makeSnapshot();
 
-    // 1. analyzePlanProposal accepts draft_materials even with branchAssist=off & plan_node mode,
+    // 1. analyzePlanProposal accepts draft_materials even with branchAssist=off & plan mode,
     // and rejects empty items, empty title/text, mixed steps, and mismatched explicit intent.
     const validSplit = analyzePlanProposal(
       JSON.stringify({
@@ -1970,7 +1983,7 @@ describe('Planner reliability: normalization conflicts, truncated JSON, natural 
       {
         branchAssist: 'off',
         joinAssist: 'off',
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNodeId: 'n1',
         intent: 'material',
       },
@@ -2229,7 +2242,7 @@ describe('Multi-node selection context, intent clarification, and correction bud
       planId: 'p-sel',
       prompt: '基于这两个节点继续做联调发布',
       scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
       selectedNodes,
       selectedMaterialCount: 1,
@@ -2282,7 +2295,7 @@ describe('Multi-node selection context, intent clarification, and correction bud
         planId: 'p-sel',
         prompt: '### 引用节点（2）\n- 前端开发\n- 后端开发\n\n---\n基于这两个节点继续做联调发布',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
         selectedNodes,
         onProgress: (p) => {
@@ -2309,7 +2322,7 @@ describe('Multi-node selection context, intent clarification, and correction bud
         planId: 'p-sel',
         prompt: '仅参考当前已有内容起草独立发布说明，不等待后端完成',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
         selectedNodes,
       },
@@ -2327,7 +2340,7 @@ describe('Multi-node selection context, intent clarification, and correction bud
         planId: 'p-sel',
         prompt: '基于选中的素材起草一份规范',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
         selectedNodes: [],
         selectedMaterialCount: 2,
@@ -2358,7 +2371,7 @@ describe('Multi-node selection context, intent clarification, and correction bud
         planId: 'p-sel',
         prompt: '等选中节点全部完成后运行联调',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
         nodesSummary: [
           { id: 'n_front', kind: 'work', title: '前端开发', status: 'completed', draft: false },
@@ -2417,7 +2430,7 @@ describe('Multi-node selection context, intent clarification, and correction bud
         planId: 'p-sel',
         prompt: '仅参考这两个节点的方案起草发布说明，不等待上游完成',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
         nodesSummary: [
           { id: 'n_front', kind: 'work', title: '前端开发', status: 'completed', draft: false },
@@ -2473,7 +2486,7 @@ describe('Multi-node selection context, intent clarification, and correction bud
         planId: 'p-sel',
         prompt: '等选中的前后端都完成后执行联调',
         scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-hub') },
-        interactionMode: 'plan_node',
+        interactionMode: 'plan',
         anchorNode: { id: 'p_node', kind: 'planner', title: '规划任务', status: 'running', draft: false },
         nodesSummary: [
           { id: 'n_front', kind: 'work', title: '前端开发', status: 'completed', draft: false },

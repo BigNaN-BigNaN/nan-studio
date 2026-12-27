@@ -10,9 +10,9 @@ import {
   validateLiteFlowClientSide,
 } from './flowGraphLayout.js';
 
-describe('Lite Flow graph layout & client validation', () => {
+describe('Sub Plan graph layout & client validation', () => {
   it('lays out a blank lite flow left-to-right with orthogonal forward and reject loopback edges', () => {
-    const doc = createBlankLiteFlow('demo-lite', '示例轻度流', 'developer');
+    const doc = createBlankLiteFlow('demo-lite', '示例子规划', 'developer');
     const layout = layoutFlowGraph(doc.nodes, doc.edges);
 
     expect(layout.nodes['start']!.layer).toBe(0);

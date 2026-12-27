@@ -26,6 +26,7 @@ import {
   asAgentId,
   asPlanNodeId,
   asWorkId,
+  CONFIG_IF_MATCH_ABSENT,
   canBeSelectedJoinDependency,
   canEditPlanIncomingEdges,
   getEffectiveWorkspaceResourceLocks,
@@ -64,16 +65,18 @@ import {
   conversationPlannerInput,
   resolveQuickCreateBranchDefaults,
 } from '../components/canvas/canvasQuickCreateModel.js';
-import type {
-  AnnotationPatch,
-  DisplaySnapshot as PlanCanvasSidecarSnapshot,
-  DisplaySidecar as PlanCanvasSidecarState,
+import {
+  type AnnotationPatch,
+  getMaterialKindLabel,
+  type DisplaySnapshot as PlanCanvasSidecarSnapshot,
+  type DisplaySidecar as PlanCanvasSidecarState,
 } from '../components/canvas/canvasSidecarStore.js';
 import {
   buildJoinCardPresentation,
   estimatePlanNodeDefaultSize,
   partitionPlanNodesForDelete,
 } from '../components/canvas/canvasViewModel.js';
+import { DeliveryDialog, deliveryGroups } from '../components/canvas/DeliveryDialog.js';
 import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
 import { type MaterialAction, MaterialDialog, materialMenu } from '../components/canvas/MaterialDialog.js';
 import {
@@ -95,8 +98,11 @@ import {
   recoveryFor,
 } from '../components/canvas/NodeRecovery.js';
 import { PlanFlowModal } from '../components/canvas/PlanFlowModal.js';
+import { PlannerDetails } from '../components/canvas/PlannerDetails.js';
 import { PlanTopologyCanvas } from '../components/canvas/PlanTopologyCanvas.js';
 import { planEdgeMenu } from '../components/canvas/planEdgeMenu.js';
+import { RelayFields } from '../components/canvas/RelayFields.js';
+import { saveSubPlan } from '../components/canvas/subPlanTemplate.js';
 import { useCanvasView } from '../components/canvas/useCanvasView.js';
 import { WorkSettingsAndPromptPanel } from '../components/canvas/WorkSettingsAndPromptPanel.js';
 import { keyAttachments } from '../components/common/attachmentKeys.js';
@@ -111,6 +117,7 @@ import { workspaceLockBuckets } from '../components/locks/ResourceLockStatus.js'
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import type { ContextMenuItem } from '../interaction/contextMenuModel.js';
 import { useRegisterContextMenuProvider } from '../interaction/InteractionContext.js';
+import { openTransfer } from '../PlanTransfer.js';
 import {
   createPlanFromTemplateInWeb,
   seedSelfHostInWeb,
@@ -276,6 +283,7 @@ function JoinDependencyDetailsView(props: {
 export function RuntimeCanvasShell() {
   const {
     client,
+    reloadConfig,
     plans,
     works,
     runs,
@@ -352,6 +360,12 @@ export function RuntimeCanvasShell() {
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [draftGoalEdits, setDraftGoalEdits] = useState<Record<string, string>>({});
   const [draftAgentEdits, setDraftAgentEdits] = useState<Record<string, string>>({});
+  const [relayEdit, setRelayEdit] = useState<{
+    source: CanvasNode;
+    settings: NonNullable<CanvasNode['relay']>['settings'];
+    existing: boolean;
+  } | null>(null);
+  const [filesNode, setFilesNode] = useState<CanvasNode | null>(null);
   const [flowEditor, setFlowEditor] = useState<{ doc: FlowDocument; nodeId?: string } | null>(null);
   const [draftFlowEdits, setDraftFlowEdits] = useState<Record<string, string>>({});
   const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, PlanNodeExecutionMode>>({});
@@ -449,6 +463,17 @@ export function RuntimeCanvasShell() {
     readonly rfNodeId: string;
     readonly seq: number;
   } | null>(null);
+  useEffect(() => {
+    const locate = (e: Event) => {
+      const { id, node } = (e as CustomEvent<{ id: string; node: string }>).detail;
+      if (id === activePlanId && activePlan?.nodes.some((n) => n.id === node)) {
+        setSelectedPlanNodeId(node);
+        setFocusTarget({ rfNodeId: node, seq: Date.now() });
+      }
+    };
+    window.addEventListener('transfer-focus', locate);
+    return () => window.removeEventListener('transfer-focus', locate);
+  }, [activePlanId, activePlan]);
   const [selectedPendingGateKey, setSelectedPendingGateKey] = useState<string | null>(null);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -456,6 +481,10 @@ export function RuntimeCanvasShell() {
     readonly placeNode: (id: string, position: ManualPos, revealPrompt?: boolean) => void;
     readonly layout: () => void;
     readonly fitView: () => void;
+    readonly addExtractedMaterials?: (
+      drafts: readonly ExtractedMaterialDraft[],
+      sourceId: string,
+    ) => readonly CanvasMaterialNode[];
     readonly addExtractedMaterial?: (
       draft: ExtractedMaterialDraft,
       anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
@@ -1221,7 +1250,7 @@ export function RuntimeCanvasShell() {
       const ws = config?.workspaces.find((w) => w.id === l.workspaceId) ?? defaultMountWorkspace;
       out.push({
         lease: l,
-        label: node?.title ?? '子轻度流',
+        label: node?.title ?? '子子规划',
         workspace: ws,
         work: wid ? (mergedWorkStatesById[wid] ?? null) : null,
       });
@@ -1296,7 +1325,7 @@ export function RuntimeCanvasShell() {
         return;
       }
       if (node.kind === 'planner') {
-        setAssistant({ kind: 'node', id: node.id });
+        setPlanModal('overview');
         return;
       }
       if (node.kind === 'branch_fork') {
@@ -1986,7 +2015,7 @@ export function RuntimeCanvasShell() {
   const [redrafting, setRedrafting] = useState(false);
   const [busyNodes, setBusyNodes] = useState<ReadonlySet<PlanNodeId>>(new Set());
   const retryLocks = useRef(new Set<PlanNodeId>());
-  async function retry(node: CanvasNode) {
+  async function retry(node: CanvasNode, plannerPrompt?: string) {
     if (!activePlan || retryLocks.current.has(node.id)) return;
     retryLocks.current.add(node.id);
     setBusyNodes(new Set(retryLocks.current));
@@ -1994,6 +2023,7 @@ export function RuntimeCanvasShell() {
       if (
         await runPlanCommand({
           type: 'plan.node_retry',
+          ...(plannerPrompt ? { plannerPrompt } : {}),
           planId: activePlan.id,
           planNodeId: node.id,
           seenSeq: activePlan.lastSeq,
@@ -2202,6 +2232,33 @@ export function RuntimeCanvasShell() {
     selectedPlanNodeId,
   ]);
 
+  const saveTemplate = async (ids: readonly PlanNodeId[]) => {
+    if (!activePlan) return;
+    const id = window.prompt('子规划标识（英文、数字、短横线）')?.trim();
+    if (!id) return;
+    const name = window.prompt('子规划名称', id)?.trim();
+    if (!name) return;
+    try {
+      if (scopedId) throw Error('请先切换到当前规划的工作区');
+      if (validFlows.some((f) => f.id === id)) throw Error('该标识已存在，请换一个标识');
+      const latest = await client.getPlan(activePlan.id);
+      if (!latest.ok) throw Error(latest.error.message);
+      const doc = saveSubPlan(latest.value, id, name, ids);
+      const result = await client.putConfig(
+        'flows',
+        id,
+        JSON.stringify(doc, null, 2),
+        CONFIG_IF_MATCH_ABSENT,
+        planWorkspaceId ? 'workspace' : 'global',
+      );
+      if (!result.ok) throw Error(result.error.message);
+      await reloadConfig();
+      setCanvasOpError(null);
+      window.alert('已保存子规划「' + name + '」');
+    } catch (e) {
+      setCanvasOpError({ message: String(e) });
+    }
+  };
   useRegisterContextMenuProvider('runtime-canvas', (req) => {
     if (!activePlan) return null;
 
@@ -2356,6 +2413,47 @@ export function RuntimeCanvasShell() {
       if (!node) return null;
       const items: ContextMenuItem[] = [
         ...failureMenu(node),
+        ...[false, ...(multiSelectedIds.length ? [true] : [])].map((selected) => ({
+          kind: 'item' as const,
+          id: 'save-sub-plan-' + selected,
+          label: selected ? '选区另存为子规划' : '整张画布另存为子规划',
+          onSelect: () => saveTemplate(selected ? multiSelectedIds : []),
+        })),
+        ...(node.relay && node.status === 'pending'
+          ? [
+              {
+                kind: 'item' as const,
+                id: 'relay-next',
+                label: '配置下一棒接力',
+                onSelect: () => {
+                  const next = activePlan.nodes.find((n) => n.relay?.source === node.id);
+                  setRelayEdit({
+                    source: node,
+                    settings: next?.relay?.settings ?? { prompt: '' },
+                    existing: !!next,
+                  });
+                },
+              },
+            ]
+          : []),
+        ...(['run', 'work', 'join', 'planner'].includes(node.kind) && node.status !== 'completed'
+          ? [
+              {
+                kind: 'item' as const,
+                id: 'relay-edit',
+                label: node.relay ? '编辑接力' : '配置接力',
+                onSelect: () => {
+                  const source = activePlan.nodes.find((n) => n.id === node.relay?.source) ?? node;
+                  const relay = activePlan.nodes.find((n) => n.relay?.source === source.id);
+                  setRelayEdit({
+                    source,
+                    settings: relay?.relay?.settings ?? { prompt: '' },
+                    existing: !!relay,
+                  });
+                },
+              },
+            ]
+          : []),
         ...redraftMenu(node),
         ...(activePlan.nodes.filter((n) => n.kind !== 'root' && multiSelectedIds.includes(n.id)).length >= 2
           ? [
@@ -2381,8 +2479,15 @@ export function RuntimeCanvasShell() {
         },
       ];
 
-      if (['planner', 'root', 'run', 'work', 'branch_fork'].includes(node.kind))
-        items.push(materialMenu(setMaterialAction, { node }));
+      const count = deliveryGroups(node).reduce((total, group) => total + group.items.length, 0);
+      if (count || ['planner', 'root', 'run', 'work', 'branch_fork'].includes(node.kind))
+        items.push(
+          materialMenu(
+            setMaterialAction,
+            { node },
+            count ? { count, open: () => setFilesNode(node) } : undefined,
+          ),
+        );
       if (node.kind === 'planner' && node.status !== 'failed') {
         items.push({
           kind: 'item',
@@ -2711,6 +2816,98 @@ export function RuntimeCanvasShell() {
         });
       }}
     >
+      {relayEdit && (
+        <div className="modal-backdrop">
+          <div
+            role="dialog"
+            aria-label="接力"
+            className="modal-dialog col"
+            style={{ width: 'min(460px,94vw)', padding: 20, gap: 14 }}
+          >
+            <strong>⚡ 接力 · {relayEdit.source.title}</strong>
+            {canvasOpError && <span role="alert">{canvasOpError.message}</span>}
+            <RelayFields
+              value={relayEdit.settings}
+              assets={canvasConfig?.assets ?? []}
+              onChange={(settings) => setRelayEdit({ ...relayEdit, settings })}
+            />
+            <span className="muted">接力完成后继续原下游。已有指令只用于本轮规划。</span>
+            <div className="row" style={{ gap: 8 }}>
+              {relayEdit.existing && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      window.confirm(
+                        '关闭接力并恢复原下游连线？\n' +
+                          activePlan.edges
+                            .filter(
+                              (e) =>
+                                activePlan.nodes.find((n) => n.id === e.from)?.relay?.source ===
+                                relayEdit.source.id,
+                            )
+                            .map(
+                              (e) =>
+                                relayEdit.source.title +
+                                ' → ' +
+                                (activePlan.nodes.find((n) => n.id === e.to)?.title ?? e.to),
+                            )
+                            .join('\n'),
+                      ) &&
+                      (await runPlanCommand({
+                        type: 'plan.branch_patch',
+                        planId: activePlan.id,
+                        planNodeId: relayEdit.source.id,
+                        relay: null,
+                      }))
+                    )
+                      setRelayEdit(null);
+                  }}
+                >
+                  关闭接力
+                </button>
+              )}
+              <button type="button" onClick={() => setRelayEdit(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary"
+                disabled={!relayEdit.settings.prompt.trim()}
+                onClick={async () => {
+                  if (
+                    await runPlanCommand({
+                      type: 'plan.branch_patch',
+                      planId: activePlan.id,
+                      planNodeId: relayEdit.source.id,
+                      relay: relayEdit.settings,
+                    })
+                  )
+                    setRelayEdit(null);
+                }}
+              >
+                保存接力
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {filesNode && (
+        <DeliveryDialog
+          node={filesNode}
+          onClose={() => setFilesNode(null)}
+          onSave={(drafts, derive) => {
+            const materials = canvasActionsRef.current?.addExtractedMaterials?.(drafts, filesNode.id);
+            if (!materials?.length) throw Error('画布尚未就绪');
+            setFilesNode(null);
+            if (derive)
+              openQuickCreateMultiselect([], materials, {
+                x: window.innerWidth * 0.5,
+                y: window.innerHeight * 0.4,
+              });
+          }}
+        />
+      )}
       {materialAction && (
         <MaterialDialog
           key={activePlan.id}
@@ -2809,6 +3006,20 @@ export function RuntimeCanvasShell() {
           >
             规划图
           </button>
+          {!document.documentElement.dataset['snapshot'] && (
+            <>
+              {planMeta?.importedMode !== 'feedback' && (
+                <button type="button" className="pill" onClick={() => openTransfer(activePlan.id)}>
+                  导出规划
+                </button>
+              )}
+              {planMeta?.importedMode && (
+                <button type="button" className="pill" onClick={() => openTransfer(activePlan.id, true)}>
+                  {planMeta.importedMode === 'feedback' ? '冻结现场 · 回放' : '分享记录'}
+                </button>
+              )}
+            </>
+          )}
           <InlineTitleEditor
             title={activePlan.brief.title}
             onSave={(nextTitle) => updatePlanMeta({ title: nextTitle })}
@@ -3027,6 +3238,7 @@ export function RuntimeCanvasShell() {
                 onOpenFlowModal={handleOpenFlowModal}
                 onAbortWorkMerge={handleAbortWorkMerge}
                 onOpenWorkBranchDiff={handleOpenWorkBranchDiff}
+                onSaveGroup={saveTemplate}
                 onClearMultiSelection={() => setMultiSelectedIds([])}
                 onConfirmDraftNode={async (nodeId) => {
                   await confirmDrafts([nodeId]);
@@ -3103,18 +3315,13 @@ export function RuntimeCanvasShell() {
                 contextItems={[
                   ...(quickCreate.selectedMaterials ?? []).map((m) => ({
                     id: m.id,
-                    kindLabel:
-                      m.source.kind === 'turn'
-                        ? '轮次结论'
-                        : m.source.kind === 'artifact'
-                          ? '产物文件'
-                          : '代码改动',
+                    kindLabel: getMaterialKindLabel(m.source.kind),
                     title: m.title,
                     detail: `#${m.source.snapshotHash.slice(0, 7)}`,
                   })),
                   ...(quickCreate.selectedNodes ?? []).map((n) => ({
                     id: n.id,
-                    kindLabel: n.kind === 'work' ? '轻度流' : n.kind === 'run' ? '对话节点' : '节点',
+                    kindLabel: n.kind === 'work' ? '子规划' : n.kind === 'run' ? '对话节点' : '节点',
                     title: n.title,
                   })),
                 ]}
@@ -3215,7 +3422,12 @@ export function RuntimeCanvasShell() {
                     branch_fork: '拉出分支',
                     lock_node: '资源锁',
                     land: selectedPlanNode?.kind === 'land' ? '合入主线' : '合回分支',
-                    overview: '任务概览',
+                    overview:
+                      selectedPlanNode?.kind === 'planner'
+                        ? selectedPlanNode.relay
+                          ? '接力详情'
+                          : '规划详情'
+                        : '任务概览',
                   }[planModal]
                 }
                 actions={
@@ -3329,7 +3541,37 @@ export function RuntimeCanvasShell() {
                       </button>
                     )}
 
-                  {planModal === 'overview' && selectedPlanNode && (
+                  {planModal === 'overview' && selectedPlanNode?.kind === 'planner' && (
+                    <PlannerDetails
+                      onRetry={(prompt) => retry(selectedPlanNode, prompt)}
+                      node={selectedPlanNode}
+                      assets={canvasConfig?.assets ?? []}
+                      upstream={canvas.full.nodes.filter(
+                        (n) =>
+                          n.kind !== 'root' &&
+                          (n.id === selectedPlanNode.relay?.source ||
+                            activePlan.edges.some((e) => e.to === selectedPlanNode.id && e.from === n.id)),
+                      )}
+                      childrenNodes={canvas.full.nodes.filter(
+                        (n) =>
+                          n.relayOwner === selectedPlanNode.id ||
+                          n.plannerDraftOrigin?.anchorNodeId === selectedPlanNode.id,
+                      )}
+                      onChat={() => handleOpenNodeChat(selectedPlanNode.id)}
+                      onSave={async (settings) => {
+                        if (
+                          await runPlanCommand({
+                            type: 'plan.branch_patch',
+                            planId: activePlan.id,
+                            planNodeId: selectedPlanNode.relay?.source ?? selectedPlanNode.id,
+                            ...(selectedPlanNode.relay ? { relay: settings } : { goal: settings.prompt }),
+                          })
+                        )
+                          setPlanModal(null);
+                      }}
+                    />
+                  )}
+                  {planModal === 'overview' && selectedPlanNode && selectedPlanNode.kind !== 'planner' && (
                     <>
                       <h3>{selectedPlanNode.title}</h3>
                       <p>{selectedPlanNode.goal}</p>
@@ -3669,7 +3911,7 @@ export function RuntimeCanvasShell() {
                                   {selectedPlanNode.kind === 'work' && (
                                     <>
                                       <div className="ns-seg-bar">
-                                        {['单步执行', '轻度流程'].map((text, i) => (
+                                        {['单步执行', '子规划程'].map((text, i) => (
                                           <button
                                             key={text}
                                             className={`ns-seg-btn ${Boolean(i) === Boolean(draftFlowId) ? 'active' : ''}`}
@@ -3741,7 +3983,7 @@ export function RuntimeCanvasShell() {
                                             draftFlowId === '@local' && (
                                               <div className="col" style={{ gap: 6 }}>
                                                 <strong>
-                                                  临时轻度流 · {selectedPlanNode.inlineFlow.name} ·{' '}
+                                                  临时子规划 · {selectedPlanNode.inlineFlow.name} ·{' '}
                                                   {
                                                     selectedPlanNode.inlineFlow.nodes.filter(
                                                       (n) => n.kind === 'task',

@@ -227,7 +227,7 @@ export function buildDerivedNodeContextPrompt(input: DerivedContextInput): strin
     for (const n of input.selectedNodes) {
       if (n.kind === 'work') {
         const ws = n.workId ? input.workStatesById?.[n.workId] : undefined;
-        const lines: string[] = [`- 【轻度流 · ${n.title}】（状态：${n.status}）`];
+        const lines: string[] = [`- 【子规划 · ${n.title}】（状态：${n.status}）`];
         if (n.stepProgress) lines.push(`  进度：${n.stepProgress}`);
         if (ws) {
           const stepSummaries: string[] = [];

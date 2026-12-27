@@ -250,7 +250,7 @@ export function App() {
     {
       id: 'agents',
       label: '智能体',
-      tooltip: '智能体、轻度流定义、资产库与助理配置',
+      tooltip: '智能体、子规划定义、资产库与助理配置',
     },
     { id: 'assets', label: '资产', tooltip: '资产库与覆盖关系' },
     { id: 'engines', label: '引擎与用量', tooltip: 'CLI 引擎、Token 用量与订阅额度' },

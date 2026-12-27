@@ -20,5 +20,5 @@ description: 独立版 NaN-Studio 的中文 UI 文案、极简克制工具风、
 1. 用 `pnpm ux:browser start --sandbox --session <唯一名>` 启动当前工作树。后续命令沿用同一会话，用 `snapshot` 定位，`viewport` 切换尺寸，在「设置 → 外观」切换主题，`screenshot` 留证，`console` 和 `network` 查错。成功或失败都执行 `pnpm ux:browser stop --session <唯一名>`。
 2. 仅在已确认共享 dev 归属与待测版本一致时，用 `pnpm ux:shot --name <功能名> --viewport mobile,square,wide --scheme dark,light` 批量补拍。逐张看图并记录视口、主题、溢出和报错，未覆盖项写明原因。
 3. 按改动核验「新建任务」、侧栏按状态或工作区分组、窄屏任务列表和键盘聚焦。组名数字表示任务数，行内数字表示待处理事项数。
-4. 画布检查单击规划任务卡、双击轻度流或对话卡、卡内阶段展开和编辑框快捷键隔离。「工程状态」应能跳到绑定工作区。按 `docs/web.md` 核对入口与用语，统一称「规划」。
+4. 画布检查单击规划任务卡、双击子规划或对话卡、卡内阶段展开和编辑框快捷键隔离。「工程状态」应能跳到绑定工作区。按 `docs/web.md` 核对入口与用语，统一称「规划」。
 5. 「引擎与用量」分开呈现 Token 用量和订阅额度。切回用量保留筛选，AGY 与 Codex 独立显示查询结果，缺失与 0% 分开，低于 10% 突出显示。

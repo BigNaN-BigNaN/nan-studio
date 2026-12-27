@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { compile, type WorkInput, workDecider } from '@nan-studio/core';
-import { asWorkId, type FlowDocument, type IdKind, type IdOf } from '@nan-studio/protocol';
+import { asAgentRef, asWorkId, type FlowDocument, type IdKind, type IdOf } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 
 const document: FlowDocument = JSON.parse(
@@ -300,4 +300,19 @@ describe('[WORK-B07] feature workflow', () => {
       }).slice(4),
     ).toEqual(['code_recheck', 'code_recheck_2', 'code_recheck_3', 'manual']);
   });
+});
+
+it('[WORK-B09] compiles daily development with a single developer and a mandatory check', () => {
+  const fast: FlowDocument = JSON.parse(
+    readFileSync(new URL('../../../../.ns/flows/ns-dev-fast.json', import.meta.url), 'utf8'),
+  );
+  const compiled = compile({ kind: 'document', document: fast }, 'blueprint', {
+    configGeneration: 1,
+    agents: { 'ns-dev': { id: asAgentRef('ns-dev'), status: 'valid', engine: 'codex' } },
+    workspaces: {},
+  });
+  expect(compiled.ok).toBe(true);
+  expect(fast.nodes.map((n) => n.kind)).toEqual(['start', 'task', 'task', 'end']);
+  expect(fast.nodes[2]?.executor).toMatchObject({ kind: 'sys_op', args: { command: 'pnpm check' } });
+  expect(fast.edges.map((e) => e.to)).toEqual(['implement', 'gate_check', 'end']);
 });

@@ -145,7 +145,7 @@ describe('canvasQuickCreateModel', () => {
     const workNode: PlanNode = {
       id: asPlanNodeId('n_work'),
       kind: 'work',
-      title: '旧版轻度流',
+      title: '旧版子规划',
       draft: false,
       status: 'completed',
       folded: true,

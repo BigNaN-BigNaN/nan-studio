@@ -1,5 +1,5 @@
 import type { AssetKindKey, ConfigLayer, ResolvedAssetItem } from '@nan-studio/protocol';
-import { asWorkspaceId, getWorkspaceDisplayName, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
+import { asWorkspaceId, getWorkspaceDisplayName } from '@nan-studio/protocol';
 import { useMemo, useRef, useState } from 'react';
 import { AgentEditModal } from '../components/assets/AgentEditModal.js';
 import { AgentWorkbench } from '../components/assets/AgentWorkbench.js';
@@ -149,7 +149,7 @@ export function AgentCenterView() {
               setOtherQuery('');
             }}
           >
-            轻度流 <span className="nan-seg-count">{mergedFlows.length}</span>
+            子规划 <span className="nan-seg-count">{mergedFlows.length}</span>
           </button>
           <button
             type="button"
@@ -277,7 +277,7 @@ export function AgentCenterView() {
           <div
             className="nan-seg"
             role="tablist"
-            aria-label="轻度流作用域"
+            aria-label="子规划作用域"
             style={{ alignSelf: 'flex-start' }}
           >
             {(
@@ -483,14 +483,7 @@ export function AgentCenterView() {
       )}
 
       {/* TAB 4: ASSISTANT SETTINGS */}
-      {mainTab === 'assistant' && (
-        <AssistantSettingsView
-          onOpenStudioGuide={() => {
-            setExternalSelectAgentId(STUDIO_GUIDE_AGENT_ID);
-            setMainTab('agents');
-          }}
-        />
-      )}
+      {mainTab === 'assistant' && <AssistantSettingsView />}
 
       {/* Modals */}
       {config && (

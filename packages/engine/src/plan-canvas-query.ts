@@ -50,6 +50,22 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
   return {
     id: node.id,
     title: node.title,
+    ...(node.relay ? { relay: node.relay } : {}),
+    ...(node.kind === 'planner' && (node.relay || node.subPlan) && node.deliverySummary
+      ? { deliverySummary: node.deliverySummary.slice(-500) }
+      : {}),
+    ...(node.relayOwner ? { relayOwner: node.relayOwner } : {}),
+    ...(node.artifactRefs?.length ? { artifactRefs: node.artifactRefs } : {}),
+    ...(node.previousDeliveries?.length || node.failedAttempts?.some((a) => a.artifactRefs?.length)
+      ? {
+          previousDeliveries: [
+            ...(node.previousDeliveries ?? []),
+            ...(node.failedAttempts ?? []).flatMap((a, i) =>
+              a.artifactRefs?.length ? [{ round: i + 1, files: a.artifactRefs }] : [],
+            ),
+          ],
+        }
+      : {}),
     kind: node.kind,
     status: node.status,
     draft: node.draft,

@@ -182,6 +182,11 @@ export interface Timer {
 }
 
 export interface BlobStore {
+  deliveryDirectory?(key: string): string;
+  collectDelivery?(
+    key: string,
+    onError?: () => void,
+  ): readonly import('@nan-studio/protocol').ArtifactTransferRef[];
   localTextPath?(sha256: string): string;
   put(data: Uint8Array, mime: string): Promise<BlobRef>;
   get(sha256: string): Promise<Uint8Array | null>;
@@ -523,6 +528,7 @@ export interface ExternalLockLeaseStore {
 }
 
 export interface StudioEnginePorts {
+  readonly relayPrompt?: (id: string, ws?: WorkspaceId) => string | undefined;
   readonly externalLockLeases?: ExternalLockLeaseStore;
   readonly eventStore: EventStore;
   readonly streamStore: StreamStore;

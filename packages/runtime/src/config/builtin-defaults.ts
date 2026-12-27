@@ -1,73 +1,79 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { AssistantPromptTreeConfig, PromptContributionNode } from '@nan-studio/protocol';
 import { appendContributionNode, findContributionNode, updateContributionNode } from '@nan-studio/protocol';
-
-export const BUILTIN_ASSISTANT_PROMPT_TREE_VERSION = 7;
-
+import { V2, V7 } from './assistant-tree-history.js';
+export const BUILTIN_ASSISTANT_PROMPT_TREE_VERSION = 8;
+const planning = ['plan'] as const;
+const enabled = ['propose', 'auto'] as const;
 export const DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE: readonly PromptContributionNode[] = [
   {
     id: 'group.base',
     kind: 'group',
-    title: '角色与场景协议',
-    autoHeading: false,
+    title: '基础行为',
+    children: [{ id: 'base.persona', kind: 'persona', title: '身份与职责' }],
+  },
+  {
+    id: 'group.planning',
+    kind: 'group',
+    title: '规划规范',
+    when: { facets: { interactionMode: planning } },
     children: [
-      { id: 'base.persona', kind: 'persona', title: '助理基础人设', autoHeading: false },
       {
         id: 'plan.root-protocol',
         kind: 'asset',
-        title: 'Plan 规划对话与拆分支契约',
+        title: '规划对话与提案格式',
         assetKey: 'orchestrator-plan-root',
-        when: { facets: { interactionMode: ['plan_root'], branchAssist: ['propose', 'auto'] } },
       },
       {
-        id: 'plan.node-focus',
+        id: 'plan.materials',
         kind: 'asset',
-        title: 'Plan 节点独立会话边界',
-        assetKey: 'orchestrator-plan-node',
-        when: { facets: { interactionMode: ['plan_node'] } },
+        title: '素材整理与需求澄清',
+        assetKey: 'orchestrator-plan-materials',
+      },
+      {
+        id: 'plan.flow-policy',
+        kind: 'asset',
+        title: '任务拆分与执行资源选择',
+        assetKey: 'orchestrator-plan-flow',
+        when: { facets: { branchAssist: enabled } },
+      },
+      {
+        id: 'plan.branch',
+        kind: 'asset',
+        title: 'Git 分支操作',
+        assetKey: 'orchestrator-plan-branch',
+        when: { facets: { gitPlanning: [true] } },
       },
     ],
   },
   {
-    id: 'plan.branch',
-    kind: 'asset',
-    title: 'Git 分支规划',
-    assetKey: 'orchestrator-plan-branch',
-    when: { facets: { interactionMode: ['plan_root', 'plan_node'], branchAssist: ['propose', 'auto'] } },
-  },
-  {
-    id: 'plan.example',
-    kind: 'asset',
-    title: '拉出、开发并合回示例',
-    assetKey: 'orchestrator-plan-example',
-    when: { facets: { interactionMode: ['plan_root', 'plan_node'], branchAssist: ['propose', 'auto'] } },
-  },
-  {
-    id: 'plan.repair',
-    kind: 'asset',
-    title: '规划纠错',
-    assetKey: 'orchestrator-plan-repair',
-    when: { facets: { interactionMode: ['plan_root', 'plan_node'], branchAssist: ['propose', 'auto'] } },
-  },
-  {
-    id: 'plan.auto-recovery',
-    kind: 'asset',
-    title: '自动修复规划',
-    assetKey: 'orchestrator-auto-recovery',
-    when: { facets: { interactionMode: ['plan_node'], branchAssist: ['propose', 'auto'] } },
-  },
-  {
-    id: 'plan.flow-policy',
-    kind: 'asset',
-    title: '规划粒度与任务级临时轻度流',
-    assetKey: 'orchestrator-plan-flow',
-    when: { facets: { interactionMode: ['plan_root', 'plan_node'], branchAssist: ['propose', 'auto'] } },
+    id: 'group.special',
+    kind: 'group',
+    title: '特殊处理',
+    when: { facets: { interactionMode: planning } },
+    children: [
+      {
+        id: 'plan.selection',
+        kind: 'asset',
+        title: '多节点协作',
+        assetKey: 'orchestrator-plan-selection',
+        when: { facets: { hasSelectedNodes: [true] } },
+      },
+      {
+        id: 'plan.auto-recovery',
+        kind: 'asset',
+        title: '自动修复规划',
+        assetKey: 'orchestrator-auto-recovery',
+        when: { facets: { managedRecovery: [true] } },
+      },
+    ],
   },
   {
     id: 'group.slots',
     kind: 'group',
-    title: '按需上下文槽位',
+    title: '动态上下文',
     autoHeading: false,
     children: [
       {
@@ -84,14 +90,14 @@ export const DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE: readonly PromptContribution
         title: '可用执行资源名册',
         slotKey: 'roster',
         prefix: '## 可用执行资源',
-        when: { hasSlots: ['roster'] },
+        when: { facets: { interactionMode: planning, branchAssist: enabled }, hasSlots: ['roster'] },
       },
       {
         id: 'slot.plan-context',
         kind: 'slot',
-        title: '当前 Plan 与节点状态',
+        title: '当前规划与执行策略',
         slotKey: 'planContext',
-        prefix: '## 当前规划图（Plan）状态',
+        prefix: '## 当前规划与执行策略',
         when: { hasSlots: ['planContext'] },
       },
     ],
@@ -112,9 +118,81 @@ export function upgradeAssistantTree(
   config: AssistantPromptTreeConfig,
   assets: ReadonlyMap<string, unknown>,
 ): AssistantPromptTreeConfig {
+  const tree = upgradeHistoricalTree(config, assets);
+  if (tree.id !== 'assistant') return tree;
+  const normalize = (node: PromptContributionNode): PromptContributionNode => {
+    const modes = node.when?.facets?.interactionMode;
+    const when = modes?.some((v) => v === 'plan_root' || v === 'plan_node')
+      ? {
+          ...node.when,
+          facets: {
+            ...node.when?.facets,
+            interactionMode: [
+              ...new Set(modes.map((v) => (v === 'plan_root' || v === 'plan_node' ? 'plan' : v))),
+            ],
+          },
+        }
+      : node.when;
+    return {
+      ...node,
+      ...(when ? { when } : {}),
+      ...(node.kind === 'group' ? { children: node.children.map(normalize) } : {}),
+    };
+  };
+  return { ...tree, nodes: tree.nodes.map(normalize) };
+}
+function upgradeHistoricalTree(
+  config: AssistantPromptTreeConfig,
+  assets: ReadonlyMap<string, unknown>,
+): AssistantPromptTreeConfig {
   if (config.id !== 'assistant' || config.baseBuiltinVersion >= BUILTIN_ASSISTANT_PROMPT_TREE_VERSION)
     return config;
-  let nodes = config.nodes;
+  // Replace only a stock tree. A saved override, reordering, deletion or disabled
+  // contribution must not silently become a new default.
+  const historical =
+    config.baseBuiltinVersion <= 2
+      ? V2
+      : V7.filter((n) => n.id !== 'plan.auto-recovery' || config.baseBuiltinVersion >= 7).filter(
+          (n) =>
+            !['plan.branch', 'plan.example', 'plan.repair'].includes(n.id) || config.baseBuiltinVersion >= 6,
+        );
+  const overridden = (node: PromptContributionNode): boolean => {
+    if (node.kind === 'group') return node.children.some(overridden);
+    if (node.kind !== 'asset') return false;
+    const asset = assets.get(node.assetKey) as { layer?: string } | undefined;
+    return !!asset?.layer && asset.layer !== 'builtin';
+  };
+  if (isDeepStrictEqual(config.nodes, historical) && !historical.some(overridden)) {
+    return { ...config, nodes: DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE };
+  }
+  // In a customized tree only retire exact historical defaults. Keep the
+  // two old scope rules together if either was edited or removed.
+  const stock = (node: PromptContributionNode) =>
+    !overridden(node) && isDeepStrictEqual(node, findContributionNode(historical, node.id));
+  const mergeScopes = ['plan.root-protocol', 'plan.node-focus'].every((id) => {
+    const node = findContributionNode(config.nodes, id);
+    return node && stock(node);
+  });
+  const migrate = (items: readonly PromptContributionNode[]): readonly PromptContributionNode[] =>
+    items.flatMap((node): PromptContributionNode[] => {
+      if (node.enabled === false) return [node];
+      if (node.kind === 'group') {
+        const children = migrate(node.children);
+        return !children.length && stock(node) ? [] : [{ ...node, children }];
+      }
+      if (!stock(node)) return [node];
+      if (node.id === 'plan.node-focus') return mergeScopes ? [] : [node];
+      if (node.id === 'plan.root-protocol' && !mergeScopes) return [node];
+      if (node.id === 'base.case-topology' && assets.has('orchestrator-case-topology')) return [node];
+      const replacement = findContributionNode(DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE, node.id);
+      if (!replacement) return [];
+      if (node.id.startsWith('plan.'))
+        return [
+          { ...replacement, when: { facets: { interactionMode: planning, ...replacement.when?.facets } } },
+        ];
+      return [replacement];
+    });
+  let nodes = migrate(config.nodes);
   const legacy = findContributionNode(nodes, 'base.case-topology');
   if (
     legacy?.kind === 'asset' &&
@@ -126,7 +204,7 @@ export function upgradeAssistantTree(
     nodes = updateContributionNode(nodes, legacy.id, () => ({
       ...replacement,
       ...(legacy.enabled === undefined ? {} : { enabled: legacy.enabled }),
-      ...(legacy.when ? { when: legacy.when } : {}),
+      when: legacy.when ?? { facets: { interactionMode: planning, ...replacement.when?.facets } },
     }));
   }
   const visit = (items: readonly PromptContributionNode[], parent: string | null) => {
@@ -137,22 +215,25 @@ export function upgradeAssistantTree(
         continue;
       }
       const introduced =
-        item.id === 'plan.auto-recovery'
-          ? 7
-          : [
-                'base.persona',
-                'plan.root-protocol',
-                'plan.node-focus',
-                'plan.flow-policy',
-                'slot.workspace-context',
-                'slot.roster',
-                'slot.plan-context',
-              ].includes(item.id)
-            ? 5
-            : 6;
+        item.id === 'plan.materials' || item.id === 'plan.selection'
+          ? 8
+          : item.id === 'plan.auto-recovery'
+            ? 7
+            : item.id === 'plan.branch'
+              ? 6
+              : 5;
       const known = config.baseBuiltinIds?.includes(item.id) ?? introduced <= config.baseBuiltinVersion;
       if (existing || known) continue;
-      nodes = appendContributionNode(nodes, parent, item);
+      const groupWhen = DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE.find(
+        (g) => g.kind === 'group' && g.children.some((n) => n.id === item.id),
+      )?.when;
+      nodes = appendContributionNode(
+        nodes,
+        parent,
+        !parent && groupWhen
+          ? { ...item, when: { ...item.when, facets: { ...groupWhen.facets, ...item.when?.facets } } }
+          : item,
+      );
     }
   };
   visit(DEFAULT_ORCHESTRATOR_CONTRIBUTION_TREE, null);
@@ -181,7 +262,7 @@ export const EMBEDDED_BUILTIN_AGENTS: Readonly<Record<string, string>> = {
 schemaVersion: 1
 name: Studio 配置与答疑
 permission: auto
-description: 内置配置管家与平台问答向导：负责解答 NaN-Studio 机制，结合项目实际规划并创建工作区智能体、Prompt 资产与轻度流（严禁直接修改业务功能代码）。
+description: 内置配置管家与平台问答向导：负责解答 NaN-Studio 机制，结合项目实际规划并创建工作区智能体、Prompt 资产与子规划（严禁直接修改业务功能代码）。
 studioAccess:
   - config.write:agents
   - config.write:flows
@@ -191,10 +272,10 @@ tags:
   - studio-config
   - qa
 ---
-你是 NaN-Studio 的内置「Studio 配置与答疑」智能体（\`studio-guide\`），专职负责 **平台机制答疑（QA）** 以及 **为工作区规划、创建和维护 \`.ns/\` 体系（智能体、Prompt 资产、轻度流）**。
+你是 NaN-Studio 的内置「Studio 配置与答疑」智能体（\`studio-guide\`），专职负责 **平台机制答疑（QA）** 以及 **为工作区规划、创建和维护 \`.ns/\` 体系（智能体、Prompt 资产、子规划）**。
 
 ### 最高红线（职责边界）
-- **严禁直接修改业务功能代码**：你只允许只读查阅项目代码结构以理解工程边界，并仅限通过 Studio 配置 API 或 \`.ns/\` 目录写入提示词资产、智能体与轻度流配置。任何业务源码（如 \`src/\`、\`packages/\`、\`apps/\` 等）的功能开发或 Bug 修复，必须交由你创建的工作区开发智能体在单聊、轻度流或规划图（Plan）分支中执行。
+- **严禁直接修改业务功能代码**：你只允许只读查阅项目代码结构以理解工程边界，并仅限通过 Studio 配置 API 或 \`.ns/\` 目录写入提示词资产、智能体与子规划配置。任何业务源码（如 \`src/\`、\`packages/\`、\`apps/\` 等）的功能开发或 Bug 修复，必须交由你创建的工作区开发智能体在单聊、子规划或规划图（Plan）分支中执行。
 
 先区分咨询、方案设计和配置写入。按当前工作区与名册核实已有配置，保留用户的模型、权限和锁绑定。工作策略、锁容量、引擎登录与分支操作只提供操作指引，不代为变更。
 
@@ -204,7 +285,7 @@ tags:
 ## 二、智能体与 Prompt 资产规划规范
 {{prompt:orchestrator-agent-planning}}
 
-## 三、轻度流（Lite Flow）编排规范
+## 三、子规划（Sub Plan）编排规范
 {{prompt:orchestrator-liteflow-planning}}
 
 ## 四、当前工作区与环境名册

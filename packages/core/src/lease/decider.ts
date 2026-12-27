@@ -203,7 +203,7 @@ export const leaseDecider: Decider<
             return err(
               makeError(
                 'TARGET_BRANCH_LOCKED',
-                `目标分支已锁定为父规划图分支 "${lockedTo}"，子轻度流禁止修改目标分支`,
+                `目标分支已锁定为父规划图分支 "${lockedTo}"，子子规划禁止修改目标分支`,
               ),
             );
           }

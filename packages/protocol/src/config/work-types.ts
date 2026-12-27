@@ -4,7 +4,7 @@ import type { AssistMode, ConfigDiagnostic, ConfigLayer } from './types.js';
 
 export type LockPolicy = 'none' | 'advisory' | 'strict';
 export type GatePolicy = 'required' | 'optional' | 'none';
-export type AssistantInteractionMode = 'chat' | 'plan_root' | 'plan_node';
+export type AssistantInteractionMode = 'chat' | 'plan';
 
 export type FacetValue = string | boolean | number | null;
 
@@ -55,6 +55,8 @@ export function isRecoveryPolicy(value: unknown): value is RecoveryPolicy {
   );
 }
 export interface WorkExecutionSettings {
+  readonly maxConcurrentWorks?: number;
+  readonly maxRelayRounds?: number;
   readonly recovery?: RecoveryPolicy;
   readonly isolation: CanvasIsolation;
   readonly lockPolicy: LockPolicy;
@@ -239,8 +241,8 @@ export const ASSISTANT_SLOT_META: readonly {
   {
     key: 'roster',
     label: '环境名册',
-    description: '当前环境已有智能体、Prompt 资产、轻度流与可用引擎/模型假名清单',
-    defaultPrefix: '## 当前环境名册（智能体 / 提示词资产 / 轻度流 / 引擎）',
+    description: '当前环境已有智能体、Prompt 资产、子规划与可用引擎/模型假名清单',
+    defaultPrefix: '## 当前环境名册（智能体 / 提示词资产 / 子规划 / 引擎）',
   },
   {
     key: 'anchorNode',

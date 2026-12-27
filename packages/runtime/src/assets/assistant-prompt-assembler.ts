@@ -25,12 +25,14 @@ import type {
   WorkTypeConfig,
 } from '@nan-studio/protocol';
 import {
+  ASSISTANT_SLOT_META,
   DEFAULT_WORK_EXECUTION_SETTINGS,
   expandDynamicPromptRefs,
   extractPromptPlaceholders,
   findDynamicPromptRefs,
   STUDIO_GUIDE_AGENT_ID,
   serializeDynamicPromptRef,
+  tokenizeAgentPrompt,
   validateContributionTree,
 } from '@nan-studio/protocol';
 import {
@@ -63,6 +65,8 @@ export interface BuildFacetSnapshotInput {
   readonly leaseMounted?: boolean;
   readonly engineId?: EngineId;
   readonly brief?: PlanBrief;
+  readonly worktree?: boolean;
+  readonly managedRecovery?: boolean;
   readonly hasTimeline?: boolean;
   readonly hasDraftNodes?: boolean;
   readonly hasWaitNodes?: boolean;
@@ -160,7 +164,7 @@ function buildCompactPlanRoster(configSnapshot: ConfigSnapshot): string {
   if (workerAgents.length > 0) {
     const items = workerAgents.map((a) => {
       const cfg = a.config!;
-      const desc = cfg.description ? `：${cfg.description}` : '';
+      const desc = cfg.description ? `：${cfg.description.slice(0, 64)}` : '';
       return `\`${cfg.id}\` (${cfg.name}${desc})`;
     });
     compactRosterLines.push(`- 可派活智能体（Agents）：${items.join(' | ')}`);
@@ -175,13 +179,8 @@ function buildCompactPlanRoster(configSnapshot: ConfigSnapshot): string {
       if (f.rawJson) {
         try {
           const parsed = JSON.parse(f.rawJson) as import('@nan-studio/protocol').FlowDocument;
-          if (parsed.nodes?.length && parsed.edges) {
-            const steps = parsed.nodes.map(
-              (n) => `${n.id}(${n.name}${n.executor?.kind === 'agent' ? ` · ${n.executor.agentRef}` : ''})`,
-            );
-            return `${f.id} (${parsed.name})：${steps.join('、')}；${parsed.edges.map((e) => `${e.from}→${e.to}`).join('、')}`;
-          }
-          if (typeof parsed.name === 'string' && parsed.name.trim()) name = parsed.name.trim();
+          name = parsed.name?.trim() || f.id;
+          if (parsed.description?.trim()) name += '：' + parsed.description.trim().slice(0, 80);
         } catch {
           // ignore
         }
@@ -211,19 +210,7 @@ export function buildAssistantRuntimeSlots(
   const effectiveRootPath = opts?.cwd ?? targetWs?.rootPath;
 
   const isolationLine = targetWs ? `\n- 工作区隔离：${targetWs.isolation}` : '';
-  if (mode === 'plan_node') {
-    const dirLine = effectiveRootPath
-      ? `- 工作目录：\`${effectiveRootPath}\``
-      : '- 当前作用域：全局（未指定工作目录）';
-    const roster = opts?.branchAssist === 'off' ? '' : buildCompactPlanRoster(configSnapshot);
-    return {
-      workspaceContext: dirLine + isolationLine,
-      roster,
-      ...(effectiveRootPath ? { workspacePath: effectiveRootPath } : {}),
-    };
-  }
-
-  if (mode === 'plan_root') {
+  if (mode === 'plan') {
     const wsBaseLine = targetWs
       ? `- 目标工作区：**${targetWs.title}**（id: \`${targetWs.id}\`，根目录：\`${effectiveRootPath ?? targetWs.rootPath}\`）`
       : '- 当前作用域：全局（未指定单个工作区）';
@@ -313,7 +300,7 @@ export function buildAssistantRuntimeSlots(
   }
 
   if (configSnapshot.flows.length === 0) {
-    rosterSections.push('### 已有轻度流（Flows）\n（暂无已配置流程。）');
+    rosterSections.push('### 已有子规划（Flows）\n（暂无已配置流程。）');
   } else {
     const flowLines = configSnapshot.flows.map((f) => {
       let name = f.id;
@@ -332,7 +319,7 @@ export function buildAssistantRuntimeSlots(
       return `- \`${f.id}\` | **${name}** | ${f.profile ?? 'lite'} | [${f.layer}]${desc}`;
     });
     rosterSections.push(
-      `### 已有轻度流（Flows，共 ${configSnapshot.flows.length} 个）\n${flowLines.join('\n')}`,
+      `### 已有子规划（Flows，共 ${configSnapshot.flows.length} 个）\n${flowLines.join('\n')}`,
     );
   }
 
@@ -371,9 +358,17 @@ function buildPlanExecutionPolicyLine(settings: WorkExecutionSettings): string {
       ? `${settings.lockPolicy} (协调锁: ${settings.requiredLocks.join(', ')})`
       : settings.lockPolicy;
   const parts = [`isolation=${isoDesc}`, `lock=${lockDesc}`, `gate=${settings.gatePolicy}`];
-  if (settings.branchAssist === 'off') {
-    parts.push('branchAssist=off（仅自然语言讨论，由人工手动管理画布节点）');
-  }
+  parts.push(
+    'branchAssist=' + settings.branchAssist,
+    'joinAssist=' + settings.joinAssist,
+    'topologyEditAssist=' + (settings.topologyEditAssist ?? 'off'),
+  );
+  if (settings.branchAssist === 'off') parts.push('禁止派发任务、拉分支和操作锁，仍可讨论、澄清和生成素材');
+  else
+    parts.push('任务用 propose_branch，锁用 propose_lock_acquire / propose_lock_release。禁止指派无效资源。');
+  if (settings.joinAssist === 'off') parts.push('禁止汇合与合回');
+  if (settings.topologyEditAssist === 'off' || !settings.topologyEditAssist) parts.push('禁止改删已有节点');
+  if (settings.branchAssist === 'propose') parts.push('先生成草稿，等待确认');
   if (settings.manualDrag) {
     parts.push('manualDrag=true');
   }
@@ -384,13 +379,16 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
   const base = input.workTypeDefaultSettings ?? DEFAULT_WORK_EXECUTION_SETTINGS;
   const settings = normalizeWorkExecutionSettings(base, input.settings);
   const workTypeId = input.workTypeId ?? 'code-feature';
-  const interactionMode: AssistantInteractionMode =
-    input.interactionMode ??
-    (input.anchorNode && input.anchorNode.kind !== 'root' ? 'plan_node' : 'plan_root');
-
+  const interactionMode = input.interactionMode ?? 'plan';
   const facets: Partial<Record<FacetKey, FacetValue>> = {
     ...(settings.extraFacets ?? {}),
     interactionMode,
+    gitPlanning:
+      !!input.worktree &&
+      (settings.branchAssist !== 'off' || settings.joinAssist !== 'off') &&
+      !input.managedRecovery,
+    hasSelectedNodes: !!input.selectedNodes?.length,
+    managedRecovery: input.managedRecovery ?? false,
     scope: input.scope.kind,
     workType: workTypeId,
     isolation: settings.isolation,
@@ -400,7 +398,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     gatePolicy: settings.gatePolicy,
     branchAssist: settings.branchAssist,
     joinAssist: settings.joinAssist,
-    topologyEditAssist: interactionMode === 'plan_node' ? 'off' : (settings.topologyEditAssist ?? 'off'),
+    topologyEditAssist: settings.topologyEditAssist ?? 'off',
     manualDrag: settings.manualDrag ?? false,
     autoConfirmDrafts: settings.autoConfirmDrafts,
     autoMergeToParentBranch: settings.autoMergeToParentBranch ?? true,
@@ -416,103 +414,10 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
     ...(input.extraSlots ?? {}),
   };
 
-  if (interactionMode === 'plan_node') {
-    const nodeLines: string[] = [];
-    if (input.brief && (input.brief.title.trim() || input.brief.goal.trim())) {
-      nodeLines.push(
-        `- 所属规划图：${input.brief.title.trim() || '未命名规划'}${input.brief.goal.trim() ? `（总目标：${input.brief.goal.trim()}）` : ''}`,
-      );
-    }
-    nodeLines.push(
-      `- 分支协助与执行策略：branchAssist=${settings.branchAssist} | joinAssist=${settings.joinAssist} | topologyEditAssist=off | isolation=${settings.isolation} | gate=${settings.gatePolicy}`,
-    );
-    if (input.anchorNode) {
-      const n = input.anchorNode;
-      const progressPart = n.stepProgress ? `，阶段进度：\`${n.stepProgress}\`` : '';
-      nodeLines.push(
-        `- 当前节点：**${n.title}**（\`id=${n.id}\`，状态：\`${n.draft ? 'draft' : n.status}\`${progressPart}）`,
-      );
-      if (n.goal?.trim()) {
-        nodeLines.push(`- 本节点目标（Goal）：${n.goal.trim()}`);
-      }
-      if (n.mergeStatus && n.mergeStatus !== 'idle') {
-        const conflictHint =
-          n.mergeStatus === 'conflict' ? '（串行合入父规划分支时发生冲突，worktree 已保留）' : '';
-        nodeLines.push(`- 自动合入规划分支状态：\`${n.mergeStatus}\`${conflictHint}`);
-      }
-      if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
-        nodeLines.push(`- 冲突文件清单：${n.mergeConflictFiles.map((f) => `\`${f}\``).join(', ')}`);
-      }
-      slots['anchorNode'] =
-        `当前用户锚定节点：${n.title} (id=${n.id}, kind=${n.kind}, status=${n.draft ? 'draft' : n.status})。`;
-      if (n.kind === 'planner') nodeLines.push('- 会话类型：规划任务节点');
-    }
-    if (input.selectedNodes && input.selectedNodes.length > 0) {
-      nodeLines.push(
-        '- 已选中的外部来源节点（仅标记「可接入汇合」的节点允许出现在 `propose_join.dependsOn` 中；禁止改删外部节点或将其用作 `parentNodeId`）：',
-      );
-      for (const sn of input.selectedNodes) {
-        const mergePart = sn.mergeStatus && sn.mergeStatus !== 'idle' ? `, merge=${sn.mergeStatus}` : '';
-        const branchPart = sn.branchName
-          ? ` | 分支=${sn.branchName}${sn.targetBranch ? `→${sn.targetBranch}` : ''}`
-          : sn.targetBranch
-            ? ` | 目标分支=${sn.targetBranch}`
-            : '';
-        const permPart = sn.dependencyAllowed
-          ? '可接入汇合（只读依赖）'
-          : `不可接入汇合（${sn.dependencyBlockedReason ?? '受限'}）`;
-        const summaryPart = sn.deliverySummary ? ` | 摘要=${sn.deliverySummary}` : '';
-        const artifactPart = sn.artifactRefs?.length ? ` | 产物=${sn.artifactRefs.length}项` : '';
-        nodeLines.push(
-          `  - id=${sn.id} | [${sn.kind}] ${sn.title} | 状态=${sn.draft ? 'draft' : sn.status}${mergePart}${branchPart} | ${permPart}${summaryPart}${artifactPart}`,
-        );
-      }
-      if (input.selectedMaterialCount && input.selectedMaterialCount > 0) {
-        nodeLines.push(
-          `- 已选中固定素材数：${input.selectedMaterialCount}（素材仅作只读上下文引用，禁止作为执行依赖）`,
-        );
-      }
-      if (input.resolvedSelectionIntent) {
-        nodeLines.push(
-          `- 已确认选择意图：${
-            input.resolvedSelectionIntent === 'join'
-              ? '等待选中节点全部完成后再自动启动（必须通过 propose_join 绑定全部有效选中节点，再用 tempId 续接下游步骤）'
-              : '仅参考当前已有内容立即起草（不建汇合）'
-          }`,
-        );
-      } else if (input.selectedNodes.some((sn) => sn.dependencyAllowed)) {
-        nodeLines.push(
-          '- 选择意图尚未确认：若需求明确等待完成则用 `propose_join`（绑定全部有效选中节点 ID + `tempId`）续接下游；若明确仅参考内容则直接起草下游不建汇合；若需求未说明是否等待且存在未完成选中节点，**禁止猜测建节点**，必须仅输出单个 `request_human`，且包含两个分别带 `"value": "join"`（推荐）和 `"value": "reference"` 的结构化选项向用户澄清。',
-        );
-      }
-    } else if (input.selectedMaterialCount && input.selectedMaterialCount > 0) {
-      nodeLines.push(
-        `- 已选中固定素材数：${input.selectedMaterialCount}（纯素材选择仅作上下文引用，不触发执行依赖澄清）`,
-      );
-    }
-    if (input.gitContext) {
-      const gc = input.gitContext;
-      if (gc.branchSourceNodeIds && input.anchorNode)
-        nodeLines.push(
-          `- 锚点有上游分支来源：${gc.branchSourceNodeIds.includes(input.anchorNode.id) ? '是' : '否'}`,
-        );
-      if (gc.currentBranch) nodeLines.push(`- 当前工作区分支：\`${gc.currentBranch}\``);
-      if (gc.planBranch) nodeLines.push(`- 所属规划分支：\`${gc.planBranch}\``);
-      if (gc.targetBranch) nodeLines.push(`- 目标主线分支：\`${gc.targetBranch}\``);
-      if (gc.executionMode) nodeLines.push(`- 节点执行模式：\`${gc.executionMode}\``);
-      if (gc.ahead !== undefined || gc.behind !== undefined) {
-        nodeLines.push(`- 分支进度：领先 ${gc.ahead ?? 0} / 落后 ${gc.behind ?? 0}`);
-      }
-      if (gc.mergedNodes && gc.mergedNodes.length > 0) {
-        nodeLines.push(
-          `- 已合入规划分支节点：${gc.mergedNodes.map((m) => `${m.title} (${m.id})`).join('、')}`,
-        );
-      }
-    }
-    if (nodeLines.length > 0) {
-      slots['planContext'] = nodeLines.join('\n');
-    }
-  } else if (interactionMode === 'plan_root') {
+  const policy =
+    buildPlanExecutionPolicyLine(settings) +
+    (input.worktree ? '' : ' | 不支持 Git 拉出和合回，需先在工作区设置启用独立工作树。');
+  if (interactionMode === 'plan') {
     const planLines: string[] = [];
     if (input.brief && (input.brief.title.trim() || input.brief.goal.trim())) {
       const briefLines = [`标题：${input.brief.title}`, `目标：${input.brief.goal}`];
@@ -527,7 +432,7 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
       }
     }
 
-    planLines.push(`- 执行策略：${buildPlanExecutionPolicyLine(settings)}`);
+    planLines.push(`- 执行策略：${policy}`);
 
     if (settings.requiredLocks.length > 0) {
       slots['requiredLocks'] = `已声明的资源锁：${settings.requiredLocks.join(', ')}`;
@@ -539,40 +444,103 @@ export function buildAssistantFacetSnapshot(input: BuildFacetSnapshotInput): Fac
         const mergePart = n.mergeStatus && n.mergeStatus !== 'idle' ? `, merge=${n.mergeStatus}` : '';
         return `  - id=${n.id} | [${n.kind}] ${n.title} (${n.draft ? 'draft' : n.status}${mergePart})`;
       });
-      planLines.push(`- 已有子节点（共 ${nonRootNodes.length} 个）：\n${nodeRows.join('\n')}`);
-    } else {
-      planLines.push('- 已有子节点：（当前仅 N0 根节点，尚无子工作节点）');
+      planLines.push(`- 已有规划节点（共 ${nonRootNodes.length} 个）：\n${nodeRows.join('\n')}`);
+    } else if (!input.anchorNode || input.anchorNode.kind === 'root') {
+      planLines.push('- 当前暂无规划节点');
     }
 
-    if (input.nodesSummary && input.nodesSummary.length > 0) {
-      slots['topologySummary'] = input.nodesSummary
+    if (nonRootNodes.length) {
+      slots['topologySummary'] = nonRootNodes
         .map((n) => `- [${n.kind}] ${n.title} (${n.draft ? 'draft' : n.status}, id=${n.id})`)
         .join('\n');
     }
 
-    if (input.anchorNode) {
+    if (input.anchorNode && input.anchorNode.kind !== 'root') {
+      planLines.push(
+        '- 锚点向下追加约束：父节点和依赖限当前节点或本批前序 tempId，选中来源仅按汇合权限使用。编辑授权仅适用于当前节点，不得向外分叉。',
+      );
+      const n = input.anchorNode;
+      const progressPart = n.stepProgress ? `，阶段进度：\`${n.stepProgress}\`` : '';
+      planLines.push(
+        `- 当前节点：**${n.title}**（\`id=${n.id}\`，状态：\`${n.draft ? 'draft' : n.status}\`${progressPart}）`,
+      );
+      if (n.goal?.trim()) {
+        planLines.push(`- 本节点目标（Goal）：${n.goal.trim()}`);
+      }
+      if (n.mergeStatus && n.mergeStatus !== 'idle') {
+        const conflictHint =
+          n.mergeStatus === 'conflict' ? '（串行合入父规划分支时发生冲突，worktree 已保留）' : '';
+        planLines.push(`- 自动合入规划分支状态：\`${n.mergeStatus}\`${conflictHint}`);
+      }
+      if (n.mergeConflictFiles && n.mergeConflictFiles.length > 0) {
+        planLines.push(`- 冲突文件清单：${n.mergeConflictFiles.map((f) => `\`${f}\``).join(', ')}`);
+      }
       slots['anchorNode'] =
-        `当前用户锚定节点：${input.anchorNode.title} (id=${input.anchorNode.id}, kind=${input.anchorNode.kind}, status=${input.anchorNode.draft ? 'draft' : input.anchorNode.status})。`;
+        `当前用户锚定节点：${n.title} (id=${n.id}, kind=${n.kind}, status=${n.draft ? 'draft' : n.status})。`;
+      if (n.kind === 'planner') planLines.push('- 会话类型：规划任务节点');
     }
-
+    if (input.selectedNodes && input.selectedNodes.length > 0) {
+      planLines.push('- 已选中的外部来源节点：');
+      for (const sn of input.selectedNodes) {
+        const mergePart = sn.mergeStatus && sn.mergeStatus !== 'idle' ? `, merge=${sn.mergeStatus}` : '';
+        const branchPart = sn.branchName
+          ? ` | 分支=${sn.branchName}${sn.targetBranch ? `→${sn.targetBranch}` : ''}`
+          : sn.targetBranch
+            ? ` | 目标分支=${sn.targetBranch}`
+            : '';
+        const permPart = sn.dependencyAllowed
+          ? '可接入汇合（只读依赖）'
+          : `不可接入汇合（${sn.dependencyBlockedReason ?? '受限'}）`;
+        const summaryPart = sn.deliverySummary ? ` | 摘要=${sn.deliverySummary}` : '';
+        const artifactPart = sn.artifactRefs?.length ? ` | 产物=${sn.artifactRefs.length}项` : '';
+        planLines.push(
+          `  - id=${sn.id} | [${sn.kind}] ${sn.title} | 状态=${sn.draft ? 'draft' : sn.status}${mergePart}${branchPart} | ${permPart}${summaryPart}${artifactPart}`,
+        );
+      }
+      if (input.selectedMaterialCount && input.selectedMaterialCount > 0) {
+        planLines.push(
+          `- 已选中固定素材数：${input.selectedMaterialCount}（素材仅作只读上下文引用，禁止作为执行依赖）`,
+        );
+      }
+      if (input.resolvedSelectionIntent) {
+        planLines.push(
+          `- 已确认选择意图：${
+            input.resolvedSelectionIntent === 'join'
+              ? '等待选中节点全部完成后再自动启动（必须通过 propose_join 绑定全部有效选中节点，再用 tempId 续接下游步骤）'
+              : '仅参考当前已有内容立即起草（不建汇合）'
+          }`,
+        );
+      } else if (input.selectedNodes.some((sn) => sn.dependencyAllowed)) {
+        planLines.push(
+          '- 选择意图尚未确认：若需求明确等待完成则用 `propose_join`（绑定全部有效选中节点 ID + `tempId`）续接下游；若明确仅参考内容则直接起草下游不建汇合；若需求未说明是否等待且存在未完成选中节点，**禁止猜测建节点**，必须仅输出单个 `request_human`，且包含两个分别带 `"value": "join"`（推荐）和 `"value": "reference"` 的结构化选项向用户澄清。',
+        );
+      }
+    } else if (input.selectedMaterialCount && input.selectedMaterialCount > 0) {
+      planLines.push(
+        `- 已选中固定素材数：${input.selectedMaterialCount}（纯素材选择仅作上下文引用，不触发执行依赖澄清）`,
+      );
+    }
     if (input.gitContext) {
       const gc = input.gitContext;
-      const parts: string[] = [];
       if (gc.branchSourceNodeIds?.length)
-        parts.push(`有上游分支来源的节点：${gc.branchSourceNodeIds.join('、')}`);
-      if (gc.planBranch) parts.push(`规划分支=\`${gc.planBranch}\``);
-      if (gc.targetBranch) parts.push(`目标分支=\`${gc.targetBranch}\``);
+        planLines.push('有上游分支来源的节点：' + gc.branchSourceNodeIds.join('、'));
+      if (gc.branchSourceNodeIds && input.anchorNode)
+        planLines.push(
+          `- 锚点有上游分支来源：${gc.branchSourceNodeIds.includes(input.anchorNode.id) ? '是' : '否'}`,
+        );
+      if (gc.currentBranch) planLines.push(`- 当前工作区分支：\`${gc.currentBranch}\``);
+      if (gc.planBranch) planLines.push(`- 所属规划分支：\`${gc.planBranch}\``);
+      if (gc.targetBranch) planLines.push(`- 目标主线分支：\`${gc.targetBranch}\``);
+      if (gc.executionMode) planLines.push(`- 节点执行模式：\`${gc.executionMode}\``);
       if (gc.ahead !== undefined || gc.behind !== undefined) {
-        parts.push(`+${gc.ahead ?? 0}/-${gc.behind ?? 0}`);
-      }
-      if (parts.length > 0) {
-        planLines.push(`- Git 分支状态：${parts.join(' · ')}`);
+        planLines.push(`- 分支进度：领先 ${gc.ahead ?? 0} / 落后 ${gc.behind ?? 0}`);
       }
       if (gc.mergedNodes && gc.mergedNodes.length > 0) {
-        planLines.push(`- 已合入规划分支节点：${gc.mergedNodes.map((m) => m.title).join('、')}`);
+        planLines.push(
+          `- 已合入规划分支节点：${gc.mergedNodes.map((m) => `${m.title} (${m.id})`).join('、')}`,
+        );
       }
     }
-
     slots['planContext'] = planLines.join('\n');
   }
 
@@ -589,6 +557,12 @@ export function evaluatePromptWhen(
     for (const [key, allowed] of Object.entries(when.facets)) {
       if (!allowed) continue;
       const cur = snapshot.facets[key as FacetKey];
+      if (
+        key === 'interactionMode' &&
+        cur === 'plan' &&
+        allowed.some((v) => v === 'plan_root' || v === 'plan_node')
+      )
+        continue;
       if (!allowed.includes(cur as FacetValue)) {
         return {
           matched: false,
@@ -658,7 +632,27 @@ function expandNonCodeSegment(
   nodeId: string,
   warningsOut: PromptHealthWarning[],
   workspacePath?: string,
+  slots?: FacetSnapshot['slots'],
 ): string {
+  // Expand context as opaque data, never as another prompt template.
+  if (slots && segment.includes('context.')) {
+    return tokenizeAgentPrompt(segment, 'assistant')
+      .map((token) => {
+        if (token.kind === 'var' && token.varKey.startsWith('context.')) {
+          const key = token.varKey.slice('context.'.length);
+          if (ASSISTANT_SLOT_META.some((slot) => slot.key === key)) return slots[key]?.trim() ?? '';
+        }
+        return expandNonCodeSegment(
+          token.kind === 'text' ? token.text : token.raw,
+          prompts,
+          assistantName,
+          nodeId,
+          warningsOut,
+          workspacePath,
+        );
+      })
+      .join('');
+  }
   let text = segment.replace(/\{\{\s*assistant\.name\s*\}\}/g, assistantName);
   const refs = findDynamicPromptRefs(text);
   if (refs.length > 0) {
@@ -699,6 +693,7 @@ function expandBlockText(
   nodeId: string,
   warningsOut: PromptHealthWarning[],
   workspacePath?: string,
+  slots?: FacetSnapshot['slots'],
 ): string {
   const prompts: PromptAssetLike[] = [...configSnapshot.assetsByKind.prompts.values()].map((p) => ({
     id: p.id,
@@ -720,6 +715,7 @@ function expandBlockText(
         nodeId,
         warningsOut,
         workspacePath,
+        slots,
       );
     }
     out += match[0];
@@ -734,6 +730,7 @@ function expandBlockText(
       nodeId,
       warningsOut,
       workspacePath,
+      slots,
     );
   }
   return out.trim();
@@ -763,10 +760,9 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
   const staticAssetKeys = new Set<string>();
   collectStaticAssetKeys(tree, staticAssetKeys);
 
-  // Add WorkType-bound prompt assets declaratively (only in plan_root mode)
+  // Work type guidance is shared across planning positions.
   const interactionMode = opts.snapshot.facets['interactionMode'];
-  const workTypeAssets =
-    interactionMode === 'chat' || interactionMode === 'plan_node' ? [] : (opts.workType?.promptAssets ?? []);
+  const workTypeAssets = interactionMode === 'chat' ? [] : (opts.workType?.promptAssets ?? []);
   if (workTypeAssets.length > 0) {
     tree.push({
       id: 'group.worktype',
@@ -837,8 +833,10 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
     }
 
     const whenCheck =
-      node.kind === 'asset' &&
-      node.assetKey === 'orchestrator-plan-flow' &&
+      ((node.kind === 'asset' && node.assetKey === 'orchestrator-plan-flow') ||
+        (node.kind === 'inline' &&
+          node.id === 'plan.flow-policy' &&
+          findDynamicPromptRefs(node.text).some((ref) => ref.ref === 'orchestrator-plan-flow'))) &&
       !opts.configSnapshot.agents.some((a) => a.status === 'valid' && a.id !== STUDIO_GUIDE_AGENT_ID) &&
       !opts.configSnapshot.flows.some((f) => f.status === 'valid')
         ? { matched: false, reason: '暂无可用执行资源' }
@@ -1033,7 +1031,19 @@ export function assembleAssistantPrompt(opts: AssembleAssistantPromptOptions): A
       node.id,
       expansionWarnings,
       opts.workspacePath,
+      opts.snapshot.slots,
     );
+    if (!expanded.trim()) {
+      trace.push({
+        id: node.id,
+        title: node.title,
+        kind: 'inline',
+        status: 'skip',
+        reason: '上下文为空',
+        chars: 0,
+      });
+      return [];
+    }
     const text = headingFor(node, depth, expanded);
     trace.push({
       id: node.id,

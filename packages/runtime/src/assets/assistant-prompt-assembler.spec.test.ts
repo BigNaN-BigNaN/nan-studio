@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { asWorkspaceId, STUDIO_GUIDE_AGENT_ID } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
+import { correctionFlowContext } from '../assistant/planner.js';
+import { V2, V7 } from '../config/assistant-tree-history.js';
 import { getDefaultAssistantPromptTreeConfig, upgradeAssistantTree } from '../config/builtin-defaults.js';
 import { loadConfigSnapshot } from '../config/loader.js';
 import {
@@ -27,7 +29,19 @@ afterEach(() => {
   }
 });
 
-describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Safe Expansion)', () => {
+describe('Assistant Prompt Assembler v3 (Mode Isolation + Lean Slots + Code-Safe Expansion)', () => {
+  it('[WS-A01] supplies only the selected template during derivation correction', () => {
+    const templates = {
+      one: { nodes: [{ id: 'a', name: '开发' }], edges: [{ from: 'a', to: 'b' }] },
+      two: { nodes: [{ id: 'other', name: '秘密' }], edges: [] },
+    } as unknown as Parameters<typeof correctionFlowContext>[1];
+    const step = { kind: 'propose_branch', deriveFlow: { base: 'one' } };
+    const detail = correctionFlowContext(JSON.stringify({ steps: [step, step] }), templates);
+    expect(detail).toContain('a→b');
+    expect(detail.match(/开发/g)).toHaveLength(1);
+    expect(detail).not.toContain('秘密');
+    expect(correctionFlowContext('普通讨论', templates)).toBe('');
+  });
   it('[WS-R06] supplies a default global recovery lock and honors override, disable and explicit deletion', () => {
     const homeDir = makeTempHome();
     const read = () =>
@@ -68,37 +82,75 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     );
     const snapshot = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'w' },
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       workTypeId: 'code-feature',
       settings: { branchAssist: 'propose' },
     });
     const load = () => loadConfigSnapshot({ homeDir, channel: 'dev', generation: 1, nowMs: 1000 });
     const opts = { workTypeId: 'code-feature', snapshot, configSnapshot: load() };
-    const initial = assembleAssistantPrompt(opts);
-    expect(initial.systemPrompt).toContain('四引擎与界面联调');
+    const ordinary = assembleAssistantPrompt(opts);
+    expect(ordinary.systemPrompt).not.toContain('自动修复规划');
+    expect(ordinary.trace.find((t) => t.id === 'plan.branch')?.status).toBe('skip');
+    const git = assembleAssistantPrompt({
+      ...opts,
+      snapshot: buildAssistantFacetSnapshot({
+        scope: { kind: 'workspace', workspaceId: 'w' },
+        interactionMode: 'plan',
+        worktree: true,
+      }),
+    });
+    expect(git.trace.find((t) => t.id === 'plan.branch')?.status).toBe('hit');
+    const recovery = {
+      ...opts,
+      snapshot: buildAssistantFacetSnapshot({
+        scope: { kind: 'workspace', workspaceId: 'w' },
+        interactionMode: 'plan',
+        managedRecovery: true,
+        worktree: true,
+      }),
+    };
+    const initial = assembleAssistantPrompt(recovery);
+    expect(initial.systemPrompt).not.toContain('四引擎与界面联调');
     expect(initial.systemPrompt).toContain('自动修复规划');
     const global = join(homeDir, 'config', 'assets', 'prompts');
     mkdirSync(global, { recursive: true });
     const filename = 'orchestrator-auto-recovery.md';
     const header = '---\nschemaVersion: 1\nname: 自动修复规划\nkind: prompt\n---\n';
     writeFileSync(join(global, filename), `${header}全局修复正文`);
-    const assembled = () => assembleAssistantPrompt({ ...opts, configSnapshot: load() });
+    const assembled = () => assembleAssistantPrompt({ ...recovery, configSnapshot: load() });
     expect(assembled().systemPrompt).toContain('全局修复正文');
     writeFileSync(join(dir, filename), `${header}项目修复正文`);
     expect(assembled().systemPrompt).toContain('项目修复正文');
     expect(assembled().systemPrompt).not.toContain('全局修复正文');
     const tree = getDefaultAssistantPromptTreeConfig();
-    const old = {
-      ...tree,
-      baseBuiltinVersion: 6,
-      nodes: tree.nodes.filter((n) => n.id !== 'plan.auto-recovery'),
-    };
-    const upgraded = upgradeAssistantTree(old, new Map());
-    expect(upgraded.nodes.filter((n) => n.id === 'plan.auto-recovery')).toHaveLength(1);
+    for (const modes of [['plan_root'], ['plan_node'], ['plan_root', 'plan_node']]) {
+      const oldRule = { ...tree.nodes[0]!, when: { facets: { interactionMode: modes } }, enabled: false };
+      const updated = upgradeAssistantTree({ ...tree, nodes: [oldRule] }, new Map());
+      expect(updated.nodes[0]).toEqual({ ...oldRule, when: { facets: { interactionMode: ['plan'] } } });
+      expect(oldRule.when.facets.interactionMode).toEqual(modes);
+    }
+    for (const [version, nodes] of [
+      [2, V2],
+      [7, V7],
+    ] as const) {
+      const old = { ...tree, baseBuiltinVersion: version, nodes };
+      expect(upgradeAssistantTree(old, new Map()).nodes).toEqual(tree.nodes);
+      const changed = {
+        ...old,
+        nodes: nodes.map((n) => (n.id === 'group.base' ? { ...n, enabled: false } : n)),
+      };
+      expect(upgradeAssistantTree(changed, new Map()).nodes[0]?.enabled).toBe(false);
+      const custom = { kind: 'inline' as const, id: 'extra', title: '自定义', text: '保留' };
+      const migrated = upgradeAssistantTree({ ...old, nodes: [...nodes, custom] }, new Map());
+      expect(migrated.nodes).toContainEqual(custom);
+      expect(JSON.stringify(migrated.nodes)).not.toContain('orchestrator-qa');
+      expect(JSON.stringify(migrated.nodes)).not.toContain('plan.node-focus');
+      expect(upgradeAssistantTree(migrated, new Map())).toEqual(migrated);
+    }
     const disabledRepair = assembleAssistantPrompt({
-      ...opts,
+      ...recovery,
       configSnapshot: load(),
-      treeOverride: upgraded.nodes.map((n) => (n.id === 'plan.auto-recovery' ? { ...n, enabled: false } : n)),
+      treeOverride: tree.nodes.map((n) => (n.id === 'group.special' ? { ...n, enabled: false } : n)),
     });
     expect(disabledRepair.systemPrompt).not.toContain('项目修复正文');
     rmSync(join(dir, filename));
@@ -128,7 +180,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(disabled.systemPrompt).not.toContain('自定义交付规则');
     expect(disabled.systemPrompt).not.toContain('deriveFlow');
   });
-  it('strictly isolates plan_root, plan_node, and chat modes with lean budgets and branchAssist=off pruning', () => {
+  it('unifies planning with and without an anchor and isolates chat with lean budgets and branchAssist=off pruning', () => {
     const home = makeTempHome();
     const wsRoot = mkdtempSync(join(tmpdir(), 'nan-prompt-v3-ws-'));
     temps.push(wsRoot);
@@ -158,11 +210,11 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       snap,
       { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
       undefined,
-      { interactionMode: 'plan_root', branchAssist: 'propose' },
+      { interactionMode: 'plan', branchAssist: 'propose' },
     );
     const rootFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-1' },
-      interactionMode: 'plan_root',
+      interactionMode: 'plan',
       workTypeId: 'code-feature',
       settings: {
         isolation: 'parallel',
@@ -199,13 +251,13 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     expect(rootHits.has('plan.node-focus')).toBe(false);
     expect(rootRes.systemPrompt).toContain('propose_branch');
     expect(rootRes.systemPrompt).toContain('tempId');
-    expect(rootRes.systemPrompt).toContain('最高红线（严禁亲自干活）');
+    expect(rootRes.systemPrompt).toContain('只读统筹');
     expect(rootRes.systemPrompt).toContain('define_subagent');
     expect(rootRes.systemPrompt).toContain('invoke_subagent');
     expect(rootRes.systemPrompt).toContain('尚未配置业务执行智能体');
     expect(rootRes.systemPrompt).toContain('Feature X');
     expect(rootRes.systemPrompt).not.toContain('Unrelated WS');
-    expect(rootRes.systemPrompt).toContain('任务间串行');
+    expect(rootRes.systemPrompt).toContain('执行策略');
     expect(rootRes.systemPrompt).toContain('引用线不决定继承');
     expect(rootRes.systemPrompt).toContain('合回主干须人工明确确认');
     expect(rootRes.systemPrompt).not.toContain('前往「对话」');
@@ -216,11 +268,11 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       snap,
       { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
       undefined,
-      { interactionMode: 'plan_root', branchAssist: 'off' },
+      { interactionMode: 'plan', branchAssist: 'off' },
     );
     const researchFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-1' },
-      interactionMode: 'plan_root',
+      interactionMode: 'plan',
       workTypeId: 'research',
       settings: {
         isolation: 'direct',
@@ -246,7 +298,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       configSnapshot: snap,
     });
     const researchHits = new Set(researchRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
-    expect(researchHits.has('plan.root-protocol')).toBe(false);
+    expect(researchHits.has('plan.root-protocol')).toBe(true);
     expect(researchHits.has('slot.roster')).toBe(false);
     expect(researchHits.has('worktype.worktype-research')).toBe(true);
     expect(researchRes.systemPrompt).toContain('build');
@@ -257,7 +309,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       snap,
       { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
       undefined,
-      { interactionMode: 'plan_node', branchAssist: 'propose', cwd: `${wsRoot}/.worktrees/node_4` },
+      { interactionMode: 'plan', branchAssist: 'propose', cwd: `${wsRoot}/.worktrees/node_4` },
     );
     const nodeFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-1' },
@@ -290,8 +342,8 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
         roster: nodeSlots.roster,
       },
     });
-    expect(nodeFacet.facets['interactionMode']).toBe('plan_node');
-    expect(nodeFacet.facets['topologyEditAssist']).toBe('off');
+    expect(nodeFacet.facets['interactionMode']).toBe('plan');
+    expect(nodeFacet.facets['topologyEditAssist']).toBe('auto');
     const nodeRes = assembleAssistantPrompt({
       planId: 'c1',
       workTypeId: 'code-feature',
@@ -300,14 +352,14 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       configSnapshot: snap,
     });
     const nodeHits = new Set(nodeRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
-    expect(nodeHits.has('plan.node-focus')).toBe(true);
+    expect(nodeHits.has('plan.node-focus')).toBe(false);
     expect(nodeHits.has('slot.plan-context')).toBe(true);
     expect(nodeHits.has('slot.roster')).toBe(true);
-    expect(nodeHits.has('plan.root-protocol')).toBe(false);
+    expect(nodeHits.has('plan.root-protocol')).toBe(true);
     expect(nodeHits.has('chat.qa-and-ns-spec')).toBe(false);
-    expect(nodeHits.has('worktype.worktype-code-feature')).toBe(false);
+    expect(nodeHits.has('worktype.worktype-code-feature')).toBe(true);
     expect(nodeRes.systemPrompt).toContain('卡片密度收敛');
-    expect(nodeRes.systemPrompt).toContain('只读顾问边界');
+    expect(nodeRes.systemPrompt).toContain('只读统筹');
     expect(nodeRes.systemPrompt).toContain('define_subagent');
     expect(nodeRes.systemPrompt).toContain('invoke_subagent');
     expect(nodeRes.systemPrompt).toContain('branchAssist=propose');
@@ -321,7 +373,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       snap,
       { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
       undefined,
-      { interactionMode: 'plan_node', branchAssist: 'off', cwd: `${wsRoot}/.worktrees/node_4` },
+      { interactionMode: 'plan', branchAssist: 'off', cwd: `${wsRoot}/.worktrees/node_4` },
     );
     const nodeOffFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-1' },
@@ -396,12 +448,13 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     });
     const chatHits = new Set(chatRes.trace.filter((t) => t.status === 'hit').map((t) => t.id));
     expect(chatHits.has('chat.qa-and-ns-spec')).toBe(false);
-    expect(chatHits.has('slot.roster')).toBe(true);
+    expect(chatHits.has('slot.roster')).toBe(false);
     expect(chatHits.has('plan.root-protocol')).toBe(false);
     expect(chatHits.has('slot.plan-context')).toBe(false);
     expect(chatHits.has('worktype.worktype-code-feature')).toBe(false);
     expect(chatRes.systemPrompt).toContain('studio-guide');
-    expect(chatRes.systemPrompt).toContain('`codex`：可用');
+    expect(chatRes.systemPrompt).not.toContain('`codex`：可用');
+    expect(chatSlots.roster).toContain('`codex`：可用');
     expect(chatRes.systemPrompt).not.toContain('propose_branch');
   });
 
@@ -463,7 +516,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     const snap = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
     const facetSnap = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-ov' },
-      interactionMode: 'plan_root',
+      interactionMode: 'plan',
       workTypeId: 'code-feature',
       settings: {
         isolation: 'parallel',
@@ -507,6 +560,23 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
         },
       ],
     });
+    const mixed = assembleAssistantPrompt({
+      workTypeId: 'code-feature',
+      snapshot: { ...facetSnap, slots: { planBrief: '目标 {{workspace.path}}' } },
+      configSnapshot: snap,
+      workspacePath: wsRoot,
+      treeOverride: [
+        {
+          id: 'mixed',
+          title: '混排',
+          kind: 'inline',
+          text: '摘要 {{context.planBrief}} 与 `{{context.planBrief}}`',
+        },
+        { id: 'empty', title: '空', kind: 'inline', text: '{{context.roster}}', autoHeading: true },
+      ],
+    });
+    expect(mixed.systemPrompt).toContain('摘要 目标 {{workspace.path}} 与 `{{context.planBrief}}`');
+    expect(mixed.trace.find((t) => t.id === 'empty')?.status).toBe('skip');
     expect(overrideRes.systemPrompt).toContain(`但路径仍展开 ${wsRoot}`);
     expect(overrideRes.warnings?.some((w) => w.code === 'broken_prompt_ref')).toBe(true);
     expect(overrideRes.warnings?.some((w) => w.code === 'missing_persona')).toBe(true);
@@ -514,7 +584,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     // 5. gitContext injection in plan_node & plan_root
     const gitFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-ov' },
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       brief: { title: 'v0.1.6 优化', goal: '合并发布', revision: 1 },
       anchorNode: {
         id: 'cn_rel',
@@ -548,7 +618,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     // 6. planner task node injects planner-specific guidance and full schema contract
     const plannerFacet = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-ov' },
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       anchorNode: {
         id: 'planner_1',
         kind: 'planner',
@@ -610,7 +680,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       snap,
       { kind: 'workspace', workspaceId: asWorkspaceId('ws-git') },
       undefined,
-      { interactionMode: 'plan_root', branchAssist: 'propose' },
+      { interactionMode: 'plan', branchAssist: 'propose' },
     );
     expect(slots.workspaceContext).toContain('- 仓库状态：分支 `');
   });
@@ -649,7 +719,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     const configSnapshot = loadConfigSnapshot({ homeDir: home, channel: 'dev', generation: 1, nowMs: 1000 });
     const snapshot = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-base' },
-      interactionMode: 'plan_root',
+      interactionMode: 'plan',
       workTypeId: 'code-feature',
       settings: { branchAssist: 'propose' },
       extraSlots: {
@@ -685,7 +755,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
             kind: 'inline' as const,
             title: '仅节点规则',
             text: '仅节点可见',
-            when: { facets: { interactionMode: ['plan_node'] } },
+            when: { facets: { interactionMode: ['chat'] } },
           },
           {
             id: 'rule.missing-asset',
@@ -783,7 +853,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
       { id: 'base.persona', status: 'hit', reason: undefined },
       { id: 'rule.fixed', status: 'hit', reason: undefined },
       { id: 'rule.disabled', status: 'skip', reason: 'enabled=false' },
-      { id: 'rule.mode-skip', status: 'skip', reason: 'facet.interactionMode=plan_root 不在 [plan_node]' },
+      { id: 'rule.mode-skip', status: 'skip', reason: 'facet.interactionMode=plan 不在 [chat]' },
       { id: 'rule.missing-asset', status: 'skip', reason: '未找到提示词资产 "missing-rule"' },
       { id: 'inline.empty', status: 'skip', reason: '内容为空' },
       { id: 'group.base', status: 'hit', reason: undefined },
@@ -798,7 +868,7 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     // Default tree baseline under fixed plan_node scenario stays strictly ordered & deterministic
     const nodeSnapshot = buildAssistantFacetSnapshot({
       scope: { kind: 'workspace', workspaceId: 'ws-base' },
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       workTypeId: 'code-feature',
       settings: { branchAssist: 'propose' },
       extraSlots: {
@@ -828,34 +898,18 @@ describe('Assistant Prompt Assembler v3 (3-Mode Isolation + Lean Slots + Code-Sa
     }
     expect(runA.sections.map((s) => s.nodeId)).toEqual([
       'base.persona',
-      'plan.node-focus',
-      'plan.branch',
-      'plan.example',
-      'plan.repair',
-      'plan.auto-recovery',
+      'plan.root-protocol',
+      'plan.materials',
       'plan.flow-policy',
       'slot.workspace-context',
       'slot.roster',
       'slot.plan-context',
     ]);
-    expect(runA.trace.map((t) => ({ id: t.id, status: t.status, reason: t.reason }))).toEqual([
-      { id: 'base.persona', status: 'hit', reason: undefined },
-      {
-        id: 'plan.root-protocol',
-        status: 'skip',
-        reason: 'facet.interactionMode=plan_node 不在 [plan_root]',
-      },
-      { id: 'plan.node-focus', status: 'hit', reason: undefined },
-      { id: 'group.base', status: 'hit', reason: undefined },
-      { id: 'plan.branch', status: 'hit', reason: undefined },
-      { id: 'plan.example', status: 'hit', reason: undefined },
-      { id: 'plan.repair', status: 'hit', reason: undefined },
-      { id: 'plan.auto-recovery', status: 'hit', reason: undefined },
-      { id: 'plan.flow-policy', status: 'hit', reason: undefined },
-      { id: 'slot.workspace-context', status: 'hit', reason: undefined },
-      { id: 'slot.roster', status: 'hit', reason: undefined },
-      { id: 'slot.plan-context', status: 'hit', reason: undefined },
-      { id: 'group.slots', status: 'hit', reason: undefined },
+    expect(runA.trace.filter((t) => t.status === 'skip').map((t) => t.id)).toEqual([
+      'plan.branch',
+      'plan.selection',
+      'plan.auto-recovery',
+      'group.special',
     ]);
   });
 });

@@ -145,6 +145,7 @@ export function evolvePlan(
               mergeConflictFiles: _files,
               mergeErrorSummary: _message,
               deliverySummary: _summary,
+              artifactRefs: _refs,
               ...rest
             } = n;
             const base = {
@@ -175,6 +176,19 @@ export function evolvePlan(
             }
             if (base.kind === 'planner') {
               const { plannerProgress: _progress, pendingClarificationId: _pending, ...next } = base;
+              if (p.plannerPrompt)
+                return {
+                  ...next,
+                  goal: p.plannerPrompt,
+                  ...(next.relay
+                    ? {
+                        relay: {
+                          ...next.relay,
+                          settings: { ...next.relay.settings, prompt: p.plannerPrompt, asset: false },
+                        },
+                      }
+                    : {}),
+                };
               return next;
             }
             return base;
@@ -290,8 +304,9 @@ export function evolvePlan(
         scope: p.scope,
         brief: p.brief,
         status: 'active',
-        nodes,
-        edges: [],
+        nodes: p.imported?.nodes ?? nodes,
+        edges: p.imported?.edges ?? [],
+        ...(p.imported ? { importedMode: p.imported.mode } : {}),
         workTypeId: p.workTypeId ?? 'code-feature',
         settings,
         canvasIsolation: p.canvasIsolation,
@@ -379,6 +394,40 @@ export function evolvePlan(
 
     case 'plan.branch_patched': {
       const p = ev.payload;
+      if (p.relayChange) {
+        const { id, edgeId, settings } = p.relayChange;
+        const source = p.planNodeId;
+        const from = settings ? source : id,
+          to = settings ? id : source;
+        let nodes = state.nodes
+          .filter((n) => n.id !== id)
+          .map((n) =>
+            n.kind === 'join' && n.dependsOn.includes(from)
+              ? { ...n, dependsOn: n.dependsOn.map((x) => (x === from ? to : x)) }
+              : n,
+          );
+        const edges = state.edges
+          .filter((e) => e.to !== id)
+          .map((e) => (e.from === from ? { ...e, from: to } : e));
+        nodes = nodes.map((n) =>
+          n.relay?.source === from ? { ...n, relay: { ...n.relay, source: to } } : n,
+        );
+        if (settings) {
+          const owner = state.nodes.find((n) => n.id === source)?.relayOwner;
+          nodes.push({
+            id,
+            kind: 'planner',
+            title: '⚡ 接力规划',
+            goal: settings.prompt,
+            relay: { source, settings },
+            ...(owner ? { relayOwner: owner } : {}),
+            draft: false,
+            status: 'pending',
+          });
+          edges.push({ id: edgeId, from: source, to: id, kind: 'branch', draft: false });
+        }
+        return withPlanTiming({ ...state, nodes, edges, lastSeq: envelope.seq, updatedAtMs: now }, now);
+      }
       const target = state.nodes.find((n) => n.id === p.planNodeId);
       let nextEdges = state.edges;
       if (p.parentNodeId !== undefined && p.newParentEdgeId !== undefined && target) {
@@ -752,6 +801,9 @@ export function evolvePlan(
       return withPlanTiming(
         {
           ...state,
+          ...(state.nodes.some((n) => n.id === p.planNodeId && n.relay)
+            ? { relayRounds: (state.relayRounds ?? 0) + 1 }
+            : {}),
           nodes: state.nodes.map((n) =>
             n.id === p.planNodeId
               ? {
@@ -1020,6 +1072,17 @@ export function evolvePlan(
               status,
               ...(nextDeliverySummary !== undefined ? { deliverySummary: nextDeliverySummary } : {}),
               ...(p.artifactRefs !== undefined ? { artifactRefs: p.artifactRefs } : {}),
+              ...(n.artifactRefs?.length &&
+              n.kind === 'run' &&
+              p.turnCount !== undefined &&
+              p.turnCount > (n.turnCount ?? 0)
+                ? {
+                    previousDeliveries: [
+                      ...(n.previousDeliveries ?? []),
+                      { round: n.turnCount ?? 1, files: n.artifactRefs },
+                    ],
+                  }
+                : {}),
               ...(p.mergeStatus !== undefined ? { mergeStatus: p.mergeStatus } : {}),
               ...(p.mergedAtMs !== undefined ? { mergedAtMs: p.mergedAtMs } : {}),
               ...(nextMergeConflictFiles !== undefined ? { mergeConflictFiles: nextMergeConflictFiles } : {}),
@@ -1399,7 +1462,7 @@ export function evolvePlan(
           {
             kind: 'note',
             at: now,
-            text: `Proposed Lite Flow draft: ${ev.payload.draft.flowId} (${ev.payload.draft.layer})`,
+            text: `Proposed Sub Plan draft: ${ev.payload.draft.flowId} (${ev.payload.draft.layer})`,
             by: 'assistant',
           },
         ],
@@ -1418,7 +1481,7 @@ export function evolvePlan(
           {
             kind: 'note',
             at: now,
-            text: `Lite Flow draft ${ev.payload.draftId} ${ev.payload.action === 'accept' ? 'accepted' : 'dismissed'}`,
+            text: `Sub Plan draft ${ev.payload.draftId} ${ev.payload.action === 'accept' ? 'accepted' : 'dismissed'}`,
             by: 'human',
           },
         ],

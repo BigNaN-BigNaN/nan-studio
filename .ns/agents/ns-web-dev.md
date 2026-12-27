@@ -13,6 +13,12 @@ modelProfiles:
             "name": "默认方案",
             "engine": "agy",
             "modelConfig": { "model": "gemini-helium-high" }
+          },
+        {
+            "id": "profile-409455352-1419265442-488409913",
+            "name": "astra6.3",
+            "engine": "codex",
+            "modelConfig": {}
           }
       ]
   }

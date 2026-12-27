@@ -58,6 +58,7 @@ import {
 } from 'react';
 import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
 import { buildPlanRenderEdges } from '../../views/planLayout.js';
+import { MarkdownView } from '../conversation/MarkdownView.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
 import { describeModel } from '../ModelSelect.js';
@@ -65,6 +66,7 @@ import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnno
 import { CardStatus, NODE_KIND_LABELS, NodeKindIcon } from './CanvasCardIcons.js';
 import { CanvasGroupCard, type GroupData } from './CanvasGroupCard.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
+import { CardBodyToggle } from './CardBodyToggle.js';
 import {
   computeAnnotationWrapRect,
   createAnnotationRegion,
@@ -99,6 +101,8 @@ import {
   hasSidecarContent,
   loadCanvasSidecar,
   loadPlanCanvasSidecarSnapshotFromServer,
+  MATERIAL_DEFAULT_HEIGHT,
+  MATERIAL_DEFAULT_WIDTH,
   mergeSidecarStatesOnConflict,
   saveCanvasSidecar,
   updateAnnotationInSidecar,
@@ -148,11 +152,14 @@ import {
 import { bundleCurve, type PlanRfEdgeData, projectEdges } from './groupEdges.js';
 import { computeMaterialBatchRects } from './materialBatchLayout.js';
 import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } from './materialContent.js';
+import { isPicture } from './materialPreview.js';
 import { FailureActions, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
 import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import { incomingEdgeReason, NODE_STATUS_LABELS } from './planEdgeMenu.js';
 import { resolveEffectiveMergeStatus } from './planFlowModel.js';
+import { relayLayout } from './relayLayout.js';
+import { relayView } from './relayView.js';
 import { applyCanvasDrag, SidecarSaveQueue, sidecarEdit } from './sidecarSaveQueue.js';
 import {
   buildCompactStageFlow,
@@ -223,6 +230,7 @@ export interface PlanTopologyCanvasProps {
   readonly onOpenFlowModal: (nodeId: string) => void;
   readonly onAbortWorkMerge?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void | Promise<void>;
   readonly onOpenWorkBranchDiff?: (planNodeId: PlanNodeId, lease: LeaseSummary) => void;
+  readonly onSaveGroup?: (ids: readonly PlanNodeId[]) => void;
   readonly onClearMultiSelection?: () => void;
   readonly onConfirmDraftNode?: (nodeId: PlanNodeId) => void | Promise<void>;
   readonly onRequestTabCreate?: (
@@ -244,6 +252,10 @@ export interface PlanTopologyCanvasProps {
     readonly layout: () => void;
     readonly placeNode: (id: string, position: { x: number; y: number }, revealPrompt?: boolean) => void;
     readonly fitView: () => void;
+    readonly addExtractedMaterials?: (
+      drafts: readonly ExtractedMaterialDraft[],
+      sourceId: string,
+    ) => readonly CanvasMaterialNode[];
     readonly addExtractedMaterial?: (
       draft: ExtractedMaterialDraft,
       anchorClient?: { readonly x: number; readonly y: number; readonly centered?: boolean },
@@ -322,6 +334,11 @@ function isAuthored(node: CanvasNode): node is PlanNode {
 }
 interface PlanRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'planNode';
+  readonly relayUsage?: string;
+  readonly showStep?: (id: PlanNodeId) => void;
+  readonly frame?: CanvasRect;
+  readonly relaySteps?: readonly CanvasNode[];
+  readonly relayProgress?: { total: number; done: number; blocked: number };
   readonly region?: import('./canvasQueries.js').Region | undefined;
   readonly projected?: boolean;
   readonly attention?: import('@nan-studio/protocol').CanvasAttentionKind | undefined;
@@ -437,38 +454,6 @@ function LoadHint({
       正在加载{label}…
     </span>
   ) : null;
-}
-
-function CardBodyToggle({
-  expanded,
-  onToggle,
-}: {
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
-}) {
-  const { zoom } = useViewport();
-  const bodyLabel = expanded ? '收起正文' : '展开正文';
-  return (
-    <button
-      type="button"
-      className="canvas-body-toggle nodrag nopan"
-      style={{ '--body-hit': `${Math.min(60, 36 / zoom)}px` } as React.CSSProperties}
-      aria-label={bodyLabel}
-      onPointerDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
-      title={bodyLabel}
-      aria-expanded={!!expanded}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (e.detail < 2) onToggle();
-      }}
-      onDoubleClick={(e) => e.stopPropagation()}
-    >
-      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M3 6l5 5 5-5" stroke="currentColor" strokeWidth="1.6" fill="none" />
-      </svg>
-    </button>
-  );
 }
 
 function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>) {
@@ -606,6 +591,16 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           : nodeLockWait(node)
             ? '等待资源'
             : undefined;
+  const runningOutline =
+    node.kind !== 'root' &&
+    node.status === 'running' &&
+    !node.draft &&
+    !attention &&
+    statusTone === 'blue' ? (
+      <svg aria-hidden="true" className="canvas-running-outline" focusable="false">
+        <rect width="100%" height="100%" rx="10" />
+      </svg>
+    ) : null;
   const workProgress = node.kind === 'work' ? node.stepProgress : undefined;
   const bodyToggle = (
     <CardBodyToggle
@@ -618,22 +613,48 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     const prompt = goal.startsWith('### 引用')
       ? goal.split('\n\n---\n').slice(1).join('\n\n---\n').trim()
       : goal;
+    const delivered =
+      (node.relay || data.relayProgress) && node.status === 'completed'
+        ? node.deliverySummary?.trim()
+        : undefined;
     const summary =
+      (delivered
+        ? display.bodyExpanded && !data.frame
+          ? delivered
+          : delivered.split('\n').at(-1)
+        : undefined) ||
+      (node.relay && !display.bodyExpanded
+        ? node.status === 'pending'
+          ? '待触发 · ' + node.relay.settings.prompt
+          : node.status === 'waiting'
+            ? '等待派生工作'
+            : (node.deliverySummary ?? node.relay.settings.prompt)
+        : '') ||
       (data.projected && !display.bodyExpanded ? '规划目标已收起' : '') ||
       prompt ||
       (goal ? '根据引用内容规划' : '点击补充规划目标');
+    const progress =
+      data.relayProgress &&
+      data.relayProgress.done +
+        '/' +
+        data.relayProgress.total +
+        (data.relayProgress.blocked ? ' · ' + data.relayProgress.blocked + ' 项待处理' : '');
     const plannerStatusText =
-      node.plannerProgress?.kind === 'clarifying'
-        ? '待澄清'
-        : node.plannerProgress?.kind === 'correcting'
-          ? `纠错中 (${node.plannerProgress.attempt}/2)`
-          : node.status === 'running'
-            ? '规划中'
-            : node.status === 'failed'
-              ? '规划失败'
-              : node.status === 'completed'
-                ? '已完成'
-                : statusText;
+      node.relay && node.status === 'pending'
+        ? '待触发'
+        : node.relay && node.status === 'waiting'
+          ? '等待派生工作'
+          : node.plannerProgress?.kind === 'clarifying'
+            ? '待澄清'
+            : node.plannerProgress?.kind === 'correcting'
+              ? `纠错中 (${node.plannerProgress.attempt}/2)`
+              : node.status === 'running'
+                ? '规划中'
+                : node.status === 'failed'
+                  ? '规划失败'
+                  : node.status === 'completed'
+                    ? '已完成'
+                    : statusText;
     const plannerTitle =
       node.status === 'failed' && node.deliverySummary
         ? `规划失败：${node.deliverySummary}（点击查看详情并重试）`
@@ -649,11 +670,15 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         data-plan-node-id={node.id}
         data-impact={impact}
         data-testid={`plan-node-${node.id}`}
+        style={data.frame ? { width: data.frame.width, height: data.frame.height } : undefined}
+        data-relay-frame={data.frame ? 'open' : undefined}
+        data-relay-result={delivered ? 'true' : undefined}
         data-kind="planner"
         data-status={node.status}
         data-draft={node.draft ? 'true' : 'false'}
-        title={plannerTitle}
+        title={delivered ?? plannerTitle}
       >
+        {runningOutline}
         <PlanInputHandle node={node} />
         <div className="plan-planner-square-inner">
           <NodeKindIcon kind={node.kind} />
@@ -662,9 +687,71 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </span>
           <CardStatus cancelled={node.status === 'cancelled'} tone={statusTone} label={plannerStatusText} />
         </div>
-        <strong className="plan-planner-goal" data-expanded={!!display.bodyExpanded} title={summary}>
-          {summary}
-        </strong>
+        {progress && (
+          <>
+            <CardBodyToggle
+              expanded={display.collapsed === false}
+              label={(display.collapsed === false ? '收起' : '展开') + ' · ' + progress}
+              onToggle={() => onDisplay(node.id, { collapsed: display.collapsed === false })}
+            />
+            <small className="muted">{progress}</small>
+          </>
+        )}
+        {data.relayUsage && <small className="muted">{data.relayUsage}</small>}
+        {progress && display.collapsed !== false ? (
+          <>
+            <button
+              type="button"
+              className="nodrag nopan"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDisplay(node.id, { bodyExpanded: !display.bodyExpanded });
+              }}
+            >
+              {data.relaySteps?.length
+                ? display.bodyExpanded
+                  ? '隐藏步骤'
+                  : '步骤摘要'
+                : display.bodyExpanded
+                  ? '收起正文'
+                  : '展开正文'}
+            </button>
+            {display.bodyExpanded && data.relaySteps && (
+              <div className="nodrag nowheel" style={{ maxHeight: 200, overflow: 'auto' }}>
+                {data.relaySteps.map((step) => (
+                  <button
+                    type="button"
+                    style={{ display: 'block', textAlign: 'left', width: '100%' }}
+                    key={step.id}
+                    title={step.deliverySummary ?? '展开并定位'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      data.showStep?.(step.id);
+                    }}
+                  >
+                    {step.status === 'completed'
+                      ? '✓'
+                      : step.status === 'failed'
+                        ? '失败'
+                        : step.draft
+                          ? '待确认'
+                          : step.status === 'running'
+                            ? '执行中'
+                            : '等待'}{' '}
+                    · {step.title}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : null}
+        <div className="plan-planner-goal" data-expanded={!!display.bodyExpanded} title={summary}>
+          {display.bodyExpanded && !data.frame ? (
+            <MarkdownView className="bb-material-md" text={summary} />
+          ) : (
+            summary
+          )}
+        </div>
         {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
         <FailureActions node={node} />
         {data.projected && (
@@ -673,7 +760,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             <LoadHint region={region} area="body" />
           </>
         )}
-        {bodyToggle}
+        {!progress && !data.frame && bodyToggle}
         {shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
           <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
         )}
@@ -744,6 +831,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           ✓
         </div>
       )}
+      {runningOutline}
       {node.kind !== 'root' && <PlanInputHandle node={node} />}
 
       <div className="plan-rf-node-inner-head">
@@ -760,6 +848,11 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             )}
             <div className="plan-rf-node-title" title={node.title}>
               {branch && !customBranchTitle ? NODE_KIND_LABELS[node.kind] : node.title}
+              {node.artifactRefs?.length ? (
+                <span className="pill" title="右键查看交付文件">
+                  📎 {node.artifactRefs.length}
+                </span>
+              ) : null}
             </div>
             {nodeLockWait(node) && <ResourceLockWaitBadge node={node} onOpen={onOpenNodeLocks} />}
             {node.kind === 'lock_acquire' && !nodeLockWait(node) && (
@@ -1064,7 +1157,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </div>
         ) : null}
         {display.bodyExpanded && content ? (
-          <div className="canvas-preview nowheel nodrag nopan canvas-preview-full">{content}</div>
+          <div className="canvas-preview nowheel nodrag nopan canvas-preview-full">
+            <MarkdownView className="bb-material-md" text={content} />
+          </div>
         ) : display.bodyExpanded && !region?.pending.has('body') ? (
           <span className="muted">暂无正文</span>
         ) : null}
@@ -1227,7 +1322,9 @@ function PlanOrthogonalEdge({
 function getPlanFitViewOptions(duration?: number) {
   const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 640;
   return {
-    padding: isNarrow ? ({ top: '12%', right: '10%', bottom: '38%', left: '10%' } as const) : 0.14,
+    padding: isNarrow
+      ? ({ top: '12%', right: '10%', bottom: '38%', left: '10%' } as const)
+      : ({ top: '4%', left: '8%', right: '8%', bottom: '18%' } as const),
     maxZoom: 1.05,
     ...(duration !== undefined ? { duration } : {}),
   };
@@ -1357,6 +1454,7 @@ export function PlanTopologyCanvas({
   onOpenFlowModal,
   onAbortWorkMerge,
   onOpenWorkBranchDiff,
+  onSaveGroup,
   onClearMultiSelection,
   onConfirmDraftNode,
   onRequestTabCreate,
@@ -1982,9 +2080,45 @@ export function PlanTopologyCanvas({
     if (groups.length < sidecar.groups.length) setGroupNotice('分组不足 2 个节点，已自动解散');
     updateSidecar((prev) => restoreSurvivors(prev, groups, eligible, rects()));
   }, [groups, sidecar.groups, displayReady, nodes, updateSidecar, eligible, rects]);
+  const relay = useMemo(() => relayView(nodes, sidecar.workOverrides), [nodes, sidecar.workOverrides]);
+  const relayUsage = useMemo(() => {
+    const result = new Map<string, string>();
+    for (const [id, list] of relay.descendants) {
+      const records = new Set<RunSummary>();
+      for (const n of list) {
+        if (n.kind === 'run' && n.runId) {
+          const run = runIndex.byId.get(n.runId);
+          if (run) records.add(run);
+        }
+        if (n.kind === 'work' && n.workId)
+          for (const run of runIndex.byWork.get(n.workId) ?? []) records.add(run);
+      }
+      let tokens = 0,
+        ms = 0;
+      for (const run of records) {
+        tokens += run.usage?.totalTokens ?? 0;
+        ms += run.activeDurationMs ?? 0;
+      }
+      if (tokens || ms)
+        result.set(
+          id,
+          [
+            tokens ? tokens.toLocaleString() + ' Token' : '',
+            ms ? '累计执行 ' + Math.ceil(ms / 1000) + ' 秒' : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        );
+    }
+    return result;
+  }, [relay, runIndex]);
   const filteredNodes = useMemo(
-    () => (showArchived ? nodes : nodes.filter((n) => n.status !== 'archived' && n.status !== 'superseded')),
-    [nodes, showArchived],
+    () =>
+      nodes.filter(
+        (n) =>
+          !relay.hidden.has(n.id) && (showArchived || (n.status !== 'archived' && n.status !== 'superseded')),
+      ),
+    [nodes, showArchived, relay],
   );
   const visibleNodes = useMemo(
     () => filteredNodes.filter((n) => !collapsedByNode.has(n.id)),
@@ -1995,22 +2129,24 @@ export function PlanTopologyCanvas({
 
   const projected = useMemo(
     () =>
-      session?.summary.edges.map((edge, i) => {
-        const from = edge.from.kind === 'group' ? 'canvas-group:' + edge.from.id : edge.from.id;
-        const to = edge.to.kind === 'group' ? 'canvas-group:' + edge.to.id : edge.to.id;
-        return {
-          id: edge.edgeId ?? (edge.to.kind === 'material' ? 'origin-' : 'view:') + i,
-          from,
-          to: to as PlanNodeId,
-          kind: edge.family === 'reference' ? ('source_ref' as const) : (edge.edgeKind ?? 'branch'),
-          sourceIsMaterial: edge.from.kind === 'material',
-          dashed: edge.pattern === 'dashed',
-          pattern: edge.pattern,
-          count: edge.count,
-          bundle: edge.from.kind === 'group' || edge.to.kind === 'group',
-        };
-      }),
-    [session?.summary],
+      session?.summary.edges
+        .filter((e) => !relay.hidden.has(e.from.id) && !relay.hidden.has(e.to.id))
+        .map((edge, i) => {
+          const from = edge.from.kind === 'group' ? 'canvas-group:' + edge.from.id : edge.from.id;
+          const to = edge.to.kind === 'group' ? 'canvas-group:' + edge.to.id : edge.to.id;
+          return {
+            id: edge.edgeId ?? (edge.to.kind === 'material' ? 'origin-' : 'view:') + i,
+            from,
+            to: to as PlanNodeId,
+            kind: edge.family === 'reference' ? ('source_ref' as const) : (edge.edgeKind ?? 'branch'),
+            sourceIsMaterial: edge.from.kind === 'material',
+            dashed: edge.pattern === 'dashed',
+            pattern: edge.pattern,
+            count: edge.count,
+            bundle: edge.from.kind === 'group' || edge.to.kind === 'group',
+          };
+        }),
+    [session?.summary, relay],
   );
   const originalEdges = useMemo(
     () =>
@@ -2050,7 +2186,8 @@ export function PlanTopologyCanvas({
       return {
         id: n.id,
         defaultWidth: sz.width,
-        defaultHeight: sz.height,
+        // Reserve the action and status rows before the first measurement arrives.
+        defaultHeight: n.kind === 'work' || n.kind === 'planner' ? Math.max(sz.height, 148) : sz.height,
         sourceHandleIds: shouldRenderPlanOutHandle(n.kind, outgoingNodeIdSet.has(n.id)) ? ['out'] : [],
         targetHandleIds: n.kind === 'root' ? [] : ['in'],
       };
@@ -2156,6 +2293,10 @@ export function PlanTopologyCanvas({
     [updateSidecar],
   );
 
+  const childMeasurements = rfNodes
+    .filter((n) => n.data.kindTag === 'planNode' && n.data.node.relayOwner)
+    .map((n) => [n.id, n.measured?.width, n.measured?.height].join(':'))
+    .join('|');
   const buildRfElements = useCallback(
     (
       posMap: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
@@ -2404,6 +2545,18 @@ export function PlanTopologyCanvas({
           zIndex: expandedLayerId === node.id ? 7 : 4,
           data: {
             kindTag: 'planNode',
+            ...(relay.totals.has(node.id)
+              ? {
+                  relaySteps: (relay.descendants.get(node.id) ?? []).filter((n) => n.relayOwner === node.id),
+                  relayUsage: relayUsage.get(node.id) ?? '',
+                  showStep: (id: PlanNodeId) => {
+                    patchDisplay(node.id, { collapsed: false, bodyExpanded: false });
+                    onSelectNode(id);
+                  },
+
+                  relayProgress: relay.totals.get(node.id)!,
+                }
+              : {}),
             region: session?.regions.get(node.id),
             projected: !!session,
             attention: cardIndex.get(node.id)?.attention,
@@ -2440,6 +2593,24 @@ export function PlanTopologyCanvas({
         });
       }
 
+      void childMeasurements;
+      const frameLayout = relayLayout(visibleNodes, renderEdges, visibleRectsById);
+      for (const item of planNodesOut) {
+        const box = frameLayout.positions.get(item.id);
+        if (!box || item.data.kindTag !== 'planNode') continue;
+        visibleRectsById.set(item.id, box);
+        item.position = { x: box.x, y: box.y };
+        const level = frameLayout.depth.get(item.id) ?? 0;
+        if (frameLayout.frames.has(item.id)) {
+          item.data = { ...item.data, frame: box };
+          item.zIndex = 1 + level;
+          item.draggable = false;
+        }
+        if (level) {
+          item.draggable = false;
+          if (!frameLayout.frames.has(item.id)) item.zIndex = 5 + level;
+        }
+      }
       const groupNodes: Array<Node<AnyPlanCanvasNodeData>> = [];
       const measuredRects = new Map([...visibleRectsById, ...measuredBounds]);
       const names = new Map(nodes.filter((n) => n.kind !== 'root').map((n) => [n.id, n.title]));
@@ -2500,6 +2671,7 @@ export function PlanTopologyCanvas({
           zIndex: 6,
           data: {
             kindTag: 'group',
+            ...(onSaveGroup ? { save: () => onSaveGroup(group.members.map((m) => m.nodeId)) } : {}),
             pending: expansion?.id === group.id ? expansion : null,
             group,
             collapsed,
@@ -2515,7 +2687,8 @@ export function PlanTopologyCanvas({
         const mappedSource = re.from;
         const mappedTarget = re.to;
         const isSourceRef = re.kind === 'source_ref';
-        const isRerouted = false;
+        if (!isSourceRef && frameLayout.owners.get(mappedTarget) === mappedSource) continue;
+        const isRerouted = frameLayout.frames.size > 0;
         const isWaitEdge = re.kind === 'wait' || re.kind === 'wait_blocks';
         const isSelected =
           !isSourceRef &&
@@ -2577,7 +2750,12 @@ export function PlanTopologyCanvas({
         const route = isRerouted || isSourceRef || compact ? undefined : routeMap[re.id];
         const obstacles: CanvasRect[] = [];
         for (const [rid, rect] of visibleRectsById) {
-          if (rid !== mappedSource && rid !== mappedTarget) obstacles.push(rect);
+          if (
+            rid !== mappedSource &&
+            rid !== mappedTarget &&
+            !relay.descendants.get(rid)?.some((n) => n.id === mappedSource || n.id === mappedTarget)
+          )
+            obstacles.push(rect);
         }
         nextEdges.push({
           id: isRerouted ? `${re.id}::${mappedSource}->${mappedTarget}` : re.id,
@@ -2586,7 +2764,7 @@ export function PlanTopologyCanvas({
           target: mappedTarget,
           targetHandle: 'in',
           type: 'orthogonal',
-          zIndex: 0,
+          zIndex: frameLayout.depth.get(mappedSource) ?? 0,
           animated: projection ? isFlowing : isSourceRef ? false : flowState.animated,
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -2665,6 +2843,11 @@ export function PlanTopologyCanvas({
       selectedIds,
       measuredBounds,
       renderEdges,
+      relay,
+      relayUsage,
+      childMeasurements,
+      onSelectNode,
+      onSaveGroup,
       projected,
       nodes,
       edges,
@@ -2866,8 +3049,37 @@ export function PlanTopologyCanvas({
   useEffect(() => {
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
-      placeNode: (id, position, revealPrompt) =>
-        patchDisplay(id, { position, ...(revealPrompt ? { bodyExpanded: true } : {}) }),
+      placeNode: (id, position, revealPrompt) => {
+        // The viewport or measured cards may have changed since quick-create opened.
+        const obstacles = projectionRects();
+        const created = obstacles.get(id);
+        obstacles.delete(id);
+        for (const n of nodes) {
+          if (n.id === id || collapsedByNode.has(n.id)) continue;
+          const pos =
+            sidecarRef.current.workOverrides[n.id]?.position ??
+            positionsRef.current[n.id] ??
+            obstacles.get(n.id);
+          if (!pos) continue;
+          const rect = obstacles.get(n.id);
+          obstacles.set(n.id, {
+            x: pos.x,
+            y: pos.y,
+            width: rect?.width ?? 260,
+            height: Math.max(rect?.height ?? 68, n.kind === 'work' ? 160 : 68),
+          });
+        }
+        const placed = findNonOverlapPositionForNewItem({
+          id,
+          desired: {
+            ...position,
+            width: created?.width ?? 260,
+            height: Math.max(created?.height ?? 68, revealPrompt ? 120 : 68),
+          },
+          existingObstacles: Array.from(obstacles.values()),
+        });
+        patchDisplay(id, { position: placed, ...(revealPrompt ? { bodyExpanded: true } : {}) });
+      },
       layout: () => {
         positionsRef.current = {};
 
@@ -2875,6 +3087,48 @@ export function PlanTopologyCanvas({
       },
       fitView: () => {
         rfRef.current?.fitView(getPlanFitViewOptions(160));
+      },
+      addExtractedMaterials: (drafts, sourceId) => {
+        if (!drafts.length) return [];
+        const obstacles = projectionRects();
+        const source = obstacles.get(sourceId);
+        const start = source
+          ? { x: source.x + source.width + 56, y: source.y }
+          : (rfRef.current?.screenToFlowPosition({
+              x: window.innerWidth * 0.42,
+              y: window.innerHeight * 0.42,
+            }) ?? { x: 120, y: 120 });
+        // Place the grid as one obstacle so existing cards cannot scatter a delivery.
+        const columns = Math.min(3, Math.ceil(Math.sqrt(drafts.length)));
+        const rows = Math.ceil(drafts.length / columns);
+        const gap = 24;
+        const width = MATERIAL_DEFAULT_WIDTH;
+        const thumbnails = drafts.some(
+          ({ snapshot }) =>
+            snapshot.kind === 'image' || (snapshot.kind === 'files' && snapshot.items.some(isPicture)),
+        );
+        const height = thumbnails ? 232 : MATERIAL_DEFAULT_HEIGHT;
+        const origin = findNonOverlapPositionForNewItem({
+          id: sourceId,
+          desired: { ...start, width: columns * (width + gap) - gap, height: rows * (height + gap) - gap },
+          existingObstacles: [...obstacles.values()],
+        });
+        let next = sidecarRef.current;
+        const created: CanvasMaterialNode[] = [];
+        const batchId = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        for (const [i, draft] of drafts.entries()) {
+          next = addMaterialInSidecar(next, {
+            id: `${batchId}-${i}`,
+            draft,
+            x: origin.x + (i % columns) * (width + gap),
+            y: origin.y + Math.floor(i / columns) * (height + gap),
+          });
+          const item = next.materials.at(-1);
+          if (!item || !hasBody(item)) return [];
+          created.push(item);
+        }
+        updateSidecar(() => next, true);
+        return created;
       },
       addExtractedMaterial: (
         draft: ExtractedMaterialDraft,
@@ -3049,6 +3303,7 @@ export function PlanTopologyCanvas({
     onClearMultiSelection,
     onSelectNode,
     onSendSelectionToAssistant,
+    collapsedByNode,
     nodes,
     visibleNodes,
     planId,

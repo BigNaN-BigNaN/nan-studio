@@ -148,7 +148,7 @@ export function formatEngineLabel(engine: EngineId): string {
 
 const ORIGIN_LABELS: Readonly<Record<RunOrigin['kind'], string>> = {
   chat: '对话',
-  work: '轻度流',
+  work: '子规划',
   assistant: '规划助理',
   lease: '分支修复',
 };

@@ -322,7 +322,7 @@ describe('Multi-node join planning core decider & validator', () => {
                   kind: 'propose_branch' as const,
                   parentNodeId: 'j1' as PlanNodeId,
                   title: '联调评审流程',
-                  goal: '执行轻度流验证',
+                  goal: '执行子规划验证',
                   flowId: 'dev-review',
                 },
               ]
@@ -1089,5 +1089,127 @@ describe('Multi-node join planning core decider & validator', () => {
     );
     expect(refMismatch.state.nodes).toHaveLength(refWithPlannerNote.state.nodes.length);
     expect(refMismatch.state.nodes.find((n) => n.id === refPlanner.id)?.status).toBe('failed');
+  });
+});
+
+describe('规划接力', () => {
+  function chain(auto = true) {
+    const { state, workA, ctx } = setupMultiSelectPlan({ branchAssist: 'auto' });
+    let current = state;
+    const send = (input: PlanInput) => {
+      const res = step(current, input, ctx);
+      current = res.state;
+      return res;
+    };
+    const planId = state.id;
+    const set = (id: PlanNodeId, enabled = true) =>
+      send({
+        source: 'command',
+        command: {
+          type: 'plan.branch_patch',
+          planId,
+          planNodeId: id,
+          relay: enabled ? { prompt: '按目标继续', auto } : null,
+        },
+      });
+    const finish = (id: PlanNodeId) =>
+      send({
+        source: 'signal',
+        signal: {
+          type: 'work.linked_status',
+          planNodeId: id,
+          workId: asWorkId('w' + id),
+          workStatus: 'completed',
+        },
+      });
+    const plan = (id: PlanNodeId, title?: string) =>
+      send({
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: id,
+          intent: 'task',
+          proposal: {
+            summary: title ?? '无需后续工作，已通过',
+            steps: title
+              ? [{ kind: 'propose_branch', title, goal: title, parentNodeId: id, agentId: asAgentId('dev') }]
+              : [{ kind: 'reply', markdown: '已通过' }],
+          },
+        },
+      });
+    send({
+      source: 'command',
+      command: {
+        type: 'plan.branch_add',
+        planId,
+        parentNodeId: workA.id,
+        kind: 'work',
+        title: '归档',
+        draft: false,
+      },
+    });
+    const pick = (title: string) => current.nodes.find((n) => n.title === title)!;
+    const relay = (id: PlanNodeId) => current.nodes.find((n) => n.relay?.source === id)!;
+    set(workA.id);
+    return { send, source: workA.id, set, finish, plan, pick, relay, get: () => current };
+  }
+  it('[PLAN-R05] [PLAN-R06] creates once and restores the original successor on removal', () => {
+    const c = chain();
+    const id = c.relay(c.source).id;
+    c.set(c.source);
+    expect(c.relay(c.source).id).toBe(id);
+    c.set(c.source, false);
+    expect(c.get().edges.some((e) => e.from === c.source && e.to === c.pick('归档').id)).toBe(true);
+  });
+  it('[PLAN-R04] holds downstream while a relay draft waits for confirmation', () => {
+    const c = chain(false);
+    c.finish(c.source);
+    c.plan(c.relay(c.source).id, '编写');
+    expect(c.pick('编写').draft).toBe(true);
+    expect(c.pick('归档').status).toBe('pending');
+  });
+  it('[PLAN-R11] leaves an explicit main branch merge for human confirmation', () => {
+    const c = chain();
+    c.finish(c.source);
+    const anchorNodeId = c.relay(c.source).id;
+    c.send({
+      source: 'signal',
+      signal: {
+        type: 'planner.proposed',
+        anchorNodeId,
+        intent: 'task',
+        proposal: {
+          summary: '合回',
+          steps: [
+            { kind: 'propose_branch_fork', tempId: 'fork', title: '隔离分支' },
+            {
+              kind: 'propose_branch_merge',
+              title: '合入主干',
+              targetBranch: 'main',
+              dependsOn: ['fork' as PlanNodeId],
+            },
+          ],
+        },
+      },
+    });
+    expect(c.pick('合入主干').draft).toBe(true);
+    expect(c.pick('归档').status).toBe('pending');
+  });
+  it('[PLAN-R07] does not release downstream until nested work finishes', () => {
+    const c = chain();
+    expect(c.finish(c.source).effects.filter((e) => e.kind === 'run_planner')).toHaveLength(1);
+    const r = c.relay(c.source).id;
+    c.plan(r, '编写');
+    const child = c.pick('编写');
+    expect(child.draft).toBe(false);
+    c.set(child.id);
+    c.finish(child.id);
+    expect(c.pick('归档').status).toBe('pending');
+    const inner = c.relay(child.id).id;
+    c.plan(inner, '复验');
+    expect(c.pick('归档').status).toBe('pending');
+    const verify = c.pick('复验');
+    expect(c.finish(verify.id).effects.filter((e) => e.kind === 'spawn_work')).toHaveLength(1);
+    expect(c.finish(verify.id).effects.filter((e) => e.kind === 'spawn_work')).toHaveLength(0);
   });
 });

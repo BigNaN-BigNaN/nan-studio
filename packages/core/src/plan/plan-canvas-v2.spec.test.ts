@@ -735,6 +735,13 @@ describe('planDecider Canvas v2 interactions', () => {
       planNodeId: detachedPlanner.id,
       seenSeq: afterFail.state.lastSeq,
     } as const;
+    // [PLAN-B07] A revised instruction takes effect atomically on retry.
+    const revised = step(
+      afterFail.state,
+      { source: 'command', command: { ...retryCommand, plannerPrompt: '按修订目标重新规划' } },
+      ctx,
+    );
+    expect(revised.effects).toMatchObject([{ kind: 'run_planner', prompt: '按修订目标重新规划' }]);
     const retryResult = step(afterFail.state, { source: 'command', command: retryCommand }, ctx);
     const restarted = retryResult.state.nodes.find((n) => n.id === detachedPlanner.id)!;
     expect(restarted.status).toBe('running');

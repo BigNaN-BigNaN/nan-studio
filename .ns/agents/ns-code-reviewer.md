@@ -3,6 +3,25 @@ schemaVersion: 1
 name: "NaN-Studio 代码审查官"
 engine: codex
 model: "gpt-6.3-astra"
+modelProfiles:
+  {
+    "activeProfileId": "default",
+    "profiles":
+      [
+        {
+            "id": "default",
+            "name": "默认方案",
+            "engine": "codex",
+            "modelConfig": { "model": "gpt-6.3-astra", "reasoningEffort": "medium" }
+          },
+        {
+            "id": "profile-3962388509-1428821181-1142575558",
+            "name": "astra6.3",
+            "engine": "codex",
+            "modelConfig": {}
+          }
+      ]
+  }
 permission: auto
 description: "对抗性审阅 git diff、AC 覆盖、7+3 边界与测试真实性，输出分级问题清单与 VERDICT，不改业务源码"
 tags:

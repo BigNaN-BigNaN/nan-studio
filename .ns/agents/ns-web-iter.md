@@ -3,10 +3,29 @@ schemaVersion: 1
 name: "NaN-Studio 前端交互自迭代"
 engine: agy
 model: "gemini-4-neon-medium"
+modelProfiles:
+  {
+    "activeProfileId": "default",
+    "profiles":
+      [
+        {
+            "id": "default",
+            "name": "默认方案",
+            "engine": "agy",
+            "modelConfig": { "model": "gemini-4-neon-medium" }
+          },
+        {
+            "id": "profile-2024024948-1577737303-293306913",
+            "name": "astra6.3",
+            "engine": "codex",
+            "modelConfig": {}
+          }
+      ]
+  }
 permission: auto
+description: "通过持久化 Playwright 沙箱交互自验完成 apps/web 界面体验打磨与闭环修复"
 requiredLocks:
   - "ux-browser"
-description: "通过持久化 Playwright 沙箱交互自验完成 apps/web 界面体验打磨与闭环修复"
 tags:
   - "web-iter"
   - "ui"

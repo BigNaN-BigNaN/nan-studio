@@ -512,7 +512,7 @@ export function BranchDiffModal({
           ) : (
             <div className="empty-state-box" style={{ margin: 'auto' }}>
               <strong>暂无活跃工作分支</strong>
-              <span className="muted">请先拉取规划图或轻度流分支后再查看对比。</span>
+              <span className="muted">请先拉取规划图或子规划分支后再查看对比。</span>
             </div>
           )}
         </div>

@@ -16,6 +16,7 @@ import {
 } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { ExecutionLimits } from './ExecutionLimits.js';
 import { RecoverySettings } from './RecoverySettings.js';
 
 export interface WorkSettingsAndPromptPanelProps {
@@ -456,6 +457,16 @@ export function WorkSettingsAndPromptPanel({ activePlan }: WorkSettingsAndPrompt
           <span>子分支完成后自动排队合入规划图分支</span>
         </label>
 
+        <div className="muted">
+          本规划累计触发接力 {activePlan.relayRounds ?? 0} 次。
+          {(activePlan.relayRounds ?? 0) >= (activePlan.settings.maxRelayRounds ?? 20)
+            ? '接力已达上限，提高次数并保存即可继续。'
+            : '所有子规划共享以下上限。'}
+        </div>
+        <ExecutionLimits
+          value={draftSettings}
+          onChange={(patch) => setDraftSettings((prev) => ({ ...prev, ...patch }))}
+        />
         {/* Extensible Custom Facets */}
         <div className="col" style={{ gap: 6, paddingTop: 4, borderTop: '1px solid var(--border)' }}>
           <span className="muted" style={{ fontSize: 11.5 }}>

@@ -1,5 +1,6 @@
 import type { PromptAssetLike } from '@nan-studio/protocol';
 import {
+  ASSISTANT_SLOT_META,
   buildAgentPromptPreviewSegments,
   extractPromptPlaceholders,
   resolvePromptAssetById,
@@ -30,7 +31,7 @@ export interface PromptCapsuleEditorHandle {
 }
 
 export interface PromptCapsuleEditorProps {
-  readonly mode: 'agent' | 'prompt_asset';
+  readonly mode: 'agent' | 'assistant' | 'prompt_asset';
   readonly value: string;
   readonly onChange: (nextValue: string) => void;
   readonly promptOptions?: readonly PromptAssetLike[];
@@ -64,7 +65,9 @@ function buildAgentPillDescriptor(
     return {
       kind: 'var',
       raw: token.raw,
-      label: isWs ? '当前工作区' : token.varKey === 'input' ? '用户输入' : token.varKey,
+      label:
+        ASSISTANT_SLOT_META.find((s) => `context.${s.key}` === token.varKey)?.label ??
+        (isWs ? '当前工作区' : token.varKey === 'input' ? '用户输入' : token.varKey),
       ...(isWs && workspaceTitle ? { meta: workspaceTitle } : {}),
       title: token.raw,
       variant: 'var',
@@ -172,7 +175,7 @@ function appendTextLines(parent: DocumentFragment | HTMLElement, text: string): 
 }
 
 function buildFragmentFromValue(
-  mode: 'agent' | 'prompt_asset',
+  mode: 'agent' | 'assistant' | 'prompt_asset',
   value: string,
   promptOptions: readonly PromptAssetLike[],
   workspaceTitle: string | undefined,
@@ -180,9 +183,9 @@ function buildFragmentFromValue(
   const frag = document.createDocumentFragment();
   if (!value) return frag;
 
-  if (mode === 'agent') {
+  if (mode !== 'prompt_asset') {
     let refOcc = 0;
-    for (const tok of tokenizeAgentPrompt(value, 'agent')) {
+    for (const tok of tokenizeAgentPrompt(value, mode)) {
       if (tok.kind === 'text') {
         appendTextLines(frag, tok.text);
       } else {
@@ -258,7 +261,10 @@ function serializeChildNodes(container: Node): string {
   return out;
 }
 
-function hasUnconvertedRawTokens(container: HTMLElement, mode: 'agent' | 'prompt_asset'): boolean {
+function hasUnconvertedRawTokens(
+  container: HTMLElement,
+  mode: 'agent' | 'assistant' | 'prompt_asset',
+): boolean {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();
   while (node !== null) {
@@ -267,7 +273,7 @@ function hasUnconvertedRawTokens(container: HTMLElement, mode: 'agent' | 'prompt
       if (text.includes('{{')) {
         if (mode === 'prompt_asset') {
           if (extractPromptPlaceholders(text).length > 0) return true;
-        } else if (tokenizeAgentPrompt(text, 'agent').some((t) => t.kind !== 'text')) {
+        } else if (tokenizeAgentPrompt(text, mode).some((t) => t.kind !== 'text')) {
           return true;
         }
       }
@@ -341,7 +347,6 @@ export const PromptCapsuleEditor = forwardRef<PromptCapsuleEditorHandle, PromptC
       (frag: DocumentFragment) => {
         const el = editorRef.current;
         if (!el) return;
-        el.focus();
         const sel = window.getSelection();
         let range = savedRangeRef.current;
         if (!range || !el.contains(range.commonAncestorContainer)) {
@@ -353,6 +358,7 @@ export const PromptCapsuleEditor = forwardRef<PromptCapsuleEditorHandle, PromptC
             range.collapse(false);
           }
         }
+        el.focus();
         range.deleteContents();
         const lastInserted = frag.lastChild;
         range.insertNode(frag);
@@ -455,7 +461,10 @@ export const PromptCapsuleEditor = forwardRef<PromptCapsuleEditorHandle, PromptC
       e.stopPropagation();
       const kind = pill.getAttribute('data-token-kind');
       const raw = pill.getAttribute('data-token-raw') || '';
-      const occ = Number(pill.getAttribute('data-token-occ') || '0');
+      const occ =
+        kind === 'prompt_ref' && editorRef.current
+          ? Array.from(editorRef.current.querySelectorAll('[data-token-kind="prompt_ref"]')).indexOf(pill)
+          : Number(pill.getAttribute('data-token-occ') || '0');
       if (kind === 'prompt_ref' && onClickPromptRef) {
         const tok = tokenizeAgentPrompt(raw, 'agent').find((t) => t.kind === 'prompt_ref');
         if (tok && tok.kind === 'prompt_ref') {

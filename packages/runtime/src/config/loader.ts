@@ -74,6 +74,7 @@ import {
   ok,
   validateThemeConfig,
   validateWorkspaceLocksConfig,
+  validSubPlan,
 } from '@nan-studio/protocol';
 import { defaultPortFor } from '../channels/home.js';
 import {
@@ -1598,6 +1599,13 @@ export function parseWorkTypeJson(
     requiredLocks,
     landingMode,
     gatePolicy,
+    ...(Number.isSafeInteger(rawSettings['maxConcurrentWorks']) &&
+    Number(rawSettings['maxConcurrentWorks']) > 0
+      ? { maxConcurrentWorks: Number(rawSettings['maxConcurrentWorks']) }
+      : {}),
+    ...(Number.isSafeInteger(rawSettings['maxRelayRounds']) && Number(rawSettings['maxRelayRounds']) > 0
+      ? { maxRelayRounds: Number(rawSettings['maxRelayRounds']) }
+      : {}),
     branchAssist,
     joinAssist,
     autoConfirmDrafts,
@@ -1994,6 +2002,16 @@ export function validateFlowJsonContent(opts: {
     return { diagnostics: itemDiags };
   }
 
+  if (doc.subPlan !== undefined) {
+    if (!validSubPlan(doc.subPlan) || doc.nodes.length || doc.edges.length)
+      itemDiags.push({
+        severity: 'error',
+        kind: 'flows',
+        code: 'CONFIG_SCHEMA_INVALID',
+        message: '子规划节点或依赖无效，请检查引用、顺序和循环依赖',
+      });
+    return { doc, diagnostics: itemDiags };
+  }
   const compiled = compile({ kind: 'document', document: doc }, doc.profile, opts.compileEnv);
   if (!compiled.ok) {
     for (const d of compiled.error) {

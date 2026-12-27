@@ -888,7 +888,7 @@ export function StudioProvider({ children }: { readonly children: ReactNode }) {
     async (workId: WorkId): Promise<CommandResult<void>> => {
       const c = clientRef.current;
       if (!c?.deleteWork) {
-        return { ok: false, error: { code: 'STORE_UNAVAILABLE', message: '当前客户端不支持删除轻度流' } };
+        return { ok: false, error: { code: 'STORE_UNAVAILABLE', message: '当前客户端不支持删除子规划' } };
       }
       const res = await c.deleteWork(workId);
       if (res.ok) {

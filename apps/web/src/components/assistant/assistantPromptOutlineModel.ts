@@ -7,7 +7,12 @@ import type {
   PromptWhen,
   ResolvedAssetItem,
 } from '@nan-studio/protocol';
-import { ASSISTANT_SLOT_META, CONFIG_IF_MATCH_ABSENT, findContributionNode } from '@nan-studio/protocol';
+import {
+  ASSISTANT_SLOT_META,
+  CONFIG_IF_MATCH_ABSENT,
+  findContributionNode,
+  tokenizeAgentPrompt,
+} from '@nan-studio/protocol';
 
 export type EditableLayer = Exclude<ConfigLayer, 'builtin'>;
 
@@ -22,31 +27,34 @@ export const NODE_KIND_LABELS: Readonly<Record<PromptContributionNode['kind'], s
 export const FACET_PRESETS: readonly {
   readonly key: FacetKey;
   readonly label: string;
-  readonly examples: string;
+  readonly values: readonly FacetValue[];
 }[] = [
-  { key: 'interactionMode', label: '交互模式', examples: 'plan_root, plan_node' },
-  { key: 'isolation', label: '隔离模式', examples: 'parallel, shared, direct' },
-  { key: 'autoMergeToParentBranch', label: '自动合入父分支', examples: 'true, false' },
-  { key: 'lockPolicy', label: '资源锁策略', examples: 'strict, advisory, none' },
-  { key: 'gatePolicy', label: '门禁策略', examples: 'required, optional, none' },
-  { key: 'branchAssist', label: '分支协助', examples: 'propose, auto, off' },
-  { key: 'joinAssist', label: '汇合协助', examples: 'propose, auto, off' },
-  { key: 'topologyEditAssist', label: '节点删改协助', examples: 'propose, auto, off' },
-  { key: 'leaseMounted', label: '活跃工作分支', examples: 'true, false' },
-  { key: 'hasRequiredLocks', label: '已声明资源锁', examples: 'true, false' },
-  { key: 'hasDraftNodes', label: '存在草稿预览', examples: 'true, false' },
-  { key: 'hasWaitNodes', label: '存在等待节点', examples: 'true, false' },
-  { key: 'hasBrief', label: '存在工作摘要', examples: 'true, false' },
-  { key: 'workType', label: '工作类型', examples: 'code-feature, bugfix, doc-design' },
-  { key: 'engineId', label: '执行引擎', examples: 'codex, claude, cursor, agy, native' },
+  { key: 'interactionMode', label: '交互模式', values: ['chat', 'plan'] },
+  { key: 'gitPlanning', label: '允许 Git 分支操作', values: [true, false] },
+  { key: 'managedRecovery', label: '系统自动修复中', values: [true, false] },
+  { key: 'hasSelectedNodes', label: '已选中来源节点', values: [true, false] },
+  { key: 'isolation', label: '隔离模式', values: ['parallel', 'shared', 'direct'] },
+  { key: 'autoMergeToParentBranch', label: '自动合入父分支', values: [true, false] },
+  { key: 'lockPolicy', label: '资源锁策略', values: ['strict', 'advisory', 'none'] },
+  { key: 'gatePolicy', label: '门禁策略', values: ['required', 'optional', 'none'] },
+  { key: 'branchAssist', label: '分支协助', values: ['propose', 'auto', 'off'] },
+  { key: 'joinAssist', label: '汇合协助', values: ['propose', 'auto', 'off'] },
+  { key: 'topologyEditAssist', label: '节点删改协助', values: ['propose', 'auto', 'off'] },
+  { key: 'leaseMounted', label: '活跃工作分支', values: [true, false] },
+  { key: 'hasRequiredLocks', label: '已声明资源锁', values: [true, false] },
+  { key: 'hasDraftNodes', label: '存在草稿预览', values: [true, false] },
+  { key: 'hasWaitNodes', label: '存在等待节点', values: [true, false] },
+  { key: 'hasBrief', label: '存在工作摘要', values: [true, false] },
+  { key: 'workType', label: '工作类型', values: [] },
+  { key: 'engineId', label: '执行引擎', values: [] },
 ];
 
 const FACET_KEY_LABEL_MAP = new Map<string, string>(FACET_PRESETS.map((p) => [p.key, p.label]));
 const SLOT_LABEL_MAP = new Map<string, string>(ASSISTANT_SLOT_META.map((s) => [s.key, s.label]));
 
 const FACET_VALUE_LABELS: Readonly<Record<string, string>> = {
-  plan_root: '规划根节点',
-  plan_node: '规划子节点',
+  chat: '普通对话',
+  plan: '规划对话',
   parallel: '并行隔离',
   shared: '共享工作区',
   direct: '直接执行',
@@ -250,7 +258,7 @@ export function createDefaultContributionNode(
         assetKey: defaultAssetKey,
       };
     case 'inline':
-      return { id, kind: 'inline', title: '自定义内联提示词', text: '' };
+      return { id, kind: 'inline', title: '新提示词', text: '' };
   }
 }
 
@@ -888,4 +896,81 @@ export function nextTrapFocusIndex(currentIndex: number, count: number, shiftKey
   if (shiftKey && currentIndex === 0) return count - 1;
   if (!shiftKey && currentIndex === count - 1) return 0;
   return -1;
+}
+
+export function promptParents(
+  nodes: readonly PromptContributionNode[],
+  id: string,
+): PromptContributionNode[] {
+  for (const n of nodes) {
+    if (n.kind !== 'group') continue;
+    if (n.children.some((c) => c.id === id)) return [n];
+    const nested = promptParents(n.children, id);
+    if (nested.length) return [n, ...nested];
+  }
+  return [];
+}
+
+export function scopePreview(
+  preview: AssistantPromptPreview,
+  nodes: readonly PromptContributionNode[],
+  target: PromptContributionNode,
+) {
+  const parents = promptParents(nodes, target.id);
+  const ids = new Set<string>();
+  function collect(n: PromptContributionNode) {
+    ids.add(n.id);
+    if (n.kind === 'group') n.children.forEach(collect);
+  }
+  collect(target);
+  const sections = (preview.sections ?? []).filter((s) => ids.has(s.nodeId));
+  const trace = preview.trace.filter(
+    (t) => ids.has(t.id) || parents.some((p) => p.id === t.id && t.status === 'skip'),
+  );
+  function render(n: PromptContributionNode, depth: number): string {
+    if (n.kind !== 'group') return sections.find((s) => s.nodeId === n.id)?.text ?? '';
+    const body = n.children
+      .map((c) => render(c, depth + 1))
+      .filter(Boolean)
+      .join('\n\n');
+    return body && n.autoHeading
+      ? `${'#'.repeat(n.headingLevel ?? Math.min(4, depth + 2))} ${n.title}\n\n${body}`
+      : body;
+  }
+  const systemPrompt = render(target, parents.length);
+  return {
+    ...preview,
+    trace,
+    sections,
+    systemPrompt,
+    totalChars: systemPrompt.length,
+    estimatedTokens: Math.ceil(systemPrompt.length / 3.5),
+    warnings: (preview.warnings ?? []).filter((w) => w.nodeId && ids.has(w.nodeId)),
+  };
+}
+
+export function describePromptBody(
+  node: PromptContributionNode,
+  assets: readonly ResolvedAssetItem[],
+  persona: string,
+): string {
+  const assetName = (id: string) =>
+    String(assets.find((a) => a.kind === 'prompts' && a.id === id)?.meta?.['name'] ?? id);
+  switch (node.kind) {
+    case 'group':
+      return node.children.map((c) => `${c.title}\n${describePromptBody(c, assets, persona)}`).join('\n\n');
+    case 'slot':
+      return [node.prefix, `【${getSlotLabel(node.slotKey)}】`].filter(Boolean).join('\n');
+    case 'asset':
+      return `【${assetName(node.assetKey)}】`;
+    default:
+      return tokenizeAgentPrompt(node.kind === 'inline' ? node.text : persona, 'assistant')
+        .map((t) => {
+          if (t.kind === 'text') return t.text;
+          if (t.kind === 'var')
+            return t.varKey.startsWith('context.') ? `【${getSlotLabel(t.varKey.slice(8))}】` : t.raw;
+          return `【${[assetName(t.ref), ...t.args].join(' · ')}】`;
+        })
+        .join('');
+  }
 }

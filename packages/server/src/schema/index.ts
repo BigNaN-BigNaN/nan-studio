@@ -421,6 +421,8 @@ export const workspaceRegisterBodySchema = z
     setCurrent: z.boolean().optional(),
     canvas: z
       .object({
+        maxConcurrentWorks: z.number().int().positive().optional(),
+        maxRelayRounds: z.number().int().positive().optional(),
         manualDrag: z.boolean().optional(),
         topologyEditAssist: z.enum(['off', 'propose', 'auto']).optional(),
       })
@@ -462,7 +464,10 @@ export const cliJobInputBodySchema = z
 
 export const assistantPromptPreviewBodySchema = z
   .object({
-    interactionMode: z.enum(['chat', 'plan_root', 'plan_node']).optional(),
+    interactionMode: z
+      .enum(['chat', 'plan', 'plan_root', 'plan_node'])
+      .transform((mode) => (mode === 'chat' ? ('chat' as const) : ('plan' as const)))
+      .optional(),
     planId: z.string().min(1).optional(),
     anchorNodeId: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
@@ -481,6 +486,8 @@ export const assistantPromptPreviewBodySchema = z
         joinAssist: z.enum(['off', 'propose', 'auto']).optional(),
         topologyEditAssist: z.enum(['off', 'propose', 'auto']).optional(),
         manualDrag: z.boolean().optional(),
+        maxConcurrentWorks: z.number().int().positive().optional(),
+        maxRelayRounds: z.number().int().positive().optional(),
         autoConfirmDrafts: z.boolean().optional(),
         autoMergeToParentBranch: z.boolean().optional(),
         extraFacets: z

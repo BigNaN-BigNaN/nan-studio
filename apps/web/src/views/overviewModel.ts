@@ -134,7 +134,7 @@ export function workbench({ plans, works, runs, leases, inbox }: Sources, now: n
   const duration = (task: RunSummary | WorkSummary) =>
     formatActiveDuration(resolveEffectiveActiveDurationMs(task, now));
   const context = (t: HomeTarget) =>
-    t.kind === 'plan' ? (live.get(t.planId)?.title ?? '规划') : t.kind === 'chat' ? '单聊' : '轻度流';
+    t.kind === 'plan' ? (live.get(t.planId)?.title ?? '规划') : t.kind === 'chat' ? '单聊' : '子规划';
   const workTarget = (w: WorkSummary): HomeTarget =>
     w.planId
       ? { kind: 'plan', planId: w.planId, ...(w.planNodeId ? { nodeId: w.planNodeId } : {}), workId: w.id }

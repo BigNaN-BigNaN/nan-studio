@@ -126,6 +126,7 @@ import {
   aggregateTurnsTokenUsage,
   aggregateUsageStats,
   asAgentId,
+  asEventId,
   asLockBucketId,
   asNodeId,
   asRequestId,
@@ -182,6 +183,7 @@ import type {
   TurnOutcome,
 } from './ports/index.js';
 import { StreamHub } from './stream-hub.js';
+import { bindSubPlans, snapshotSubPlan } from './sub-plan.js';
 import { projectWorkRuntime } from './work-runtime.js';
 
 const DEFAULT_EXT_CAPS: EngineCapabilities = {
@@ -226,6 +228,45 @@ export class AggregateHost {
     return `${summary}\n[历史记录仅有摘要，正文可能不完整]`;
   }
 
+  private deliveryKey(plan: PlanState, id: PlanNodeId, turn = 1) {
+    const n = plan.nodes.find((n) => n.id === id);
+    return JSON.stringify([plan.id, id, n?.failedAttempts?.length ?? 0, turn]);
+  }
+  private deliveryFiles(plan: PlanState, id: PlanNodeId, turn = 1) {
+    let failed = false;
+    const source = plan.nodes.find((n) => n.id === id);
+    try {
+      const files =
+        this.ports.blobStore.collectDelivery?.(this.deliveryKey(plan, id, turn), () => {
+          failed = true;
+        }) ?? [];
+      return {
+        failed,
+        refs: files.map((f) => ({
+          deliverySource: id,
+          deliveryRound: (source?.failedAttempts?.length ?? 0) + turn,
+          ...f,
+          summary:
+            (source?.title ?? String(id)) + ' · 第' + ((source?.failedAttempts?.length ?? 0) + turn) + '轮',
+        })),
+      };
+    } catch {
+      return { failed: true, refs: [] };
+    }
+  }
+  private manifest(nodes: readonly PlanNode[]) {
+    return nodes
+      .flatMap((n) =>
+        (n.artifactRefs ?? []).map((f) =>
+          JSON.stringify({
+            来源: f.summary ?? n.title,
+            文件: f.path,
+            只读位置: f.blob ? this.ports.blobStore.localTextPath?.(f.blob.sha256) : undefined,
+          }),
+        ),
+      )
+      .join('\n');
+  }
   private async planContext(plan: PlanState, target: PlanNodeId, goal: string) {
     const works: Record<string, WorkState> = {};
     const nodes = [...plan.nodes];
@@ -268,7 +309,16 @@ export class AggregateHost {
           : `【间接依赖】\n${history}`;
     }
     const primary = await deliveryBudget(this.ports.blobStore, goal.length + note.length)(context);
-    return [primary, note].filter(Boolean).join('\n\n');
+    const dir = this.ports.blobStore.deliveryDirectory?.(this.deliveryKey(plan, target));
+    const files = this.manifest(nodes.filter((n) => direct.has(n.id)));
+    return [
+      primary,
+      note,
+      files ? '上游交付文件（按需只读）：\n' + files : '',
+      dir ? '如有成果文件，请放入本轮独立交付目录：' + dir : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   readonly streamHub: StreamHub;
@@ -730,6 +780,26 @@ export class AggregateHost {
       case 'plan': {
         const mb = this.getOrCreatePlanMailbox(parsed.id as PlanId);
         const command = routed.command;
+        const imported = mb.getState();
+        if (imported.importedMode === 'share' && command.type === 'plan.branch_confirm') {
+          for (const n of imported.nodes) {
+            if (!n.draft || (command.planNodeIds && !command.planNodeIds.includes(n.id))) continue;
+            const env = this.ports.compileEnv.getCompileEnv(
+              n.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId(),
+            );
+            if (n.agentId && n.agentId !== ASSISTANT_AGENT_ID && env.agents[n.agentId]?.status !== 'valid')
+              return err(makeError('INVALID_COMMAND_PAYLOAD', '请先为「' + n.title + '」选择可用的智能体'));
+            if (n.kind === 'work' && n.flowId && !n.inlineFlow && !env.templates?.[n.flowId])
+              return err(
+                makeError(
+                  'INVALID_COMMAND_PAYLOAD',
+                  '请先为「' + n.title + '」选择可用流程，或从分享记录应用配置',
+                ),
+              );
+          }
+        }
+        if (mb.getState().importedMode === 'feedback')
+          return err(makeError('FORBIDDEN', '现场快照只读，请先派生独立规划'));
         if (
           (command.type === 'plan.branch_patch' || command.type === 'plan.branch_add') &&
           command.inlineFlow !== undefined
@@ -1110,8 +1180,17 @@ export class AggregateHost {
           ? cmd.scope.workspaceId
           : (cmd.defaultWorkspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId());
       const ws = wsId ? this.ports.compileEnv.getWorkspace(wsId) : undefined;
-      if (ws?.isolation === 'serial' || ws?.isolation === 'direct')
-        return ok({ ...cmd, canvasIsolation: 'direct', settings: { ...cmd.settings, isolation: 'direct' } });
+      const direct = ws?.isolation === 'serial' || ws?.isolation === 'direct';
+      return ok({
+        ...cmd,
+        ...(direct ? { canvasIsolation: 'direct' as const } : {}),
+        settings: {
+          ...(ws?.canvas?.maxConcurrentWorks ? { maxConcurrentWorks: ws.canvas.maxConcurrentWorks } : {}),
+          ...(ws?.canvas?.maxRelayRounds ? { maxRelayRounds: ws.canvas.maxRelayRounds } : {}),
+          ...cmd.settings,
+          ...(direct ? { isolation: 'direct' as const } : {}),
+        },
+      });
     }
     if (cmd.type === 'assistant.chat') {
       const anchor = state.nodes.find((n) => n.id === cmd.anchorNodeId);
@@ -1223,6 +1302,38 @@ export class AggregateHost {
         });
         if (!commitRes.ok) return commitRes;
       }
+    }
+    if (
+      (cmd.type === 'plan.branch_patch' && !!(cmd.flowId || cmd.inlineFlow)) ||
+      (cmd.type === 'plan.branch_add' && cmd.kind === 'work')
+    ) {
+      const env = this.ports.compileEnv.getCompileEnv(
+        cmd.workspaceId ??
+          (state.scope.kind === 'workspace' ? state.scope.workspaceId : state.defaultWorkspaceId),
+      );
+      const flow =
+        cmd.inlineFlow ??
+        (cmd.flowId ? (env.templates?.[cmd.flowId] as FlowDocument | undefined) : undefined);
+      if (flow?.subPlan) {
+        if (cmd.type !== 'plan.branch_add')
+          return err(makeError('INVALID_COMMAND_PAYLOAD', '请从画布新增子规划节点'));
+        const goal = cmd.goal?.trim() || cmd.title;
+        try {
+          return ok({
+            ...cmd,
+            kind: 'planner' as const,
+            goal,
+            subPlan: snapshotSubPlan(flow, goal, env.templates ?? {}),
+            ...(flow.relay && !cmd.relay ? { relay: flow.relay } : {}),
+          });
+        } catch (e) {
+          return err(makeError('INVALID_COMMAND_PAYLOAD', String(e)));
+        }
+      }
+      if (flow?.relay && !cmd.relay)
+        return cmd.type === 'plan.branch_patch'
+          ? ok({ ...cmd, flowRelay: flow.relay })
+          : ok({ ...cmd, relay: flow.relay });
     }
     return ok(cmd);
   }
@@ -1427,7 +1538,7 @@ export class AggregateHost {
             return err(
               makeError(
                 'TARGET_BRANCH_LOCKED',
-                `该轻度流隶属于已拉取分支的规划图，目标分支锁定为父规划图分支 "${parentBranch}"，禁止越级修改目标分支`,
+                `该子规划隶属于已拉取分支的规划图，目标分支锁定为父规划图分支 "${parentBranch}"，禁止越级修改目标分支`,
               ),
             );
           }
@@ -1463,7 +1574,7 @@ export class AggregateHost {
         return err(
           makeError(
             'TARGET_BRANCH_LOCKED',
-            `目标分支已锁定为父规划图分支 "${lockedTo}"，子轻度流禁止修改目标分支`,
+            `目标分支已锁定为父规划图分支 "${lockedTo}"，子子规划禁止修改目标分支`,
           ),
         );
       }
@@ -1478,7 +1589,7 @@ export class AggregateHost {
           return err(
             makeError(
               'TARGET_BRANCH_LOCKED',
-              `目标分支已锁定为父规划图分支 "${parentBranch}"，子轻度流禁止修改目标分支`,
+              `目标分支已锁定为父规划图分支 "${parentBranch}"，子子规划禁止修改目标分支`,
             ),
           );
         }
@@ -1517,7 +1628,7 @@ export class AggregateHost {
             return err(
               makeError(
                 'ISOLATION_SWITCH_BLOCKED',
-                '规划图下仍有未合并或未丢弃的子轻度流分支，请先处理子分支后再合并规划图分支',
+                '规划图下仍有未合并或未丢弃的子子规划分支，请先处理子分支后再合并规划图分支',
               ),
             );
           }
@@ -2031,6 +2142,15 @@ export class AggregateHost {
     state: RunState,
     cmd: Extract<AnyCommand, { type: 'run.send' }>,
   ): Promise<Result<PreprocessedRunSend, StudioError>> {
+    const link = this.planRunLinks.get(state.id);
+    const plan = link && this.planMailboxes.get(link.planId)?.getState();
+    const turnDir =
+      link && plan && state.turns.length > 0
+        ? this.ports.blobStore.deliveryDirectory?.(
+            this.deliveryKey(plan, link.planNodeId, state.turns.length + 1),
+          )
+        : undefined;
+    const turnPrompt = turnDir ? cmd.text + '\n本轮交付目录：' + turnDir : cmd.text;
     const bytes = new TextEncoder().encode(cmd.text);
     const inputRef = await this.ports.blobStore.put(bytes, 'text/plain');
 
@@ -2150,7 +2270,7 @@ export class AggregateHost {
       ...(state.config.resolvedModelConfig ? { resolvedModelConfig: state.config.resolvedModelConfig } : {}),
       engine: state.config.engine,
       model: resolvedModel,
-      prompt: cmd.text,
+      prompt: turnPrompt,
       ...(resolvedPersona ? { systemPrompt: resolvedPersona } : {}),
       ...(cmd.images ? { images: cmd.images } : {}),
       permission: resolvedPermission,
@@ -3970,6 +4090,44 @@ export class AggregateHost {
           resolved = { ...resolved, leases: approved, targetBranch: mergeNode.targetBranch };
         }
         const scope = { ...resolved, leases: resolved.leases.filter((item) => !done.has(item.leaseId)) };
+        if (mergeNode?.kind === 'branch_merge' && mergeNode.parentOnly) {
+          const active = wsId
+            ? mountedPlanLeases(planState, wsId, this.getActiveLeasesMap())
+            : new Map<LeaseId, LeaseState>();
+          const validParent = [...active.values()].some(
+            (lease) =>
+              lease.status === 'mounted' &&
+              lease.owner.kind === 'plan' &&
+              lease.owner.planId === planState.id &&
+              getActiveBranchFromLease(lease)?.branchName === scope.targetBranch,
+          );
+          if (
+            !validParent ||
+            planState.settings.autoMergeToParentBranch === false ||
+            scope.targetBranch === defaultBaseBranch ||
+            ['main', 'master'].includes(scope.targetBranch) ||
+            scope.leases.some(
+              (item) =>
+                !item.lease.targetBranchLocked ||
+                item.lease.parentBranch !== scope.targetBranch ||
+                !planState.nodes.some(
+                  (node) =>
+                    node.kind === 'branch_fork' &&
+                    node.leaseId === item.leaseId &&
+                    node.relayOwner === mergeNode.relayOwner,
+                ),
+            )
+          ) {
+            await mb.enqueueSignal({
+              type: 'branch_merge.synced',
+              planNodeId: eff.planNodeId,
+              nodeStatus: 'failed',
+              mergeErrorMessage:
+                '自动合回仅允许本轮新建分支合入当前规划已锁定的父分支，请人工核对来源和目标。',
+            });
+            return;
+          }
+        }
         const sources = [...done, ...scope.leases.map((l) => l.leaseId)];
         if (
           !scope.leases.length ||
@@ -4394,9 +4552,20 @@ export class AggregateHost {
       }
 
       case 'run_planner': {
-        if (!this.ports.assistantPlanner) return;
         const mb = this.getOrCreatePlanMailbox(eff.planId);
         const state = mb.getState();
+        const template = state.nodes.find((n) => n.id === eff.anchorNodeId);
+        if (template?.kind === 'planner' && template.subPlan) {
+          await mb.enqueueSignal({
+            type: 'planner.proposed',
+            anchorNodeId: template.id,
+            proposal: template.subPlan,
+            intent: 'task',
+            ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
+          });
+          return;
+        }
+        if (!this.ports.assistantPlanner) return;
         const scopeWsId =
           state.scope.kind === 'workspace' ? state.scope.workspaceId : state.defaultWorkspaceId;
         const scopedCwd = scopeWsId ? this.ports.compileEnv.getWorkspace(scopeWsId)?.rootPath : undefined;
@@ -4647,78 +4816,116 @@ export class AggregateHost {
         });
         let res: Awaited<ReturnType<NonNullable<StudioEnginePorts['assistantPlanner']>['propose']>>;
         try {
-          res = await this.ports.assistantPlanner.propose(
-            {
-              planId: eff.planId,
-              prompt: eff.prompt,
-              ...(eff.repairPolicy ? { repairPolicy: eff.repairPolicy } : {}),
-              ...(eff.repairPolicy && anchorNodeFound
-                ? { repairBrief: this.repairBrief(state, anchorNodeFound) }
-                : {}),
-              scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
-              interactionMode: isScopedSubNode ? 'plan_node' : 'plan_root',
-              ...(rootNodeId ? { rootNodeId } : {}),
-              ...(frozen ? { engineOverride: frozen.engine } : {}),
-              ...(frozen?.resolvedModelConfig
-                ? { frozenModelConfig: frozen.resolvedModelConfig }
-                : frozen?.model
-                  ? { modelOverride: frozen.model }
-                  : {}),
-              sessionKey: targetAssistantRunId,
-              isContinuation,
-              workTypeId: state.workTypeId,
-              settings: state.settings,
-              leaseMounted,
-              brief: state.brief,
-              hasTimeline: state.timeline.length > 0,
-              hasDraftNodes: state.nodes.some((n) => n.draft),
-              hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
-              nodesSummary,
-              ...(selectedNodes ? { selectedNodes } : {}),
-              ...(selectedMaterialCount !== undefined ? { selectedMaterialCount } : {}),
-              ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.resolvedSelectionIntent
-                ? { resolvedSelectionIntent: anchorNodeFound.resolvedSelectionIntent }
-                : {}),
-              ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.pendingClarificationId
-                ? { hasPendingClarification: true }
-                : {}),
-              ...(latestHumanSelectionDecision ? { selectionDecision: latestHumanSelectionDecision } : {}),
-              ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
-              ...(anchorNode ? { anchorNode } : {}),
-              ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
-              ...(eff.sourceMaterials?.length ? { sourceMaterials: eff.sourceMaterials } : {}),
-              ...(activePendingMaterialBatch ? { pendingMaterialBatch: activePendingMaterialBatch } : {}),
-              ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
-              ...(eff.entry !== undefined ? { entry: eff.entry } : {}),
-              gitContext,
-              ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
-              branchAssist: state.branchAssist,
-              joinAssist: state.joinAssist,
-              topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
-              summarySnapshot: {
-                brief: state.brief as unknown as never,
-                nodeCount: state.nodes.length,
-                workTypeId: state.workTypeId,
-                settings: state.settings as unknown as never,
-                canvasIsolation: state.canvasIsolation,
-                leaseMounted,
-                ...(anchorNode ? { anchorNode } : {}),
-              },
-              onProgress: async (progress) => {
-                if (ac.signal.aborted) return;
-                await mb.enqueueSignal({
-                  type: 'planner.progress',
-                  ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
-                  roundId: plannerRoundId,
-                  ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
-                  progress,
-                });
-              },
-              executeFormalTurn: (spec, sig) =>
-                this.executeAssistantOrchestratorTurn(eff.planId, spec, sig, eff.anchorNodeId, rootNodeId),
-            },
-            ac.signal,
-          );
+          const relay = anchorNodeFound?.relay;
+          const source = state.nodes.find((n) => n.id === relay?.source);
+          const instruction = relay?.settings.asset
+            ? this.ports.relayPrompt?.(relay.settings.prompt, scopeWsId)
+            : eff.prompt;
+          res = !instruction?.trim()
+            ? err(makeError('INVALID_COMMAND_PAYLOAD', '接力提示词资产不可用：' + eff.prompt))
+            : await this.ports.assistantPlanner.propose(
+                {
+                  planId: eff.planId,
+                  prompt:
+                    relay && source
+                      ? [
+                          instruction,
+                          '本轮来源：' + source.title,
+                          '目标：' + (source.goal ?? ''),
+                          '交付摘要：' + (source.deliverySummary ?? ''),
+                          '按需读取交付文件：',
+                          this.manifest([source]),
+                          ...(source.previousDeliveries ?? []).map(
+                            (d) =>
+                              '历史交付第' +
+                              d.round +
+                              '轮：' +
+                              this.manifest([{ ...source, artifactRefs: d.files }]),
+                          ),
+                          '可引用子规划（通过 flowId 指定）：' +
+                            Object.keys(this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {}).join(
+                              '、',
+                            ),
+                          '可用 tempId 和 parentNodeId 串联工作，用 propose_join 的 dependsOn 汇合并行结果。回归成功生成问题清单属于已完成，依据清单判断是否还需要修复。',
+                          '需要后续工作时提出规划；可在 propose_branch 中用 relayPrompt 指定该项完成后下一轮的接力指令；无需后续工作时摘要必须以「无需后续工作」开头并说明依据。',
+                        ].join('\n')
+                      : instruction,
+                  ...(eff.repairPolicy ? { repairPolicy: eff.repairPolicy } : {}),
+                  ...(eff.repairPolicy && anchorNodeFound
+                    ? { repairBrief: this.repairBrief(state, anchorNodeFound) }
+                    : {}),
+                  scope: scopeWsId ? { kind: 'workspace', workspaceId: scopeWsId } : state.scope,
+                  interactionMode: 'plan',
+                  ...(rootNodeId ? { rootNodeId } : {}),
+                  ...(frozen ? { engineOverride: frozen.engine } : {}),
+                  ...(frozen?.resolvedModelConfig
+                    ? { frozenModelConfig: frozen.resolvedModelConfig }
+                    : frozen?.model
+                      ? { modelOverride: frozen.model }
+                      : {}),
+                  sessionKey: targetAssistantRunId,
+                  isContinuation,
+                  workTypeId: state.workTypeId,
+                  settings: state.settings,
+                  leaseMounted,
+                  brief: state.brief,
+                  hasTimeline: state.timeline.length > 0,
+                  hasDraftNodes: state.nodes.some((n) => n.draft),
+                  hasWaitNodes: state.nodes.some((n) => n.kind === 'wait' && n.waitArm.status !== 'fed'),
+                  nodesSummary,
+                  ...(selectedNodes ? { selectedNodes } : {}),
+                  ...(selectedMaterialCount !== undefined ? { selectedMaterialCount } : {}),
+                  ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.resolvedSelectionIntent
+                    ? { resolvedSelectionIntent: anchorNodeFound.resolvedSelectionIntent }
+                    : {}),
+                  ...(anchorNodeFound?.kind === 'planner' && anchorNodeFound.pendingClarificationId
+                    ? { hasPendingClarification: true }
+                    : {}),
+                  ...(latestHumanSelectionDecision
+                    ? { selectionDecision: latestHumanSelectionDecision }
+                    : {}),
+                  ...(eff.images && eff.images.length > 0 ? { images: eff.images } : {}),
+                  ...(anchorNode ? { anchorNode } : {}),
+                  ...(sourceNodes.length > 0 ? { sourceNodes } : {}),
+                  ...(eff.sourceMaterials?.length ? { sourceMaterials: eff.sourceMaterials } : {}),
+                  ...(activePendingMaterialBatch ? { pendingMaterialBatch: activePendingMaterialBatch } : {}),
+                  ...(eff.intent !== undefined ? { intent: eff.intent } : {}),
+                  ...(eff.entry !== undefined ? { entry: eff.entry } : {}),
+                  gitContext,
+                  ...(effectiveTurnCwd ? { cwd: effectiveTurnCwd } : {}),
+                  branchAssist: state.branchAssist,
+                  joinAssist: state.joinAssist,
+                  topologyEditAssist: state.settings.topologyEditAssist ?? 'off',
+                  summarySnapshot: {
+                    brief: state.brief as unknown as never,
+                    nodeCount: state.nodes.length,
+                    workTypeId: state.workTypeId,
+                    settings: state.settings as unknown as never,
+                    canvasIsolation: state.canvasIsolation,
+                    leaseMounted,
+                    ...(anchorNode ? { anchorNode } : {}),
+                  },
+                  onProgress: async (progress) => {
+                    if (ac.signal.aborted) return;
+                    await mb.enqueueSignal({
+                      type: 'planner.progress',
+                      ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
+                      roundId: plannerRoundId,
+                      ...(eff.requestSeq !== undefined ? { requestSeq: eff.requestSeq } : {}),
+                      progress,
+                    });
+                  },
+                  executeFormalTurn: (spec, sig) =>
+                    this.executeAssistantOrchestratorTurn(
+                      eff.planId,
+                      spec,
+                      sig,
+                      eff.anchorNodeId,
+                      rootNodeId,
+                    ),
+                },
+                ac.signal,
+              );
         } finally {
           if (this.assistantPlannerAbortControllers.get(targetAssistantRunId)?.controller === ac) {
             this.assistantPlannerAbortControllers.delete(targetAssistantRunId);
@@ -4737,7 +4944,14 @@ export class AggregateHost {
         {
           let proposal: PlanProposal;
           if (res.ok) {
-            proposal = res.value;
+            try {
+              proposal = bindSubPlans(
+                res.value,
+                this.ports.compileEnv.getCompileEnv(scopeWsId).templates ?? {},
+              );
+            } catch (e) {
+              proposal = { summary: String(e), validationError: String(e), steps: [] };
+            }
           } else {
             const details = res.error.details as Record<string, unknown> | undefined;
             const validationIssues = Array.isArray(details?.['validationIssues'])
@@ -5375,13 +5589,18 @@ export class AggregateHost {
               : lastTurn?.status === 'completed'
                 ? 'completed'
                 : 'pending';
+    const files = ['completed', 'failed'].includes(nodeStatus)
+      ? this.deliveryFiles(planMb.getState(), link.planNodeId, rs.turns.length || 1)
+      : undefined;
     void planMb.enqueueSignal({
       type: 'run.linked_status',
       planNodeId: link.planNodeId,
       runId: rs.id,
-      nodeStatus,
+      nodeStatus: files?.failed ? 'failed' : nodeStatus,
       turnCount: rs.turns.length,
       ...linkedReplyFields(rs),
+      ...(files ? { artifactRefs: files.refs } : {}),
+      ...(files?.failed ? { deliverySummary: '交付文件收集不完整，请检查交付目录' } : {}),
       ...(rs.config.leaseId ? { leaseId: rs.config.leaseId } : {}),
     });
   }
@@ -5633,19 +5852,29 @@ export class AggregateHost {
         deliverySummary = ns.output.summary.slice(0, 2000);
       }
     }
+    const plan = this.planMailboxes.get(link.planId)?.getState();
+    const files =
+      plan && ['completed', 'failed', 'cancelled'].includes(ws.status)
+        ? this.deliveryFiles(plan, link.planNodeId)
+        : undefined;
     const willAutoMerge =
-      ws.status === 'completed' && this.canAutoMergeWorkToParentBranch(link.planId, ws.id);
+      !files?.failed && ws.status === 'completed' && this.canAutoMergeWorkToParentBranch(link.planId, ws.id);
     void this.getOrCreatePlanMailbox(link.planId).enqueueSignal({
       type: 'work.linked_status',
       planNodeId: link.planNodeId,
       workId: ws.id,
-      workStatus: ws.status,
+      workStatus: files?.failed ? 'failed' : ws.status,
+      ...(files ? { artifactRefs: files.refs } : {}),
       workTimingActive: ws.timing ? ws.timing.activeSegmentStartedAtMs !== null : true,
       stepProgress: progress.text,
-      ...(deliverySummary !== undefined ? { deliverySummary } : {}),
+      ...(files?.failed
+        ? { deliverySummary: '交付文件收集失败，请检查交付目录' }
+        : deliverySummary !== undefined
+          ? { deliverySummary }
+          : {}),
       ...(willAutoMerge ? { mergeStatus: 'queued' } : {}),
     });
-    if (ws.status === 'completed') {
+    if (!files?.failed && ws.status === 'completed') {
       this.maybeEnqueueAutoMergeToParentBranch(link.planId, link.planNodeId, ws.id);
     }
     if (ws.status === 'completed' || ws.status === 'failed' || ws.status === 'cancelled') {
@@ -6419,7 +6648,49 @@ export class AggregateHost {
     void this.dispatch({ type: 'work.cancel', workId, reason: '资源锁已被强行释放' });
   }
 
-  async recoverAll(): Promise<void> {
+  /** Rebuild a frozen replica without recovery signals, rehydration or external effects. */
+  replaySnapshot(events: readonly AnyEnvelope[]): void {
+    const plans = new Map<PlanId, PlanState>();
+    const works = new Map<WorkId, WorkState>();
+    const runs = new Map<RunId, RunState>();
+    const leases = new Map<LeaseId, LeaseState>();
+    for (const ev of events) {
+      const sid = parseStreamId(ev.streamId);
+      if (!sid) continue;
+      switch (sid.kind) {
+        case 'plan': {
+          const id = sid.id as PlanId;
+          plans.set(id, planDecider.evolve(plans.get(id) ?? planDecider.initial, ev as never));
+          break;
+        }
+        case 'run': {
+          const id = sid.id as RunId;
+          runs.set(id, runDecider.evolve(runs.get(id) ?? runDecider.initial, ev as never));
+          break;
+        }
+        case 'lease': {
+          const id = sid.id as LeaseId;
+          leases.set(id, leaseDecider.evolve(leases.get(id) ?? leaseDecider.initial, ev as never));
+          break;
+        }
+        case 'work': {
+          const id = sid.id as WorkId;
+          works.set(id, workDecider.evolve(works.get(id) ?? workDecider.initial, ev as never));
+          break;
+        }
+      }
+    }
+    this.planMailboxes.clear();
+    this.workMailboxes.clear();
+    this.runMailboxes.clear();
+    this.leaseMailboxes.clear();
+    for (const [id, state] of plans) this.getOrCreatePlanMailbox(id).setState(state);
+    for (const [id, state] of works) this.getOrCreateWorkMailbox(id).setState(state);
+    for (const [id, state] of runs) this.getOrCreateRunMailbox(id).setState(state);
+    for (const [id, state] of leases) this.getOrCreateLeaseMailbox(id).setState(state);
+  }
+
+  async recoverAll(restoreShare?: (initial: PlanState) => PlanState): Promise<void> {
     const externalRecords = this.ports.externalLockLeases?.load();
     if (externalRecords) {
       for (const record of externalRecords) {
@@ -6492,6 +6763,8 @@ export class AggregateHost {
           let st = planDecider.initial;
           for (const ev of events) {
             st = planDecider.evolve(st, ev as never);
+            if (ev.type === 'plan.created' && st.importedMode === 'share' && restoreShare)
+              st = restoreShare(st);
             const p = ev.payload as Record<string, unknown> | undefined;
             if (!p) continue;
             if (ev.type === 'plan.branch_added') {
@@ -6522,6 +6795,7 @@ export class AggregateHost {
               this.planNodeLeaseLinks.set(n.leaseId, { planId: st.id, planNodeId: n.id });
             }
           }
+          if (st.importedMode === 'feedback' || (st.importedMode && st.lastSeq === 1)) continue;
           if (st.status !== 'done' && st.status !== 'cancelled') {
             for (const n of st.nodes) {
               if (n.kind === 'work' && n.workId) {
@@ -6538,11 +6812,13 @@ export class AggregateHost {
                             ? 'awaiting_approval'
                             : 'running';
                   if (n.status !== expectedStatus) {
+                    const files = expectedStatus === 'completed' ? this.deliveryFiles(st, n.id) : undefined;
                     await mb.enqueueSignal({
                       type: 'work.linked_status',
                       planNodeId: n.id,
                       workId: ws.id,
-                      workStatus: ws.status,
+                      workStatus: files?.failed ? 'failed' : ws.status,
+                      ...(files ? { artifactRefs: files.refs } : {}),
                     });
                   }
                 }
@@ -6566,11 +6842,16 @@ export class AggregateHost {
                     n.status !== expectedStatus ||
                     n.latestCompletedReply?.turnId !== selectLatestCompletedReply(rs.turns)?.turnId
                   ) {
+                    const files =
+                      expectedStatus === 'completed'
+                        ? this.deliveryFiles(st, n.id, rs.turns.length || 1)
+                        : undefined;
                     await mb.enqueueSignal({
                       type: 'run.linked_status',
                       planNodeId: n.id,
                       runId: rs.id,
-                      nodeStatus: expectedStatus,
+                      nodeStatus: files?.failed ? 'failed' : expectedStatus,
+                      ...(files ? { artifactRefs: files.refs } : {}),
                       ...linkedReplyFields(rs),
                       turnCount: rs.turns.length,
                     });
@@ -6707,7 +6988,7 @@ export class AggregateHost {
     const link = this.planWorkLinks.get(workId);
     if (link && this.getPlan(link.planId)) {
       return err(
-        makeError('INVALID_STATE_TRANSITION', '该轻度流隶属于工作规划图，请通过所属规划图管理或删除'),
+        makeError('INVALID_STATE_TRANSITION', '该子规划隶属于工作规划图，请通过所属规划图管理或删除'),
       );
     }
     for (const lmb of this.leaseMailboxes.values()) {
@@ -6721,7 +7002,7 @@ export class AggregateHost {
         return err(
           makeError(
             'ISOLATION_SWITCH_BLOCKED',
-            '该轻度流仍有未合并或未丢弃的工作分支，请先合并或丢弃后再删除',
+            '该子规划仍有未合并或未丢弃的工作分支，请先合并或丢弃后再删除',
           ),
         );
       }
@@ -6814,7 +7095,54 @@ export class AggregateHost {
     return out.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   }
 
+  *projectPlanEvents(events: readonly AnyEnvelope[]) {
+    let current = planDecider.initial;
+    for (const event of events) {
+      current = planDecider.evolve(current, event as never);
+      yield { event, current };
+    }
+  }
+  private readonly feedbackViews = new Map<PlanId, PlanState>();
+  async importCanvas(
+    id: PlanId,
+    scope: PlanState['scope'],
+    title: string,
+    goal: string,
+    mode: 'share' | 'feedback',
+    nodes: PlanState['nodes'],
+    edges: PlanState['edges'],
+  ) {
+    const streamId = makeStreamId('plan', id);
+    const event: AnyEnvelope = {
+      streamId,
+      seq: 1,
+      eventId: asEventId(this.ports.ids.next('event')),
+      occurredAtMs: this.ports.clock.nowMs(),
+      type: 'plan.created',
+      payload: {
+        planId: id,
+        scope,
+        brief: { title, goal, revision: 1 },
+        canvasIsolation: 'parallel',
+        branchAssist: 'propose',
+        joinAssist: 'propose',
+        imported: { mode, nodes, edges },
+      },
+    };
+    const state = planDecider.evolve(planDecider.initial, event as never);
+    await this.ports.eventStore.append(streamId, 0, [event]);
+    this.getOrCreatePlanMailbox(id).setState(state);
+    this.notifyList('plans', 'upsert', [this.toPlanSummary(state)]);
+  }
+  feedbackView(id: PlanId, view?: PlanState) {
+    const base = this.planMailboxes.get(id)?.getState();
+    if (base?.importedMode !== 'feedback') return;
+    if (view) this.feedbackViews.set(id, view);
+    else this.feedbackViews.delete(id);
+    return base;
+  }
   getPlan(planId: PlanId): PlanState | undefined {
+    if (this.feedbackViews.has(planId)) return this.feedbackViews.get(planId);
     const mb = this.planMailboxes.get(planId);
     if (!mb) return undefined;
     const st = mb.getState();
@@ -6902,6 +7230,7 @@ export class AggregateHost {
       }
     }
     await this.ports.eventStore.deleteStream?.(makeStreamId('plan', planId));
+    this.feedbackViews.delete(planId);
     this.planMailboxes.delete(planId);
     this.notifyList('plans', 'remove', [{ id: planId }]);
     this.notifyInbox();
@@ -7180,7 +7509,7 @@ export class AggregateHost {
     return out;
   }
 
-  private collectRunsForPlan(cs: PlanState): readonly RunState[] {
+  collectRunsForPlan(cs: PlanState): readonly RunState[] {
     const workIds = new Set<WorkId>(cs.workIds);
     const directRunIds = new Set<RunId>();
     for (const n of cs.nodes) {
@@ -7470,6 +7799,7 @@ export class AggregateHost {
     const usage = aggregateTurnsTokenUsage(this.collectRunsForPlan(cs).flatMap((r) => r.turns));
     return {
       id: cs.id,
+      ...(cs.importedMode ? { importedMode: cs.importedMode } : {}),
       title: cs.brief.title,
       status: cs.status,
       ...(workspaceId !== undefined ? { workspaceId } : {}),
@@ -7477,16 +7807,19 @@ export class AggregateHost {
       canvasIsolation: cs.canvasIsolation,
       nodeCount: cs.nodes.length,
       draftCount: cs.nodes.filter((n) => n.draft).length,
-      pendingAttentionCount,
-      attentionNodes: planAttentionNodes(cs, (node) => {
-        if (node.kind === 'run' && node.runId) {
-          const turn = this.getRun(node.runId)?.turns.at(-1);
-          return turn?.status === 'failed' ? turn.error?.message : undefined;
-        }
-        const workId =
-          node.kind === 'work' ? node.workId : node.kind === 'join' ? node.integrateWorkId : undefined;
-        return workId ? workFailureReason(this.getWork(workId)) : undefined;
-      }),
+      pendingAttentionCount: cs.importedMode === 'feedback' ? 0 : pendingAttentionCount,
+      attentionNodes:
+        cs.importedMode === 'feedback'
+          ? []
+          : planAttentionNodes(cs, (node) => {
+              if (node.kind === 'run' && node.runId) {
+                const turn = this.getRun(node.runId)?.turns.at(-1);
+                return turn?.status === 'failed' ? turn.error?.message : undefined;
+              }
+              const workId =
+                node.kind === 'work' ? node.workId : node.kind === 'join' ? node.integrateWorkId : undefined;
+              return workId ? workFailureReason(this.getWork(workId)) : undefined;
+            }),
       ...(cs.pinned !== undefined ? { pinned: cs.pinned } : {}),
       ...(cs.pinnedAtMs !== undefined ? { pinnedAtMs: cs.pinnedAtMs } : {}),
       ...(cs.tags !== undefined ? { tags: cs.tags } : {}),

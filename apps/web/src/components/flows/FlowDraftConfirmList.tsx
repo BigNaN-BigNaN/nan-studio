@@ -112,7 +112,7 @@ export function FlowDraftConfirmList({ planId, drafts }: FlowDraftConfirmListPro
           >
             <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
               <div className="row" style={{ gap: 6 }}>
-                <span className="pill accent">轻度流草稿待确认</span>
+                <span className="pill accent">子规划草稿待确认</span>
                 <strong>{doc?.name ?? draft.flowId}</strong>
                 <span className="pill mono">{draft.flowId}</span>
                 <span className="pill">{draft.layer === 'workspace' ? '工作区' : '全局'}</span>

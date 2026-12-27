@@ -44,6 +44,7 @@
     "release:publish": "tsx scripts/release-publish.ts",
     "release:pack": "pnpm build:release && pnpm release:preflight --skip-check --skip-build",
     "nan": "tsx apps/cli/src/main.ts",
+    "repro": "node --import tsx scripts/plan-repro.mjs",
     "dev:web": "pnpm --filter @nan-studio/web dev"
   },
   "devDependencies": {

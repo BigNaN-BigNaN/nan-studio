@@ -263,7 +263,17 @@ describe('T3 E2E: Single-card Chat C0 -> in-place Plan upgrade, topological bran
       expect(p1.value.trace.some((t) => t.id === 'worktype.worktype-bugfix' && t.status === 'hit')).toBe(
         true,
       );
-      expect(p1.value.trace.some((t) => t.id === 'plan.node-focus' && t.status === 'skip')).toBe(true);
+      expect(p1.value.trace.some((t) => t.id === 'plan.node-focus')).toBe(false);
+      const child = await client.previewAssistantPrompt({ planId, interactionMode: 'plan' });
+      expect(child.ok).toBe(true);
+      if (child.ok) {
+        expect(child.value.sections?.find((s) => s.nodeId === 'plan.root-protocol')?.text).toEqual(
+          p1.value.sections?.find((s) => s.nodeId === 'plan.root-protocol')?.text,
+        );
+        expect(child.value.systemPrompt).not.toContain('示例工作节点');
+        expect(child.value.snapshot.facets.interactionMode).toBe('plan');
+        expect(child.value.sections?.some((s) => s.nodeId === 'plan.auto-recovery')).toBe(false);
+      }
       expect(p1.value.systemPrompt).toContain('build');
     }
 
@@ -411,7 +421,7 @@ describe('T3 E2E: Single-card Chat C0 -> in-place Plan upgrade, topological bran
 
     const preview = await client.previewAssistantPrompt({
       planId,
-      interactionMode: 'plan_node',
+      interactionMode: 'plan',
       anchorNodeId: plannerNode.id,
       prompt: '等 Upstream A 和 Upstream B 全部完成后运行集成验证',
     });

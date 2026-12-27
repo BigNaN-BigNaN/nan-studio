@@ -6,6 +6,7 @@ import {
   computeDropTargetMove,
   countTotalNodes,
   type DropPosition,
+  formatWhenSummary,
   getSiblingPosition,
   NODE_KIND_LABELS,
   nextMenuFocusIndex,
@@ -26,9 +27,7 @@ const ADD_KINDS: readonly {
   readonly kind: PromptContributionNode['kind'];
   readonly label: string;
 }[] = [
-  { kind: 'asset', label: '规则资产' },
-  { kind: 'inline', label: '内联提示词' },
-  { kind: 'slot', label: '动态槽位' },
+  { kind: 'inline', label: '提示词' },
   { kind: 'group', label: '分组' },
   { kind: 'persona', label: '助理人设' },
 ];
@@ -73,6 +72,10 @@ export function AssistantPromptOutline({
   onDeleteNode,
   onToggleEnabled,
 }: AssistantPromptOutlineProps) {
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
+  const matches = (n: PromptContributionNode): boolean =>
+    n.title.toLowerCase().includes(query) || (n.kind === 'group' && n.children.some(matches));
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
   const [showMoveTargets, setShowMoveTargets] = useState(false);
@@ -242,8 +245,9 @@ export function AssistantPromptOutline({
 
   const renderRows = (list: readonly PromptContributionNode[], depth: number) =>
     list.map((node) => {
+      if (query && !matches(node)) return null;
       const isGroup = node.kind === 'group';
-      const isCollapsed = isGroup && Boolean(collapsedGroups[node.id]);
+      const isCollapsed = !query && isGroup && Boolean(collapsedGroups[node.id]);
       const isSelected = selectedNodeId === node.id;
       const isEnabled = node.enabled !== false;
       const hasWhen = Boolean(node.when?.facets || node.when?.hasSlots);
@@ -320,7 +324,11 @@ export function AssistantPromptOutline({
               onKeyDown={(e) => handleRowKeyDown(e, node)}
             >
               <span className="assistant-outline-title">{node.title}</span>
-              {hasWhen && <span className="assistant-outline-cond">条件</span>}
+              {hasWhen && (
+                <span title={formatWhenSummary(node.when)} className="assistant-outline-cond">
+                  条件
+                </span>
+              )}
             </button>
 
             <button
@@ -388,12 +396,25 @@ export function AssistantPromptOutline({
         </button>
       </div>
 
+      <input
+        style={{ margin: '8px 12px 0', width: 'auto' }}
+        type="search"
+        aria-label="搜索提示词"
+        placeholder="搜索提示词"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+      />
+      {query && !nodes.some(matches) && (
+        <span className="muted" style={{ padding: 12 }}>
+          未找到匹配的提示词
+        </span>
+      )}
       {nodes.length === 0 ? (
         <div className="assistant-outline-empty" data-testid="assistant-tree-empty">
           <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
             暂无功能规则
           </p>
-          <button type="button" disabled={disabled} onClick={() => onAddNode(null, 'asset')}>
+          <button type="button" disabled={disabled} onClick={() => onAddNode(null, 'inline')}>
             新增第一条规则
           </button>
         </div>

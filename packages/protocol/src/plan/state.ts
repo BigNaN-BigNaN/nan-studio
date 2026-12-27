@@ -132,6 +132,11 @@ export interface CompletedReplyRef {
 
 interface PlanNodeBase {
   readonly latestCompletedReply?: CompletedReplyRef;
+  readonly relay?: {
+    readonly source: PlanNodeId;
+    readonly settings: import('../flow/source.js').RelaySettings;
+  };
+  readonly relayOwner?: PlanNodeId;
   readonly plannerDraftOrigin?: { readonly anchorNodeId: PlanNodeId; readonly requestSeq: number };
   readonly id: PlanNodeId;
   readonly redrafted?: boolean;
@@ -150,6 +155,10 @@ interface PlanNodeBase {
   readonly agentId?: AgentId;
   readonly includeGate?: boolean;
   readonly deliverySummary?: string;
+  readonly previousDeliveries?: readonly {
+    readonly round: number;
+    readonly files: readonly ArtifactTransferRef[];
+  }[];
   readonly artifactRefs?: readonly ArtifactTransferRef[];
   readonly mergeStatus?: PlanNodeMergeStatus;
   readonly mergedAtMs?: number;
@@ -261,6 +270,9 @@ export type PlanNode =
     })
   | (PlanNodeBase & {
       readonly kind: 'planner';
+      readonly subPlan?: PlanProposal;
+      readonly previewSubPlan?: boolean;
+      readonly flowId?: string;
       readonly plannerProgress?: PlannerProgress;
       readonly plannerRoundId?: string;
       readonly resolvedSelectionIntent?: SelectionIntent;
@@ -278,6 +290,7 @@ export type PlanNode =
     })
   | (PlanNodeBase & {
       readonly kind: 'branch_merge';
+      readonly parentOnly?: boolean;
       readonly targetBranch?: string;
       readonly sourceLeaseIds?: readonly LeaseId[];
       readonly mergedLeaseIds?: readonly LeaseId[];
@@ -475,6 +488,10 @@ export type AssistantStep =
   | { readonly kind: 'arm_wait'; readonly wait: WaitArm; readonly parentNodeId?: PlanNodeId }
   | {
       readonly kind: 'propose_branch';
+      readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];
+      readonly relayPrompt?: string;
+      readonly flowRelay?: import('../flow/source.js').RelaySettings;
+      readonly subPlan?: PlanProposal;
       readonly tempId?: string;
       readonly title: string;
       readonly goal: string;
@@ -521,6 +538,7 @@ export type AssistantStep =
     }
   | {
       readonly kind: 'propose_join';
+      readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];
       readonly tempId?: string;
       readonly title: string;
       readonly dependsOn: readonly PlanNodeId[];
@@ -680,6 +698,7 @@ export interface RedraftPreview {
   readonly requiresConfirmation: boolean;
 }
 export interface PlanState {
+  readonly importedMode?: 'share' | 'feedback';
   readonly repairedAttempts?: Readonly<Record<PlanNodeId, AttemptId>>;
   readonly recoveries?: readonly PlanRecovery[];
   readonly repairs?: readonly RepairProposal[];
@@ -696,6 +715,7 @@ export interface PlanState {
   readonly canvasIsolation: CanvasIsolation;
   readonly defaultNodeId?: FederatedNodeId;
   readonly defaultWorkspaceId?: WorkspaceId;
+  readonly relayRounds?: number;
   readonly branchAssist: AssistMode;
   readonly joinAssist: AssistMode;
   readonly timeline: readonly TimelineEntry[];
@@ -733,6 +753,7 @@ export type PlanAttentionNode =
     };
 
 export interface PlanSummary {
+  readonly importedMode?: 'share' | 'feedback';
   readonly attentionNodes?: readonly PlanAttentionNode[];
   readonly id: PlanId;
   readonly title: string;

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "ns-refactor-auto",
-  "name": "NaN-Studio 全自动定期重构流",
+  "name": "开发 · 架构重构",
   "profile": "blueprint",
-  "description": "无人工卡点：架构只读体检提案 → 核心/Web 小步重构 → pnpm check 硬门禁 → 架构复核 → 仅触及前端时执行视觉走查",
+  "description": "只读体检后小步重构，执行工程门禁与架构复核。涉及前端时补充视觉检查。",
   "nodes": [
     {
       "id": "start",

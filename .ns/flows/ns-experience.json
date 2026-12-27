@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-experience",
+  "name": "开发 · 体验与截图（自动接力）",
+  "profile": "blueprint",
+  "description": "在沙箱体验并截图，交付后自动拆分需求。需要缺陷闭环时，在第一棒后配置缺陷修复接力。",
+  "relay": {
+    "prompt": "ns-demand-relay",
+    "asset": true,
+    "auto": true
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "task",
+      "kind": "task",
+      "name": "功能体验与截图",
+      "delivery": true,
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-regression",
+        "prompt": {
+          "template": "在隔离浏览器沙箱按目标体验核心路径并截图。记录操作路径、真实观察和截图文件名，交付体验报告和截图。无法实际运行时明确报告阻塞。\n\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "结束"
+    }
+  ],
+  "edges": [
+    {
+      "from": "start",
+      "to": "task"
+    },
+    {
+      "from": "task",
+      "to": "end"
+    }
+  ]
+}

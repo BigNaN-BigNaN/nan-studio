@@ -46,6 +46,7 @@ export type PlanEvent =
   | {
       readonly type: 'plan.node_retry_requested';
       readonly payload: {
+        readonly plannerPrompt?: string;
         readonly planNodeId: PlanNodeId;
         readonly attempt: import('./state.js').FailedAttempt;
       };
@@ -55,6 +56,11 @@ export type PlanEvent =
   | {
       readonly type: 'plan.created';
       readonly payload: {
+        readonly imported?: {
+          mode: 'share' | 'feedback';
+          nodes: readonly PlanNode[];
+          edges: readonly PlanEdge[];
+        };
         readonly planId: PlanId;
         readonly scope:
           | { readonly kind: 'workspace'; readonly workspaceId: WorkspaceId }
@@ -94,6 +100,11 @@ export type PlanEvent =
   | {
       readonly type: 'plan.branch_patched';
       readonly payload: {
+        readonly relayChange?: {
+          readonly id: PlanNodeId;
+          readonly edgeId: PlanEdgeId;
+          readonly settings: import('../flow/source.js').RelaySettings | null;
+        };
         readonly planNodeId: PlanNodeId;
         readonly title?: string;
         readonly goal?: string;

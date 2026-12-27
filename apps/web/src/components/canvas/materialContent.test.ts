@@ -140,7 +140,7 @@ describe('画布素材', () => {
     expect(fullText(saved)).toBe('- [x] 确认');
   });
 
-  it('[PLAN-B03] 轻度流阶段右键保留步骤来源', () => {
+  it('[PLAN-B03] 子规划阶段右键保留步骤来源', () => {
     const open = vi.fn();
     const menu = materialMenu(open, {
       node: {

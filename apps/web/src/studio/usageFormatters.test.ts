@@ -107,7 +107,7 @@ describe('usageFormatters', () => {
   it('maps engine, origin, and completeness labels in Simplified Chinese', () => {
     expect(formatEngineLabel('codex')).toBe('Codex');
     expect(formatEngineLabel('codebuddy')).toBe('CodeBuddy');
-    expect(formatOriginLabel('work')).toBe('轻度流');
+    expect(formatOriginLabel('work')).toBe('子规划');
     expect(formatOriginLabel('assistant')).toBe('规划助理');
     expect(formatCompletenessLabel('partial')).toBe('部分上报');
   });

@@ -109,7 +109,67 @@ export interface FlowSourceEdge {
   };
 }
 
+export interface RelaySettings {
+  readonly prompt: string;
+  readonly asset?: boolean;
+  readonly auto?: boolean;
+}
+export interface SubPlanItem {
+  readonly id: string;
+  readonly kind: 'work' | 'run' | 'join' | 'branch_fork' | 'branch_merge';
+  readonly title: string;
+  readonly goal?: string;
+  readonly parents: readonly string[];
+  readonly agentId?: string;
+  readonly flowId?: string;
+  readonly includeGate?: boolean;
+  readonly relay?: RelaySettings;
+  readonly relays?: readonly RelaySettings[];
+}
+export function validSubPlan(items: readonly SubPlanItem[]) {
+  const seen = new Set<string>();
+  return (
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.every((item: SubPlanItem) => {
+      if (
+        !item ||
+        typeof item.id !== 'string' ||
+        !item.id.trim() ||
+        seen.has(item.id) ||
+        typeof item.title !== 'string' ||
+        !item.title.trim() ||
+        !['work', 'run', 'join', 'branch_fork', 'branch_merge'].includes(item.kind) ||
+        !Array.isArray(item.parents) ||
+        !item.parents.every((id) => seen.has(id)) ||
+        (['branch_merge', 'join'].includes(item.kind) ? !item.parents.length : item.parents.length > 1) ||
+        [item.goal, item.flowId, item.agentId].some((s) => s !== undefined && typeof s !== 'string') ||
+        (item.flowId && (item.agentId || item.kind !== 'work')) ||
+        (item.includeGate !== undefined && typeof item.includeGate !== 'boolean') ||
+        (item.relays !== undefined &&
+          (!Array.isArray(item.relays) ||
+            item.relays.some(
+              (r) =>
+                !r ||
+                typeof r.prompt !== 'string' ||
+                !r.prompt.trim() ||
+                [r.auto, r.asset].some((x) => x !== undefined && typeof x !== 'boolean'),
+            ))) ||
+        (item.relay !== undefined &&
+          (!item.relay ||
+            typeof item.relay.prompt !== 'string' ||
+            !item.relay.prompt.trim() ||
+            [item.relay.auto, item.relay.asset].some((x) => x !== undefined && typeof x !== 'boolean')))
+      )
+        return false;
+      seen.add(item.id);
+      return true;
+    })
+  );
+}
 export interface FlowDocument {
+  readonly subPlan?: readonly SubPlanItem[];
+  readonly relay?: RelaySettings;
   readonly schemaVersion: number;
   readonly id: string;
   readonly name: string;

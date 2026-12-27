@@ -43,6 +43,8 @@ export interface FederatedWorkspace {
 }
 
 export interface ArtifactTransferRef {
+  readonly deliverySource?: import('../kernel/brand.js').PlanNodeId;
+  readonly deliveryRound?: number;
   readonly nodeId: FederatedNodeId;
   readonly workId?: WorkId;
   readonly blob?: BlobRef;

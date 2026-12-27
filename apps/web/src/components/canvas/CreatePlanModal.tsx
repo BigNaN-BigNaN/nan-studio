@@ -15,6 +15,7 @@ import {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { ExecutionLimits } from './ExecutionLimits.js';
 import { RecoverySettings } from './RecoverySettings.js';
 
 export interface CreatePlanModalProps {
@@ -62,6 +63,8 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
     setSettings({
       ...base,
       ...(ws && ws.isolation !== 'worktree' ? { isolation: 'direct' as const } : {}),
+      maxConcurrentWorks: ws?.canvas?.maxConcurrentWorks ?? 10,
+      maxRelayRounds: ws?.canvas?.maxRelayRounds ?? 20,
       manualDrag: ws?.canvas?.manualDrag ?? base.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? base.topologyEditAssist ?? 'off',
     });
@@ -82,6 +85,8 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
       ...wt.defaultSettings,
       isolation: ws && ws.isolation !== 'worktree' ? 'direct' : wt.defaultSettings.isolation,
       recovery: settings.recovery ?? DEFAULT_RECOVERY_POLICY,
+      maxConcurrentWorks: ws?.canvas?.maxConcurrentWorks ?? 10,
+      maxRelayRounds: ws?.canvas?.maxRelayRounds ?? 20,
       manualDrag: ws?.canvas?.manualDrag ?? wt.defaultSettings.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? wt.defaultSettings.topologyEditAssist ?? 'off',
     });
@@ -99,6 +104,8 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
             ? (workTypes.find((t) => t.id === selectedWorkTypeId)?.defaultSettings.isolation ??
               DEFAULT_WORK_EXECUTION_SETTINGS.isolation)
             : 'direct',
+        maxConcurrentWorks: ws?.canvas?.maxConcurrentWorks ?? 10,
+        maxRelayRounds: ws?.canvas?.maxRelayRounds ?? 20,
         manualDrag: ws.canvas?.manualDrag ?? false,
         topologyEditAssist: ws.canvas?.topologyEditAssist ?? 'off',
       }));
@@ -285,6 +292,10 @@ export function CreatePlanModal({ open, onClose, onCreated }: CreatePlanModalPro
           <RecoverySettings
             policy={settings.recovery}
             onChange={(recovery) => setSettings((prev) => ({ ...prev, recovery }))}
+          />
+          <ExecutionLimits
+            value={settings}
+            onChange={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
           />
           <div className="settings-form-grid">
             <label className="col" style={{ gap: 3 }}>

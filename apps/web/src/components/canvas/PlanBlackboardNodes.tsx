@@ -1,24 +1,10 @@
 import type { CanvasCardDisplayState, CanvasMaterialNode } from '@nan-studio/protocol';
-import {
-  Handle,
-  type Node,
-  type NodeProps,
-  Position,
-  useUpdateNodeInternals,
-  useViewport,
-} from '@xyflow/react';
-import {
-  type CSSProperties,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { Handle, type Node, type NodeProps, Position, useUpdateNodeInternals } from '@xyflow/react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { MarkdownView, parseMarkdownChecklist } from '../conversation/MarkdownView.js';
 import { IconDocument, IconGitBranch } from '../Icons.js';
+import { CardBodyToggle } from './CardBodyToggle.js';
 import {
   formatMaterialDisplayTitle,
   formatMaterialSnapshotSummary,
@@ -26,6 +12,7 @@ import {
 } from './canvasSidecarStore.js';
 import { isMarkdownMaterialBodyOverLimit, isMaterialBodyOverLimit } from './canvasViewModel.js';
 import { fetchMaterialBlobText, fullBlob, fullText, type MaterialBodyEdit } from './materialContent.js';
+import { isMarkdownFile, isPicture, pictureUrl } from './materialPreview.js';
 
 export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbMaterial';
@@ -57,46 +44,12 @@ function formatMaterialSourceMeta(material: CanvasMaterialNode): string {
   return `${relPath} (+${totalInsertions}/-${totalDeletions})`;
 }
 
-export function CardCollapseButton({
-  collapsed,
-  label,
-  onToggle,
-  testId,
-}: {
-  readonly collapsed: boolean;
-  readonly label: string;
-  readonly onToggle: () => void;
-  readonly testId?: string;
-}) {
-  const { zoom } = useViewport();
-  return (
-    <button
-      type="button"
-      aria-expanded={!collapsed}
-      style={{ '--hit-size': `${36 / zoom}px` } as CSSProperties}
-      data-testid={testId}
-      className="bb-collapse-btn nodrag nopan"
-      title={label}
-      onPointerDown={(e) => e.stopPropagation()}
-      aria-label={label}
-      onKeyDown={(ev) => ev.stopPropagation()}
-      onClick={(ev) => {
-        ev.stopPropagation();
-        if (ev.detail > 1) return;
-        onToggle();
-      }}
-      onDoubleClick={(ev) => ev.stopPropagation()}
-    >
-      {collapsed ? '▸' : '▾'}
-    </button>
-  );
-}
 export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRfNodeData>>) {
   const m = data.material;
   if (!('snapshot' in m))
     return (
       <div
-        className="bb-material is-card-collapsed"
+        className={`bb-material is-card-collapsed bb-material-${m.kind}`}
         data-cm-type="bb-material"
         data-cm-id={m.id}
         style={{ width: Math.min(288, m.width) }}
@@ -105,9 +58,9 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
       >
         <Handle type="target" position={Position.Left} id="in" isConnectable={false} />
         <header className="bb-material-top">
-          <CardCollapseButton
-            collapsed={!!data.display.collapsed}
-            label={data.display.collapsed ? '展开素材' : '折叠素材'}
+          <CardBodyToggle
+            expanded={!data.display.collapsed}
+            label={data.display.collapsed ? '展开素材' : '收起素材'}
             onToggle={() => data.onDisplay(m.id, { collapsed: !data.display.collapsed })}
           />
           <span className="bb-material-kind-badge">{getMaterialKindLabel(m.kind)}</span>
@@ -162,8 +115,13 @@ function LoadedMaterial({
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
-  const isMarkdownMaterial = material.snapshot.kind === 'text' || material.snapshot.kind === 'turn';
-  const contentBlob = isMarkdownMaterial ? fullBlob(material) : undefined;
+  const snap = material.snapshot;
+  const file = snap.kind === 'files' && snap.items.length === 1 ? snap.items[0] : undefined;
+  const picture =
+    snap.kind === 'image' ? snap.items[0] : snap.kind === 'files' ? snap.items.find(isPicture) : undefined;
+  const mdFile = file && isMarkdownFile(file) ? file : undefined;
+  const isMarkdownMaterial = !!mdFile || snap.kind === 'text' || snap.kind === 'turn';
+  const contentBlob = mdFile?.blob ?? (isMarkdownMaterial ? fullBlob(material) : undefined);
   const contentBlobSha = contentBlob?.sha256;
 
   useEffect(() => {
@@ -222,11 +180,13 @@ function LoadedMaterial({
     if (wasClamped) el.classList.remove('is-clamped');
     const fullH = el.scrollHeight;
     if (wasClamped) el.classList.add('is-clamped');
-    const exceeds = isMarkdownMaterial
-      ? isMarkdownMaterialBodyOverLimit(fullH)
-      : isMaterialBodyOverLimit(summaryText, fullH);
+    const exceeds =
+      !picture &&
+      (isMarkdownMaterial
+        ? isMarkdownMaterialBodyOverLimit(fullH)
+        : isMaterialBodyOverLimit(summaryText, fullH));
     setIsLongContent(exceeds);
-  }, [isMarkdownMaterial, summaryText]);
+  }, [isMarkdownMaterial, summaryText, picture]);
 
   useLayoutEffect(() => {
     updateNodeInternals(material.id);
@@ -280,9 +240,9 @@ function LoadedMaterial({
         className="bb-material-ref-handle"
       />
       <div className="bb-material-top">
-        <CardCollapseButton
-          collapsed={collapsed}
-          label={collapsed ? '展开素材' : '折叠素材'}
+        <CardBodyToggle
+          expanded={!collapsed}
+          label={collapsed ? '展开素材' : '收起素材'}
           onToggle={() => data.onDisplay(material.id, { collapsed: !collapsed })}
         />
         <span className={`bb-material-kind-badge is-${material.source.kind}`}>
@@ -367,11 +327,11 @@ function LoadedMaterial({
             className={`bb-material-body ${isMarkdownMaterial ? 'is-markdown' : ''} ${showClamp ? 'is-clamped' : ''} ${expandedPreview ? 'is-expanded nowheel nodrag nopan' : ''}`.trim()}
             data-testid={`material-body-${material.id}`}
           >
-            {material.snapshot.kind === 'image' ? (
+            {picture ? (
               <img
                 className="mat-thumb"
                 alt={material.title}
-                src={client.getBlobUrl(material.snapshot.items[0]!.blob.sha256)}
+                src={pictureUrl(client.getBlobUrl(picture.blob.sha256), picture)}
               />
             ) : material.snapshot.kind === 'diff' ? (
               material.snapshot.files.slice(0, 4).map((f) => (
@@ -390,7 +350,7 @@ function LoadedMaterial({
                   text={resolvedMarkdownText}
                   className="bb-material-md"
                   checklist={{
-                    disabled: waitingForBody || !data.onChecklistChange,
+                    disabled: !!mdFile || waitingForBody || !data.onChecklistChange,
                     onChange: (item, checked) =>
                       data.onChecklistChange?.(material.id, {
                         kind: 'check',

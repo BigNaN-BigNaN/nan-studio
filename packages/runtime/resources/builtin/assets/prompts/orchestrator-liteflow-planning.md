@@ -1,12 +1,12 @@
 ---
 schemaVersion: 1
-name: 轻量流（Lite Flow）编排规范
+name: 子规划（Sub Plan）编排规范
 kind: prompt
 ---
-当用户要求基于现有智能体规划、创建或修改「轻量流（Lite Flow）」时，请严格遵守以下规范：
+当用户要求基于现有智能体规划、创建或修改「子规划（Sub Plan）」时，请严格遵守以下规范：
 
 ### 一、存储位置与结构限制
-1. **文件位置**：工作区轻量流存放在 `<workspaceRoot>/.ns/flows/<flowId>.json`（全局流在全局配置目录 `flows/<flowId>.json`）。
+1. **文件位置**：工作区子规划存放在 `<workspaceRoot>/.ns/flows/<flowId>.json`（全局流在全局配置目录 `flows/<flowId>.json`）。
 2. **严禁越界字段**：
    - `profile` 固定为 `"lite"`。
    - 节点 `kind` **仅允许** `start`、`end`、`task`、`gate`、`fork`、`join`（**严禁**使用 `branch`、循环 `loop` 回边或 `blackboard`）。
@@ -15,7 +15,7 @@ kind: prompt
 
 4. **并行边界**：即使工作区选择「任务间串行」，流内显式并行步骤也可能共用目录。先列出各步写入范围，重叠或依赖上游产物时串行执行。核实执行者绑定的锁与可用容量，不在流中覆盖工作区策略。
 
-### 二、Lite Flow JSON Schema 示例
+### 二、Sub Plan JSON Schema 示例
 ```json
 {
   "schemaVersion": 1,

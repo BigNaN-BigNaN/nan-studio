@@ -65,6 +65,46 @@ afterEach(async () => {
 });
 
 describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
+  it('[PLAN-S01] [PLAN-S02] freezes commands and replays a snapshot without appending events', async () => {
+    const homeDir = makeTempHome('nan-snapshot-');
+    const first = await startStudioServer({ homeDir, channel: 'test', port: 0 });
+    if (!first.ok) throw Error(first.error.message);
+    try {
+      for (const id of ['first', 'second']) {
+        const ack = await first.value.engine.client.dispatch({
+          type: 'plan.create',
+          planId: asPlanId(id),
+          scope: { kind: 'global' },
+          title: id,
+          goal: id,
+        });
+        expect(ack.ok).toBe(true);
+      }
+    } finally {
+      await first.value.stop();
+    }
+    const db = new NodeSqliteDriver().open(join(homeDir, 'runtime', 'studio.db'));
+    db.exec("INSERT INTO meta VALUES('frozen_plan','first')");
+    db.close();
+    const copy = await startStudioServer({ homeDir, channel: 'test', port: 0 });
+    if (!copy.ok) throw Error(copy.error.message);
+    handles.push(copy.value);
+    const { baseUrl, info, engine } = copy.value;
+    const request = (path: string, method = 'GET') =>
+      fetch(baseUrl + '/api/' + path, { method, headers: { Authorization: 'Bearer ' + info.token } });
+    const data = (await (await request('snapshot')).json()) as { position: number };
+    expect(engine.host.listPlans()).toHaveLength(2);
+    expect((await request('commands', 'POST')).status).toBe(403);
+    expect((await request('plans/first', 'DELETE')).status).toBe(403);
+    expect((await request('snapshot?position=0', 'POST')).status).toBe(400);
+    expect((await request('snapshot?position=1', 'POST')).status).toBe(200);
+    expect(engine.host.listPlans()).toHaveLength(1);
+    expect((await request('snapshot?position=' + data.position, 'POST')).status).toBe(200);
+    expect(engine.host.listPlans()).toHaveLength(2);
+    expect(((await (await request('snapshot')).json()) as { events: unknown[] }).events).toHaveLength(
+      data.position,
+    );
+  });
   it('[WORK-W06] replays frame zero and independently catches up listeners over WebSocket', async () => {
     const started = await startStudioServer({
       homeDir: makeTempHome('nan-srv-turn-stream-'),

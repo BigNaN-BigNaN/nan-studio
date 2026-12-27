@@ -52,7 +52,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
 
   const handleDelete = async (entry: FlowCatalogEntry) => {
     if (entry.layer === 'builtin') return;
-    if (!window.confirm(`确定删除轻度流「${entry.name ?? entry.id}」(${entry.id}) 吗？`)) return;
+    if (!window.confirm(`确定删除子规划「${entry.name ?? entry.id}」(${entry.id}) 吗？`)) return;
     const targetLayer = entry.layer === 'workspace' ? 'workspace' : 'global';
     const r = await client.deleteConfig('flows', entry.id, entry.etag, targetLayer);
     if (!r.ok) {
@@ -62,10 +62,34 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
     if (entry.canvasJson) {
       await client.deleteConfig('flows', `${entry.id}.canvas`, entry.canvasEtag ?? '*', targetLayer);
     }
-    onFlashToast(`已删除轻度流 ${entry.id}`);
+    onFlashToast(`已删除子规划 ${entry.id}`);
     await refresh();
   };
 
+  const editCanvas = async (doc: FlowDocument) => {
+    const planId = asPlanId('plan-edit-' + Date.now().toString(36));
+    const result = await dispatchResult({
+      type: 'plan.create',
+      planId,
+      title: '编辑子规划 · ' + doc.name,
+      goal: '在画布中调整草稿，再右键另存为子规划',
+      scope: activeWorkspaceId ? { kind: 'workspace', workspaceId: activeWorkspaceId } : { kind: 'global' },
+    });
+    if (!result.ok) return onFlashToast(result.error.message);
+    const attach = await dispatchResult({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'work',
+      flowId: doc.id,
+      title: doc.name,
+      goal: '{{work.goal}}',
+      previewSubPlan: true,
+      draft: false,
+    });
+    if (!attach.ok) return onFlashToast(attach.error.message);
+    await refresh();
+    openInCanvas({ planId });
+  };
   const handleDuplicate = (entry: FlowCatalogEntry) => {
     const parsed = parseFlowDocumentSafe(entry.rawJson);
     if (!parsed) return;
@@ -91,10 +115,10 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
             ? { kind: 'workspace', workspaceId: activeWorkspaceId }
             : { kind: 'global' },
           ...(activeWorkspaceId ? { defaultWorkspaceId: activeWorkspaceId } : {}),
-          title: opts?.flow ? `编排修改：${opts.flow.name}` : '轻度流 AI 编排会话',
+          title: opts?.flow ? `编排修改：${opts.flow.name}` : '子规划 AI 编排会话',
           goal: opts?.flow
-            ? `协助优化轻度流 ${opts.flow.id} (${opts.flow.name}) 并输出 draft_lite_flow 草稿供确认。`
-            : '根据需求设计一条可编译的轻度流 (draft_lite_flow)，含合理步骤、上下文传递与人工 Gate。',
+            ? `协助优化子规划 ${opts.flow.id} (${opts.flow.name}) 并输出 draft_lite_flow 草稿供确认。`
+            : '根据需求设计一条可编译的子规划 (draft_lite_flow)，含合理步骤、上下文传递与人工 Gate。',
         });
         if (!res.ok) {
           onFlashToast(`无法打开 AI 编排：${res.error.message}`);
@@ -107,7 +131,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
         await dispatchResult({
           type: 'assistant.chat',
           planId: targetPlanId,
-          text: `请基于当前轻度流 \`${opts.flow.id}\`（${opts.flow.name}）给出改进版 draft_lite_flow 草稿，原定义如下：\n\`\`\`json\n${JSON.stringify(opts.flow, null, 2)}\n\`\`\``,
+          text: `请基于当前子规划 \`${opts.flow.id}\`（${opts.flow.name}）给出改进版 draft_lite_flow 草稿，原定义如下：\n\`\`\`json\n${JSON.stringify(opts.flow, null, 2)}\n\`\`\``,
         });
       }
       openInCanvas({ planId: targetPlanId });
@@ -123,11 +147,11 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
           <input
             style={{ width: 260 }}
             data-testid="lf-search-input"
-            placeholder="搜索轻度流名称、ID 或描述…"
+            placeholder="搜索子规划名称、ID 或描述…"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
           />
-          <span className="muted">共 {scopedFlows.length} 条轻度流</span>
+          <span className="muted">共 {scopedFlows.length} 条子规划</span>
         </div>
         <div className="row" style={{ gap: 8 }}>
           <button
@@ -136,7 +160,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
             disabled={busyAi}
             onClick={() => void handleAskOrchestrator()}
           >
-            {busyAi ? '正在拉起助理...' : 'AI 编排轻度流'}
+            {busyAi ? '正在拉起助理...' : 'AI 编排子规划'}
           </button>
           <button
             type="button"
@@ -144,7 +168,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
             data-testid="lf-create-btn"
             onClick={() => setEditorState({ open: true, entry: null, draftDoc: null })}
           >
-            + 新建轻度流
+            + 新建子规划
           </button>
         </div>
       </div>
@@ -152,7 +176,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
       <div className="card nan-table-card">
         {scopedFlows.length === 0 ? (
           <div className="empty-state-box" data-testid="lf-empty-state">
-            <strong>当前暂无轻度流</strong>
+            <strong>当前暂无子规划</strong>
             <p className="muted" style={{ margin: '6px 0 12px' }}>
               通过可视化画布编排多智能体串并行任务、上下文传递与人工 Gate 验收，或让流程编排师直接为你起草。
             </p>
@@ -162,7 +186,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
                 className="btn-amber-solid"
                 onClick={() => setEditorState({ open: true, entry: null, draftDoc: null })}
               >
-                + 新建第一条轻度流
+                + 新建第一条子规划
               </button>
               <button type="button" disabled={busyAi} onClick={() => void handleAskOrchestrator()}>
                 AI 编排起草
@@ -183,7 +207,11 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
             <tbody>
               {scopedFlows.map((entry) => {
                 const parsed = parseFlowDocumentSafe(entry.rawJson);
-                const summary = parsed ? summarizeFlowDocument(parsed) : `${entry.nodeCount ?? 0} 节点`;
+                const summary = parsed?.subPlan
+                  ? parsed.subPlan.length + ' 个规划节点'
+                  : parsed
+                    ? summarizeFlowDocument(parsed)
+                    : `${entry.nodeCount ?? 0} 节点`;
                 const layerMeta = LAYER_BADGE[entry.layer];
                 const runCount = works.filter((w) => w.title.includes(entry.name ?? entry.id)).length;
                 return (
@@ -193,7 +221,8 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
                     className={entry.status === 'invalid' ? 'row-invalid' : ''}
                     onClick={(e) => {
                       if ((e.target as HTMLElement).closest('button')) return;
-                      setEditorState({ open: true, entry, draftDoc: null });
+                      if (parsed?.subPlan) void editCanvas(parsed);
+                      else setEditorState({ open: true, entry, draftDoc: null });
                     }}
                   >
                     <td>
@@ -244,11 +273,18 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
                         <button
                           type="button"
                           data-testid={`lf-edit-btn-${entry.id}`}
-                          onClick={() => setEditorState({ open: true, entry, draftDoc: null })}
+                          onClick={() =>
+                            parsed?.subPlan
+                              ? void editCanvas(parsed)
+                              : setEditorState({ open: true, entry, draftDoc: null })
+                          }
                         >
                           编辑
                         </button>
-                        <button type="button" onClick={() => handleDuplicate(entry)}>
+                        <button
+                          type="button"
+                          onClick={() => (parsed?.subPlan ? void editCanvas(parsed) : handleDuplicate(entry))}
+                        >
                           复制
                         </button>
                         {entry.layer !== 'builtin' && (
@@ -276,7 +312,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
         entry={editorState.entry ?? null}
         initialDraftDoc={editorState.draftDoc ?? null}
         onClose={() => setEditorState({ open: false })}
-        onSaved={(fid) => onFlashToast(`轻度流 ${fid} 已保存`)}
+        onSaved={(fid) => onFlashToast(`子规划 ${fid} 已保存`)}
         onRunFlow={(fid, doc) => setRunState({ open: true, flowId: fid, doc })}
         onAskOrchestrator={(opts) => void handleAskOrchestrator(opts)}
       />

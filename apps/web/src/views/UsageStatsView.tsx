@@ -26,7 +26,7 @@ const ENGINE_OPTIONS: readonly { readonly id: EngineId | 'all'; readonly label: 
 const ORIGIN_OPTIONS: readonly { readonly id: RunOrigin['kind'] | 'all'; readonly label: string }[] = [
   { id: 'all', label: '全部来源' },
   { id: 'chat', label: '对话' },
-  { id: 'work', label: '轻度流' },
+  { id: 'work', label: '子规划' },
   { id: 'assistant', label: '规划助理' },
   { id: 'lease', label: '分支修复' },
 ];

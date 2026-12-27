@@ -5,7 +5,7 @@ import {
   serializeDynamicPromptRef,
   validatePromptFormatArgs,
 } from '@nan-studio/protocol';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LAYER_SHORT } from './assetFormatters.js';
 import { AgentPromptPreview } from './PromptCapsuleEditor.js';
 
@@ -18,6 +18,8 @@ export interface PromptInsertModalProps {
   readonly workspacePath?: string;
   readonly workspaceTitle?: string;
   readonly onClose: () => void;
+  readonly onEditAsset?: (key: string) => void;
+  readonly onConvert?: () => void;
   readonly onConfirm: (serializedRef: string) => void;
 }
 
@@ -30,8 +32,11 @@ export function PromptInsertModal({
   workspacePath,
   workspaceTitle,
   onClose,
+  onEditAsset,
+  onConvert,
   onConfirm,
 }: PromptInsertModalProps) {
+  const [picking, setPicking] = useState(mode === 'insert');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [inputMode, setInputMode] = useState<'form' | 'list'>('form');
@@ -41,12 +46,13 @@ export function PromptInsertModal({
   const promptOptionsRef = useRef(promptOptions);
   promptOptionsRef.current = promptOptions;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const opts = promptOptionsRef.current;
     setQuery('');
-    const matched = initialRef ? resolvePromptAssetById(initialRef, opts) : opts[0];
-    setSelectedId(matched?.id ?? opts[0]?.id ?? '');
+    const matched = initialRef ? resolvePromptAssetById(initialRef, opts) : undefined;
+    setPicking(mode === 'insert' || !matched);
+    setSelectedId(matched?.id ?? '');
     const slots = matched ? extractPromptPlaceholders(matched.content) : [];
     const nextArgs = slots.map((_, idx) =>
       initialArgs && idx < initialArgs.length ? String(initialArgs[idx] ?? '') : '',
@@ -54,7 +60,7 @@ export function PromptInsertModal({
     setArgs(nextArgs);
     setListText(JSON.stringify(initialArgs ?? nextArgs, null, 2));
     setInputMode(initialArgs && initialArgs.length !== slots.length ? 'list' : 'form');
-  }, [open, initialRef, initialArgs]);
+  }, [open, initialRef, initialArgs, mode]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -96,7 +102,7 @@ export function PromptInsertModal({
   const effectiveArgs = parsedList.ok ? parsedList.args : args;
 
   const validation = useMemo(() => {
-    if (!selectedOpt) return { ok: false, expected: 0, actual: 0, error: '请选择一个 Prompt 资产' };
+    if (!selectedOpt) return { ok: false, expected: 0, actual: 0, error: '请选择一个提示词资产' };
     if (!parsedList.ok) {
       return { ok: false, expected: slots.length, actual: 0, error: parsedList.error };
     }
@@ -108,80 +114,120 @@ export function PromptInsertModal({
     return serializeDynamicPromptRef(selectedOpt.id, effectiveArgs);
   }, [selectedOpt, validation.ok, effectiveArgs]);
 
+  const choosing = picking || !selectedOpt;
+  const unchanged =
+    mode === 'edit' &&
+    selectedOpt?.id === initialRef &&
+    JSON.stringify(effectiveArgs) === JSON.stringify(initialArgs ?? []);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (picking && selectedId && mode === 'edit') setPicking(false);
+      else onClose();
+    };
+    document.addEventListener('keydown', close, true);
+    return () => document.removeEventListener('keydown', close, true);
+  }, [open, onClose, picking, selectedId, mode]);
   if (!open) return null;
 
   return (
-    <div className="modal-backdrop nested" data-testid="prompt-insert-modal" role="dialog" aria-modal="true">
+    <div
+      className="modal-backdrop nested"
+      data-testid="prompt-insert-modal"
+      role="dialog"
+      aria-label="提示词胶囊"
+      aria-modal="true"
+    >
       <button type="button" className="modal-scrim-btn" aria-label="关闭弹窗" onClick={onClose} />
-      <div className="modal-dialog md">
+      <div className="modal-dialog md prompt-detail">
         <div className="modal-header">
           <div className="modal-title-group">
             <strong className="section-title">
-              {mode === 'edit' ? '编辑动态 Prompt 引用胶囊' : '插入动态 Prompt 引用胶囊'}
+              {choosing ? (mode === 'edit' ? '更换提示词' : '选择提示词') : selectedOpt.title}
             </strong>
-            <span className="pill">按三层作用域动态解析</span>
+            {!choosing && selectedOpt.layer && <span className="pill">{LAYER_SHORT[selectedOpt.layer]}</span>}
           </div>
-          <button type="button" onClick={onClose}>
-            ×
-          </button>
+          <div className="row">
+            {!choosing && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setPicking(true);
+                }}
+              >
+                更换
+              </button>
+            )}
+            <button type="button" aria-label="关闭" onClick={onClose}>
+              ×
+            </button>
+          </div>
         </div>
-
         <div className="modal-body">
           {promptOptions.length === 0 ? (
             <div className="empty-state-box">
-              <strong>暂无可用的 Prompt 资产</strong>
-              <p className="muted">请先在「资产库」新建 Prompt 资产后再引用。</p>
+              <strong>暂无可用的提示词资产</strong>
+              <p className="muted">请先在「资产库」新建提示词资产后再插入。</p>
+            </div>
+          ) : choosing ? (
+            <div className="col" style={{ gap: 10 }}>
+              <input
+                type="search"
+                placeholder="搜索提示词名称或标识"
+                aria-label="搜索提示词资产"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <div className="nan-prompt-pick-list">
+                {!filtered.length && (
+                  <span className="muted" style={{ padding: 16 }}>
+                    没有匹配的提示词
+                  </span>
+                )}
+                {filtered.map((opt) => {
+                  const count = extractPromptPlaceholders(opt.content).length;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`prompt-pick-${opt.id}`}
+                      className={`nan-prompt-pick-row ${opt.id === selectedId ? 'active' : ''}`}
+                      onClick={() => {
+                        setPicking(false);
+                        if (opt.id === selectedId) return;
+                        setInputMode('form');
+                        setSelectedId(opt.id);
+                        const nextSlots = extractPromptPlaceholders(opt.content);
+                        const nextArgs = nextSlots.map((_, idx) =>
+                          opt.id === initialRef ? (initialArgs?.[idx] ?? '') : '',
+                        );
+                        setArgs(nextArgs);
+                        setListText(JSON.stringify(nextArgs, null, 2));
+                      }}
+                    >
+                      <span className="prompt-item-name" title={opt.id}>
+                        {opt.title}
+                      </span>
+                      <span className="muted">
+                        {count > 0 ? `${count} 个参数 · ` : ''}
+                        {opt.layer && LAYER_SHORT[opt.layer]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           ) : (
-            <>
-              <div className="col" style={{ gap: 6 }}>
-                <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <span className="muted">选择 Prompt 资产</span>
-                  <input
-                    style={{ width: 210 }}
-                    placeholder="搜索名称或 ID…"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                </div>
-                <div className="nan-prompt-pick-list">
-                  {filtered.map((opt) => {
-                    const count = extractPromptPlaceholders(opt.content).length;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        data-testid={`prompt-pick-${opt.id}`}
-                        className={`nan-prompt-pick-row ${opt.id === selectedId ? 'active' : ''}`}
-                        onClick={() => {
-                          setSelectedId(opt.id);
-                          const nextSlots = extractPromptPlaceholders(opt.content);
-                          const nextArgs = nextSlots.map((_, idx) => args[idx] ?? '');
-                          setArgs(nextArgs);
-                          setListText(JSON.stringify(nextArgs, null, 2));
-                        }}
-                      >
-                        <div className="row" style={{ gap: 6 }}>
-                          <strong>{opt.title}</strong>
-                          <span className="pill mono">{opt.id}</span>
-                        </div>
-                        <div className="row" style={{ gap: 6 }}>
-                          {opt.layer && <span className="pill">{LAYER_SHORT[opt.layer]}</span>}
-                          <span className={`pill ${count > 0 ? 'accent' : ''}`}>
-                            {count > 0 ? `${count} 占位符` : '无参'}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {selectedOpt && (
-                <div className="col" style={{ gap: 8 }}>
-                  <div className="row" style={{ justifyContent: 'space-between' }}>
+            <div className="col" style={{ gap: 8 }}>
+              {(slots.length > 0 || !validation.ok) && (
+                <>
+                  <div className="row" style={{ flexWrap: 'wrap', justifyContent: 'space-between' }}>
                     <div className="row">
-                      <span className="muted">Format 参数列表</span>
+                      <span className="muted">参数</span>
                       <span className={`pill ${validation.ok ? 'green' : 'red'}`}>
                         {slots.length === 0
                           ? '无需参数'
@@ -217,10 +263,7 @@ export function PromptInsertModal({
                       </div>
                     )}
                   </div>
-
-                  {slots.length === 0 ? (
-                    <div className="notice-banner">该 Prompt 无占位符，运行时将直接动态插入最新正文。</div>
-                  ) : inputMode === 'form' ? (
+                  {inputMode === 'form' ? (
                     <div className="nan-prompt-args-grid">
                       {slots.map((slot) => (
                         <label key={slot.index} className="nan-prompt-arg-row">
@@ -250,50 +293,73 @@ export function PromptInsertModal({
                       onChange={(e) => setListText(e.target.value)}
                     />
                   )}
-
                   {!validation.ok && validation.error && (
                     <div className="notice-banner error">{validation.error}</div>
                   )}
-
-                  {validation.ok && previewToken && (
-                    <div className="col" style={{ gap: 4 }}>
-                      <span className="muted">
-                        展开效果预览（<span className="mono">{previewToken}</span>）
-                      </span>
-                      <AgentPromptPreview
-                        template={previewToken}
-                        promptOptions={promptOptions}
-                        {...(workspacePath ? { workspacePath } : {})}
-                        {...(workspaceTitle ? { workspaceTitle } : {})}
-                      />
-                    </div>
-                  )}
+                </>
+              )}
+              {validation.ok && previewToken && (
+                <div className="col" style={{ gap: 4 }}>
+                  {slots.length > 0 && <span className="muted">正文预览</span>}
+                  <AgentPromptPreview
+                    template={previewToken}
+                    promptOptions={promptOptions}
+                    {...(workspacePath ? { workspacePath } : {})}
+                    {...(workspaceTitle ? { workspaceTitle } : {})}
+                  />
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
 
         <div className="modal-footer">
-          <span className="muted mono">{'保存为 {{prompt:<id> | [...]}}'}</span>
-          <div className="row">
-            <button type="button" onClick={onClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn-amber-solid"
-              data-testid="prompt-insert-confirm-btn"
-              disabled={!selectedOpt || !validation.ok}
-              onClick={() => {
-                if (selectedOpt && validation.ok) {
-                  onConfirm(serializeDynamicPromptRef(selectedOpt.id, effectiveArgs));
-                }
-              }}
-            >
-              {mode === 'edit' ? '更新胶囊参数' : '插入引用胶囊'}
-            </button>
-          </div>
+          {choosing ? (
+            <>
+              <span className="muted">{filtered.length} 项</span>
+              <button
+                type="button"
+                onClick={() => (mode === 'edit' && selectedOpt ? setPicking(false) : onClose())}
+              >
+                {mode === 'edit' && selectedOpt ? '返回' : '取消'}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="row">
+                {onEditAsset && initialRef === selectedOpt?.id && initialRef && (
+                  <button type="button" onClick={() => onEditAsset(initialRef)}>
+                    编辑共享资产
+                  </button>
+                )}
+                {onConvert && unchanged && validation.ok && (
+                  <button type="button" onClick={onConvert}>
+                    转为本处文本
+                  </button>
+                )}
+              </div>
+              <div className="row">
+                <button type="button" onClick={onClose}>
+                  {unchanged ? '关闭' : '取消'}
+                </button>
+                {!unchanged && (
+                  <button
+                    type="button"
+                    className="btn-amber-solid"
+                    data-testid="prompt-insert-confirm-btn"
+                    disabled={!selectedOpt || !validation.ok}
+                    onClick={() => {
+                      if (selectedOpt && validation.ok) {
+                        onConfirm(serializeDynamicPromptRef(selectedOpt.id, effectiveArgs));
+                      }
+                    }}
+                  >
+                    {mode === 'edit' ? '应用更改' : '插入胶囊'}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -304,6 +304,8 @@ export interface WorkspaceMultiRepoConfig {
 }
 
 export interface WorkspaceCanvasConfig {
+  readonly maxConcurrentWorks?: number;
+  readonly maxRelayRounds?: number;
   readonly manualDrag?: boolean;
   readonly topologyEditAssist?: AssistMode;
 }

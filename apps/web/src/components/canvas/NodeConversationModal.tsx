@@ -1011,7 +1011,7 @@ export function NodeConversationModal({
                         <strong>暂无对话记录</strong>
                         <p className="muted">
                           {work?.status === 'draft'
-                            ? '该轻度流尚处于草稿状态，点击上方「启动流程」后即可实时查看步骤执行流与对话。'
+                            ? '该子规划尚处于草稿状态，点击上方「启动流程」后即可实时查看步骤执行流与对话。'
                             : '当前节点尚未产生 Run 会话记录。'}
                         </p>
                       </div>

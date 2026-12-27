@@ -9,6 +9,7 @@ Keep this file short (≤120 lines). Details live in `docs/` — do not duplicat
 - Default server is strictly single-machine (**no** federation UI/shell enabled by default).
 
 ## Common Commands
+- Develop and commit directly on local `main` unless the user explicitly requests a separate branch or worktree.
 - `pnpm check` — Hard gate (`typecheck` → `biome` → `boundaries/impact-map/specs` → `test:fast`). Must pass before handoff / merge.
 - `pnpm check:specs` — Validate `docs/specs/*.md` code-free purity, Mermaid state diagrams, unique `Case ID`s, three-state alignment ledger, and test `[CASE-ID]` anchors.
 - `pnpm format` — Format and fix safe lint issues (`biome check --write .`).

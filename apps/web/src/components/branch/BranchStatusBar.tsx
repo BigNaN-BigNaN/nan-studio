@@ -181,7 +181,7 @@ export function BranchStatusBar({
           <IconGitBranch />
           <span className="muted" style={{ fontSize: 12.5 }}>
             {owner?.kind === 'plan'
-              ? '当前规划图未拉取分支（子轻度流可直接基于目标分支工作）'
+              ? '当前规划图未拉取分支（子子规划可直接基于目标分支工作）'
               : parentBranch
                 ? `未拉取独立分支 · 拉取时将从父规划图分支 ${parentBranch} 分叉`
                 : '尚未拉取独立工作分支'}

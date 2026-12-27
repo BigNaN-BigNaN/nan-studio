@@ -245,7 +245,15 @@ function sendResult<T>(res: ServerResponse, r: Result<T, StudioError>, okStatus 
   }
 }
 
+import { dropPortable, portable } from './portable.js';
 export interface StudioHttpDeps {
+  readonly snapshot?: {
+    name: string;
+    withRepo: boolean;
+    position: number;
+    events: readonly unknown[];
+    seek(position: number): void;
+  };
   readonly instanceId: string;
   readonly build: BuildInfo;
   readonly auth: AuthManager;
@@ -285,6 +293,12 @@ export class StudioHttpServer {
 
   constructor(private readonly deps: StudioHttpDeps) {
     this.webAssets = loadWebBundleIntoMemory(deps.webDistDir);
+    const index = this.webAssets.get('/index.html');
+    if (deps.snapshot && index)
+      this.webAssets.set('/index.html', {
+        ...index,
+        body: Buffer.from(index.body.toString().replace('<html', '<html data-snapshot="true"')),
+      });
     this.materialExtractor = new MaterialExtractionService({
       engine: deps.engine,
       blobs: deps.blobs,
@@ -361,6 +375,25 @@ export class StudioHttpServer {
       return;
     }
 
+    const snapshot = this.deps.snapshot;
+    if (
+      snapshot &&
+      method !== 'GET' &&
+      !(
+        method === 'POST' &&
+        ([
+          '/api/snapshot',
+          '/api/auth/ticket',
+          '/api/auth/session',
+          '/api/auth/logout',
+          '/api/admin/shutdown',
+        ].includes(path) ||
+          /^\/api\/plans\/[^/]+\/canvas-(summary|details)$/.test(path))
+      )
+    ) {
+      sendError(res, 403, makeError('FORBIDDEN', '当前为冻结的复现副本，禁止执行和写入'));
+      return;
+    }
     // Federation join authenticates via H7 joinToken inside body
     if (method === 'POST' && path === '/api/federation/join') {
       await this.handleFederationJoin(req, res);
@@ -386,6 +419,32 @@ export class StudioHttpServer {
       return;
     }
 
+    if (snapshot && path === '/api/snapshot') {
+      if (method === 'POST') {
+        const position = Number(url.searchParams.get('position'));
+        if (!Number.isSafeInteger(position) || position < 1 || position > snapshot.events.length) {
+          sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '无效的回放位置'));
+          return;
+        }
+        snapshot.seek(position);
+      }
+      const nodes = snapshot.withRepo
+        ? this.deps.engine.host.listPlans().flatMap(
+            (p) =>
+              this.deps.engine.host
+                .getPlan(p.id)
+                ?.nodes.filter((n) => n.kind === 'work' || n.kind === 'run')
+                .map((n) => ({ id: n.id, title: n.title })) ?? [],
+          )
+        : [];
+      sendJson(res, 200, {
+        name: snapshot.name,
+        nodes,
+        position: snapshot.position,
+        events: snapshot.events,
+      });
+      return;
+    }
     await this.routeAuthenticatedApi(method, url, path, req, res, subject);
   }
 
@@ -474,6 +533,43 @@ export class StudioHttpServer {
     res: ServerResponse,
     subject: AuthSubject,
   ): Promise<void> {
+    if (path === '/api/portable' && method === 'POST') {
+      if (subject.kind !== 'admin' && subject.kind !== 'browser') {
+        sendError(res, 403, makeError('FORBIDDEN', '无权操作'));
+        return;
+      }
+      try {
+        const body = JSON.parse((await readBodyBuffer(req, 128 * 1024 * 1024)).toString('utf8'));
+        sendJson(res, 200, await portable(this.deps, body));
+      } catch (e) {
+        sendError(
+          res,
+          400,
+          makeError(
+            'INVALID_COMMAND_PAYLOAD',
+            e instanceof Error && e.name === 'Error' && !('code' in e)
+              ? e.message
+              : '规划文件无效或版本不兼容',
+          ),
+        );
+      }
+      return;
+    }
+    if (
+      method !== 'GET' &&
+      method !== 'DELETE' &&
+      !path.endsWith('/canvas-summary') &&
+      !path.endsWith('/canvas-details')
+    ) {
+      const target = /^\/api\/plans\/([^/]+)/.exec(path);
+      if (
+        target &&
+        this.deps.engine.host.getPlan(asPlanId(decodeURIComponent(target[1]!)))?.importedMode === 'feedback'
+      ) {
+        sendError(res, 403, makeError('FORBIDDEN', '现场快照只读'));
+        return;
+      }
+    }
     // 1. Hello & Auth
     if (method === 'GET' && path === '/api/hello') {
       const busy = this.deps.engine.host.getBusyReport();
@@ -637,7 +733,7 @@ export class StudioHttpServer {
     }
     if (method === 'DELETE' && workMatch) {
       if (subject.kind !== 'admin' && subject.kind !== 'browser') {
-        sendError(res, 403, makeError('FORBIDDEN', '无权删除轻度流任务'));
+        sendError(res, 403, makeError('FORBIDDEN', '无权删除子规划任务'));
         return;
       }
       const wid = asWorkId(decodeURIComponent(workMatch[1]!));
@@ -769,6 +865,7 @@ export class StudioHttpServer {
       const r = await this.deps.engine.client.deletePlan(pid);
       if (r.ok) {
         this.deps.planCanvasSidecars.delete(pid);
+        dropPortable(this.deps, pid);
       }
       this.deps.onAuditLog({ kind: 'plan.delete', planId: pid, ok: r.ok, by: subject.subjectId });
       sendResult(res, r);
@@ -807,7 +904,14 @@ export class StudioHttpServer {
       }
       const snapshot = read.value;
       if (method === 'GET') {
-        sendJson(res, 200, canvasDisplay(snapshot));
+        const display = canvasDisplay(snapshot);
+        if ((this.deps.snapshot || plan.importedMode === 'feedback') && display.state.groups) {
+          const ids = new Set(plan.nodes.map((n) => n.id));
+          const groups = display.state.groups.filter((g) => g.members.every((m) => ids.has(m.nodeId)));
+          sendJson(res, 200, { ...display, state: { ...display.state, groups } });
+          return;
+        }
+        sendJson(res, 200, display);
         return;
       }
       const invalid = () => sendError(res, 400, makeError('INVALID_COMMAND_PAYLOAD', '画布请求参数无效'));
@@ -879,7 +983,13 @@ export class StudioHttpServer {
           sendResult(res, readRes);
           return;
         }
-        const payload = JSON.stringify(readRes.value.state);
+        const state = readRes.value.state;
+        const ids = new Set(planRes.value.nodes.map((n) => n.id));
+        const payload = JSON.stringify(
+          this.deps.snapshot && state.groups
+            ? { ...state, groups: state.groups.filter((g) => g.members.every((m) => ids.has(m.nodeId))) }
+            : state,
+        );
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Length': Buffer.byteLength(payload),
@@ -1794,18 +1904,6 @@ export class StudioHttpServer {
       const foundAnchor = parsed.data.anchorNodeId
         ? planState?.nodes.find((n) => n.id === parsed.data.anchorNodeId)
         : undefined;
-      const simulatedNodeForPreview =
-        parsed.data.interactionMode === 'plan_node' && !foundAnchor
-          ? {
-              id: 'plan_node_sample',
-              kind: 'work',
-              title: '示例工作节点',
-              status: 'running',
-              draft: false,
-              goal: '在独立 worktree 中完成本模块功能实现并通过门禁自检',
-              stepProgress: '1/2',
-            }
-          : undefined;
       const previewAnchorNode = foundAnchor
         ? {
             id: foundAnchor.id,
@@ -1822,13 +1920,8 @@ export class StudioHttpServer {
               ? { mergeConflictFiles: foundAnchor.mergeConflictFiles }
               : {}),
           }
-        : simulatedNodeForPreview;
-      const previewBrief =
-        planState?.brief ??
-        (parsed.data.interactionMode === 'plan_node'
-          ? { title: '示例规划图', goal: '多分支并行推进与整体合回', revision: 1 }
-          : undefined);
-
+        : undefined;
+      const previewBrief = planState?.brief;
       const selectedNodesForPreview =
         planState &&
         foundAnchor?.kind === 'planner' &&
@@ -2305,6 +2398,7 @@ export class StudioHttpServer {
         parsed.data.canvas !== undefined
           ? {
               ...(existing?.canvas ?? {}),
+              ...parsed.data.canvas,
               ...(parsed.data.canvas.manualDrag !== undefined
                 ? { manualDrag: parsed.data.canvas.manualDrag }
                 : {}),

@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "ns-regression",
+  "name": "回归 · 全量检查",
+  "profile": "blueprint",
+  "description": "在合回版本执行工程门禁、冒烟、截图和全量测试，输出 BugList.json 后停止。",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "开始"
+    },
+    {
+      "id": "task",
+      "kind": "task",
+      "name": "统一全量回归",
+      "delivery": true,
+      "executor": {
+        "kind": "agent",
+        "agentRef": "ns-regression",
+        "prompt": {
+          "template": "在合回后的版本依次执行 pnpm check、隔离沙箱关键路径冒烟与截图、pnpm test:all。按上轮清单逐条复验。交付 BugList.json，包含完整检查是否结束的布尔值 complete 和数组 bugs，每项列出 id、问题、复现路径、预期、实际和截图或日志相对路径。发现可复现业务缺陷且报告完整属于交付成功；命令未能执行、测试遗漏或环境异常必须标记 complete 为假并写明阻塞原因，不能给出无缺陷结论。\n\n{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "结束"
+    }
+  ],
+  "edges": [
+    {
+      "from": "start",
+      "to": "task"
+    },
+    {
+      "from": "task",
+      "to": "end"
+    }
+  ]
+}

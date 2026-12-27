@@ -13,7 +13,6 @@ import {
   diffMissingBuiltinNodes,
   findContributionNode,
   removeContributionNode,
-  STUDIO_GUIDE_AGENT_ID,
   updateContributionNode,
   validateContributionTree,
 } from '@nan-studio/protocol';
@@ -36,6 +35,7 @@ import {
   formatAssistantConflictBanner,
   hasPersonaNode,
   markSettingsDraftDirty,
+  promptParents,
   resolveLayerBaseEtag,
   resolveLayerBaseNodes,
   resolveSettingsSaveEtag,
@@ -48,13 +48,10 @@ import {
   setLayerTreeDraft,
   setSettingsDraftConflict,
 } from '../components/assistant/assistantPromptOutlineModel.js';
-import { ModelConfigField, modelPayload } from '../components/ModelSelect.js';
+import { IconLock } from '../components/Icons.js';
+import { effortName, ModelConfigField, modelPayload } from '../components/ModelSelect.js';
 import { useInteraction } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
-
-export interface AssistantSettingsViewProps {
-  readonly onOpenStudioGuide?: () => void;
-}
 
 interface AssistantFormDraft {
   readonly name: string;
@@ -76,9 +73,8 @@ function readAssistantDraft(assistant: AssistantSettings | undefined): Assistant
   };
 }
 
-export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsViewProps = {}) {
-  const { client, config, engines, activeWorkspaceId, reloadConfig, refreshEngineModels, setAgentsSubTab } =
-    useStudio();
+export function AssistantSettingsView() {
+  const { client, config, engines, activeWorkspaceId, reloadConfig, refreshEngineModels } = useStudio();
   const { showToast } = useInteraction();
 
   const [form, setForm] = useState<AssistantFormDraft>(() => readAssistantDraft(config?.settings.assistant));
@@ -142,6 +138,7 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
     (layer) => layer !== editLayer && (layer in layerDraftState.drafts || layer in layerDraftState.conflicts),
   );
   const draftNodes = layerDraftState.drafts[editLayer] ?? layerBaseNodes;
+  const [single, setSingle] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -208,6 +205,18 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
   const effectiveAliases = engine ? config?.settings.engines[engine]?.aliases : undefined;
   const effectiveEngineDefaults = engine ? config?.engineDefaults?.[engine] : undefined;
 
+  const target = effectiveEngineMeta?.catalog?.effectiveDefault.target;
+  const modelId =
+    form.model.model ||
+    effectiveEngineDefaults?.resolvedDefaultModel ||
+    (target?.kind === 'model' ? target.id : undefined);
+  const modelTitle =
+    effectiveEngineMeta?.modelOptions?.find((m) => m.id === modelId)?.label || modelId || '引擎默认';
+  const summary = [
+    engine || '自动继承',
+    modelTitle,
+    form.model.reasoningEffort ? effortName(form.model.reasoningEffort) : '继承',
+  ].join(' / ');
   const isLoading = !config;
   const controlsDisabled = isLoading || saving;
   const savePlan = computeCombinedSavePlan({ settingsDirty, treeDirty, hasTreeUpgrade });
@@ -560,7 +569,13 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
               disabled={isLoading}
               onClick={() => setUiFlags((p) => ({ ...p, basicOpen: !p.basicOpen }))}
             >
-              基础配置 {uiFlags.basicOpen ? '▴' : '▾'}
+              基础配置{' '}
+              {!uiFlags.basicOpen && (
+                <span className="assistant-model-summary" title={summary}>
+                  {summary}
+                </span>
+              )}{' '}
+              {uiFlags.basicOpen ? '▴' : '▾'}
             </button>
 
             <div className="assistant-topbar-layers">
@@ -594,6 +609,15 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
                 生效：{effectiveTreeEntry ? LAYER_SHORT[effectiveTreeEntry.layer] : '内置'}
               </span>
 
+              {hasTreeUpgrade && (
+                <span
+                  className="muted assistant-upgrade"
+                  data-testid="assistant-upgrade-banner"
+                  title="保留已有修改，保存后才会写入配置文件。"
+                >
+                  已补充新版规则 ⓘ
+                </span>
+              )}
               {hasPendingChanges && (
                 <span className="pill ask" data-testid="assistant-dirty-pill">
                   未保存
@@ -627,9 +651,12 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
               type="button"
               data-testid="assistant-open-preview-btn"
               disabled={isLoading}
-              onClick={() => setUiFlags((p) => ({ ...p, previewOpen: true }))}
+              onClick={() => {
+                setSingle(false);
+                setUiFlags((p) => ({ ...p, previewOpen: true }));
+              }}
             >
-              预览
+              完整提示词预览
             </button>
             <button
               type="button"
@@ -685,101 +712,56 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
                 </select>
               </label>
 
-              <div className="col assistant-basic-model" style={{ gap: 4 }} inert={controlsDisabled}>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  默认模型 / 假名
-                </span>
-                <ModelConfigField
-                  agentRef={ASSISTANT_AGENT_ID}
-                  onInvalidChange={setInvalidModel}
-                  full
-                  testId="assistant-model-select"
-                  {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
-                  {...(effectiveAliases ? { aliases: effectiveAliases } : {})}
-                  {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
-                  value={form.model}
-                  onChange={(nextModel) => updateForm({ model: nextModel })}
-                  refreshing={refreshingModels}
-                  onRefreshModels={async () => {
-                    setRefreshingModels(true);
-                    try {
-                      if (engine) await refreshEngineModels(engine);
-                    } finally {
-                      setRefreshingModels(false);
-                    }
-                  }}
-                />
-              </div>
-
-              <label className="col" style={{ gap: 4 }}>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  分支协助
-                </span>
-                <select
-                  data-testid="assistant-branch-assist-select"
-                  value={form.branchAssist}
-                  disabled={controlsDisabled}
-                  onChange={(e) => updateForm({ branchAssist: e.target.value as AssistMode })}
-                >
-                  <option value="propose">建议</option>
-                  <option value="auto">自动</option>
-                  <option value="off">关闭</option>
-                </select>
-              </label>
-
-              <label className="col" style={{ gap: 4 }}>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  汇合协助
-                </span>
-                <select
-                  data-testid="assistant-join-assist-select"
-                  value={form.joinAssist}
-                  disabled={controlsDisabled}
-                  onChange={(e) => updateForm({ joinAssist: e.target.value as AssistMode })}
-                >
-                  <option value="propose">建议</option>
-                  <option value="auto">自动</option>
-                  <option value="off">关闭</option>
-                </select>
-              </label>
-
-              <div className="col" style={{ gap: 4 }}>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  权限策略
-                </span>
-                <span
-                  className="pill"
-                  style={{
-                    alignSelf: 'flex-start',
-                    height: 34,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                  }}
-                  data-testid="assistant-readonly-badge"
-                >
-                  只读（已锁定）
-                </span>
-              </div>
-            </div>
-
-            <div className="assistant-basic-foot">
-              <span className="muted" style={{ fontSize: 12 }}>
-                统筹助理仅做只读规划与拆分支指派。平台问答与配置创建可使用内置智能体{' '}
-                <code className="mono">{STUDIO_GUIDE_AGENT_ID}</code>。
-              </span>
-              <button
-                type="button"
-                data-testid="assistant-open-studio-guide-btn"
-                onClick={() => {
-                  if (onOpenStudioGuide) {
-                    onOpenStudioGuide();
-                  } else {
-                    setAgentsSubTab('agents');
+              <ModelConfigField
+                agentRef={ASSISTANT_AGENT_ID}
+                onInvalidChange={setInvalidModel}
+                full
+                compactPicker
+                disabled={controlsDisabled}
+                testId="assistant-model-select"
+                {...(effectiveEngineMeta ? { engineMeta: effectiveEngineMeta } : {})}
+                {...(effectiveAliases ? { aliases: effectiveAliases } : {})}
+                {...(effectiveEngineDefaults ? { configuredDefault: effectiveEngineDefaults } : {})}
+                value={form.model}
+                onChange={(nextModel) => updateForm({ model: nextModel })}
+                refreshing={refreshingModels}
+                onRefreshModels={async () => {
+                  setRefreshingModels(true);
+                  try {
+                    if (engine) await refreshEngineModels(engine);
+                  } finally {
+                    setRefreshingModels(false);
                   }
                 }}
-              >
-                查看配置智能体
-              </button>
+              />
+            </div>
+            <div className="assistant-behavior">
+              {(['branchAssist', 'joinAssist'] as const).map((key) => {
+                const label = key === 'branchAssist' ? '分支协助' : '汇合协助';
+                return (
+                  <div key={key} className="row">
+                    <span>{label}</span>
+                    <fieldset aria-label={label} className="nan-seg">
+                      {(['off', 'propose', 'auto'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          className={form[key] === mode ? 'nan-seg-btn active' : 'nan-seg-btn'}
+                          disabled={controlsDisabled}
+                          aria-pressed={form[key] === mode}
+                          onClick={() => updateForm({ [key]: mode })}
+                        >
+                          {{ off: '关闭', propose: '建议', auto: '自动' }[mode]}
+                        </button>
+                      ))}
+                    </fieldset>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="assistant-basic-foot muted" data-testid="assistant-readonly-badge">
+              <IconLock />
+              助理仅可读取工作区内容、制定规划和派发任务。
             </div>
           </section>
         )}
@@ -843,12 +825,6 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
               </div>
             );
           })()}
-
-        {hasTreeUpgrade && (
-          <div className="notice-banner ask" data-testid="assistant-upgrade-banner">
-            已自动补充新版规则，保留原有修改。保存前不会改写配置文件。失效的引用请在下方更换或移除。
-          </div>
-        )}
 
         {missingBuiltins.length > 0 && (
           <div
@@ -946,6 +922,11 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
 
           <div className="assistant-workbench-detail">
             <AssistantPromptNodeEditor
+              parents={selectedNode ? promptParents(draftNodes, selectedNode.id) : []}
+              onPreview={() => {
+                setSingle(true);
+                setUiFlags((p) => ({ ...p, previewOpen: true }));
+              }}
               node={selectedNode}
               promptAssets={promptAssets}
               promptOptions={promptOptions}
@@ -975,11 +956,13 @@ export function AssistantSettingsView({ onOpenStudioGuide }: AssistantSettingsVi
 
       {/* Independent Preview Drawer */}
       <AssistantPromptPreviewPane
+        {...(single && selectedNode ? { target: selectedNode } : {})}
         open={uiFlags.previewOpen}
         onClose={() => setUiFlags((p) => ({ ...p, previewOpen: false }))}
         treeNodes={draftNodes}
         config={config}
         activeWorkspaceId={activeWorkspaceId}
+        persona={form.persona}
         personaDirty={personaDirty}
       />
     </div>

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, extname, join, relative } from 'node:path';
 import type { BlobStore } from '@nan-studio/engine';
-import type { BlobRef } from '@nan-studio/protocol';
+import { type ArtifactTransferRef, asFederatedNodeId, type BlobRef } from '@nan-studio/protocol';
 
 export class FsBlobStore implements BlobStore {
   private readonly blobsDir: string;
@@ -13,6 +13,59 @@ export class FsBlobStore implements BlobStore {
   }
 
   async put(data: Uint8Array, mime: string): Promise<BlobRef> {
+    return this.save(data, mime);
+  }
+  deliveryDirectory(key: string): string {
+    const dir = join(dirname(this.blobsDir), 'deliveries', createHash('sha256').update(key).digest('hex'));
+    mkdirSync(dir, { recursive: true });
+    if (lstatSync(dir).isSymbolicLink()) throw new Error('无效交付目录');
+    return dir;
+  }
+  collectDelivery(key: string, onError?: () => void): ArtifactTransferRef[] {
+    const root = this.deliveryDirectory(key);
+    const types: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.md': 'text/plain',
+      '.txt': 'text/plain',
+      '.json': 'application/json',
+      '.log': 'text/plain',
+    };
+    const refs: ArtifactTransferRef[] = [];
+    const queue = [root];
+    while (queue.length) {
+      const dir = queue.pop()!;
+      for (const name of readdirSync(dir)) {
+        try {
+          const file = join(dir, name);
+          const stat = lstatSync(file);
+          if (stat.isSymbolicLink()) throw new Error('交付目录不支持链接');
+          if (stat.isDirectory()) {
+            queue.push(file);
+            continue;
+          }
+          if (!stat.isFile() || stat.nlink !== 1) throw new Error('不支持的交付文件');
+          const blob = this.save(
+            readFileSync(file),
+            types[extname(name).toLowerCase()] ?? 'application/octet-stream',
+          );
+          refs.push({
+            nodeId: asFederatedNodeId('local'),
+            blob,
+            path: relative(root, file).split('\\').join('/'),
+          });
+        } catch (error) {
+          if (!onError) throw error;
+          onError();
+        }
+      }
+    }
+    return refs;
+  }
+  private save(data: Uint8Array, mime: string): BlobRef {
     const sha256 = createHash('sha256').update(data).digest('hex');
     const path = this.blobPath(sha256);
     if (!existsSync(path)) {

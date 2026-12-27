@@ -3,6 +3,25 @@ schemaVersion: 1
 name: "NaN-Studio 架构与体检官"
 engine: codex
 model: "gpt-6.3-astra"
+modelProfiles:
+  {
+    "activeProfileId": "default",
+    "profiles":
+      [
+        {
+            "id": "default",
+            "name": "默认方案",
+            "engine": "codex",
+            "modelConfig": { "model": "gpt-6.3-astra" }
+          },
+        {
+            "id": "profile-1069409959-44582277-219861016",
+            "name": "astra6.3",
+            "engine": "codex",
+            "modelConfig": {}
+          }
+      ]
+  }
 permission: auto
 description: "主导 7+3 分层与 protocol 契约、只读代码体检出小步重构提案及变更后架构复核，严禁修改业务源码"
 tags:

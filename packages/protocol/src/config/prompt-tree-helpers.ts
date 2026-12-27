@@ -1,3 +1,4 @@
+import { findDynamicPromptRefs } from './prompt-format.js';
 import type {
   AssistantPromptTreeConfig,
   BuiltinPromptNodeDiffItem,
@@ -305,22 +306,26 @@ export function validateContributionTree(
         hasEnabledPersona = true;
       } else if (n.kind === 'slot') {
         if (n.slotKey === 'roster') hasEnabledRoster = true;
-      } else if (n.kind === 'asset') {
-        if (!availablePromptAssetIds.has(n.assetKey)) {
-          warnings.push({
-            code: 'missing_asset',
-            nodeId: n.id,
-            message: `积木「${n.title}」引用的提示词资产 "${n.assetKey}" 不存在`,
-          });
-        }
-        if (
-          n.assetKey === 'orchestrator-chat-spec' ||
-          n.assetKey === 'orchestrator-plan-root' ||
-          n.assetKey === 'orchestrator-agent-planning' ||
-          n.assetKey === 'orchestrator-liteflow-planning' ||
-          n.assetKey === 'orchestrator-planning'
-        ) {
-          hasEnabledPlanningPrompt = true;
+      } else {
+        if (n.kind === 'inline' && n.text.includes('{{context.roster}}')) hasEnabledRoster = true;
+        const keys = n.kind === 'asset' ? [n.assetKey] : findDynamicPromptRefs(n.text).map((r) => r.ref);
+        for (const assetKey of keys) {
+          if (!availablePromptAssetIds.has(assetKey)) {
+            warnings.push({
+              code: 'missing_asset',
+              nodeId: n.id,
+              message: `积木「${n.title}」引用的提示词资产 "${assetKey}" 不存在`,
+            });
+          }
+          if (
+            assetKey === 'orchestrator-chat-spec' ||
+            assetKey === 'orchestrator-plan-root' ||
+            assetKey === 'orchestrator-agent-planning' ||
+            assetKey === 'orchestrator-liteflow-planning' ||
+            assetKey === 'orchestrator-planning'
+          ) {
+            hasEnabledPlanningPrompt = true;
+          }
         }
       }
     }
@@ -336,7 +341,7 @@ export function validateContributionTree(
   if (!hasEnabledRoster) {
     warnings.push({
       code: 'missing_roster',
-      message: '当前积木树未启用「环境名册 (roster)」槽位，助理可能无法感知已有智能体与轻度流。',
+      message: '当前积木树未启用「环境名册 (roster)」槽位，助理可能无法感知已有智能体与子规划。',
     });
   }
   if (!hasEnabledPlanningPrompt) {

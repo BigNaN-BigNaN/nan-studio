@@ -1,6 +1,7 @@
 import { getWorkspaceDisplayName, type WorkspaceConfig, type WorkspaceId } from '@nan-studio/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInteraction, useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
+import { openTransfer } from '../../PlanTransfer.js';
 import { useStudio } from '../../studio/StudioContext.js';
 import {
   buildPlanRunIdSet,
@@ -31,7 +32,7 @@ export interface UnifiedTaskSidebarProps {
 
 const KIND_TITLE: Readonly<Record<UnifiedTaskItem['kind'], string>> = {
   plan: '规划图',
-  work: '轻度流',
+  work: '子规划',
   chat: '对话',
 };
 
@@ -68,7 +69,7 @@ export function UnifiedTaskSidebar({
     deleteWork,
     deletePlan,
   } = useStudio();
-  const { showToast } = useInteraction();
+  const { showToast, copyToClipboard } = useInteraction();
   const [prefs, setPrefs] = useState<SidebarPrefs>(loadSidebarPrefs);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedTag, setSelectedTag] = useState('');
@@ -121,7 +122,10 @@ export function UnifiedTaskSidebar({
   );
 
   const allTags = useMemo(() => collectUnifiedTags(allItems), [allItems]);
-  const filteredItems = useMemo(() => filterTasksByTag(allItems, selectedTag), [allItems, selectedTag]);
+  const feedbackIds = new Set<string>(plans.filter((p) => p.importedMode === 'feedback').map((p) => p.id));
+  const visible = filterTasksByTag(allItems, selectedTag);
+  const feedbackItems = visible.filter((i) => i.kind === 'plan' && feedbackIds.has(i.id));
+  const filteredItems = visible.filter((i) => i.kind !== 'plan' || !feedbackIds.has(i.id));
 
   const statusGroups = useMemo(
     () => buildStatusGroupedSidebar(filteredItems, { showCompleted: prefs.showCompleted }),
@@ -264,6 +268,30 @@ export function UnifiedTaskSidebar({
           void handleTogglePin(item);
         },
       },
+      ...(item.kind === 'plan' && !document.documentElement.dataset['snapshot']
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'sidebar-transfer',
+              label: feedbackIds.has(item.id) ? '查看现场' : '导出规划',
+              onSelect: () => openTransfer(item.id, feedbackIds.has(item.id)),
+            },
+          ]
+        : []),
+      ...(item.kind === 'plan' &&
+      /^[a-zA-Z0-9_][\w-]*$/.test(item.id) &&
+      !document.documentElement.dataset['snapshot']
+        ? [
+            {
+              kind: 'item' as const,
+              id: 'sidebar-task-repro',
+              label: '复制开发复现命令',
+              onSelect: () => {
+                void copyToClipboard('pnpm repro ' + item.id, '已复制，请在本机开发仓库运行');
+              },
+            },
+          ]
+        : []),
       {
         kind: 'separator',
         id: 'sidebar-task-sep-delete',
@@ -468,6 +496,7 @@ export function UnifiedTaskSidebar({
       )}
 
       <div className="ns-sidebar-scroll">
+        {feedbackItems.length > 0 && renderSection('snapshots', '现场快照', feedbackItems)}
         {tasksLoading && allItems.length === 0 ? (
           <div className="ns-sidebar-empty" data-testid="sidebar-loading">
             <div className="ns-loading-inline">

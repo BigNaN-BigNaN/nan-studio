@@ -41,7 +41,7 @@ export function isValidJoinDependencyKind(kind: PlanNodeKind): boolean {
 /** Checks whether a node is legally valid (non-archived/superseded and eligible kind) to be referenced by a join. */
 export function isValidJoinDependencyNode(node: PlanNode): boolean {
   if (node.status === 'archived' || node.status === 'superseded') return false;
-  return isValidJoinDependencyKind(node.kind);
+  return (node.kind === 'planner' && !!node.relay) || isValidJoinDependencyKind(node.kind);
 }
 
 /** Checks whether an external node can be bound via a multi-select planner's read-only dependency whitelist. */
@@ -104,7 +104,7 @@ export function classifyJoinDependency(
       statusLabel: dep.status === 'archived' ? '已归档' : '已替代',
     };
   }
-  if (!ALLOWED_JOIN_DEPENDENCY_KINDS.has(dep.kind)) {
+  if (!isValidJoinDependencyNode(dep)) {
     return {
       id: dep.id,
       title: dep.title,

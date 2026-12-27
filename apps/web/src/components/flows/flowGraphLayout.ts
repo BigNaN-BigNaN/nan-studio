@@ -381,8 +381,10 @@ export function parseFlowDocumentSafe(rawJson?: string): FlowDocument | null {
     return {
       schemaVersion: typeof obj.schemaVersion === 'number' ? obj.schemaVersion : 1,
       id: typeof obj.id === 'string' ? obj.id : 'untitled-flow',
-      name: typeof obj.name === 'string' ? obj.name : (obj.id ?? '未命名轻度流'),
+      name: typeof obj.name === 'string' ? obj.name : (obj.id ?? '未命名子规划'),
       profile: obj.profile === 'blueprint' ? 'blueprint' : 'lite',
+      ...(obj.subPlan ? { subPlan: obj.subPlan } : {}),
+      ...(obj.relay && typeof obj.relay.prompt === 'string' ? { relay: obj.relay } : {}),
       ...(typeof obj.description === 'string' ? { description: obj.description } : {}),
       ...(obj.inputSchema ? { inputSchema: obj.inputSchema } : {}),
       ...(obj.blackboard ? { blackboard: obj.blackboard } : {}),
@@ -447,7 +449,7 @@ export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFl
     diags.push({
       severity: 'error',
       code: 'PROFILE_FEATURE_FORBIDDEN',
-      message: '轻度流禁止声明黑板变量/文件（请升级 Blueprint）',
+      message: '子规划禁止声明黑板变量/文件（请升级 Blueprint）',
     });
   }
   const starts = doc.nodes.filter((n) => n.kind === 'start');
@@ -456,11 +458,11 @@ export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFl
     diags.push({
       severity: 'error',
       code: 'INVALID_START_COUNT',
-      message: '轻度流必须有且仅有 1 个入口 (start) 节点',
+      message: '子规划必须有且仅有 1 个入口 (start) 节点',
     });
   }
   if (ends.length === 0) {
-    diags.push({ severity: 'error', code: 'MISSING_END', message: '轻度流至少需要 1 个终点 (end) 节点' });
+    diags.push({ severity: 'error', code: 'MISSING_END', message: '子规划至少需要 1 个终点 (end) 节点' });
   }
   const seenIds = new Set<string>();
   const nodeMap = new Map<string, FlowSourceNode>();
@@ -482,7 +484,7 @@ export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFl
       diags.push({
         severity: 'error',
         code: 'PROFILE_FEATURE_FORBIDDEN',
-        message: `轻度流禁止使用 branch 条件节点 (${n.id})`,
+        message: `子规划禁止使用 branch 条件节点 (${n.id})`,
         nodeId: n.id,
       });
     }
@@ -491,7 +493,7 @@ export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFl
         diags.push({
           severity: 'error',
           code: 'PROFILE_FEATURE_FORBIDDEN',
-          message: `节点 "${n.name}" 提示词引用了黑板 vars/files（轻度流不支持）`,
+          message: `节点 "${n.name}" 提示词引用了黑板 vars/files（子规划不支持）`,
           nodeId: n.id,
         });
       }
@@ -502,7 +504,7 @@ export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFl
       diags.push({
         severity: 'error',
         code: 'PROFILE_FEATURE_FORBIDDEN',
-        message: '轻度流禁止 loop 条件循环边（仅支持人工 Gate 打回边）',
+        message: '子规划禁止 loop 条件循环边（仅支持人工 Gate 打回边）',
         ...(e.id ? { edgeId: e.id } : {}),
       });
     }

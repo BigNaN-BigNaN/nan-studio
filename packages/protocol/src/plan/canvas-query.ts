@@ -27,7 +27,20 @@ export interface CanvasViewScope {
 }
 export type CanvasAttentionKind = 'approval' | 'conflict' | 'failed' | 'input' | 'resource-lock';
 export interface CanvasNodeIndexEntry
-  extends Pick<PlanNode, 'id' | 'title' | 'kind' | 'status' | 'draft' | 'latestCompletedReply'> {
+  extends Pick<
+    PlanNode,
+    | 'id'
+    | 'title'
+    | 'kind'
+    | 'status'
+    | 'draft'
+    | 'latestCompletedReply'
+    | 'relay'
+    | 'relayOwner'
+    | 'deliverySummary'
+    | 'artifactRefs'
+    | 'previousDeliveries'
+  > {
   readonly workId?: WorkId;
   readonly runId?: RunId;
   readonly leaseId?: LeaseId;

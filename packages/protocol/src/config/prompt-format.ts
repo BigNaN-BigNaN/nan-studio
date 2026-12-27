@@ -79,7 +79,10 @@ const AGENT_VAR_RE = /\{\{\s*(input|workspace\.path|studio\.workspace|studio\.ro
 const FLOW_VAR_RE =
   /\{\{\s*(input|prev\.output|workspace\.path|workspace\.gitDiffStat|gate\.comment|payload\.json|inputs\.[a-zA-Z0-9_-]+|input\.[a-zA-Z0-9_-]+|vars\.[a-zA-Z0-9_-]+|globals\.[a-zA-Z0-9_-]+|step\.[a-zA-Z0-9_-]+\.output)\s*\}\}/g;
 
-function getScopeVarRegex(scope: 'agent' | 'flow'): RegExp {
+const ASSISTANT_VAR_RE =
+  /\{\{\s*(input|workspace\.path|studio\.workspace|studio\.roster|context\.\w+)\s*\}\}/g;
+function getScopeVarRegex(scope: 'agent' | 'flow' | 'assistant'): RegExp {
+  if (scope === 'assistant') return ASSISTANT_VAR_RE;
   return scope === 'flow' ? FLOW_VAR_RE : AGENT_VAR_RE;
 }
 
@@ -331,7 +334,7 @@ export function findDynamicPromptRefs(text: string): readonly DynamicPromptRefMa
 
 export function tokenizeAgentPrompt(
   text: string,
-  scope: 'agent' | 'flow' = 'agent',
+  scope: 'agent' | 'flow' | 'assistant' = 'agent',
 ): readonly AgentPromptToken[] {
   const source = String(text || '');
   const refs = findDynamicPromptRefs(source);

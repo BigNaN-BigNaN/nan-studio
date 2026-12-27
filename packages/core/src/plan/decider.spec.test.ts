@@ -1138,7 +1138,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     expect(updatedWait?.kind === 'wait' ? updatedWait.blocks : []).toEqual([w2.id]);
   });
 
-  it('binds Lite Flow flowId on Plan work branches and handles orchestrator draft_lite_flow with workspace ACL', () => {
+  it('binds Sub Plan flowId on Plan work branches and handles orchestrator draft_lite_flow with workspace ACL', () => {
     const ctx = makeCtx();
     let s = step(
       planDecider.initial,
@@ -1149,14 +1149,14 @@ describe('planDecider topological tree & latches (T0)', () => {
           planId: asPlanId('c_lite_bind'),
           scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws1') },
           title: 'Lite Bind',
-          goal: 'Bind Lite Flow template',
+          goal: 'Bind Sub Plan template',
         },
       },
       ctx,
       replayLegacyCreation,
     );
 
-    // Add draft branch bound to a Lite Flow template, then patch & confirm
+    // Add draft branch bound to a Sub Plan template, then patch & confirm
     s = step(
       s,
       {

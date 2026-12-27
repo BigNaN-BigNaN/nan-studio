@@ -181,6 +181,8 @@ export function LaunchTaskModal({
       ...base,
       ...(recovery ? { recovery } : {}),
       ...(ws && ws.isolation !== 'worktree' ? { isolation: 'direct' as const } : {}),
+      maxConcurrentWorks: ws?.canvas?.maxConcurrentWorks ?? 10,
+      maxRelayRounds: ws?.canvas?.maxRelayRounds ?? 20,
       manualDrag: ws?.canvas?.manualDrag ?? base.manualDrag ?? false,
       topologyEditAssist: ws?.canvas?.topologyEditAssist ?? base.topologyEditAssist ?? 'off',
     };
