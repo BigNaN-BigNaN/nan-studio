@@ -18,7 +18,11 @@ export function memberPositions(g: Group) {
     g.members.map((m) => [m.nodeId, { x: g.anchor.x + m.offset.x, y: g.anchor.y + m.offset.y }]),
   );
 }
-export function groupBounds(g: Group, rects: ReadonlyMap<string, CanvasRect>) {
+export function groupBounds(
+  g: Group,
+  rects: ReadonlyMap<string, CanvasRect>,
+  manual?: import('@nan-studio/protocol').CanvasBoxSize,
+) {
   const positions = memberPositions(g);
   const boxes = g.members.map((m) => ({
     ...defaultCardSize,
@@ -30,8 +34,8 @@ export function groupBounds(g: Group, rects: ReadonlyMap<string, CanvasRect>) {
   return {
     x,
     y,
-    width: Math.max(300, Math.max(...boxes.map((b) => b.x + b.width)) + 16 - x),
-    height: Math.max(...boxes.map((b) => b.y + b.height)) + 16 - y,
+    width: Math.max(300, manual?.width ?? 0, Math.max(...boxes.map((b) => b.x + b.width)) + 16 - x),
+    height: Math.max(manual?.height ?? 0, Math.max(...boxes.map((b) => b.y + b.height)) + 16 - y),
   };
 }
 
@@ -99,15 +103,18 @@ export function editGroups(
     Object.assign(positions, memberPositions(g));
     if (!groupOverrides[g.id]?.collapsed) {
       for (const m of g.members) occupied.delete(m.nodeId);
-      occupied.set(groupKey(g), groupBounds(g, rects));
+      occupied.set(groupKey(g), groupBounds(g, rects, groupOverrides[g.id]?.expandedSize));
     }
   }
   const place = (g: Group) => {
     occupied.delete(groupKey(g));
-    const delta = avoidCards(groupBounds(g, rects), Array.from(occupied.values()));
+    const delta = avoidCards(
+      groupBounds(g, rects, groupOverrides[g.id]?.expandedSize),
+      Array.from(occupied.values()),
+    );
     const moved = { ...g, anchor: { x: g.anchor.x + delta.x, y: g.anchor.y + delta.y } };
     Object.assign(positions, memberPositions(moved));
-    occupied.set(groupKey(g), groupBounds(moved, rects));
+    occupied.set(groupKey(g), groupBounds(moved, rects, groupOverrides[g.id]?.expandedSize));
     return moved;
   };
   const selected = new Set('ids' in action ? action.ids : []);
@@ -124,11 +131,14 @@ export function editGroups(
           if (!collapsed) Object.assign(positions, memberPositions(g));
           break;
         case 'toggle':
-          groupOverrides[g.id] = { collapsed: !collapsed };
+          groupOverrides[g.id] = { ...groupOverrides[g.id], collapsed: !collapsed };
           if (collapsed) g = place(g);
           else {
             occupied.delete(groupKey(g));
-            const delta = avoidCards({ ...g.anchor, ...groupSize }, Array.from(occupied.values()));
+            const delta = avoidCards(
+              { ...g.anchor, ...(groupOverrides[g.id]?.compactSize ?? groupSize) },
+              Array.from(occupied.values()),
+            );
             g = { ...g, anchor: { x: g.anchor.x + delta.x, y: g.anchor.y + delta.y } };
           }
           break;
@@ -168,7 +178,10 @@ export function editGroups(
             ...rects.get(m.nodeId),
             ...(positions[m.nodeId] ?? g.anchor),
           };
-          const delta = avoidCards(box, [...occupied.values(), { ...g.anchor, ...groupSize }]);
+          const delta = avoidCards(box, [
+            ...occupied.values(),
+            { ...g.anchor, ...(groupOverrides[g.id]?.compactSize ?? groupSize) },
+          ]);
           positions[m.nodeId] = { x: box.x + delta.x, y: box.y + delta.y };
           occupied.set(m.nodeId, { ...box, ...(positions[m.nodeId] ?? g.anchor) });
         }
@@ -189,7 +202,10 @@ export function editGroups(
       positions,
     );
     for (const id of selected) occupied.delete(id);
-    const delta = avoidCards({ ...g.anchor, ...groupSize }, Array.from(occupied.values()));
+    const delta = avoidCards(
+      { ...g.anchor, ...(groupOverrides[g.id]?.compactSize ?? groupSize) },
+      Array.from(occupied.values()),
+    );
     g = { ...g, anchor: { x: g.anchor.x + delta.x, y: g.anchor.y + delta.y } };
     next.push(g);
     groupOverrides[g.id] = { collapsed: true };

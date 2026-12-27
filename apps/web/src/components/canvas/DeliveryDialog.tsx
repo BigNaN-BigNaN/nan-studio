@@ -12,6 +12,14 @@ import type { CanvasNode } from './canvasDisplayTypes.js';
 import { customDraft } from './materialContent.js';
 import { isPicture, isSvg, pictureUrl } from './materialPreview.js';
 
+export interface FileSelection {
+  group: number;
+  item: number;
+}
+export interface FilesRequest {
+  node: CanvasNode;
+  selection?: FileSelection;
+}
 interface DeliveryGroup {
   key: string;
   source: PlanNodeId;
@@ -20,7 +28,9 @@ interface DeliveryGroup {
   items: (Attachment & { name: string })[];
 }
 
-export function deliveryGroups(node: CanvasNode) {
+export function deliveryGroups(
+  node: CanvasNode & { readonly waitAttachments?: readonly Attachment[] | undefined },
+) {
   const groups = new Map<string, DeliveryGroup>();
   function add(f: ArtifactTransferRef, history?: number) {
     if (!f.blob) return;
@@ -40,20 +50,38 @@ export function deliveryGroups(node: CanvasNode) {
   }
   for (const f of node.artifactRefs ?? []) add(f);
   for (const d of node.previousDeliveries ?? []) for (const f of d.files) add(f, d.round);
+  function addInputs(key: string, label: string, files: readonly Attachment[] | undefined) {
+    if (!files?.length) return;
+    groups.set(key, {
+      key,
+      source: node.id,
+      round: undefined,
+      label,
+      items: files.map((file, i) => ({ ...file, name: file.name || label + ' ' + (i + 1) })),
+    });
+  }
+  addInputs('input', '输入附件', node.initialImages);
+  addInputs(
+    'wait',
+    '等待节点附件',
+    node.waitAttachments ?? (node.kind === 'wait' ? node.waitArm?.attachments : undefined),
+  );
   return [...groups.values()];
 }
 
 export function DeliveryDialog({
   node,
+  selection,
   onClose,
   onSave,
 }: {
   node: CanvasNode;
+  selection?: FileSelection | undefined;
   onClose: () => void;
   onSave: (drafts: readonly ExtractedMaterialDraft[], derive: boolean) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(selection?.group ?? 0);
   const groups = deliveryGroups(node);
   const group = groups[index];
   useEffect(() => {
@@ -85,23 +113,33 @@ export function DeliveryDialog({
           group.label
         )}
       </div>
-      <DeliverySelection key={index} group={group} title={node.title} onSave={onSave} />
+      <DeliverySelection
+        key={index}
+        initialItem={selection?.group === index ? selection.item : undefined}
+        group={group}
+        title={node.title}
+        onSave={onSave}
+      />
     </dialog>
   );
 }
 
 function DeliverySelection({
+  initialItem,
   group,
   title,
   onSave,
 }: {
+  initialItem: number | undefined;
   group: DeliveryGroup;
   title: string;
   onSave: (drafts: readonly ExtractedMaterialDraft[], derive: boolean) => void;
 }) {
   const { client } = useStudio();
   const { items, source, round } = group;
-  const [selected, setSelected] = useState(() => new Set<number>(items.length === 1 ? [0] : []));
+  const [selected, setSelected] = useState(
+    () => new Set<number>(initialItem !== undefined ? [initialItem] : items.length === 1 ? [0] : []),
+  );
   const [separate, setSeparate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

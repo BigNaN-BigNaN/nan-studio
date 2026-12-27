@@ -58,6 +58,18 @@ describe('canvas display recovery', () => {
     expect(normalizeCanvasViewport({ x: Infinity, y: 1, zoom: 1 })).toBeUndefined();
   });
 
+  it('[PLAN-B11] [PLAN-B23] preserves independent sizes and rejects invalid dimensions', () => {
+    const compactSize = { width: 218, height: 72 },
+      expandedSize = { width: 430, height: 300 };
+    const state = normalizeCanvasDisplayState({
+      workOverrides: { n: { compactSize, expandedSize } },
+      groupOverrides: { g: { compactSize, expandedSize: { width: Infinity, height: 93 } } },
+      materialOverrides: { m: { compactSize: { width: 0, height: 40 }, expandedSize } },
+    });
+    expect(state.workOverrides['n']).toEqual({ compactSize, expandedSize });
+    expect(state.groupOverrides?.['g']).toEqual({ compactSize });
+    expect(state.materialOverrides?.['m']).toEqual({ expandedSize });
+  });
   it('[PLAN-B10] [PLAN-B23] recovers independent fields without mixing coordinates or coercing flags', () => {
     expect(
       normalizeCanvasDisplayState({

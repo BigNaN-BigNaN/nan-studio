@@ -9311,32 +9311,6 @@ button.canvas-stage-toggle {
   pointer-events: none;
 }
 
-.bb-resize-handle {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 18px;
-  height: 18px;
-  border: none;
-  background: transparent;
-  cursor: nwse-resize;
-  opacity: 0.55;
-  pointer-events: auto;
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
-  padding: 3px;
-}
-
-.bb-resize-handle::after {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-right: 2px solid var(--muted);
-  border-bottom: 2px solid var(--muted);
-  border-radius: 1px;
-}
-
 /* Sticky Notes (ReactFlow Native Node) */
 .react-flow__node-bbSticky {
   background: transparent;
@@ -11662,13 +11636,6 @@ button.canvas-region {
   color: var(--danger-text);
 }
 
-.plan-rf-node:has(.canvas-body-toggle) .bb-resize-handle {
-  right: 0;
-  bottom: 0;
-  width: 10px;
-  height: 10px;
-}
-
 .plan-rf-stage:has([data-density="compact"]) .react-flow__node .plan-rf-node.canvas-node-card {
   background: transparent;
   border-color: transparent;
@@ -12083,4 +12050,181 @@ button.condition-remove:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-weight: 500;
+}
+
+/* Card controls stay outside the scrollable content and the ellipsized title. */
+.plan-rf-stage .react-flow__node .bb-resize-handle {
+  position: absolute;
+  inset: auto 0 0 auto;
+  z-index: 5;
+  padding: 0 3px 3px 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  min-width: 0;
+  min-height: 0;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+  cursor: nwse-resize;
+  touch-action: none;
+  pointer-events: auto;
+  opacity: 0.42;
+}
+.plan-rf-stage .react-flow__node .bb-resize-handle:is(:focus-visible, :hover, :active) {
+  color: var(--accent);
+  opacity: 1;
+}
+.plan-rf-stage .react-flow__node .bb-resize-handle svg {
+  pointer-events: none;
+}
+@media (pointer: coarse) {
+  .plan-rf-stage .react-flow__node .bb-resize-handle {
+    width: 26px;
+    height: 26px;
+  }
+}
+.canvas-auto-body {
+  display: contents;
+}
+.canvas-sized-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.canvas-sized-body > * {
+  flex-shrink: 0;
+}
+.canvas-sized-body .canvas-preview-full,
+.canvas-sized-body .bb-material-body.is-expanded {
+  max-height: none;
+  overflow: visible;
+}
+.canvas-sized-body .mat-thumb {
+  height: auto;
+  max-height: none;
+}
+.plan-rf-node[data-sized] .plan-rf-node-inner-head {
+  min-height: 0;
+  flex: 1;
+}
+.plan-rf-node[data-sized] :is(.plan-node-head-row, .plan-planner-square-inner) {
+  flex: none;
+}
+.bb-material[data-sized] {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  align-items: stretch;
+}
+.bb-material[data-sized] .bb-material-top {
+  flex: none;
+}
+.bb-material.is-card-collapsed {
+  align-items: flex-start;
+  padding-top: 9px;
+}
+.plan-node-head-row > .plan-node-head-main {
+  overflow: hidden;
+}
+.plan-rf-node .plan-node-head-right {
+  max-width: 45%;
+  min-width: 0;
+}
+.plan-rf-node .work-progress {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.plan-rf-node .plan-planner-square-inner .plan-rf-node-title {
+  flex: 1;
+}
+.plan-rf-node .canvas-file-clip {
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  z-index: 2;
+  padding: 0;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 0;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--accent);
+}
+.plan-rf-node .canvas-file-clip:hover {
+  background: var(--surface-hover);
+}
+.canvas-file-tray {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  font-size: 11px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.canvas-file-tray > span {
+  flex: none;
+}
+.canvas-file-tray > div {
+  display: flex;
+  flex: 1;
+  gap: 5px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.canvas-file-tray button {
+  flex: none;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 18px;
+  min-height: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--accent);
+  background: var(--surface);
+  border-radius: 6px;
+}
+.canvas-file-tray button:hover {
+  border-color: var(--accent);
+}
+
+.plan-rf-node[data-sized][data-kind="work"] .plan-rf-node-title {
+  white-space: nowrap;
+  display: block;
+}
+.plan-rf-node:not([data-relay-frame]) .canvas-file-tray > div {
+  flex-wrap: wrap;
+  max-height: 96px;
+  overflow: auto;
+}
+.plan-rf-node:not([data-relay-frame]) .canvas-file-tray {
+  align-items: flex-start;
+}
+@media (pointer: coarse) {
+  .plan-rf-node .canvas-file-clip::before {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
 }

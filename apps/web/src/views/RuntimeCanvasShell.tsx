@@ -76,7 +76,7 @@ import {
   estimatePlanNodeDefaultSize,
   partitionPlanNodesForDelete,
 } from '../components/canvas/canvasViewModel.js';
-import { DeliveryDialog, deliveryGroups } from '../components/canvas/DeliveryDialog.js';
+import { DeliveryDialog, deliveryGroups, type FilesRequest } from '../components/canvas/DeliveryDialog.js';
 import { EngineeringStatusModal } from '../components/canvas/EngineeringStatusModal.js';
 import { type MaterialAction, MaterialDialog, materialMenu } from '../components/canvas/MaterialDialog.js';
 import {
@@ -365,7 +365,7 @@ export function RuntimeCanvasShell() {
     settings: NonNullable<CanvasNode['relay']>['settings'];
     existing: boolean;
   } | null>(null);
-  const [filesNode, setFilesNode] = useState<CanvasNode | null>(null);
+  const [filesRequest, setFilesRequest] = useState<FilesRequest | null>(null);
   const [flowEditor, setFlowEditor] = useState<{ doc: FlowDocument; nodeId?: string } | null>(null);
   const [draftFlowEdits, setDraftFlowEdits] = useState<Record<string, string>>({});
   const [draftExecModeEdits, setDraftExecModeEdits] = useState<Record<string, PlanNodeExecutionMode>>({});
@@ -2485,7 +2485,7 @@ export function RuntimeCanvasShell() {
           materialMenu(
             setMaterialAction,
             { node },
-            count ? { count, open: () => setFilesNode(node) } : undefined,
+            count ? { count, open: () => setFilesRequest({ node }) } : undefined,
           ),
         );
       if (node.kind === 'planner' && node.status !== 'failed') {
@@ -2892,14 +2892,15 @@ export function RuntimeCanvasShell() {
           </div>
         </div>
       )}
-      {filesNode && (
+      {filesRequest && (
         <DeliveryDialog
-          node={filesNode}
-          onClose={() => setFilesNode(null)}
+          node={filesRequest.node}
+          selection={filesRequest.selection}
+          onClose={() => setFilesRequest(null)}
           onSave={(drafts, derive) => {
-            const materials = canvasActionsRef.current?.addExtractedMaterials?.(drafts, filesNode.id);
+            const materials = canvasActionsRef.current?.addExtractedMaterials?.(drafts, filesRequest.node.id);
             if (!materials?.length) throw Error('画布尚未就绪');
-            setFilesNode(null);
+            setFilesRequest(null);
             if (derive)
               openQuickCreateMultiselect([], materials, {
                 x: window.innerWidth * 0.5,
@@ -3223,6 +3224,7 @@ export function RuntimeCanvasShell() {
                 allChildWorksCompleted={allChildWorksCompleted}
                 planStatus={activePlan.status}
                 anchoredChatNodeId={plannerDrawerNodeId}
+                onOpenFiles={setFilesRequest}
                 onOpenNodeChat={handleOpenNodeChat}
                 onSelectNode={handleSelectCanvasNode}
                 onOpenNodeLocks={handleOpenNodeLocks}

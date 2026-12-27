@@ -1269,6 +1269,29 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
   });
 });
 
+// [PLAN-B11] Screen deltas should follow the pointer at any canvas zoom.
+async function resizeCard(page: Page, card: ReturnType<Page['locator']>, dx: number, dy: number) {
+  const grip = card.getByRole('button', { name: '调整节点大小' });
+  const before = (await card.boundingBox())!;
+  const handle = (await grip.boundingBox())!;
+  const x = handle.x + handle.width / 2,
+    y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 5 });
+  await page.mouse.up();
+  await expect
+    .poll(async () => {
+      const box = (await card.boundingBox())!;
+      return Math.max(
+        Math.abs(box.x - before.x),
+        Math.abs(box.y - before.y),
+        Math.abs(box.width - before.width - dx),
+        Math.abs(box.height - before.height - dy),
+      );
+    })
+    .toBeLessThan(2);
+}
 it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scrolling', async (kind) => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
@@ -1367,6 +1390,9 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
         return { x, y, width };
       });
     const initial = await geometry();
+    await resizeCard(page, card, 36, 28);
+    await card.getByLabel('调整节点大小').dblclick();
+    await expect.poll(geometry).toEqual(initial);
     // [PLAN-B11] The material type stays beside the arrow even on wide cards.
     const arrow = card.locator('.canvas-body-toggle');
     const position = () =>
@@ -3501,13 +3527,22 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
       title: '缩放恢复',
       goal: '检查视野',
     });
+    const upload = await client.uploadBlob(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+        'base64',
+      ),
+      'image/png',
+    );
+    if (!upload.ok) throw Error(upload.error.message);
     for (const title of ['上游', '下游', '甲', '乙']) {
       const result = await client.dispatch({
         type: 'plan.branch_add',
         planId,
         kind: 'work',
         draft: true,
-        title,
+        title: title === '上游' ? '超长任务标题'.repeat(10) : title,
+        ...(title === '上游' ? { images: [{ name: '设计稿.png', blob: upload.value }] } : {}),
         goal: '正文'.repeat(150),
       });
       expect(result.ok).toBe(true);
@@ -3542,6 +3577,15 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     const card = page.getByTestId(`plan-node-${first.id}`);
     const body = card.locator('.canvas-body-toggle');
     await page.getByRole('button', { name: '展开分组' }).waitFor();
+    // [PLAN-B11] An input attachment remains clickable even when the title is clipped.
+    const pin = card.getByRole('button', { name: /切出素材.*附件/ });
+    await resizeCard(page, card, -40, 20);
+    await pin.click({ timeout: 3000 });
+    const dialog = page.getByRole('dialog', { name: '交付文件' });
+    await dialog.getByRole('checkbox', { name: '设计稿.png' }).waitFor();
+    await dialog.getByLabel('关闭').click();
+    await card.getByLabel('调整节点大小').dblclick();
+    await expect.poll(() => card.evaluate((el) => el.offsetWidth)).toBe(260);
     // [PLAN-B11] Long content grows downwards, keeping the toggle at the upper left.
     const bounds = () =>
       card.evaluate((el) => {
@@ -3560,6 +3604,7 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     await body.click();
     await expect.poll(() => body.getAttribute('aria-expanded')).toBe('true');
     await card.locator('.canvas-preview').waitFor();
+    await card.getByRole('button', { name: '设计稿.png' }).waitFor();
     const expanded = await bounds();
     expect(expanded.top).toBeCloseTo(initial.top, 0);
     expect(expanded.height).toBeGreaterThan(initial.height);
@@ -3583,14 +3628,17 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
         return [el, ...el.querySelectorAll('.react-flow__handle')].map((item) => {
           const r = item.getBoundingClientRect();
           return [
-            Math.round((r.left - origin.x) / matrix.a),
-            Math.round((r.top - origin.y) / matrix.a),
+            // Odd card sizes put centered handles on a half pixel.
+            Math.round((2 * (r.left - origin.x)) / matrix.a) / 2,
+            Math.round((2 * (r.top - origin.y)) / matrix.a) / 2,
             (item as HTMLElement).offsetWidth,
             (item as HTMLElement).offsetHeight,
           ];
         });
       });
     await expect.poll(() => card.evaluate((el) => el.offsetHeight)).toBeGreaterThan(100);
+    await resizeCard(page, card, 42, -28);
+    await resizeCard(page, page.getByRole('group', { name: '回归组' }), 28, 21);
     const before = await geometry();
     expect(before.length).toBeGreaterThan(1);
     for (const [zoom, density] of [
@@ -3605,6 +3653,8 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
       expect(await geometry()).toEqual(before);
       expect(await body.getAttribute('aria-expanded')).toBe('true');
       if (density === 'compact') {
+        await pin.click({ timeout: 3000 });
+        await dialog.getByLabel('关闭').click();
         const compactVisual = await card.evaluate((el) => {
           const head = el.querySelector('.plan-node-head-row');
           return {
@@ -3644,6 +3694,9 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     await page.reload({ waitUntil: 'networkidle' });
     if (!(await card.count())) await page.getByTestId(`sidebar-task-plan-${planId}`).click();
     await page.getByRole('group', { name: '复核组' }).waitFor();
+    await expect
+      .poll(() => page.getByRole('group', { name: '复核组' }).evaluate((el) => el.offsetWidth))
+      .toBe(340);
     await expect.poll(() => body.getAttribute('aria-expanded')).toBe('true');
     await expect.poll(geometry).toEqual(moved);
     await page.getByLabel('展开分组').click();
@@ -3994,7 +4047,22 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
     const toggle = card.getByRole('button', { name: /展开.*待处理/ });
     await toggle.waitFor();
     expect(await page.getByTestId('plan-node-inner').count()).toBe(0);
+    // [PLAN-B11] Pin has its own hit area on narrow cards. Clicking a file targets its round.
+    const clip = card.getByRole('button', { name: /切出素材.*附件/ });
+    const picker = page.getByRole('dialog', { name: '交付文件' });
+    await page.waitForTimeout(400);
+    await resizeCard(page, card, -24, 30);
+    expect(await card.locator('.canvas-file-tray').count()).toBe(0);
+    await clip.click();
+    await picker.getByText('已选 0 / 3').waitFor();
+    await picker.getByLabel('关闭').click();
     await toggle.click();
+    await card.getByRole('button', { name: 'art/01.svg' }).click();
+    expect(await picker.getByRole('checkbox', { name: 'art/01.svg' }).isChecked()).toBe(true);
+    await picker.getByLabel('关闭').click();
+    await card.getByRole('button', { name: 'old.txt' }).click();
+    expect(await picker.getByRole('combobox').inputValue()).toBe('1');
+    await picker.getByLabel('关闭').click();
     await page
       .getByTestId('plan-node-inner')
       .getByRole('button', { name: /展开.*待处理/ })

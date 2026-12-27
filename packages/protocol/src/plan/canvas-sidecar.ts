@@ -213,7 +213,13 @@ export interface CanvasNodeGroup {
   readonly members: readonly CanvasGroupMember[];
 }
 
+export interface CanvasBoxSize {
+  readonly width: number;
+  readonly height: number;
+}
 export interface CanvasGroupDisplayState {
+  readonly compactSize?: CanvasBoxSize;
+  readonly expandedSize?: CanvasBoxSize;
   readonly collapsed?: boolean;
 }
 
@@ -316,8 +322,27 @@ function normalizeDisplayMap<T>(
   return result;
 }
 
-function groupDisplay({ collapsed }: Record<string, unknown>): CanvasGroupDisplayState {
-  return typeof collapsed === 'boolean' ? { collapsed } : {};
+function boxSize(value: unknown): CanvasBoxSize | undefined {
+  if (!isDisplayRecord(value)) return;
+  const { width, height } = value;
+  return typeof width === 'number' &&
+    Number.isFinite(width) &&
+    width > 0 &&
+    typeof height === 'number' &&
+    Number.isFinite(height) &&
+    height > 0
+    ? { width, height }
+    : undefined;
+}
+function groupDisplay(entry: Record<string, unknown>): CanvasGroupDisplayState {
+  const { collapsed } = entry;
+  const compactSize = boxSize(entry['compactSize']),
+    expandedSize = boxSize(entry['expandedSize']);
+  return {
+    ...(typeof collapsed === 'boolean' ? { collapsed } : {}),
+    ...(compactSize ? { compactSize } : {}),
+    ...(expandedSize ? { expandedSize } : {}),
+  };
 }
 
 function cardDisplay(entry: Record<string, unknown>): CanvasCardDisplayState {

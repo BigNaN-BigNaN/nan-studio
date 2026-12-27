@@ -1,4 +1,4 @@
-import type { CanvasRect } from '@nan-studio/protocol';
+import type { CanvasRect, CanvasWorkBoxOverride } from '@nan-studio/protocol';
 import type { CanvasNode } from './canvasDisplayTypes.js';
 
 type Link = { readonly from: string; readonly to: string; readonly kind: string };
@@ -6,6 +6,7 @@ export function relayLayout(
   nodes: readonly CanvasNode[],
   edges: readonly Link[],
   rects: ReadonlyMap<string, CanvasRect>,
+  display: Readonly<Record<string, CanvasWorkBoxOverride>> = {},
 ) {
   const members = new Map<string, string[]>();
   const owners = new Map<string, string>();
@@ -24,11 +25,17 @@ export function relayLayout(
   // Pack each level separately. Only visible children participate in the layout.
   const children = new Map<string, Map<string, CanvasRect>>();
   const sizes = new Map(rects);
+  const byId = new Map<string, CanvasNode>(nodes.map((n) => [n.id, n]));
   const pack = (id: string) => {
     const ids = members.get(id);
     if (!ids || frames.has(id)) return;
     frames.add(id);
     for (const child of ids) pack(child);
+    const node = byId.get(id);
+    const headerHeight =
+      node?.artifactRefs?.length || node?.previousDeliveries?.length || node?.initialImages?.length
+        ? 186
+        : 142;
     const remaining = new Set(ids);
     const local = new Map<string, CanvasRect>();
     let x = 22,
@@ -38,7 +45,7 @@ export function relayLayout(
         (child) => remaining.has(child) && !links.some((e) => e.to === child && remaining.has(e.from)),
       );
       if (!column.length) column.push(...remaining);
-      let y = 142,
+      let y = headerHeight,
         width = 0;
       for (const child of column) {
         const size = sizes.get(child)!;
@@ -51,7 +58,12 @@ export function relayLayout(
       height = Math.max(height, y);
     }
     children.set(id, local);
-    sizes.set(id, { ...rects.get(id)!, width: Math.max(308, x - 44), height });
+    const manual = display[id]?.expandedSize;
+    sizes.set(id, {
+      ...rects.get(id)!,
+      width: Math.max(308, x - 44, manual?.width ?? 0),
+      height: Math.max(height, manual?.height ?? 0),
+    });
   };
   for (const id of members.keys()) pack(id);
   const place = (id: string, rect: CanvasRect, level: number) => {

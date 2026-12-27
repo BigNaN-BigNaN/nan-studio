@@ -959,11 +959,23 @@ const canvasGroupsSchema = z
 const viewportSchema = canvasPointSchema.extend({
   zoom: z.number().finite().min(CANVAS_MIN_ZOOM).max(CANVAS_MAX_ZOOM),
 });
-const groupDisplaySchema = z.object({ collapsed: z.boolean().optional() });
+const boxSizeSchema = z.object({
+  width: z.number().finite().positive(),
+  height: z.number().finite().positive(),
+});
+const groupDisplaySchema = z.object({
+  collapsed: z.boolean().optional(),
+  compactSize: boxSizeSchema.optional(),
+  expandedSize: boxSizeSchema.optional(),
+});
 const cardDisplaySchema = groupDisplaySchema.extend({ bodyExpanded: z.boolean().optional() });
 
 function groupDisplay(v: z.infer<typeof groupDisplaySchema>): CanvasGroupDisplayState {
-  return v.collapsed === undefined ? {} : { collapsed: v.collapsed };
+  return {
+    ...(v.collapsed === undefined ? {} : { collapsed: v.collapsed }),
+    ...(v.compactSize ? { compactSize: v.compactSize } : {}),
+    ...(v.expandedSize ? { expandedSize: v.expandedSize } : {}),
+  };
 }
 
 function cardDisplay(v: z.infer<typeof cardDisplaySchema>): CanvasCardDisplayState {

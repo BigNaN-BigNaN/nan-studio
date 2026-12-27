@@ -55,6 +55,10 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
       ? { deliverySummary: node.deliverySummary.slice(-500) }
       : {}),
     ...(node.relayOwner ? { relayOwner: node.relayOwner } : {}),
+    ...(node.initialImages?.length ? { initialImages: node.initialImages } : {}),
+    ...(node.kind === 'wait' && node.waitArm.attachments?.length
+      ? { waitAttachments: node.waitArm.attachments }
+      : {}),
     ...(node.artifactRefs?.length ? { artifactRefs: node.artifactRefs } : {}),
     ...(node.previousDeliveries?.length || node.failedAttempts?.some((a) => a.artifactRefs?.length)
       ? {

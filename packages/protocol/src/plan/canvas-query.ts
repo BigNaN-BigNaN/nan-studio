@@ -38,9 +38,11 @@ export interface CanvasNodeIndexEntry
     | 'relay'
     | 'relayOwner'
     | 'deliverySummary'
+    | 'initialImages'
     | 'artifactRefs'
     | 'previousDeliveries'
   > {
+  readonly waitAttachments?: PlanNode['initialImages'];
   readonly workId?: WorkId;
   readonly runId?: RunId;
   readonly leaseId?: LeaseId;

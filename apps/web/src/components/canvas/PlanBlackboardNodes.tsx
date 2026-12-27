@@ -5,6 +5,7 @@ import { useStudio } from '../../studio/StudioContext.js';
 import { MarkdownView, parseMarkdownChecklist } from '../conversation/MarkdownView.js';
 import { IconDocument, IconGitBranch } from '../Icons.js';
 import { CardBodyToggle } from './CardBodyToggle.js';
+import { CardResizeGrip, type ResizeCard } from './CardResizeGrip.js';
 import {
   formatMaterialDisplayTitle,
   formatMaterialSnapshotSummary,
@@ -16,6 +17,7 @@ import { isMarkdownFile, isPicture, pictureUrl } from './materialPreview.js';
 
 export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'bbMaterial';
+  readonly onSize: ResizeCard;
   readonly display: CanvasCardDisplayState;
   readonly onDisplay: (id: string, patch: CanvasCardDisplayState) => void;
   readonly material: import('./canvasSidecarStore.js').LocalMaterial;
@@ -52,7 +54,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
         className={`bb-material is-card-collapsed bb-material-${m.kind}`}
         data-cm-type="bb-material"
         data-cm-id={m.id}
-        style={{ width: Math.min(288, m.width) }}
+        style={data.display.compactSize ?? { width: Math.min(288, m.width) }}
         data-material-id={m.id}
         data-testid={`canvas-material-${m.id}`}
       >
@@ -68,6 +70,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
             {m.title}
           </span>
         </header>
+        <CardResizeGrip onSize={data.onSize} minHeight={46} />
         {!data.display.collapsed &&
           (data.region?.pending.get('material-body')?.kind === 'failed' ? (
             <button
@@ -210,8 +213,9 @@ function LoadedMaterial({
     setEditingTitle(false);
   };
 
-  const showClamp = isLongContent && !expandedLong;
-  const expandedPreview = isMarkdownMaterial && expandedLong;
+  const showClamp = isLongContent && !expandedLong && !data.display.expandedSize;
+  const manual = collapsed ? data.display.compactSize : data.display.expandedSize;
+  const expandedPreview = isMarkdownMaterial && (expandedLong || !!manual);
 
   useLayoutEffect(() => {
     if (!expandedPreview && bodyRef.current) bodyRef.current.scrollTop = 0;
@@ -220,7 +224,8 @@ function LoadedMaterial({
   return (
     <div
       className={`bb-material ${collapsed ? 'is-card-collapsed' : ''} bb-material-${material.source.kind} ${selected ? 'is-selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
-      style={{ width: collapsed ? Math.min(288, material.width) : material.width }}
+      style={manual ?? { width: collapsed ? Math.min(288, material.width) : material.width }}
+      data-sized={manual ? 'true' : undefined}
       data-cm-type="bb-material"
       data-cm-id={material.id}
       data-material-id={material.id}
@@ -269,8 +274,9 @@ function LoadedMaterial({
           </span>
         )}
       </div>
+      <CardResizeGrip onSize={data.onSize} minHeight={collapsed ? 46 : 112} />
       {!collapsed && (
-        <>
+        <div className={manual ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}>
           {' '}
           <div className="bb-material-title-row">
             {editingTitle ? (
@@ -382,7 +388,7 @@ function LoadedMaterial({
               完整内容加载失败，点击重试
             </button>
           )}
-          {(isLongContent || expandedLong) && (
+          {!manual && (isLongContent || expandedLong) && (
             <button
               type="button"
               className="bb-material-expand-btn nodrag nopan"
@@ -395,7 +401,7 @@ function LoadedMaterial({
               {expandedLong ? '收起' : '展开预览'}
             </button>
           )}
-        </>
+        </div>
       )}{' '}
     </div>
   );

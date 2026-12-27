@@ -1,10 +1,12 @@
 import type { CanvasNodeGroup, PlanNodeId } from '@nan-studio/protocol';
 import { Handle, type Node, type NodeProps, Position, useReactFlow, useViewport } from '@xyflow/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CardResizeGrip, type ResizeCard } from './CardResizeGrip.js';
 import type { editGroups, groupSummary } from './canvasGroups.js';
 
 export type GroupData = {
   kindTag: 'group';
+  onSize: ResizeCard;
   save?: () => void;
   pending?: { pending: boolean; retry: () => void } | null;
   group: CanvasNodeGroup;
@@ -240,6 +242,11 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
           )}
         </div>
       )}
+      <CardResizeGrip
+        onSize={data.onSize}
+        minWidth={collapsed ? 260 : 200}
+        minHeight={collapsed ? 74 : 100}
+      />
     </fieldset>
   );
 }
