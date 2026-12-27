@@ -1,7 +1,8 @@
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { createTestSandbox } from '@nan-studio/test-sandbox';
 import { describe, expect, it, vi } from 'vitest';
 import { getSessionFilePath, type SessionRecord, startSandboxServer } from '../../scripts/ux-browser.ts';
@@ -10,6 +11,69 @@ const ROOT = resolve(import.meta.dirname, '../..');
 const SCRIPT = resolve(ROOT, 'scripts/ux-browser.ts');
 
 describe('ux:browser CLI', () => {
+  it.each(process.platform === 'win32' ? ['failure', 'timeout', 'locked'] : ['failure', 'timeout'])(
+    '[REL-D02] [UX-07] start cleans up before session registration and reports leftovers (%s)',
+    async (scenario) => {
+      const sb = createTestSandbox();
+      const session = `ux07-${basename(sb.root)}`;
+      const file = getSessionFilePath(session);
+      const preload = resolve(sb.root, 'ticket.mjs');
+      const evidence = resolve(sb.root, 'sandbox.json');
+      // Fail at the ticket request after the real server is up, independent of installed browsers.
+      writeFileSync(
+        preload,
+        `
+        import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+        import { tmpdir } from 'node:os';
+        import { join } from 'node:path';
+        import { DatabaseSync } from 'node:sqlite';
+        if (process.argv.includes('__daemon')) {
+          globalThis.fetch = async () => {
+            const root = tmpdir();
+            const home = join(root, readdirSync(root).find(name => name.startsWith('nan-ux-sandbox-')));
+            const { pid } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
+            writeFileSync(join(root, 'sandbox.json'), JSON.stringify({ home, pid }));
+            if ('${scenario}' === 'locked') globalThis.lock = new DatabaseSync(join(home, 'held.db'));
+            if ('${scenario}' === 'timeout') return new Promise(() => {});
+            throw new Error('UX-07 ticket failure');
+          };
+        }`,
+      );
+      const env = {
+        TEMP: sb.root,
+        TMP: sb.root,
+        TMPDIR: sb.root,
+        NODE_OPTIONS: `--import=${pathToFileURL(preload)}`,
+      };
+      const run = (...args: string[]) =>
+        sb.spawnNode(SCRIPT, [...args, '--session', session], { cwd: ROOT, env }).wait();
+      try {
+        const started = await run('start', '--sandbox');
+        expect(started.code, started.stderr).toBe(1);
+        expect(started.stderr).toContain(scenario === 'timeout' ? '超时' : 'UX-07 ticket failure');
+        const { home, pid } = JSON.parse(readFileSync(evidence, 'utf8'));
+        expect(dirname(home)).toBe(sb.root);
+        expect(existsSync(file)).toBe(false);
+        expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+        if (scenario === 'locked') {
+          expect(existsSync(resolve(home, 'held.db'))).toBe(true);
+          expect(started.stderr).toContain('警告：沙箱清理失败');
+          expect(started.stderr).toContain(home);
+          expect(started.stderr).toMatch(/EBUSY|EPERM|EACCES|ENOTEMPTY/);
+        } else {
+          expect(existsSync(home)).toBe(false);
+          expect(started.stderr).not.toContain('警告：');
+        }
+        const stopped = await run('stop');
+        expect(stopped.code, stopped.stderr).toBe(0);
+        expect(stopped.stdout).toContain('未运行');
+      } finally {
+        if (existsSync(file)) await run('stop');
+        await sb.dispose();
+      }
+    },
+  );
+
   it.each(process.platform === 'win32' ? ['clean', 'locked'] : ['clean'])(
     '[REL-D02] [UX-05] stop waits for sandbox cleanup and reports the result (%s)',
     async (scenario) => {
