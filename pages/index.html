@@ -10,19 +10,13 @@
 <meta property="og:image" content="https://bignan-bignan.github.io/nan-studio/preview0.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="./n.svg">
-<link rel="stylesheet" href="./site.css?v=install">
-<script defer src="./site.js?v=install"></script>
+<link rel="stylesheet" href="./site.css?v=guide1">
+<script defer src="./site.js?v=guide1"></script>
 </head>
 <body>
-<aside>
+<aside class="sidebar">
 <a class="logo" href="./"><img src="./n.svg" alt="">NaN Studio</a>
-<nav aria-label="功能目录">
-<a href="./" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10L12 3L21 10V21H15V14H9V21H3Z"/></svg>Home</a>
-<small>核心功能</small>
-<a href="./features/canvas/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3H10V10H3Z M14 14H21V21H14Z M10 6H17V14 M3 16H9 M6 13V19"/></svg>无限画布</a>
-<a href="./features/agents/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9H9V15H3Z M15 3H21V9H15Z M15 15H21V21H15Z M9 12H12V6H15 M12 12V18H15"/></svg>多 Agent 协作</a>
-</nav>
-<footer><a href="https://github.com/BigNaN-BigNaN/nan-studio">GitHub <span>↗</span></a></footer>
+<noscript><a href="./guide/">快速开始</a> · <a href="./manual/engines/">使用手册</a> · <a href="./features/canvas/">特色功能</a></noscript>
 </aside>
 <main><article>
 <h1>让每一次思考<b>持续接力。</b></h1>
@@ -36,13 +30,14 @@
 <code class="win">powershell.exe -NoProfile -Command "irm https://raw.githubusercontent.com/BigNaN-BigNaN/nan-studio/main/scripts/install.ps1 | iex"</code>
 <code class="unix">curl -fsSL https://raw.githubusercontent.com/BigNaN-BigNaN/nan-studio/main/scripts/install.sh | sh</code>
 <code class="npm">npm install -g nan-studio &amp;&amp; nan start</code>
-<button type="button" aria-label="复制安装与启动命令"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9H21V21H9Z M5 15H3V3H15V5"/></svg><span aria-live="polite">复制</span></button></div>
+</div>
 <small class="win">在 CMD 或 PowerShell 中运行。<a href="https://github.com/BigNaN-BigNaN/nan-studio/blob/main/scripts/install.ps1">安装脚本</a>会按需安装便携版 Node.js，再安装并启动 NaN Studio。</small>
 <small class="unix">在终端中运行。<a href="https://github.com/BigNaN-BigNaN/nan-studio/blob/main/scripts/install.sh">安装脚本</a>会按需安装 Node.js，再安装并启动 NaN Studio。</small>
 <small class="npm">需要 <a href="https://nodejs.org/zh-cn/download">Node.js 24.15+</a>。使用 Windows PowerShell 5.1 时，请将两条命令分开执行。</small>
 </fieldset>
+<a class="start-link" href="./guide/">第一次使用？查看快速开始 <span aria-hidden="true">→</span></a>
 <figure>
-<iframe title="Home 情景演示" src="./canvas/" allowfullscreen></iframe>
+<iframe title="专注时钟情景演示" src="./canvas/" allowfullscreen></iframe>
 </figure>
 <a class="next" href="./features/canvas/">继续了解 · 无限画布<span>→</span></a>
 </article></main>

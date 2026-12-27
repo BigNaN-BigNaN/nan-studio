@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>常见问题 · 使用手册 · NaN Studio</title>
+<meta name="description" content="按当前遇到的问题查找。以下命令在安装 NaN Studio 的电脑上运行。">
+<link rel="icon" href="../../n.svg">
+<link rel="stylesheet" href="../../site.css?v=guide1">
+<link rel="stylesheet" href="../../docs.css?v=guide1">
+<script defer src="../../site.js?v=guide1"></script>
+</head>
+<body>
+<aside class="sidebar">
+<a class="logo" href="../../"><img src="../../n.svg" alt="">NaN Studio</a>
+<noscript><a href="../../guide/">快速开始</a> · <a href="../../manual/engines/">使用手册</a> · <a href="../../features/canvas/">特色功能</a></noscript>
+</aside>
+<main><article class="doc">
+<header>
+  <h1>常见问题</h1>
+  <p class="lead">按当前遇到的问题查找。以下命令在安装 NaN Studio 的电脑上运行。</p>
+</header>
+
+<h2 id="install" data-short="安装失败">安装脚本下载失败怎么办？</h2>
+<p>检查终端能否访问 GitHub 的脚本地址、Node.js 下载站和 npm 软件源。Windows 自动安装便携版 Node.js 需要 64 位系统，macOS 和 Linux 脚本支持 x64 和 ARM64，需要 <code>curl</code> 和 <code>tar</code>。</p>
+<p>已经有 Node.js 时，先确认版本达到 24.15.0，再通过 npm 安装。</p>
+<div class="cmd"><i aria-hidden="true">$</i><code>node -v</code></div>
+<div class="cmd"><i aria-hidden="true">$</i><code>npm install -g nan-studio</code></div>
+<p>若提示无权写入 npm 全局目录，先检查安装位置，使用当前用户可写的 Node.js 环境再安装。</p>
+<div class="cmd"><i aria-hidden="true">$</i><code>npm prefix -g</code></div>
+
+<h2 id="path" data-short="找不到 nan">终端找不到 nan 命令</h2>
+<p>安装脚本可能刚更新了 PATH。关闭并重新打开终端，再检查安装结果。</p>
+<div class="cmd"><i aria-hidden="true">$</i><code>nan version</code></div>
+<p>若仍找不到命令，核对上一步输出的 npm 全局目录。Windows 要让 PATH 包含该目录，macOS 和 Linux 要包含该目录下的 <code>bin</code>。使用 Node.js 版本管理器时，也要确认当前终端使用的是安装时的版本。</p>
+
+<h2 id="start" data-short="工作台打不开">浏览器没有打开，或端口被占用</h2>
+<p>执行下面的命令。NaN Studio 会尝试连接已有服务，或启动一个新服务。</p>
+<div class="cmd"><i aria-hidden="true">$</i><code>nan start</code></div>
+<p>如果浏览器没有弹出，在本机浏览器打开终端刚输出的完整链接。不要公开分享包含登录票据的链接。</p>
+<p>默认端口为 <code>47120</code>。如果提示端口被占用，先检查现有服务状态。</p>
+<div class="cmd"><i aria-hidden="true">$</i><code>nan server status</code></div>
+<p>若没有可连接的服务，且端口被其他程序使用，可以指定另一个空闲端口，例如下面的端口。以终端输出的地址为准。</p>
+<div class="cmd"><i aria-hidden="true">$</i><code>nan start --port 47121</code></div>
+
+<h2 id="login" data-short="登录与模型列表">装好了 AI 工具，为什么还不能对话？</h2>
+<p>在「引擎与用量 → 命令行引擎」点「立即探测全部引擎」。分别检查可执行入口和登录状态。登录成功后点「刷新模型」。列表仍为空时，可以先保留默认模型，用简短的<a href="../chat/">单聊</a>确认是否能得到回复。</p>
+
+<h2 id="readiness" data-short="开工检查未就绪">开工检查一直未就绪</h2>
+<ul>
+  <li><strong>工作区</strong>　只选中目录还没有完成初始化。确认已点「添加并初始化 .ns」，并在顶栏核对<a href="../workspace/#switch">当前工作区</a>。</li>
+  <li><strong>工作区智能体</strong>　如果只有「Studio 配置与答疑」，还需要<a href="../agents/#create">创建一个自己的智能体</a>。保存时检查标识和人设正文。</li>
+  <li><strong>规划助理</strong>　先确保至少一个命令行引擎可用且已登录。若之前指定了不可用的引擎，从该项点「前往配置」，检查「默认执行引擎」。</li>
+</ul>
+<p>四项都已就绪或已有历史任务时，主页会显示工作台。仍有问题时，可以从顶部的修复提示进入配置。</p>
+
+<h2 id="result" data-short="回复与文件">有回复但找不到文件，怎么办？</h2>
+<p>双击画布上的对话节点，查看实际执行记录。如果仅返回代码，右键代码块选择「复制代码块」，粘贴到文本编辑器并保存到项目中。只读智能体不会直接创建文件。</p>
+<p>若想保留的是回复本身，使用<a href="../materials/#extract">切出素材</a>。如果没有可选轮次，等本轮完成后重试。节点仍是草稿时，先检查规划是否已绑定正确的工作区，以及是否需要确认草稿。</p>
+<a class="more" href="../../guide/#task">回到快速开始</a>
+
+<nav class="pager" aria-label="翻页">
+  <a rel="prev" href="../../manual/materials/">← 素材</a>
+  <a rel="next" href="../../features/canvas/">无限画布 →</a>
+</nav>
+</article></main>
+</body></html>
