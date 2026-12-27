@@ -1,3 +1,13 @@
+.install{border:0;min-width:0;margin:22px 0 0;padding:0}
+.install legend,.install input{position:absolute;clip-path:inset(50%);width:1px;height:1px}
+.install label{display:inline-block;padding:4px 9px;font-size:14px;cursor:pointer;color:var(--dim);border-radius:6px}
+.install label:has(:checked){background:var(--active);color:var(--green);font-weight:600}
+.install label:focus-within{outline:2px solid var(--green)}
+.install .cmd{margin-top:9px}
+.install code{min-width:0;user-select:all}
+.install:not(:has([value=win]:checked)) .win,
+.install:not(:has([value=unix]:checked)) .unix,
+.install:not(:has([value=npm]:checked)) .npm{display:none}
 *{box-sizing:border-box}
 :root{--ink:#18242f;--dim:#566576;--line:#e4e9ed;--bg:white;--soft:#f7f9fa;--active:#def3ef;--green:#066d66;color-scheme:light}
 @media(prefers-color-scheme:dark){

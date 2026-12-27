@@ -1,8 +1,11 @@
 const copy = document.querySelector('.cmd button')
 if (copy) {
   let reset
+  const installer = copy.closest('.install')
+  installer.onchange = () => { copy.querySelector('span').textContent = '复制' }
   copy.onclick = async () => {
-    const command = document.querySelector('code').textContent
+    const method = installer.querySelector(':checked').value
+    const command = installer.querySelector('code.' + method).textContent
     try {
       await navigator.clipboard.writeText(command)
       copy.querySelector('span').textContent = '已复制'
