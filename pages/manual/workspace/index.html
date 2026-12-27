@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作区 · 使用手册 · NaN Studio</title>
+<meta name="description" content="一个工作区对应一个本地项目目录。创建任务前，先确认顶栏显示的是你打算使用的项目。">
+<link rel="icon" href="../../n.svg">
+<link rel="stylesheet" href="../../site.css?v=guide1">
+<link rel="stylesheet" href="../../docs.css?v=guide1">
+<script defer src="../../site.js?v=guide1"></script>
+</head>
+<body>
+<aside class="sidebar">
+<a class="logo" href="../../"><img src="../../n.svg" alt="">NaN Studio</a>
+<noscript><a href="../../guide/">快速开始</a> · <a href="../../manual/engines/">使用手册</a> · <a href="../../features/canvas/">特色功能</a></noscript>
+</aside>
+<main><article class="doc">
+<header>
+  <h1>工作区</h1>
+  <p class="lead">一个工作区对应一个本地项目目录。创建任务前，先确认顶栏显示的是你打算使用的项目。</p>
+</header>
+
+<h2 id="add">添加本地目录</h2>
+<ol>
+  <li>点侧栏底部的「工作区管理 → 添加工作区 → 选择本地目录…」。</li>
+  <li>点文件夹名称进入下一级，或点旁边的「选此目录」。进入目标目录后，也可以点「选择当前目录」。</li>
+  <li>核对检测结果中的路径。只想更改显示名称时，填写工作区别名即可。</li>
+  <li>选中「设为当前工作区」，点「添加并初始化 .ns」。</li>
+</ol>
+<figure>
+  <a href="../../guide/images/workspace.png" title="查看大图"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../guide/images/workspace-dark.png">
+    <img src="../../guide/images/workspace.png" width="930" height="764" alt="添加工作区窗口显示普通目录、任务间串行策略及设为当前工作区选项" loading="lazy">
+  </picture></a>
+  <figcaption>示例使用普通文件夹。提示不支持 Git 工作树时，仍可按串行方式添加。</figcaption>
+</figure>
+
+<h2 id="files">项目中的 .ns 目录</h2>
+<p>初始化会在所选目录创建或补齐 <code>.ns/</code>。其中 <code>agents/</code> 保存本项目的智能体，<code>assets/</code> 保存提示词等资产，<code>flows/</code> 保存流程定义。重新初始化会保留已有自定义内容。</p>
+<p>如果只是练习，使用一个独立的空文件夹即可。要让 AI 读取现有项目，请确认选中的是项目根目录，并且你信任其中的配置。</p>
+
+<h2 id="switch">切换工作区</h2>
+<p>在「工作区管理」左侧选中项目后，可以先查看它的设置。点击「设为当前」，再核对顶栏的工作区名称。点击「去单聊」也会切换到该工作区。</p>
+<p>已有规划仍使用创建时绑定的工作区。要在另一个项目中开始工作，可以<a href="../canvas/#create">新建规划</a>并选择新目录。</p>
+
+<nav class="pager" aria-label="翻页">
+  <a rel="prev" href="../../manual/engines/">← AI 引擎与模型</a>
+  <a rel="next" href="../../manual/agents/">智能体 →</a>
+</nav>
+</article></main>
+</body></html>

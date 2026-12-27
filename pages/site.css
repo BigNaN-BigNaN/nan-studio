@@ -2,7 +2,7 @@
 .install legend,.install input{position:absolute;clip-path:inset(50%);width:1px;height:1px}
 .install label{display:inline-block;padding:4px 9px;font-size:14px;cursor:pointer;color:var(--dim);border-radius:6px}
 .install label:has(:checked){background:var(--active);color:var(--green);font-weight:600}
-.install label:focus-within{outline:2px solid var(--green)}
+.install label:has(:focus-visible){outline:2px solid var(--green)}
 .install .cmd{margin-top:9px}
 .install code{min-width:0;user-select:all}
 .install:not(:has([value=win]:checked)) .win,
@@ -16,15 +16,28 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif}
 a,button{color:inherit;text-decoration:none}
 button{background:none;border:0;cursor:pointer;font:inherit}
-aside{position:fixed;inset:0 auto 0 0;width:246px;background:var(--soft);border-right:1px solid var(--line);padding:31px 20px;display:flex;flex-direction:column;overflow:auto}
-.logo,nav a,footer a,.cmd,.caption,.next,.steps button{display:flex;align-items:center;gap:12px}
+.sidebar{position:fixed;inset:0 auto 0 0;width:246px;background:var(--soft);border-right:1px solid var(--line);padding:31px 20px;display:flex;flex-direction:column;overflow:auto}
+.logo,#site-nav a,#site-nav summary,.menu,footer a,.cmd,.caption,.next,.steps button{display:flex;align-items:center;gap:12px}
 .logo{font-size:21px;font-weight:700;letter-spacing:-.6px;padding-left:11px}
 .logo img{width:34px}
-nav{margin:42px 0}
-nav small{display:block;color:var(--dim);margin:28px 12px 9px;font-size:12px;letter-spacing:1px}
-nav a,footer a{padding:9px 14px;border-radius:9px;margin:4px 0;font-size:15px;color:var(--dim)}
-nav a:hover,footer a:hover,.steps button:hover{color:var(--green);background:var(--soft)}
-nav a[aria-current]{color:var(--green);background:var(--active);font-weight:600}
+#site-nav{margin:35px 0}
+#site-nav a,#site-nav summary,footer a,.menu{
+  padding:8px 12px;border-radius:8px;margin:4px 0;font-size:15px;color:var(--dim)
+}
+.menu{display:none}
+summary{cursor:pointer}
+#site-nav summary,.contents summary{list-style:none}
+summary::-webkit-details-marker{display:none}
+#site-nav summary svg:last-child,.contents svg{width:15px;margin-left:auto;transform:rotate(-90deg)}
+#site-nav [open] summary svg:last-child,.contents [open] svg{transform:none}
+#site-nav details div{margin:4px 0 12px 21px;padding-left:10px;border-left:1px solid var(--line)}
+#site-nav details a{padding:6px 12px;font-size:14px;margin:2px 0}
+#site-nav a:hover,#site-nav summary:hover,footer a:hover,.steps button:hover{color:var(--green);background:var(--bg)}
+#site-nav a[aria-current]{color:var(--green);background:var(--active);font-weight:600}
+#site-nav summary,#site-nav>a{color:var(--ink);font-weight:500}
+:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+.start-link{display:inline-block;margin-top:10px;font-size:14px;color:var(--green);font-weight:600}
+.start-link:hover,.next:hover{text-decoration:underline;text-underline-offset:4px}
 svg{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 footer{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
 footer span,.next span{margin-left:auto}
@@ -35,9 +48,10 @@ h1 b{color:var(--green)}
 p{margin:0;color:var(--dim)}
 .lead{font-size:17px;max-width:44em}
 .cmd{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:10px 15px 10px 20px;margin:24px 0 5px}
-code{font:15px/1.6 Consolas,monospace;overflow-wrap:anywhere}
+code{min-width:0;font:15px/1.6 Consolas,monospace;overflow-wrap:anywhere}
 .cmd i{color:var(--green);font:600 18px monospace}
 .cmd button{margin-left:auto;color:var(--green);display:flex;gap:6px;align-items:center;padding:6px;font-size:14px;white-space:nowrap}
+.cmd code{white-space:pre-wrap}
 small{color:var(--dim);font-size:13px}
 small a,.next,.steps button{color:var(--green)}
 small a{text-decoration:underline;text-underline-offset:3px}
@@ -51,16 +65,21 @@ time{background:var(--active);padding:4px 8px;border-radius:6px;font:13px monosp
 .steps p{padding:6px 0 0 84px;font-size:15px}
 .next{border-top:1px solid var(--line);padding-top:20px;margin-top:30px;font-weight:600}
 @media(max-width:800px){
-aside{position:static;width:auto;padding:16px 5vw 0;border:0;border-bottom:1px solid var(--line)}
-.logo{padding:0;font-size:18px}.logo img{width:28px}
-footer{position:absolute;right:4vw;top:11px;padding:0;border:0}
-footer a{margin:0;padding:6px}
-nav{display:flex;margin:10px 0 4px;gap:3px}
-nav a{font-size:14px;padding:7px 10px;gap:6px}
-nav small,nav svg,.cmd button span:empty{display:none}
+.sidebar{position:sticky;top:0;z-index:2;width:auto;padding:0 5vw;border:0;border-bottom:1px solid var(--line);
+  display:grid;grid-template-columns:1fr auto auto;align-items:center;max-height:86vh;max-height:86dvh}
+.logo{padding:0;font-size:18px;height:62px}.logo img{width:28px}
+footer{padding:0;border:0;margin:0;grid-area:1/2}
+footer a{font-size:14px;padding:6px;gap:4px}
+.menu{display:flex;gap:6px;padding:8px 0 8px 15px;grid-area:1/3}
+#site-nav{display:none;grid-column:1/-1;margin:2px 0 16px}
+.expanded #site-nav{display:block}
+.sidebar noscript{grid-column:1/-1;padding-bottom:12px}
 main{margin:0;padding:30px 5vw}
 .lead{font-size:15px}
-.cmd{gap:6px;padding:6px 8px}
+.cmd{display:grid;grid-template-columns:auto 1fr auto;gap:6px;padding:8px 12px}
+.cmd i{line-height:30px;font-size:16px}
+.cmd button{grid-area:1/3;padding:4px 0}
+.cmd code{grid-area:2/1/3/4;padding:0 0 4px}
 code{font-size:13px}.cmd button{font-size:12px}
 .steps p{padding-left:0}
 figure{margin:22px 0}
