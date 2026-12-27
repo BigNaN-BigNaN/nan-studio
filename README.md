@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/nan-studio"><img src="https://img.shields.io/npm/v/nan-studio?color=08756e" alt="npm 版本"></a>
+  <a href="https://www.npmjs.com/package/nan-studio"><img src="https://img.shields.io/npm/v/nan-studio?label=npm%20preview&amp;color=08756e" alt="npm 预览版"></a>
   <a href="https://www.npmjs.com/package/nan-studio"><img src="https://img.shields.io/npm/dm/nan-studio?color=08756e" alt="npm 月下载量"></a>
   <a href="https://opensource.org/license/mit"><img src="https://img.shields.io/npm/l/nan-studio?color=08756e" alt="MIT 许可证"></a>
 </p>
