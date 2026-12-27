@@ -12,7 +12,7 @@ import {
   type ServerInfo,
 } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
-import { type Browser, chromium } from 'playwright';
+import { type Browser, chromium, type Locator } from 'playwright';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
 const sandboxes: TestSandbox[] = [];
@@ -70,6 +70,44 @@ afterEach(async () => {
 
 afterAll(async () => {
   await browser?.close();
+});
+
+async function expectBrandSignature(container: Locator) {
+  const signature = container.locator('.brand-signature');
+  await signature.waitFor();
+  expect(await signature.locator('span').allTextContents()).toEqual([
+    '让每一次思考持续接力。',
+    'N Agents. N Possibilities.',
+  ]);
+  expect(await signature.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+}
+
+it('[WEB-N08] keeps the bilingual signature visible through connection and sign-in on narrow screens', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const page = await (await getBrowser()).newPage({ viewport: { width: 360, height: 740 } });
+  page.setDefaultTimeout(4500);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await page.route('**/api/hello', async (route) => {
+      await pending;
+      await route.fulfill({ status: 401, json: { error: { code: 'UNAUTHENTICATED', message: '请登录' } } });
+    });
+    await page.goto(`http://${info.host}:${info.port}/`, { waitUntil: 'domcontentloaded' });
+    await expectBrandSignature(page.getByTestId('studio-boot-loading'));
+    release();
+    await expectBrandSignature(page.getByTestId('auth-required-gate'));
+    expect(await page.getByText('Studio', { exact: true }).isVisible()).toBe(true);
+    expect(await page.getByTestId('auth-signin-btn').isVisible()).toBe(true);
+  } finally {
+    release();
+    await page.close();
+  }
 });
 
 describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, multi-turn chat, ask & engine probe', () => {
@@ -145,6 +183,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     // [WEB-N01] First use starts with the four checks, including workspace setup.
     const checklist = page.getByTestId('home-checklist');
     await checklist.waitFor();
+    await expectBrandSignature(checklist);
     expect(await checklist.locator('.desk-check').count()).toBe(4);
     await checklist.locator('.desk-check').nth(1).getByRole('button').click();
     expect(await page.getByTestId('sidebar-manage-workspaces-btn').getAttribute('aria-current')).toBe('page');
@@ -1022,6 +1061,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('launch-task-modal').waitFor({ state: 'hidden' });
     await page.getByTestId('runtime-canvas-shell').waitFor({ state: 'visible' });
     await page.getByTestId('canvas-stage').waitFor({ state: 'visible' });
+    expect(await page.locator('.brand-signature').count()).toBe(0);
 
     // Clicking back on chat item renders ChatView; clicking Plan renders RuntimeCanvasShell
     const chatRow = page.locator('[data-testid^="sidebar-task-chat-"]').first();
@@ -1107,6 +1147,7 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     await el('nav-home').click();
     const home = el('home-workbench');
     await home.waitFor();
+    await expectBrandSignature(home);
     await home.getByRole('button', { name: '新建规划' }).click();
     await el('launch-no-workspace-banner').waitFor();
     await page.keyboard.press('Escape');

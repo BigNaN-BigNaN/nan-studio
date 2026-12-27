@@ -1,6 +1,6 @@
 import { getWorkspaceDisplayName, type PlanId, type RunId, type WorkspaceId } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { IconLock, IconRefresh, NaNBrandMark } from './components/Icons.js';
+import { BrandSignature, IconLock, IconRefresh, NaNBrandMark } from './components/Icons.js';
 import { CommandPalette } from './components/interaction/CommandPalette.js';
 import { ContextMenuOverlay } from './components/interaction/ContextMenuOverlay.js';
 import { SelfUpdateModal } from './components/interaction/SelfUpdateModal.js';
@@ -182,7 +182,7 @@ export function App() {
         <div className="auth-gate-screen" data-testid="auth-required-gate">
           <div className="auth-gate-console">
             <NaNBrandMark size="lg" />
-            <p className="auth-gate-desc">本地工作区驾驶舱 · 智能体单聊 · 显式分支合并门禁</p>
+            <BrandSignature />
             {authError && <span className="pill red">{authError}</span>}
             <div className="auth-input-wrap">
               <span className="auth-input-icon">
@@ -226,6 +226,7 @@ export function App() {
         <div className="auth-gate-screen" data-testid="studio-boot-loading">
           <div className="auth-gate-console">
             <NaNBrandMark size="lg" />
+            <BrandSignature />
             <div className="ns-loading-inline">
               <span className="ns-loading-spinner" aria-hidden="true" />
               <span className="muted">正在连接工作台…</span>

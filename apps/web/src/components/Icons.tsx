@@ -8,6 +8,17 @@ export function NaNBrandMark({ size = 'sm' }: { readonly size?: 'sm' | 'lg' }) {
   );
 }
 
+export function BrandSignature() {
+  return (
+    <div className="brand-signature">
+      <span>
+        让每一次思考<b>持续接力。</b>
+      </span>
+      <span lang="en">N Agents. N Possibilities.</span>
+    </div>
+  );
+}
+
 export function IconLock() {
   return (
     <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">

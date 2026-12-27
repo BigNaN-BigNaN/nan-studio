@@ -185,6 +185,29 @@ h6 {
   color: var(--text-secondary);
 }
 
+.brand-signature {
+  display: grid;
+  gap: 4px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  text-wrap: balance;
+}
+
+.brand-signature b {
+  color: var(--accent);
+  font-weight: inherit;
+  white-space: nowrap;
+}
+
+.brand-signature [lang="en"] {
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.045em;
+}
+
 /* Login Gate (Single Focused Console Composition matching login mock) */
 .auth-gate-screen {
   min-height: 100vh;
@@ -205,12 +228,6 @@ h6 {
   gap: 16px;
   text-align: center;
   animation: shellFadeIn 180ms ease-out;
-}
-
-.auth-gate-desc {
-  margin: 0;
-  color: var(--muted);
-  font-size: var(--font-size-base);
 }
 
 .auth-input-wrap {
@@ -7944,7 +7961,7 @@ body.is-resizing-col {
   }
 
   .topbar-meta-pill,
-  .brand-sub {
+  .topbar .brand-sub {
     display: none;
   }
 

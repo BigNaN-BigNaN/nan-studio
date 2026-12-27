@@ -45,6 +45,9 @@ main{margin-left:246px;padding:clamp(40px,6vh,80px) 6vw 70px}
 article{max-width:910px;margin:auto}
 h1{font-size:clamp(32px,4vw,50px);line-height:1.24;letter-spacing:-1.5px;margin:0 0 13px}
 h1 b{color:var(--green)}
+.motto{margin-bottom:5px;word-break:keep-all}
+.motto b{display:inline-block}
+.signature{color:var(--green);font-size:clamp(15px,1.6vw,19px);font-weight:600;letter-spacing:.045em;margin-bottom:14px}
 p{margin:0;color:var(--dim)}
 .lead{font-size:17px;max-width:44em}
 .cmd{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:10px 15px 10px 20px;margin:24px 0 5px}
@@ -75,6 +78,7 @@ footer a{font-size:14px;padding:6px;gap:4px}
 .expanded #site-nav{display:block}
 .sidebar noscript{grid-column:1/-1;padding-bottom:12px}
 main{margin:0;padding:30px 5vw}
+.motto{font-size:clamp(24px,8.3vw,32px)}
 .lead{font-size:15px}
 .cmd{display:grid;grid-template-columns:auto 1fr auto;gap:6px;padding:8px 12px}
 .cmd i{line-height:30px;font-size:16px}

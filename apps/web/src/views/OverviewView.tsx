@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { BrandSignature } from '../components/Icons.js';
 import type { LaunchMode } from '../components/tasks/LaunchTaskModal.js';
 import { useStudio } from '../studio/StudioContext.js';
 import { type HomeRow, type HomeTarget, homeMode, startupChecks, workbench } from './overviewModel.js';
@@ -171,6 +172,7 @@ export function OverviewView({ onLaunch }: { onLaunch: (mode: LaunchMode) => voi
   if (mode === 'onboarding' && env.kind === 'checked')
     return (
       <div className="desk" data-testid="home-checklist">
+        <BrandSignature />
         <h2>
           开工检查清单<span>{env.checks.filter((c) => c.ready).length} / 4</span>
         </h2>
@@ -226,6 +228,7 @@ export function OverviewView({ onLaunch }: { onLaunch: (mode: LaunchMode) => voi
       <TaskList rows={running} title="运行中" onOpen={open} busy={navigation === 'opening'} />
       {!attention.length && !running.length && (
         <section className="desk-empty">
+          <BrandSignature />
           <p>当前没有待处理或运行中的任务</p>
           <div className="row">
             <button className="btn-amber-outline" type="button" onClick={() => onLaunch('plan')}>

@@ -5,8 +5,8 @@
 <h1 align="center">NaN Studio</h1>
 
 <p align="center">
-  <strong>Carry every idea forward.</strong><br>
-  A local workspace for collaborating with AI agents
+  <strong>N Agents. N Possibilities.</strong><br>
+  让每一次思考持续接力。
 </p>
 
 <p align="center">
@@ -23,6 +23,8 @@
 </p>
 
 ## Why NaN Studio?
+
+NaN Studio is a local workspace for collaborating with AI agents. Work out the requirements with a product agent while a design agent explores five options. Pick your favorite and pass it to a coding agent along with the requirements. A reviewer can then check the result against the design you chose.
 
 **AI can take on more work every day. Your attention is still limited.**
 
