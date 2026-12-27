@@ -31,6 +31,7 @@ import type {
   PlanSource,
   PlanState,
   ProposalValidationIssue,
+  RelaySettings,
   Result,
   RunId,
   StudioError,
@@ -1560,6 +1561,36 @@ function editIncomingEdges(
   return ok([change, redraft]);
 }
 
+function attachRelayChain(
+  state: PlanState,
+  initial: PlanNodeId,
+  chain: readonly RelaySettings[],
+  ctx: DecideContext,
+): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
+  const events = [];
+  let cur = state;
+  let source = initial;
+  for (const relay of chain) {
+    const attached = planDecider.decide(
+      cur,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_patch', planId: cur.id, planNodeId: source, relay },
+      },
+      ctx,
+    );
+    if (!attached.ok) return attached;
+    for (const event of attached.value) {
+      events.push(event);
+      cur = evolvePlan(cur, event);
+    }
+    const next = cur.nodes.find((n) => n.relay?.source === source);
+    if (!next) return err(makeError('INVALID_STATE_TRANSITION', '无法创建接力'));
+    source = next.id;
+  }
+  return ok(events);
+}
+
 export const planDecider: Decider<
   PlanState,
   PlanInput,
@@ -1575,7 +1606,17 @@ export const planDecider: Decider<
   ): Result<readonly EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[], StudioError> {
     if (input.source === 'command') {
       const original = input.command;
-      const successor = (id: PlanNodeId) => state.nodes.find((n) => n.relay?.source === id)?.id ?? id;
+      const successor = (id: PlanNodeId) => {
+        let tail = id;
+        const seen = new Set<PlanNodeId>();
+        while (!seen.has(tail)) {
+          seen.add(tail);
+          const next = state.nodes.find((n) => n.relay?.source === tail);
+          if (!next) break;
+          tail = next.id;
+        }
+        return tail;
+      };
       const cmd =
         original.type === 'plan.edge_add'
           ? { ...original, fromNodeId: successor(original.fromNodeId) }
@@ -2048,10 +2089,7 @@ export const planDecider: Decider<
               return err(makeError('PLAN_NODE_NOT_FOUND', `Parent plan node "${pid}" not found`));
             }
           }
-          for (const [idx, id] of parentIds.entries()) {
-            const relay = state.nodes.find((n) => n.relay?.source === id);
-            if (relay) parentIds[idx] = relay.id;
-          }
+          for (const [idx, id] of parentIds.entries()) parentIds[idx] = successor(id);
           const isSystemOrPlanner =
             cmd.kind === 'planner' ||
             cmd.kind === 'branch_fork' ||
@@ -2286,7 +2324,8 @@ export const planDecider: Decider<
             },
             ctx,
           );
-          if (isDraft && !cmd.relay) return ok([addedEv]);
+          const chain = cmd.relay ? [cmd.relay] : (cmd.relayChain ?? []);
+          if (isDraft && !chain.length) return ok([addedEv]);
           const outEvents: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [addedEv];
           let afterAdd = evolvePlan(state, addedEv);
           let nextSeq = addedEv.seq + 1;
@@ -2328,16 +2367,9 @@ export const planDecider: Decider<
                 excludeWorkNodeIds: excl,
                 initialCompletedIds: new Set([cnId]),
               });
-          if (cmd.relay) {
+          if (chain.length) {
             const after = cascade.reduce((s, e) => evolvePlan(s, e), afterAdd);
-            const attach = planDecider.decide(
-              after,
-              {
-                source: 'command',
-                command: { type: 'plan.branch_patch', planId: after.id, planNodeId: cnId, relay: cmd.relay },
-              },
-              ctx,
-            );
+            const attach = attachRelayChain(after, cnId, chain, ctx);
             if (!attach.ok) return attach;
             return ok([...outEvents, ...cascade, ...attach.value]);
           }
@@ -2529,20 +2561,9 @@ export const planDecider: Decider<
             },
             ctx,
           );
-          if (cmd.flowRelay && (cmd.inlineFlow || cmd.flowId)) {
-            const attach = planDecider.decide(
-              evolvePlan(state, patchedEv),
-              {
-                source: 'command',
-                command: {
-                  type: 'plan.branch_patch',
-                  planId: state.id,
-                  planNodeId: target.id,
-                  relay: cmd.flowRelay,
-                },
-              },
-              ctx,
-            );
+          const chain = cmd.relayChain ?? (cmd.flowRelay ? [cmd.flowRelay] : []);
+          if (chain.length && (cmd.inlineFlow || cmd.flowId)) {
+            const attach = attachRelayChain(evolvePlan(state, patchedEv), target.id, chain, ctx);
             if (!attach.ok) return attach;
             return ok([patchedEv, ...attach.value]);
           }
@@ -5379,30 +5400,12 @@ export const planDecider: Decider<
             cur = evolvePlan(cur, clarifyEv);
           } else {
             for (const [initial, chain] of relays) {
-              let source = initial;
-              for (const settings of chain) {
-                const attach = planDecider.decide(
-                  cur,
-                  {
-                    source: 'command',
-                    command: {
-                      type: 'plan.branch_patch',
-                      planId: cur.id,
-                      planNodeId: source,
-                      relay: settings,
-                    },
-                  },
-                  ctx,
-                );
-                if (!attach.ok) return ok(buildFailureEvents(attach.error.message, []));
-                for (const ev of attach.value) {
-                  events.push(ev);
-                  cur = evolvePlan(cur, ev);
-                  seq = ev.seq + 1;
-                }
-                const next = cur.nodes.find((n) => n.relay?.source === source);
-                if (!next) return ok(buildFailureEvents('无法创建接力', []));
-                source = next.id;
+              const attach = attachRelayChain(cur, initial, chain, ctx);
+              if (!attach.ok) return ok(buildFailureEvents(attach.error.message, []));
+              for (const ev of attach.value) {
+                events.push(ev);
+                cur = evolvePlan(cur, ev);
+                seq = ev.seq + 1;
               }
             }
             const children = tracksChildren ? cur.nodes.filter((n) => n.relayOwner === anchorNode.id) : [];

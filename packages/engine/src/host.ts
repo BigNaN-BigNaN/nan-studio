@@ -135,6 +135,7 @@ import {
   computeWorkStepProgress,
   DEFAULT_RECOVERY_POLICY,
   err,
+  flowRelays,
   formatWorkspaceBranchName,
   INLINE_MATERIAL_CHARS,
   initialActiveTiming,
@@ -1314,6 +1315,7 @@ export class AggregateHost {
       const flow =
         cmd.inlineFlow ??
         (cmd.flowId ? (env.templates?.[cmd.flowId] as FlowDocument | undefined) : undefined);
+      const relayChain = cmd.relay === undefined ? flowRelays(flow) : [];
       if (flow?.subPlan) {
         if (cmd.type !== 'plan.branch_add')
           return err(makeError('INVALID_COMMAND_PAYLOAD', '请从画布新增子规划节点'));
@@ -1324,16 +1326,13 @@ export class AggregateHost {
             kind: 'planner' as const,
             goal,
             subPlan: snapshotSubPlan(flow, goal, env.templates ?? {}),
-            ...(flow.relay && !cmd.relay ? { relay: flow.relay } : {}),
+            ...(relayChain.length ? { relayChain } : {}),
           });
         } catch (e) {
           return err(makeError('INVALID_COMMAND_PAYLOAD', String(e)));
         }
       }
-      if (flow?.relay && !cmd.relay)
-        return cmd.type === 'plan.branch_patch'
-          ? ok({ ...cmd, flowRelay: flow.relay })
-          : ok({ ...cmd, relay: flow.relay });
+      if (relayChain.length) return ok({ ...cmd, relayChain });
     }
     return ok(cmd);
   }
@@ -3585,7 +3584,37 @@ export class AggregateHost {
         const workId = this.ports.ids.next('work');
         const resolvedSpawnWsId = eff.workspaceId ?? this.ports.compileEnv.getDefaultWorkspaceId();
         const cEnv = this.ports.compileEnv.getCompileEnv(resolvedSpawnWsId);
-        const useTemplate = Boolean(eff.flowId && cEnv.templates && eff.flowId in cEnv.templates);
+        const useTemplate = Boolean(
+          eff.flowId && cEnv.templates && Object.hasOwn(cEnv.templates, eff.flowId),
+        );
+        const planState = this.planMailboxes.get(eff.planId)?.getState();
+        const sourceNode = planState?.nodes.find((n) => n.id === eff.planNodeId);
+        const explicitAgent = sourceNode?.kind === 'work' ? sourceNode.agentId : undefined;
+        // Historical canvas references may outlive their workspace definitions.
+        // Never replace an explicit missing target with the first available worker.
+        const missing =
+          eff.flowId && !useTemplate
+            ? '子规划「' + eff.flowId + '」'
+            : !eff.flowId &&
+                explicitAgent &&
+                explicitAgent !== ASSISTANT_AGENT_ID &&
+                cEnv.agents[explicitAgent]?.status !== 'valid'
+              ? '智能体「' + explicitAgent + '」'
+              : undefined;
+        if (
+          missing &&
+          !eff.inlineFlow &&
+          !(eff.nodeId && this.ports.federationRouter?.isRemoteNode(eff.nodeId))
+        ) {
+          await this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
+            type: 'work.linked_status',
+            planNodeId: eff.planNodeId,
+            workId,
+            workStatus: 'failed',
+            deliverySummary: missing + '已删除或不可用，请恢复原配置后重试，或另选执行方式新建任务。',
+          });
+          return;
+        }
         const firstValidWorkerAgent = Object.values(cEnv.agents).find(
           (a) => a.status === 'valid' && (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
         )?.id;
@@ -3596,7 +3625,6 @@ export class AggregateHost {
           cEnv.agents[requestedAgent]?.status === 'valid'
             ? requestedAgent
             : firstValidWorkerAgent;
-        const planState = this.planMailboxes.get(eff.planId)?.getState();
         const templateDoc =
           eff.inlineFlow ??
           (eff.flowId ? (cEnv.templates?.[eff.flowId] as FlowDocument | undefined) : undefined);
@@ -3824,16 +3852,20 @@ export class AggregateHost {
           (a) => a.status === 'valid' && (a.id as string) !== (STUDIO_GUIDE_AGENT_ID as string),
         )?.id;
         const resolvedAgentId =
-          eff.agentId && eff.agentId !== ASSISTANT_AGENT_ID && cEnv.agents[eff.agentId]?.status === 'valid'
-            ? eff.agentId
-            : (firstValidWorkerAgent ?? eff.agentId);
+          eff.agentId && eff.agentId !== ASSISTANT_AGENT_ID
+            ? cEnv.agents[eff.agentId]?.status === 'valid'
+              ? eff.agentId
+              : undefined
+            : firstValidWorkerAgent;
         if (!resolvedAgentId) {
           await planMb.enqueueSignal({
             type: 'run.linked_status',
             planNodeId: eff.planNodeId,
-            runId: asRunId(`missing_agent_${eff.planNodeId}`),
+            runId: this.ports.ids.next('run'),
             nodeStatus: 'failed',
-            deliverySummary: '未找到可用的执行智能体',
+            deliverySummary: eff.agentId
+              ? '智能体「' + eff.agentId + '」已删除或不可用，请恢复原配置后重试，或另选智能体新建对话。'
+              : '未找到可用的执行智能体',
           });
           return;
         }

@@ -966,23 +966,15 @@ it('[WS-C04] [CHAT-A08] loads workspace agents, persists manual profile switches
   const manager = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
   const agents = resolve(import.meta.dirname, '../../../../.ns/agents');
   const files = readdirSync(agents).filter((f) => f.endsWith('.md'));
-  expect(files).toContain('ns-dev.md');
-  expect(files).toEqual(
-    expect.arrayContaining(
-      [
-        'ns-architect',
-        'ns-code-reviewer',
-        'ns-core-dev',
-        'ns-dev',
-        'ns-product-chat',
-        'ns-product',
-        'ns-visual-qa',
-        'ns-web-dev',
-        'ns-web-iter',
-        'release-preparer',
-        'release-publisher',
-      ].map((id) => id + '.md'),
-    ),
+  expect(files.sort()).toEqual(
+    [
+      'ns-code-reviewer',
+      'ns-dev',
+      'ns-product-chat',
+      'ns-regression',
+      'release-preparer',
+      'studio-guide',
+    ].map((id) => id + '.md'),
   );
   for (const file of files) {
     const entry = parseAgentMarkdown(

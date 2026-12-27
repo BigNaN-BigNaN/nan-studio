@@ -3,6 +3,7 @@ import {
   asAgentId,
   asPlanNodeId,
   type FlowDocument,
+  flowRelays,
   type PlanProposal,
   validSubPlan,
 } from '@nan-studio/protocol';
@@ -27,7 +28,7 @@ export function snapshotSubPlan(
     const child =
       item.flowId && Object.hasOwn(catalog, item.flowId) ? (catalog[item.flowId] as FlowDocument) : undefined;
     if (item.flowId && !child) throw Error('引用的子规划不存在：' + item.flowId);
-    const relay = item.relay ?? child?.relay;
+    const relays = item.relays ?? (item.relay ? [item.relay] : flowRelays(child));
     return {
       ...base,
       ...parent,
@@ -38,7 +39,7 @@ export function snapshotSubPlan(
       ...(item.flowId ? { flowId: item.flowId } : {}),
       ...(child?.subPlan ? { subPlan: snapshotSubPlan(child, task, catalog, [...stack, doc.id]) } : {}),
       ...(item.includeGate !== undefined ? { includeGate: item.includeGate } : {}),
-      ...(relay ? { flowRelay: relay } : {}),
+      ...(relays.length ? { relayChain: relays } : {}),
     };
   });
   return { summary: doc.name, steps };
@@ -57,7 +58,7 @@ export function bindSubPlans(proposal: PlanProposal, catalog: Catalog): PlanProp
       return {
         ...clean,
         ...(flow?.subPlan ? { subPlan: snapshotSubPlan(flow, step.goal, catalog) } : {}),
-        ...(flow?.relay ? { flowRelay: flow.relay } : {}),
+        ...(flowRelays(flow).length ? { relayChain: flowRelays(flow) } : {}),
       };
     }),
   };

@@ -74,6 +74,7 @@ import {
   ok,
   validateThemeConfig,
   validateWorkspaceLocksConfig,
+  validRelay,
   validSubPlan,
 } from '@nan-studio/protocol';
 import { defaultPortFor } from '../channels/home.js';
@@ -2005,6 +2006,18 @@ export function validateFlowJsonContent(opts: {
     return { diagnostics: itemDiags };
   }
 
+  if (
+    (doc.relay !== undefined && !validRelay(doc.relay)) ||
+    (doc.relays !== undefined &&
+      (doc.relay !== undefined || !Array.isArray(doc.relays) || !doc.relays.every(validRelay)))
+  ) {
+    itemDiags.push({
+      severity: 'error',
+      kind: 'flows',
+      code: 'CONFIG_SCHEMA_INVALID',
+      message: '请使用一种接力配置，并为每一棒填写有效的指令或提示词资产',
+    });
+  }
   if (doc.subPlan !== undefined) {
     if (!validSubPlan(doc.subPlan) || doc.nodes.length || doc.edges.length)
       itemDiags.push({

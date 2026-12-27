@@ -1,0 +1,1044 @@
+{
+  "schemaVersion": 1,
+  "id": "legacy-review",
+  "name": "Legacy parallel review test",
+  "profile": "blueprint",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "start",
+      "name": "start"
+    },
+    {
+      "id": "plan",
+      "kind": "task",
+      "name": "plan",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "arch",
+      "kind": "task",
+      "name": "arch",
+      "contextFrom": ["plan"],
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "parallel",
+      "kind": "branch",
+      "name": "parallel",
+      "condition": "!contains(nodes.arch.summary, '[ROUTE:CORE_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:WEB_ONLY]') && contains(nodes.arch.summary, '[ROUTE:PARALLEL]') && !contains(nodes.arch.summary, '[ROUTE:SEQUENTIAL]')"
+    },
+    {
+      "id": "dev_fork",
+      "kind": "fork",
+      "name": "dev_fork"
+    },
+    {
+      "id": "parallel_core",
+      "kind": "task",
+      "name": "parallel_core",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFrom": ["plan", "arch"]
+    },
+    {
+      "id": "parallel_web",
+      "kind": "task",
+      "name": "parallel_web",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFrom": ["plan", "arch"]
+    },
+    {
+      "id": "dev_join",
+      "kind": "join",
+      "name": "dev_join"
+    },
+    {
+      "id": "web_only",
+      "kind": "branch",
+      "name": "web_only",
+      "condition": "!contains(nodes.arch.summary, '[ROUTE:CORE_ONLY]') && contains(nodes.arch.summary, '[ROUTE:WEB_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:PARALLEL]') && !contains(nodes.arch.summary, '[ROUTE:SEQUENTIAL]')"
+    },
+    {
+      "id": "impl_core",
+      "kind": "task",
+      "name": "impl_core",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFrom": ["plan", "arch"]
+    },
+    {
+      "id": "core_only",
+      "kind": "branch",
+      "name": "core_only",
+      "condition": "contains(nodes.arch.summary, '[ROUTE:CORE_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:WEB_ONLY]') && !contains(nodes.arch.summary, '[ROUTE:PARALLEL]') && !contains(nodes.arch.summary, '[ROUTE:SEQUENTIAL]')"
+    },
+    {
+      "id": "impl_web",
+      "kind": "task",
+      "name": "impl_web",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFrom": ["plan", "arch"],
+      "contextFromOptional": ["impl_core"]
+    },
+    {
+      "id": "core_review",
+      "kind": "task",
+      "name": "core_review",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFrom": ["plan", "arch", "impl_core"]
+    },
+    {
+      "id": "review_fork",
+      "kind": "fork",
+      "name": "review_fork"
+    },
+    {
+      "id": "code_review",
+      "kind": "task",
+      "name": "code_review",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFrom": ["plan", "arch"],
+      "contextFromOptional": ["impl_core", "impl_web", "parallel_core", "parallel_web"]
+    },
+    {
+      "id": "visual_qa",
+      "kind": "task",
+      "name": "visual_qa",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFrom": ["plan"],
+      "contextFromOptional": ["impl_web", "parallel_web"]
+    },
+    {
+      "id": "review_join",
+      "kind": "join",
+      "name": "review_join"
+    },
+    {
+      "id": "valid_review",
+      "kind": "branch",
+      "name": "valid_review",
+      "condition": "(((contains(nodes.core_review.summary, 'VERDICT: APPROVE') || contains(nodes.core_review.summary, 'VERDICT: VERIFY')) != contains(nodes.core_review.summary, 'VERDICT: REJECT')) && !(contains(nodes.core_review.summary, 'VERDICT: APPROVE') && contains(nodes.core_review.summary, 'VERDICT: VERIFY')) && (contains(nodes.core_review.summary, 'VERDICT: REJECT') == (contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.core_review.summary, '[FIX:WEB]')))) || ((((contains(nodes.code_review.summary, 'VERDICT: APPROVE') || contains(nodes.code_review.summary, 'VERDICT: VERIFY')) != contains(nodes.code_review.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_review.summary, 'VERDICT: APPROVE') && contains(nodes.code_review.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_review.summary, 'VERDICT: REJECT') == (contains(nodes.code_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:WEB]')))) && (((contains(nodes.visual_qa.summary, 'VERDICT: APPROVE') || contains(nodes.visual_qa.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_qa.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_qa.summary, 'VERDICT: APPROVE') && contains(nodes.visual_qa.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted",
+      "kind": "branch",
+      "name": "accepted",
+      "condition": "contains(nodes.core_review.summary, 'VERDICT: APPROVE') || (contains(nodes.code_review.summary, 'VERDICT: APPROVE') && contains(nodes.visual_qa.summary, 'VERDICT: APPROVE'))"
+    },
+    {
+      "id": "budget",
+      "name": "budget",
+      "kind": "branch",
+      "condition": "work.executedMs < 1500000 || (work.executedMs < 1800000 && ((exists(nodes.impl_core.artifacts) && exists(nodes.impl_web.artifacts)) || exists(nodes.parallel_core.artifacts)))"
+    },
+    {
+      "id": "extend",
+      "kind": "gate",
+      "name": "extend",
+      "gate": {
+        "form": "both"
+      }
+    },
+    {
+      "id": "need_fix_core",
+      "kind": "branch",
+      "name": "need_fix_core",
+      "condition": "(contains(nodes.core_review.summary, '[FIX:CORE]') || contains(nodes.code_review.summary, '[FIX:CORE]'))"
+    },
+    {
+      "id": "fix_core",
+      "kind": "task",
+      "name": "fix_core",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["core_review", "code_review", "visual_qa"]
+    },
+    {
+      "id": "need_fix_web",
+      "kind": "branch",
+      "name": "need_fix_web",
+      "condition": "contains(nodes.visual_qa.summary, 'VERDICT: REJECT') || (contains(nodes.core_review.summary, '[FIX:WEB]') || contains(nodes.code_review.summary, '[FIX:WEB]'))"
+    },
+    {
+      "id": "fix_web",
+      "kind": "task",
+      "name": "fix_web",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["core_review", "code_review", "visual_qa", "fix_core"]
+    },
+    {
+      "id": "recheck_fork",
+      "kind": "fork",
+      "name": "recheck_fork"
+    },
+    {
+      "id": "need_visual_recheck",
+      "kind": "branch",
+      "name": "need_visual_recheck",
+      "condition": "exists(nodes.fix_web.artifacts) || contains(nodes.visual_qa.summary, 'VERDICT: VERIFY')"
+    },
+    {
+      "id": "visual_recheck",
+      "kind": "task",
+      "name": "visual_recheck",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["core_review", "code_review", "visual_qa", "fix_core", "fix_web"]
+    },
+    {
+      "id": "visual_done",
+      "name": "visual_done",
+      "kind": "branch",
+      "condition": "true"
+    },
+    {
+      "id": "need_code_recheck",
+      "kind": "branch",
+      "name": "need_code_recheck",
+      "condition": "(exists(nodes.fix_core.artifacts) || exists(nodes.fix_web.artifacts) || contains(nodes.core_review.summary, 'VERDICT: VERIFY') || contains(nodes.code_review.summary, 'VERDICT: VERIFY'))"
+    },
+    {
+      "id": "code_recheck",
+      "kind": "task",
+      "name": "code_recheck",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["core_review", "code_review", "visual_qa", "fix_core", "fix_web"]
+    },
+    {
+      "id": "code_done",
+      "name": "code_done",
+      "kind": "branch",
+      "condition": "true"
+    },
+    {
+      "id": "recheck_join",
+      "kind": "join",
+      "name": "recheck_join"
+    },
+    {
+      "id": "valid_review_2",
+      "kind": "branch",
+      "name": "valid_review_2",
+      "condition": "(exists(nodes.code_recheck.output) || exists(nodes.visual_recheck.output)) && (!exists(nodes.code_recheck.artifacts) || (((contains(nodes.code_recheck.summary, 'VERDICT: APPROVE') || contains(nodes.code_recheck.summary, 'VERDICT: VERIFY')) != contains(nodes.code_recheck.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_recheck.summary, 'VERDICT: APPROVE') && contains(nodes.code_recheck.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_recheck.summary, 'VERDICT: REJECT') == (contains(nodes.code_recheck.summary, '[FIX:CORE]') || contains(nodes.code_recheck.summary, '[FIX:WEB]'))))) && (!exists(nodes.visual_recheck.artifacts) || (((contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE') || contains(nodes.visual_recheck.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_recheck.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE') && contains(nodes.visual_recheck.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted_2",
+      "kind": "branch",
+      "name": "accepted_2",
+      "condition": "(!exists(nodes.code_recheck.output) || contains(nodes.code_recheck.summary, 'VERDICT: APPROVE')) && (!exists(nodes.visual_recheck.output) || contains(nodes.visual_recheck.summary, 'VERDICT: APPROVE'))"
+    },
+    {
+      "id": "budget_2",
+      "name": "budget_2",
+      "kind": "branch",
+      "condition": "work.executedMs < 1500000 || (work.executedMs < 1800000 && ((exists(nodes.impl_core.artifacts) && exists(nodes.impl_web.artifacts)) || exists(nodes.parallel_core.artifacts)))"
+    },
+    {
+      "id": "extend_2",
+      "kind": "gate",
+      "name": "extend_2",
+      "gate": {
+        "form": "both"
+      }
+    },
+    {
+      "id": "need_fix_core_2",
+      "kind": "branch",
+      "name": "need_fix_core_2",
+      "condition": "(contains(nodes.code_recheck.summary, '[FIX:CORE]'))"
+    },
+    {
+      "id": "fix_core_2",
+      "kind": "task",
+      "name": "fix_core_2",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck", "visual_recheck"]
+    },
+    {
+      "id": "need_fix_web_2",
+      "kind": "branch",
+      "name": "need_fix_web_2",
+      "condition": "contains(nodes.visual_recheck.summary, 'VERDICT: REJECT') || (contains(nodes.code_recheck.summary, '[FIX:WEB]'))"
+    },
+    {
+      "id": "fix_web_2",
+      "kind": "task",
+      "name": "fix_web_2",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck", "visual_recheck", "fix_core_2"]
+    },
+    {
+      "id": "recheck_fork_2",
+      "kind": "fork",
+      "name": "recheck_fork_2"
+    },
+    {
+      "id": "need_visual_recheck_2",
+      "kind": "branch",
+      "name": "need_visual_recheck_2",
+      "condition": "exists(nodes.fix_web_2.artifacts) || contains(nodes.visual_recheck.summary, 'VERDICT: VERIFY')"
+    },
+    {
+      "id": "visual_recheck_2",
+      "kind": "task",
+      "name": "visual_recheck_2",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck", "visual_recheck", "fix_core_2", "fix_web_2"]
+    },
+    {
+      "id": "visual_done_2",
+      "name": "visual_done_2",
+      "kind": "branch",
+      "condition": "true"
+    },
+    {
+      "id": "need_code_recheck_2",
+      "kind": "branch",
+      "name": "need_code_recheck_2",
+      "condition": "(exists(nodes.fix_core_2.artifacts) || exists(nodes.fix_web_2.artifacts) || contains(nodes.code_recheck.summary, 'VERDICT: VERIFY'))"
+    },
+    {
+      "id": "code_recheck_2",
+      "kind": "task",
+      "name": "code_recheck_2",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck", "visual_recheck", "fix_core_2", "fix_web_2"]
+    },
+    {
+      "id": "code_done_2",
+      "name": "code_done_2",
+      "kind": "branch",
+      "condition": "true"
+    },
+    {
+      "id": "recheck_join_2",
+      "kind": "join",
+      "name": "recheck_join_2"
+    },
+    {
+      "id": "valid_review_3",
+      "kind": "branch",
+      "name": "valid_review_3",
+      "condition": "(exists(nodes.code_recheck_2.output) || exists(nodes.visual_recheck_2.output)) && (!exists(nodes.code_recheck_2.artifacts) || (((contains(nodes.code_recheck_2.summary, 'VERDICT: APPROVE') || contains(nodes.code_recheck_2.summary, 'VERDICT: VERIFY')) != contains(nodes.code_recheck_2.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_recheck_2.summary, 'VERDICT: APPROVE') && contains(nodes.code_recheck_2.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_recheck_2.summary, 'VERDICT: REJECT') == (contains(nodes.code_recheck_2.summary, '[FIX:CORE]') || contains(nodes.code_recheck_2.summary, '[FIX:WEB]'))))) && (!exists(nodes.visual_recheck_2.artifacts) || (((contains(nodes.visual_recheck_2.summary, 'VERDICT: APPROVE') || contains(nodes.visual_recheck_2.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_recheck_2.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_recheck_2.summary, 'VERDICT: APPROVE') && contains(nodes.visual_recheck_2.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted_3",
+      "kind": "branch",
+      "name": "accepted_3",
+      "condition": "(!exists(nodes.code_recheck_2.output) || contains(nodes.code_recheck_2.summary, 'VERDICT: APPROVE')) && (!exists(nodes.visual_recheck_2.output) || contains(nodes.visual_recheck_2.summary, 'VERDICT: APPROVE'))"
+    },
+    {
+      "id": "budget_3",
+      "name": "budget_3",
+      "kind": "branch",
+      "condition": "work.executedMs < 1500000 || (work.executedMs < 1800000 && ((exists(nodes.impl_core.artifacts) && exists(nodes.impl_web.artifacts)) || exists(nodes.parallel_core.artifacts)))"
+    },
+    {
+      "id": "extend_3",
+      "kind": "gate",
+      "name": "extend_3",
+      "gate": {
+        "form": "both"
+      }
+    },
+    {
+      "id": "need_fix_core_3",
+      "kind": "branch",
+      "name": "need_fix_core_3",
+      "condition": "(contains(nodes.code_recheck_2.summary, '[FIX:CORE]'))"
+    },
+    {
+      "id": "fix_core_3",
+      "kind": "task",
+      "name": "fix_core_3",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck_2", "visual_recheck_2"]
+    },
+    {
+      "id": "need_fix_web_3",
+      "kind": "branch",
+      "name": "need_fix_web_3",
+      "condition": "contains(nodes.visual_recheck_2.summary, 'VERDICT: REJECT') || (contains(nodes.code_recheck_2.summary, '[FIX:WEB]'))"
+    },
+    {
+      "id": "fix_web_3",
+      "kind": "task",
+      "name": "fix_web_3",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck_2", "visual_recheck_2", "fix_core_3"]
+    },
+    {
+      "id": "recheck_fork_3",
+      "kind": "fork",
+      "name": "recheck_fork_3"
+    },
+    {
+      "id": "need_visual_recheck_3",
+      "kind": "branch",
+      "name": "need_visual_recheck_3",
+      "condition": "exists(nodes.fix_web_3.artifacts) || contains(nodes.visual_recheck_2.summary, 'VERDICT: VERIFY')"
+    },
+    {
+      "id": "visual_recheck_3",
+      "kind": "task",
+      "name": "visual_recheck_3",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck_2", "visual_recheck_2", "fix_core_3", "fix_web_3"]
+    },
+    {
+      "id": "visual_done_3",
+      "name": "visual_done_3",
+      "kind": "branch",
+      "condition": "true"
+    },
+    {
+      "id": "need_code_recheck_3",
+      "kind": "branch",
+      "name": "need_code_recheck_3",
+      "condition": "(exists(nodes.fix_core_3.artifacts) || exists(nodes.fix_web_3.artifacts) || contains(nodes.code_recheck_2.summary, 'VERDICT: VERIFY'))"
+    },
+    {
+      "id": "code_recheck_3",
+      "kind": "task",
+      "name": "code_recheck_3",
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      },
+      "contextFromOptional": ["code_recheck_2", "visual_recheck_2", "fix_core_3", "fix_web_3"]
+    },
+    {
+      "id": "code_done_3",
+      "name": "code_done_3",
+      "kind": "branch",
+      "condition": "true"
+    },
+    {
+      "id": "recheck_join_3",
+      "kind": "join",
+      "name": "recheck_join_3"
+    },
+    {
+      "id": "valid_review_4",
+      "kind": "branch",
+      "name": "valid_review_4",
+      "condition": "(exists(nodes.code_recheck_3.output) || exists(nodes.visual_recheck_3.output)) && (!exists(nodes.code_recheck_3.artifacts) || (((contains(nodes.code_recheck_3.summary, 'VERDICT: APPROVE') || contains(nodes.code_recheck_3.summary, 'VERDICT: VERIFY')) != contains(nodes.code_recheck_3.summary, 'VERDICT: REJECT')) && !(contains(nodes.code_recheck_3.summary, 'VERDICT: APPROVE') && contains(nodes.code_recheck_3.summary, 'VERDICT: VERIFY')) && (contains(nodes.code_recheck_3.summary, 'VERDICT: REJECT') == (contains(nodes.code_recheck_3.summary, '[FIX:CORE]') || contains(nodes.code_recheck_3.summary, '[FIX:WEB]'))))) && (!exists(nodes.visual_recheck_3.artifacts) || (((contains(nodes.visual_recheck_3.summary, 'VERDICT: APPROVE') || contains(nodes.visual_recheck_3.summary, 'VERDICT: VERIFY')) != contains(nodes.visual_recheck_3.summary, 'VERDICT: REJECT')) && !(contains(nodes.visual_recheck_3.summary, 'VERDICT: APPROVE') && contains(nodes.visual_recheck_3.summary, 'VERDICT: VERIFY'))))"
+    },
+    {
+      "id": "accepted_4",
+      "kind": "branch",
+      "name": "accepted_4",
+      "condition": "(!exists(nodes.code_recheck_3.output) || contains(nodes.code_recheck_3.summary, 'VERDICT: APPROVE')) && (!exists(nodes.visual_recheck_3.output) || contains(nodes.visual_recheck_3.summary, 'VERDICT: APPROVE'))"
+    },
+    {
+      "id": "manual",
+      "kind": "gate",
+      "name": "manual",
+      "gate": {
+        "form": "both"
+      }
+    },
+    {
+      "id": "gate_check",
+      "kind": "task",
+      "name": "gate_check",
+      "delivery": true,
+      "executor": {
+        "kind": "agent",
+        "agentRef": "fixture-worker",
+        "prompt": {
+          "template": "{{work.goal}}"
+        }
+      }
+    },
+    {
+      "id": "end",
+      "kind": "end",
+      "name": "end"
+    }
+  ],
+  "edges": [
+    {
+      "from": "start",
+      "to": "plan"
+    },
+    {
+      "from": "plan",
+      "to": "arch"
+    },
+    {
+      "from": "arch",
+      "to": "parallel"
+    },
+    {
+      "from": "parallel",
+      "to": "dev_fork",
+      "exit": "true"
+    },
+    {
+      "from": "parallel",
+      "to": "web_only",
+      "exit": "false"
+    },
+    {
+      "from": "dev_fork",
+      "to": "parallel_core"
+    },
+    {
+      "from": "parallel_core",
+      "to": "dev_join"
+    },
+    {
+      "from": "dev_fork",
+      "to": "parallel_web"
+    },
+    {
+      "from": "parallel_web",
+      "to": "dev_join"
+    },
+    {
+      "from": "dev_join",
+      "to": "review_fork"
+    },
+    {
+      "from": "web_only",
+      "to": "impl_web",
+      "exit": "true"
+    },
+    {
+      "from": "web_only",
+      "to": "impl_core",
+      "exit": "false"
+    },
+    {
+      "from": "impl_core",
+      "to": "core_only"
+    },
+    {
+      "from": "core_only",
+      "to": "core_review",
+      "exit": "true"
+    },
+    {
+      "from": "core_only",
+      "to": "impl_web",
+      "exit": "false"
+    },
+    {
+      "from": "impl_web",
+      "to": "review_fork"
+    },
+    {
+      "from": "core_review",
+      "to": "valid_review"
+    },
+    {
+      "from": "review_fork",
+      "to": "code_review"
+    },
+    {
+      "from": "code_review",
+      "to": "review_join"
+    },
+    {
+      "from": "review_join",
+      "to": "valid_review"
+    },
+    {
+      "from": "review_fork",
+      "to": "visual_qa"
+    },
+    {
+      "from": "visual_qa",
+      "to": "review_join"
+    },
+    {
+      "from": "valid_review",
+      "to": "accepted",
+      "exit": "true"
+    },
+    {
+      "from": "valid_review",
+      "to": "manual",
+      "exit": "false"
+    },
+    {
+      "from": "accepted",
+      "to": "gate_check",
+      "exit": "true"
+    },
+    {
+      "from": "accepted",
+      "to": "budget",
+      "exit": "false"
+    },
+    {
+      "from": "budget",
+      "to": "need_fix_core",
+      "exit": "true"
+    },
+    {
+      "from": "budget",
+      "to": "extend",
+      "exit": "false"
+    },
+    {
+      "from": "extend",
+      "to": "need_fix_core",
+      "exit": "approve"
+    },
+    {
+      "from": "need_fix_core",
+      "to": "fix_core",
+      "exit": "true"
+    },
+    {
+      "from": "need_fix_core",
+      "to": "need_fix_web",
+      "exit": "false"
+    },
+    {
+      "from": "fix_core",
+      "to": "need_fix_web"
+    },
+    {
+      "from": "need_fix_web",
+      "to": "fix_web",
+      "exit": "true"
+    },
+    {
+      "from": "need_fix_web",
+      "to": "recheck_fork",
+      "exit": "false"
+    },
+    {
+      "from": "fix_web",
+      "to": "recheck_fork"
+    },
+    {
+      "from": "recheck_fork",
+      "to": "need_visual_recheck"
+    },
+    {
+      "from": "need_visual_recheck",
+      "to": "visual_recheck",
+      "exit": "true"
+    },
+    {
+      "from": "need_visual_recheck",
+      "to": "visual_done",
+      "exit": "false"
+    },
+    {
+      "from": "visual_recheck",
+      "to": "visual_done"
+    },
+    {
+      "from": "visual_done",
+      "to": "recheck_join",
+      "exit": "true"
+    },
+    {
+      "from": "recheck_fork",
+      "to": "need_code_recheck"
+    },
+    {
+      "from": "need_code_recheck",
+      "to": "code_recheck",
+      "exit": "true"
+    },
+    {
+      "from": "need_code_recheck",
+      "to": "code_done",
+      "exit": "false"
+    },
+    {
+      "from": "code_recheck",
+      "to": "code_done"
+    },
+    {
+      "from": "code_done",
+      "to": "recheck_join",
+      "exit": "true"
+    },
+    {
+      "from": "recheck_join",
+      "to": "valid_review_2"
+    },
+    {
+      "from": "valid_review_2",
+      "to": "accepted_2",
+      "exit": "true"
+    },
+    {
+      "from": "valid_review_2",
+      "to": "manual",
+      "exit": "false"
+    },
+    {
+      "from": "accepted_2",
+      "to": "gate_check",
+      "exit": "true"
+    },
+    {
+      "from": "accepted_2",
+      "to": "budget_2",
+      "exit": "false"
+    },
+    {
+      "from": "budget_2",
+      "to": "need_fix_core_2",
+      "exit": "true"
+    },
+    {
+      "from": "budget_2",
+      "to": "extend_2",
+      "exit": "false"
+    },
+    {
+      "from": "extend_2",
+      "to": "need_fix_core_2",
+      "exit": "approve"
+    },
+    {
+      "from": "need_fix_core_2",
+      "to": "fix_core_2",
+      "exit": "true"
+    },
+    {
+      "from": "need_fix_core_2",
+      "to": "need_fix_web_2",
+      "exit": "false"
+    },
+    {
+      "from": "fix_core_2",
+      "to": "need_fix_web_2"
+    },
+    {
+      "from": "need_fix_web_2",
+      "to": "fix_web_2",
+      "exit": "true"
+    },
+    {
+      "from": "need_fix_web_2",
+      "to": "recheck_fork_2",
+      "exit": "false"
+    },
+    {
+      "from": "fix_web_2",
+      "to": "recheck_fork_2"
+    },
+    {
+      "from": "recheck_fork_2",
+      "to": "need_visual_recheck_2"
+    },
+    {
+      "from": "need_visual_recheck_2",
+      "to": "visual_recheck_2",
+      "exit": "true"
+    },
+    {
+      "from": "need_visual_recheck_2",
+      "to": "visual_done_2",
+      "exit": "false"
+    },
+    {
+      "from": "visual_recheck_2",
+      "to": "visual_done_2"
+    },
+    {
+      "from": "visual_done_2",
+      "to": "recheck_join_2",
+      "exit": "true"
+    },
+    {
+      "from": "recheck_fork_2",
+      "to": "need_code_recheck_2"
+    },
+    {
+      "from": "need_code_recheck_2",
+      "to": "code_recheck_2",
+      "exit": "true"
+    },
+    {
+      "from": "need_code_recheck_2",
+      "to": "code_done_2",
+      "exit": "false"
+    },
+    {
+      "from": "code_recheck_2",
+      "to": "code_done_2"
+    },
+    {
+      "from": "code_done_2",
+      "to": "recheck_join_2",
+      "exit": "true"
+    },
+    {
+      "from": "recheck_join_2",
+      "to": "valid_review_3"
+    },
+    {
+      "from": "valid_review_3",
+      "to": "accepted_3",
+      "exit": "true"
+    },
+    {
+      "from": "valid_review_3",
+      "to": "manual",
+      "exit": "false"
+    },
+    {
+      "from": "accepted_3",
+      "to": "gate_check",
+      "exit": "true"
+    },
+    {
+      "from": "accepted_3",
+      "to": "budget_3",
+      "exit": "false"
+    },
+    {
+      "from": "budget_3",
+      "to": "need_fix_core_3",
+      "exit": "true"
+    },
+    {
+      "from": "budget_3",
+      "to": "extend_3",
+      "exit": "false"
+    },
+    {
+      "from": "extend_3",
+      "to": "need_fix_core_3",
+      "exit": "approve"
+    },
+    {
+      "from": "need_fix_core_3",
+      "to": "fix_core_3",
+      "exit": "true"
+    },
+    {
+      "from": "need_fix_core_3",
+      "to": "need_fix_web_3",
+      "exit": "false"
+    },
+    {
+      "from": "fix_core_3",
+      "to": "need_fix_web_3"
+    },
+    {
+      "from": "need_fix_web_3",
+      "to": "fix_web_3",
+      "exit": "true"
+    },
+    {
+      "from": "need_fix_web_3",
+      "to": "recheck_fork_3",
+      "exit": "false"
+    },
+    {
+      "from": "fix_web_3",
+      "to": "recheck_fork_3"
+    },
+    {
+      "from": "recheck_fork_3",
+      "to": "need_visual_recheck_3"
+    },
+    {
+      "from": "need_visual_recheck_3",
+      "to": "visual_recheck_3",
+      "exit": "true"
+    },
+    {
+      "from": "need_visual_recheck_3",
+      "to": "visual_done_3",
+      "exit": "false"
+    },
+    {
+      "from": "visual_recheck_3",
+      "to": "visual_done_3"
+    },
+    {
+      "from": "visual_done_3",
+      "to": "recheck_join_3",
+      "exit": "true"
+    },
+    {
+      "from": "recheck_fork_3",
+      "to": "need_code_recheck_3"
+    },
+    {
+      "from": "need_code_recheck_3",
+      "to": "code_recheck_3",
+      "exit": "true"
+    },
+    {
+      "from": "need_code_recheck_3",
+      "to": "code_done_3",
+      "exit": "false"
+    },
+    {
+      "from": "code_recheck_3",
+      "to": "code_done_3"
+    },
+    {
+      "from": "code_done_3",
+      "to": "recheck_join_3",
+      "exit": "true"
+    },
+    {
+      "from": "recheck_join_3",
+      "to": "valid_review_4"
+    },
+    {
+      "from": "valid_review_4",
+      "to": "accepted_4",
+      "exit": "true"
+    },
+    {
+      "from": "valid_review_4",
+      "to": "manual",
+      "exit": "false"
+    },
+    {
+      "from": "accepted_4",
+      "to": "gate_check",
+      "exit": "true"
+    },
+    {
+      "from": "accepted_4",
+      "to": "manual",
+      "exit": "false"
+    },
+    {
+      "from": "manual",
+      "to": "gate_check",
+      "exit": "approve"
+    },
+    {
+      "from": "gate_check",
+      "to": "end"
+    }
+  ]
+}

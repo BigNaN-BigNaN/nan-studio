@@ -838,6 +838,12 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByRole('button', { name: '基本信息' }).click();
     await page.getByTestId('lf-meta-id-input').fill('feature-blueprint');
     await page.getByTestId('lf-meta-layer-select').selectOption('global');
+    const editor = page.getByTestId('lite-flow-editor-modal');
+    await editor.getByRole('checkbox', { name: '流程结束后接力' }).check();
+    const prompts = editor.getByPlaceholder('根据本轮交付，规划后续工作…');
+    await prompts.first().fill('按报告开发');
+    await editor.getByRole('button', { name: '添加下一棒' }).click();
+    await prompts.nth(1).fill('根据清单复验');
     const startNodeBox = await page.getByTestId('lf-node-start').boundingBox();
     expect(startNodeBox).not.toBeNull();
     if (startNodeBox) {
@@ -865,6 +871,15 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 
     expect(existsSync(join(sb.home, 'config', 'flows', 'feature-blueprint.json'))).toBe(true);
     expect(existsSync(join(sb.home, 'config', 'flows', 'feature-blueprint.canvas.json'))).toBe(true);
+
+    await editor.getByRole('button', { name: '关闭', exact: true }).click();
+    await page.getByTestId('lf-edit-btn-feature-blueprint').click();
+    await editor.getByRole('button', { name: '基本信息' }).click();
+    expect(await prompts.first().inputValue()).toBe('按报告开发');
+    expect(await prompts.nth(1).inputValue()).toBe('根据清单复验');
+    await editor.getByRole('button', { name: '移除', exact: true }).first().click();
+    expect(await prompts.count()).toBe(1);
+    expect(await prompts.first().inputValue()).toBe('根据清单复验');
 
     await ctx.close();
     client.dispose();

@@ -7,9 +7,10 @@ import type {
   FlowSourceNode,
   InputFieldSchema,
   PermissionMode,
+  RelaySettings,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
-import { asAgentRef, asNodeId } from '@nan-studio/protocol';
+import { asAgentRef, asNodeId, flowRelays, validRelay } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 import { RelayFields } from '../canvas/RelayFields.js';
@@ -175,6 +176,16 @@ export function LiteFlowEditorModal({
     setStatusMsg(null);
     setErrorMsg(null);
   };
+
+  const relays = flowRelays(doc);
+  const setRelays = (items: readonly RelaySettings[]) =>
+    updateDoc(({ relay: _relay, relays: _relays, ...rest }) =>
+      items.length === 1 && items[0]
+        ? { ...rest, relay: items[0] }
+        : items.length
+          ? { ...rest, relays: items }
+          : rest,
+    );
 
   const updateNode = (nodeId: string, patch: (n: FlowSourceNode) => FlowSourceNode) => {
     updateDoc((prev) => ({
@@ -420,7 +431,7 @@ export function LiteFlowEditorModal({
       targetDoc = parsed;
       setDoc(parsed);
     }
-    if (targetDoc.relay && !targetDoc.relay.prompt.trim()) {
+    if (!flowRelays(targetDoc).every(validRelay)) {
       setErrorMsg('请填写接力指令或选择提示词资产');
       return;
     }
@@ -785,23 +796,41 @@ export function LiteFlowEditorModal({
                   <label>
                     <input
                       type="checkbox"
-                      checked={!!doc.relay}
-                      onChange={(e) => {
-                        const enabled = e.currentTarget.checked;
-                        updateDoc((p) => {
-                          const { relay, ...rest } = p;
-                          return enabled ? { ...rest, relay: relay ?? { prompt: '' } } : rest;
-                        });
-                      }}
+                      checked={relays.length > 0}
+                      onChange={(e) => setRelays(e.currentTarget.checked ? [{ prompt: '' }] : [])}
                     />{' '}
                     流程结束后接力
                   </label>
-                  {doc.relay && (
-                    <RelayFields
-                      value={doc.relay}
-                      assets={config?.assets ?? []}
-                      onChange={(relay) => updateDoc((p) => ({ ...p, relay }))}
-                    />
+                  {relays.map((value, index) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: Each position is a controlled slot. Instructions may repeat and change on every keystroke.
+                    <div key={index} className="col" style={{ gap: 6 }}>
+                      {relays.length > 1 && (
+                        <div className="row" style={{ justifyContent: 'space-between' }}>
+                          <strong>第 {index + 1} 棒</strong>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => setRelays(relays.filter((_, i) => i !== index))}
+                          >
+                            移除
+                          </button>
+                        </div>
+                      )}
+                      <RelayFields
+                        value={value}
+                        assets={config?.assets ?? []}
+                        onChange={(item) => setRelays(relays.map((prev, i) => (i === index ? item : prev)))}
+                      />
+                    </div>
+                  ))}
+                  {relays.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setRelays([...relays, { prompt: '' }])}
+                    >
+                      添加下一棒
+                    </button>
                   )}
                   <strong>子规划规则提示</strong>
                   <span className="muted">· 支持 start / end / task / gate / fork / join</span>

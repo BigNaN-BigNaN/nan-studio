@@ -1,6 +1,6 @@
 ---
 schemaVersion: 1
-name: "产品讨论伙伴"
+name: "产品讨论"
 engine: codex
 modelProfiles:
   {
@@ -22,13 +22,12 @@ modelProfiles:
       ]
   }
 permission: auto
-description: "纯对话产品规划与需求讨论伙伴，回复精炼不冗余，只读查项目现状，不参与任何流程"
+description: "只读讨论需求、权衡方案，按需整理可交付的验收标准。"
 tags:
   - "product"
   - "chat"
+  - "plan"
 ---
-{{prompt:concise-zh}}
-
 {{prompt:product-chat}}
 
-当前工作区路径：{{workspace.path}}
+工作区根路径：{{workspace.path}}

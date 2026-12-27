@@ -34,7 +34,7 @@
 4. **自举与测试双向锚定**：
    - `tests/impact-map.json` 将每个源码模块映射到对应 `docs/specs/NN-*.md`；
    - 自动化测试标题可通过 `[CASE-ID]`（如 `[GIT-L04]`）锚定具体需求条目，`pnpm check:specs` 自动拦截悬空或状态矛盾的引用；
-   - `.ns/` 自举流中，`ns-product` 按 `Case ID` 输出变更清单，`ns-core-dev` / `ns-web-dev` 在同分支同步更新 `docs/specs/`，`ns-code-reviewer` 对未同步文档的行为变更直接执行 `VERDICT: REJECT`。
+   - `.ns/` 自举流中，`ns-product-chat` 按需梳理目标和验收项，`ns-dev` 在同分支同步更新 `docs/specs/`，`ns-code-reviewer` 对未同步文档的行为变更直接执行 `VERDICT: REJECT`。
 
 ---
 

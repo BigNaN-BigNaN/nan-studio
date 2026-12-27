@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "ns-dev-fast",
-  "name": "开发 · 单需求（当前分支）",
+  "name": "开发 · 单需求",
   "profile": "blueprint",
-  "description": "已有分支时使用。只做需求实现、功能自测和 pnpm check，不再拉分支。",
+  "description": "在当前分支完成一个需求和功能自测，末尾统一执行一次 pnpm check。",
   "nodes": [
     {
       "id": "start",
@@ -18,9 +18,10 @@
         "kind": "agent",
         "agentRef": "ns-dev",
         "prompt": {
-          "template": "完成以下需求并实际验证受影响功能。只报告改动、功能自测结果和未覆盖项。\n\n{{work.goal}}"
+          "template": "在当前工作目录实现一个需求并验证受影响功能，只补做与本次改动直接相关的测试。交付改动范围、实际自测步骤、结果与未覆盖项。后续步骤统一执行 pnpm check，不重复运行，不自动合回。\n\n{{work.goal}}"
         }
-      }
+      },
+      "delivery": true
     },
     {
       "id": "gate_check",

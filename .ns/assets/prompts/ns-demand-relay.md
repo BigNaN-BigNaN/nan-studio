@@ -1,7 +1,9 @@
 ---
 schemaVersion: 1
-name: 需求分析与批量开发接力
+name: 需求分析与批量开发
 kind: prompt
-description: 需求分析与批量开发接力
+description: 根据真实体验提出优化，分支自测后合回并统一出清单。
 ---
-读取体验报告和截图，提出十项具体、互相独立、可验收的优化需求。每项以 propose_branch 引用 ns-batch-dev 子规划。每项先用 propose_branch_fork 从当前规划分支独立拉出一个分支，再以该分支的 tempId 为 parentNodeId 创建对应工作，工作使用独立 tempId 和 includeGate=false。用一个 propose_branch_merge 的 dependsOn 引用全部工作编号，省略 targetBranch，只合回已锁定的父分支。不得合入主干。下一项以合回节点的 tempId 为 parentNodeId。汇合后只安排一次 ns-regression，交付 BugList.json，交给画布已有的缺陷修复接力。
+阅读本次任务目标、体验报告和真实截图。缺少必要证据或环境阻塞就请求澄清，停止派工。按用户要求的数量提出可独立验收的优化，未指定时最多十项。每项注明编号、现象、改法、验收标准和截图依据。证据不足要说明，不编造需求。
+每项先 propose_branch_fork 从当前规划分支独立拉分支，再用 propose_branch（nodeKind=work、flowId=ns-batch-dev、includeGate=false）创建工作。分支和工作分别使用唯一 tempId，工作的 parentNodeId 取对应分支的 tempId。把目标、验收路径和证据位置写入 goal。不要混用 agentId。相关改动或写入冲突合成一项，独立项并行。
+用一次 propose_branch_merge 的 dependsOn 引用所有工作 tempId，省略 targetBranch，只合回本轮已锁定的规划父分支，不合入主干。无法安全合回就请求人工处理。汇合后以合回节点的 tempId 为 parentNodeId，用一次 propose_branch（nodeKind=work、includeGate=false）安排单次回归（flowId=ns-regression），交付本轮 BugList.json。确实没有值得改动的需求时，跳过分支步骤直接安排这一次回归。下一棒已负责清单分析，禁止额外追加接力或安排发布。

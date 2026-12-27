@@ -73,7 +73,7 @@ export function LiteFlowRunModal({ open, flowId, doc, onClose }: LiteFlowRunModa
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      if (doc.subPlan || doc.relay) {
+      if (doc.subPlan || doc.relay || doc.relays?.length) {
         const planId = asPlanId('plan-run-' + Date.now().toString(36));
         const created = await dispatchResult({
           type: 'plan.create',

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "ns-batch-dev",
-  "name": "批量 · 单项开发或修复",
+  "name": "基础 · 批量单项开发与修复",
   "profile": "blueprint",
-  "description": "由接力按分支调用。每项只自测，缺陷须先复现再复验。合回后统一跑全量检查。",
+  "description": "供需求或缺陷接力调用。每个分支只做针对性自测，合回后统一回归。",
   "nodes": [
     {
       "id": "start",

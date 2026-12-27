@@ -378,11 +378,20 @@ export function parseFlowDocumentSafe(rawJson?: string): FlowDocument | null {
     if (!obj || typeof obj !== 'object' || !Array.isArray(obj.nodes) || !Array.isArray(obj.edges)) {
       return null;
     }
+    if (
+      obj.relays !== undefined &&
+      (!Array.isArray(obj.relays) ||
+        obj.relay !== undefined ||
+        obj.relays.some((r) => !r || typeof r.prompt !== 'string'))
+    )
+      return null;
     return {
       schemaVersion: typeof obj.schemaVersion === 'number' ? obj.schemaVersion : 1,
       id: typeof obj.id === 'string' ? obj.id : 'untitled-flow',
       name: typeof obj.name === 'string' ? obj.name : (obj.id ?? '未命名子规划'),
       profile: obj.profile === 'blueprint' ? 'blueprint' : 'lite',
+      ...(obj.executionMode ? { executionMode: obj.executionMode } : {}),
+      ...(obj.relays ? { relays: obj.relays } : {}),
       ...(obj.subPlan ? { subPlan: obj.subPlan } : {}),
       ...(obj.relay && typeof obj.relay.prompt === 'string' ? { relay: obj.relay } : {}),
       ...(typeof obj.description === 'string' ? { description: obj.description } : {}),

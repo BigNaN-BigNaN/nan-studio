@@ -1093,3 +1093,222 @@ it('[PLAN-R12] executes nested template instances and passes the goal to their l
     ).ok,
   ).toBe(false);
 });
+
+function testFlow(id: string) {
+  return {
+    id,
+    name: id,
+    profile: 'blueprint',
+    schemaVersion: 1,
+    nodes: [
+      { id: 'start', kind: 'start', name: '开始' },
+      {
+        id: 'task',
+        kind: 'task',
+        name: '验证',
+        executor: { kind: 'agent', agentRef: 'developer', prompt: { template: '{{work.goal}}' } },
+      },
+      { id: 'end', kind: 'end', name: '结束' },
+    ],
+    edges: [
+      { from: 'start', to: 'task' },
+      { from: 'task', to: 'end' },
+    ],
+  };
+}
+
+it.each(['work', 'run', 'template'] as const)(
+  '[PLAN-R13] never substitutes a worker for a missing %s, including retries',
+  async (kind) => {
+    const templates: Record<string, unknown> = {};
+    const h = createJoinHarness({ templates });
+    const { client, host } = h.engine;
+    const planId = asPlanId('missing-' + kind);
+    const plan = () => host.getPlan(planId)!;
+    const target = () => plan().nodes.find((n) => n.title === '任务')!;
+    await client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+      title: '旧规划',
+      goal: '原目标',
+    });
+    const added = await client.dispatch({
+      type: 'plan.branch_add',
+      kind: kind === 'run' ? 'run' : 'work',
+      planId,
+      ...(kind === 'template' ? { flowId: 'retired' } : { agentId: asAgentId('retired') }),
+      title: '任务',
+      goal: '旧目标',
+      draft: false,
+      includeGate: false,
+    });
+    expect(added.ok, JSON.stringify(added)).toBe(true);
+    await flushMicrotasks(3);
+    const id = target().id;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(target()).toMatchObject({
+        id,
+        status: 'failed',
+        deliverySummary: expect.stringContaining('retired'),
+      });
+      expect(h.getExecutedCount()).toBe(0);
+      if (attempt === 1 && kind === 'template') templates['retired'] = testFlow('retired');
+      const result = await client.dispatch({
+        type: 'plan.node_retry',
+        planId,
+        planNodeId: id,
+        seenSeq: plan().lastSeq,
+      });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      await flushMicrotasks(4);
+    }
+    expect(target().status).toBe(kind === 'template' ? 'completed' : 'failed');
+    expect(target().failedAttempts).toHaveLength(2);
+    expect(h.getExecutedCount()).toBe(kind === 'template' ? 1 : 0);
+  },
+);
+
+it('[WORK-H01] [PLAN-R11] attaches both template relays once and puts downstream work after the tail', async () => {
+  const relays = [
+    { prompt: 'demand', asset: true, auto: true },
+    { prompt: 'fix', asset: true, auto: true },
+  ];
+  const prompts: string[] = [];
+  const h = createJoinHarness({
+    templates: { experience: { ...testFlow('experience'), relays } },
+    relayPrompt: (id) => '执行' + id,
+    assistantPlanner: {
+      async propose(req) {
+        prompts.push(req.prompt);
+        return ok({ summary: '无需后续工作，已核验', steps: [{ kind: 'reply' as const, markdown: '完成' }] });
+      },
+    },
+  });
+  const { client, host } = h.engine;
+  const planId = asPlanId('chain');
+  const plan = () => host.getPlan(planId)!;
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+    title: '接力',
+    goal: '验收',
+  });
+  const result = await client.dispatch({
+    type: 'plan.branch_add',
+    kind: 'work',
+    planId,
+    flowId: 'experience',
+    title: '体验',
+    goal: '截图',
+    draft: true,
+  });
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  const source = plan().nodes.find((n) => n.title === '体验')!;
+  const patch = await client.dispatch({
+    type: 'plan.branch_patch',
+    planId,
+    planNodeId: source.id,
+    flowId: 'experience',
+  });
+  expect(patch.ok, JSON.stringify(patch)).toBe(true);
+  const relayNodes = plan().nodes.filter((n) => n.relay);
+  expect(relayNodes.map((n) => n.relay?.settings)).toEqual(relays);
+  expect(relayNodes[1]?.relay?.source).toBe(relayNodes[0]?.id);
+  await client.dispatch({
+    type: 'plan.branch_add',
+    kind: 'work',
+    planId,
+    parentNodeId: source.id,
+    title: '下游',
+    draft: true,
+  });
+  const after = plan().nodes.find((n) => n.title === '下游')!;
+  expect(plan().edges.find((e) => e.to === after.id)?.from).toBe(relayNodes[1]?.id);
+  await client.dispatch({ type: 'plan.branch_confirm', planId, planNodeIds: [source.id] });
+  await flushMicrotasks(12);
+  expect(
+    prompts.map((p) => p.split('\n')[0]),
+    JSON.stringify(plan().nodes),
+  ).toEqual(['执行demand', '执行fix']);
+  expect(h.getExecutedCount()).toBe(1);
+});
+
+it('[WORK-B08] [PLAN-R12] reuses the regression template on demand, then stops on a clean report', async () => {
+  const prompts: string[] = [];
+  const h = createJoinHarness({
+    templates: {
+      report: testFlow('report'),
+      retest: {
+        id: 'retest',
+        name: '回归与修复',
+        relay: { prompt: '复验清单', auto: true },
+        subPlan: [
+          {
+            id: 'verify',
+            kind: 'work',
+            title: '完整回归',
+            flowId: 'report',
+            parents: [],
+            includeGate: false,
+          },
+        ],
+      },
+    },
+    sampleFiles: true,
+    assistantPlanner: {
+      async propose(req) {
+        prompts.push(req.prompt);
+        if (prompts.length === 1)
+          return ok({
+            summary: '修复并复验',
+            steps: [
+              {
+                kind: 'propose_branch' as const,
+                tempId: 'job',
+                title: '修复',
+                goal: '复现并修复',
+                agentId: asAgentId('developer'),
+                includeGate: false,
+              },
+              {
+                kind: 'propose_branch' as const,
+                title: '复验',
+                goal: '复验原编号',
+                flowId: 'retest',
+                parentNodeId: asPlanNodeId('job'),
+                includeGate: false,
+              },
+            ],
+          });
+        return ok({ summary: '无需后续工作，已清零', steps: [{ kind: 'reply' as const, markdown: '通过' }] });
+      },
+    },
+  });
+  const { client, host } = h.engine;
+  const planId = asPlanId('regression');
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+    title: '回归',
+    goal: '测试',
+  });
+  const result = await client.dispatch({
+    type: 'plan.branch_add',
+    kind: 'work',
+    planId,
+    flowId: 'retest',
+    title: '回归',
+    goal: '全量',
+    draft: false,
+  });
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  await flushMicrotasks(20);
+  const nodes = host.getPlan(planId)!.nodes;
+  expect(prompts, JSON.stringify(nodes.map((n) => [n.title, n.status, n.deliverySummary]))).toHaveLength(2);
+  expect(prompts.every((p) => p.includes('test.md'))).toBe(true);
+  expect(nodes.filter((n) => n.relay).map((n) => n.status)).toEqual(['completed', 'completed']);
+  expect(h.getExecutedCount()).toBe(3);
+});

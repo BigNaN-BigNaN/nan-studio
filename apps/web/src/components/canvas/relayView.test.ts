@@ -54,3 +54,14 @@ it('[PLAN-R08] keeps parallel children inside the frame and the fixed successor 
   expect(positions.get('next')?.x).toBeGreaterThan(owner.width);
   expect(rects.get(asPlanNodeId('next'))?.x).toBe(340);
 });
+
+it('[WORK-H01] keeps ordered relay settings and the execution target when reopening the editor', () => {
+  const relays = [
+    { prompt: 'first', asset: true, auto: true },
+    { prompt: 'second', auto: false },
+  ];
+  const doc = { nodes: [], edges: [], relays, executionMode: 'target_direct' };
+  expect(parseFlowDocumentSafe(JSON.stringify(doc))).toMatchObject(doc);
+  expect(parseFlowDocumentSafe(JSON.stringify({ ...doc, relay: relays[0] }))).toBeNull();
+  expect(parseFlowDocumentSafe(JSON.stringify({ ...doc, relays: [null] }))).toBeNull();
+});

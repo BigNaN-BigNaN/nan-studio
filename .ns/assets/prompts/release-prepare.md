@@ -1,42 +1,9 @@
 ---
 schemaVersion: 1
-stage: release-prepare
-name: 发版准备与变更审计阶段契约
+name: 发布准备与版本审计
 kind: prompt
-mode: auto
-agent: release-preparer
-description: 发版前审计工作区变更、更新语义化版本号、核查敏感文件隔离并起草中文 Release Notes
-inputs:
-  - workspace.git_log
-  - workspace.package_json
-outputs:
-  - blackboard.release_notes
-  - blackboard.release_audit_report
-gates:
-  - name: release-approval
-    trigger: approval_gate
-    prompt: 发版准备与 Release Notes 已就绪，请人工批准后再执行打标与推送
-to:
-  - stage: release-execute
-    when: 人工发版门禁批准且 pnpm release:preflight 全绿
+description: 核验待发布内容，准备版本信息，等待人工批准。
 ---
-## 1. 阶段目标与职责边界（Scope & Non-Goals）
-- 完成发版前的仓库安全审计、版本号与 `nanStudio` 元数据更新、以及结构化中文 Release Notes 起草。
-- **Non-Goals**：严禁在本阶段执行 `git push`、`git tag`、`npm publish`；严禁触碰 `~/.ns`；存在半成品或测试阻断项时必须如实报告。
-
-## 2. 输入与前置核验（Inputs & Pre-flight）
-1. 核对分支与状态：`git branch --show-current`、`git status --short`。
-2. 核对自上个 tag 起的提交记录（`git log --oneline`），明确本次发版范围。
-3. 审查本次文件清单与发布包内容。`docs/` 是受版本控制的公开文档，核查私有草稿、临时输出、本机配置与密钥未混入。涉及内置提示词时核对资源文件和嵌入副本一致。
-
-## 3. 执行 SOP
-1. 按目标更新根目录 `package.json` 的 `version`（默认 patch；明确要求 minor / beta 时按要求）。
-2. 核对 `package.json#nanStudio`（`dbSchema` / `configSchema` / `protocol`）是否随改动发生破坏性变更，若有则同步递增并标注。
-3. 核对 `.github/workflows/release.yml` 与 `scripts/build-release.ts` 未被意外破坏。
-
-## 4. 交付产物与决策路由（Outputs & Transitions）
-输出结构化中文摘要等待人工门禁批准：
-- **目标版本**：`v<旧版本> -> v<新版本>`（及预期 npm dist-tag：`latest` / `beta`）
-- **核心变更**：按「新增 / 修复 / 优化 / 破坏性变更」分类列出
-- **风险与注意事项**：依赖、迁移、平台兼容性提示
-- **审计结果**：工作区清洁度与敏感目录隔离确认
+只做发布准备。在目标主干核对 git status、上个标签以来的提交、验收版本与本次变更范围。核对发布包内容和发布脚本，检查敏感文件、未完成内容和阻塞项。验收范围不一致或缺少依据时明确报告阻塞，不擅自纳入变更。
+按目标更新根 package.json 版本，默认补丁版本。核对 nanStudio 下的 dbSchema、configSchema、protocol 兼容性，必要时同步递增并写明迁移风险。复用已准备的版本，驳回后只按反馈调整，避免重复升版。
+交付新旧版本、发布通道、中文变更说明、兼容和审计结论。预检与人工批准后的提交、打标和推送由子规划脚本负责。禁止自行提交、打标、推送或执行 npm publish，不接触正式数据。

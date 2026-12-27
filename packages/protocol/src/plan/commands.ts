@@ -108,6 +108,7 @@ export type PlanCommand =
       readonly type: 'plan.branch_add';
       readonly subPlan?: import('./state.js').PlanProposal;
       readonly previewSubPlan?: boolean;
+      readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];
       readonly relay?: import('../flow/source.js').RelaySettings;
       readonly plannerInput?: PlannerInput;
       readonly planId: PlanId;
@@ -150,6 +151,7 @@ export type PlanCommand =
   | {
       readonly type: 'plan.branch_patch';
       readonly flowRelay?: import('../flow/source.js').RelaySettings;
+      readonly relayChain?: readonly import('../flow/source.js').RelaySettings[];
       readonly relay?: import('../flow/source.js').RelaySettings | null;
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;

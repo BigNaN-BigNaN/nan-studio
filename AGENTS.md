@@ -43,7 +43,7 @@ Enforced by `tsc -b` + Biome + AST check. Summary only:
 ## Spec-Code Sync Contract (`docs/specs/`)
 - Every user-visible behavior is governed by `docs/specs/NN-<module>.md` (pure requirements, Mermaid state diagrams, exhaustive Case tables, **zero code/identifiers**; legacy drafts stay in gitignored `docs_old/`).
 - Every Case row carries an honest alignment status (`✅ 已对齐` | `⚠️ 现状偏差` | `📋 规划待建`), enforced by `pnpm check:specs` against the bottom ledger and test `[CASE-ID]` tags.
-- Any change altering user-visible behavior MUST update the matching `docs/specs/NN-<module>.md` in the same branch (`ns-core-dev`/`ns-web-dev` write, `ns-code-reviewer` rejects unsynced diffs).
+- Any change altering user-visible behavior MUST update the matching `docs/specs/NN-<module>.md` in the same branch (`ns-dev` writes, `ns-code-reviewer` rejects unsynced diffs).
 
 ## Authoritative specs (read, don't fork)
 - Index & spec rules: `docs/README.md`

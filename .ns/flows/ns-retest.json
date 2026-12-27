@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "ns-retest",
-  "name": "回归 · 修复后复验（自动接力）",
+  "name": "回归 · 全量回归与修复",
   "profile": "lite",
-  "description": "复用全量检查，逐项复验上轮缺陷，再交给缺陷分析接力。清单完整且为空时结束。",
+  "description": "需求收敛后直接启动。完整清单有问题就分支修复并逐项复验，清零后停止，证据不足时等待。",
   "relay": {
     "prompt": "ns-fix-relay",
     "asset": true,
@@ -19,7 +19,7 @@
       "title": "全量回归与逐项复验",
       "flowId": "ns-regression",
       "includeGate": false,
-      "goal": "逐条复验上轮问题并记录原编号、实际结果及证据。\n\n{{work.goal}}"
+      "goal": "首轮直接执行完整回归。如为修复后复验，逐条复核上轮全部编号，记录实际结果及证据，再给出本轮完整清单。\n\n{{work.goal}}"
     }
   ]
 }

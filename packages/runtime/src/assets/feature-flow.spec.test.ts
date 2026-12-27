@@ -1,10 +1,18 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { compile, type WorkInput, workDecider } from '@nan-studio/core';
-import { asAgentRef, asWorkId, type FlowDocument, type IdKind, type IdOf } from '@nan-studio/protocol';
+import {
+  asAgentRef,
+  asWorkId,
+  type FlowDocument,
+  flowRelays,
+  type IdKind,
+  type IdOf,
+  validSubPlan,
+} from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
 
 const document: FlowDocument = JSON.parse(
-  readFileSync(new URL('../../../../.ns/flows/ns-feature-auto.json', import.meta.url), 'utf8'),
+  readFileSync(new URL('./fixtures/legacy-review.json', import.meta.url), 'utf8'),
 );
 const agents = Object.fromEntries(
   document.nodes.flatMap((n) =>
@@ -115,7 +123,7 @@ function run(
   expect(state.status, steps.join(',')).toBe('completed');
   return steps.slice(2);
 }
-describe('[WORK-B07] feature workflow', () => {
+describe('compatibility with saved parallel review graphs', () => {
   it.each([
     ['[ROUTE:CORE_ONLY]', 'impl_core core_review'],
     ['[ROUTE:WEB_ONLY]', 'impl_web code_review visual_qa'],
@@ -166,7 +174,7 @@ describe('[WORK-B07] feature workflow', () => {
   const verify = 'VERDICT: VERIFY';
   const core = `${reject} [FIX:CORE]`;
   const web = `${reject} [FIX:WEB]`;
-  it('[WORK-B07] starts both reviewers together and waits for the later result in every round', () => {
+  it('starts both reviewers together and waits for the later result in every round', () => {
     const parallel: string[][] = [];
     const steps = run(
       '',
@@ -183,7 +191,7 @@ describe('[WORK-B07] feature workflow', () => {
     ]);
     expect(steps.slice(-3)).toEqual(['code_recheck_3', 'visual_recheck_3', 'gate_check']);
   });
-  it('[WORK-B08] counts overlapping review time once and stops at the single-side threshold', () => {
+  it('counts overlapping review time once and stops at the single-side threshold', () => {
     const route = '[ROUTE:WEB_ONLY]';
     const advance = { impl_web: 20 * 60000, code_review: 4 * 60000, visual_qa: 59999 };
     expect(run(route, { visual_qa: reject }, {}, false, { advance }).at(-1)).toBe('gate_check');
@@ -198,7 +206,7 @@ describe('[WORK-B07] feature workflow', () => {
     ).toBe('extend');
   });
   it.each(['[ROUTE:SEQUENTIAL]', '[ROUTE:PARALLEL]'])(
-    '[WORK-B08] %s prompts before each extra round, never skips required checks',
+    '%s prompts before each extra round, never skips required checks',
     (route) => {
       const advance = { plan: 29 * 60000, fix_web: 60000 };
       const answers = { code_review: web, code_recheck: web, code_recheck_2: web };
@@ -315,4 +323,86 @@ it('[WORK-B09] compiles daily development with a single developer and a mandator
   expect(fast.nodes.map((n) => n.kind)).toEqual(['start', 'task', 'task', 'end']);
   expect(fast.nodes[2]?.executor).toMatchObject({ kind: 'sys_op', args: { command: 'pnpm check' } });
   expect(fast.edges.map((e) => e.to)).toEqual(['implement', 'gate_check', 'end']);
+});
+
+function workspaceFlow(id: string): FlowDocument {
+  return JSON.parse(readFileSync(new URL('../../../../.ns/flows/' + id + '.json', import.meta.url), 'utf8'));
+}
+
+it('[WORK-B07] compiles the workspace catalog with the six current roles and resolves each reference', () => {
+  const directory = (name: string) => new URL('../../../../.ns/' + name + '/', import.meta.url);
+  const profiles = readdirSync(directory('agents')).filter((f) => f.endsWith('.md'));
+  const prompts = readdirSync(directory('assets/prompts'));
+  const catalog = readdirSync(directory('flows'))
+    .filter((f) => f.endsWith('.json') && !f.endsWith('.canvas.json'))
+    .map((f) => f.slice(0, -5));
+  expect(catalog.sort()).toEqual([
+    'nan-release-flow',
+    'ns-batch-dev',
+    'ns-daily-branch',
+    'ns-dev-fast',
+    'ns-experience',
+    'ns-regression',
+    'ns-retest',
+  ]);
+  const activeAgents = Object.fromEntries(
+    profiles.map((file) => {
+      const contents = readFileSync(new URL(file, directory('agents')), 'utf8');
+      for (const [, id] of contents.matchAll(/\{\{prompt:([^}]+)\}\}/g)) {
+        if (!id?.startsWith('orchestrator-')) expect(prompts, file).toContain(id + '.md');
+      }
+      const id = file.slice(0, -3);
+      return [id, { id: asAgentRef(id), status: 'valid' as const, engine: 'codex' as const }];
+    }),
+  );
+  for (const id of catalog) {
+    const doc = workspaceFlow(id);
+    expect(doc.id).toBe(id);
+    for (const r of flowRelays(doc)) if (r.asset) expect(prompts, id).toContain(r.prompt + '.md');
+    if (doc.subPlan) {
+      expect(validSubPlan(doc.subPlan)).toBe(true);
+      for (const item of doc.subPlan) if (item.flowId) expect(catalog).toContain(item.flowId);
+    } else {
+      const result = compile({ kind: 'document', document: doc }, doc.profile, {
+        configGeneration: 1,
+        agents: activeAgents,
+        workspaces: {},
+      });
+      expect(result.ok, JSON.stringify(result.ok ? id : result.error)).toBe(true);
+    }
+  }
+});
+
+it('[WORK-B07] [WORK-B08] keeps the two entry paths separate and uses a single fix relay per regression', () => {
+  expect(flowRelays(workspaceFlow('ns-experience'))).toEqual([
+    { prompt: 'ns-demand-relay', asset: true, auto: true },
+    { prompt: 'ns-fix-relay', asset: true, auto: true },
+  ]);
+  const batch = workspaceFlow('ns-batch-dev');
+  expect(batch.nodes.filter((n) => n.kind === 'task').map((n) => n.executor)).toMatchObject([
+    { kind: 'agent', agentRef: 'ns-dev' },
+  ]);
+  const report = workspaceFlow('ns-regression');
+  expect(flowRelays(report)).toEqual([]);
+  const regression = report.nodes.find((n) => n.kind === 'task')!;
+  expect(regression.delivery).toBe(true);
+  const instructions = JSON.stringify(regression.executor);
+  expect(instructions).toMatch(/pnpm check.*pnpm build:release.*截图.*pnpm test:all/);
+  expect(instructions).toContain('BugList.json');
+  expect(instructions).toContain('complete=false');
+  const retest = workspaceFlow('ns-retest');
+  expect(retest.subPlan?.map((n) => n.flowId)).toEqual(['ns-regression']);
+  expect(flowRelays(retest)).toEqual([{ prompt: 'ns-fix-relay', asset: true, auto: true }]);
+  const publish = workspaceFlow('nan-release-flow');
+  expect(publish.executionMode).toBe('target_direct');
+  expect(publish.nodes.filter((n) => n.executor?.kind === 'agent').map((n) => n.executor)).toMatchObject([
+    { agentRef: 'release-preparer' },
+  ]);
+  expect(publish.edges.filter((e) => e.to === 'publish-tag')).toMatchObject([
+    { from: 'release-gate', exit: 'approve' },
+  ]);
+  expect(publish.nodes.find((n) => n.id === 'publish-tag')?.executor).toMatchObject({
+    kind: 'sys_op',
+    args: { command: 'pnpm release:publish' },
+  });
 });

@@ -114,6 +114,19 @@ export interface RelaySettings {
   readonly asset?: boolean;
   readonly auto?: boolean;
 }
+export function validRelay(r: RelaySettings) {
+  return (
+    !!r &&
+    typeof r.prompt === 'string' &&
+    !!r.prompt.trim() &&
+    [r.auto, r.asset].every((x) => x === undefined || typeof x === 'boolean')
+  );
+}
+
+export function flowRelays(flow?: Pick<FlowDocument, 'relays' | 'relay'>): readonly RelaySettings[] {
+  return flow?.relays ?? (flow?.relay ? [flow.relay] : []);
+}
+
 export interface SubPlanItem {
   readonly id: string;
   readonly kind: 'work' | 'run' | 'join' | 'branch_fork' | 'branch_merge';
@@ -146,20 +159,8 @@ export function validSubPlan(items: readonly SubPlanItem[]) {
         [item.goal, item.flowId, item.agentId].some((s) => s !== undefined && typeof s !== 'string') ||
         (item.flowId && (item.agentId || item.kind !== 'work')) ||
         (item.includeGate !== undefined && typeof item.includeGate !== 'boolean') ||
-        (item.relays !== undefined &&
-          (!Array.isArray(item.relays) ||
-            item.relays.some(
-              (r) =>
-                !r ||
-                typeof r.prompt !== 'string' ||
-                !r.prompt.trim() ||
-                [r.auto, r.asset].some((x) => x !== undefined && typeof x !== 'boolean'),
-            ))) ||
-        (item.relay !== undefined &&
-          (!item.relay ||
-            typeof item.relay.prompt !== 'string' ||
-            !item.relay.prompt.trim() ||
-            [item.relay.auto, item.relay.asset].some((x) => x !== undefined && typeof x !== 'boolean')))
+        (item.relays !== undefined && (!Array.isArray(item.relays) || !item.relays.every(validRelay))) ||
+        (item.relay !== undefined && !validRelay(item.relay))
       )
         return false;
       seen.add(item.id);
@@ -168,6 +169,7 @@ export function validSubPlan(items: readonly SubPlanItem[]) {
   );
 }
 export interface FlowDocument {
+  readonly relays?: readonly RelaySettings[];
   readonly subPlan?: readonly SubPlanItem[];
   readonly relay?: RelaySettings;
   readonly schemaVersion: number;
