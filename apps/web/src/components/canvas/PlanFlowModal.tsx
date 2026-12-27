@@ -32,6 +32,7 @@ import {
 } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { toolNameLabel } from '../../studio/toolCategoryLabel.js';
 import { formatCompactTokens, formatExactTokens } from '../../studio/usageFormatters.js';
 import { normalizeLiveParts } from '../conversation/normalizeLiveParts.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
@@ -250,7 +251,7 @@ function LiveStepOutput({ turnId, fallback }: { readonly turnId: TurnId; readonl
           latest = textTail.trim().split('\n').slice(-3).join('\n').slice(-120);
         } else if (frame.kind === 'tool') {
           const part = normalizeLiveParts([frame])[0];
-          if (part?.kind === 'tool' && part.name !== 'tool') latest = `工具：${part.name}`;
+          if (part?.kind === 'tool' && part.name !== 'tool') latest = `工具：${toolNameLabel(part.name)}`;
         }
       }
       if (latest) setPreview(latest);

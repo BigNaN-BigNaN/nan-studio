@@ -82,6 +82,57 @@ async function expectBrandSignature(container: Locator) {
   expect(await signature.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 }
 
+it('[WEB-A02] [WEB-N04] opens locally without a ticket and shows Chinese chat and handoff labels', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const rootPath = sb.createPlainDir('chat', {
+    '.ns/agents/helper.md': '---\nschemaVersion: 1\nname: 测试助手\nengine: codex\n---\n测试助手。\n',
+  });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const baseUrl = `http://${info.host}:${info.port}`;
+  const client = new RemoteStudioClient({ baseUrl, token: info.token });
+  const page = await (await getBrowser()).newPage();
+  page.setDefaultTimeout(10000);
+  try {
+    expect((await client.registerWorkspace({ id: 'chat', rootPath, setCurrent: true })).ok).toBe(true);
+    await page.goto(baseUrl);
+    await page.getByTestId('nav-home').waitFor();
+    expect((await page.request.get(`${baseUrl}/api/plans`)).status()).toBe(200);
+    for (const [engine, label] of [
+      ['agy', '读取文件'],
+      ['codex', '执行命令'],
+    ] as const) {
+      await page.getByTestId('sidebar-new-chat-btn').click();
+      await page.getByTestId('launch-chat-agent-select').selectOption('helper');
+      await page.getByTestId('launch-chat-engine-select').selectOption(engine);
+      await page.getByTestId('launch-submit-btn').click();
+      await page.getByTestId('chat-input').fill('检查文件');
+      await page.getByTestId('chat-send-btn').click();
+      const tool = page.getByTestId('conv-tool-card');
+      await tool.getByText('成功').waitFor();
+      expect(await tool.innerText()).toContain(label);
+      expect(await tool.innerText()).not.toMatch(/command_execution|read_file/);
+    }
+    await page.getByRole('button', { name: '升格为规划图' }).click();
+    await page.getByTestId('runtime-canvas-shell').waitFor();
+    await page
+      .getByTestId('unified-task-sidebar')
+      .getByText(/^对话接力：/)
+      .waitFor();
+    await page.keyboard.press('ControlOrMeta+Shift+P');
+    const palette = page.getByTestId('command-palette');
+    await palette.getByRole('tab', { name: '单聊会话' }).click();
+    const text = await palette.innerText();
+    expect(text).toContain('推进中');
+    expect(text).toContain('草稿');
+    expect(text).not.toMatch(/active|draft|Handoff:/);
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+});
+
 it('[WEB-N08] keeps the bilingual signature visible through connection and sign-in on narrow screens', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);

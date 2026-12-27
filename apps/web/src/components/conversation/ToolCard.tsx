@@ -1,5 +1,6 @@
 import type { Part, ToolCategory } from '@nan-studio/protocol';
 import { useMemo, useState } from 'react';
+import { toolNameLabel } from '../../studio/toolCategoryLabel.js';
 import { IconChevronDown, IconChevronRight } from '../Icons.js';
 import { extractEditDiff } from './extractEditDiff.js';
 
@@ -95,7 +96,7 @@ export function ToolCard({ tool }: ToolCardProps) {
         <span className={`pill ns-conv-tool-cat cat-${tool.category}`}>
           {TOOL_CATEGORY_LABELS[tool.category] ?? tool.category}
         </span>
-        <span className="mono ns-conv-tool-name">{tool.name}</span>
+        <span className="ns-conv-tool-name">{toolNameLabel(tool.name)}</span>
         {summary && (
           <span className="mono muted ns-conv-tool-summary" title={summary}>
             {summary}

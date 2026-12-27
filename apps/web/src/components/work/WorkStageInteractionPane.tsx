@@ -11,6 +11,7 @@ import {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { toolNameLabel } from '../../studio/toolCategoryLabel.js';
 import { ReviewBody } from '../canvas/DeliveryContext.js';
 import { buildGateReviewModel, extractNodeRunId } from '../canvas/gateReviewModel.js';
 import { PromptComposer } from '../common/PromptComposer.js';
@@ -482,7 +483,7 @@ export function WorkStageInteractionPane({
 
             {runDetail?.pendingPermission && (
               <div className="card-subtle col" style={{ gap: 8 }}>
-                <strong>等待权限确认 · {runDetail.pendingPermission.tool}</strong>
+                <strong>等待权限确认 · {toolNameLabel(runDetail.pendingPermission.tool)}</strong>
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <button
                     type="button"

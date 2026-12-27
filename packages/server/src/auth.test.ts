@@ -14,8 +14,8 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function makeFakeReq(headers: Record<string, string | undefined>): IncomingMessage {
-  return { headers } as unknown as IncomingMessage;
+function makeFakeReq(headers: Record<string, string | undefined>, remoteAddress?: string): IncomingMessage {
+  return { headers, socket: { remoteAddress } } as unknown as IncomingMessage;
 }
 
 afterEach(() => {
@@ -25,6 +25,53 @@ afterEach(() => {
 });
 
 describe('AuthManager persistent browser sessions', () => {
+  it('[WEB-A02] requires a direct loopback peer and a matching local browser origin', () => {
+    const options = {
+      channel: 'test' as const,
+      port: 49000,
+      adminToken: 'admin',
+      turnCredentials: new InMemoryTurnCredentialIssuer(),
+    };
+    const auth = new AuthManager(options);
+    const request = (peer: string, host = '127.0.0.1:49000') =>
+      makeFakeReq({ host, referer: `http://${host}/`, 'sec-fetch-site': 'same-origin' }, peer);
+    expect(auth.canStartLocalBrowserSession(request('::1', '[::1]:49000'))).toBe(true);
+    expect(auth.canStartLocalBrowserSession(request('::ffff:127.0.0.1', 'localhost:49000'))).toBe(true);
+    expect(auth.canStartLocalBrowserSession(request('192.0.2.1'))).toBe(false);
+    expect(auth.canStartLocalBrowserSession(request('127.0.0.1', 'localhost:49001'))).toBe(false);
+    expect(auth.canStartLocalBrowserSession(request('127.0.0.1', 'tunnel.example'))).toBe(false);
+    const federated = new AuthManager({ ...options, federatedBind: '0.0.0.0' });
+    expect(federated.canStartLocalBrowserSession(request('127.0.0.1'))).toBe(false);
+  });
+
+  it('[WEB-A04] [WEB-A05] reuses a ticket until exactly 24 hours after issue, independently of sessions', () => {
+    let now = 1000;
+    const auth = new AuthManager({
+      channel: 'test',
+      port: 49000,
+      adminToken: 'admin',
+      turnCredentials: new InMemoryTurnCredentialIssuer(),
+      now: () => now,
+    });
+    const ticket = auth.issueBrowserTicket();
+    const first = auth.redeemBrowserTicket(ticket)!;
+    expect(first).toBeTruthy();
+    now += 24 * 60 * 60 * 1000 - 1;
+    const second = auth.redeemBrowserTicket(ticket)!;
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+    now++;
+    expect(auth.redeemBrowserTicket(ticket)).toBeNull();
+    const session = (sid: string) =>
+      auth.authenticate(makeFakeReq({ cookie: `${auth.getCookieName()}=${sid}` }));
+    expect(session(first)?.kind).toBe('browser');
+    expect(auth.revokeBrowserSession(first)).toBe(true);
+    expect(session(first)).toBeNull();
+    expect(session(second)?.kind).toBe('browser');
+    now++;
+    expect(auth.redeemBrowserTicket(ticket)).toBeNull();
+  });
+
   it('persists hashed browser sessions across AuthManager reloads and validates cookies', () => {
     const dir = makeTempDir('nan-auth-');
     const sessionFilePath = join(dir, 'runtime', 'browser-sessions.json');
@@ -88,8 +135,6 @@ describe('AuthManager persistent browser sessions', () => {
     const ticket = auth.issueBrowserTicket();
     const sid = auth.redeemBrowserTicket(ticket);
     expect(sid).toBeTruthy();
-    expect(auth.redeemBrowserTicket(ticket)).toBeNull();
-
     const cookieReq = makeFakeReq({ cookie: `${auth.getCookieName()}=${sid}` });
     expect(auth.hasCookieSessionToken(cookieReq)).toBe(true);
     expect(auth.authenticate(cookieReq)?.kind).toBe('browser');

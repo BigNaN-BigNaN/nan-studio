@@ -18,13 +18,13 @@ import {
   buildWorkTimelineItems,
   extractStageContracts,
   pickDefaultSelectedNodeId,
-  WORK_STATUS_LABELS,
 } from '../components/work/workWorkbenchModel.js';
 import { useStudio } from '../studio/StudioContext.js';
 import {
   buildPlanWorkLinkMap,
   buildUnifiedTaskItems,
   collectUnifiedTags,
+  WORK_STATUS_LABELS,
 } from '../studio/taskSidebarModel.js';
 import './workStageWorkbench.css';
 
@@ -252,7 +252,7 @@ export function WorkStageView() {
                     : 'accent'
             }`}
           >
-            {WORK_STATUS_LABELS[activeWork.status] ?? activeWork.status}
+            {WORK_STATUS_LABELS[activeWork.status] ?? '未知状态'}
           </span>
           {(() => {
             const workSummary = works.find((w) => w.id === activeWork.id);

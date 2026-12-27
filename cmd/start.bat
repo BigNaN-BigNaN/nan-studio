@@ -36,7 +36,7 @@ if errorlevel 1 (
   echo [nan] %NAN_CHANNEL% 通道服务已在运行
 )
 
-echo [nan] 正在生成一次性 Web 登录链接...
+echo [nan] 正在生成24 小时内可复用的 Web 登录链接...
 set "WEB_URL="
 for /f "usebackq delims=" %%A in (`pnpm -s nan web --channel %NAN_CHANNEL% --next "/" 2^>nul`) do (
   set "WEB_URL=%%A"

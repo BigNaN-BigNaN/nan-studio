@@ -23,7 +23,7 @@ cmd\web.bat --next "/?view=canvas&plan=self-host-boot"
 | `cmd\start.bat` | 检查 Web 构建产物，启动或复用开发服务并打开首页。示例数据由 `cmd\seed.bat` 单独初始化 |
 | `cmd\seed.bat` | 仅灌/检查自研种子（复用已有规划。加 `--force` 可新建一版时间戳规划；加 `--with-lease` 同时挂载 Walkthrough worktree） |
 | `cmd\dogfood.bat` | 启动 `cmd\start.bat` 并打印常用模板命令 |
-| `cmd\web.bat` | 重新签发一次性登录 ticket 打开浏览器（支持透传 `--next "/?view=canvas&plan=self-host-boot"`） |
+| `cmd\web.bat` | 签发 24 小时内可复用的登录链接并打开浏览器（支持透传 `--next "/?view=canvas&plan=self-host-boot"`） |
 | `cmd\status.bat` | 查看当前 `dev` server 健康与 buildId |
 | `cmd\stop.bat` | 优雅关闭 `dev` server |
 
@@ -153,7 +153,7 @@ You are the NaN-Studio Orchestrator. Propose draft Plan branches and joins; neve
 | 现象 | 排查与恢复 |
 |---|---|
 | `cmd\start.bat` 提示 `studio.lock` 占用 | 运行 `cmd\status.bat` 或 `pnpm nan server status`；确认无存活实例后重试，切勿多进程同时指向同一 `--home` |
-| 浏览器提示 `Authentication Required` 或 Cookie 失效 | 运行 `cmd\web.bat --next "/?view=canvas&plan=self-host-boot"` 重新签发一次性 ticket URL |
+| 浏览器提示「请登录后访问工作台」或 Cookie 失效 | 运行 `cmd\web.bat --next "/?view=canvas&plan=self-host-boot"` 重新签发临时登录链接 |
 | 提示 `git` 非仓库或 worktree 挂载失败 | 在仓库根目录确认 `.git` 存在与 `git status` 正常；无 `.git` 时 `workspace register` 会诚实降级 `serial` |
 | 存在孤儿 worktree 占用磁盘 | `pnpm nan workspace orphans nan-studio-self` 查看 → 核对持久化租约与实际目录，确认已无引用且获准后再快照清理 `pnpm nan workspace gc <path> --mode snapshot` |
 | Windows 路径 / `dist\web` 未构建 | `cmd\start.bat` 会检查 `dist\web\index.html`，也可手动执行 `pnpm build:release` 后重开服务 |

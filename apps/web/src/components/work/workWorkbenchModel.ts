@@ -14,15 +14,6 @@ import type {
 import { parseStageContractMarkdown } from '@nan-studio/protocol';
 import { buildGateReviewModel } from '../canvas/gateReviewModel.js';
 
-export const WORK_STATUS_LABELS: Readonly<Record<string, string>> = {
-  draft: '草稿',
-  running: '执行中',
-  awaiting_approval: '待拍板',
-  completed: '已完成',
-  failed: '失败',
-  cancelled: '已取消',
-};
-
 export const STEP_STATUS_LABELS: Readonly<Record<string, string>> = {
   pending: '待执行',
   queued: '排队中',

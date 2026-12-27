@@ -9,9 +9,28 @@ import { coalesceParts, groupTurnParts } from './groupTurnParts.js';
 import { MarkdownView, parseMarkdownBlocks, renderInline } from './MarkdownView.js';
 import { normalizeLiveParts } from './normalizeLiveParts.js';
 import { formatOrchestratorPlanForCopy, parseOrchestratorPlanText } from './orchestratorPlanFormat.js';
+import { ToolCard } from './ToolCard.js';
 import { UserBubble } from './UserBubble.js';
 
 describe('conversation rendering helpers', () => {
+  it('[WEB-N04] renders Chinese tool names without rewriting inputs or custom tools', () => {
+    for (const [name, label] of [
+      ['command_execution', '执行命令'],
+      ['read_file', '读取文件'],
+      ['write_file', '写入文件'],
+      ['custom_reader', 'custom_reader'],
+    ] as const) {
+      const html = renderToStaticMarkup(
+        createElement(ToolCard, {
+          tool: { kind: 'tool', id: '1', name, category: 'look', input: 'README.md', status: 'ok' },
+        }),
+      );
+      expect(html).toContain(`>${label}<`);
+      expect(html).toContain('README.md');
+      if (name !== label) expect(html).not.toContain(name);
+    }
+  });
+
   it('normalizes live StreamFrame[] into the same Part[] sequence as Transcript.parts', () => {
     const turnId = asTurnId('turn_1');
     const frames: StreamFrame[] = [

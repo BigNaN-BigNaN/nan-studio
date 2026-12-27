@@ -73,7 +73,7 @@ export const DEFAULT_KEYMAP_PREFS: KeymapPrefs = {
 export const DEFAULT_ACTIONS: readonly ActionMetadata[] = [
   {
     id: 'palette.searchEverywhere',
-    title: '全站搜索（Search Everywhere）',
+    title: '全站搜索',
     category: '核心面板',
     scope: 'global',
     keywords: ['search', 'everywhere', 'double shift', 'find', '搜索', '全局'],
@@ -86,7 +86,7 @@ export const DEFAULT_ACTIONS: readonly ActionMetadata[] = [
   },
   {
     id: 'palette.commands',
-    title: '命令面板（Find Action）',
+    title: '命令面板',
     category: '核心面板',
     scope: 'global',
     keywords: ['command', 'palette', 'action', '命令', '面板'],

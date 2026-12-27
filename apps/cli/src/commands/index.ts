@@ -37,7 +37,7 @@ Domains:
   hub          init|join|status|members|workspaces|sync|dispatch|diff
   admin        version|backup|rebuild|diagnostics
   update       check|apply (prod channel only)
-  web          Mint one-time browser login ticket URL (--next|--view|--plan)
+  web          Mint a reusable 24-hour browser login URL (--next|--view|--plan)
 
 Global flags:
   --channel prod|dev|test   --home <dir>   --server <url>   --token <tok>   --json   --help`;
