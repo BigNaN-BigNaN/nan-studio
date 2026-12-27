@@ -1363,7 +1363,11 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
             width: 300,
             height: 180,
             createdAtMs: 2,
-            source: { kind: 'files', snapshotHash: 'b'.repeat(64) },
+            source: {
+              kind: 'files',
+              snapshotHash: 'b'.repeat(64),
+              sourceRefs: { nodeIds: [], materialIds: ['preview'] },
+            },
             snapshot: { kind: 'files', items: [{ name: 'art/01.svg', blob: svg.value }] },
           },
         ],
@@ -1384,6 +1388,29 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     await toggle.waitFor();
     // Let the initial automatic canvas fit finish before measuring screen coordinates.
     await page.waitForTimeout(500);
+    const origins = page.locator('g[data-edge-kind="origin"]');
+    await expect.poll(() => origins.count()).toBe(1);
+    await thumb.dblclick();
+    const single = page.getByRole('dialog', { name: '文件' });
+    await single.getByRole('link', { name: '下载原件' }).waitFor();
+    expect(await single.locator('nav, input[type=range]').count()).toBe(0);
+    const image = single.locator('article img');
+    await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(120);
+    expect(
+      await image.evaluate((el) => {
+        const preview = el.closest('.material-preview')!;
+        return (
+          getComputedStyle(el).objectFit === 'contain' &&
+          el.clientWidth === preview.clientWidth &&
+          el.clientHeight === preview.clientHeight
+        );
+      }),
+    ).toBe(true);
+    if (process.env['SINGLE_PREVIEW_SHOT'])
+      await single.screenshot({ path: process.env['SINGLE_PREVIEW_SHOT'] });
+    await single.getByRole('button', { name: '关闭' }).click();
+    // Loading the full material must not duplicate the reference already in the summary.
+    expect(await origins.count()).toBe(1);
     const geometry = () =>
       card.evaluate((el) => {
         const { x, y, width } = el.getBoundingClientRect();
@@ -1442,6 +1469,10 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
     await card.locator('.bb-material-title-btn').hover();
     await page.mouse.wheel(0, -100);
     await expect.poll(async () => (await geometry()).width).not.toBe(initial.width);
+    await page.reload();
+    if (!(await card.isVisible())) await page.getByRole('button', { name: '打开任务 素材维护回归' }).click();
+    await thumb.waitFor();
+    await expect.poll(() => origins.count()).toBe(1);
   } finally {
     await page.close();
     client.dispose();
@@ -4126,6 +4157,24 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
       .getByText(/· 2 个文件/)
       .first()
       .waitFor();
+    // [PLAN-B03] The current summary predates extraction. Each attachment needs its own origin immediately.
+    const origins = page.locator('g[data-edge-kind="origin"]');
+    await expect.poll(() => origins.count()).toBe(1);
+    await page.locator('.bb-material-body').dblclick();
+    const preview = page.getByRole('dialog', { name: '文件' });
+    const tree = preview.getByRole('navigation', { name: '文件列表' });
+    await tree.waitFor();
+    expect(await tree.evaluate((el) => el.clientWidth / el.parentElement!.clientWidth)).toBeLessThan(0.2);
+    expect(await preview.locator('input[type=range]').count()).toBe(0);
+    await tree.getByRole('button', { name: '01.svg' }).click();
+    await expect
+      .poll(() => preview.locator('article img').evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBe(20);
+    if (process.env['MULTI_PREVIEW_SHOT'])
+      await preview.screenshot({ path: process.env['MULTI_PREVIEW_SHOT'] });
+    await tree.getByRole('button', { name: 'report.txt' }).click();
+    await preview.getByText('本轮复验记录').waitFor();
+    await preview.getByRole('button', { name: '关闭' }).click();
     await card.getByText('⚡ 接力规划').click({ button: 'right' });
     await page.getByRole('menuitem', { name: '切出素材' }).hover();
     await page.getByRole('menuitem', { name: '交付文件（4）' }).click();
@@ -4145,11 +4194,13 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
     await page.locator('.qc-close-btn').click();
     const materials = page.locator('.bb-material');
     await expect.poll(() => materials.count()).toBe(4);
+    await expect.poll(() => origins.count()).toBe(4);
     const savedCount = async () => {
       const res = await client.getPlanCanvasSidecar(planId);
       return res.ok ? res.value.materials.length : undefined;
     };
     await expect.poll(savedCount, { timeout: 5000 }).toBe(4);
+    expect(await origins.count()).toBe(4);
     const boxes = await materials.evaluateAll((cards) =>
       cards.map((el) => el.getBoundingClientRect().toJSON()),
     );
@@ -4164,6 +4215,7 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
       }
     await page.keyboard.press('Control+z');
     await expect.poll(() => materials.count()).toBe(1);
+    await expect.poll(() => origins.count()).toBe(1);
     expect(await materials.innerText()).toContain('2 个文件');
     await expect.poll(savedCount, { timeout: 5000 }).toBe(1);
   } finally {

@@ -57,7 +57,7 @@ import {
   useState,
 } from 'react';
 import { collectPendingGates, type PendingGateEntry } from '../../views/pendingGates.js';
-import { buildPlanRenderEdges } from '../../views/planLayout.js';
+import { buildPlanRenderEdges, type PlanRenderEdge } from '../../views/planLayout.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { nodeLockWait, ResourceLockWaitBadge } from '../locks/PlanNodeLocks.js';
@@ -2139,6 +2139,7 @@ export function PlanTopologyCanvas({
             to: to as PlanNodeId,
             kind: edge.family === 'reference' ? ('source_ref' as const) : (edge.edgeKind ?? 'branch'),
             sourceIsMaterial: edge.from.kind === 'material',
+            targetIsMaterial: edge.to.kind === 'material',
             dashed: edge.pattern === 'dashed',
             pattern: edge.pattern,
             count: edge.count,
@@ -2155,18 +2156,47 @@ export function PlanTopologyCanvas({
       ),
     [filteredNodes, edges, visibleIds, projected],
   );
-  const renderEdges = useMemo(
-    () =>
-      projected ??
+  const renderEdges = useMemo(() => {
+    const projectedTargets = new Set<string>();
+    const result: PlanRenderEdge[] =
+      projected?.filter((edge) => {
+        if (edge.sourceIsMaterial && !materialIdSet.has(edge.from)) return false;
+        if (!edge.targetIsMaterial) return true;
+        if (!materialIdSet.has(edge.to)) return false;
+        projectedTargets.add(edge.to);
+        return true;
+      }) ??
       buildPlanRenderEdges(filteredNodes.filter(isAuthored), edges, {
         materialIds: materialIdSet,
       }).filter((e) =>
         e.kind === 'source_ref'
           ? (e.sourceIsMaterial ? materialIdSet.has(e.from) : visibleIds.has(e.from)) && visibleIds.has(e.to)
           : visibleIds.has(e.from) && visibleIds.has(e.to),
-      ),
-    [filteredNodes, edges, visibleIds, materialIdSet, projected],
-  );
+      );
+    // A newly extracted material is ready before the next canvas summary. Use its
+    // immutable sources until the server supplies the (possibly grouped) edges.
+    for (const m of sidecar.materials) {
+      if (!hasBody(m) || projectedTargets.has(m.id)) continue;
+      const refs = collectMaterialSourceRefs(m.source);
+      const to = m.id as PlanNodeId;
+      for (const from of refs.nodeIds) {
+        if (visibleIds.has(from) || collapsedByNode.has(from))
+          result.push({ id: `origin-node-${from}-${to}`, from, to, kind: 'source_ref', dashed: true });
+      }
+      for (const from of refs.materialIds) {
+        if (from !== to && materialIdSet.has(from))
+          result.push({
+            id: `origin-mat-${from}-${to}`,
+            from,
+            to,
+            kind: 'source_ref',
+            dashed: true,
+            sourceIsMaterial: true,
+          });
+      }
+    }
+    return result;
+  }, [filteredNodes, edges, visibleIds, materialIdSet, projected, sidecar.materials, collapsedByNode]);
   const execEdges = useMemo(() => {
     const unique = new Map<string, { id: string; from: string; to: string; kind: string }>();
     for (const e of originalEdges) {
@@ -2821,36 +2851,6 @@ export function PlanTopologyCanvas({
         });
       }
 
-      for (const m of sidecar.materials) {
-        if (projected || !hasBody(m)) continue;
-        const refs = collectMaterialSourceRefs(m.source);
-        for (const srcNodeId of refs.nodeIds) {
-          if (!visibleRectsById.has(srcNodeId) && !collapsedByNode.has(srcNodeId)) continue;
-          nextEdges.push({
-            id: `origin-node-${srcNodeId}-${m.id}`,
-            source: srcNodeId,
-            target: m.id,
-            sourceHandle: 'out',
-            targetHandle: 'in',
-            type: 'default',
-            selectable: false,
-            style: { stroke: 'var(--accent)', strokeDasharray: '2 5', strokeWidth: 1.5 },
-          });
-        }
-        for (const srcMatId of refs.materialIds) {
-          if (srcMatId === m.id || !visibleRectsById.has(srcMatId)) continue;
-          nextEdges.push({
-            id: `origin-mat-${srcMatId}-${m.id}`,
-            source: srcMatId,
-            target: m.id,
-            sourceHandle: 'ref-out',
-            targetHandle: 'in',
-            type: 'default',
-            selectable: false,
-            style: { stroke: 'var(--accent)', strokeDasharray: '2 5', strokeWidth: 1.5 },
-          });
-        }
-      }
       return {
         nextNodes: [...groupNodes, ...planNodesOut, ...materialNodesOut],
         nextEdges: projectEdges(nextEdges, collapsedByNode),

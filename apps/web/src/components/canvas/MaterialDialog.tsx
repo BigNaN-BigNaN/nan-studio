@@ -168,8 +168,8 @@ export function MaterialDialog({
   allMaterials?: readonly CanvasMaterialNode[];
   planNodes?: readonly CanvasNode[];
   onClose: () => void;
-  onSave: (d: ExtractedMaterialDraft, width?: number) => void;
-  onEditMaterial: (options: { edit?: MaterialBodyEdit; title?: string; width?: number }) => Promise<boolean>;
+  onSave: (d: ExtractedMaterialDraft) => void;
+  onEditMaterial: (options: { edit?: MaterialBodyEdit; title?: string }) => Promise<boolean>;
   onDerive: (m: CanvasMaterialNode) => void;
   onLocate: (target: { readonly kind: 'node' | 'material'; readonly id: string }) => void;
 }) {
@@ -182,9 +182,7 @@ export function MaterialDialog({
   const [text, setText] = useState(m ? fullText(m) : (action.initialText ?? ''));
   const [preview, setPreview] = useState(false);
   const [copy, setCopy] = useState(false);
-  const [width, setWidth] = useState(m?.width ?? 280);
-  const initialFields = useRef({ title: m ? formatMaterialDisplayTitle(m) : '', width: m?.width });
-  const [zoom, setZoom] = useState(1);
+  const initialTitle = useRef(title);
   const [fileGroup, setFileGroup] = useState<File[]>(action.mode === 'files' ? (action.files ?? []) : []);
   const [images, setImages] = useState<File[]>(action.mode === 'image' ? (action.files ?? []) : []);
   const [files, setFiles] =
@@ -266,6 +264,7 @@ export function MaterialDialog({
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
+    if (el.hasAttribute('data-preview')) el.focus();
     return () => el.close();
   }, []);
   useEffect(() => {
@@ -392,8 +391,7 @@ export function MaterialDialog({
               : undefined;
         const saved = await onEditMaterial({
           ...(edit ? { edit } : {}),
-          ...(title.trim() !== initialFields.current.title && title.trim() ? { title: title.trim() } : {}),
-          ...(width !== initialFields.current.width ? { width } : {}),
+          ...(title.trim() !== initialTitle.current && title.trim() ? { title: title.trim() } : {}),
         });
         if (!saved) throw Error('未能保存素材，请重试。');
         onClose();
@@ -471,7 +469,7 @@ export function MaterialDialog({
         }
       }
       if (!dialog.current?.open) return;
-      onSave({ ...draft, title: title.trim() || draft.title }, width);
+      onSave({ ...draft, title: title.trim() || draft.title });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -498,12 +496,14 @@ export function MaterialDialog({
       : snap?.kind === 'artifact' && m?.source.kind === 'artifact'
         ? m.source.blobRef
         : undefined;
+  const isPreview = !!m && !copy && !isEditableMaterial;
   const canSummary = mode === 'latest' && node?.kind === 'work' && !step && node.deliverySummary;
   return (
     <dialog
       ref={dialog}
       className="material-dialog"
       data-mode={mode}
+      data-preview={isPreview || undefined}
       aria-label={heading}
       onCancel={onClose}
       onKeyDown={(ev) => ev.stopPropagation()}
@@ -518,10 +518,21 @@ export function MaterialDialog({
         <strong>{heading}</strong>
         <input
           placeholder="素材标题"
+          title="编辑素材标题"
           aria-label="素材标题"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
+        {isPreview && download && (
+          <a href={client.getBlobUrl(download.sha256)} download={file?.name ?? m.title}>
+            下载原件
+          </a>
+        )}
+        {isPreview && image && !file && (
+          <a href={client.getBlobUrl(image.blob.sha256)} target="_blank" rel="noreferrer">
+            查看原图
+          </a>
+        )}
         <button type="button" onClick={onClose}>
           关闭
         </button>
@@ -661,8 +672,8 @@ export function MaterialDialog({
           </>
         ) : m ? (
           <div className="material-preview">
-            {snap?.kind === 'files' && (
-              <nav>
+            {snap?.kind === 'files' && snap.items.length > 1 && (
+              <nav aria-label="文件列表">
                 <FileTree
                   items={snap.items.map((a, i) => ({ name: a.name || a.blob.sha256, index: i }))}
                   selected={index}
@@ -670,29 +681,28 @@ export function MaterialDialog({
                 />
               </nav>
             )}
-            {snap?.kind === 'image' && (
-              <nav>
+            {snap?.kind === 'image' && snap.items.length > 1 && (
+              <nav aria-label="图片列表">
                 {snap.items.map((item, i) => (
                   <button
                     type="button"
                     key={`${item.blob.sha256}-${item.name}`}
                     aria-pressed={index === i}
-                    onClick={() => {
-                      setIndex(i);
-                      setZoom(1);
-                    }}
+                    title={item.name}
+                    onClick={() => setIndex(i)}
                   >
                     {item.name || `第 ${i + 1} 项`}
                   </button>
                 ))}
               </nav>
             )}
-            {snap?.kind === 'diff' && (
-              <nav>
+            {snap?.kind === 'diff' && snap.files.length > 1 && (
+              <nav aria-label="改动文件">
                 {snap.files.map((f) => (
                   <button
                     type="button"
                     key={f.path}
+                    title={f.path}
                     onClick={() => document.getElementById(`patch-${f.path}`)?.scrollIntoView()}
                   >
                     {f.path} +{f.insertions} −{f.deletions}
@@ -700,37 +710,12 @@ export function MaterialDialog({
                 ))}
               </nav>
             )}
-            <article>
-              {download && (
-                <a
-                  href={client.getBlobUrl(download.sha256)}
-                  download={snap?.kind === 'files' ? snap.items[index]?.name : m.title}
-                >
-                  下载原件
-                </a>
-              )}
+            <article className={image ? 'material-preview-image' : undefined}>
               {image ? (
-                <>
-                  <input
-                    type="range"
-                    min=".25"
-                    max="4"
-                    step=".25"
-                    aria-label="缩放图片"
-                    value={zoom}
-                    onChange={(e) => setZoom(Number(e.target.value))}
-                  />
-                  {!file && (
-                    <a href={client.getBlobUrl(image.blob.sha256)} target="_blank" rel="noreferrer">
-                      查看原图
-                    </a>
-                  )}
-                  <img
-                    alt={image.name ?? '图片'}
-                    style={{ width: `${zoom * 100}%`, maxWidth: 'none' }}
-                    src={pictureUrl(client.getBlobUrl(image.blob.sha256), image)}
-                  />
-                </>
+                <img
+                  alt={image.name ?? '图片'}
+                  src={pictureUrl(client.getBlobUrl(image.blob.sha256), image)}
+                />
               ) : snap?.kind === 'turn' || snap?.kind === 'text' || (file && isMarkdownFile(file)) ? (
                 <MarkdownView text={text} />
               ) : snap?.kind === 'diff' ? (
@@ -864,16 +849,6 @@ export function MaterialDialog({
       <footer>
         {m && !copy && (
           <>
-            <label>
-              卡宽{' '}
-              <input
-                type="range"
-                min="220"
-                max="560"
-                value={width}
-                onChange={(e) => setWidth(Number(e.target.value))}
-              />
-            </label>
             {!image && (
               <button
                 type="button"
@@ -968,7 +943,7 @@ function FileTree({
     <>
       {Array.from(folders, ([name, children]) => (
         <details open key={name}>
-          <summary>{name}</summary>
+          <summary title={name}>{name}</summary>
           <FileTree items={children} selected={selected} select={select} />
         </details>
       ))}
@@ -976,6 +951,7 @@ function FileTree({
         <button
           key={item.index}
           type="button"
+          title={item.name}
           aria-pressed={selected === item.index}
           onClick={() => select(item.index)}
         >
