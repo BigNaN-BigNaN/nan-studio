@@ -1,14 +1,56 @@
 import { once } from 'node:events';
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createTestSandbox } from '@nan-studio/test-sandbox';
 import { describe, expect, it, vi } from 'vitest';
-import { startSandboxServer } from '../../scripts/ux-browser.ts';
+import { getSessionFilePath, type SessionRecord, startSandboxServer } from '../../scripts/ux-browser.ts';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const SCRIPT = resolve(ROOT, 'scripts/ux-browser.ts');
 
 describe('ux:browser CLI', () => {
+  it.each(process.platform === 'win32' ? ['clean', 'locked'] : ['clean'])(
+    '[REL-D02] [UX-05] stop waits for sandbox cleanup and reports the result (%s)',
+    async (scenario) => {
+      const sb = createTestSandbox();
+      const session = `ux05-${basename(sb.root)}`;
+      const file = getSessionFilePath(session);
+      const env = { TEMP: sb.root, TMP: sb.root, TMPDIR: sb.root };
+      const run = (...args: string[]) =>
+        sb.spawnNode(SCRIPT, [...args, '--session', session], { cwd: ROOT, env }).wait();
+      let lock: DatabaseSync | undefined;
+      try {
+        if (process.platform === 'win32') mkdirSync(resolve(sb.home, 'AppData/Local'), { recursive: true });
+        const started = await run('start', '--sandbox');
+        expect(started.code, started.stderr).toBe(0);
+        const record = JSON.parse(readFileSync(file, 'utf8')) as SessionRecord;
+        const home = record.sandboxHome!;
+        expect(dirname(home)).toBe(sb.root);
+        expect(existsSync(resolve(home, 'server.json'))).toBe(true);
+        if (scenario === 'locked') lock = new DatabaseSync(resolve(home, 'held.db'));
+
+        const stopped = await run('stop');
+        expect(stopped.code, stopped.stderr).toBe(0);
+        expect(existsSync(file)).toBe(false);
+        expect(() => process.kill(record.sandboxServerPid!, 0)).toThrow(/ESRCH/);
+        if (lock) {
+          expect(stopped.stderr).toContain('沙箱清理失败');
+          expect(stopped.stderr).toContain(home);
+          expect(stopped.stderr).toMatch(/EBUSY|EPERM|EACCES|ENOTEMPTY/);
+          expect(stopped.stdout).not.toContain('释放全部资源锁');
+        } else {
+          expect(existsSync(home)).toBe(false);
+          expect(stopped.stderr).not.toContain('沙箱清理失败');
+        }
+      } finally {
+        lock?.close();
+        if (existsSync(file)) await run('stop');
+        await sb.dispose();
+      }
+    },
+  );
+
   it('[REL-D02] [UX-02] reassigns a hidden sidebar ref to the visible canvas control on resize', async () => {
     const sb = createTestSandbox();
     const session = `ux02-${process.pid}`;

@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -185,6 +187,21 @@ async function waitForServerJson(homeDir: string, timeoutMs = 25_000): Promise<S
   throw new Error(`等待沙箱服务启动超时（${path}）`);
 }
 
+async function stopSandboxChild(child: ChildProcess): Promise<void> {
+  // killed only means a signal was sent. Windows can still hold SQLite handles until exit.
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill(signal);
+    try {
+      await once(child, 'exit', { signal: AbortSignal.timeout(2_000) });
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) throw error;
+    }
+  }
+  throw new Error(`沙箱进程 PID ${child.pid} 强制终止后仍未退出，已跳过目录删除`);
+}
+
 export async function startSandboxServer(
   sandboxHome: string,
 ): Promise<{ child: ChildProcess; info: ServerInfo }> {
@@ -302,28 +319,27 @@ async function runDaemon(args: readonly string[]): Promise<void> {
   }
 
   const controlToken = randomBytes(16).toString('hex');
-  let shuttingDown = false;
+  let cleanupTask: Promise<string | undefined> | undefined;
 
-  const cleanup = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  const releaseResources = async () => {
     if (devLockHeartbeat) clearInterval(devLockHeartbeat);
     await browser.close().catch(() => {});
-    if (sandboxChild && !sandboxChild.killed) {
-      sandboxChild.kill('SIGTERM');
-    }
-    if (sandboxHome && existsSync(sandboxHome)) {
+    let warning: string | undefined;
+    if (sandboxHome) {
       try {
-        rmSync(sandboxHome, { recursive: true, force: true });
-      } catch {
-        // ignore temp cleanup errors on Windows
+        if (sandboxChild) await stopSandboxChild(sandboxChild);
+        await rm(sandboxHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch (error) {
+        warning = `沙箱清理失败（${sandboxHome}）：${error instanceof Error ? error.message : String(error)}`;
       }
     }
     if (devLockToken) {
       releaseDevChannelFileLock(devHome, devLockToken);
     }
     removeSession(session);
+    return warning;
   };
+  const cleanup = () => (cleanupTask ??= releaseResources());
 
   const resolveLocator = async (refOrSelector: string) => {
     const trimmed = refOrSelector.trim();
@@ -500,10 +516,9 @@ async function runDaemon(args: readonly string[]): Promise<void> {
           return;
         }
         case 'stop': {
-          reply(200, { ok: true });
-          server.close();
-          await cleanup();
-          process.exit(0);
+          const warning = await cleanup();
+          reply(200, { ok: true, warning });
+          server.close(() => process.exit(0));
           return;
         }
         default:
@@ -540,8 +555,11 @@ async function runDaemon(args: readonly string[]): Promise<void> {
     createdAt: new Date().toISOString(),
   });
 
-  process.on('SIGTERM', () => void cleanup().then(() => process.exit(0)));
-  process.on('SIGINT', () => void cleanup().then(() => process.exit(0)));
+  const stopOnSignal = () => {
+    if (!cleanupTask) void cleanup().then(() => process.exit(0));
+  };
+  process.on('SIGTERM', stopOnSignal);
+  process.on('SIGINT', stopOnSignal);
 }
 
 async function sendToSession(
@@ -565,6 +583,21 @@ async function sendToSession(
     throw new Error(String(data['error'] ?? `HTTP ${res.status}`));
   }
   return data;
+}
+
+async function stopSession(session: string, record: SessionRecord): Promise<boolean> {
+  try {
+    const result = await sendToSession(session, { cmd: 'stop' });
+    if (!result['warning']) return true;
+    console.warn(`警告：${result['warning']}`);
+  } catch (error) {
+    removeSession(session);
+    const home = record.sandboxHome ? `（${record.sandboxHome}）` : '';
+    console.warn(
+      `警告：无法确认会话 "${session}"${home} 已清理：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return false;
 }
 
 async function main(): Promise<void> {
@@ -596,11 +629,7 @@ async function main(): Promise<void> {
     assertNotProdTarget({ ...(home ? { home } : {}), ...(url ? { url } : {}) });
 
     const existing = readSession(session);
-    if (existing) {
-      await sendToSession(session, { cmd: 'stop' }).catch(() => {
-        removeSession(session);
-      });
-    }
+    if (existing) await stopSession(session, existing);
 
     const daemonArgs = [
       '--import',
@@ -721,13 +750,12 @@ async function main(): Promise<void> {
       return;
     }
     case 'stop': {
-      if (!readSession(session)) {
+      const record = readSession(session);
+      if (!record) {
         console.log(`会话 "${session}" 未运行。`);
         return;
       }
-      await sendToSession(session, { cmd: 'stop' }).catch(() => {});
-      removeSession(session);
-      console.log(`已停止会话 "${session}" 并释放全部资源锁。`);
+      if (await stopSession(session, record)) console.log(`已停止会话 "${session}" 并释放全部资源锁。`);
       return;
     }
     case 'list': {
