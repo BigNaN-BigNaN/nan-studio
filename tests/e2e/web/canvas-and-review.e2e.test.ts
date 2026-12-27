@@ -2305,7 +2305,7 @@ it('[PLAN-P11] [PLAN-P12] previews an unstarted join and leaves a failed parent 
   }
 }, 30000);
 
-it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch origin', async () => {
+it('[PLAN-C05] [GIT-M02] [PLAN-B11] [GIT-M03] UX-06 右键拉出分支后卡面与正文保留所选来源', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
   const repoDir = await sb.createGitRepo('fork-origin', { initialFiles: { 'README.md': 'test' } });
@@ -2396,6 +2396,23 @@ it('[PLAN-C05] [GIT-M02] connects a right-click fork to the chosen canvas branch
     expect(second?.baseBranch).toBe('feature/a');
     expect(plan.value.edges.filter((e) => e.to === second?.id).map((e) => e.from)).toEqual([first?.id]);
     expect(plan.value.edges.filter((e) => e.to === first?.id)).toEqual([]);
+    const child = el(`plan-node-${second!.id}`);
+    const checkFork = async () => {
+      await el('plan-fit-view-btn').click();
+      await expect
+        .poll(() => child.locator('.canvas-branch code').allTextContents())
+        .toEqual(['feature/a', 'feature/b']);
+      const body = child.locator('.canvas-preview');
+      if (!(await body.isVisible())) await child.locator('.canvas-body-toggle').click();
+      expect(await body.innerText()).toBe('拉出分支 feature/a → feature/b');
+    };
+    await checkFork();
+    await child.locator('.canvas-branch').dblclick();
+    expect(await el('drawer-branch-fork-panel').innerText()).toContain('基准分支：feature/a');
+    await page.keyboard.press('Escape');
+    await page.reload({ waitUntil: 'networkidle' });
+    if (!(await el('runtime-canvas-shell').isVisible())) await el(`sidebar-task-plan-${id}`).click();
+    await checkFork();
   } finally {
     await page.close();
     client.dispose();

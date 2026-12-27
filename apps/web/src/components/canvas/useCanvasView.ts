@@ -59,7 +59,9 @@ export function projectCanvasPlan(
       ...(card?.stepProgress !== undefined && { stepProgress: card.stepProgress }),
       ...(body?.kind === 'body' ? body : {}),
       kind: entry.kind,
-      ...(extra?.kind === 'card' ? { branchName: extra.branchName, targetBranch: extra.targetBranch } : {}),
+      ...(extra?.kind === 'card'
+        ? { branchName: extra.branchName, baseBranch: extra.baseBranch, targetBranch: extra.targetBranch }
+        : {}),
     };
   });
   return {

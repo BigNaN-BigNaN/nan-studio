@@ -146,6 +146,36 @@ describe('[PLAN-B27] projected canvas', () => {
     });
     expect(view.nodeIndex[0]?.leaseId).toBe(leaseId);
   });
+  it('[PLAN-B11] [GIT-M03] UX-06 拉出分支卡保留独立的来源，不用合回目标补写旧记录', () => {
+    const fork = {
+      kind: 'branch_fork',
+      title: '拉出分支',
+      draft: false,
+      status: 'completed',
+      targetBranch: 'main',
+    } as const;
+    const input: PlanState = {
+      ...plan,
+      edges: [],
+      nodes: [
+        { ...fork, id: id(1), branchName: 'feature/child', baseBranch: 'feature/root' },
+        { ...fork, id: id(2), branchName: 'feature/legacy' },
+      ],
+    };
+    const { version, cards } = project(input);
+    const targets = cards.map(({ id, detailVersion }) => ({
+      kind: 'card' as const,
+      nodeId: id,
+      detailVersion,
+    }));
+    const result = canvasDetails(input, snapshot, { version, scope: expanded, targets }, read);
+    if (!result.ok) throw Error(result.error.message);
+    expect(result.value[0]).toMatchObject({
+      value: { branchName: 'feature/child', baseBranch: 'feature/root', targetBranch: 'main' },
+    });
+    expect(result.value[1]).toMatchObject({ value: { branchName: 'feature/legacy', targetBranch: 'main' } });
+    expect(result.value[1]).not.toHaveProperty('value.baseBranch');
+  });
   it('[PLAN-B09] [PLAN-B25] returns exactly 55 cards, counts references and isolates hidden topology', () => {
     const before = structuredClone(plan);
     const s = summary();

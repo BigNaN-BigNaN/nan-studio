@@ -135,6 +135,7 @@ export type CanvasDetailValue =
       readonly currentStages: readonly string[];
       readonly executionMode?: string;
       readonly branchName?: string;
+      readonly baseBranch?: string;
       readonly targetBranch?: string;
     }
   | {

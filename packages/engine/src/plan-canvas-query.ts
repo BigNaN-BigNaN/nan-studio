@@ -370,6 +370,7 @@ export function canvasDetails(
               : [],
             ...(n.kind === 'work' && n.executionMode ? { executionMode: n.executionMode } : {}),
             ...(n.kind === 'branch_fork' && n.branchName ? { branchName: n.branchName } : {}),
+            ...(n.kind === 'branch_fork' && n.baseBranch ? { baseBranch: n.baseBranch } : {}),
             ...('targetBranch' in n && n.targetBranch ? { targetBranch: n.targetBranch } : {}),
           });
         case 'body':

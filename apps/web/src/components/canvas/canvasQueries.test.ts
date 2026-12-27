@@ -24,7 +24,7 @@ import {
   visibleTargets,
 } from './canvasQueries.js';
 import { displayWrite } from './canvasSidecarStore.js';
-import { projectedJoin } from './canvasViewModel.js';
+import { canvasContent, projectedJoin } from './canvasViewModel.js';
 import { projectCanvasPlan } from './useCanvasView.js';
 
 const id = asPlanId('large');
@@ -92,6 +92,33 @@ it('[PLAN-A09] 只投影最新快照中的草稿和连线，丢弃移除卡片�
 });
 const state = createEmptyCanvasSidecar();
 const signal = new AbortController();
+it('[PLAN-B11] [GIT-M03] UX-06 展开拉出分支正文复用卡片来源，兼容无来源的旧响应', () => {
+  const fork = {
+    id: asPlanNodeId('fork'),
+    kind: 'branch_fork',
+    title: '拉出分支',
+    draft: false,
+    status: 'completed',
+    detailVersion: '-',
+    pendingProposal: false,
+  } as const;
+  const summary = { ...example, cards: [fork], nodeIndex: [fork] };
+  const expanded = { ...state, workOverrides: { [fork.id]: { bodyExpanded: true } } };
+  expect(visibleTargets(summary, expanded).map((t) => t.kind)).toEqual(['card']);
+  const legacy = {
+    kind: 'card',
+    currentStages: [],
+    branchName: 'feature/child',
+    targetBranch: 'main',
+  } as const;
+  const content = (card: CanvasDetailValue) => {
+    const region: Region = { values: new Map([['card', card]]), pending: new Map() };
+    const plan = projectCanvasPlan(summary, new Map([[fork.id, region]]), undefined, null);
+    return canvasContent(plan.nodes[0]!);
+  };
+  expect(content({ ...legacy, baseBranch: 'feature/root' })).toBe('拉出分支 feature/root → feature/child');
+  expect(content(legacy)).toBe('拉出分支 工作区基线 → feature/child');
+});
 it('[PLAN-B27] [PLAN-B09] 五百节点先确定五组折叠范围，未展开正文、阶段及隐藏成员不进入查询', () => {
   const rects = new Map(ids.map((id, i) => [id, { x: i * 380, y: 0, width: 320, height: 200 }]));
   let display: import('./canvasSidecarStore.js').DisplaySidecar = state;
