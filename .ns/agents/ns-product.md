@@ -2,10 +2,9 @@
 schemaVersion: 1
 name: "NaN-Studio 产品规划师"
 engine: codex
-model: "gpt-6.3-astra"
 modelProfiles:
   {
-    "activeProfileId": "default",
+    "activeProfileId": "profile-3393915188-1020771357-1621731677",
     "profiles":
       [
         {

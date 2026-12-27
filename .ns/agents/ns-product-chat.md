@@ -2,10 +2,9 @@
 schemaVersion: 1
 name: "产品讨论伙伴"
 engine: codex
-model: "gpt-6.3-astra"
 modelProfiles:
   {
-    "activeProfileId": "default",
+    "activeProfileId": "profile-2527851644-281364673-3235771799",
     "profiles":
       [
         {

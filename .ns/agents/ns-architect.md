@@ -2,10 +2,9 @@
 schemaVersion: 1
 name: "NaN-Studio 架构与体检官"
 engine: codex
-model: "gpt-6.3-astra"
 modelProfiles:
   {
-    "activeProfileId": "default",
+    "activeProfileId": "profile-1069409959-44582277-219861016",
     "profiles":
       [
         {

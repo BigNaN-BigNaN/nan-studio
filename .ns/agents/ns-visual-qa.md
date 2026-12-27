@@ -2,10 +2,9 @@
 schemaVersion: 1
 name: "NaN-Studio 视觉验收官"
 engine: codex
-model: "gpt-6.3-astra"
 modelProfiles:
   {
-    "activeProfileId": "default",
+    "activeProfileId": "profile-1508923306-34336620-2338167553",
     "profiles":
       [
         {

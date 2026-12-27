@@ -1,11 +1,10 @@
 ---
 schemaVersion: 1
 name: "NaN-Studio 前端交互自迭代"
-engine: agy
-model: "gemini-4-neon-medium"
+engine: codex
 modelProfiles:
   {
-    "activeProfileId": "default",
+    "activeProfileId": "profile-2024024948-1577737303-293306913",
     "profiles":
       [
         {

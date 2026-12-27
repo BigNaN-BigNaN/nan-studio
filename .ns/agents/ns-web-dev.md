@@ -1,11 +1,10 @@
 ---
 schemaVersion: 1
 name: "NaN-Studio Web UI 开发"
-engine: agy
-model: "gemini-helium-high"
+engine: codex
 modelProfiles:
   {
-    "activeProfileId": "default",
+    "activeProfileId": "profile-409455352-1419265442-488409913",
     "profiles":
       [
         {
