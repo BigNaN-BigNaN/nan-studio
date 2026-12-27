@@ -84,7 +84,7 @@ import {
   upgradeAssistantTree,
 } from './builtin-defaults.js';
 import { parseMarkdownFrontmatter } from './frontmatter.js';
-import { migrateConfigInMemory } from './migrate/index.js';
+import { CURRENT_CONFIG_SCHEMA, migrateConfigInMemory } from './migrate/index.js';
 
 export const VALID_ENGINE_IDS: readonly EngineId[] = ['agy', 'cursor', 'codebuddy', 'codex', 'native'];
 export const VALID_ALIAS_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -394,7 +394,7 @@ export function defaultSettingsFor(channel: RuntimeChannel): SettingsConfig {
     globalResourceLocks: [
       { id: 'auto-recovery', scope: 'global', label: '全局修复锁', capacity: 1, enabled: true },
     ],
-    schemaVersion: 1,
+    schemaVersion: CURRENT_CONFIG_SCHEMA.settings,
     server: { port: defaultPortFor(channel) },
     timeouts: { idleSec: 1800, hardSec: null },
     engines: {},

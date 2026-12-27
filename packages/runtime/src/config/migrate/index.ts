@@ -3,12 +3,12 @@ import type { ConfigKind } from '@nan-studio/protocol';
 export type MigratorStep = (raw: Record<string, unknown>) => Record<string, unknown>;
 
 export const CURRENT_CONFIG_SCHEMA: Readonly<Record<ConfigKind, number>> = {
-  settings: 1,
-  workspaces: 1,
+  settings: 2,
+  workspaces: 2,
   agents: 1,
-  flows: 1,
+  flows: 2,
   assets: 1,
-  'work-types': 1,
+  'work-types': 2,
   themes: 1,
   'prompt-trees': 1,
 };

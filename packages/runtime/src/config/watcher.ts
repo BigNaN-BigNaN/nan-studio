@@ -45,6 +45,7 @@ import {
   snapshotToCompileEnv,
   validateFlowJsonContent,
 } from './loader.js';
+import { migrateConfigInMemory } from './migrate/index.js';
 
 export class ConfigManager {
   private snapshot: ConfigSnapshot;
@@ -598,16 +599,28 @@ export class ConfigManager {
     }
 
     let content = opts.content;
-    if (opts.kind === 'settings') {
+    let settings: Record<string, unknown> | undefined;
+    if (
+      opts.kind === 'settings' ||
+      opts.kind === 'workspaces' ||
+      opts.kind === 'work-types' ||
+      (opts.kind === 'flows' && !opts.id.endsWith('.canvas'))
+    ) {
       let raw: unknown;
       try {
         raw = JSON.parse(content);
       } catch {
-        return err(makeError('CONFIG_INVALID', '设置文件必须是有效的 JSON'));
+        return err(makeError('CONFIG_INVALID', '配置文件必须是有效的 JSON'));
       }
       if (!raw || typeof raw !== 'object' || Array.isArray(raw))
-        return err(makeError('CONFIG_INVALID', '设置文件必须是对象'));
-      const data = raw as Record<string, unknown>;
+        return err(makeError('CONFIG_INVALID', '配置文件必须是对象'));
+      const migrated = migrateConfigInMemory(opts.kind, raw as Record<string, unknown>);
+      if (!migrated.ok) return err(makeError('CONFIG_INVALID', migrated.message));
+      if (migrated.migratedFrom !== undefined) content = JSON.stringify(migrated.data, null, 2);
+      if (opts.kind === 'settings') settings = migrated.data;
+    }
+    if (settings) {
+      const data = settings;
       if (Array.isArray(data['globalResourceLocks']) && data['recoveryLockInitialized'] !== true) {
         data['recoveryLockInitialized'] = true;
         content = JSON.stringify(data, null, 2);

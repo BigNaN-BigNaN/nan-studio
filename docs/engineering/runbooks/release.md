@@ -46,33 +46,36 @@ pnpm release:preflight
 
 ## 3. 人工审批与流水线边界
 
-**当前流水线尚未按上表自动分流。** [发布子规划](../../../.ns/flows/nan-release-flow.json)批准后运行[推送脚本](../../../scripts/release-publish.ts)，实际渠道由[发布流水线](../../../.github/workflows/release.yml)决定。审批摘要里的渠道名称不会改变脚本行为。
+[发布子规划](../../../.ns/flows/nan-release-flow.json)经批准后运行[推送脚本](../../../scripts/release-publish.ts)，只推送目标分支和本次版本标签。[发布流水线](../../../.github/workflows/release.yml)读取官方版本列表并按第一节选择标签。手动发布默认使用自动选择，明确指定的主标签不符时中止。推送版本标签、手动触发发布和修改线上标签均须在明确授权范围内。
 
-- 推送 `v*` 标签时，带连字符的版本发到 `beta`，其余发到 `latest`。手动触发目前只可选 `latest` 或 `beta`，默认 `latest`。两条路径都不会自动维护 `preview`。
-- 首个稳定版前，不带连字符的预览版可按已批准的方案发到 `latest`，再由获授权的维护者补齐 `preview`。分流后，推送 `v1.4.1` 仍会覆盖默认稳定版。**此时应驳回，先让发布路径支持仅写入 `preview`**。不能拿 `beta` 代替，也不能先覆盖 `latest` 再改回。
-- 推送版本标签、手动触发发布和修改线上标签均须在明确授权范围内。每次审批都要核对实际工作流。
+审批前在仓库根执行以下只读演练，核对验收提交、包版本、审批范围和两个标签的预期值。现有版本禁止重发。
 
-审批人对照[发布准备提示词](../../../.ns/assets/prompts/release-prepare.md)核对验收提交、版本、渠道与补标责任人。摘要中逐项列出两个标签的变化。例如分流后准备发布 `1.4.1`，下表对应的结论为**阻塞，建议驳回**。
+```sh
+npm view nan-studio versions dist-tags --json --registry=https://registry.npmjs.org/ | node scripts/release-tags.mjs
+pnpm release:publish --dry-run
+```
 
-| npm 标签 | 发布前 | 预期结果 | 当前流水线推送后 |
+首个稳定版前只发包一次，先通过 `latest` 发布，再给同一版本添加 `preview`。审批前须确认 npm 可信发布配置允许 [Allow npm dist-tag](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing)，普通发布权限不会自动授予此权限。审批人对照[发布准备提示词](../../../.ns/assets/prompts/release-prepare.md)核实补标责任人。以尚未发布首个稳定版的情况为例。
+
+| npm 标签 | 发布前 | 目标 | 流水线动作 |
 | --- | --- | --- | --- |
-| `latest` | `1.3.9999` | 保留 `1.3.9999` | 被覆盖为 `1.4.1` |
-| `preview` | `1.3.10` | 更新到 `1.4.1` | 仍为 `1.3.10` |
+| `latest` | `1.3.10` | `1.3.11` | 发布一次安装包 |
+| `preview` | 未设置 | `1.3.11` | 指向同一个安装包 |
 
-检查目标版本是否已发布、Git 标签是否与包版本一致、推送脚本的 `--tags` 是否会携带其他未授权标签。证据不足、标签冲突或版本已存在时停止发包。
+发布后会重试读取两个标签，均符合预期后才创建发布记录。补标或核验失败时先查官方源，包可能已经发布，禁止直接重跑发包步骤。
 
 核对 `package.json` 的 `nanStudio` 版本、[协议登记](../changelog/protocol.md)及兼容样本。核对[持续集成](../../../.github/workflows/ci.yml)中实际完成的平台，本地预检不覆盖全部端到端测试。Windows 全量验证通过后，发布任务在 Ubuntu 上执行预检、打包冒烟和发布。独立的 Ubuntu 与 macOS 兼容性测试排队或失败均不阻塞发布，但会影响工作流整体状态。
 
 ## 4. 发布后核验与补标
 
 1. 查看发布任务、版本与来源证明，复查第一节两个查询。对照审批摘要逐项核对本次版本、两个标签及应保持不变的版本，记录提交与工作流链接。推送成功只表示已触发流程。
-2. 若包已存在且只差标签，保留发布记录，**不要重复发布同一版本**。例如尚无稳定版、`latest=1.3.10` 且缺少 `preview` 时，经明确授权的维护者可按下例补标。发布准备智能体不修改线上标签。
+2. 若包已存在且只差标签，保留发布记录，**不要重复发布同一版本**。例如尚无稳定版、`latest=1.3.11` 且缺少 `preview` 时，经明确授权的维护者可按下例补标。发布准备智能体不修改线上标签。
 
    ```sh
-   npm dist-tag add nan-studio@1.3.10 preview --registry=https://registry.npmjs.org/
+   npm dist-tag add nan-studio@1.3.11 preview --registry=https://registry.npmjs.org/
    ```
 
-   执行前再次核实版本和标签，避免覆盖更新的预览版。若将来交由可信发布工作流补标，还需单独核对 [npm 标签管理权限](https://docs.npmjs.com/adding-dist-tags-to-packages/)。
+   执行前再次核实版本和标签，避免覆盖更新的预览版。如可信发布工作流缺少标签管理权限，须先核对对应配置。
 3. 补标后重新读取官方源，核对中英文 README 徽章及发布说明。结果符合预期才记录渠道核验通过。仅有兼容性任务失败时，单独跟进该平台。
 
 ## 5. 安装、更新与异常处理

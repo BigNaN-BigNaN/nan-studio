@@ -22,7 +22,7 @@ import type {
   StudioError,
   Unsubscribe,
 } from '@nan-studio/protocol';
-import { asFederatedNodeId, err, makeError, ok } from '@nan-studio/protocol';
+import { asFederatedNodeId, err, makeError, ok, PROTOCOL_VERSION } from '@nan-studio/protocol';
 import {
   CliManager,
   ConfigManager,
@@ -65,7 +65,7 @@ export function resolveBuildInfo(channel: RuntimeChannel): BuildInfo {
     channel,
     version,
     buildId,
-    protocol: { major: 1, minor: 0 },
+    protocol: PROTOCOL_VERSION,
   };
 }
 

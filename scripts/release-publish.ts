@@ -151,10 +151,11 @@ function main(): void {
   }
 
   const needsCommit = dirtyFiles.includes('package.json');
+  const pushArgs = ['push', '--atomic', opts.remote, 'refs/heads/' + opts.branch, 'refs/tags/' + tag];
   const plannedActions = [
     ...(needsCommit ? [`git add -- package.json`, `git commit -m "chore(release): ${tag}"`] : []),
     `git tag ${tag}`,
-    `git push ${opts.remote} ${opts.branch} --tags`,
+    ['git', ...pushArgs].join(' '),
   ];
 
   if (opts.dryRun) {
@@ -195,11 +196,9 @@ function main(): void {
     throw new Error(`git tag ${tag} 失败: ${tagRes.stderr || tagRes.stdout}`);
   }
 
-  const pushRes = runGit(['push', opts.remote, opts.branch, '--tags'], !opts.json);
+  const pushRes = runGit(pushArgs, !opts.json);
   if (pushRes.code !== 0) {
-    throw new Error(
-      `git push ${opts.remote} ${opts.branch} --tags 失败: ${pushRes.stderr || pushRes.stdout}`,
-    );
+    throw new Error(`推送 ${opts.branch} 和 ${tag} 失败: ${pushRes.stderr || pushRes.stdout}`);
   }
 
   const finalSha = runGit(['rev-parse', '--short', 'HEAD']).stdout || 'unknown';
@@ -221,8 +220,8 @@ function main(): void {
     console.log(`提交与标签: ${finalSha} / ${tag} (${needsCommit ? '已新建发布提交' : '复用当前提交'})`);
     console.log(`GitHub Actions: ${report.workflowUrl}`);
     console.log('生效后验证:');
-    console.log('  - npm view nan-studio version --registry=https://registry.npmjs.org/');
-    console.log('  - nan update');
+    console.log('  - npm view nan-studio dist-tags --json --registry=https://registry.npmjs.org/');
+    console.log('  - 核对 latest 与 preview 的实际值，缺少标签时不要重复发布。');
   }
 }
 

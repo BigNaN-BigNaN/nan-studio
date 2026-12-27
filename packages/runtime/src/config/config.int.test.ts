@@ -23,6 +23,7 @@ import {
   CONFIG_IF_MATCH_ABSENT,
   type IdKind,
   type IdOf,
+  PROTOCOL_VERSION,
   STUDIO_GUIDE_AGENT_ID,
 } from '@nan-studio/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -44,6 +45,7 @@ import {
 } from '../config/loader.js';
 import { ConfigManager } from '../config/watcher.js';
 import { DefaultNodeRunner } from '../engines/node-runner.js';
+import { CURRENT_CONFIG_SCHEMA, migrateConfigInMemory } from './migrate/index.js';
 
 const tempDirs: string[] = [];
 function makeHome(): string {
@@ -1492,4 +1494,38 @@ it('[CHAT-A08] preserves existing session and running work snapshots after profi
     ok: true,
     value: [{ type: 'turn.redirected', payload: { reason: 'model_mismatch' } }],
   });
+});
+
+it('[WS-C06] keeps release metadata and the runtime in sync, migrating version one only on explicit save', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
+  expect(pkg.nanStudio.protocol).toEqual(PROTOCOL_VERSION);
+  expect(pkg.nanStudio.configSchema).toEqual(CURRENT_CONFIG_SCHEMA);
+  for (const kind of ['settings', 'workspaces', 'work-types', 'flows'] as const) {
+    const before = { schemaVersion: 1, custom: 'kept' };
+    expect(migrateConfigInMemory(kind, before)).toEqual({
+      ok: true,
+      data: { ...before, schemaVersion: 2 },
+      migratedFrom: 1,
+    });
+    expect(before.schemaVersion).toBe(1);
+  }
+  const home = makeHome();
+  const path = join(home, 'config', 'settings.json');
+  const content = JSON.stringify({ schemaVersion: 1, channels: [] });
+  writeFileSync(path, content);
+  const manager = new ConfigManager({ homeDir: home, runtimeDir: join(home, 'runtime'), channel: 'test' });
+  expect(manager.getSnapshot().settings.schemaVersion).toBe(2);
+  expect(readFileSync(path, 'utf8')).toBe(content);
+  const save = (text: string) =>
+    manager.putConfig({
+      kind: 'settings',
+      id: 'settings',
+      content: text,
+      ifMatch: manager.getSnapshot().settingsEtag,
+    });
+  expect(save(content).ok).toBe(true);
+  const saved = readFileSync(path, 'utf8');
+  expect(JSON.parse(saved)).toMatchObject({ schemaVersion: 2, channels: [] });
+  expect(save('{"schemaVersion":99}').ok).toBe(false);
+  expect(readFileSync(path, 'utf8')).toBe(saved);
 });

@@ -122,7 +122,7 @@ function runPackSmoke(
       encoding: 'utf8',
       stdio: 'pipe',
       shell: false,
-      env: { ...process.env, NAN_STUDIO_CHANNEL: 'prod' },
+      env: { ...process.env, HOME: tmpRoot, USERPROFILE: tmpRoot, NAN_STUDIO_CHANNEL: 'prod' },
     });
     if (verRes.status !== 0) {
       throw new Error(`nan version --json 执行失败: ${verRes.stderr || verRes.stdout}`);
@@ -194,6 +194,10 @@ function main(): void {
   }
   if (!releasePkg.name || !releasePkg.version || !releasePkg.bin?.['nan']) {
     throw new Error('dist-release/package.json 缺少 name / version / bin.nan');
+  }
+
+  if (releasePkg.name !== 'nan-studio' || releasePkg.version !== rootPkg.version) {
+    throw new Error('发行包名称或版本与本次发布目标不一致，请重新构建。');
   }
 
   const webIndex = join(distDir, 'web', 'index.html');

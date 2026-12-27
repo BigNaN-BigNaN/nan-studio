@@ -7,13 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       dist_tag:
-        description: 'npm dist-tag (latest or beta)'
+        description: 'Release channel (auto checks stable and preview tags)'
         required: true
-        default: 'latest'
+        default: 'auto'
         type: choice
         options:
+          - auto
           - latest
-          - beta
+          - preview
 
 permissions:
   contents: read
@@ -48,6 +49,9 @@ jobs:
 
   publish:
     needs: verify-windows
+    concurrency:
+      group: nan-studio-npm
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
@@ -72,21 +76,48 @@ jobs:
       - name: Run release preflight (check + build + npm pack smoke)
         run: pnpm release:preflight
 
-      - name: Determine dist-tag
+      - name: Check release policy and plan npm tags
         id: tag
+        env:
+          REQUESTED_TAG: ${{ inputs.dist_tag || 'auto' }}
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "dist_tag=${{ inputs.dist_tag }}" >> "$GITHUB_OUTPUT"
-          elif echo "${GITHUB_REF_NAME}" | grep -q '-'; then
-            echo "dist_tag=beta" >> "$GITHUB_OUTPUT"
-          else
-            echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          node --test scripts/release-tags.test.mjs
+          plan="$(npm view nan-studio versions dist-tags --json --registry=https://registry.npmjs.org/ | node scripts/release-tags.mjs)"
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+          echo "npm target: $plan" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish nan-studio to npm (OIDC Trusted Publishing)
         working-directory: dist-release
-        run: npm publish --provenance --access public --registry=https://registry.npmjs.org --tag "${{ steps.tag.outputs.dist_tag }}"
+        env:
+          DIST_TAG: ${{ fromJSON(steps.tag.outputs.plan).primary }}
+        run: npm publish --provenance --access public --registry=https://registry.npmjs.org/ --tag "$DIST_TAG"
+
+      - name: Point preview to the same package before the first stable release
+        if: fromJSON(steps.tag.outputs.plan).mirror
+        working-directory: dist-release
+        env:
+          VERSION: ${{ fromJSON(steps.tag.outputs.plan).version }}
+        run: |
+          npm dist-tag add "nan-studio@$VERSION" preview --registry=https://registry.npmjs.org/ || {
+            echo "::error::Package already published. Check Allow npm dist-tag and repair the preview tag only. Do not republish."
+            exit 1
+          }
+
+      - name: Verify both npm tags
+        shell: bash
+        env:
+          RELEASE_PLAN: ${{ steps.tag.outputs.plan }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6; do
+            if npm view nan-studio dist-tags --json --prefer-online --registry=https://registry.npmjs.org/ | node scripts/release-tags.mjs verify; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
