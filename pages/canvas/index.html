@@ -138,6 +138,8 @@ input{accent-color:var(--accent);width:min(44vw,510px)}
 output{white-space:nowrap;font:13px monospace}
 nav:hover,.paused nav,.moving nav,nav:focus-visible{opacity:1}
 .moving main,.paused main{cursor:default}
+nav:focus-within{opacity:1}
+@media(max-width:560px){nav{gap:2px;padding:2px 5px}input{width:34vw}output{font-size:10px}}
 </style>
 <main class="plan-rf-root">
 <div id="paper"></div>
@@ -397,7 +399,12 @@ function set(el,v){if(el.textContent!==v)el.textContent=v}
 function show(el,v){el.style.opacity=v;el.style.visibility=v?'visible':'hidden'}
 const note=$('#note'),mouse=$('#mouse'),bar=$('input')
 const beats=[[0,0],[4,7.6],[7,11.35],[11,17.45],[14,22.5],[18,28.5],[21,33.5],[25,40.9],[29,47.5],[33,57],[38,62],[45,69]]
-function draw(elapsed){
+const clip=new URLSearchParams(location.search).get('clip')
+const [offset,length]=clip==='canvas'?[0,18]:clip==='agents'?[14,19]:[0,43.33]
+bar.max=length
+const stamp=s=>'00:'+String(Math.floor(s)).padStart(2,'0')
+function draw(position){
+ const elapsed=offset+position
  // Only the five-second overview plays at 1.5x.
  const seconds=elapsed<=33?elapsed:elapsed<36.33?33+(elapsed-33)*5/3.33:elapsed+1.67
  const index=beats.findIndex(([s])=>s>seconds)
@@ -498,7 +505,7 @@ function draw(elapsed){
  $('#pulse').setAttribute('cx',l+(r-l)*light);$('#pulse').setAttribute('cy',u+(w-u)*light)
  show($('#pulse'),between(seconds,40.43,41.97,.22))
  show($('#brand'),ease((seconds-41.85)/.8));show($('#slogan'),ease((seconds-42.18)/.82))
- bar.value=elapsed;set($('output'),'00:'+String(Math.floor(elapsed)).padStart(2,'0')+' / 00:43')
+ bar.value=position;set($('output'),stamp(position)+' / '+stamp(length))
 }
 const btn=document.querySelectorAll('button')
 let time=0,last=performance.now(),playing=true,timer
@@ -507,18 +514,25 @@ function play(p){
  set(btn[0],p?'Ⅱ':'▶');btn[0].setAttribute('aria-label',p?'暂停':'播放')
 }
 btn[0].onclick=$('main').onclick=()=>play(!playing)
-btn[1].onclick=()=>{draw(time=0);play(true)}
+function playFrom(seconds){
+ last=performance.now()
+ draw(time=Math.min(length,Math.max(0,Number(seconds)||0)))
+ play(true)
+}
+btn[1].onclick=()=>playFrom(0)
 btn[2].onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()
 bar.oninput=()=>draw(time=Number(bar.value))
 onkeydown=e=>{if(e.code==='Space'&&e.target.tagName!=='BUTTON'){e.preventDefault();play(!playing)}}
 onpointermove=()=>{document.body.classList.add('moving');clearTimeout(timer);timer=setTimeout(()=>document.body.classList.remove('moving'),1500)}
 onresize=()=>{$('main').style.transform='translate(-50%,-50%) scale('+Math.min(innerWidth/1440,innerHeight/810)+')'}
 function frame(now){
- if(playing&&!document.hidden)draw(time=(time+Math.max(0,now-last)/1000)%43.33)
+ if(playing&&!document.hidden)draw(time=(time+Math.max(0,now-last)/1000)%length)
  last=now;requestAnimationFrame(frame)
 }
 document.onvisibilitychange=()=>last=performance.now()
-onresize();draw(0);requestAnimationFrame(frame)
+onresize();draw(matchMedia('(prefers-reduced-motion: reduce)').matches?2:0)
+if(matchMedia('(prefers-reduced-motion: reduce)').matches){time=2;play(false)}
+requestAnimationFrame(frame)
 </script>
 </html>
 
