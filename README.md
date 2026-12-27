@@ -38,7 +38,7 @@
 
 ## 快速开始
 
-任选一种方式安装并启动。Windows 和 macOS / Linux 安装脚本会按需安装 Node.js。
+首个稳定版发布前，以下方式默认安装**公开预览版**。Windows 和 macOS / Linux 安装脚本会按需安装 Node.js。
 
 ### Windows
 

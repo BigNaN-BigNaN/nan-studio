@@ -4,7 +4,7 @@
   "name": "发布 · 版本发布（需确认）",
   "profile": "lite",
   "executionMode": "target_direct",
-  "description": "检查主分支、版本、工程门禁与打包结果。人工确认后才提交、打标并推送。",
+  "description": "核对主干、版本、npm 默认与预览标签、工程门禁和打包结果。人工确认后才提交、打标并推送。",
   "nodes": [
     {
       "id": "start",
@@ -31,7 +31,7 @@
         "kind": "agent",
         "agentRef": "release-preparer",
         "prompt": {
-          "template": "发版目标：{{work.goal}}\n\n请审计本次变更、按目标更新根目录 package.json 的 version，并输出中文 Release Notes 与风险检查结论。\n驳回反馈（若有）：{{feedback}}"
+          "template": "发版目标：{{work.goal}}\n\n请按发布手册审计验收范围和目标版本，先核对是否已有稳定版、npm 上 latest 与 preview 的当前值和预期值，再推演本流程推送 Git 标签后的实际结果。若渠道冲突或缺少依据，说明阻塞原因并建议驳回。核对通过后按目标准备根目录 package.json 的版本，输出中文审批摘要、变更说明和发布后核验清单。\n驳回反馈（若有）：{{feedback}}"
         }
       }
     },

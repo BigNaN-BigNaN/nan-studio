@@ -38,7 +38,7 @@ The decisions you've already made keep the work moving.
 
 ## Quick start
 
-Choose one installation method. The Windows and macOS/Linux scripts install Node.js if needed and start NaN Studio.
+Until the first stable release, all three methods install the **public preview** by default. The Windows and macOS/Linux scripts install Node.js if needed and start NaN Studio.
 
 ### Windows
 
