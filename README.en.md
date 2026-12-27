@@ -22,10 +22,6 @@
   <a href="./README.md">简体中文</a>
 </p>
 
-## Why NaN Studio?
-
-NaN Studio is a local workspace for collaborating with AI agents. Work out the requirements with a product agent while a design agent explores five options. Pick your favorite and pass it to a coding agent along with the requirements. A reviewer can then check the result against the design you chose.
-
 **AI can take on more work every day. Your attention is still limited.**
 
 You can run several agents at once, but keeping up with every conversation, task, and result takes time. The more you delegate, the more time you can lose switching windows, repeating requirements, and waiting to give the next instruction.
