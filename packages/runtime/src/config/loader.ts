@@ -653,6 +653,9 @@ function parseSettingsFile(
           : undefined;
       themeSettings = {
         mode,
+        ...(typeof rawTheme['simplifyCanvasOnZoomOut'] === 'boolean'
+          ? { simplifyCanvasOnZoomOut: rawTheme['simplifyCanvasOnZoomOut'] }
+          : {}),
         ...(activeId !== undefined ? { activeId } : {}),
         ...(lightId !== undefined ? { lightId } : {}),
         ...(darkId !== undefined ? { darkId } : {}),

@@ -52,7 +52,9 @@ export interface ContextMenuState {
 
 type ActionHandlerMap = Partial<Record<ActionId, () => void | Promise<void>>>;
 
+type CanvasSearch = () => { id: string; title: string; kind: string; locate: () => void }[];
 export interface InteractionContextValue {
+  readonly canvasSearchRef: MutableRefObject<CanvasSearch | null>;
   readonly prefs: KeymapPrefs;
   readonly isMac: boolean;
   readonly palette: PaletteState;
@@ -205,6 +207,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
   const toastTimerRef = useRef<number | null>(null);
 
   const actionHandlersRef = useRef(new Map<ActionId, () => void | Promise<void>>());
+  const canvasSearchRef = useRef<CanvasSearch | null>(null);
   const contextProvidersRef = useRef(new Map<string, ContextMenuProviderFn>());
   const quoteHandlerRef = useRef<((text: string) => void) | null>(null);
 
@@ -771,6 +774,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
             '[role="dialog"], .modal-backdrop, .model-select-popover, .more-menu-popover',
           ),
         );
+        if (document.activeElement?.hasAttribute('data-handles-escape')) return;
         if (!hasOpenModalOrPopover && isInputFocused(document.activeElement)) {
           ev.preventDefault();
           (document.activeElement as HTMLElement).blur();
@@ -895,6 +899,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
         showToast,
         copyToClipboard,
         registerActionHandler,
+        canvasSearchRef,
         registerContextMenuProvider,
         registerQuoteHandler,
       }}

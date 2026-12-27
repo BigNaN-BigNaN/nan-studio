@@ -33,7 +33,7 @@ interface PaletteEntry {
   readonly subtitle?: string;
   readonly shortcut?: string;
   readonly searchText: string;
-  readonly category: Exclude<PaletteTab, 'all'>;
+  readonly category: Exclude<PaletteTab, 'all'> | 'canvas';
   readonly onExecute: () => void | Promise<void>;
 }
 
@@ -46,7 +46,8 @@ const TAB_DEFS: readonly { readonly id: PaletteTab; readonly label: string }[] =
 ];
 
 export function CommandPalette() {
-  const { palette, closePalette, prefs, isMac, executeAction, copyToClipboard } = useInteraction();
+  const { canvasSearchRef, palette, closePalette, prefs, isMac, executeAction, copyToClipboard } =
+    useInteraction();
   const {
     config,
     runs,
@@ -93,6 +94,17 @@ export function CommandPalette() {
     const entries: PaletteEntry[] = [];
 
     const entityEntries: PaletteEntry[] = [];
+    if (palette.open && view === 'work' && searchNeedle) {
+      for (const item of canvasSearchRef.current?.() ?? [])
+        entityEntries.push({
+          id: 'canvas:' + item.id,
+          title: item.title,
+          kindLabel: item.kind,
+          category: 'canvas',
+          searchText: (item.title + ' ' + item.id).toLowerCase(),
+          onExecute: item.locate,
+        });
+    }
     const chatRuns = [...runs].filter(isStandaloneChatRun).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     for (const r of chatRuns) {
       entityEntries.push({
@@ -204,6 +216,9 @@ export function CommandPalette() {
 
     return entries;
   }, [
+    canvasSearchRef,
+    palette.open,
+    searchNeedle,
     activeTask,
     activeWorkspaceId,
     plans,

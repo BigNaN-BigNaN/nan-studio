@@ -74,6 +74,7 @@ export interface ThemeConfig {
 }
 
 export interface ThemeSettings {
+  readonly simplifyCanvasOnZoomOut?: boolean;
   readonly mode: ThemeMode;
   readonly activeId?: string;
   readonly lightId?: string;

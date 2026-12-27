@@ -4,8 +4,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useStudio } from '../../studio/StudioContext.js';
 import { MarkdownView, parseMarkdownChecklist } from '../conversation/MarkdownView.js';
 import { IconDocument, IconGitBranch } from '../Icons.js';
+import { CanvasTitle, type CanvasTitleEditor } from './CanvasTitle.js';
 import { CardBodyToggle } from './CardBodyToggle.js';
-import { CardResizeGrip, type ResizeCard } from './CardResizeGrip.js';
+import { CardResizeGrip, type ResizeCard, sharedCardWidth } from './CardResizeGrip.js';
 import {
   formatMaterialDisplayTitle,
   formatMaterialSnapshotSummary,
@@ -24,9 +25,8 @@ export interface MaterialRfNodeData extends Record<string, unknown> {
   readonly region?: import('./canvasQueries.js').Region | undefined;
   readonly isChecked: boolean;
   readonly isMultiSelectActive: boolean;
-  readonly isDimmed?: boolean;
   readonly onChecklistChange?: (id: string, edit: Extract<MaterialBodyEdit, { kind: 'check' }>) => void;
-  readonly onUpdateMaterialTitle: (materialId: string, title: string) => void;
+  readonly titleEditor: CanvasTitleEditor;
 }
 
 function formatMaterialSourceMeta(material: CanvasMaterialNode): string {
@@ -54,7 +54,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
         className={`bb-material is-card-collapsed bb-material-${m.kind}`}
         data-cm-type="bb-material"
         data-cm-id={m.id}
-        style={data.display.compactSize ?? { width: Math.min(288, m.width) }}
+        style={{ width: sharedCardWidth(data.display) ?? m.width, height: data.display.compactSize?.height }}
         data-material-id={m.id}
         data-testid={`canvas-material-${m.id}`}
       >
@@ -66,9 +66,7 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
             onToggle={() => data.onDisplay(m.id, { collapsed: !data.display.collapsed })}
           />
           <span className="bb-material-kind-badge">{getMaterialKindLabel(m.kind)}</span>
-          <span className="plan-work-collapsed-title" title={m.title}>
-            {m.title}
-          </span>
+          <CanvasTitle id={m.id} title={m.title} material collapsed editor={data.titleEditor} />
         </header>
         <CardResizeGrip onSize={data.onSize} minHeight={46} />
         {!data.display.collapsed &&
@@ -86,7 +84,13 @@ export function PlanMaterialRfNode({ data, selected }: NodeProps<Node<MaterialRf
           ) : (
             <span className="canvas-region">正在加载…</span>
           ))}
-        <Handle type="source" position={Position.Right} id="ref-out" isConnectable={false} />
+        <Handle
+          type="source"
+          position={Position.Right}
+          id="ref-out"
+          className="bb-material-ref-handle"
+          isConnectable={false}
+        />
       </div>
     );
   return <LoadedMaterial data={{ ...data, material: m }} selected={selected} />;
@@ -98,12 +102,9 @@ function LoadedMaterial({
   data: MaterialRfNodeData & { material: CanvasMaterialNode };
   selected: boolean;
 }) {
-  const { material, isChecked, isMultiSelectActive, isDimmed = false, onUpdateMaterialTitle } = data;
+  const { material, isChecked, isMultiSelectActive } = data;
 
   const { client } = useStudio();
-  const [editingTitle, setEditingTitle] = useState(false);
-  const renameTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(renameTimer.current), []);
   const expandedLong = !!data.display.bodyExpanded;
   const collapsed = !!data.display.collapsed;
   const updateNodeInternals = useUpdateNodeInternals();
@@ -114,8 +115,6 @@ function LoadedMaterial({
     readonly text: string;
   } | null>(null);
   const [fullLoadError, setFullLoadError] = useState(false);
-  const composing = useRef(false);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   const snap = material.snapshot;
@@ -169,13 +168,6 @@ function LoadedMaterial({
   const sourceMeta = formatMaterialSourceMeta(material);
   const hashShort = material.source.snapshotHash.slice(0, 8);
 
-  useEffect(() => {
-    if (editingTitle) {
-      titleInputRef.current?.focus();
-      titleInputRef.current?.select();
-    }
-  }, [editingTitle]);
-
   const syncBodyMetrics = useCallback(() => {
     const el = bodyRef.current;
     if (!el) return;
@@ -204,17 +196,13 @@ function LoadedMaterial({
     return () => observer.disconnect();
   }, [syncBodyMetrics, collapsed, updateNodeInternals, material.id]);
 
-  const commitTitle = () => {
-    composing.current = false;
-    const next = titleInputRef.current?.value.trim() ?? '';
-    if (next) {
-      onUpdateMaterialTitle(material.id, next);
-    }
-    setEditingTitle(false);
-  };
-
   const showClamp = isLongContent && !expandedLong && !data.display.expandedSize;
   const manual = collapsed ? data.display.compactSize : data.display.expandedSize;
+  const sizeStyle = {
+    width: sharedCardWidth(data.display) ?? material.width,
+    height: manual?.height,
+    '--canvas-anchor-y': (data.display.compactSize?.height ?? 46) / 2 - 1 + 'px',
+  };
   const expandedPreview = isMarkdownMaterial && (expandedLong || !!manual);
 
   useLayoutEffect(() => {
@@ -223,8 +211,8 @@ function LoadedMaterial({
 
   return (
     <div
-      className={`bb-material ${collapsed ? 'is-card-collapsed' : ''} bb-material-${material.source.kind} ${selected ? 'is-selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
-      style={manual ?? { width: collapsed ? Math.min(288, material.width) : material.width }}
+      className={`bb-material ${collapsed ? 'is-card-collapsed' : ''} bb-material-${material.source.kind} ${selected ? 'is-selected' : ''} ${isChecked ? 'is-multi-selected' : ''}`}
+      style={sizeStyle}
       data-sized={manual ? 'true' : undefined}
       data-cm-type="bb-material"
       data-cm-id={material.id}
@@ -265,9 +253,7 @@ function LoadedMaterial({
           </span>
         )}
         {collapsed ? (
-          <span className="plan-work-collapsed-title" title={displayTitle}>
-            {displayTitle}
-          </span>
+          <CanvasTitle id={material.id} title={displayTitle} material collapsed editor={data.titleEditor} />
         ) : (
           <span className="bb-material-hash mono" title={`固定版本快照 ${material.source.snapshotHash}`}>
             #{hashShort}
@@ -278,51 +264,7 @@ function LoadedMaterial({
       {!collapsed && (
         <div className={manual ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}>
           {' '}
-          <div className="bb-material-title-row">
-            {editingTitle ? (
-              <input
-                ref={titleInputRef}
-                type="text"
-                className="bb-material-title-input nodrag nopan nowheel"
-                aria-label="素材标题"
-                defaultValue={displayTitle}
-                onMouseDown={(ev) => ev.stopPropagation()}
-                onCompositionStart={() => {
-                  composing.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composing.current = false;
-                }}
-                onBlur={commitTitle}
-                onKeyDown={(ev) => {
-                  if (composing.current || ev.nativeEvent.isComposing || ev.keyCode === 229) return;
-                  if (ev.key === 'Enter') {
-                    ev.preventDefault();
-                    commitTitle();
-                  } else if (ev.key === 'Escape') {
-                    ev.preventDefault();
-                    setEditingTitle(false);
-                  }
-                }}
-              />
-            ) : (
-              <button
-                type="button"
-                className="bb-material-title-btn nodrag nopan"
-                title="点击重命名素材"
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  // Keep the title mounted for the second click that opens the material.
-                  window.clearTimeout(renameTimer.current);
-                  if (ev.detail === 0) setEditingTitle(true);
-                  else if (ev.detail === 1)
-                    renameTimer.current = window.setTimeout(() => setEditingTitle(true), 300);
-                }}
-              >
-                {displayTitle}
-              </button>
-            )}
-          </div>
+          <CanvasTitle id={material.id} title={displayTitle} material editor={data.titleEditor} />
           {sourceMeta && (
             <div className="bb-material-source-meta mono" title={sourceMeta}>
               {sourceMeta}

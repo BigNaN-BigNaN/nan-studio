@@ -2,6 +2,12 @@ import { useReactFlow } from '@xyflow/react';
 import { useRef } from 'react';
 
 export type CardSize = { width: number; height: number };
+export function sharedCardWidth(display?: {
+  readonly compactSize?: CardSize;
+  readonly expandedSize?: CardSize;
+}) {
+  return display?.compactSize?.width ?? display?.expandedSize?.width;
+}
 export type ResizeCard = (size: CardSize | undefined) => void;
 
 export function CardResizeGrip({

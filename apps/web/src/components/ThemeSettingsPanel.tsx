@@ -391,6 +391,27 @@ export function ThemeSettingsPanel({
         </div>
       </div>
 
+      <div className="card-subtle row canvas-appearance">
+        <div className="col" style={{ gap: 3 }}>
+          <strong>画布 · 缩小时精简节点信息</strong>
+          <span className="muted">缩放低于 60% 时，仅保留节点类型、标题、状态和附件入口。</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          className="canvas-density-switch"
+          aria-label="缩小时精简节点信息"
+          aria-checked={!!themeSettings.simplifyCanvasOnZoomOut}
+          disabled={saving}
+          onClick={() =>
+            void persistThemeSettings(
+              { ...themeSettings, simplifyCanvasOnZoomOut: !themeSettings.simplifyCanvasOnZoomOut },
+              '已更新画布显示设置',
+            )
+          }
+        />
+      </div>
+
       {/* System mode selector */}
       {mode === 'system' && (
         <div

@@ -871,6 +871,12 @@ it('[PLAN-B29] renders an unmodified active profile for a pending task and isola
 
 it('[PLAN-B30] 缩放分档仅改变信息密度，保留手动尺寸', () => {
   const size = { overrideWidth: 362, overrideHeight: 218 };
-  expect([0.59, 0.6, 1, 1.01].map(canvasDensity)).toEqual(['compact', 'normal', 'normal', 'detail']);
+  expect(canvasDensity(0.18)).toBe('normal');
+  expect([0.59, 0.6, 1, 1.01].map((zoom) => canvasDensity(zoom, true))).toEqual([
+    'compact',
+    'normal',
+    'normal',
+    'detail',
+  ]);
   expect(resolvePlanNodeRectSize({ kind: 'work' }, size)).toEqual({ width: 362, height: 218 });
 });

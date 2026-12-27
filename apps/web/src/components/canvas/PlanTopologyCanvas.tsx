@@ -66,9 +66,10 @@ import { CanvasAnnotationBackdrop, CanvasAnnotationControls } from './CanvasAnno
 import { CardStatus, NODE_KIND_LABELS, NodeKindIcon } from './CanvasCardIcons.js';
 import { CanvasGroupCard, type GroupData } from './CanvasGroupCard.js';
 import { CanvasNodeSecondLine } from './CanvasNodeSecondLine.js';
+import { CanvasTitle, type CanvasTitleEditor } from './CanvasTitle.js';
 import { cardAttachments } from './CardAttachments.js';
 import { CardBodyToggle } from './CardBodyToggle.js';
-import { CardResizeGrip, type CardSize, type ResizeCard } from './CardResizeGrip.js';
+import { CardResizeGrip, type CardSize, type ResizeCard, sharedCardWidth } from './CardResizeGrip.js';
 import {
   computeAnnotationWrapRect,
   createAnnotationRegion,
@@ -214,6 +215,7 @@ export interface PlanTopologyCanvasProps {
   readonly flows?: readonly FlowCatalogEntry[];
   readonly agents?: readonly AgentCatalogEntry[];
   readonly selectedNodeId: string | null;
+  readonly simplifyOnZoomOut?: boolean;
   readonly focusTarget?: { readonly rfNodeId: string; readonly seq: number } | null;
   readonly multiSelectedIds: readonly PlanNodeId[];
   readonly showArchived: boolean;
@@ -253,6 +255,8 @@ export interface PlanTopologyCanvasProps {
   readonly onDeleteSelectedPlanNodes?: (selectedNodes: readonly CanvasNode[]) => Promise<void> | void;
   readonly onSendSelectionToAssistant?: (briefMarkdown: string) => void;
   readonly canvasActionsRef?: MutableRefObject<{
+    readonly saveTitle: (id: string, title: string) => void;
+    readonly startRename: (id: string) => void;
     readonly layout: () => void;
     readonly placeNode: (id: string, position: { x: number; y: number }, revealPrompt?: boolean) => void;
     readonly fitView: () => void;
@@ -338,6 +342,7 @@ function isAuthored(node: CanvasNode): node is PlanNode {
 }
 interface PlanRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'planNode';
+  readonly titleEditor: CanvasTitleEditor;
   readonly relayUsage?: string;
   readonly showStep?: (id: PlanNodeId) => void;
   readonly frame?: CanvasRect;
@@ -365,7 +370,6 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly hasConflictUpstream?: boolean;
   readonly joinPresentation?: JoinCardPresentation;
   readonly isChatAnchored?: boolean;
-  readonly isDimmed?: boolean;
   readonly pendingGates?: readonly PendingGateEntry[];
   readonly onConfirmDraftNode?: (nodeId: PlanNodeId) => void | Promise<void>;
   readonly onOpenNodeChat?: (nodeId: PlanNodeId) => void;
@@ -385,9 +389,10 @@ function materialSize(
 ) {
   const display = state.materialOverrides?.[m.id];
   const manual = display?.collapsed ? display.compactSize : display?.expandedSize;
-  if (manual) return manual;
-  if (display?.collapsed) return { width: Math.min(288, m.width), height: 46 };
-  return { width: measured?.width ?? m.width, height: measured?.height ?? m.height };
+  return {
+    width: sharedCardWidth(display) ?? m.width,
+    height: manual?.height ?? (display?.collapsed ? 46 : (measured?.height ?? m.height)),
+  };
 }
 
 function StagePreview({
@@ -472,15 +477,14 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     isMultiSelectActive = false,
     compactStageFlow,
     customWidth,
-    customHeight,
-    display,
+    customHeight: requestedHeight,
+    display: requestedDisplay,
     onDisplay,
     onSize,
     branchSummary,
     rootSettlingHint,
     hasConflictUpstream = false,
     joinPresentation,
-    isDimmed = false,
     pendingGates = [],
     onConfirmDraftNode,
     onOpenNodeLocks,
@@ -492,6 +496,26 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
 
   const updateNodeInternals = useUpdateNodeInternals();
   const cardRef = useRef<HTMLDivElement | null>(null);
+  // Restore an expanded card in two layout passes, before paint. Its compact
+  // height depends on live metadata, badges and actions, not just its kind.
+  const [measureCompact, setMeasureCompact] = useState(
+    () =>
+      !!(requestedDisplay.bodyExpanded || requestedDisplay.stagesOpen || data.frame) &&
+      !requestedDisplay.compactSize,
+  );
+  const display = measureCompact
+    ? { ...requestedDisplay, bodyExpanded: false, stagesOpen: false, collapsed: true }
+    : requestedDisplay;
+  const customHeight = measureCompact ? undefined : requestedHeight;
+  const frame = measureCompact ? undefined : data.frame;
+  const expanded = !!(frame || display.bodyExpanded || display.stagesOpen);
+  const compactHeight = useRef(0);
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    if (!expanded) compactHeight.current = el.offsetHeight;
+    if (measureCompact) setMeasureCompact(false);
+  }, [expanded, measureCompact]);
   const lastMeasuredSizeRef = useRef<{ width: number; height: number } | null>(null);
   const [confirmDraftBusy, setConfirmDraftBusy] = useState(false);
   const region = data.region;
@@ -516,12 +540,22 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     return () => touchLayout.removeEventListener('change', center);
   }, [activeStage]);
 
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      updateNodeInternals(node.id);
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [node.id, updateNodeInternals]);
+  const compactBoxHeight = display.compactSize?.height;
+  const isFrame = !!frame;
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    const height = compactBoxHeight ?? compactHeight.current;
+    if (expanded && height) el.style.setProperty('--canvas-anchor-y', height / 2 - el.clientTop + 'px');
+    else el.style.removeProperty('--canvas-anchor-y');
+    if (isFrame)
+      el.style.setProperty(
+        '--canvas-anchor-right',
+        'calc(100% - ' + ((customWidth ?? 260) - 2 * el.clientLeft) + 'px)',
+      );
+    else el.style.removeProperty('--canvas-anchor-right');
+    updateNodeInternals(node.id);
+  }, [node.id, updateNodeInternals, expanded, compactBoxHeight, customWidth, isFrame]);
 
   useEffect(() => {
     const el = cardRef.current;
@@ -531,6 +565,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       const entry = entries[0];
       const nextW = Math.round(entry?.contentRect.width ?? el.offsetWidth);
       const nextH = Math.round(entry?.contentRect.height ?? el.offsetHeight);
+      if (!expanded) compactHeight.current = el.offsetHeight;
       const prev = lastMeasuredSizeRef.current;
       if (prev && prev.width === nextW && prev.height === nextH) return;
       lastMeasuredSizeRef.current = { width: nextW, height: nextH };
@@ -545,7 +580,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       ro.disconnect();
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [node.id, updateNodeInternals]);
+  }, [node.id, updateNodeInternals, expanded]);
 
   const effectiveMergeStatus = resolveEffectiveMergeStatus(node, branchSummary);
   const effectiveConflictFiles =
@@ -612,12 +647,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   const { clip, tray } = cardAttachments(
     node,
     data.onOpenFiles,
-    !!(display.bodyExpanded || data.frame || display.stagesOpen),
+    data.relayProgress ? !!frame : !!(display.bodyExpanded || display.stagesOpen),
   );
-  const grip = (
-    <CardResizeGrip onSize={onSize} minHeight={data.frame ? 142 : display.bodyExpanded ? 96 : 44} />
-  );
-  const sizeStyle = { width: customWidth, height: customHeight };
+  const grip = <CardResizeGrip onSize={onSize} minHeight={frame ? 142 : display.bodyExpanded ? 96 : 44} />;
+  const sizeStyle = {
+    width: frame?.width ?? customWidth,
+    height: frame?.height ?? customHeight,
+  };
   const workProgress = node.kind === 'work' ? node.stepProgress : undefined;
   const bodyToggle = (
     <CardBodyToggle
@@ -635,11 +671,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         ? node.deliverySummary?.trim()
         : undefined;
     const summary =
-      (delivered
-        ? display.bodyExpanded && !data.frame
-          ? delivered
-          : delivered.split('\n').at(-1)
-        : undefined) ||
+      (delivered ? (display.bodyExpanded && !frame ? delivered : delivered.split('\n').at(-1)) : undefined) ||
       (node.relay && !display.bodyExpanded
         ? node.status === 'pending'
           ? '待触发 · ' + node.relay.settings.prompt
@@ -681,15 +713,15 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
     return (
       <div
         ref={cardRef}
-        className={`canvas-node-card plan-rf-node plan-planner-square ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
+        className={`canvas-node-card plan-rf-node plan-planner-square ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''}`}
         data-cm-type="plan-node"
         data-cm-node-id={node.id}
         data-plan-node-id={node.id}
         data-impact={impact}
         data-testid={`plan-node-${node.id}`}
-        style={data.frame ? { width: data.frame.width, height: data.frame.height } : sizeStyle}
-        data-sized={customHeight && !data.frame ? 'true' : undefined}
-        data-relay-frame={data.frame ? 'open' : undefined}
+        style={sizeStyle}
+        data-sized={customHeight && !frame ? 'true' : undefined}
+        data-relay-frame={frame ? 'open' : undefined}
         data-relay-result={delivered ? 'true' : undefined}
         data-kind="planner"
         data-status={node.status}
@@ -700,9 +732,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         <PlanInputHandle node={node} />
         <div className="plan-planner-square-inner">
           <NodeKindIcon kind={node.kind} />
-          <span className="plan-rf-node-title" title={node.title}>
-            {node.title}
-          </span>
+          <CanvasTitle id={node.id} title={node.title} editor={data.titleEditor} />
           {clip}
           <CardStatus cancelled={node.status === 'cancelled'} tone={statusTone} label={plannerStatusText} />
         </div>
@@ -711,14 +741,14 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             <CardBodyToggle
               expanded={display.collapsed === false}
               label={(display.collapsed === false ? '收起' : '展开') + ' · ' + progress}
-              onToggle={() => onDisplay(node.id, { collapsed: display.collapsed === false })}
+              onToggle={() =>
+                onDisplay(node.id, { collapsed: display.collapsed === false, bodyExpanded: false })
+              }
             />
           </>
         )}
         <div
-          className={
-            customHeight && !data.frame ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'
-          }
+          className={customHeight && !frame ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}
         >
           {tray}
           {progress && <small className="muted">{progress}</small>}
@@ -771,7 +801,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             </>
           ) : null}
           <div className="plan-planner-goal" data-expanded={!!display.bodyExpanded} title={summary}>
-            {display.bodyExpanded && !data.frame ? (
+            {display.bodyExpanded && !frame ? (
               <MarkdownView className="bb-material-md" text={summary} />
             ) : (
               summary
@@ -786,7 +816,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             </>
           )}
         </div>
-        {!progress && !data.frame && bodyToggle}
+        {!progress && !frame && bodyToggle}
         {grip}
         {shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
           <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
@@ -831,7 +861,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   return (
     <div
       ref={cardRef}
-      className={`canvas-node-card plan-rf-node ${isSystemNode ? 'plan-system-node' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${hasPendingGate ? 'has-pending-gate' : ''} ${isDimmed ? 'is-focus-dimmed' : ''}`}
+      className={`canvas-node-card plan-rf-node ${isSystemNode ? 'plan-system-node' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${hasPendingGate ? 'has-pending-gate' : ''}`}
       style={sizeStyle}
       data-sized={customHeight ? 'true' : undefined}
       data-cm-type="plan-node"
@@ -867,9 +897,15 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             ) : (
               <NodeKindIcon kind={node.kind} />
             )}
-            <div className="plan-rf-node-title" title={node.title}>
-              {branch && !customBranchTitle ? NODE_KIND_LABELS[node.kind] : node.title}
-            </div>
+            <CanvasTitle
+              id={node.id}
+              title={
+                branch && !display.displayTitle && !customBranchTitle
+                  ? NODE_KIND_LABELS[node.kind]
+                  : node.title
+              }
+              editor={data.titleEditor}
+            />
             {nodeLockWait(node) && <ResourceLockWaitBadge node={node} onOpen={onOpenNodeLocks} />}
             {node.kind === 'lock_acquire' && !nodeLockWait(node) && (
               <span
@@ -1326,11 +1362,11 @@ function getPlanFitViewOptions(duration?: number) {
   };
 }
 
-function PlanZoomBar() {
+function PlanZoomBar({ simplify }: { simplify: boolean }) {
   const { zoom } = useViewport();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   return (
-    <div className="plan-zoom-bar" data-density={canvasDensity(zoom)} data-testid="canvas-zoom-bar">
+    <div className="plan-zoom-bar" data-density={canvasDensity(zoom, simplify)} data-testid="canvas-zoom-bar">
       <button
         type="button"
         className="plan-zoom-btn"
@@ -1460,6 +1496,7 @@ export function PlanTopologyCanvas({
   onDeleteSelectedPlanNodes,
   onSendSelectionToAssistant,
   canvasActionsRef,
+  simplifyOnZoomOut = false,
   onConnectWire,
 }: PlanTopologyCanvasProps) {
   const rfRef = useRef<ReactFlowInstance<Node<AnyPlanCanvasNodeData>, Edge<PlanRfEdgeData>> | null>(null);
@@ -1545,6 +1582,7 @@ export function PlanTopologyCanvas({
   const [bbTool, setBbTool] = useState<BlackboardTool>('select');
   const [spacePanning, setSpacePanning] = useState(false);
   const [penColor, setPenColor] = useState<string>('#f85149');
+  const [editingTitle, setEditingTitle] = useState<string | null>(null);
   const [selectedSidecarIds, setSelectedSidecarIds] = useState<readonly string[]>([]);
   const [draftAnnotations, setDraftAnnotations] = useState<Readonly<Record<string, CanvasAnnotationRegion>>>(
     {},
@@ -1658,6 +1696,7 @@ export function PlanTopologyCanvas({
     setSelectedSidecarIds([]);
     setDraftAnnotations({});
     setEditingAnnotationId(null);
+    setEditingTitle(null);
     setPendingMultiDelete(false);
     if (!planId || !sidecarClient) return undefined;
     let cancelled = false;
@@ -1949,7 +1988,7 @@ export function PlanTopologyCanvas({
         const ov = sidecarRef.current.workOverrides[node.id];
         const manual = ov?.bodyExpanded || ov?.stagesOpen ? ov.expandedSize : ov?.compactSize;
         const size = resolvePlanNodeRectSize(node, {
-          overrideWidth: manual?.width ?? ov?.width,
+          overrideWidth: sharedCardWidth(ov) ?? ov?.width,
           overrideHeight: manual?.height ?? ov?.height,
           measuredWidth: undefined,
           measuredHeight: undefined,
@@ -2301,12 +2340,21 @@ export function PlanTopologyCanvas({
       id: string,
       expanded: boolean,
       size?: CardSize,
+      independentFrame = false,
     ) => {
       updateSidecar((prev) => {
         const next: { -readonly [P in keyof CanvasWorkBoxOverride]: CanvasWorkBoxOverride[P] } = {
           ...prev[map]?.[id],
         };
         const key = expanded ? 'expandedSize' : 'compactSize';
+        // Keep each height, including automatic height, independent. Frames
+        // around child canvases have their own bounds outside the title card.
+        const other = expanded ? 'compactSize' : 'expandedSize';
+        if (map !== 'groupOverrides' && !independentFrame && next[other]) {
+          const defaultWidth =
+            map === 'materialOverrides' ? prev.materials.find((m) => m.id === id)?.width : 260;
+          next[other] = { ...next[other], width: size?.width ?? defaultWidth ?? 260 };
+        }
         if (size) next[key] = size;
         else delete next[key];
         delete next.width;
@@ -2316,11 +2364,21 @@ export function PlanTopologyCanvas({
     },
     [updateSidecar],
   );
-  const handleUpdateMaterialTitle = useCallback(
-    (materialId: string, title: string) => {
-      updateSidecar((prev) => updateMaterialTitleInSidecar(prev, materialId, title), true);
-    },
-    [updateSidecar],
+  const titleEditor = useMemo<CanvasTitleEditor>(
+    () => ({
+      active: editingTitle,
+      start: setEditingTitle,
+      save: (id, displayTitle) =>
+        updateSidecar((prev) => {
+          if (prev.materials.some((m) => m.id === id))
+            return updateMaterialTitleInSidecar(prev, id, displayTitle);
+          return {
+            ...prev,
+            workOverrides: { ...prev.workOverrides, [id]: { ...prev.workOverrides[id], displayTitle } },
+          };
+        }, true),
+    }),
+    [editingTitle, updateSidecar],
   );
 
   const childMeasurements = rfNodes
@@ -2380,18 +2438,6 @@ export function PlanTopologyCanvas({
       const terminalNodeId = terminalJoin?.id ?? (leafNodes.length === 1 ? leafNodes[0]?.id : undefined);
       const isPlanTerminalDone = Boolean(terminalNodeId && (planStatus === 'done' || allChildWorksCompleted));
 
-      // Compute Focus Dimming neighborhood
-      const focusConnectedIds = new Set<string>();
-      if (hoveredNodeId) {
-        focusConnectedIds.add(hoveredNodeId);
-        for (const re of renderEdges) {
-          const from = collapsedByNode.get(re.from) ?? re.from;
-          const to = collapsedByNode.get(re.to) ?? re.to;
-          if (from === hoveredNodeId) focusConnectedIds.add(to);
-          if (to === hoveredNodeId) focusConnectedIds.add(from);
-        }
-      }
-
       const materialNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const planNodesOut: Array<Node<AnyPlanCanvasNodeData>> = [];
       const visibleRectsById = new Map<string, CanvasRect>();
@@ -2419,8 +2465,7 @@ export function PlanTopologyCanvas({
               ),
             isChecked: selectedSidecarIds.includes(material.id),
             isMultiSelectActive,
-            isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(material.id)),
-            onUpdateMaterialTitle: handleUpdateMaterialTitle,
+            titleEditor,
             onChecklistChange: (id, edit) => {
               void editMaterial(id, { edit }).catch((error: Error) =>
                 reportSaveError.current?.(error.message),
@@ -2444,10 +2489,9 @@ export function PlanTopologyCanvas({
           ? workOv?.collapsed === false
           : !!(workOv?.bodyExpanded || workOv?.stagesOpen);
         const manual = expanded ? workOv?.expandedSize : workOv?.compactSize;
-        const width =
-          manual?.width ??
-          workOv?.width ??
-          (expanded && !relay.totals.has(node.id) ? workOv?.compactSize?.width : undefined);
+        const width = relay.totals.has(node.id)
+          ? (workOv?.compactSize?.width ?? workOv?.width)
+          : (sharedCardWidth(workOv) ?? workOv?.width);
         const height = manual?.height ?? workOv?.height;
         const measuredNode = measuredById.get(node.id);
         const resolvedSize = resolvePlanNodeRectSize(node, {
@@ -2591,6 +2635,7 @@ export function PlanTopologyCanvas({
           zIndex: expandedLayerId === node.id ? 7 : 4,
           data: {
             kindTag: 'planNode',
+            titleEditor,
             ...(relay.totals.has(node.id)
               ? {
                   relaySteps: (relay.descendants.get(node.id) ?? []).filter((n) => n.relayOwner === node.id),
@@ -2618,7 +2663,7 @@ export function PlanTopologyCanvas({
             onDisplay: patchDisplay,
             onOpenFiles,
             onSize: (size: CardSize | undefined) =>
-              handleResizeCard('workOverrides', node.id, expanded, size),
+              handleResizeCard('workOverrides', node.id, expanded, size, relay.totals.has(node.id)),
             hasMountedLease: Boolean(
               branchSummary || (node.kind === 'work' && node.workId && mountedWorkIds?.has(node.workId)),
             ),
@@ -2628,7 +2673,6 @@ export function PlanTopologyCanvas({
             hasConflictUpstream,
             ...(joinPresentation ? { joinPresentation } : {}),
             isChatAnchored: anchoredChatNodeId === node.id,
-            isDimmed: Boolean(hoveredNodeId && !focusConnectedIds.has(node.id)),
             pendingGates: pendingGatesByPlanNodeId.get(node.id) ?? [],
             ...(onOpenNodeLocks ? { onOpenNodeLocks } : {}),
             ...(canConfirmDraftNode ? { onConfirmDraftNode: stableConfirmDraftNode } : {}),
@@ -2651,7 +2695,9 @@ export function PlanTopologyCanvas({
         const level = frameLayout.depth.get(item.id) ?? 0;
         if (frameLayout.frames.has(item.id)) {
           item.data = { ...item.data, frame: box };
+          // Keep the frame behind its links and children even when React Flow raises selected nodes.
           item.zIndex = 1 + level;
+          item.style = { zIndex: item.zIndex };
           item.draggable = false;
         }
         if (level) {
@@ -2742,6 +2788,10 @@ export function PlanTopologyCanvas({
         const mappedTarget = re.to;
         const isSourceRef = re.kind === 'source_ref';
         if (!isSourceRef && frameLayout.owners.get(mappedTarget) === mappedSource) continue;
+        const depth = Math.max(
+          frameLayout.depth.get(mappedSource) ?? 0,
+          frameLayout.depth.get(mappedTarget) ?? 0,
+        );
         const isRerouted = frameLayout.frames.size > 0;
         const isWaitEdge = re.kind === 'wait' || re.kind === 'wait_blocks';
         const isSelected =
@@ -2777,12 +2827,6 @@ export function PlanTopologyCanvas({
               dashed: re.dashed,
             });
         const isFlowing = linePattern === 'flowing_dashed';
-        const isDimmed = Boolean(
-          !isSourceRef &&
-            hoveredNodeId &&
-            (collapsedByNode.get(mappedSource) ?? mappedSource) !== hoveredNodeId &&
-            (collapsedByNode.get(mappedTarget) ?? mappedTarget) !== hoveredNodeId,
-        );
         const stroke = isSourceRef
           ? 'var(--accent-info, #38bdf8)'
           : isSelected
@@ -2818,7 +2862,7 @@ export function PlanTopologyCanvas({
           target: mappedTarget,
           targetHandle: 'in',
           type: 'orthogonal',
-          zIndex: frameLayout.depth.get(mappedSource) ?? 0,
+          zIndex: depth ? depth + 1 : 0,
           animated: projection ? isFlowing : isSourceRef ? false : flowState.animated,
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -2845,16 +2889,33 @@ export function PlanTopologyCanvas({
               : {}),
             renderEdge: re,
             obstacles,
-            isDimmed,
             isFlowing,
           },
         });
       }
 
-      return {
-        nextNodes: [...groupNodes, ...planNodesOut, ...materialNodesOut],
-        nextEdges: projectEdges(nextEdges, collapsedByNode),
-      };
+      const nextNodes = [...groupNodes, ...planNodesOut, ...materialNodesOut];
+      const visibleEdges = projectEdges(nextEdges, collapsedByNode);
+      // Follow only the lines drawn on this canvas. An open frame is background, not a focus target.
+      if (hoveredNodeId) {
+        const isContainer = (n: Node<AnyPlanCanvasNodeData>) =>
+          frameLayout.frames.has(n.id) || (n.data.kindTag === 'group' && !n.data.collapsed);
+        const hovered = nextNodes.find((n) => n.id === hoveredNodeId);
+        if (hovered && !isContainer(hovered)) {
+          const connected = new Set([hoveredNodeId]);
+          for (const edge of visibleEdges) {
+            if (edge.source === hoveredNodeId) connected.add(edge.target);
+            else if (edge.target === hoveredNodeId) connected.add(edge.source);
+            else if (edge.data?.renderEdge?.kind !== 'source_ref')
+              edge.data = { ...edge.data, isDimmed: true };
+          }
+          for (const item of nextNodes) {
+            if (connected.has(item.id)) item.className = 'is-focus-connected';
+            else if (!isContainer(item)) item.className = 'is-focus-dimmed';
+          }
+        }
+      }
+      return { nextNodes, nextEdges: visibleEdges };
     },
     [
       expansion,
@@ -2892,7 +2953,7 @@ export function PlanTopologyCanvas({
       patchMaterial,
       handleResizeCard,
       onOpenFiles,
-      handleUpdateMaterialTitle,
+      titleEditor,
       editMaterial,
       mountedWorkIds,
       branchByWorkId,
@@ -3078,6 +3139,8 @@ export function PlanTopologyCanvas({
   useEffect(() => {
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
+      startRename: setEditingTitle,
+      saveTitle: titleEditor.save,
       placeNode: (id, position, revealPrompt) => {
         // The viewport or measured cards may have changed since quick-create opened.
         const obstacles = projectionRects();
@@ -3321,6 +3384,7 @@ export function PlanTopologyCanvas({
     };
   }, [
     canvasActionsRef,
+    titleEditor,
     projectionRects,
     manualPositions,
     patchDisplay,
@@ -3441,6 +3505,19 @@ export function PlanTopologyCanvas({
     if (!focusTarget || focusTarget.seq <= lastFocusedSeqRef.current) return undefined;
     if (layouting || topologyKey !== lastTopoKeyRef.current) return undefined;
     if (!measurementKey) return;
+    if (relay.hidden.has(focusTarget.rfNodeId)) {
+      const ancestors = [...relay.descendants].filter(([, members]) =>
+        members.some((n) => n.id === focusTarget.rfNodeId),
+      );
+      if (ancestors.length)
+        updateSidecar((prev) => {
+          const workOverrides = { ...prev.workOverrides };
+          for (const [owner] of ancestors)
+            workOverrides[owner] = { ...workOverrides[owner], collapsed: false };
+          return { ...prev, workOverrides };
+        });
+      return;
+    }
     const targetNode = rfNodesRef.current.find(
       (n) => n.id === (collapsedByNode.get(focusTarget.rfNodeId) ?? focusTarget.rfNodeId),
     );
@@ -3461,7 +3538,7 @@ export function PlanTopologyCanvas({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusTarget, measurementKey, layouting, topologyKey, collapsedByNode]);
+  }, [focusTarget, measurementKey, layouting, topologyKey, collapsedByNode, relay, updateSidecar]);
 
   const handleNodesChange: OnNodesChange<Node<AnyPlanCanvasNodeData>> = useCallback(
     (changes) => {
@@ -3776,10 +3853,10 @@ export function PlanTopologyCanvas({
 
   // Tab hotkey on selected canvas node -> open quick-create menu directly to its right
   useEffect(() => {
-    if (!onRequestTabCreate || !selectedNodeId) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (document.querySelector('dialog.material-dialog[open], .modal-backdrop')) return;
-      if (ev.key !== 'Tab' || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if ((ev.key !== 'Tab' && ev.key !== 'F2') || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey)
+        return;
       const target = ev.target as HTMLElement | null;
       if (
         target &&
@@ -3791,6 +3868,19 @@ export function PlanTopologyCanvas({
       ) {
         return;
       }
+      if (document.querySelector('[role="dialog"][aria-modal="true"],dialog[open]')) return;
+      if (ev.key === 'F2') {
+        const ids = new Set([...multiSelectedIds, ...selectedSidecarIds]);
+        if (!ids.size && selectedNodeId) ids.add(selectedNodeId);
+        if (ids.size !== 1) return;
+        const [id] = ids;
+        if (!id || (!visibleNodes.some((n) => n.id === id) && !materialIdSet.has(id))) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        setEditingTitle(id);
+        return;
+      }
+      if (!onRequestTabCreate || !selectedNodeId) return;
       const nodeExists = visibleNodes.some((n) => n.id === selectedNodeId);
       if (!nodeExists) return;
       ev.preventDefault();
@@ -3803,7 +3893,15 @@ export function PlanTopologyCanvas({
     };
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [onRequestTabCreate, selectedNodeId, visibleNodes, canvasActionsRef]);
+  }, [
+    onRequestTabCreate,
+    selectedNodeId,
+    visibleNodes,
+    canvasActionsRef,
+    selectedSidecarIds,
+    multiSelectedIds,
+    materialIdSet,
+  ]);
 
   const waitingNodes = visibleNodes.filter(nodeLockWait);
   return (
@@ -4216,7 +4314,7 @@ export function PlanTopologyCanvas({
             draftAnnotations={draftAnnotations}
             selectedSidecarIds={selectedSidecarIds}
           />
-          <PlanZoomBar />
+          <PlanZoomBar simplify={simplifyOnZoomOut} />
           <CanvasAnnotationControls
             annotations={sidecar.annotations ?? []}
             draftAnnotations={draftAnnotations}

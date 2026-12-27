@@ -78,6 +78,7 @@ export function CanvasGroupCard({ data }: NodeProps<Node<GroupData>>) {
           <input
             className="nodrag nowheel"
             aria-label="分组名称"
+            data-handles-escape=""
             ref={focusInput}
             defaultValue={group.name}
             onFocus={(e) => e.currentTarget.select()}

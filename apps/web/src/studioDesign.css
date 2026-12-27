@@ -823,7 +823,6 @@
   --surface-card: var(--surface);
   --surface-glass: var(--surface);
   --surface-draft: var(--surface-inset);
-  --edge-active: var(--accent);
   --edge-default: color-mix(in srgb, var(--text-secondary) 65%, transparent);
 }
 :root[data-theme-id^="studio-"]

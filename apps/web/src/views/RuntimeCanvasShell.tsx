@@ -116,7 +116,7 @@ import { PlanNodeLocks } from '../components/locks/PlanNodeLocks.js';
 import { workspaceLockBuckets } from '../components/locks/ResourceLockStatus.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import type { ContextMenuItem } from '../interaction/contextMenuModel.js';
-import { useRegisterContextMenuProvider } from '../interaction/InteractionContext.js';
+import { useInteraction, useRegisterContextMenuProvider } from '../interaction/InteractionContext.js';
 import { openTransfer } from '../PlanTransfer.js';
 import {
   createPlanFromTemplateInWeb,
@@ -474,11 +474,38 @@ export function RuntimeCanvasShell() {
     window.addEventListener('transfer-focus', locate);
     return () => window.removeEventListener('transfer-focus', locate);
   }, [activePlanId, activePlan]);
+  const { canvasSearchRef } = useInteraction();
+  useEffect(() => {
+    if (!activePlan) return;
+    canvasSearchRef.current = () =>
+      [
+        ...activePlan.nodes
+          .filter(
+            (n) =>
+              n.kind !== 'root' && (showArchived || (n.status !== 'archived' && n.status !== 'superseded')),
+          )
+          .map((n) => ({ id: n.id, title: n.title, material: false })),
+        ...(canvas.materials ?? []).map((m) => ({ id: m.id, title: m.title, material: true })),
+      ].map((item) => ({
+        id: item.id,
+        title: item.title,
+        kind: item.material ? '素材' : '画布节点',
+        locate: () => {
+          setSelectedPlanNodeId(item.material ? null : item.id);
+          setFocusTarget({ rfNodeId: item.id, seq: Date.now() });
+        },
+      }));
+    return () => {
+      canvasSearchRef.current = null;
+    };
+  }, [activePlan, canvas.materials, canvasSearchRef, showArchived]);
   const [selectedPendingGateKey, setSelectedPendingGateKey] = useState<string | null>(null);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasActionsRef = useRef<{
     readonly placeNode: (id: string, position: ManualPos, revealPrompt?: boolean) => void;
+    readonly saveTitle: (id: string, title: string) => void;
+    readonly startRename: (id: string) => void;
     readonly layout: () => void;
     readonly fitView: () => void;
     readonly addExtractedMaterials?: (
@@ -1125,7 +1152,7 @@ export function RuntimeCanvasShell() {
           type: 'plan.branch_patch',
           planId: activePlan.id,
           planNodeId: selectedPlanNode.id,
-          title: nextTitle ?? selectedPlanNode.title,
+          ...(nextTitle !== undefined && !canvas.titles.has(selectedPlanNode.id) ? { title: nextTitle } : {}),
           ...(nextGoal !== undefined ? { goal: nextGoal } : {}),
           ...(nextAgent ? { agentId: asAgentId(nextAgent) } : {}),
           ...(nextFlow !== undefined ? { flowId: nextFlow } : {}),
@@ -1137,6 +1164,15 @@ export function RuntimeCanvasShell() {
           ...(nextLandRelease !== undefined ? { releaseAfter: nextLandRelease } : {}),
         });
         if (!saved) return false;
+        if (nextTitle !== undefined) {
+          if (nextTitle.trim() && canvas.titles.has(selectedPlanNode.id))
+            canvasActionsRef.current?.saveTitle(selectedPlanNode.id, nextTitle.trim());
+          setDraftEdits((edits) => {
+            const next = { ...edits };
+            delete next[selectedPlanNode.id];
+            return next;
+          });
+        }
         if (nextParent) {
           setDraftParentEdits((edits) => {
             const next = { ...edits };
@@ -2413,6 +2449,12 @@ export function RuntimeCanvasShell() {
       if (!node) return null;
       const items: ContextMenuItem[] = [
         ...failureMenu(node),
+        {
+          kind: 'item',
+          id: 'plan-node-rename',
+          label: '重命名',
+          onSelect: () => canvasActionsRef.current?.startRename(node.id),
+        },
         ...[false, ...(multiSelectedIds.length ? [true] : [])].map((selected) => ({
           kind: 'item' as const,
           id: 'save-sub-plan-' + selected,
@@ -2641,6 +2683,12 @@ export function RuntimeCanvasShell() {
     if (req.target.kind === 'bb-material') {
       const { materialId } = req.target;
       return [
+        {
+          kind: 'item',
+          id: 'bb-material-rename',
+          label: '重命名',
+          onSelect: () => canvasActionsRef.current?.startRename(materialId),
+        },
         {
           kind: 'item',
           id: 'bb-material-derive-node',
@@ -3209,6 +3257,7 @@ export function RuntimeCanvasShell() {
                     : undefined
                 }
                 sidecarClient={client}
+                simplifyOnZoomOut={!!config?.settings.theme?.simplifyCanvasOnZoomOut}
                 previewWorkspaceId={planWorkspaceId}
                 nodes={canvas.projected?.nodes ?? activePlan.nodes}
                 workStatesById={mergedWorkStatesById}
@@ -4263,15 +4312,17 @@ export function RuntimeCanvasShell() {
                       <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
                         <button
                           type="button"
-                          onClick={() =>
-                            void runPlanCommand({
+                          onClick={async () => {
+                            const saved = await runPlanCommand({
                               type: 'plan.join_patch',
                               planId: activePlan.id,
                               planNodeId: selectedPlanNode.id,
-                              title: joinTitleEdit,
+                              ...(!canvas.titles.has(selectedPlanNode.id) ? { title: joinTitleEdit } : {}),
                               ...(canEditPlanIncomingEdges(selectedPlanNode) && { dependsOn: joinDepsEdit }),
-                            })
-                          }
+                            });
+                            if (saved && joinTitleEdit.trim() && canvas.titles.has(selectedPlanNode.id))
+                              canvasActionsRef.current?.saveTitle(selectedPlanNode.id, joinTitleEdit.trim());
+                          }}
                         >
                           保存依赖
                         </button>

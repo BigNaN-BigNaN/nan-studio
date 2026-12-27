@@ -78,6 +78,21 @@ export function projectCanvasPlan(
   };
 }
 
+// Keep user-facing aliases out of the execution plan and its historical records.
+function withCanvasTitles<T extends { readonly nodes: readonly { id: string; title: string }[] }>(
+  plan: T,
+  titles: ReadonlyMap<string, string>,
+): T {
+  if (!titles.size) return plan;
+  return {
+    ...plan,
+    nodes: plan.nodes.map((node) => {
+      const title = titles.get(node.id);
+      return title ? { ...node, title } : node;
+    }),
+  };
+}
+
 export function useCanvasView(
   client: RemoteStudioClient,
   id: PlanId | null,
@@ -294,9 +309,25 @@ export function useCanvasView(
     else setReady(pool);
     return () => controller.abort();
   }, [client, id, summary, boot, scopeKey, demand, view?.scopeKey]);
+  const titles = useMemo(
+    () =>
+      new Map(
+        Object.entries(local?.workOverrides ?? {}).flatMap(([key, entry]) =>
+          entry.displayTitle ? [[key, entry.displayTitle] as const] : [],
+        ),
+      ),
+    [local?.workOverrides],
+  );
   const projected = useMemo(
-    () => (summary && summary.plan.id === id ? projectCanvasPlan(summary, regions, meta, locks) : null),
-    [summary, regions, meta, id, locks],
+    () =>
+      summary && summary.plan.id === id
+        ? withCanvasTitles(projectCanvasPlan(summary, regions, meta, locks), titles)
+        : null,
+    [summary, regions, meta, id, locks, titles],
+  );
+  const inspected = useMemo(
+    () => (inspect && full?.id === id && full ? withCanvasTitles(full, titles) : undefined),
+    [inspect, full, id, titles],
   );
 
   const prepareGroup = useCallback(
@@ -396,9 +427,11 @@ export function useCanvasView(
   );
   return {
     inspectError,
-    full: inspect && full?.id === id ? full : undefined,
+    full: inspected,
+    materials: local?.materials,
+    titles,
     projected,
-    plan: boot && ready === boot.pool ? (inspect && full?.id === id ? full : projected) : null,
+    plan: boot && ready === boot.pool ? (inspected ?? projected) : null,
     session,
     error,
     retry: () => (boot ? repeat() : reset((n) => n + 1)),

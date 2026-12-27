@@ -332,8 +332,8 @@ export function estimatePlanNodeDefaultSize(node: PlanNodeSizeInput): CanvasSize
     : defaultCardSize;
 }
 
-export function canvasDensity(zoom: number) {
-  if (zoom < 0.6) return 'compact';
+export function canvasDensity(zoom: number, simplify = false) {
+  if (simplify && zoom < 0.6) return 'compact';
   return zoom > 1 ? 'detail' : 'normal';
 }
 

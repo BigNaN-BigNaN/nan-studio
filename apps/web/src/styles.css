@@ -6180,7 +6180,7 @@ body.is-resizing-col {
   --edge-default: rgba(154, 164, 178, 0.34);
   --edge-active: #3ddc97;
   --edge-conflict: rgba(248, 81, 73, 0.74);
-  --edge-draft: rgba(154, 164, 178, 0.3);
+  --edge-draft: rgba(154, 164, 178, 0.52);
 
   width: 100%;
   height: 100%;
@@ -6198,6 +6198,12 @@ body.is-resizing-col {
   position: relative;
   background-color: var(--bg-canvas);
   background-image: var(--bg-glow);
+}
+
+/* The application theme can differ from the OS. Let the stage paint the background. */
+.plan-rf-stage > .react-flow {
+  color-scheme: var(--color-scheme);
+  --xy-background-color: transparent;
 }
 
 /* Q (select) mode: show default arrow cursor on empty pane instead of ReactFlow's grab/pointer,
@@ -9884,7 +9890,7 @@ button.canvas-stage-toggle {
 
 /* Focus Dimming & Flowing Edges (AC-10) */
 .is-focus-dimmed {
-  opacity: 0.28;
+  opacity: 0.6;
   transition: opacity 0.16s ease;
 }
 
@@ -9940,7 +9946,7 @@ button.canvas-stage-toggle {
   --edge-default: rgba(100, 116, 139, 0.38);
   --edge-active: #098454;
   --edge-conflict: rgba(220, 38, 38, 0.72);
-  --edge-draft: rgba(100, 116, 139, 0.35);
+  --edge-draft: rgba(100, 116, 139, 0.5);
   background-color: var(--bg-canvas);
 }
 
@@ -11636,6 +11642,16 @@ button.canvas-region {
   color: var(--danger-text);
 }
 
+/* An offset ring leaves status borders, running dashes and connection handles in place. */
+.plan-rf-stage .react-flow__node.is-focus-connected > :is(.plan-rf-node, .bb-material, .canvas-group.compact),
+.plan-rf-stage:has([data-density="compact"])
+  .react-flow__node.is-focus-connected
+  .plan-rf-node
+  :is(.plan-node-head-row, .plan-planner-square-inner)::before {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 3px;
+}
+
 .plan-rf-stage:has([data-density="compact"]) .react-flow__node .plan-rf-node.canvas-node-card {
   background: transparent;
   border-color: transparent;
@@ -12031,7 +12047,7 @@ button.condition-remove:hover {
   }
 }
 
-.plan-rf-node.plan-planner-square[data-relay-frame="open"] {
+.plan-rf-stage .react-flow__node .plan-rf-node.canvas-node-card.plan-planner-square[data-relay-frame="open"] {
   box-sizing: border-box;
   background: color-mix(in srgb, var(--accent) 5%, transparent);
   border: 1.5px solid color-mix(in srgb, var(--accent) 50%, var(--border));
@@ -12227,4 +12243,93 @@ button.condition-remove:hover {
     position: absolute;
     inset: -6px;
   }
+}
+
+.canvas-appearance {
+  justify-content: space-between;
+  gap: 16px;
+}
+button.canvas-density-switch {
+  flex: none;
+  justify-content: flex-start;
+  box-sizing: border-box;
+  width: 40px;
+  min-height: 22px;
+  padding: 3px;
+  border: none;
+  border-radius: 20px;
+  background: var(--muted);
+}
+.canvas-density-switch::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+}
+button.canvas-density-switch[aria-checked="false"]:hover {
+  background: var(--muted);
+}
+button.canvas-density-switch[aria-checked="true"] {
+  background: var(--accent);
+}
+.canvas-density-switch[aria-checked="true"]::before {
+  transform: translateX(18px);
+}
+
+.plan-rf-stage :is(.plan-rf-node, .bb-material) > .react-flow__handle {
+  top: var(--canvas-anchor-y, 50%);
+}
+.plan-rf-stage .plan-rf-node[data-relay-frame] > .react-flow__handle-right {
+  right: var(--canvas-anchor-right, 0px);
+}
+.canvas-editable-title {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.plan-node-head-main > .plan-rf-node-title.canvas-editable-title {
+  max-width: 100%;
+}
+.canvas-editable-title > button.canvas-title-edit {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: var(--surface);
+  border: none;
+  border-radius: 4px;
+}
+.canvas-editable-title:is(:hover, :focus-within) > button.canvas-title-edit,
+.canvas-editable-title > button.canvas-title-edit:focus-visible {
+  pointer-events: auto;
+  opacity: 1;
+}
+.canvas-editable-title input.canvas-title-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+  font: inherit;
+  margin: 0;
+  padding: 0 3px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline-offset: -2px;
+}
+.bb-material .plan-work-collapsed-title .bb-material-title-btn {
+  color: inherit;
+  font: inherit;
 }

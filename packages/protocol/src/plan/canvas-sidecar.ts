@@ -228,6 +228,7 @@ export interface CanvasCardDisplayState extends CanvasGroupDisplayState {
 }
 
 export interface CanvasWorkBoxOverride extends CanvasCardDisplayState {
+  readonly displayTitle?: string;
   readonly position?: CanvasPoint;
   readonly width?: number;
   readonly height?: number;
@@ -356,6 +357,9 @@ function workDisplay(entry: Record<string, unknown>): CanvasWorkBoxOverride {
   const position = normalizeCanvasPoint('position' in entry ? entry['position'] : entry);
   return {
     ...cardDisplay(entry),
+    ...(typeof entry['displayTitle'] === 'string' && entry['displayTitle'].trim()
+      ? { displayTitle: entry['displayTitle'].trim() }
+      : {}),
     ...(position ? { position } : {}),
     ...(typeof width === 'number' && Number.isFinite(width) && width > 0 ? { width } : {}),
     ...(typeof height === 'number' && Number.isFinite(height) && height > 0 ? { height } : {}),

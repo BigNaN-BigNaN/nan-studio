@@ -984,6 +984,7 @@ function cardDisplay(v: z.infer<typeof cardDisplaySchema>): CanvasCardDisplaySta
 
 export const canvasWorkBoxOverrideSchema = cardDisplaySchema
   .extend({
+    displayTitle: z.string().trim().min(1).optional(),
     width: z.number().finite().positive().optional(),
     height: z.number().finite().positive().optional(),
     position: canvasPointSchema.optional(),
@@ -993,6 +994,7 @@ export const canvasWorkBoxOverrideSchema = cardDisplaySchema
   .transform(
     (v): CanvasWorkBoxOverride => ({
       ...cardDisplay(v),
+      ...(v.displayTitle ? { displayTitle: v.displayTitle } : {}),
       ...(v.width !== undefined ? { width: v.width } : {}),
       ...(v.height !== undefined ? { height: v.height } : {}),
       ...(v.position !== undefined ? { position: v.position } : {}),

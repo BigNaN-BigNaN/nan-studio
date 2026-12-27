@@ -1270,6 +1270,12 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
 });
 
 // [PLAN-B11] Screen deltas should follow the pointer at any canvas zoom.
+function cardPorts(card: ReturnType<Page['locator']>) {
+  return card.evaluate((el) =>
+    Array.from(el.querySelectorAll<HTMLElement>('.react-flow__handle'), (h) => [h.offsetLeft, h.offsetTop]),
+  );
+}
+
 async function resizeCard(page: Page, card: ReturnType<Page['locator']>, dx: number, dy: number) {
   const grip = card.getByRole('button', { name: '调整节点大小' });
   const before = (await card.boundingBox())!;
@@ -1417,7 +1423,16 @@ it.each(['text', 'turn'] as const)('[PLAN-B03] isolates expanded %s preview scro
         return { x, y, width };
       });
     const initial = await geometry();
+    const initialPorts = await cardPorts(card);
+    expect(initialPorts.length).toBe(2);
     await resizeCard(page, card, 36, 28);
+    const resizedPorts = await cardPorts(card);
+    await card.getByRole('button', { name: '收起素材' }).click();
+    await card.getByRole('button', { name: '展开素材' }).waitFor();
+    await expect.poll(() => cardPorts(card)).toEqual(resizedPorts);
+    await card.getByRole('button', { name: '展开素材' }).click();
+    await card.getByRole('button', { name: '收起素材' }).waitFor();
+    await expect.poll(() => cardPorts(card)).toEqual(resizedPorts);
     await card.getByLabel('调整节点大小').dblclick();
     await expect.poll(geometry).toEqual(initial);
     // [PLAN-B11] The material type stays beside the arrow even on wide cards.
@@ -3536,6 +3551,93 @@ it('[PLAN-B22] shows the blueprint alias and replays a running step when opening
   }
 }, 35000);
 
+it('[PLAN-B11] [WEB-N03] 节点原地改名，搜索定位且保留执行指令', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  const planId = asPlanId('rename-node');
+  try {
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'global' },
+          title: '改名测试',
+          goal: '改名测试',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          title: '初始标题',
+          goal: '保留原始指令',
+          draft: true,
+        })
+      ).ok,
+    ).toBe(true);
+    const plan = await client.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    const work = plan.value.nodes.find((n) => n.kind === 'work')!;
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    const open = page.getByTestId('sidebar-task-plan-' + planId);
+    await open.click();
+    const card = page.getByTestId('plan-node-' + work.id);
+    const title = card.locator('.plan-rf-node-title');
+    const input = card.getByLabel('节点标题', { exact: true });
+    await title.waitFor();
+    await page.waitForTimeout(450);
+    await title.hover();
+    await card.getByRole('button', { name: '编辑节点标题' }).click();
+    await input.fill('取消编辑');
+    await input.press('Escape');
+    await expect.poll(() => title.textContent()).toBe('初始标题');
+    await title.click();
+    await page.keyboard.press('F2');
+    await input.fill('键盘改名');
+    await input.press('Enter');
+    await card.getByText('键盘改名', { exact: true }).waitFor();
+    await title.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '重命名' }).click();
+    await input.fill('复核交付内容');
+    await input.evaluate((el) => el.blur());
+    await card.getByText('复核交付内容', { exact: true }).waitFor();
+    await expect
+      .poll(async () => {
+        const r = await client.getPlanCanvasSidecar(planId);
+        return r.ok ? r.value.workOverrides[work.id]?.displayTitle : undefined;
+      })
+      .toBe('复核交付内容');
+    const after = await client.getPlan(planId);
+    expect(after.ok && after.value.nodes.find((n) => n.id === work.id)).toMatchObject({
+      goal: '保留原始指令',
+      title: '初始标题',
+      draft: true,
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    if (!(await card.count())) await open.click();
+    await card.getByText('复核交付内容', { exact: true }).waitFor();
+    await page.keyboard.press('Shift');
+    await page.keyboard.press('Shift');
+    await page.getByTestId('command-palette-input').fill('复核交付');
+    await page.getByTestId('command-palette').getByText('复核交付内容', { exact: true }).click();
+    await expect.poll(() => card.evaluate((el) => el.classList.contains('selected'))).toBe(true);
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+});
 it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、分组和拖动位置', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
@@ -3608,6 +3710,21 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
     const card = page.getByTestId(`plan-node-${first.id}`);
     const body = card.locator('.canvas-body-toggle');
     await page.getByRole('button', { name: '展开分组' }).waitFor();
+    // [PLAN-B30] Unconfigured canvases retain actions and text at every scale.
+    await page.getByRole('button', { name: '缩小画布' }).click();
+    await expect.poll(() => page.getByTestId('canvas-zoom-value').innerText()).toBe('58%');
+    expect(await page.getByTestId('canvas-zoom-bar').getAttribute('data-density')).toBe('normal');
+    expect(await body.isVisible()).toBe(true);
+    await page.getByRole('button', { name: '放大画布' }).click();
+    await expect.poll(() => page.getByTestId('canvas-zoom-value').innerText()).toBe('70%');
+    await page.getByLabel('外观与主题').click();
+    await page.getByTestId('settings-tab-appearance').click();
+    const simplify = page.getByRole('switch', { name: '缩小时精简节点信息' });
+    expect(await simplify.getAttribute('aria-checked')).toBe('false');
+    await simplify.click();
+    await expect.poll(() => simplify.getAttribute('aria-checked')).toBe('true');
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    await card.waitFor();
     // [PLAN-B11] An input attachment remains clickable even when the title is clipped.
     const pin = card.getByRole('button', { name: /切出素材.*附件/ });
     await resizeCard(page, card, -40, 20);
@@ -3632,11 +3749,14 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
         };
       });
     const initial = await bounds();
+    const ports = await cardPorts(card);
+    expect(ports.length).toBeGreaterThan(0);
     await body.click();
     await expect.poll(() => body.getAttribute('aria-expanded')).toBe('true');
     await card.locator('.canvas-preview').waitFor();
     await card.getByRole('button', { name: '设计稿.png' }).waitFor();
     const expanded = await bounds();
+    expect(await cardPorts(card)).toEqual(ports);
     expect(expanded.top).toBeCloseTo(initial.top, 0);
     expect(expanded.height).toBeGreaterThan(initial.height);
     expect(expanded.buttonTop).toBeCloseTo(initial.buttonTop, 0);
@@ -3669,6 +3789,13 @@ it('[PLAN-B30] [PLAN-B25] 跨档缩放保持实测锚点，刷新恢复正文、
       });
     await expect.poll(() => card.evaluate((el) => el.offsetHeight)).toBeGreaterThan(100);
     await resizeCard(page, card, 42, -28);
+    const resizedPorts = await cardPorts(card);
+    await body.click();
+    await expect.poll(() => body.getAttribute('aria-expanded')).toBe('false');
+    await expect.poll(() => cardPorts(card)).toEqual(resizedPorts);
+    await body.click();
+    await card.locator('.canvas-preview').waitFor();
+    expect(await cardPorts(card)).toEqual(resizedPorts);
     await resizeCard(page, page.getByRole('group', { name: '回归组' }), 28, 21);
     const before = await geometry();
     expect(before.length).toBeGreaterThan(1);
@@ -4087,6 +4214,11 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
     await clip.click();
     await picker.getByText('已选 0 / 3').waitFor();
     await picker.getByLabel('关闭').click();
+    const ports = await cardPorts(card);
+    await card.getByRole('button', { name: '步骤摘要' }).click();
+    await card.getByRole('button', { name: '隐藏步骤' }).waitFor();
+    expect(await card.locator('.canvas-file-tray').count()).toBe(0);
+    expect(await clip.isVisible()).toBe(true);
     await toggle.click();
     await card.getByRole('button', { name: 'art/01.svg' }).click();
     expect(await picker.getByRole('checkbox', { name: 'art/01.svg' }).isChecked()).toBe(true);
@@ -4099,6 +4231,7 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
       .getByRole('button', { name: /展开.*待处理/ })
       .click();
     await page.getByTestId('plan-node-leaf').waitFor();
+    expect(await cardPorts(card)).toEqual(ports);
     await expect
       .poll(async () => {
         const boxes = await Promise.all(
@@ -4121,6 +4254,10 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configur
       .toBe(true);
     await card.getByRole('button', { name: /收起.*待处理/ }).click();
     await page.getByTestId('plan-node-leaf').waitFor({ state: 'detached' });
+    await card.getByRole('button', { name: '步骤摘要' }).waitFor();
+    expect(await card.locator('.canvas-file-tray').count()).toBe(0);
+    expect(await clip.isVisible()).toBe(true);
+    expect(await cardPorts(card)).toEqual(ports);
     await toggle.click();
     await page.getByTestId('plan-node-leaf').waitFor();
     await card.getByText('⚡ 接力规划').click({ button: 'right' });
@@ -4457,6 +4594,144 @@ it('[PLAN-R12] opens a saved subplan as an editable canvas with two pending rela
       .filter({ hasText: '功能体验' })
       .first()
       .waitFor({ state: 'visible' });
+  } finally {
+    await ctx.close();
+  }
+});
+
+it('[PLAN-R08] [PLAN-B14] 展开接力后连线常驻，悬停仅描边当前节点和直接上下游', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const planId = asPlanId('relay-focus');
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    scope: { kind: 'global' },
+    title: '接力展开',
+    goal: '检查接力',
+  });
+  const ctx = await (await getBrowser()).newContext({
+    viewport: { width: 1750, height: 900 },
+    colorScheme: 'dark',
+    reducedMotion: 'no-preference',
+  });
+  try {
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(6500);
+    await page.route('**/api/plans/' + planId + '/canvas-summary', async (route) => {
+      const summary = await (await route.fetch()).json();
+      const entries = [
+        { id: 'frame', kind: 'planner', title: '接力规划', status: 'waiting' },
+        { id: 'start', title: '修复落点', status: 'running' },
+        { id: 'other', title: '修复遮挡', status: 'running' },
+        { id: 'gather', title: '汇合交付' },
+        { id: 'check', title: '统一复验' },
+        { id: 'next', title: '下一轮接力', kind: 'planner' },
+      ].map((n) => ({
+        kind: 'run',
+        status: 'pending',
+        draft: false,
+        detailVersion: '-',
+        pendingProposal: false,
+        ...(n.id !== 'frame' ? { relayOwner: 'frame' } : {}),
+        ...n,
+      }));
+      const edges = [
+        ['start', 'gather'],
+        ['other', 'gather'],
+        ['gather', 'check'],
+        ['check', 'next'],
+      ].map(([from, to]) => ({
+        from: { kind: 'node', id: from },
+        to: { kind: 'node', id: to },
+        family: 'topology',
+        count: 1,
+        pattern: 'dashed',
+        edgeId: from + '-' + to,
+        edgeKind: 'branch',
+      }));
+      await route.fulfill({ json: { ...summary, nodeIndex: entries, cards: entries, edges } });
+    });
+    await page.route('**/api/plans/' + planId + '/canvas-details', async (route) => {
+      const { targets } = route.request().postDataJSON();
+      await route.fulfill({
+        json: targets.map((target: unknown) => ({
+          target,
+          kind: 'loaded',
+          value: { kind: 'card', currentStages: [] },
+        })),
+      });
+    });
+    const entry = new URL(await mintRedeemUrl(info));
+    entry.searchParams.set('next', '/?view=work&plan=' + planId);
+    await page.goto(entry.href, { waitUntil: 'networkidle' });
+    const card = (id: string) => page.getByTestId('plan-node-' + id);
+    const frame = card('frame');
+    const lines = page.locator('g[data-edge-kind="branch"] .react-flow__edge-path');
+    expect(await lines.count()).toBe(0);
+    await frame.getByRole('button', { name: /展开.*0\/5/ }).click();
+    await expect.poll(() => lines.count()).toBe(4);
+    await page.getByTitle('复位适应画布').click();
+    await frame.click({ position: { x: 12, y: 90 } });
+    const focus = page.locator('.react-flow__node:is(.is-focus-dimmed, .is-focus-connected)');
+    await expect.poll(() => focus.count()).toBe(0);
+    expect(await frame.evaluate((el) => getComputedStyle(el.closest('.react-flow')!).colorScheme)).toBe(
+      await page.locator('html').getAttribute('data-color-scheme'),
+    );
+    const layer = await frame.evaluate((el) =>
+      Number(getComputedStyle(el.closest('.react-flow__node')!).zIndex),
+    );
+    expect(
+      await lines.evaluateAll(
+        (paths, z) =>
+          paths.every(
+            (p) =>
+              getComputedStyle(p).strokeDasharray !== 'none' &&
+              Number(getComputedStyle(p.closest('svg')!).zIndex) > z,
+          ),
+        layer,
+      ),
+    ).toBe(true);
+    if (process.env['RELAY_SHOT']) await frame.screenshot({ path: process.env['RELAY_SHOT'] });
+    await card('check').hover();
+    const connected = page.locator('.react-flow__node.is-focus-connected > .plan-rf-node');
+    await expect.poll(() => connected.count()).toBe(3);
+    expect(
+      await connected.evaluateAll((els) => els.map((el) => el.getAttribute('data-plan-node-id')).sort()),
+    ).toEqual(['check', 'gather', 'next']);
+    expect(
+      await connected.evaluateAll((els) =>
+        els.every((el) => {
+          const style = getComputedStyle(el);
+          return style.outlineStyle === 'solid' && parseFloat(style.outlineOffset) > 0;
+        }),
+      ),
+    ).toBe(true);
+    const opacity = (id: string) =>
+      card(id).evaluate((el) => Number(getComputedStyle(el.closest('.react-flow__node')!).opacity));
+    await expect.poll(() => opacity('other')).toBe(0.6);
+    expect(await opacity('frame')).toBe(1);
+    if (process.env['HOVER_SHOT']) await frame.screenshot({ path: process.env['HOVER_SHOT'] });
+    await card('gather').hover();
+    await expect.poll(() => connected.count()).toBe(4);
+    expect(
+      await card('start')
+        .locator('.canvas-running-outline rect')
+        .evaluate((el) => {
+          const [r, g, b] = getComputedStyle(el).stroke.match(/\d+/g)?.map(Number) ?? [];
+          return g! > r! && g! > b!;
+        }),
+    ).toBe(true);
+    await page.mouse.move(0, 0);
+    await expect.poll(() => focus.count()).toBe(0);
+    await frame.getByRole('button', { name: /收起.*0\/5/ }).click();
+    await expect.poll(() => lines.count()).toBe(0);
   } finally {
     await ctx.close();
   }
