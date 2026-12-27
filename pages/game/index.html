@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>寻找回家的路 · 第一关 断桥</title>
+  <meta name="description" content="带小机器人跳过断崖，收集三枚芯片，点亮回家的信标。支持键盘和触屏操作。">
+  <link rel="icon" href="../n.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg class="sky" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <path id="spark" d="M0-9Q1-1 7 0Q1 1 0 9Q-1 1-7 0Q-1-1 0-9" fill="currentColor"/>
+      <pattern id="stars" width="431" height="367" patternUnits="userSpaceOnUse" fill="#c8e4ff">
+        <g opacity=".55">
+          <circle cx="9" cy="170" r="1.3"/><circle cx="230" cy="22" r=".9"/>
+          <circle cx="56" cy="54" r="1.5"/><circle cx="107" cy="283" r="1.2"/>
+          <circle cx="320" cy="200" r="1.6"/><circle cx="181" cy="147" r="1"/>
+          <circle cx="380" cy="324" r="1"/><circle cx="262" cy="302" r=".9"/>
+        </g>
+        <path opacity=".28" stroke="#bedbff" stroke-width="2" stroke-linecap="round"
+          d="M32 247h.1M70 106h.1M144 83h.1M143 352h.1M286 93h.1M300 261h.1M345 30h.1M420 75h.1M159 254h.1M92 313h.1M391 128h.1"/>
+      </pattern>
+      <linearGradient id="trail">
+        <stop stop-color="#9de6ff"/><stop offset="1" stop-color="#829dff" stop-opacity="0"/>
+      </linearGradient>
+      <g id="meteor">
+        <path d="M0 0L152-63 1 2Z" fill="url(#trail)"/>
+        <circle r="2" fill="#c2f6ff"/>
+      </g>
+    </defs>
+    <path d="M0 0H1600V1000H0Z" fill="url(#stars)"/>
+    <g color="#b2ccff" opacity=".8">
+      <use href="#spark" x="87" y="181"/><use href="#spark" x="1542" y="446"/>
+      <use href="#spark" x="1052" y="61"/><use href="#spark" x="173" y="706"/>
+      <use href="#spark" transform="translate(1372 836) scale(.7)"/>
+      <use href="#spark" transform="translate(680 130) scale(.6)"/>
+      <use href="#spark" transform="translate(440 898) scale(.5)"/>
+      <use href="#spark" transform="translate(1480 183) scale(.5)"/>
+    </g>
+    <g opacity=".6">
+      <use href="#meteor" x="182" y="96"/>
+      <use href="#meteor" transform="translate(1418 294) scale(1.35)"/>
+      <use href="#meteor" transform="translate(43 532) scale(.67)"/>
+    </g>
+  </svg>
+  <svg class="clouds" viewBox="0 0 1600 340" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="dusk" x2="0" y2="1">
+        <stop stop-color="#4056a3"/><stop offset="1" stop-color="#162453"/>
+      </linearGradient>
+    </defs>
+    <path fill="url(#dusk)" opacity=".55" d="M0 32Q98 27 131 123Q189 99 219 165Q295 123 354 217Q418 196 446 238Q524 214 572 280H1030Q1089 221 1148 244Q1192 203 1261 221Q1295 134 1398 149Q1423 40 1522 68Q1545 5 1600 8V340H0Z"/>
+    <path fill="#152657" d="M0 137Q55 130 88 198Q137 177 162 219Q210 187 271 248Q381 215 420 298Q488 272 554 316H1080Q1135 250 1211 281Q1266 209 1374 235Q1424 160 1504 183Q1537 111 1600 115V340H0Z"/>
+    <path fill="#0c1738" d="M0 217Q89 200 130 273Q206 249 250 304Q331 264 389 340H1184Q1247 286 1322 305Q1371 241 1444 266Q1517 184 1600 217V340H0Z"/>
+  </svg>
+
+  <main>
+    <header>
+      <h1>
+        <svg class="bot" viewBox="0 0 72 64" aria-hidden="true">
+          <defs>
+            <linearGradient id="shell" x2=".2" y2="1">
+              <stop stop-color="#fff"/><stop offset=".58" stop-color="#e6f7ff"/><stop offset="1" stop-color="#86b8ee"/>
+            </linearGradient>
+          </defs>
+          <g transform="rotate(-10 34 34)" stroke="#081633" stroke-width="2.6" stroke-linejoin="round">
+            <path d="M27 22 21 7" stroke="#b9e8ff" stroke-width="4"/>
+            <circle cx="21" cy="7" r="5.7" fill="#57fff4"/>
+            <path fill="url(#shell)" d="M8 37Q8 16 25 16H45Q63 16 63 36V41Q63 56 46 57H24Q8 56 8 41Z"/>
+            <rect x="17" y="25" width="42" height="25" rx="11" fill="#122651"/>
+            <rect x="4" y="29" width="10" height="17" rx="4" fill="#49edfd"/>
+            <path d="M30 34v7m16-7v7" stroke="#60fff5" stroke-width="5.3" stroke-linecap="round"/>
+            <path d="M22 33Q24 28 31 28" stroke="#5375ae" stroke-linecap="round" fill="none"/>
+          </g>
+          <use href="#spark" x="61" y="9" color="#ffde76"/>
+          <use href="#spark" transform="translate(68 18) scale(.48)" color="#fff9dc"/>
+        </svg>
+        <span>寻找<em>回家</em>的路</span>
+      </h1>
+      <div class="level">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 22V3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+          <path fill="currentColor" d="M4 4C10-2 14 8 21 3V14C14 19 10 9 4 15Z"/>
+        </svg>
+        第 01 关<span>断桥</span>
+      </div>
+      <button id="restart" type="button" title="重新开始（R）" aria-label="重新开始">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3.5 4v6h6M4 10a8.2 8.2 0 1 1 .6 6"/>
+        </svg>
+      </button>
+      <button id="fullscreen" type="button" title="全屏（Esc 退出）" aria-label="全屏" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>
+        </svg>
+      </button>
+    </header>
+
+    <div class="screen">
+      <canvas width="960" height="540" aria-label="断桥。左右方向键移动，空格跳跃，R 重新开始。" aria-describedby="goal">
+        请使用支持 Canvas 2D 的浏览器打开游戏。
+      </canvas>
+    </div>
+
+    <p id="goal">
+      <svg class="chip" viewBox="-14 -14 28 28" aria-hidden="true">
+        <g transform="rotate(45)" stroke="#ffe06b" stroke-linecap="round">
+          <path d="M-4-10v20M0-10v20M4-10v20M-10-4h20M-10 0h20M-10 4h20" stroke-width="2"/>
+          <rect x="-7" y="-7" width="14" height="14" rx="2" fill="#ff9824" stroke-width="2.5"/>
+          <rect x="-3" y="-3" width="6" height="6" rx="1" fill="#fff6ac"/>
+        </g>
+      </svg>
+      收集 3 枚芯片
+      <svg class="arrow" viewBox="0 0 50 12" aria-hidden="true">
+        <path d="M2 6h1m6 0h2m6 0h4m6 0h20m-5-4 5 4-5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <svg class="home" viewBox="0 0 28 28" aria-hidden="true">
+        <path d="M14 1 27 14 14 27 1 14Z" stroke="#4df6ef" stroke-width="2" stroke-linejoin="round" fill="#0b4669"/>
+        <path d="M7 14 14 7 21 14H19V19H15.5V15H12.5V19H9V14Z" fill="#69fff3"/>
+      </svg>
+      点亮信标
+    </p>
+    <div id="pad" role="group" aria-label="触屏操作">
+      <button type="button" data-action="left" aria-label="向左移动">←</button>
+      <button type="button" data-action="right" aria-label="向右移动">→</button>
+      <button type="button" data-action="jump">跳跃</button>
+    </div>
+  </main>
+
+  <script src="contract.js"></script>
+  <script src="motion/player.js"></script>
+  <script src="scene/scene.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>
