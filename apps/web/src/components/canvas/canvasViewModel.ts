@@ -1067,6 +1067,10 @@ export function presentJoin(
   };
 }
 
+export function plannerPrompt(goal: string) {
+  return goal.startsWith('### 引用') ? goal.split('\n\n---\n').slice(1).join('\n\n---\n').trim() : goal;
+}
+
 export function canvasContent(node: CanvasNode) {
   switch (node.kind) {
     case 'run':

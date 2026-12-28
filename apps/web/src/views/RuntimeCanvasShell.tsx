@@ -51,6 +51,7 @@ import {
   CompletedDeleteDialog,
   completedDeleteItem,
   type DeleteTarget,
+  plannerDeleteTarget,
 } from '../components/canvas/CompletedDelete.js';
 import { CreatePlanModal } from '../components/canvas/CreatePlanModal.js';
 import { ANNOTATION_PALETTE } from '../components/canvas/canvasAnnotationModel.js';
@@ -1040,6 +1041,10 @@ export function RuntimeCanvasShell() {
   const selectedPlanNode = useMemo(() => {
     return canvas.full?.nodes.find((n) => n.id === selectedPlanNodeId) ?? null;
   }, [canvas.full, selectedPlanNodeId]);
+  const plannerRemoval =
+    canvas.full && selectedPlanNode
+      ? plannerDeleteTarget(canvas.full.id, canvas.full.lastSeq, selectedPlanNode)
+      : undefined;
 
   const plannerDrawerNode = useMemo(() => {
     return canvas.full?.nodes.find((n) => n.id === plannerDrawerNodeId) ?? null;
@@ -2274,6 +2279,12 @@ export function RuntimeCanvasShell() {
           setRelayDeleteId(targetNode.id);
           return;
         }
+        const planner = targetNode && plannerDeleteTarget(activePlan.id, activePlan.lastSeq, targetNode);
+        if (planner) {
+          ev.preventDefault();
+          setDeletion(planner);
+          return;
+        }
         if (!targetNode?.draft || targetNode.kind === 'root') return;
         ev.preventDefault();
         if (!confirmDraftRemoval(targetNode, activePlan.nodes)) return;
@@ -2791,6 +2802,16 @@ export function RuntimeCanvasShell() {
           label: '删除接力',
           danger: true,
           onSelect: () => setRelayDeleteId(node.id),
+        });
+      }
+      const planner = plannerDeleteTarget(activePlan.id, activePlan.lastSeq, node);
+      if (planner) {
+        items.push({
+          kind: 'item',
+          id: 'plan-node-delete-planner',
+          label: '删除规划任务',
+          danger: true,
+          onSelect: () => setDeletion(planner),
         });
       }
       const deleteItem = completedDeleteItem(client, activePlan.id, node, setDeletion);
@@ -3741,6 +3762,7 @@ export function RuntimeCanvasShell() {
                   {planModal === 'overview' && selectedPlanNode?.kind === 'planner' && (
                     <PlannerDetails
                       onDeleteRelay={() => setRelayDeleteId(selectedPlanNode.id)}
+                      onDeletePlanner={plannerRemoval ? () => setDeletion(plannerRemoval) : undefined}
                       onRetry={(prompt) => retry(selectedPlanNode, prompt)}
                       node={selectedPlanNode}
                       assets={canvasConfig?.assets ?? []}

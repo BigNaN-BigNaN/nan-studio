@@ -3,10 +3,34 @@ import type { AnyCommand, CompletedNodeDeletePreview, PlanId } from '@nan-studio
 import { useState } from 'react';
 import type { ContextMenuItem } from '../../interaction/contextMenuModel.js';
 import type { CanvasNode } from './canvasDisplayTypes.js';
+import { plannerPrompt } from './canvasViewModel.js';
 
-export interface DeleteTarget {
-  readonly title: string;
-  readonly preview: CompletedNodeDeletePreview;
+export type DeleteTarget = { readonly title: string } & (
+  | { readonly planner?: never; readonly preview: CompletedNodeDeletePreview }
+  | {
+      readonly planner: true;
+      readonly preview: Pick<CompletedNodeDeletePreview, 'planId' | 'planNodeId' | 'expectedSeq'>;
+    }
+);
+
+export function plannerDeleteTarget(
+  planId: PlanId,
+  expectedSeq: number,
+  node: CanvasNode,
+): DeleteTarget | undefined {
+  if (
+    node.kind !== 'planner' ||
+    node.draft ||
+    node.relay ||
+    node.subPlan ||
+    !['running', 'cancelled', 'failed', 'pending', 'awaiting_approval'].includes(node.status)
+  )
+    return;
+  return {
+    title: plannerPrompt(node.goal?.trim() ?? '').slice(0, 120) || node.title,
+    planner: true,
+    preview: { planId, planNodeId: node.id, expectedSeq },
+  };
 }
 
 type MenuAction = Extract<ContextMenuItem, { kind: 'item' }>;
@@ -52,18 +76,20 @@ export function CompletedDeleteDialog({
   readonly target: DeleteTarget;
   readonly cancel: () => void;
   readonly confirm: (
-    command: Extract<AnyCommand, { type: 'plan.completed_node_delete' }>,
+    command: Extract<AnyCommand, { type: 'plan.completed_node_delete' | 'plan.branch_remove' }>,
   ) => Promise<string | undefined>;
 }) {
   const [state, setState] = useState<'ready' | 'pending' | { error: string }>('ready');
-  const { planId, planNodeId, expectedSeq, downstreamCount } = target.preview;
+  const { planId, planNodeId, expectedSeq } = target.preview;
+  const downstreamCount = target.planner ? 0 : target.preview.downstreamCount;
+  const heading = target.planner ? '确认删除规划任务？' : '确认删除节点？';
   const busy = state === 'pending';
   async function submit() {
     if (state !== 'ready') return;
     setState('pending');
     try {
       const error = await confirm({
-        type: 'plan.completed_node_delete',
+        type: target.planner ? 'plan.branch_remove' : 'plan.completed_node_delete',
         planId,
         planNodeId,
         expectedSeq,
@@ -77,7 +103,7 @@ export function CompletedDeleteDialog({
   return (
     <dialog
       className="redraft-dialog completed-delete-dialog"
-      aria-label="确认删除节点？"
+      aria-label={heading}
       ref={(el) => {
         if (el && !el.open) el.showModal();
       }}
@@ -86,11 +112,12 @@ export function CompletedDeleteDialog({
         else cancel();
       }}
     >
-      <strong>确认删除节点？</strong>
+      <strong>{heading}</strong>
       <p>
         将删除「<span title={target.title}>{target.title}</span>」
         {downstreamCount > 0 && `及其 ${downstreamCount} 个下游节点`}，此操作无法撤销。
       </p>
+      {target.planner && <p>若仍在规划，将同时停止本轮。有关联下游或被其他节点引用时不会删除。</p>}
       {typeof state === 'object' && <p role="alert">{state.error}</p>}
       <div className="row">
         <button type="button" disabled={busy} onClick={cancel}>

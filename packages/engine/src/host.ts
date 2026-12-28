@@ -4742,7 +4742,18 @@ export class AggregateHost {
           });
           return;
         }
-        if (!this.ports.assistantPlanner) return;
+        if (!this.ports.assistantPlanner) {
+          if (template?.kind === 'planner' && eff.requestSeq !== undefined) {
+            const message = '规划助理不可用，请检查引擎配置后重试。';
+            await mb.enqueueSignal({
+              type: 'planner.proposed',
+              anchorNodeId: template.id,
+              requestSeq: eff.requestSeq,
+              proposal: { summary: message, validationError: message, steps: [] },
+            });
+          }
+          return;
+        }
         const scopeWsId =
           state.scope.kind === 'workspace' ? state.scope.workspaceId : state.defaultWorkspaceId;
         const scopedCwd = scopeWsId ? this.ports.compileEnv.getWorkspace(scopeWsId)?.rootPath : undefined;
@@ -5232,12 +5243,19 @@ export class AggregateHost {
       case 'abort_assistant_planner': {
         const targetRunId = makeAssistantNodeRunId(eff.planId, eff.anchorNodeId, eff.rootNodeId);
         const entry = this.assistantPlannerAbortControllers.get(targetRunId);
-        if (entry && entry.requestSeq === eff.requestSeq) {
-          entry.controller.abort();
+        if (!entry || entry.requestSeq !== eff.requestSeq) {
+          // No matching execution remains to acknowledge a stop. The decider rechecks ownership.
+          await this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
+            type: 'planner.aborted',
+            ...(eff.anchorNodeId ? { anchorNodeId: eff.anchorNodeId } : {}),
+            requestSeq: eff.requestSeq,
+          });
+          return;
         }
+        entry.controller.abort();
         const runMb = this.runMailboxes.get(targetRunId);
         const activeTurnId = runMb?.getState().activeTurnId;
-        if (activeTurnId && entry && entry.requestSeq === eff.requestSeq) {
+        if (activeTurnId) {
           this.abortControllers.get(activeTurnId)?.abort();
         }
         return;

@@ -544,7 +544,9 @@ function buildAssistantAbortedEvents(
           type: 'plan.node_synced',
           payload: {
             planNodeId: anchorNode.id,
-            nodeStatus: prevStatus ?? 'pending',
+            // A planner started on creation was already running when its note was recorded.
+            // Restoring that status would leave a spinner without a request. Pending can auto-run.
+            nodeStatus: prevStatus === 'running' ? 'cancelled' : (prevStatus ?? 'pending'),
             deliverySummary: prevSummary ?? null,
           },
         },
@@ -2723,6 +2725,60 @@ export const planDecider: Decider<
 
         case 'plan.branch_remove': {
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
+          if (cmd.expectedSeq !== undefined && cmd.expectedSeq !== state.lastSeq)
+            return err(makeError('STALE_VIEW', '规划已变化，请重新确认要删除的任务'));
+          const unfinishedPlanner =
+            target?.kind === 'planner' &&
+            !target.draft &&
+            !target.relay &&
+            !target.subPlan &&
+            ['pending', 'running', 'awaiting_approval', 'failed', 'cancelled'].includes(target.status);
+          if (cmd.expectedSeq !== undefined && !unfinishedPlanner)
+            return err(makeError('INVALID_STATE_TRANSITION', '规划任务状态已变化，请重新确认'));
+          if (unfinishedPlanner && !cmd.archiveOnly) {
+            if (cmd.by === 'assistant') return err(makeError('FORBIDDEN', '删除规划任务需要人工确认'));
+            if (
+              state.edges.some((e) => e.from === target.id) ||
+              state.nodes.some(
+                (n) =>
+                  n.relay?.source === target.id ||
+                  n.relayOwner === target.id ||
+                  n.plannerDraftOrigin?.anchorNodeId === target.id ||
+                  n.repairOf === target.id ||
+                  n.sourceRefs?.nodeIds.includes(target.id) ||
+                  (n.kind === 'join' && n.dependsOn.includes(target.id)) ||
+                  (n.kind === 'wait' && n.blocks.includes(target.id)),
+              )
+            )
+              return err(
+                makeError('INVALID_STATE_TRANSITION', '该规划任务仍有关联节点，请先处理下游任务和引用'),
+              );
+            const request = state.assistantRequests?.[makeAssistantNodeRunId(state.id, target.id)];
+            const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
+            let seq = state.lastSeq + 1;
+            if (request && request.status !== 'aborted') {
+              events.push(
+                makeEnv(
+                  state.id,
+                  seq++,
+                  {
+                    type: 'plan.assistant_abort_requested',
+                    payload: { anchorNodeId: target.id, requestSeq: request.requestSeq },
+                  },
+                  ctx,
+                ),
+              );
+            }
+            events.push(
+              makeEnv(
+                state.id,
+                seq,
+                { type: 'plan.branch_removed', payload: { planNodeId: target.id, archived: false } },
+                ctx,
+              ),
+            );
+            return ok(events);
+          }
           if (target?.relay) {
             if (cmd.by === 'assistant') return err(makeError('FORBIDDEN', '删除接力需要人工确认'));
             if (target.status !== 'pending' || target.dispatchKey)
@@ -5690,10 +5746,27 @@ export const planDecider: Decider<
         if (state.assistantRequests) {
           const rootId = state.nodes.find((n) => n.kind === 'root')?.id;
           for (const [scopeRunId, reqState] of Object.entries(state.assistantRequests)) {
-            if (reqState.status !== 'running' && reqState.status !== 'stopping') continue;
             const anchorNode = state.nodes.find(
               (n) => makeAssistantNodeRunId(state.id, n.id, rootId) === scopeRunId,
             );
+            if (reqState.status === 'aborted') {
+              // Older first-turn stops persisted a running card after the request ended.
+              if (anchorNode?.kind === 'planner' && anchorNode.status === 'running') {
+                const stopped = makeEnv(
+                  cur.id,
+                  seq++,
+                  {
+                    type: 'plan.node_synced',
+                    payload: { planNodeId: anchorNode.id, nodeStatus: 'cancelled' },
+                  },
+                  ctx,
+                );
+                events.push(stopped);
+                cur = evolvePlan(cur, stopped);
+              }
+              continue;
+            }
+            if (!anchorNode && scopeRunId !== makeAssistantNodeRunId(state.id)) continue;
             const anchorId = anchorNode && anchorNode.id !== rootId ? anchorNode.id : undefined;
             const abortedEvs = buildAssistantAbortedEvents(
               cur,

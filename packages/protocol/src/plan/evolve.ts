@@ -623,14 +623,20 @@ export function evolvePlan(
       }
       const removedSet = new Set<string>([p.planNodeId, ...(p.cascadeRemovedIds ?? [])]);
       const removedWaitIds = new Set<string>();
+      const requests = { ...state.assistantRequests };
+      const progress = { ...state.plannerProgressByAnchor };
       for (const n of state.nodes) {
-        if (removedSet.has(n.id) && n.kind === 'wait') {
-          removedWaitIds.add(n.waitArm.waitId);
-        }
+        if (!removedSet.has(n.id)) continue;
+        if (n.kind === 'wait') removedWaitIds.add(n.waitArm.waitId);
+        delete requests[makeAssistantNodeRunId(state.id, n.id)];
+        delete progress[n.id];
       }
+      const { assistantRequests: _requests, plannerProgressByAnchor: _progress, ...remaining } = state;
       return withPlanTiming(
         {
-          ...state,
+          ...remaining,
+          ...(Object.keys(requests).length ? { assistantRequests: requests } : {}),
+          ...(Object.keys(progress).length ? { plannerProgressByAnchor: progress } : {}),
           nodes: state.nodes
             .filter((n) => !removedSet.has(n.id))
             .map((n) =>

@@ -12,6 +12,7 @@ import {
   asTurnId,
   asWorkId,
   asWorkspaceId,
+  makeAssistantNodeRunId,
 } from '@nan-studio/protocol';
 import { createTestSandbox, type TestSandbox } from '@nan-studio/test-sandbox';
 import { type Browser, chromium, type Page } from 'playwright';
@@ -3440,6 +3441,101 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens flow modal with highlight and
     client.dispose();
   }
 }, 25000);
+
+it('[PLAN-A10] deletes a stalled standalone planner only after confirmation and keeps it absent on reload', async () => {
+  const sb = createTestSandbox({
+    channel: 'test',
+    fakeEngines: true,
+    envOverrides: { NAN_FAKE_SCRIPT: 'stall' },
+  });
+  sandboxes.push(sb);
+  const rootPath = await sb.createGitRepo('planner-stop');
+  sb.spawnServer({ env: { CODEX_HOME: join(sb.home, 'codex') } });
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const config = await client.getConfigSnapshot();
+  if (!config.ok) throw Error(config.error.message);
+  const wsId = asWorkspaceId('planner-stop');
+  const saved = await client.putConfig(
+    'workspaces',
+    'workspaces',
+    JSON.stringify({
+      schemaVersion: 1,
+      workspaces: [{ id: wsId, title: '规划测试', rootPath, isolation: 'none' }],
+    }),
+    config.value.workspacesEtag,
+  );
+  expect(saved.ok).toBe(true);
+  const planId = asPlanId('planner-stop');
+  expect(
+    (
+      await client.dispatch({
+        type: 'plan.create',
+        planId,
+        scope: { kind: 'workspace', workspaceId: wsId },
+        title: '规划任务',
+        goal: '只删除选中任务',
+      })
+    ).ok,
+  ).toBe(true);
+  const goal = '接力后再安排合回';
+  expect(
+    (
+      await client.dispatch({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'planner',
+        title: '规划任务',
+        goal: `### 引用节点（1）\n上游说明\n\n---\n${goal}`,
+        draft: false,
+        detached: true,
+      })
+    ).ok,
+  ).toBe(true);
+  const read = async () => {
+    const result = await client.getPlan(planId);
+    if (!result.ok) throw Error(result.error.message);
+    return result.value;
+  };
+  const node = (await read()).nodes[0]!;
+  const turnStatus = async () => {
+    const run = await client.getRun(makeAssistantNodeRunId(planId, node.id));
+    return run.ok ? run.value.turns.at(-1)?.status : undefined;
+  };
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  try {
+    const url = new URL(await mintRedeemUrl(info));
+    url.searchParams.set('next', '/?view=work&plan=' + planId);
+    await page.goto(url.href, { waitUntil: 'networkidle' });
+    const card = page.getByTestId('plan-node-' + node.id);
+    const dialog = page.getByRole('dialog', { name: '确认删除规划任务？' });
+    await card.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除规划任务' }).click();
+    await dialog.getByRole('button', { name: '取消' }).click();
+    expect((await read()).nodes[0]?.status).toBe('running');
+    await expect.poll(turnStatus, { timeout: 8000 }).toBe('running');
+    await card.click();
+    await page.keyboard.press('Delete');
+    await dialog.waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await card.dblclick();
+    await page.getByTestId('planner-details').getByRole('button', { name: '删除规划任务' }).click();
+    await dialog.getByText(goal, { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: '确认删除' }).click();
+    await card.waitFor({ state: 'hidden' });
+    await page.getByTestId('planner-details').waitFor({ state: 'hidden' });
+    await expect.poll(turnStatus, { timeout: 8000 }).toBe('aborted');
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('canvas-empty-guide').waitFor();
+    const after = await read();
+    expect(after.nodes).toHaveLength(0);
+    expect(Object.keys(after.assistantRequests ?? {})).toHaveLength(0);
+  } finally {
+    await page.close();
+  }
+}, 35000);
 
 it('[PLAN-A08] [PLAN-B18] verifies assistant and node conversation single scroll layer, workspace binding, stop entry, and drawer shots', async () => {
   const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });

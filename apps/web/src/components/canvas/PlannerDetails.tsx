@@ -24,6 +24,7 @@ export function PlannerDetails({
   assets,
   onSave,
   onDeleteRelay,
+  onDeletePlanner,
   onRetry,
   onChat,
 }: {
@@ -33,6 +34,7 @@ export function PlannerDetails({
   assets: readonly ResolvedAssetItem[];
   onSave: (settings: RelaySettings) => Promise<void>;
   onDeleteRelay: () => void;
+  onDeletePlanner?: (() => void) | undefined;
   onChat: () => void;
   onRetry: (prompt: string) => Promise<void>;
 }) {
@@ -157,6 +159,11 @@ export function PlannerDetails({
       {(!pending || !node.relay) && (
         <button type="button" onClick={onChat}>
           打开规划会话
+        </button>
+      )}
+      {onDeletePlanner && (
+        <button type="button" className="danger" onClick={onDeletePlanner}>
+          删除规划任务
         </button>
       )}
     </section>

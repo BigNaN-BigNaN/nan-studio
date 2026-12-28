@@ -104,6 +104,34 @@ async function flushMicrotasks(n = 8) {
 }
 
 describe('StudioEngine (T1)', () => {
+  it('[PLAN-A08] reports an unavailable planner instead of keeping the initial request running', async () => {
+    const { engine } = createTestHarness();
+    const planId = asPlanId('no-planner');
+    await engine.client.dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: '规划',
+      goal: '无助理',
+    });
+    await engine.client.dispatch({
+      type: 'plan.branch_add',
+      planId,
+      kind: 'planner',
+      title: '规划任务',
+      goal: '拆分任务',
+      detached: true,
+      draft: false,
+    });
+    await flushMicrotasks();
+    const plan = engine.host.getPlan(planId)!;
+    expect(plan.nodes[0]).toMatchObject({
+      status: 'failed',
+      deliverySummary: expect.stringContaining('助理不可用'),
+    });
+    expect(plan.assistantRequests).toBeUndefined();
+  });
+
   it('[PLAN-B19] [PLAN-B20] freezes the assistant input and references the latest complete edited checklist', async () => {
     const blobs = Object.assign(new InMemoryBlobStore(), {
       localTextPath: (sha256: string) => `/blobs/${sha256}`,

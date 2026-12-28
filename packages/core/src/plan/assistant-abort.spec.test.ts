@@ -42,6 +42,160 @@ function applyPlan(
 }
 
 describe('planDecider assistant.abort [PLAN-A08]', () => {
+  function startDetached() {
+    const ctx = makeCtx();
+    const planId = asPlanId('p_detached');
+    const created = applyPlan(
+      planDecider.initial,
+      {
+        source: 'command',
+        command: { type: 'plan.create', planId, scope: { kind: 'global' }, title: '测试', goal: '测试' },
+      },
+      ctx,
+    );
+    const { state } = applyPlan(
+      created.state,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId,
+          kind: 'planner',
+          title: '规划任务',
+          goal: '接力后合回',
+          detached: true,
+          draft: false,
+        },
+      },
+      ctx,
+    );
+    const id = state.nodes.find((n) => n.kind === 'planner')!.id;
+    const run = makeAssistantNodeRunId(planId, id);
+    const requestSeq = state.assistantRequests![run]!.requestSeq;
+    return { ctx, state, id, run, requestSeq, planId };
+  }
+
+  it('[PLAN-A08] stops an immediately started planner without returning to running or redispatching on restart', () => {
+    const { ctx, state, id, run, requestSeq, planId } = startDetached();
+    const stopping = applyPlan(
+      state,
+      { source: 'command', command: { type: 'assistant.abort', planId, anchorNodeId: id, requestSeq } },
+      ctx,
+    );
+    const stopped = applyPlan(
+      stopping.state,
+      { source: 'signal', signal: { type: 'planner.aborted', anchorNodeId: id, requestSeq } },
+      ctx,
+    );
+    expect(stopped.state.nodes.find((n) => n.id === id)?.status).toBe('cancelled');
+    expect(stopped.state.assistantRequests?.[run]?.status).toBe('aborted');
+    const recover = (s: PlanState) =>
+      applyPlan(s, { source: 'signal', signal: { type: 'host.recovered' } }, ctx);
+    const legacy = { ...stopped.state, nodes: state.nodes };
+    for (const s of [state, stopping.state, legacy, stopped.state]) {
+      const recovered = recover(s);
+      expect(recovered.state.nodes.find((n) => n.id === id)?.status).toBe('cancelled');
+      expect(recovered.effects).not.toContainEqual(expect.objectContaining({ kind: 'run_planner' }));
+      expect(recover(recovered.state).events).toEqual([]);
+    }
+    const resumed = applyPlan(
+      stopped.state,
+      {
+        source: 'command',
+        command: { type: 'assistant.chat', planId, anchorNodeId: id, text: '继续', intent: 'task' },
+      },
+      ctx,
+    );
+    expect(resumed.state.nodes.find((n) => n.id === id)?.status).toBe('running');
+    expect(resumed.effects.filter((e) => e.kind === 'run_planner')).toHaveLength(1);
+  });
+
+  it('[PLAN-A10] removes a legacy spinning card even when its request is already gone', () => {
+    const { ctx, state, id, planId } = startDetached();
+    const { assistantRequests: _requests, ...orphaned } = state;
+    const result = applyPlan(
+      orphaned,
+      {
+        source: 'command',
+        command: { type: 'plan.branch_remove', planId, planNodeId: id },
+      },
+      ctx,
+    );
+    expect(result.events.map((e) => e.type)).toEqual(['plan.branch_removed']);
+    expect(result.state.nodes).toEqual([]);
+    expect(result.state.plannerProgressByAnchor).toBeUndefined();
+    expect(result.effects).not.toContainEqual(expect.objectContaining({ kind: 'abort_assistant_planner' }));
+  });
+
+  it('[PLAN-A10] removes only the confirmed planner, cancels its turn and drops late signals', () => {
+    const { ctx, state, id, run, requestSeq, planId } = startDetached();
+    const other = applyPlan(
+      state,
+      {
+        source: 'command',
+        command: {
+          type: 'plan.branch_add',
+          planId,
+          kind: 'planner',
+          draft: false,
+          title: '规划任务',
+          goal: '另一项任务',
+          detached: true,
+        },
+      },
+      ctx,
+    ).state;
+    const command = {
+      type: 'plan.branch_remove',
+      planId,
+      planNodeId: id,
+      by: 'human',
+      expectedSeq: other.lastSeq,
+    } as const;
+    const remove = (s: PlanState) => planDecider.decide(s, { source: 'command', command }, ctx);
+    expect(remove(state)).toMatchObject({ ok: false, error: { code: 'STALE_VIEW' } });
+    expect(
+      planDecider.decide(other, { source: 'command', command: { ...command, by: 'assistant' } }, ctx).ok,
+    ).toBe(false);
+    const sibling = other.nodes.find((n) => n.id !== id)!;
+    expect(
+      remove({
+        ...other,
+        nodes: [other.nodes[0]!, { ...sibling, sourceRefs: { nodeIds: [id], materialIds: [] } }],
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'INVALID_STATE_TRANSITION' } });
+    expect(
+      remove({
+        ...other,
+        nodes: [other.nodes[0]!, { ...sibling, plannerDraftOrigin: { anchorNodeId: id, requestSeq } }],
+      }).ok,
+    ).toBe(false);
+    const deleted = applyPlan(other, { source: 'command', command }, ctx);
+    expect(deleted.state.nodes).toEqual([sibling]);
+    expect(deleted.state.assistantRequests?.[run]).toBeUndefined();
+    expect(deleted.state.assistantRequests?.[makeAssistantNodeRunId(planId, sibling.id)]?.status).toBe(
+      'running',
+    );
+    expect(deleted.state.plannerProgressByAnchor?.[id]).toBeUndefined();
+    expect(deleted.effects.filter((e) => e.kind === 'abort_assistant_planner')).toEqual([
+      expect.objectContaining({ anchorNodeId: id, requestSeq }),
+    ]);
+    for (const signal of [
+      { type: 'planner.aborted', anchorNodeId: id, requestSeq },
+      { type: 'planner.progress', anchorNodeId: id, requestSeq, progress: { kind: 'planning' } },
+      {
+        type: 'planner.proposed',
+        anchorNodeId: id,
+        requestSeq,
+        proposal: {
+          summary: '迟到',
+          steps: [{ kind: 'propose_branch', title: '不要创建', goal: '不要创建' }],
+        },
+      },
+    ] as const)
+      expect(applyPlan(deleted.state, { source: 'signal', signal }, ctx).events).toEqual([]);
+  });
+
   it('[PLAN-A08] tracks requestSeq per anchor, supports two-phase abort without cancelling plan/creating drafts, and drops late proposals', () => {
     const ctx = makeCtx();
     let s = applyPlan(

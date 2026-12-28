@@ -129,6 +129,7 @@ import {
   type JoinCardPresentation,
   type NodeSecondLineMeta,
   plannedModelRequest,
+  plannerPrompt,
   projectedJoin,
   projectionLabel,
   reconcileCanvasSelection,
@@ -716,9 +717,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   );
   if (node.kind === 'planner') {
     const goal = node.goal?.trim() ?? '';
-    const prompt = goal.startsWith('### 引用')
-      ? goal.split('\n\n---\n').slice(1).join('\n\n---\n').trim()
-      : goal;
+    const prompt = plannerPrompt(goal);
     const delivered =
       (node.relay || data.relayProgress) && node.status === 'completed'
         ? node.deliverySummary?.trim()
