@@ -179,23 +179,36 @@ if (article) {
   if (article.querySelector('figure')) setupFigures(article)
 }
 
-let demo = document.querySelector('iframe')
-for (const link of document.querySelectorAll('.demos a')) {
-  link.onclick = event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-    event.preventDefault()
-    if (link.hasAttribute('aria-current')) return
-    // Replace the player without leaving an iframe navigation in the browser history.
-    const next = demo.cloneNode(false)
-    next.src = link.href
-    next.title = link.title
-    demo.replaceWith(next)
-    demo = next
-    document.querySelector('.demos [aria-current]').removeAttribute('aria-current')
-    link.setAttribute('aria-current', 'true')
+function setupDemos(frames) {
+  const visible = new Map()
+  let active
+  function select(frame) {
+    if (active === frame) return
+    active?.removeAttribute('data-active')
+    active?.contentWindow.setInView?.(false)
+    active = frame
+    active?.setAttribute('data-active', '')
+    active?.contentWindow.setInView?.(true)
+  }
+  // Favor the more visible film. A small margin keeps the handoff stable near the midpoint.
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) visible.set(entry.target, entry.intersectionRatio)
+    const best = Math.max(...visible.values())
+    if (best < .4) select(undefined)
+    else if (!active || visible.get(active) < best - .12) {
+      select(frames.find(frame => visible.get(frame) === best))
+    }
+  }, {threshold: [0, .4, .5, .6, .7, .8, .9, 1]})
+  for (const frame of frames) {
+    frame.addEventListener('demoplay', () => select(frame))
+    observer.observe(frame)
   }
 }
 
+const demos = [...document.querySelectorAll('iframe[data-preview]')]
+if (demos.length) setupDemos(demos)
+
+const demo = document.querySelector('iframe')
 for (const button of document.querySelectorAll('[data-second]')) {
   button.onclick = () => {
     const seek = () => demo.contentWindow.playFrom(button.dataset.second)

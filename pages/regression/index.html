@@ -434,16 +434,13 @@ const captions=[
  [26.52,28.42,'第 <b>4 轮</b>，逐项复验。'],
  [30.50,34.72,'今早，我只点了一次<b>合入。</b>']
 ]
+// Frame whole rounds, leaving the previous handoff visible as the next group starts.
 const camera=[
- [0,0,48,1.47],[3.65,0,48,1.47],[4.39,0,48,1.64],[5.60,194,37,1.54],[5.91,194,37,1.54],
- [6.95,219,-82,1.40],[8.99,226,-82,1.43],
- [10.50,800,18,.917],[11.86,966,12,.939],[12.92,1186,14,.918],[13.24,1186,14,.918],
- [14.24,1670,-60,1.46],[14.65,1670,-60,1.46],
- [15.94,2120,-177,1.46],[16.94,2120,-177,1.46],
- [18.2,2667,-12,1.10],[18.62,2900,-94,1.36],[20.96,2920,-94,1.37],
- [21.73,3096,3,1.24],[22.10,3096,3,1.24],[22.82,3525,85,1.38],
- [23.67,3884,-35,1.44],[24.12,3884,-35,1.44],[25.14,4423,45,1.13],[25.86,4774,52,1.23],
- [26.73,5220,-26,1.36],[27.51,5628,-24,1.50],[27.91,5628,-24,1.5],
+ [0,90,20,1.08],[4.32,90,20,1.08],[6.90,223,-60,1.04],[8.98,223,-60,1.04],
+ [10.95,774,19,.75],[12.15,804,19,.75],
+ [15.52,1800,-31,.75],[16.52,1850,-31,.75],
+ [18.96,2590,-40,.75],[21.06,2780,-29,.75],
+ [23.87,3570,8,.72],[27.88,5010,14,.62],
  [29.92,2920,12,.188],[33.95,2920,12,.188],[35.65,2920,12,.167],[43.33,2920,12,.167]
 ]
 
@@ -641,8 +638,12 @@ function draw(t){
  bar.value=t;set($('output'),stamp(t)+' / '+stamp(length))
 }
 const btn=document.querySelectorAll('nav button')
+const host=window.frameElement?.hasAttribute('data-preview')?window.frameElement:null
+let waiting=false
 let playing=false,time=0,last=0,timer
 function play(p){
+ waiting=false
+ if(p&&host&&!host.hasAttribute('data-active'))host.dispatchEvent(new Event('demoplay'))
  if(p&&time>=length)draw(time=0)
  playing=p;last=performance.now()
  document.body.classList.toggle('ended',time>=length)
@@ -673,7 +674,16 @@ function frame(now){
  last=now;requestAnimationFrame(frame)
 }
 document.onvisibilitychange=()=>last=performance.now()
-onresize();window.playFrom(matchMedia('(prefers-reduced-motion: reduce)').matches?length:0)
+// Only resume an automatic pause. A manual pause and the end frame survive scrolling.
+if(host)window.setInView=visible=>{
+ if(!visible&&playing){play(false);waiting=true}
+ else if(visible&&waiting)play(true)
+}
+onresize()
+if(matchMedia('(prefers-reduced-motion: reduce)').matches)window.playFrom(length)
+else if(host&&!host.hasAttribute('data-active')){
+ draw(0);play(false);waiting=true
+}else window.playFrom(0)
 requestAnimationFrame(frame)
 
 }

@@ -453,8 +453,12 @@ const tr=ease((seconds-40)/1.45),bend=ease((seconds-40.97)/1.03)
 }
 const btn=document.querySelectorAll('nav button')
 if(location.protocol==='file:')$('#try-game').href='../game/index.html'
+const host=window.frameElement?.hasAttribute('data-preview')?window.frameElement:null
+let waiting=false
 let time=0,last=performance.now(),playing=false,timer
 function play(p){
+ waiting=false
+ if(p&&host&&!host.hasAttribute('data-active'))host.dispatchEvent(new Event('demoplay'))
  if(p&&time>=length)draw(time=0)
  playing=p;last=performance.now()
  document.body.classList.toggle('ended',full&&time>=length)
@@ -488,10 +492,19 @@ function frame(now){
  last=now;requestAnimationFrame(frame)
 }
 document.onvisibilitychange=()=>last=performance.now()
+// Only resume an automatic pause. A manual pause and the end frame survive scrolling.
+if(host)window.setInView=visible=>{
+ if(!visible&&playing){play(false);waiting=true}
+ else if(visible&&waiting)play(true)
+}
 onresize()
 if(queuedSeek!==undefined)window.playFrom(queuedSeek)
 else if(matchMedia('(prefers-reduced-motion: reduce)').matches){
  draw(time=full?length:3);play(false)
+}else if(host&&!host.hasAttribute('data-active')){
+ draw(Number(host.dataset.preview))
+ bar.value=0;set($('output'),stamp(0)+' / '+stamp(length))
+ play(false);waiting=true
 }else window.playFrom(0)
 requestAnimationFrame(frame)
 
