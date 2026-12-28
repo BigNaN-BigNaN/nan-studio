@@ -161,6 +161,158 @@ it('[WEB-N08] keeps the bilingual signature visible through connection and sign-
   }
 });
 
+it('[CHAT-A04] [CHAT-A05] [CHAT-A06] [WS-C01] [WS-C04] keeps the compact agent directory aligned and layer-aware', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const description = '核对工作区内的配置、权限与资源锁。'.repeat(10);
+  const profiles = {
+    activeProfileId: 'first',
+    profiles: [
+      { id: 'first', name: '标准', engine: 'codex', modelConfig: { model: 'model-a' } },
+      { id: 'second', name: '快速', engine: 'codex', modelConfig: { model: 'model-b' } },
+    ],
+  };
+  const multi = `---\nschemaVersion: 1\nname: 答疑\ndescription: ${description}\nengine: codex\nmodelProfiles: ${JSON.stringify(profiles)}\n---\n答疑\n`;
+  const missing = `@missing-${'x'.repeat(60)}`;
+  const rootPath = sb.createPlainDir('compact', {
+    '.ns/agents/studio-guide.md': multi,
+    '.ns/agents/broken.md': multi.replace('model-b', missing),
+    '.ns/agents/simple.md':
+      '---\nschemaVersion: 1\nname: 审查\nengine: codex\nmodel: long-model-name-for-review\n---\n审查\n',
+  });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  try {
+    for (const id of ['studio-guide', 'broken']) {
+      const saved = await client.putConfig('agents', id, multi, '*', 'global');
+      if (!saved.ok) throw Error(saved.error.message);
+    }
+    const reg = await client.registerWorkspace({
+      id: 'compact',
+      rootPath,
+      configMode: 'repo',
+      setCurrent: true,
+    });
+    if (!reg.ok) throw Error(reg.error.message);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId('nav-agents').click();
+    const guide = page.getByTestId('agent-row-studio-guide');
+    const simple = page.getByTestId('agent-row-simple');
+    const broken = page.getByTestId('agent-row-broken');
+    const source = page.getByTestId('agent-source-filter');
+    const select = page.getByTestId('agent-profile-active-studio-guide');
+    const detail = page.getByTestId('agent-edit-modal');
+    const confirm = page.getByRole('alertdialog');
+    const restore = guide.getByRole('button', { name: '恢复' });
+    const remove = simple.getByRole('button', { name: '删除' });
+
+    await guide.waitFor();
+    expect(await guide.locator('.pill').allTextContents()).toEqual(['工作区 · 已覆盖']);
+    expect(await simple.locator('select').count()).toBe(0);
+    expect(await simple.locator('.directory-model strong').innerText()).toBe('codex · 默认方案');
+    const columns = [];
+    for (const row of [guide, simple]) {
+      const layout = await row.evaluate((el) => {
+        const plan = el.querySelector('.directory-model :is(strong, select)')!.getBoundingClientRect();
+        const model = el.querySelector('.directory-model .muted')!.getBoundingClientRect();
+        return {
+          height: el.getBoundingClientRect().height,
+          columns: [plan.left, model.left],
+          offset: Math.abs(plan.top + plan.height / 2 - model.top - model.height / 2),
+        };
+      });
+      expect(layout.height).toBeGreaterThanOrEqual(58);
+      expect(layout.height).toBeLessThanOrEqual(64);
+      expect(layout.offset).toBeLessThan(1);
+      columns.push(layout.columns);
+    }
+    expect(columns[0]).toEqual(columns[1]);
+    expect(
+      await guide
+        .locator('.directory-identity .muted')
+        .evaluate(
+          (el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis',
+        ),
+    ).toBe(true);
+    await guide.click();
+    expect(await page.getByTestId('agent-edit-desc-input').inputValue()).toBe(description);
+    await page.getByTestId('agent-edit-cancel-btn').click();
+    // [CHAT-A08] A rejected switch must leave the selected profile and its summary in sync.
+    await page.route(
+      '**/api/config/agents/studio-guide',
+      (route) =>
+        route.fulfill({ status: 409, json: { error: { code: 'CONFIG_CONFLICT', message: '版本冲突' } } }),
+      { times: 1 },
+    );
+    await select.selectOption('second');
+    await page.getByRole('alert').filter({ hasText: '配置已更新' }).waitFor();
+    expect(await select.inputValue()).toBe('first');
+    expect(await guide.locator('.directory-model .muted').innerText()).toBe('model-a');
+    await select.selectOption('second');
+    await guide.locator('.directory-model .muted').filter({ hasText: 'model-b' }).waitFor();
+    expect(await detail.count()).toBe(0);
+
+    await source.selectOption('global');
+    expect(await guide.locator('.pill').innerText()).toBe('全局 · 被覆盖');
+    expect(await select.isDisabled()).toBe(true);
+    await restore.click();
+    expect(await confirm.innerText()).toContain('工作区定义不受影响');
+    await page.keyboard.press('Escape');
+    await source.selectOption('builtin');
+    expect(await guide.locator('.directory-actions button').count()).toBe(0);
+    await source.selectOption('workspace');
+    await restore.hover();
+    expect(await restore.evaluate((el) => getComputedStyle(el, '::after').content)).toContain('恢复');
+    await restore.click();
+    expect(await confirm.innerText()).toContain('恢复使用全局定义');
+    expect(await detail.count()).toBe(0);
+    await confirm.getByText('取消').click();
+    expect(await select.inputValue()).toBe('second');
+    await page.getByTestId('agent-item-simple').focus();
+    await page.keyboard.press('Tab');
+    expect(await remove.evaluate((el) => getComputedStyle(el, '::after').content)).toContain('删除');
+    await page.keyboard.press('Enter');
+    expect(await confirm.innerText()).toContain('无法再选择');
+    await confirm.getByText('取消').click();
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('nav-agents').click();
+    await simple.waitFor();
+    expect(await select.inputValue()).toBe('second');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await broken.locator('.pill').innerText()).toBe('工作区 · 已覆盖');
+    const issue = broken.locator('.agent-list-issue');
+    expect(await issue.innerText()).toContain(missing);
+    expect(
+      await issue.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight),
+    ).toBe(true);
+    expect(
+      await simple.evaluate((el) => {
+        const model = el.querySelector('.directory-model .muted')!.getBoundingClientRect();
+        const action = el.querySelector('.directory-actions button')!.getBoundingClientRect();
+        return (
+          (model.top >= action.bottom || model.right <= action.left) &&
+          document.documentElement.scrollWidth <= innerWidth
+        );
+      }),
+    ).toBe(true);
+    await restore.click();
+    await page.getByTestId('agent-confirm-remove').click();
+    await confirm.waitFor({ state: 'hidden' });
+    await guide.getByText('全局 · 已覆盖').waitFor();
+    await remove.click();
+    await page.getByTestId('agent-confirm-remove').click();
+    await simple.waitFor({ state: 'detached' });
+    expect(await confirm.count()).toBe(0);
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+});
+
 describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, multi-turn chat, ask & engine probe', () => {
   it('[WS-M04] completes full M1 Chinese Web journey without touching prod or defaulting to Canvas', async () => {
     const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });

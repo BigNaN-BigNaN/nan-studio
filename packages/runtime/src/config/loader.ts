@@ -2371,25 +2371,17 @@ export function loadConfigSnapshot(opts: LoadConfigOptions): ConfigSnapshot {
     scanAgentsLayer(join(wsConfigDir, 'agents'), 'workspace', settings, opts, workspaceAgentsMap, diags);
   }
 
-  const agentsMap = new Map<AgentId, AgentCatalogEntry>();
-  for (const entry of builtinAgentsMap.values()) {
-    agentsMap.set(entry.id, entry);
-  }
-  for (const entry of globalAgentsMap.values()) {
-    const overridesLayers: ConfigLayer[] = builtinAgentsMap.has(entry.id) ? ['builtin'] : [];
-    agentsMap.set(entry.id, {
-      ...entry,
-      ...(overridesLayers.length > 0 ? { overridesLayers } : {}),
-    });
-  }
-  for (const entry of workspaceAgentsMap.values()) {
-    const overridesLayers: ConfigLayer[] = [];
-    if (globalAgentsMap.has(entry.id)) overridesLayers.push('global');
-    if (builtinAgentsMap.has(entry.id)) overridesLayers.push('builtin');
-    agentsMap.set(entry.id, {
-      ...entry,
-      ...(overridesLayers.length > 0 ? { overridesLayers } : {}),
-    });
+  const agentsMap = new Map(builtinAgentsMap);
+  for (const layer of [globalAgentsMap, workspaceAgentsMap]) {
+    for (const [id, entry] of layer) {
+      const lower = agentsMap.get(id);
+      // The source filter and the effective list need the same lineage, even for invalid overrides.
+      const item = lower
+        ? { ...entry, overridesLayers: [lower.layer, ...(lower.overridesLayers ?? [])] }
+        : entry;
+      layer.set(id, item);
+      agentsMap.set(id, item);
+    }
   }
 
   const prelimCompileAgents: Record<string, CompileAgentInfo> = {};

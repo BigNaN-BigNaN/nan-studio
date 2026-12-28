@@ -1269,6 +1269,98 @@
   position: relative;
   z-index: 1;
 }
+.agent-directory .directory-list {
+  container-type: inline-size;
+}
+.agent-directory .directory-row {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 36px;
+  gap: 18px;
+  min-height: 60px;
+  padding: 7px 6px;
+}
+.agent-directory .directory-row .directory-identity {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+.agent-directory .directory-row:not(:has(.directory-model)) .directory-identity {
+  grid-column: 1 / -2;
+}
+.agent-list-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-directory .agent-list-heading .pill {
+  flex: none;
+  padding: 0 6px;
+}
+.studio-root .agent-directory .directory-row .directory-identity > .agent-list-issue {
+  color: var(--danger-text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+.agent-directory .directory-model {
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  align-items: center;
+  gap: 18px;
+}
+.agent-directory .directory-row .directory-model select {
+  width: 100%;
+}
+.agent-directory .directory-row .directory-actions button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  background: transparent;
+}
+.agent-directory .directory-actions button:is(:hover, :focus-visible) {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.agent-directory .directory-actions button:is(:hover, :focus-visible)::after {
+  content: attr(aria-label);
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--text);
+  color: var(--surface);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.agent-remove-dialog {
+  width: min(400px, 90vw);
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.agent-remove-dialog::backdrop {
+  background: var(--scrim);
+}
+.agent-directory .agent-remove-dialog .row {
+  justify-content: flex-end;
+}
+@container (max-width: 680px) {
+  .agent-directory .directory-row {
+    grid-template-columns: minmax(0, 1fr) 36px;
+    gap: 6px 10px;
+    padding: 9px 0;
+  }
+  .agent-directory .directory-actions {
+    grid-area: 1 / 2;
+  }
+  .agent-directory .directory-model {
+    grid-column: 1 / -1;
+    gap: 10px;
+  }
+  .agent-directory .directory-model :is(strong, .muted) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 .agent-inline-header {
   align-items: flex-start;
   gap: 10px;

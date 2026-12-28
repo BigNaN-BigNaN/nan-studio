@@ -13,6 +13,12 @@ import {
 } from './agentWorkbenchState.js';
 import { LAYER_SHORT, serializeAgentMarkdown } from './assetFormatters.js';
 
+function showRemoveDialog(dialog: HTMLDialogElement | null) {
+  if (!dialog) return;
+  dialog.showModal();
+  return () => dialog.close();
+}
+
 export interface AgentWorkbenchProps {
   readonly promptOptions: readonly PromptAssetLike[];
   readonly externalSelectAgentId: string | null;
@@ -100,14 +106,14 @@ export function AgentWorkbench({
     const onKeyDown = (e: KeyboardEvent) => {
       const el = document.activeElement as HTMLElement | null;
       const inInput = el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable);
-      if (e.key === '/' && !inInput && !modalOpen && !dialogAgent) {
+      if (e.key === '/' && !inInput && !modalOpen && !dialogAgent && !confirmRemove) {
         e.preventDefault();
         searchInputRef.current?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen, dialogAgent]);
+  }, [modalOpen, dialogAgent, confirmRemove]);
 
   const resolvedWsId = activeWorkspaceId ?? config?.activeWorkspaceId ?? workspaces[0]?.id ?? '';
   const activeWsObj = workspaces.find((w) => w.id === resolvedWsId);
@@ -123,12 +129,13 @@ export function AgentWorkbench({
         return;
       }
       await reloadConfig();
-      const hasLower = (entry.overridesLayers?.length ?? 0) > 0;
       onFlashToast(
-        hasLower
-          ? `已移除「${LAYER_SHORT[entry.layer]}」覆写，恢复下层定义`
+        entry.overridesLayers?.length
+          ? `已移除「${LAYER_SHORT[entry.layer]}」覆盖`
           : `已删除自定义智能体 ${entry.id}`,
       );
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : '操作失败，请重试');
     } finally {
       setBusy(false);
     }
@@ -183,32 +190,48 @@ export function AgentWorkbench({
     }
   }
   if (!config) return null;
+  const lowerLayer = confirmRemove?.overridesLayers?.[0];
+  const effectiveLayer = mergedAgents.find((entry) => entry.id === confirmRemove?.id)?.layer;
   return (
     <div className="agent-directory" data-testid="agent-workbench">
       {confirmRemove && (
-        <div className="modal-backdrop" role="alertdialog" aria-modal="true">
-          <div className="card col" style={{ maxWidth: '95vw', gap: 14, overflowWrap: 'anywhere' }}>
-            <strong>
-              移除「{confirmRemove.id}」的{LAYER_SHORT[confirmRemove.layer]}定义？
-            </strong>
-            <div className="row">
-              <button type="button" onClick={() => setConfirmRemove(null)}>
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="agent-confirm-remove"
-                disabled={busy}
-                onClick={() => {
-                  void handleDeleteOrReset(confirmRemove);
-                  setConfirmRemove(null);
-                }}
-              >
-                确认移除
-              </button>
-            </div>
+        <dialog
+          className="card agent-remove-dialog"
+          role="alertdialog"
+          aria-labelledby="agent-remove-title"
+          aria-describedby="agent-remove-impact"
+          ref={showRemoveDialog}
+          onCancel={() => setConfirmRemove(null)}
+        >
+          <strong id="agent-remove-title">
+            {lowerLayer ? '恢复' : '删除'}「{confirmRemove.config?.name ?? confirmRemove.id}」？
+          </strong>
+          <p id="agent-remove-impact">
+            将移除{LAYER_SHORT[confirmRemove.layer]}中的「{confirmRemove.id}」定义。
+            {effectiveLayer && effectiveLayer !== confirmRemove.layer
+              ? `当前生效的${LAYER_SHORT[effectiveLayer]}定义不受影响。`
+              : lowerLayer
+                ? `将恢复使用${LAYER_SHORT[lowerLayer]}定义。`
+                : '删除后，新对话和新工作将无法再选择此智能体。'}
+          </p>
+          <div className="row">
+            <button type="button" onClick={() => setConfirmRemove(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="danger"
+              data-testid="agent-confirm-remove"
+              disabled={busy}
+              onClick={() => {
+                void handleDeleteOrReset(confirmRemove);
+                setConfirmRemove(null);
+              }}
+            >
+              {lowerLayer ? '确认恢复' : '确认删除'}
+            </button>
           </div>
-        </div>
+        </dialog>
       )}
       {errMsg && (
         <div role="alert" className="notice-banner error">
@@ -268,6 +291,11 @@ export function AgentWorkbench({
             const plans = a.config?.modelProfiles;
             const current = plans?.profiles.find((p) => p.id === plans.activeProfileId);
             const singleLabel = [a.config?.engine, current?.name ?? '默认方案'].filter(Boolean).join(' · ');
+            const model = a.config?.resolvedModelConfig
+              ? describeModel(a.config.resolvedModelConfig)
+              : (a.config?.model ?? '继承默认');
+            const diagnostics = a.diagnostics.map((d) => d.message).join('；');
+            const restore = Boolean(a.overridesLayers?.length);
             return (
               <li
                 className="directory-row is-clickable"
@@ -281,54 +309,73 @@ export function AgentWorkbench({
                   data-testid={`agent-item-${a.id}`}
                   onClick={() => setDialogAgent(a)}
                 >
-                  <strong>{a.config?.name ?? a.id}</strong>
-                  <span className="muted">{a.config?.description || a.id}</span>
-                </button>
-                <span className="pill">
-                  {LAYER_SHORT[a.layer]}
-                  {target.layer !== a.layer ? ' · 被覆盖' : a.overridesLayers?.length ? ' · 已覆盖' : ''}
-                </span>
-                <div className="directory-model">
-                  {plans && plans.profiles.length > 1 ? (
-                    <select
-                      data-testid={`agent-profile-active-${a.id}`}
-                      aria-label={`${a.id} 主用方案`}
-                      disabled={busy || target.layer !== a.layer}
-                      value={plans.activeProfileId}
-                      onChange={(e) => void switchProfile(a, e.target.value)}
-                    >
-                      {plans.profiles.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} · {p.engine}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <strong>{a.config ? singleLabel : '配置异常'}</strong>
-                  )}
-                  <span
-                    className="muted"
-                    title={
-                      a.config?.resolvedModelConfig
-                        ? describeModel(a.config.resolvedModelConfig)
-                        : a.config?.model
-                    }
-                  >
-                    {a.diagnostics.map((d) => d.message).join('；') ||
-                      (a.config?.resolvedModelConfig
-                        ? describeModel(a.config.resolvedModelConfig)
-                        : (a.config?.model ?? '继承默认'))}
+                  <span className="agent-list-heading">
+                    <strong>{a.config?.name ?? a.id}</strong>
+                    <span className="pill">
+                      {LAYER_SHORT[a.layer]}
+                      {target.layer !== a.layer ? ' · 被覆盖' : restore ? ' · 已覆盖' : ''}
+                    </span>
                   </span>
-                </div>
+                  {diagnostics || !a.config ? (
+                    <span className="agent-list-issue">
+                      {a.status === 'invalid' ? '配置异常' : '配置提示'}
+                      {diagnostics && `：${diagnostics}`}
+                    </span>
+                  ) : (
+                    <span className="muted">{a.config.description || a.id}</span>
+                  )}
+                </button>
+                {a.config && (
+                  <div className="directory-model">
+                    {plans && plans.profiles.length > 1 ? (
+                      <select
+                        data-testid={`agent-profile-active-${a.id}`}
+                        aria-label={`${a.id} 主用方案`}
+                        title={current && `${current.name} · ${current.engine}`}
+                        disabled={busy || target.layer !== a.layer}
+                        value={plans.activeProfileId}
+                        onChange={(e) => void switchProfile(a, e.target.value)}
+                      >
+                        {plans.profiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} · {p.engine}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <strong title={singleLabel}>{singleLabel}</strong>
+                    )}
+                    <span className="muted" title={model}>
+                      {model}
+                    </span>
+                  </div>
+                )}
                 <div className="row directory-actions">
                   {a.layer !== 'builtin' && (
                     <button
                       type="button"
                       disabled={busy}
+                      aria-label={restore ? '恢复' : '删除'}
                       data-testid={`agent-remove-${a.id}`}
                       onClick={() => setConfirmRemove(a)}
                     >
-                      {a.overridesLayers?.length ? '恢复' : '删除'}
+                      <svg
+                        width="20"
+                        height="20"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        {restore ? (
+                          <path d="M3 4v6h6M3.4 10a9 9 0 1 1 .6 6" />
+                        ) : (
+                          <path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7" />
+                        )}
+                      </svg>
                     </button>
                   )}
                 </div>
