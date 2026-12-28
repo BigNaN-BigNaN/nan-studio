@@ -179,34 +179,20 @@ if (article) {
   if (article.querySelector('figure')) setupFigures(article)
 }
 
-function setupDemos(frames) {
-  const visible = new Map()
-  let active
-  function select(frame) {
-    if (active === frame) return
-    active?.removeAttribute('data-active')
-    active?.contentWindow.setInView?.(false)
-    active = frame
-    active?.setAttribute('data-active', '')
-    active?.contentWindow.setInView?.(true)
-  }
-  // Favor the more visible film. A small margin keeps the handoff stable near the midpoint.
+// Visibility only starts each film once. After that its own controls take over.
+const demos = document.querySelectorAll('iframe[data-preview]')
+if (demos.length) {
   const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) visible.set(entry.target, entry.intersectionRatio)
-    const best = Math.max(...visible.values())
-    if (best < .4) select(undefined)
-    else if (!active || visible.get(active) < best - .12) {
-      select(frames.find(frame => visible.get(frame) === best))
+    for (const {target, intersectionRatio} of entries) {
+      if (intersectionRatio < .4) continue
+      observer.unobserve(target)
+      // An iframe still loading will skip its preview when it initializes.
+      target.removeAttribute('data-preview')
+      target.contentWindow.startDemo?.()
     }
-  }, {threshold: [0, .4, .5, .6, .7, .8, .9, 1]})
-  for (const frame of frames) {
-    frame.addEventListener('demoplay', () => select(frame))
-    observer.observe(frame)
-  }
+  }, {threshold: .4})
+  for (const frame of demos) observer.observe(frame)
 }
-
-const demos = [...document.querySelectorAll('iframe[data-preview]')]
-if (demos.length) setupDemos(demos)
 
 const demo = document.querySelector('iframe')
 for (const button of document.querySelectorAll('[data-second]')) {
