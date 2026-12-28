@@ -206,15 +206,15 @@ function CanvasEmptyGuide({ actions }: { readonly actions: GuideActions }) {
 
 export interface PlanTopologyCanvasProps {
   readonly flowEditor?: {
-    readonly steps: ReadonlyMap<string, {kind:string;label:string}>;
-    readonly wires: ReadonlyMap<string, {back:boolean; label:string|undefined}>;
+    readonly steps: ReadonlyMap<string, { kind: string; label: string }>;
+    readonly wires: ReadonlyMap<string, { back: boolean; label: string | undefined }>;
     readonly initial: PlanCanvasSidecarState;
-    readonly onDisplay: (state:PlanCanvasSidecarState)=>void;
-    readonly onName: (id:string,name:string)=>void;
+    readonly onDisplay: (state: PlanCanvasSidecarState) => void;
+    readonly onName: (id: string, name: string) => void;
     readonly diagnostics: readonly import('../flows/flowGraphLayout.js').ClientFlowDiagnostic[];
-    readonly selectedEdge: string|null;
-    readonly selectEdge: (id:string)=>void;
-    readonly deleteEdge: (id:string)=>void;
+    readonly selectedEdge: string | null;
+    readonly selectEdge: (id: string) => void;
+    readonly deleteEdge: (id: string) => void;
     readonly add: import('react').ReactNode;
   };
   readonly session?: import('./useCanvasView.js').CanvasSession | undefined;
@@ -322,7 +322,7 @@ export interface PlanTopologyCanvasProps {
     readonly clearSidecarSelection?: () => void;
   } | null>;
   readonly onSidecarSaveError?: (message: string) => void;
-  readonly onConnectWire: (fromId: PlanNodeId, toId: PlanNodeId, reject?:boolean) => void | Promise<void>;
+  readonly onConnectWire: (fromId: PlanNodeId, toId: PlanNodeId, reject?: boolean) => void | Promise<void>;
 }
 
 const EMPTY_FLOWS: readonly FlowCatalogEntry[] = [];
@@ -356,7 +356,7 @@ function isAuthored(node: CanvasNode): node is PlanNode {
 }
 interface PlanRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'planNode';
-  readonly step?: {kind:string; label:string} | undefined;
+  readonly step?: { kind: string; label: string } | undefined;
   readonly diagnostic?: string | undefined;
   readonly titleEditor: CanvasTitleEditor;
   readonly relayUsage?: string;
@@ -881,13 +881,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
       className={`canvas-node-card plan-rf-node ${isSystemNode ? 'plan-system-node' : ''} ${node.draft ? 'draft' : ''} ${selected ? 'selected' : ''} ${isChecked ? 'is-multi-selected' : ''} ${hasPendingGate ? 'has-pending-gate' : ''}`}
       style={sizeStyle}
       data-sized={customHeight ? 'true' : undefined}
-      data-cm-type={data.step?'flow-node':'plan-node'}
-      data-cm-editable={data.step?'true':undefined}
+      data-cm-type={data.step ? 'flow-node' : 'plan-node'}
+      data-cm-editable={data.step ? 'true' : undefined}
       data-flow-kind={data.step?.kind}
       data-cm-node-id={node.id}
       data-plan-node-id={node.id}
       data-impact={impact}
-      data-testid={data.step?'lf-node-'+node.id:'plan-node-'+node.id}
+      data-testid={data.step ? 'lf-node-' + node.id : 'plan-node-' + node.id}
       data-kind={node.kind}
       data-repair={node.repairOf || undefined}
       data-status={node.status}
@@ -902,7 +902,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         </div>
       )}
       {runningOutline}
-      {node.kind !== 'root' && data.step?.kind!=='start' && <PlanInputHandle node={node} />}
+      {node.kind !== 'root' && data.step?.kind !== 'start' && <PlanInputHandle node={node} />}
 
       <div className="plan-rf-node-inner-head">
         <div className="row plan-node-head-row" style={{ justifyContent: 'space-between', gap: 6 }}>
@@ -1024,7 +1024,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           </div>
           {clip}
           <div className="row plan-node-head-right">
-            {data.step ? <span className="muted">{data.step.label}</span> : node.kind === 'work' ? (
+            {data.step ? (
+              <span className="muted">{data.step.label}</span>
+            ) : node.kind === 'work' ? (
               <span className="work-progress">
                 {workProgress && <>{workProgress} 阶段 · </>}
                 {attention ?? statusText}
@@ -1044,7 +1046,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         <div className={customHeight ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}>
           {tray}
           {data.diagnostic && <small className="danger">{data.diagnostic}</small>}
-          {data.step && !display.bodyExpanded && content && <div className="plan-planner-goal">{content}</div>}
+          {data.step && !display.bodyExpanded && content && (
+            <div className="plan-planner-goal">{content}</div>
+          )}
           {node.kind === 'work' && (
             <>
               {data.secondLineMeta && <CanvasNodeSecondLine meta={data.secondLineMeta} work />}
@@ -1129,8 +1133,11 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 临时流草稿 · {node.inlineFlow.nodes.filter((n) => n.kind === 'task').length} 步
               </span>
             )}
-            {data.step && node.agentId ? <span className="muted">{data.secondLineMeta?.agentAlias}</span> : node.kind === 'run' && data.secondLineMeta && (
-              <CanvasNodeSecondLine meta={data.secondLineMeta} />
+            {data.step && node.agentId ? (
+              <span className="muted">{data.secondLineMeta?.agentAlias}</span>
+            ) : (
+              node.kind === 'run' &&
+              data.secondLineMeta && <CanvasNodeSecondLine meta={data.secondLineMeta} />
             )}
 
             {node.kind === 'work' && (data.projected || node.flowId || node.inlineFlow || node.workId) && (
@@ -1246,9 +1253,18 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         </div>
       </div>
       {(!data.step || content) && bodyToggle}
-      {data.step?.kind==='gate' && <Handle type="source" position={Position.Right} id="reject" className="plan-rf-handle" style={{top:'78%',background:'var(--danger)'}} title="打回" />}
+      {data.step?.kind === 'gate' && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          id="reject"
+          className="plan-rf-handle"
+          style={{ top: '78%', background: 'var(--danger)' }}
+          title="打回"
+        />
+      )}
       {grip}
-      {data.step?.kind!=='end' && shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
+      {data.step?.kind !== 'end' && shouldRenderPlanOutHandle(node.kind, hasOutgoingEdges) && (
         <Handle type="source" position={Position.Right} id="out" className="plan-rf-handle" />
       )}
     </div>
@@ -1290,17 +1306,19 @@ function PlanOrthogonalEdge({
   const edgeGroupClass =
     `${isDimmed ? 'is-focus-dimmed' : ''} ${isFlowing ? 'is-flowing-edge' : ''} ${isSourceRef ? 'is-source-ref-edge' : ''}`.trim();
 
-  const [path, labelX, labelY] = isBack ? bundleCurve(sourceX,sourceY,targetX,targetY, Math.max(100,Math.abs(sourceY-targetY)/2+80)) : data?.lane
-    ? bundleCurve(sourceX, sourceY, targetX, targetY, data.lane)
-    : getBezierPath({
-        sourceX,
-        sourceY,
-        sourcePosition: sourcePosition ?? Position.Right,
-        targetX,
-        targetY,
-        targetPosition: targetPosition ?? Position.Left,
-        curvature: 0.25,
-      });
+  const [path, labelX, labelY] = isBack
+    ? bundleCurve(sourceX, sourceY, targetX, targetY, Math.max(100, Math.abs(sourceY - targetY) / 2 + 80))
+    : data?.lane
+      ? bundleCurve(sourceX, sourceY, targetX, targetY, data.lane)
+      : getBezierPath({
+          sourceX,
+          sourceY,
+          sourcePosition: sourcePosition ?? Position.Right,
+          targetX,
+          targetY,
+          targetPosition: targetPosition ?? Position.Left,
+          curvature: 0.25,
+        });
 
   const route =
     !edgeKind && routeMatches(data?.route, sourceX, sourceY, targetX, targetY) ? data?.route : undefined;
@@ -1329,8 +1347,8 @@ function PlanOrthogonalEdge({
   return (
     <>
       <g
-        data-cm-type={data?.flowEditor?'flow-edge':edgeKind ? 'plan-edge' : undefined}
-        data-cm-edge-id={data?.flowEditor?id:undefined}
+        data-cm-type={data?.flowEditor ? 'flow-edge' : edgeKind ? 'plan-edge' : undefined}
+        data-cm-edge-id={data?.flowEditor ? id : undefined}
         data-cm-id={id}
         data-affected={isAffected}
         data-edge-kind={data?.renderEdge?.id.startsWith('origin-') ? 'origin' : (edgeKind ?? 'subflow')}
@@ -1575,7 +1593,10 @@ export function PlanTopologyCanvas({
 
   // Blackboard sidecar state (Stickies, Scoped Ink, Work card size/collapse overrides)
   const [sidecar, setSidecar] = useState<PlanCanvasSidecarState>(
-    () => flowEditor?.initial ?? session?.initial.state ?? (planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar()),
+    () =>
+      flowEditor?.initial ??
+      session?.initial.state ??
+      (planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar()),
   );
   const initialSnapshot = session?.initial;
   const updateScope = session?.update;
@@ -1716,7 +1737,9 @@ export function PlanTopologyCanvas({
     setLoadedPlanId(null);
 
     publishSidecar(
-      flowEditor?.initial ?? initialSnapshot?.state ?? (planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar()),
+      flowEditor?.initial ??
+        initialSnapshot?.state ??
+        (planId ? loadCanvasSidecar(planId) : createEmptyCanvasSidecar()),
     );
     sidecarUndoRef.current = redoRef.current = [];
     setSelectedSidecarIds([]);
@@ -1789,7 +1812,7 @@ export function PlanTopologyCanvas({
       if (onFlowDisplay && next.viewport === prev.viewport) onFlowDisplay(next);
       if (planId) scheduleServerSidecarSave(planId, prev, next);
     },
-    [planId, publishSidecar, scheduleServerSidecarSave],
+    [planId, publishSidecar, scheduleServerSidecarSave, onFlowDisplay],
   );
 
   const handleUndoBlackboard = useCallback(
@@ -2286,8 +2309,15 @@ export function PlanTopologyCanvas({
         defaultWidth: sz.width,
         // Reserve the action and status rows before the first measurement arrives.
         defaultHeight: n.kind === 'work' || n.kind === 'planner' ? Math.max(sz.height, 148) : sz.height,
-        sourceHandleIds: steps?.get(n.id)?.kind==='end'?[]:steps?.get(n.id)?.kind==='gate'?['out','reject']:shouldRenderPlanOutHandle(n.kind, outgoingNodeIdSet.has(n.id)) ? ['out'] : [],
-        targetHandleIds: n.kind === 'root' || steps?.get(n.id)?.kind==='start' ? [] : ['in'],
+        sourceHandleIds:
+          steps?.get(n.id)?.kind === 'end'
+            ? []
+            : steps?.get(n.id)?.kind === 'gate'
+              ? ['out', 'reject']
+              : shouldRenderPlanOutHandle(n.kind, outgoingNodeIdSet.has(n.id))
+                ? ['out']
+                : [],
+        targetHandleIds: n.kind === 'root' || steps?.get(n.id)?.kind === 'start' ? [] : ['in'],
       };
     });
     for (const g of collapsedGroups)
@@ -2301,8 +2331,8 @@ export function PlanTopologyCanvas({
     const gEdges: GenericGraphEdgeInput[] = execEdges.map((e) => ({
       id: e.id,
       source: e.from,
-      sourceHandle: wires?.get(e.id)?.back?'reject':'out',
-      loopback:!!wires?.get(e.id)?.back,
+      sourceHandle: wires?.get(e.id)?.back ? 'reject' : 'out',
+      loopback: !!wires?.get(e.id)?.back,
       target: e.to,
       targetHandle: 'in',
       ...(e.kind === 'wait_blocks'
@@ -2400,15 +2430,17 @@ export function PlanTopologyCanvas({
     () => ({
       active: editingTitle,
       start: setEditingTitle,
-      save: renameStep ?? ((id, displayTitle) =>
-        updateSidecar((prev) => {
-          if (prev.materials.some((m) => m.id === id))
-            return updateMaterialTitleInSidecar(prev, id, displayTitle);
-          return {
-            ...prev,
-            workOverrides: { ...prev.workOverrides, [id]: { ...prev.workOverrides[id], displayTitle } },
-          };
-        }, true)),
+      save:
+        renameStep ??
+        ((id, displayTitle) =>
+          updateSidecar((prev) => {
+            if (prev.materials.some((m) => m.id === id))
+              return updateMaterialTitleInSidecar(prev, id, displayTitle);
+            return {
+              ...prev,
+              workOverrides: { ...prev.workOverrides, [id]: { ...prev.workOverrides[id], displayTitle } },
+            };
+          }, true)),
     }),
     [editingTitle, updateSidecar, renameStep],
   );
@@ -2668,8 +2700,8 @@ export function PlanTopologyCanvas({
           zIndex: expandedLayerId === node.id ? 7 : 4,
           data: {
             kindTag: 'planNode',
-            step:flowEditor?.steps.get(node.id),
-            diagnostic:flowEditor?.diagnostics.find(d=>d.nodeId===node.id)?.message,
+            step: flowEditor?.steps.get(node.id),
+            diagnostic: flowEditor?.diagnostics.find((d) => d.nodeId === node.id)?.message,
             titleEditor,
             ...(relay.totals.has(node.id)
               ? {
@@ -2820,7 +2852,7 @@ export function PlanTopologyCanvas({
       }
       const nextEdges: Array<Edge<PlanRfEdgeData>> = [];
       for (const re of renderEdges) {
-        const wire=flowEditor?.wires.get(re.id);
+        const wire = flowEditor?.wires.get(re.id);
         const mappedSource = re.from;
         const mappedTarget = re.to;
         const isSourceRef = re.kind === 'source_ref';
@@ -2833,8 +2865,9 @@ export function PlanTopologyCanvas({
         const isWaitEdge = re.kind === 'wait' || re.kind === 'wait_blocks';
         const isSelected =
           !isSourceRef &&
-          (flowEditor?.selectedEdge===re.id || (selectedNodeId !== null &&
-          (mappedSource === selectedNodeId || mappedTarget === selectedNodeId)));
+          (flowEditor?.selectedEdge === re.id ||
+            (selectedNodeId !== null &&
+              (mappedSource === selectedNodeId || mappedTarget === selectedNodeId)));
         const targetNode = nodeMap.get(re.to);
         const targetLease =
           targetNode?.kind === 'work' && targetNode.workId ? branchByWorkId?.[targetNode.workId] : undefined;
@@ -2864,21 +2897,24 @@ export function PlanTopologyCanvas({
               dashed: re.dashed,
             });
         const isFlowing = linePattern === 'flowing_dashed';
-        const stroke = wire?.back || flowEditor?.diagnostics.some(d=>d.edgeId===re.id) ? 'var(--danger)' : isSourceRef
-          ? 'var(--accent-info, #38bdf8)'
-          : isSelected
-            ? 'var(--accent-blue, var(--accent))'
-            : flowState.isConflict
-              ? 'var(--edge-conflict, var(--danger))'
-              : isWaitEdge
-                ? 'var(--wait)'
-                : re.kind === 'land'
-                  ? 'var(--gate)'
-                  : isFlowing
-                    ? 'var(--edge-active, var(--accent))'
-                    : re.dashed
-                      ? 'var(--edge-draft, var(--border-dashed))'
-                      : 'var(--edge-default)';
+        const stroke =
+          wire?.back || flowEditor?.diagnostics.some((d) => d.edgeId === re.id)
+            ? 'var(--danger)'
+            : isSourceRef
+              ? 'var(--accent-info, #38bdf8)'
+              : isSelected
+                ? 'var(--accent-blue, var(--accent))'
+                : flowState.isConflict
+                  ? 'var(--edge-conflict, var(--danger))'
+                  : isWaitEdge
+                    ? 'var(--wait)'
+                    : re.kind === 'land'
+                      ? 'var(--gate)'
+                      : isFlowing
+                        ? 'var(--edge-active, var(--accent))'
+                        : re.dashed
+                          ? 'var(--edge-draft, var(--border-dashed))'
+                          : 'var(--edge-default)';
         const compact =
           sidecar.materialOverrides?.[mappedSource]?.collapsed ||
           sidecar.materialOverrides?.[mappedTarget]?.collapsed;
@@ -2895,7 +2931,12 @@ export function PlanTopologyCanvas({
         nextEdges.push({
           id: isRerouted ? `${re.id}::${mappedSource}->${mappedTarget}` : re.id,
           source: mappedSource,
-          sourceHandle: wire?.back && steps?.get(re.from)?.kind==='gate'?'reject':isSourceRef && re.sourceIsMaterial ? 'ref-out' : 'out',
+          sourceHandle:
+            wire?.back && steps?.get(re.from)?.kind === 'gate'
+              ? 'reject'
+              : isSourceRef && re.sourceIsMaterial
+                ? 'ref-out'
+                : 'out',
           target: mappedTarget,
           targetHandle: 'in',
           type: 'orthogonal',
@@ -2924,7 +2965,7 @@ export function PlanTopologyCanvas({
                   ...(projection.count > 1 ? { label: '×' + projection.count } : {}),
                 }
               : {}),
-            ...(wire && {flowEditor:true,isBack:wire.back,...(wire.label && {label:wire.label})}),
+            ...(wire && { flowEditor: true, isBack: wire.back, ...(wire.label && { label: wire.label }) }),
             renderEdge: re,
             obstacles,
             isFlowing,
@@ -2957,7 +2998,8 @@ export function PlanTopologyCanvas({
     },
     [
       expansion,
-      flowEditor,steps,
+      flowEditor,
+      steps,
       session,
       hydrated,
       buildOuterInputs,
@@ -3880,7 +3922,11 @@ export function PlanTopologyCanvas({
     (conn: Connection) => {
       if (!conn.source || !conn.target || conn.source === conn.target) return;
       if (conn.source.includes('::sub::') || conn.target.includes('::sub::')) return;
-      void onConnectWire(conn.source as PlanNodeId, conn.target as PlanNodeId,conn.sourceHandle==='reject');
+      void onConnectWire(
+        conn.source as PlanNodeId,
+        conn.target as PlanNodeId,
+        conn.sourceHandle === 'reject',
+      );
     },
     [onConnectWire],
   );
@@ -3969,7 +4015,8 @@ export function PlanTopologyCanvas({
     window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [
-    editingFlow, onRequestTabCreate,
+    editingFlow,
+    onRequestTabCreate,
     selectedNodeId,
     visibleNodes,
     canvasActionsRef,
@@ -4004,7 +4051,15 @@ export function PlanTopologyCanvas({
       )}
       <div className="plan-rf-floating-controls">
         {flowEditor?.add}
-        {flowEditor?.selectedEdge && <button type="button" className="danger" onClick={()=>flowEditor.deleteEdge(flowEditor.selectedEdge!)}>删除连线</button>}
+        {flowEditor?.selectedEdge && (
+          <button
+            type="button"
+            className="danger"
+            onClick={() => flowEditor.deleteEdge(flowEditor.selectedEdge!)}
+          >
+            删除连线
+          </button>
+        )}
         <button
           type="button"
           data-testid="plan-auto-layout-btn"
@@ -4131,13 +4186,13 @@ export function PlanTopologyCanvas({
             }
           }
         }}
-        className={editingFlow?"plan-rf-stage lf-rf-stage":"plan-rf-stage"}
+        className={editingFlow ? 'plan-rf-stage lf-rf-stage' : 'plan-rf-stage'}
         style={{
           visibility:
             viewInitialized || (displayReady && flowReady && rfNodes.length === 0) ? 'visible' : 'hidden',
         }}
-        data-cm-type={editingFlow?'flow-pane':'plan-pane'}
-        data-cm-editable={editingFlow?'true':undefined}
+        data-cm-type={editingFlow ? 'flow-pane' : 'plan-pane'}
+        data-cm-editable={editingFlow ? 'true' : undefined}
         data-bb-tool={effectiveBbTool}
       >
         {totalMultiSelectedCount >= 2 && (
@@ -4297,7 +4352,7 @@ export function PlanTopologyCanvas({
           }}
           onNodesChange={handleNodesChange}
           onConnect={handleConnect}
-          onEdgeClick={(_,edge)=>flowEditor?.selectEdge(edge.id)}
+          onEdgeClick={(_, edge) => flowEditor?.selectEdge(edge.id)}
           onNodeMouseEnter={(_ev, node) => {
             setHoveredNodeId(node.id);
           }}

@@ -187,7 +187,10 @@ export interface FlowDocument {
 
 export interface CanvasDocument {
   /** Optional editor presentation. Execution and legacy position readers use the existing document. */
-  readonly display?: Omit<import('../plan/canvas-sidecar.js').PlanCanvasSidecarState, 'materials' | 'viewport' | 'materialOverrides'>;
+  readonly display?: Omit<
+    import('../plan/canvas-sidecar.js').PlanCanvasSidecarState,
+    'materials' | 'viewport' | 'materialOverrides'
+  >;
   readonly schemaVersion: number;
   readonly flowId: string;
   readonly viewport?: { readonly x: number; readonly y: number; readonly zoom: number };
