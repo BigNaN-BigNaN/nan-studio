@@ -22,7 +22,7 @@ modelProfiles:
       ]
   }
 permission: auto
-description: "讨论需求，按需交付可交互的产品评审网页，按反馈逐版修订。"
+description: "讨论需求，用产品设计和前后对比图出评审稿，按反馈逐版修订。"
 tags:
   - "product"
   - "chat"

@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>收起一棒，后续进度仍然可见 · 评审母版 V2</title>
+<title>收起一棒，后续进度仍然可见 · 评审母版 V3</title>
 <style>
   :root { color-scheme:light; --ink:#14243b; --muted:#526479; --line:#dae3e9; --accent:#006c65; --pale:#e8f6f2; }
   * { box-sizing:border-box }
   body { margin:0; background:#f6f8fa; color:var(--ink); font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif }
   main { width:min(1152px,92%); margin:auto; padding:24px 0 60px }
-  header, .row, .tools, .round>button { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+  header, .row, .tools { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
   header, .row { justify-content:space-between }
   header { border-bottom:1px solid var(--line); padding-bottom:14px; color:var(--muted); font-size:14px }
   header b { letter-spacing:-.4px; font-size:18px; color:var(--ink) }
@@ -17,7 +17,7 @@
   h1 { font-size:clamp(25px,3vw,38px); line-height:1.3; margin:24px 0 8px; letter-spacing:-.025em }
   h2 { font-size:19px; line-height:1.5 }
   section { margin-top:26px }
-  small,figcaption,.note { font-size:13px; color:var(--muted) }
+  small,figcaption { font-size:13px; color:var(--muted) }
   .lead { font-size:16px; max-width:60em }
   .tag, .revision strong { color:var(--accent); font-size:13px; font-weight:650 }
   .tag { padding:3px 10px; background:var(--pale); border-radius:6px }
@@ -25,13 +25,12 @@
   button { border:1px solid var(--line); background:white; color:var(--ink); font:inherit; font-size:14px; border-radius:7px; cursor:pointer; padding:7px 13px }
   button:hover, summary:hover { color:var(--accent); border-color:var(--accent) }
   :focus-visible { outline:3px solid #3687cc; outline-offset:3px }
-  button[aria-pressed=true],.primary { background:var(--accent); color:white; border-color:var(--accent) }
-  .primary:hover { background:#004e48; color:white }
+  button[aria-pressed=true] { background:var(--accent); color:white; border-color:var(--accent) }
   .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-top:14px }
-  figure, details,.demo { background:white; border:1px solid var(--line); border-radius:12px; overflow:hidden }
+  figure, details { background:white; border:1px solid var(--line); border-radius:12px; overflow:hidden }
   figure+figure { border-color:#93c7be }
   figure .row { padding:13px 16px; gap:5px }
-  figure+figure strong, .principles b, .good { color:var(--accent) }
+  figure+figure strong, .principles b { color:var(--accent) }
   .shot { display:block; width:100%; position:relative; aspect-ratio:3.1; overflow:hidden; padding:0; border-radius:0; background:#f8fafc; border-width:1px 0; cursor:zoom-in }
   .shot img { display:block; width:127%; position:absolute; left:-22%; top:50%; transform:translateY(-54.5%) }
   .shot span { position:absolute; bottom:6px; right:8px; background:#fff; padding:2px 9px; border:1px solid var(--line); border-radius:5px; font-size:12px; color:var(--muted) }
@@ -40,19 +39,6 @@
   figcaption { padding:11px 16px; font-size:14px }
   .principles { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:16px; font-size:14px }
   .principles b { margin-right:6px }
-  .demo { margin-top:12px }
-  .demo .row { padding:10px 16px; border-top:1px solid var(--line) }
-  .canvas { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:start; gap:34px; background:radial-gradient(#cddbe3 1px,transparent 1px) 0 0/20px 20px,#f7fafc; padding:24px }
-  .round { position:relative; border:1px solid var(--line); border-radius:10px; background:white; box-shadow:0 3px 9px #24364208; padding:13px }
-  .round:has([aria-expanded=true]) { background:#ecf5f5; border-color:#b3d4d1 }
-  .round:not(:last-child)::after { position:absolute; content:"→"; right:-29px; top:12px; color:#7a929e; font-size:21px }
-  .round>button { width:100%; padding:0; border:none; background:transparent; font-weight:bold; text-align:left; gap:6px; line-height:2 }
-  .round>button::before { content:"›"; font-size:20px; line-height:1; color:var(--accent) }
-  .round>button[aria-expanded=true]::before { transform:rotate(90deg) }
-  .round>button span { margin-left:auto; font-size:13px; font-weight:500 }
-  .round p { margin-top:8px; border-radius:6px; background:white; padding:8px 10px; color:var(--muted); font-size:13px }
-  .bad { color:#b12b23 }
-  .demo .bad { font-weight:600 }
   details { margin-top:12px; padding:14px 18px; font-size:14px }
   summary { cursor:pointer; font-weight:650 }
   details p, li { margin:8px 0 0 }
@@ -63,32 +49,29 @@
   .viewport { overflow:auto; max-height:74vh }
   .viewport img { width:100%; display:block }
   .viewport img.full { width:auto; max-width:none }
-  [hidden] { display:none!important }
   @media(max-width:760px) {
     body { font-size:14px }
     main { padding-top:14px }
-    .grid,.principles,.canvas { grid-template-columns:minmax(0,1fr) }
-    .canvas { gap:26px; padding:16px }
-    .round:not(:last-child)::after { content:"↓"; right:50%; top:100%; line-height:26px }
+    .grid,.principles { grid-template-columns:minmax(0,1fr) }
     .principles,.tools { gap:8px }
-    button, .round>button { min-height:42px }
+    button { min-height:42px }
     .shot { aspect-ratio:2.45 }
     .shot img { width:129%; left:-23% }
-    figure .row,figcaption,.demo .row { padding:10px 12px }
+    figure .row,figcaption { padding:10px 12px }
   }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <div class="tools"><b>NaN Studio</b> 产品评审 <span class="tag">V2 · 母版示例</span></div>
+    <div class="tools"><b>NaN Studio</b> 产品评审 <span class="tag">V3 · 母版示例</span></div>
     <span>历史案例复盘 · 约 2 分钟 · 不用于派工</span>
   </header>
   <h1>收起一棒，后续进度仍然可见</h1>
-  <p class="lead">跑多轮回归时，负责人要先看哪一棒需要介入。让各棒在画布上平铺，收起已完成的工作，仍能直接找到后面的失败项。</p>
+  <p class="lead">负责人收起已完成的回归时，后续几棒也跟着消失。把各棒从左到右平铺，收起哪一棒，就只隐藏这一棒的详情。</p>
   <div class="revision">
-    <p><strong>本版变化　</strong>独立折叠，失败时仍可查看原因和重试。</p>
-    <p><strong>待确认　</strong>建议收起时保留结果和待办，点开再看步骤与附件。</p>
+    <p><strong>本版变化　</strong>每一棒都能单独收起，后续进度和连线保留。</p>
+    <p><strong>待确认　</strong>建议收起时保留结果和待办，有失败时直接显示处理入口。</p>
   </div>
 
   <section aria-labelledby="compare-title">
@@ -123,30 +106,6 @@
     </div>
   </section>
 
-  <section aria-labelledby="demo-title">
-    <div class="row">
-      <h2 id="demo-title">试一试独立折叠 <small>交互模拟</small></h2>
-      <div class="tools"><button id="fail">模拟第二棒失败</button><button id="reset">重置</button></div>
-    </div>
-    <div class="demo">
-      <div class="canvas">
-        <div class="round">
-          <button aria-expanded="true" aria-controls="first">第 1 棒 · 回归<span class="good">已完成</span></button>
-          <p id="first">全量测试发现 2 项问题，已交给下一棒。<br>附件 · 回归清单</p>
-        </div>
-        <div class="round">
-          <button aria-expanded="false" aria-controls="second">第 2 棒 · 修复<span class="good" id="progress">已完成</span></button>
-          <p id="second" hidden>2 项问题已修复，等待逐项复验。<br>附件 · 自测记录</p>
-          <p class="bad" id="problem" hidden>合回时发生冲突，后续复验已暂停。<br><button class="primary" id="retry">模拟解决并重试</button></p>
-        </div>
-        <div class="round">
-          <button aria-expanded="false" aria-controls="third">第 3 棒 · 复验<span id="final">进行中</span></button>
-          <p id="third" hidden>已复验 1 项，剩余 1 项。</p>
-        </div>
-      </div>
-      <div class="row"><span role="status" id="message"></span><small>仅本页模拟，不操作真实分支</small></div>
-    </div>
-  </section>
   <section aria-label="评审详情">
     <details>
       <summary>验收标准 · 4 项</summary>
@@ -154,14 +113,14 @@
         <li><b>AC-01</b>　打开多棒规划，各棒同级显示。核对步骤①全图，各棒不再互相包裹。</li>
         <li><b>AC-02</b>　收起第一棒，第二棒及以后的卡片与连线仍在。核对步骤②原图和各棒展开状态。</li>
         <li><b>AC-03</b>　点开一棒查看步骤及附件，再收起。保留标题与状态，隐藏详情，不改变其他棒。用鼠标和键盘各试一次并截图。</li>
-        <li><b>AC-04</b>　模拟第二棒失败。折叠时仍可见原因和处理入口，处理完成后才恢复复验。核对失败与恢复记录。</li>
+        <li><b>AC-04</b>　第二棒失败时，收起该棒仍能看到失败原因和处理入口。开发后核对失败截图与恢复记录。</li>
       </ul>
     </details>
     <details>
       <summary>范围、反馈处理与证据来源</summary>
       <p><b>原始诉求</b>　规划负责人想清理已完成步骤，同时持续看到后面的接力。只调整多棒规划的展示，保留原有操作权限，不改调度顺序、分支策略或审批。</p>
       <p><b>修订示例</b>　采纳「收起一棒仍能看后续」。未采纳「收起时隐藏全部错误」，会让人错过待处理事项。仍需评审收起后保留的信息是否足够。</p>
-      <p><b>证据范围</b>　两组历史截图均来自隔离 Web，1720 × 880，浅色主题，各有 31 个节点。使用各版本的适应画布缩放，局部预览只用于比较结构。失败恢复为演示设计，未据此认定实测通过。</p>
+      <p><b>证据范围</b>　两组历史截图均来自隔离 Web，1720 × 880，浅色主题，各有 31 个节点。使用各版本的适应画布缩放，局部预览只用于比较结构。截图只覆盖展开与收起，失败时的展示仍待实测。</p>
       <p><b>涉及规格</b>　规划画布、流程与工作。正式评审时在此对应原始需求、参考图和各项验收编号。</p>
     </details>
   </section>
@@ -214,38 +173,6 @@
     el('scale').textContent = full ? '适应窗口' : '原始尺寸'
   }
   el('close').onclick = () => viewer.close()
-
-  const rounds = Array.from(document.querySelectorAll('.round > button'))
-  function expand(button, expanded) {
-    button.setAttribute('aria-expanded', String(expanded))
-    el(button.getAttribute('aria-controls')).hidden = !expanded
-  }
-  for (const [i, button] of rounds.entries()) {
-    button.onclick = () => {
-      const expanded = button.getAttribute('aria-expanded') !== 'true'
-      expand(button, expanded)
-      el('message').textContent = '第 ' + (i + 1) + ' 棒已' + (expanded ? '展开' : '收起') + '，其他棒保持原样。'
-    }
-  }
-  function failure(failed) {
-    el('problem').hidden = !failed
-    el('fail').hidden = failed
-    el('progress').textContent = failed ? '需处理' : '已完成'
-    el('progress').className = failed ? 'bad' : 'good'
-    el('second').textContent = failed ? '自测通过，合回时发生文件冲突。' : '2 项问题已修复，已交给下一棒。附件 · 自测记录'
-    el('final').textContent = failed ? '已暂停' : '进行中'
-    el('third').textContent = failed ? '正在等待第二棒恢复。' : '已复验 1 项，剩余 1 项。'
-    el('message').textContent = failed ? '即使收起第二棒，仍能找到失败原因和处理入口。' : '第二棒已恢复，第三棒继续复验。'
-  }
-  function reset() {
-    rounds.forEach((button, i) => expand(button, i === 0))
-    failure(false)
-    el('message').textContent = '点第一棒标题收起详情，再模拟第二棒失败。'
-  }
-  el('fail').onclick = () => { failure(true); el('retry').focus() }
-  el('retry').onclick = () => { failure(false); rounds[1].focus() }
-  el('reset').onclick = reset
-  reset()
 </script>
 </body>
 </html>

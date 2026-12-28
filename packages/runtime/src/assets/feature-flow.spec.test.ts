@@ -348,8 +348,13 @@ it('[WORK-B12] shares design criteria across roles and provides a marked, illust
   expect(instructions).toContain('不派工');
   const proposal = workspaceText('assets/prompts/ns-product-proposal.md');
   expect(proposal).toContain('proposal-vN.html');
+  expect(proposal).toContain('前后对比图');
+  expect(proposal).toContain('不制作独立交互原型');
   const template = workspaceText('templates/product-proposal.html');
   expect(template).toContain('data-example="true"');
+  expect(template).toContain('切换对比步骤');
+  expect(template).toContain('放大原图');
+  expect(template).not.toMatch(/交互模拟|模拟第二棒失败|demo-title/);
   const images = [...template.matchAll(/'example\/[\w-]+\.png'/g)];
   expect(images).toHaveLength(4);
   for (const [path] of images) {
