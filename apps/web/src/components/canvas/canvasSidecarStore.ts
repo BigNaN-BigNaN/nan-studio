@@ -86,7 +86,7 @@ export function displayWrite(
   };
 }
 
-function normalizeSidecarState(parsed: unknown): DisplaySidecar {
+export function normalizeSidecarState(parsed: unknown): DisplaySidecar {
   if (!parsed || typeof parsed !== 'object') return createEmptyCanvasSidecar();
   const record = parsed as RawSidecarRecord;
   if (record.schemaVersion !== 1) return createEmptyCanvasSidecar();

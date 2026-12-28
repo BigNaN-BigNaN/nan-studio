@@ -5,6 +5,7 @@ import type { EdgeRoute } from './elkOrthogonalLayout.js';
 export interface PlanRfEdgeData extends Record<string, unknown> {
   readonly route?: EdgeRoute | undefined;
   readonly renderEdge?: PlanRenderEdge;
+  readonly flowEditor?: boolean;
   readonly isBack?: boolean;
   readonly label?: string;
   readonly obstacles?: readonly CanvasRect[];
