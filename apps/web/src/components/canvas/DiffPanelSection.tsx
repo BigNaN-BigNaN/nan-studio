@@ -24,6 +24,7 @@ const DECISION_META: Readonly<
 };
 
 export interface DiffPanelSectionProps {
+  readonly readOnlyDecisions?: boolean;
   readonly work: WorkState | null;
   readonly lease: LeaseSummary | null;
   readonly defaultMountWorkspace: WorkspaceConfig | null;
@@ -43,6 +44,7 @@ export function DiffPanelSection({
   onDecisionMade,
   onLeaseMounted,
   onExtractDiffMaterial,
+  readOnlyDecisions,
 }: DiffPanelSectionProps) {
   const { dispatch } = useStudio();
   const [rejectReason, setRejectReason] = useState('');
@@ -96,7 +98,7 @@ export function DiffPanelSection({
         )}
       </div>
 
-      {work && awaitingGateNode && (
+      {!readOnlyDecisions && work && awaitingGateNode && (
         <div className="gate-decision-footer" data-testid="gate-review-panel">
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <strong style={{ fontSize: 13 }}>待审批门禁 · {awaitingGateNode.id}</strong>

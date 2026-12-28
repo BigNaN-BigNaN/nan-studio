@@ -94,6 +94,7 @@ export function computeScrollTransition(metrics: ScrollMetrics, current: ScrollS
 }
 
 export interface UseConversationScrollOptions {
+  readonly focusTurnId?: string | undefined;
   readonly sessionKey: string;
   readonly turns: readonly TurnRecord[];
   readonly transcripts: Readonly<Record<string, Transcript>>;
@@ -106,6 +107,7 @@ export function useConversationScroll({
   turns,
   transcripts,
   liveFrames,
+  focusTurnId,
   pinSignal = 0,
 }: UseConversationScrollOptions) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -192,6 +194,26 @@ export function useConversationScroll({
       }
     }
   }, [sessionKey, pinSignal, outputSnapshot, applyBottom]);
+
+  // Seek a historical failed turn once, without re-pinning on every update.
+  const focused = useRef('');
+  useLayoutEffect(() => {
+    if (
+      !focusTurnId ||
+      focusTurnId === outputSnapshot.lastTurnId ||
+      !scrollRef.current ||
+      focused.current === sessionKey + focusTurnId
+    )
+      return;
+    const target = Array.from(scrollRef.current.querySelectorAll<HTMLElement>('[data-cm-turn-id]')).find(
+      (el) => el.dataset['cmTurnId'] === focusTurnId,
+    );
+    if (!target) return;
+    focused.current = sessionKey + focusTurnId;
+    pinnedRef.current = false;
+    (target.querySelector('[data-testid="chat-turn-error"]') ?? target).scrollIntoView({ block: 'center' });
+    handleScroll();
+  }, [focusTurnId, sessionKey, handleScroll, outputSnapshot.lastTurnId]);
 
   // Keep pinned to bottom when async Markdown/images/collapse expand content height without marking unread.
   useEffect(() => {

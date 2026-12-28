@@ -1,13 +1,18 @@
 import type { EngineId, Part, StreamFrame, Transcript, TurnRecord } from '@nan-studio/protocol';
+import type { ReactNode } from 'react';
 import type { FetchBlobFn } from '../common/BlobImage.js';
 import { AssistantTurn, type OrchestratorTurnOutcome } from './AssistantTurn.js';
 import type { DecisionSubmitMeta } from './DecisionCard.js';
 import { unwrapUserReplyText } from './decisionReply.js';
+import { TranscriptRound } from './MarkdownView.js';
 import { normalizeLiveParts } from './normalizeLiveParts.js';
 import { UserBubble } from './UserBubble.js';
 import { useConversationScroll } from './useConversationScroll.js';
 
 export interface ConversationTranscriptProps {
+  readonly footer?: ReactNode;
+  readonly focusFooter?: ReactNode;
+  readonly focusTurnId?: string | undefined;
   readonly sessionKey?: string;
   readonly pinSignal?: number;
   readonly turns: readonly TurnRecord[];
@@ -29,6 +34,9 @@ export interface ConversationTranscriptProps {
 }
 
 export function ConversationTranscript({
+  footer,
+  focusFooter,
+  focusTurnId,
   sessionKey = 'default',
   pinSignal = 0,
   turns,
@@ -55,6 +63,7 @@ export function ConversationTranscript({
       transcripts,
       liveFrames,
       pinSignal,
+      focusTurnId,
     });
 
   return (
@@ -95,28 +104,32 @@ export function ConversationTranscript({
                   {...(turn.images && turn.images.length > 0 ? { images: turn.images } : {})}
                 />
                 {waitingTurnId !== turn.turnId && (
-                  <AssistantTurn
-                    turn={turn}
-                    engine={engine}
-                    parts={parts}
-                    compact={compact}
-                    isLatestTurn={isLatestTurn}
-                    {...(nextUserReply !== undefined ? { nextUserReply } : {})}
-                    {...(onQuickReply ? { onQuickReply } : {})}
-                    {...(onExtractTurnMaterial ? { onExtractTurnMaterial } : {})}
-                    {...(aliases ? { aliases } : {})}
-                    {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
-                    {...(orchestratorTurnErrors?.[turn.turnId]
-                      ? { orchestratorError: orchestratorTurnErrors[turn.turnId] }
-                      : {})}
-                    {...(orchestratorTurnOutcomes?.[turn.turnId]
-                      ? { orchestratorTurnOutcome: orchestratorTurnOutcomes[turn.turnId] }
-                      : {})}
-                  />
+                  <TranscriptRound.Provider value={idx + 1}>
+                    <AssistantTurn
+                      turn={turn}
+                      engine={engine}
+                      parts={parts}
+                      compact={compact}
+                      isLatestTurn={isLatestTurn}
+                      {...(nextUserReply !== undefined ? { nextUserReply } : {})}
+                      {...(onQuickReply ? { onQuickReply } : {})}
+                      {...(onExtractTurnMaterial ? { onExtractTurnMaterial } : {})}
+                      {...(aliases ? { aliases } : {})}
+                      {...(parseOrchestratorOutput ? { parseOrchestratorOutput: true } : {})}
+                      {...(orchestratorTurnErrors?.[turn.turnId]
+                        ? { orchestratorError: orchestratorTurnErrors[turn.turnId] }
+                        : {})}
+                      {...(orchestratorTurnOutcomes?.[turn.turnId]
+                        ? { orchestratorTurnOutcome: orchestratorTurnOutcomes[turn.turnId] }
+                        : {})}
+                    />
+                  </TranscriptRound.Provider>
                 )}
+                {turn.turnId === focusTurnId && focusFooter}
               </div>
             );
           })}
+          {footer}
         </div>
       </div>
 

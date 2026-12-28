@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useMemo, useState } from 'react';
+import { createContext, Fragment, type ReactNode, useContext, useMemo, useState } from 'react';
 
 export type MarkdownBlock =
   | { readonly kind: 'heading'; readonly level: 1 | 2 | 3 | 4; readonly text: string }
@@ -375,10 +375,20 @@ function nextUniqueKey(counts: Map<string, number>, raw: string): string {
   return n === 0 ? raw : `${raw}#${n}`;
 }
 
-function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChecklistInteraction): ReactNode {
+export const InlineRenderer = createContext<((text: string, key: string, turn?: number) => ReactNode) | null>(
+  null,
+);
+export const TranscriptRound = createContext<number | undefined>(undefined);
+
+function renderBlock(
+  block: MarkdownBlock,
+  key: string,
+  inline: (text: string, key: string) => ReactNode,
+  checklist?: MarkdownChecklistInteraction,
+): ReactNode {
   switch (block.kind) {
     case 'heading': {
-      const content = renderInline(block.text, key);
+      const content = inline(block.text, key);
       if (block.level === 1)
         return (
           <h1 key={key} className="ns-md-h1">
@@ -406,7 +416,7 @@ function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChec
     case 'paragraph':
       return (
         <p key={key} className="ns-md-p">
-          {renderInline(block.text, key)}
+          {inline(block.text, key)}
         </p>
       );
     case 'code':
@@ -444,7 +454,7 @@ function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChec
                       disabled={!checklist || checklist.disabled}
                       onChange={(e) => checklist?.onChange(task, e.currentTarget.checked)}
                     />
-                    <span className="ns-md-task-text">{renderInline(item, itemKey)}</span>
+                    <span className="ns-md-task-text">{inline(item, itemKey)}</span>
                   </label>
                 </li>
               );
@@ -452,7 +462,7 @@ function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChec
             const itemKey = nextUniqueKey(itemKeys, `${key}-${item.slice(0, 24)}`);
             return (
               <li key={itemKey} className="ns-md-li">
-                {renderInline(item, itemKey)}
+                {inline(item, itemKey)}
               </li>
             );
           })}
@@ -471,7 +481,7 @@ function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChec
                   const hKey = nextUniqueKey(headKeys, `${key}-h-${h}`);
                   return (
                     <th key={hKey} style={{ textAlign: block.alignments[ci] ?? 'left' }}>
-                      {renderInline(h, hKey)}
+                      {inline(h, hKey)}
                     </th>
                   );
                 })}
@@ -487,7 +497,7 @@ function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChec
                       const cKey = nextUniqueKey(cellKeys, `${rKey}-c-${cell.slice(0, 24)}`);
                       return (
                         <td key={cKey} style={{ textAlign: block.alignments[ci] ?? 'left' }}>
-                          {renderInline(cell, cKey)}
+                          {inline(cell, cKey)}
                         </td>
                       );
                     })}
@@ -503,6 +513,9 @@ function renderBlock(block: MarkdownBlock, key: string, checklist?: MarkdownChec
 }
 
 export function MarkdownView({ text, isStreaming = false, className, checklist }: MarkdownViewProps) {
+  const renderer = useContext(InlineRenderer);
+  const round = useContext(TranscriptRound);
+  const inline = renderer ? (text: string, key: string) => renderer(text, key, round) : renderInline;
   const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
   const blockKeys = new Map<string, number>();
 
@@ -510,7 +523,7 @@ export function MarkdownView({ text, isStreaming = false, className, checklist }
     <div className={`ns-md-root ${isStreaming ? 'is-streaming' : ''} ${className ?? ''}`.trim()}>
       {blocks.map((block) => {
         const key = nextUniqueKey(blockKeys, block.kind);
-        return renderBlock(block, key, checklist);
+        return renderBlock(block, key, inline, checklist);
       })}
     </div>
   );

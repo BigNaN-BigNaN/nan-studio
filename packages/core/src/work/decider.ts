@@ -50,6 +50,7 @@ import {
 import { computeForkScopes, computeResetCandidates } from '../flow/dominance.js';
 import { evalExpr, resolveBindingValue } from '../flow/expr.js';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
+import { gateSourceIds } from './conversation.js';
 
 export interface PreprocessedWorkCreate {
   readonly type: 'work.create';
@@ -485,6 +486,7 @@ function buildGateContext(
   state: WorkState,
   gateNode: FlowNode,
 ): {
+  readonly sourceNodeIds: readonly NodeId[];
   readonly form: 'report' | 'diff' | 'both' | 'plain';
   readonly summary?: string;
   readonly rejectTargets: readonly NodeId[];
@@ -503,20 +505,17 @@ function buildGateContext(
       defaultRejectTarget = tid;
     }
   }
-  // Find nearest preceding completed task summary
-  const gIdx = orderMap.get(gateNode.id) ?? state.plan.nodes.length;
+  const sourceNodeIds = gateSourceIds(state, gateNode.id);
   let summary: string | undefined;
-  for (let i = gIdx - 1; i >= 0; i--) {
-    const candidate = state.plan.nodes[i];
-    if (candidate?.kind === 'task') {
-      const ns = state.nodes[candidate.id];
-      if (ns?.status === 'completed' && ns.output?.summary) {
-        summary = ns.output.summary;
-        break;
-      }
+  for (const id of sourceNodeIds.slice().reverse()) {
+    const ns = state.nodes[id];
+    if (ns?.status === 'completed' && !ns.stale && ns.output?.summary?.trim()) {
+      summary = ns.output.summary;
+      break;
     }
   }
   return {
+    sourceNodeIds,
     form: gateNode.gate?.form ?? 'both',
     ...(summary !== undefined ? { summary } : {}),
     rejectTargets,

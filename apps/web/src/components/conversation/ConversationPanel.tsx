@@ -26,6 +26,9 @@ export interface ConversationPanelProps {
   readonly onQuickReply?: (text: string, meta?: DecisionSubmitMeta) => void | Promise<void>;
   readonly onExtractTurnMaterial?: (turn: TurnRecord) => Promise<boolean> | boolean;
 
+  readonly transcriptFooter?: ReactNode;
+  readonly focusFooter?: ReactNode;
+  readonly focusTurnId?: string | undefined;
   readonly topSlot?: ReactNode;
   readonly statusSlot?: ReactNode;
   readonly bottomSlot?: ReactNode;
@@ -83,6 +86,9 @@ export function ConversationPanel({
   fetchBlob,
   onQuickReply,
   onExtractTurnMaterial,
+  transcriptFooter,
+  focusFooter,
+  focusTurnId,
   topSlot,
   statusSlot,
   bottomSlot,
@@ -98,6 +104,9 @@ export function ConversationPanel({
       <div className="ns-conv-panel-body">
         {showTranscript && engine ? (
           <ConversationTranscript
+            footer={transcriptFooter}
+            focusFooter={focusFooter}
+            focusTurnId={focusTurnId}
             sessionKey={sessionKey}
             turns={turns}
             waitingTurnId={waitingTurnId}

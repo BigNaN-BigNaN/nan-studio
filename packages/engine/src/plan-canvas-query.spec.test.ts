@@ -463,3 +463,14 @@ describe('[PLAN-B27] projected canvas', () => {
     expect(blocked.nodes[stageId]?.waitingFor).toEqual([{ kind: 'lock', bucket: 'shared' }]);
   });
 });
+
+it('[PLAN-B33] exposes work timing in the index without fetching history', () => {
+  const timing = { accumulatedActiveMs: 4000, activeSegmentStartedAtMs: 30000 };
+  const result = canvasSummary(plan, snapshot, collapsed, (wid) =>
+    wid === work.id ? { ...work, timing } : undefined,
+  );
+  if (!result.ok) throw Error(result.error.message);
+  expect(result.value.nodeIndex.find((n) => n.id === id(1))?.workTiming).toEqual(timing);
+  expect(result.value.nodeIndex.find((n) => n.id === id(2))?.workTiming).toBeUndefined();
+  expect(JSON.stringify(result.value)).not.toContain('HISTORY_SECRET');
+});

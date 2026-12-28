@@ -1114,18 +1114,30 @@
 }
 @media (max-width: 760px) {
   .lf-editor-modal .lf-editor-body {
-    display: flex;
     flex-direction: column;
-    overflow-y: auto;
+    gap: 6px;
   }
-  .lf-editor-body .lf-editor-main {
-    flex: 0 0 clamp(260px, 40dvh, 360px);
+  .lf-editor-body .canvas-panel.lf-detail:not([data-full="true"]) {
+    width: 100% !important;
+    max-width: 100%;
+    height: 53%;
+  }
+  .lf-detail .canvas-panel-resize {
+    display: none;
   }
   .lf-editor-body .lf-editor-drawer {
     min-width: 0;
-    width: 100%;
-    overflow: visible;
-    flex: none;
+  }
+  .lf-editor-modal .lf-editor-head button,
+  .lf-editor-main .plan-rf-floating-controls button {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+  .lf-editor-body .lf-editor-main .plan-rf-stage {
+    min-height: 0;
+  }
+  .lf-editor-modal .lf-editor-head {
+    gap: 4px;
   }
   .lf-editor-drawer :is(label, .row, .col) {
     min-width: 0;

@@ -66,30 +66,6 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
     await refresh();
   };
 
-  const editCanvas = async (doc: FlowDocument) => {
-    const planId = asPlanId('plan-edit-' + Date.now().toString(36));
-    const result = await dispatchResult({
-      type: 'plan.create',
-      planId,
-      title: '编辑子规划 · ' + doc.name,
-      goal: '在画布中调整草稿，再右键另存为子规划',
-      scope: activeWorkspaceId ? { kind: 'workspace', workspaceId: activeWorkspaceId } : { kind: 'global' },
-    });
-    if (!result.ok) return onFlashToast(result.error.message);
-    const attach = await dispatchResult({
-      type: 'plan.branch_add',
-      planId,
-      kind: 'work',
-      flowId: doc.id,
-      title: doc.name,
-      goal: '{{work.goal}}',
-      previewSubPlan: true,
-      draft: false,
-    });
-    if (!attach.ok) return onFlashToast(attach.error.message);
-    await refresh();
-    openInCanvas({ planId });
-  };
   const handleDuplicate = (entry: FlowCatalogEntry) => {
     const parsed = parseFlowDocumentSafe(entry.rawJson);
     if (!parsed) return;
@@ -221,8 +197,7 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
                     className={entry.status === 'invalid' ? 'row-invalid' : ''}
                     onClick={(e) => {
                       if ((e.target as HTMLElement).closest('button')) return;
-                      if (parsed?.subPlan) void editCanvas(parsed);
-                      else setEditorState({ open: true, entry, draftDoc: null });
+                      setEditorState({ open: true, entry, draftDoc: null });
                     }}
                   >
                     <td>
@@ -273,18 +248,11 @@ export function LiteFlowListPanel({ scopeMode, query, onQueryChange, onFlashToas
                         <button
                           type="button"
                           data-testid={`lf-edit-btn-${entry.id}`}
-                          onClick={() =>
-                            parsed?.subPlan
-                              ? void editCanvas(parsed)
-                              : setEditorState({ open: true, entry, draftDoc: null })
-                          }
+                          onClick={() => setEditorState({ open: true, entry, draftDoc: null })}
                         >
                           编辑
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => (parsed?.subPlan ? void editCanvas(parsed) : handleDuplicate(entry))}
-                        >
+                        <button type="button" onClick={() => handleDuplicate(entry)}>
                           复制
                         </button>
                         {entry.layer !== 'builtin' && (

@@ -1,5 +1,6 @@
 import type { FlowDocument } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
+import { flowGraph, readFlowDisplay, writeFlowDisplay } from './FlowEditorCanvas.js';
 import {
   createBlankLiteFlow,
   getUpstreamAncestors,
@@ -70,4 +71,20 @@ describe('Sub Plan graph layout & client validation', () => {
     const legacy = JSON.stringify({ positions: { plan: { x: 40, y: 60 } } });
     expect(parseCanvasPositionsSafe(legacy)).toEqual({ plan: { x: 40, y: 60 } });
   });
+});
+
+it('[WORK-B10] 统一画布读取旧坐标、清理已删除节点并保护高版本画布', () => {
+  const doc = createBlankLiteFlow('example', '示例', 'dev');
+  const previous = JSON.stringify({
+    positions: { step_1: { x: 10, y: 20 }, gone: { x: 0, y: 0 } },
+    extra: '保留',
+  });
+  const display = readFlowDisplay(previous);
+  const raw = writeFlowDisplay(doc, display, previous);
+  expect(JSON.parse(raw).extra).toBe('保留');
+  expect(parseCanvasPositionsSafe(raw)).toEqual({ step_1: { x: 10, y: 20 } });
+  expect(readFlowDisplay(raw).workOverrides).toEqual({ step_1: { position: { x: 10, y: 20 } } });
+  expect(() => writeFlowDisplay(doc, display, '{"schemaVersion":2}')).toThrow('版本过高');
+  const graph = flowGraph(doc);
+  expect([...graph.wires.values()].filter((e) => e.back)).toEqual([{ back: true, label: '打回' }]);
 });

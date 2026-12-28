@@ -1,16 +1,20 @@
 import type { RunId, RunState, StreamFrame, Transcript } from '@nan-studio/protocol';
 import { makeStreamId } from '@nan-studio/protocol';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
 
 export interface UseConversationSessionOptions {
   readonly runId: RunId | null;
+  readonly throughTurnId?: string | null | undefined;
+  readonly includeReplies?: boolean;
   readonly active?: boolean;
   readonly enabled?: boolean;
   readonly validateRun?: (run: RunState) => boolean;
 }
 
 export interface ConversationSessionState {
+  readonly historical: boolean;
+  readonly loadError: string | null;
   readonly runDetail: RunState | null;
   readonly transcripts: Readonly<Record<string, Transcript>>;
   readonly liveFrames: Readonly<Record<string, readonly StreamFrame[]>>;
@@ -19,18 +23,47 @@ export interface ConversationSessionState {
   readonly resetSessionCache: () => void;
 }
 
+// A reused run can advance to a different step. A snapshot ends at the selected
+// turn, plus any direct chat replies before the next workflow turn.
+export function conversationAtTurn(
+  run: RunState,
+  throughTurnId: string | null | undefined,
+  includeReplies: boolean,
+) {
+  if (!throughTurnId) return run;
+  let end = run.turns.findIndex((t) => t.turnId === throughTurnId) + 1;
+  if (end && includeReplies) {
+    while (run.turns[end]?.origin?.kind === 'chat') end++;
+  }
+  if (end && end === run.turns.length) return run;
+  return {
+    ...run,
+    turns: run.turns.slice(0, end),
+    activeTurnId: null,
+    pendingPermission: null,
+    status: 'idle' as const,
+  };
+}
+
 /**
  * Shared subscription hook for Run detail, Turn live stream frames,
  * persisted transcripts, and user input blob texts.
  */
 export function useConversationSession({
   runId,
+  throughTurnId,
+  includeReplies = false,
   active = true,
   enabled = true,
   validateRun,
 }: UseConversationSessionOptions): ConversationSessionState {
   const { client } = useStudio();
-  const [runDetail, setRunDetail] = useState<RunState | null>(null);
+  const [failure, setFailure] = useState<{ id: RunId; message: string } | null>(null);
+  const [run, setRunDetail] = useState<RunState | null>(null);
+  const runDetail = useMemo(
+    () => (run?.id === runId ? conversationAtTurn(run, throughTurnId, includeReplies) : null),
+    [run, runId, throughTurnId, includeReplies],
+  );
   const [transcripts, setTranscripts] = useState<Record<string, Transcript>>({});
   const [inputTexts, setInputTexts] = useState<Record<string, string>>({});
   const [liveFrames, setLiveFrames] = useState<Record<string, readonly StreamFrame[]>>({});
@@ -58,6 +91,7 @@ export function useConversationSession({
   const refreshRun = useCallback(
     async (explicitId?: RunId | null) => {
       const targetId = explicitId !== undefined ? explicitId : targetRunIdRef.current;
+      if (targetId !== targetRunIdRef.current) return;
       const seq = ++fetchSeqRef.current;
       if (!targetId || !enabled || !active) {
         if (targetRunIdRef.current === targetId) {
@@ -65,10 +99,11 @@ export function useConversationSession({
         }
         return;
       }
-      const res = await client.getRun(targetId);
+      setFailure(null);
+      const res = await client.getRun(targetId).catch(() => null);
       if (seq !== fetchSeqRef.current || targetRunIdRef.current !== targetId) return;
-      if (!res.ok) {
-        setRunDetail(null);
+      if (!res?.ok || res.value.id !== targetId) {
+        setFailure({ id: targetId, message: '会话加载失败' });
         return;
       }
       if (validateRunRef.current && !validateRunRef.current(res.value)) {
@@ -180,9 +215,12 @@ export function useConversationSession({
         loadingTranscriptsRef.current.add(turn.turnId);
         void client
           .getTranscript(turn.turnId)
+          .catch(() => null)
           .then((res) => {
             if (targetRunIdRef.current !== currentRunId) return;
-            if (res.ok) {
+            if (!res?.ok) {
+              setFailure({ id: currentRunId, message: '对话记录加载失败' });
+            } else {
               setTranscripts((prev) => (prev[turn.turnId] ? prev : { ...prev, [turn.turnId]: res.value }));
               delete lastOffsetByTurnRef.current[turn.turnId];
               setLiveFrames((prev) => {
@@ -201,6 +239,8 @@ export function useConversationSession({
   }, [client, active, enabled, runDetail, inputTexts, transcripts]);
 
   return {
+    historical: Boolean(runDetail && runDetail !== run),
+    loadError: failure?.id === runId ? failure.message : null,
     runDetail,
     transcripts,
     liveFrames,

@@ -1,13 +1,17 @@
 import {
   asEdgeId,
   asNodeId,
+  asRequestId,
   asRunId,
   asTurnId,
   asWorkId,
   type FlowNode,
+  initialRunState,
+  type TurnRecord,
   type WorkState,
 } from '@nan-studio/protocol';
 import { describe, expect, it } from 'vitest';
+import { conversationAtTurn } from '../conversation/useConversationSession.js';
 import { buildGateReviewModel, extractGateQuickOptions } from './gateReviewModel.js';
 
 function makeWork(overrides?: Partial<WorkState>): WorkState {
@@ -111,6 +115,28 @@ function makeWork(overrides?: Partial<WorkState>): WorkState {
 }
 
 describe('buildGateReviewModel', () => {
+  it('[WORK-G01] ignores a legacy parallel summary and never falls back to an unrelated or stale step', () => {
+    const work = makeWork();
+    const gate = work.plan.nodes[1]!;
+    const waiting = work.nodes[gate.id]!;
+    if (waiting.status !== 'awaiting') throw Error();
+    const nodes = {
+      ...work.nodes,
+      [gate.id]: { ...waiting, context: { ...waiting.context, summary: '并行步骤的旧摘要' } },
+    };
+    const current = buildGateReviewModel({ ...work, nodes }, gate);
+    expect(current.primarySummary).toContain('规划文档');
+    const disconnected = buildGateReviewModel({ ...work, nodes, plan: { ...work.plan, edges: [] } }, gate);
+    expect(disconnected.primarySummary).toBeNull();
+    expect(disconnected.primarySourceNode).toBeNull();
+    const taskId = asNodeId('n1');
+    const stale = buildGateReviewModel(
+      { ...work, nodes: { ...nodes, [taskId]: { ...work.nodes[taskId]!, stale: true } } },
+      gate,
+    );
+    expect(stale.primarySourceNode).toBeNull();
+  });
+
   it('resolves gate context summary, upstream runId, blackboard writes, and default reject target', () => {
     const work = makeWork();
     const gateNode = work.plan.nodes[1]!;
@@ -162,6 +188,47 @@ describe('buildGateReviewModel', () => {
   });
 });
 
+it('[CHAT-T05] [CHAT-T07] [CHAT-T13] [PLAN-B18] [WORK-W03] scopes a reused run to the displayed step', () => {
+  function task(id: string): TurnRecord {
+    return {
+      turnId: asTurnId(id),
+      index: 1,
+      status: 'completed',
+      session: 'new',
+      model: 'test',
+      origin: { kind: 'work', workId: asWorkId('w'), nodeId: asNodeId(id), attempt: 1 },
+      permission: { mode: 'ask' },
+      inputRef: { sha256: 'inline', mime: 'text/plain', size: 0 },
+      startedAtMs: 1,
+    };
+  }
+  const a = task('a');
+  const reply = { ...task('reply'), origin: { kind: 'chat' as const }, index: 2 };
+  const b = { ...task('b'), status: 'running' as const, index: 3 };
+  const run = {
+    ...initialRunState,
+    status: 'awaiting_permission' as const,
+    turns: [a, reply, b],
+    activeTurnId: b.turnId,
+    pendingPermission: {
+      requestId: asRequestId('p'),
+      turnId: b.turnId,
+      tool: 'read',
+      category: 'look' as const,
+      summary: '查阅',
+    },
+  };
+  expect(conversationAtTurn(run, a.turnId, true)).toMatchObject({
+    turns: [a, reply],
+    activeTurnId: null,
+    pendingPermission: null,
+  });
+  expect(conversationAtTurn(run, a.turnId, false).turns).toEqual([a]);
+  expect(conversationAtTurn(run, 'missing', true).turns).toEqual([]);
+  expect(conversationAtTurn(run, b.turnId, true)).toBe(run);
+  expect(conversationAtTurn(run, undefined, false)).toBe(run);
+});
+
 describe('extractGateQuickOptions', () => {
   it('extracts labeled options from confirmation section and prioritizes recommended option', () => {
     const md = [
@@ -187,4 +254,55 @@ describe('extractGateQuickOptions', () => {
     expect(opts[0]?.label).toBe('按推荐继续');
     expect(opts[0]?.recommended).toBe(true);
   });
+});
+
+it('[WORK-G01] [WORK-G02] [WORK-G04] never borrows previous review content or stale targets', () => {
+  const work = makeWork();
+  const id = asNodeId('n1'),
+    gate = work.plan.nodes[1]!;
+  const task = work.nodes[id]!,
+    waiting = work.nodes[gate.id]!;
+  if (waiting.status !== 'awaiting') throw Error();
+  const model = buildGateReviewModel(
+    {
+      ...work,
+      nodes: {
+        [id]: { ...task, attempt: 2, status: 'completed', output: {} },
+        [gate.id]: { ...waiting, attempt: 2, context: { form: 'plain', rejectTargets: [] } },
+      },
+    },
+    gate,
+  );
+  expect(model.primarySummary).toBeNull();
+  expect(model.primarySourceNode?.runId).toBeNull();
+  expect(model.blackboardWrites).toEqual([]);
+  expect(model.rejectTargets).toEqual([]);
+  expect(model.defaultRejectTargetId).toBe('');
+});
+
+it('[WORK-W03] [CHAT-T13] [WORK-G06] binds a continued task to this turn even when the last summary was identical', () => {
+  const work = makeWork();
+  const id = asNodeId('n1'),
+    gate = work.plan.nodes[1]!;
+  const task = work.nodes[id]!;
+  for (const status of ['coworking', 'stopped'] as const) {
+    const model = buildGateReviewModel(
+      {
+        ...work,
+        nodes: {
+          ...work.nodes,
+          [id]: {
+            ...task,
+            status,
+            attempt: 2,
+            runId: asRunId('r2'),
+            turnId: asTurnId('t2'),
+            startedAtMs: 301,
+          },
+        },
+      },
+      gate,
+    );
+    expect(model.primarySourceNode).toMatchObject({ turnId: 't2', runId: 'r2', attempt: 2 });
+  }
 });

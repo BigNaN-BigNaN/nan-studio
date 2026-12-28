@@ -27,6 +27,7 @@ export type WaitReason =
   | { readonly kind: 'lease'; readonly workspaceId: WorkspaceId };
 
 export interface GateContext {
+  readonly sourceNodeIds?: readonly NodeId[];
   readonly form: 'report' | 'diff' | 'both' | 'plain';
   readonly summary?: string;
   readonly rejectTargets: readonly NodeId[];
@@ -128,6 +129,16 @@ export type NodeState =
     })
   | (NodeBase & { readonly status: 'cancelled' });
 
+/** A previous attempt cannot supply the current conversation or its delivery. */
+export function currentNodeTurn(node: NodeState | undefined) {
+  if (!node) return undefined;
+  if ('turnId' in node) return node;
+  if (node.status === 'queued') return node.pendingContinuation;
+  if (node.status !== 'completed' && node.status !== 'cancelled') return undefined;
+  const last = node.history.at(-1);
+  return last?.attempt === node.attempt ? last : undefined;
+}
+
 export interface FileVersionRef {
   readonly path: string;
   readonly sha256: string;
@@ -187,7 +198,19 @@ export interface WorkDefinitions {
   readonly agents: Readonly<Record<string, FrozenAgent>>;
 }
 
+/** Read projection only. Rebuilt from the current snapshot, never persisted in events. */
+export interface WorkConversation {
+  /** Forward producers for older or settled gates with no recorded source list. */
+  readonly gateSources?: Readonly<Record<string, readonly NodeId[]>>;
+  readonly preferredStep: NodeId | null;
+  readonly lastOutputStep: NodeId | null;
+  readonly retry: readonly NodeId[];
+  readonly cascade: readonly NodeId[];
+  readonly cancel: boolean;
+}
+
 export interface WorkState {
+  readonly conversation?: WorkConversation;
   readonly id: WorkId;
   readonly title: string;
   readonly goal: string;

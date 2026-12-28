@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { parseFlowDocumentSafe } from '../flows/flowGraphLayout.js';
 import { relayLayout } from './relayLayout.js';
 import { relayView } from './relayView.js';
+import { relayStep } from './stageFlowModel.js';
 
 it('[PLAN-R09] keeps nested fold preferences and isolates the original downstream', () => {
   const nodes = ['outer', 'inner', 'child', 'next'].map((id, i) => ({
@@ -64,4 +65,35 @@ it('[WORK-H01] keeps ordered relay settings and the execution target when reopen
   expect(parseFlowDocumentSafe(JSON.stringify(doc))).toMatchObject(doc);
   expect(parseFlowDocumentSafe(JSON.stringify({ ...doc, relay: relays[0] }))).toBeNull();
   expect(parseFlowDocumentSafe(JSON.stringify({ ...doc, relays: [null] }))).toBeNull();
+});
+
+it('[PLAN-B33] 固定棒次和派生接力按各自来源编号，保留全部并行状态', () => {
+  const step = (name: string) => ({
+    id: asPlanNodeId(name),
+    title: name,
+    kind: 'run' as const,
+    status: 'running' as const,
+    draft: false,
+  });
+  const relay = (name: string, from: string) => ({
+    ...step(name),
+    kind: 'planner' as const,
+    relay: { source: asPlanNodeId(from), settings: { prompt: '验收' } },
+  });
+  const a = relay('a', 'start');
+  const one = { ...step('one'), relayOwner: a.id };
+  const two = { ...step('two'), relayOwner: a.id };
+  const graph = relayView(
+    [step('start'), a, one, two, relay('b', 'a'), relay('nested', 'one'), relay('other', 'new')],
+    {},
+  );
+  expect([...graph.rounds.values()]).toEqual([1, 2, 2, 1]);
+  expect(
+    graph.descendants
+      .get(a.id)
+      ?.map(relayStep)
+      .map((s) => s.status),
+  ).toEqual(['running', 'running']);
+  expect(relayStep({ ...one, status: 'failed' }).status).toBe('conflict');
+  expect(relayStep({ ...two, status: 'waiting' }).status).toBe('waiting');
 });

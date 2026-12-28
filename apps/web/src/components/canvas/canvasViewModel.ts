@@ -802,6 +802,7 @@ export interface NodeSecondLineMeta {
   readonly tokenTooltip: string;
   readonly timing?: ActiveTimingState | undefined;
   readonly activeDurationMs?: number | undefined;
+  readonly concurrentStarts?: readonly number[];
   readonly hasDurationData: boolean;
 }
 
@@ -909,6 +910,7 @@ export function buildNodeSecondLineMeta(input: BuildNodeSecondLineInput): NodeSe
   }
 
   let timing: ActiveTimingState | undefined = input.timing;
+  let concurrentStarts: number[] = [];
   const activeDurationMs: number | undefined = input.activeDurationMs;
   let hasDurationData = false;
 
@@ -928,6 +930,12 @@ export function buildNodeSecondLineMeta(input: BuildNodeSecondLineInput): NodeSe
     const aggregated = aggregateRunsTiming(input.runs);
     if (aggregated) {
       timing = aggregated;
+      // The aggregate already includes the last running segment.
+      concurrentStarts = input.runs
+        .flatMap((r) =>
+          r.timing && r.timing.activeSegmentStartedAtMs !== null ? [r.timing.activeSegmentStartedAtMs] : [],
+        )
+        .slice(0, -1);
       const isActivelyRunning = aggregated.activeSegmentStartedAtMs !== null;
       hasDurationData = isActivelyRunning || aggregated.accumulatedActiveMs > 0 || Boolean(input.isTerminal);
     }
@@ -942,6 +950,7 @@ export function buildNodeSecondLineMeta(input: BuildNodeSecondLineInput): NodeSe
     ...(timing !== undefined ? { timing } : {}),
     ...(activeDurationMs !== undefined ? { activeDurationMs } : {}),
     hasDurationData,
+    ...(concurrentStarts.length && { concurrentStarts }),
   };
 }
 

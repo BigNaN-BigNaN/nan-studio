@@ -277,6 +277,8 @@ describe('StudioEngine (T1)', () => {
     expect(wAwaiting.ok).toBe(true);
     if (!wAwaiting.ok) return;
     expect(wAwaiting.value.status).toBe('awaiting_approval');
+    // [PLAN-B07] [WORK-G01] The pending gate takes precedence over its completed producer.
+    expect(wAwaiting.value.conversation).toMatchObject({ preferredStep: 'g', lastOutputStep: 'p' });
 
     const gState = wAwaiting.value.nodes[asNodeId('g')];
     expect(gState?.status).toBe('awaiting');
@@ -295,7 +297,19 @@ describe('StudioEngine (T1)', () => {
     if (wDone.ok) {
       expect(wDone.value.status).toBe('completed');
       const folded = events.reduce((s, e) => evolveWork(s, e as never), initialWorkState);
-      expect(folded).toEqual(wDone.value);
+      // [WORK-W06] Only the read response carries the conversation projection.
+      expect(folded).not.toHaveProperty('conversation');
+      expect(wDone.value).toEqual({
+        ...folded,
+        conversation: {
+          preferredStep: 'p',
+          lastOutputStep: 'p',
+          gateSources: { g: ['p'] },
+          retry: [],
+          cascade: ['p'],
+          cancel: false,
+        },
+      });
     }
 
     const replayed: StreamFrame[] = [];

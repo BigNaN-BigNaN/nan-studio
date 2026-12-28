@@ -880,3 +880,20 @@ it('[PLAN-B30] 缩放分档仅改变信息密度，保留手动尺寸', () => {
   ]);
   expect(resolvePlanNodeRectSize({ kind: 'work' }, size)).toEqual({ width: 362, height: 218 });
 });
+
+it('[PLAN-B33] preserves each concurrent timing segment without counting paused intervals', () => {
+  const runs = [100, 200, null].map((activeSegmentStartedAtMs) => ({
+    timing: { accumulatedActiveMs: 900, activeSegmentStartedAtMs },
+  }));
+  const meta = buildNodeSecondLineMeta({ agentNames: [], models: [], runs });
+  expect(meta.timing).toEqual({ accumulatedActiveMs: 2700, activeSegmentStartedAtMs: 200 });
+  expect(meta.concurrentStarts).toEqual([100]);
+  const frozen = buildNodeSecondLineMeta({
+    agentNames: [],
+    models: [],
+    runs,
+    timing: { accumulatedActiveMs: 1000, activeSegmentStartedAtMs: null },
+  });
+  expect(frozen.concurrentStarts).toBeUndefined();
+  expect(frozen.timing?.accumulatedActiveMs).toBe(1000);
+});

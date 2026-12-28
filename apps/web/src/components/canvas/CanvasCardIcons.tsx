@@ -28,8 +28,13 @@ const typePaths: Record<PlanNode['kind'], string> = {
   lock_release: 'M3 7h10v7H3zM5 7V5a3 3 0 0 1 6 0',
 };
 
-export function NodeKindIcon({ kind }: { kind: PlanNode['kind'] }) {
-  const label = NODE_KIND_LABELS[kind];
+export function NodeKindIcon({
+  kind,
+  label = NODE_KIND_LABELS[kind],
+}: {
+  kind: PlanNode['kind'];
+  label?: string | undefined;
+}) {
   return (
     <svg
       className="canvas-kind"

@@ -379,6 +379,18 @@ export function parseFlowDocumentSafe(rawJson?: string): FlowDocument | null {
       return null;
     }
     if (
+      obj.subPlan !== undefined &&
+      (!Array.isArray(obj.subPlan) ||
+        obj.subPlan.some(
+          (item) =>
+            !item ||
+            typeof item.id !== 'string' ||
+            !Array.isArray(item.parents) ||
+            (item.relays !== undefined && !Array.isArray(item.relays)),
+        ))
+    )
+      return null;
+    if (
       obj.relays !== undefined &&
       (!Array.isArray(obj.relays) ||
         obj.relay !== undefined ||
@@ -440,6 +452,7 @@ export function serializeCanvasDocument(
 
 export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFlowDiagnostic[] {
   const diags: ClientFlowDiagnostic[] = [];
+  if (doc.subPlan) return diags; // The server validates saved plan references and dependency order.
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(doc.id)) {
     diags.push({
       severity: 'error',
@@ -553,7 +566,10 @@ export function validateLiteFlowClientSide(doc: FlowDocument): readonly ClientFl
   return diags;
 }
 
-export function nextUniqueNodeId(nodes: readonly NodeLike[], prefix: string): string {
+export function nextUniqueNodeId<T extends { readonly id: string }>(
+  nodes: readonly T[],
+  prefix: string,
+): string {
   const existing = new Set(nodes.map((n) => n.id));
   let idx = 1;
   while (existing.has(`${prefix}_${idx}`)) idx += 1;

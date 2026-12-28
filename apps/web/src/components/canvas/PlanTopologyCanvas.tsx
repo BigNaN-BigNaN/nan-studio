@@ -172,6 +172,7 @@ import {
   buildCompactStageFlowFromFlowDoc,
   type CompactStageFlowModel,
   type CompactStageStep,
+  relayStep,
   stageLabels,
   stageStatus,
 } from './stageFlowModel.js';
@@ -206,7 +207,7 @@ function CanvasEmptyGuide({ actions }: { readonly actions: GuideActions }) {
 
 export interface PlanTopologyCanvasProps {
   readonly flowEditor?: {
-    readonly steps: ReadonlyMap<string, { kind: string; label: string }>;
+    readonly steps: ReadonlyMap<string, { kind: string; label: string; icon: PlanNode['kind'] }>;
     readonly wires: ReadonlyMap<string, { back: boolean; label: string | undefined }>;
     readonly initial: PlanCanvasSidecarState;
     readonly onDisplay: (state: PlanCanvasSidecarState) => void;
@@ -356,11 +357,11 @@ function isAuthored(node: CanvasNode): node is PlanNode {
 }
 interface PlanRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'planNode';
-  readonly step?: { kind: string; label: string } | undefined;
+  readonly step?: { kind: string; label: string; icon: PlanNode['kind'] } | undefined;
   readonly diagnostic?: string | undefined;
   readonly titleEditor: CanvasTitleEditor;
-  readonly relayUsage?: string;
-  readonly showStep?: (id: PlanNodeId) => void;
+  readonly relayUsage?: NodeSecondLineMeta;
+  readonly relayRound?: number | undefined;
   readonly frame?: CanvasRect;
   readonly relaySteps?: readonly CanvasNode[];
   readonly relayProgress?: { total: number; done: number; blocked: number };
@@ -416,15 +417,35 @@ function StagePreview({
   steps,
   nodeId,
   workId,
+  relay = false,
 }: {
+  relay?: boolean;
   steps: readonly CompactStageStep[];
   nodeId: string;
-  workId: string | undefined;
+  workId?: string | undefined;
 }) {
+  const listRef = useRef<HTMLFieldSetElement>(null);
+  const firstActive =
+    steps.find((s) => s.status === 'running')?.id ?? steps.find((s) => s.status === 'gate')?.id;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const current =
+      list?.querySelector<HTMLElement>('[data-stage="running"]') ??
+      list?.querySelector<HTMLElement>('[data-stage="gate"]');
+    if (!list || !current || !firstActive) return;
+    const center = () => {
+      list.scrollTop = current.offsetTop - list.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+    };
+    center();
+    const touch = window.matchMedia('(max-width: 680px), (pointer: coarse)');
+    touch.addEventListener('change', center);
+    return () => touch.removeEventListener('change', center);
+  }, [firstActive]);
   return (
     <fieldset
+      ref={listRef}
       className="canvas-stage-list nodrag nopan nowheel"
-      data-testid={`work-stage-flow-${nodeId}`}
+      data-testid={(relay ? 'relay' : 'work') + '-stage-flow-' + nodeId}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
@@ -436,7 +457,7 @@ function StagePreview({
           <div
             className="canvas-stage-step"
             data-stage={step.status}
-            data-cm-type="plan-subnode"
+            data-cm-type={relay ? undefined : 'plan-subnode'}
             data-cm-plan-node-id={nodeId}
             data-cm-work-id={workId}
             data-cm-node-id={step.id}
@@ -536,27 +557,23 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
   const lastMeasuredSizeRef = useRef<{ width: number; height: number } | null>(null);
   const [confirmDraftBusy, setConfirmDraftBusy] = useState(false);
   const region = data.region;
-  const stagesOpen = !!display.stagesOpen;
+  const stagesOpen = !!display.stagesOpen || (!!data.relayProgress && !!display.bodyExpanded);
+  const toggleSteps = (hint?: string) => (
+    <button
+      type="button"
+      className="canvas-stage-toggle nodrag nopan"
+      aria-expanded={stagesOpen}
+      title={hint}
+      onClick={(e) => {
+        e.stopPropagation();
+        onDisplay(node.id, { stagesOpen: !stagesOpen, ...(data.relayProgress && { bodyExpanded: false }) });
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      {stagesOpen ? '隐藏步骤' : '步骤摘要'}
+    </button>
+  );
   const stageDetails = region?.values.get('stages');
-  const activeStage =
-    stagesOpen && stageDetails?.kind === 'stages'
-      ? stageDetails.stages.find((s) => ['running', 'coworking', 'awaiting'].includes(s.status))?.id
-      : undefined;
-  useEffect(() => {
-    if (!activeStage) return;
-    const list = cardRef.current?.querySelector<HTMLElement>('.canvas-stage-list');
-    const current = list?.querySelector<HTMLElement>('[data-stage="running"],[data-stage="gate"]');
-    if (!list || !current) return;
-    // Keep scrolling inside the stage list, including when touch controls change row heights.
-    const center = () => {
-      list.scrollTop = current.offsetTop - list.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
-    };
-    center();
-    const touchLayout = window.matchMedia('(max-width: 680px), (pointer: coarse)');
-    touchLayout.addEventListener('change', center);
-    return () => touchLayout.removeEventListener('change', center);
-  }, [activeStage]);
-
   const compactBoxHeight = display.compactSize?.height;
   const isFrame = !!frame;
   useLayoutEffect(() => {
@@ -757,9 +774,13 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           <>
             <CardBodyToggle
               expanded={display.collapsed === false}
-              label={(display.collapsed === false ? '收起' : '展开') + ' · ' + progress}
+              label={(display.collapsed === false ? '收起分组' : '展开分组') + ' · ' + progress}
               onToggle={() =>
-                onDisplay(node.id, { collapsed: display.collapsed === false, bodyExpanded: false })
+                onDisplay(node.id, {
+                  collapsed: display.collapsed === false,
+                  bodyExpanded: false,
+                  stagesOpen: false,
+                })
               }
             />
           </>
@@ -768,62 +789,28 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           className={customHeight && !frame ? 'canvas-sized-body nowheel nodrag nopan' : 'canvas-auto-body'}
         >
           {tray}
-          {progress && <small className="muted">{progress}</small>}
-          {data.relayUsage && <small className="muted">{data.relayUsage}</small>}
-          {progress && display.collapsed !== false ? (
+          {(progress || data.relayRound) && (
+            <div className="step-progress">
+              {data.relayRound && <span>第 {data.relayRound} 棒</span>}
+              {progress && <span>{progress}</span>}
+            </div>
+          )}
+          {data.relayUsage && <CanvasNodeSecondLine meta={data.relayUsage} work metricsOnly />}
+          {progress && !frame && data.relaySteps && (
             <>
-              <button
-                type="button"
-                className="nodrag nopan"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDisplay(node.id, { bodyExpanded: !display.bodyExpanded });
-                }}
-              >
-                {data.relaySteps?.length
-                  ? display.bodyExpanded
-                    ? '隐藏步骤'
-                    : '步骤摘要'
-                  : display.bodyExpanded
-                    ? '收起正文'
-                    : '展开正文'}
-              </button>
-              {display.bodyExpanded && data.relaySteps && (
-                <div className="nodrag nowheel" style={{ maxHeight: 200, overflow: 'auto' }}>
-                  {data.relaySteps.map((step) => (
-                    <button
-                      type="button"
-                      style={{ display: 'block', textAlign: 'left', width: '100%' }}
-                      key={step.id}
-                      title={step.deliverySummary ?? '展开并定位'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        data.showStep?.(step.id);
-                      }}
-                    >
-                      {step.status === 'completed'
-                        ? '✓'
-                        : step.status === 'failed'
-                          ? '失败'
-                          : step.draft
-                            ? '待确认'
-                            : step.status === 'running'
-                              ? '执行中'
-                              : '等待'}{' '}
-                      · {step.title}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {stagesOpen && <StagePreview relay nodeId={node.id} steps={data.relaySteps.map(relayStep)} />}
+              <div className="canvas-secondary">{toggleSteps()}</div>
             </>
-          ) : null}
-          <div className="plan-planner-goal" data-expanded={!!display.bodyExpanded} title={summary}>
-            {display.bodyExpanded && !frame ? (
-              <MarkdownView className="bb-material-md" text={summary} />
-            ) : (
-              summary
-            )}
-          </div>
+          )}
+          {(!progress || delivered || !stagesOpen) && (
+            <div className="plan-planner-goal" data-expanded={!!display.bodyExpanded} title={summary}>
+              {display.bodyExpanded && !frame ? (
+                <MarkdownView className="bb-material-md" text={summary} />
+              ) : (
+                summary
+              )}
+            </div>
+          )}
           {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
           <FailureActions node={node} summary={data.failureSummary} />
           {data.projected && (
@@ -914,7 +901,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 label={attention ?? statusText}
               />
             ) : (
-              <NodeKindIcon kind={node.kind} />
+              <NodeKindIcon kind={data.step?.icon ?? node.kind} label={data.step?.label} />
             )}
             <CanvasTitle
               id={node.id}
@@ -1155,21 +1142,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
                 <span className="canvas-flow-label">查看流程</span>
               </button>
             )}
-            {(stages || (data.projected && node.kind === 'work' && node.workId)) && node.kind === 'work' && (
-              <button
-                type="button"
-                className="canvas-stage-toggle nodrag nopan"
-                title={currentStages || undefined}
-                aria-expanded={stagesOpen}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDisplay(node.id, { stagesOpen: !stagesOpen });
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                阶段 {stagesOpen ? '▴' : '▾'}
-              </button>
-            )}
+            {(stages || (data.projected && node.kind === 'work' && node.workId)) &&
+              node.kind === 'work' &&
+              toggleSteps(currentStages || undefined)}
             {node.draft && onConfirmDraftNode && (
               <button
                 type="button"
@@ -1306,8 +1281,20 @@ function PlanOrthogonalEdge({
   const edgeGroupClass =
     `${isDimmed ? 'is-focus-dimmed' : ''} ${isFlowing ? 'is-flowing-edge' : ''} ${isSourceRef ? 'is-source-ref-edge' : ''}`.trim();
 
+  const lowerY = Math.max(sourceY, targetY) + 90;
   const [path, labelX, labelY] = isBack
-    ? bundleCurve(sourceX, sourceY, targetX, targetY, Math.max(100, Math.abs(sourceY - targetY) / 2 + 80))
+    ? ([
+        roundedOrthogonalPath([
+          { x: sourceX, y: sourceY },
+          { x: sourceX + 18, y: sourceY },
+          { x: sourceX + 18, y: lowerY },
+          { x: targetX - 18, y: lowerY },
+          { x: targetX - 18, y: targetY },
+          { x: targetX, y: targetY },
+        ]),
+        (sourceX + targetX) / 2,
+        lowerY,
+      ] as const)
     : data?.lane
       ? bundleCurve(sourceX, sourceY, targetX, targetY, data.lane)
       : getBezierPath({
@@ -2174,37 +2161,44 @@ export function PlanTopologyCanvas({
     updateSidecar((prev) => restoreSurvivors(prev, groups, eligible, rects()));
   }, [groups, sidecar.groups, displayReady, nodes, updateSidecar, eligible, rects]);
   const relay = useMemo(() => relayView(nodes, sidecar.workOverrides), [nodes, sidecar.workOverrides]);
+  const workTimes = useMemo(
+    () =>
+      new Map(
+        session?.summary.nodeIndex.flatMap((n) =>
+          n.workTiming && n.workId ? [[n.workId, n.workTiming] as const] : [],
+        ),
+      ),
+    [session?.summary.nodeIndex],
+  );
   const relayUsage = useMemo(() => {
-    const result = new Map<string, string>();
+    const result = new Map<string, NodeSecondLineMeta>();
     for (const [id, list] of relay.descendants) {
       const records = new Set<RunSummary>();
+      const timedWorks = new Map<string, NonNullable<WorkState['timing']>>();
       for (const n of list) {
         if (n.kind === 'run' && n.runId) {
           const run = runIndex.byId.get(n.runId);
           if (run) records.add(run);
         }
-        if (n.kind === 'work' && n.workId)
+        if (n.kind === 'work' && n.workId) {
+          const timing = workTimes.get(n.workId) ?? workStatesById[n.workId]?.timing;
+          if (timing) timedWorks.set(n.workId, timing);
           for (const run of runIndex.byWork.get(n.workId) ?? []) records.add(run);
+        }
       }
-      let tokens = 0,
-        ms = 0;
-      for (const run of records) {
-        tokens += run.usage?.totalTokens ?? 0;
-        ms += run.activeDurationMs ?? 0;
-      }
-      if (tokens || ms)
-        result.set(
-          id,
-          [
-            tokens ? tokens.toLocaleString() + ' Token' : '',
-            ms ? '累计执行 ' + Math.ceil(ms / 1000) + ' 秒' : '',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-        );
+      const usage = buildNodeSecondLineMeta({ agentNames: [], models: [], runs: [...records] });
+      const clocks = buildNodeSecondLineMeta({
+        agentNames: [],
+        models: [],
+        runs: [
+          ...[...records].filter((r) => r.origin.kind !== 'work' || !timedWorks.has(r.origin.workId)),
+          ...[...timedWorks.values()].map((timing) => ({ timing })),
+        ],
+      });
+      result.set(id, { ...clocks, tokenText: usage.tokenText, tokenTooltip: usage.tokenTooltip });
     }
     return result;
-  }, [relay, runIndex]);
+  }, [relay, runIndex, workTimes, workStatesById]);
   const filteredNodes = useMemo(
     () =>
       nodes.filter(
@@ -2332,11 +2326,12 @@ export function PlanTopologyCanvas({
         sourceHandleIds: ['out'],
         targetHandleIds: ['in'],
       });
-    const gEdges: GenericGraphEdgeInput[] = execEdges.map((e) => ({
+    // Rejection paths are drawn below the graph and do not set the forward rank.
+    const forward = wires ? execEdges.filter((e) => !wires.get(e.id)?.back) : execEdges;
+    const gEdges: GenericGraphEdgeInput[] = forward.map((e) => ({
       id: e.id,
       source: e.from,
-      sourceHandle: wires?.get(e.id)?.back ? 'reject' : 'out',
-      loopback: !!wires?.get(e.id)?.back,
+      sourceHandle: 'out',
       target: e.to,
       targetHandle: 'in',
       ...(e.kind === 'wait_blocks'
@@ -2690,7 +2685,7 @@ export function PlanTopologyCanvas({
             agentNames: workAgentNames,
             models: workModels,
             runs: workRuns,
-            ...(workStateForNode?.timing !== undefined ? { timing: workStateForNode.timing } : {}),
+            timing: node.workId ? (workTimes.get(node.workId) ?? workStateForNode?.timing) : undefined,
             isTerminal: isNodeTerminal,
           });
         }
@@ -2707,15 +2702,11 @@ export function PlanTopologyCanvas({
             step: flowEditor?.steps.get(node.id),
             diagnostic: flowEditor?.diagnostics.find((d) => d.nodeId === node.id)?.message,
             titleEditor,
+            relayRound: relay.rounds.get(node.id),
             ...(relay.totals.has(node.id)
               ? {
-                  relaySteps: (relay.descendants.get(node.id) ?? []).filter((n) => n.relayOwner === node.id),
-                  relayUsage: relayUsage.get(node.id) ?? '',
-                  showStep: (id: PlanNodeId) => {
-                    patchDisplay(node.id, { collapsed: false, bodyExpanded: false });
-                    onSelectNode(id);
-                  },
-
+                  relaySteps: relay.descendants.get(node.id) ?? [],
+                  relayUsage: relayUsage.get(node.id)!,
                   relayProgress: relay.totals.get(node.id)!,
                 }
               : {}),
@@ -3016,7 +3007,7 @@ export function PlanTopologyCanvas({
       relay,
       relayUsage,
       childMeasurements,
-      onSelectNode,
+      workTimes,
       onSaveGroup,
       projected,
       nodes,
@@ -3098,6 +3089,8 @@ export function PlanTopologyCanvas({
 
   const runElkLayout = useCallback(
     async (fitAfter = true, forceReset = false) => {
+      // A queued initial pass must not supersede an explicit layout and lose its positions.
+      if (forceReset && editingFlow) lastTopoKeyRef.current = topologyKey;
       const seq = ++layoutSeqRef.current;
       setLayouting(true);
       try {
@@ -3105,7 +3098,10 @@ export function PlanTopologyCanvas({
         const measured = collectPlanMeasured(rfRef.current, outerInputs.gNodes);
         const laid = await layoutGenericGraphWithElk(outerInputs.gNodes, outerInputs.gEdges, getPlanElk(), {
           measured,
-          layoutOptions: PLAN_ELK_SPACING,
+          // Appended flow steps need not be declared in dependency order.
+          layoutOptions: editingFlow
+            ? { ...PLAN_ELK_SPACING, 'elk.layered.cycleBreaking.strategy': 'GREEDY' }
+            : PLAN_ELK_SPACING,
           measureLabel: estimateLabelSize,
         });
         if (seq !== layoutSeqRef.current || topologyKey !== latestGraph.current.topologyKey) return;
@@ -3228,6 +3224,7 @@ export function PlanTopologyCanvas({
     },
     [
       buildOuterInputs,
+      editingFlow,
       topologyKey,
       visibleNodes,
       setRfNodes,
@@ -3544,12 +3541,21 @@ export function PlanTopologyCanvas({
     }
     if (topologyKey === lastTopoKeyRef.current) return undefined;
     const timer = window.setTimeout(() => {
+      if (topologyKey === lastTopoKeyRef.current) return;
       const initial = !lastTopoKeyRef.current;
       lastTopoKeyRef.current = topologyKey;
-      void runElkLayoutRef.current(initial);
+      const state = sidecarRef.current;
+      const reflow =
+        editingFlow &&
+        !initial &&
+        !state.groups?.length &&
+        !state.strokes.length &&
+        !state.annotations?.length &&
+        Object.values(state.workOverrides).every((o) => !o.position || o.position.automatic);
+      void runElkLayoutRef.current(initial || editingFlow, reflow);
     }, 35);
     return () => window.clearTimeout(timer);
-  }, [topologyKey, displayReady, flowReady]);
+  }, [topologyKey, displayReady, flowReady, editingFlow]);
 
   // Node data contains callbacks. Capturing the previous RF array in their render
   // scope would retain every previous flow graph through those callbacks.
@@ -4096,7 +4102,9 @@ export function PlanTopologyCanvas({
           <button
             type="button"
             className="danger"
-            onClick={() => flowEditor.deleteEdge(flowEditor.selectedEdge!)}
+            onClick={() => {
+              if (flowEditor.selectedEdge) flowEditor.deleteEdge(flowEditor.selectedEdge);
+            }}
           >
             删除连线
           </button>

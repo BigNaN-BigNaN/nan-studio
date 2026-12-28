@@ -44,6 +44,7 @@ export interface CanvasNodeIndexEntry
     | 'previousDeliveries'
   > {
   readonly waitAttachments?: PlanNode['initialImages'];
+  readonly workTiming?: import('../kernel/timing.js').ActiveTimingState;
   readonly workId?: WorkId;
   readonly runId?: RunId;
   readonly leaseId?: LeaseId;

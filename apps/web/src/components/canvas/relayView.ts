@@ -8,6 +8,22 @@ export function relayView(
   const descendants = new Map<string, CanvasNode[]>();
   const hidden = new Set<string>();
   const totals = new Map<string, { total: number; done: number; blocked: number }>();
+  const rounds = new Map<string, number>();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const node of nodes) {
+    if (!node.relay) continue;
+    // Fixed chains point at the preceding planner. Derived chains point at a step in its group.
+    const seen = new Set<string>([node.id]);
+    let round = 1;
+    let parent = byId.get(node.relay.source) ?? (node.relayOwner && byId.get(node.relayOwner));
+    while (parent && !seen.has(parent.id)) {
+      seen.add(parent.id);
+      if (parent.relay) round++;
+      const previous = parent.relay?.source ?? parent.relayOwner;
+      parent = previous ? byId.get(previous) : undefined;
+    }
+    rounds.set(node.id, round);
+  }
   const owners = new Map(nodes.map((n) => [String(n.id), n.relayOwner]));
   for (const node of nodes) {
     let parent = node.relayOwner;
@@ -31,5 +47,5 @@ export function relayView(
       parent = owners.get(parent);
     }
   }
-  return { hidden, totals, descendants };
+  return { hidden, totals, descendants, rounds };
 }

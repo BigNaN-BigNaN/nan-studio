@@ -79,6 +79,10 @@ export class FsBlobStore implements BlobStore {
     return this.read(sha256);
   }
 
+  has(sha256: string): boolean {
+    return /^[a-f0-9]{64}$/i.test(sha256) && existsSync(this.blobPath(sha256));
+  }
+
   read(sha256: string): Uint8Array | null {
     if (!/^[a-f0-9]{64}$/i.test(sha256)) return null;
     const path = this.blobPath(sha256);

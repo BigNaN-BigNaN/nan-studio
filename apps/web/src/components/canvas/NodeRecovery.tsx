@@ -60,7 +60,9 @@ export function FailureActions({
   node,
   summary,
   detail = false,
+  actionsOnly = false,
 }: {
+  readonly actionsOnly?: boolean;
   readonly node: CanvasNode;
   readonly summary?: string | undefined;
   readonly detail?: boolean;
@@ -88,41 +90,45 @@ export function FailureActions({
   return (
     <div className="failure-actions nodrag nopan">
       {record && <RecoveryStatus record={record} detail={detail} />}
-      <strong style={{ color: 'var(--danger)' }}>
-        {isLanding(node) ? '合入失败' : '失败'}
-        {Boolean(files?.length) && ` · 冲突 ${files?.length} 个文件`}
-      </strong>
-      {detail ? (
+      {!actionsOnly && (
         <>
-          <span>{reason}</span>
-          {node.deliverySummary && reason !== node.deliverySummary && (
-            <details>
-              <summary>执行摘要</summary>
-              {node.deliverySummary}
-            </details>
+          <strong style={{ color: 'var(--danger)' }}>
+            {isLanding(node) ? '合入失败' : '失败'}
+            {Boolean(files?.length) && ` · 冲突 ${files?.length} 个文件`}
+          </strong>
+          {detail ? (
+            <>
+              <span>{reason}</span>
+              {node.deliverySummary && reason !== node.deliverySummary && (
+                <details>
+                  <summary>执行摘要</summary>
+                  {node.deliverySummary}
+                </details>
+              )}
+              {files?.map((file) => (
+                <code key={file}>{file}</code>
+              ))}
+              {node.failedAttempts?.map((attempt) => (
+                <details key={attempt.attemptId}>
+                  <summary>历史记录 · {new Date(attempt.failedAtMs).toLocaleString()}</summary>
+                  {attempt.message}
+                </details>
+              ))}
+            </>
+          ) : (
+            <button
+              type="button"
+              className="failure-summary"
+              title={reason}
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.details(node);
+              }}
+            >
+              {reason}
+            </button>
           )}
-          {files?.map((file) => (
-            <code key={file}>{file}</code>
-          ))}
-          {node.failedAttempts?.map((attempt) => (
-            <details key={attempt.attemptId}>
-              <summary>历史记录 · {new Date(attempt.failedAtMs).toLocaleString()}</summary>
-              {attempt.message}
-            </details>
-          ))}
         </>
-      ) : (
-        <button
-          type="button"
-          className="failure-summary"
-          title={reason}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.details(node);
-          }}
-        >
-          {reason}
-        </button>
       )}
       <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
         <button

@@ -7,6 +7,7 @@ import {
   type FlowSourceNode,
   type PlanEdge,
   type PlanNodeId,
+  type SubPlanItem,
 } from '@nan-studio/protocol';
 import { useMemo, useRef, useState } from 'react';
 import { useRegisterContextMenuProvider } from '../../interaction/InteractionContext.js';
@@ -24,6 +25,23 @@ const labels = {
   join: '汇合',
   branch: '条件',
 };
+const icons = {
+  start: 'root',
+  end: 'land',
+  task: 'run',
+  gate: 'wait',
+  fork: 'branch_fork',
+  join: 'join',
+  branch: 'planner',
+} as const satisfies Record<FlowSourceNode['kind'], CanvasNode['kind']>;
+export const planSteps = {
+  work: '任务',
+  run: '单聊',
+  join: '汇合',
+  branch_fork: '拉出分支',
+  branch_merge: '合回分支',
+} as const;
+export const subPlanWireId = (from: string, to: string) => encodeURIComponent(JSON.stringify([from, to]));
 const additions = { task: '任务节点', parallel: '并行分支', join: '汇合收口', gate: '人工验收' } as const;
 const noop = () => {};
 
@@ -37,13 +55,15 @@ export function readFlowDisplay(json?: string): DisplaySidecar {
   const state = normalizeSidecarState({ ...display, schemaVersion: 1, materials: [] });
   const workOverrides = { ...state.workOverrides };
   for (const [id, position] of Object.entries(parseCanvasPositionsSafe(json))) {
-    workOverrides[id] = { ...workOverrides[id], position };
+    const saved = workOverrides[id]?.position;
+    if (saved?.x !== position.x || saved.y !== position.y)
+      workOverrides[id] = { ...workOverrides[id], position };
   }
   return { ...state, workOverrides };
 }
 
 export function writeFlowDisplay(doc: FlowDocument, state: DisplaySidecar, previous?: string) {
-  const ids = new Set(doc.nodes.map((n) => n.id));
+  const ids = new Set((doc.subPlan ?? doc.nodes).map((n) => n.id));
   const workOverrides = Object.fromEntries(Object.entries(state.workOverrides).filter(([id]) => ids.has(id)));
   const nodes = Object.fromEntries(
     Object.entries(workOverrides).flatMap(([id, v]) =>
@@ -71,6 +91,34 @@ export function writeFlowDisplay(doc: FlowDocument, state: DisplaySidecar, previ
 }
 
 export function flowGraph(doc: FlowDocument) {
+  if (doc.subPlan) {
+    const nodes: CanvasNode[] = doc.subPlan.map((n) => ({
+      id: asPlanNodeId(n.id),
+      kind: 'run',
+      draft: true,
+      status: 'draft',
+      title: n.title || n.id,
+      ...(n.agentId && { agentId: asAgentId(n.agentId) }),
+      ...(n.goal && { goal: n.goal }),
+    }));
+    const edges: PlanEdge[] = doc.subPlan.flatMap((n) =>
+      n.parents.map((from) => ({
+        id: asPlanEdgeId(subPlanWireId(from, n.id)),
+        from: asPlanNodeId(from),
+        to: asPlanNodeId(n.id),
+        kind: 'branch' as const,
+        draft: true,
+      })),
+    );
+    return {
+      nodes,
+      edges,
+      steps: new Map(
+        doc.subPlan.map((n) => [n.id, { kind: n.kind, label: planSteps[n.kind], icon: n.kind }]),
+      ),
+      wires: new Map(edges.map((e) => [String(e.id), { back: false, label: undefined }])),
+    };
+  }
   const nodes: CanvasNode[] = doc.nodes.map((n) => ({
     id: asPlanNodeId(n.id),
     kind: 'run',
@@ -92,7 +140,9 @@ export function flowGraph(doc: FlowDocument) {
   return {
     nodes,
     edges,
-    steps: new Map(doc.nodes.map((n) => [n.id, { kind: n.kind, label: labels[n.kind] }])),
+    steps: new Map(
+      doc.nodes.map((n) => [n.id, { kind: n.kind, label: labels[n.kind], icon: icons[n.kind] }]),
+    ),
     wires: new Map(
       doc.edges.map((e, i) => [
         String(edges[i]!.id),
@@ -125,6 +175,7 @@ interface Props {
   onDeleteNode: (id: string) => void;
   onDeleteEdge: (id: string) => void;
   onAdd: (kind: keyof typeof additions) => void;
+  onAddPlan: (kind: SubPlanItem['kind']) => void;
 }
 
 export function FlowEditorCanvas({
@@ -141,6 +192,7 @@ export function FlowEditorCanvas({
   onDeleteNode,
   onDeleteEdge,
   onAdd,
+  onAddPlan,
 }: Props) {
   const actions = useRef<NonNullable<PlanTopologyCanvasProps['canvasActionsRef']>['current']>(null);
   const [multi, setMulti] = useState<readonly PlanNodeId[]>([]);
@@ -151,11 +203,12 @@ export function FlowEditorCanvas({
     const target = req.target;
     if (target.kind === 'flow-pane' && target.editable)
       return [
-        ...Object.entries(additions).map(([key, name]) => ({
+        ...Object.entries(doc.subPlan ? planSteps : additions).map(([key, name]) => ({
           kind: 'item' as const,
           id: 'lf-add-' + key,
           label: '+ ' + name,
-          onSelect: () => onAdd(key as keyof typeof additions),
+          onSelect: () =>
+            doc.subPlan ? onAddPlan(key as SubPlanItem['kind']) : onAdd(key as keyof typeof additions),
         })),
         { kind: 'separator', id: 'lf-pane-sep' },
         { kind: 'item', id: 'lf-auto-layout', label: '整理布局', onSelect: () => actions.current?.layout() },
@@ -168,7 +221,10 @@ export function FlowEditorCanvas({
           id: 'lf-edge-delete',
           label: '删除此连线',
           danger: true,
-          onSelect: () => onDeleteEdge(target.edgeId),
+          onSelect: () => {
+            setEdge(null);
+            onDeleteEdge(target.edgeId);
+          },
         },
       ];
     if (target.kind === 'flow-node' && target.editable) {
@@ -229,9 +285,12 @@ export function FlowEditorCanvas({
           onSelect(null);
           setEdge(id);
         },
-        deleteEdge: onDeleteEdge,
+        deleteEdge: (id) => {
+          setEdge(null);
+          onDeleteEdge(id);
+        },
         add: (
-          <button type="button" onClick={() => onAdd('task')}>
+          <button type="button" onClick={() => (doc.subPlan ? onAddPlan('work') : onAdd('task'))}>
             + 任务节点
           </button>
         ),

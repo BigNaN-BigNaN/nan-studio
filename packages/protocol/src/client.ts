@@ -371,6 +371,7 @@ export interface ExtendedStudioClient extends StudioClient {
   logoutBrowserSession?(): Promise<CommandResult<{ readonly ok: true }>>;
   uploadBlob(data: Uint8Array, mime: string): Promise<CommandResult<BlobRef>>;
   getBlobUrl(sha256: string): string;
+  blobAvailable?(sha256: string): Promise<CommandResult<boolean>>;
   fetchBlob?(sha256: string): Promise<CommandResult<{ readonly bytes: Uint8Array; readonly mime: string }>>;
   establishBrowserSession?(): Promise<CommandResult<void>>;
   getWorkDiffSummary(

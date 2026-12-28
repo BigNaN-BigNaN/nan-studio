@@ -1,7 +1,17 @@
 import type { FlowDocument, FlowEdge, FlowNode, WorkState } from '@nan-studio/protocol';
 
 export type CompactStageStatus =
-  'done' | 'queued' | 'stopped' | 'running' | 'gate' | 'rejected' | 'conflict' | 'pending';
+  | 'waiting'
+  | 'merge'
+  | 'draft'
+  | 'done'
+  | 'queued'
+  | 'stopped'
+  | 'running'
+  | 'gate'
+  | 'rejected'
+  | 'conflict'
+  | 'pending';
 
 export interface CompactStageStep {
   readonly id: string;
@@ -19,6 +29,9 @@ export interface CompactStageFlowModel {
 }
 
 export const stageLabels: Record<CompactStageStatus, string> = {
+  waiting: '等待中',
+  merge: '冲突',
+  draft: '待确认',
   done: '已完成',
   running: '执行中',
   queued: '排队中',
@@ -204,4 +217,27 @@ export function buildCompactStageFlowFromFlowDoc(
   maxTailItems = 3,
 ): CompactStageFlowModel {
   return buildCompactStageFlowFromGraph(doc.nodes, doc.edges, () => 'pending', maxTailItems);
+}
+
+export function relayStep(node: import('./canvasDisplayTypes.js').CanvasNode): CompactStageStep {
+  const status =
+    node.mergeStatus === 'conflict'
+      ? 'merge'
+      : node.draft
+        ? 'draft'
+        : (
+            {
+              completed: 'done',
+              running: 'running',
+              awaiting_approval: 'gate',
+              failed: 'conflict',
+              cancelled: 'rejected',
+              archived: 'stopped',
+              superseded: 'stopped',
+              waiting: 'waiting',
+              pending: 'pending',
+              draft: 'draft',
+            } as const
+          )[node.status];
+  return { id: node.id, label: node.title, status };
 }

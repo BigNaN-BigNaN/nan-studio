@@ -710,6 +710,10 @@ export class RemoteStudioClient implements ExtendedStudioClient {
     return `${this.baseUrl}/api/blobs/${encodeURIComponent(sha256)}`;
   }
 
+  blobAvailable(sha256: string): Promise<CommandResult<boolean>> {
+    return this.requestJson('GET', `/api/blobs/${encodeURIComponent(sha256)}?availability=1`);
+  }
+
   async fetchBlob(
     sha256: string,
   ): Promise<CommandResult<{ readonly bytes: Uint8Array; readonly mime: string }>> {

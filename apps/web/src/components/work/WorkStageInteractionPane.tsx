@@ -2,6 +2,7 @@ import {
   type AgentRef,
   type Attachment,
   asNodeId,
+  currentNodeTurn,
   type FlowNode,
   type LeaseSummary,
   type NodeId,
@@ -96,8 +97,12 @@ export function WorkStageInteractionPane({
     return extractNodeRunId(selectedNodeState);
   }, [historicalSnapshot, gateReview, selectedNodeState]);
 
-  const { runDetail, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
+  const { runDetail, historical, transcripts, liveFrames, inputTexts, refreshRun } = useConversationSession({
     runId: linkedRunId,
+    throughTurnId: historicalSnapshot
+      ? historicalSnapshot.turnId
+      : (gateReview?.primarySourceNode?.turnId ?? currentNodeTurn(selectedNodeState)?.turnId),
+    includeReplies: !gateReview && !historicalSnapshot,
   });
 
   const [prevLinkedRunId, setPrevLinkedRunId] = useState(linkedRunId);
@@ -201,9 +206,13 @@ export function WorkStageInteractionPane({
     );
   };
 
+  const rejectStep = gateTargets?.rejectTargets.find(
+    (t) => t.id === (rejectTarget || gateTargets.devTargetId),
+  );
   const handleRejectToDev = async () => {
     if (!selectedNode || selectedNodeState?.status !== 'awaiting' || busy) return;
-    const targetId = rejectTarget || gateTargets?.devTargetId || undefined;
+    if (!rejectStep) return;
+    const targetId = rejectStep.id;
     await runCmd(() =>
       dispatchResult({
         type: 'node.reject',
@@ -285,7 +294,7 @@ export function WorkStageInteractionPane({
   const runBusy =
     !isStopping && (runDetail?.status === 'running' || runDetail?.status === 'awaiting_permission');
   const hasOpenRun = Boolean(
-    !historicalSnapshot && linkedRunId && runDetail && runDetail.status !== 'closed',
+    !historicalSnapshot && !historical && linkedRunId && runDetail && runDetail.status !== 'closed',
   );
   const engineAliases = runDetail ? config?.settings.engines[runDetail.config.engine]?.aliases : undefined;
   const nodeOutputSummary =
@@ -574,11 +583,11 @@ export function WorkStageInteractionPane({
             <button
               type="button"
               className="danger"
-              disabled={busy || !gateTargets?.devTargetId}
+              disabled={busy || !rejectStep}
               data-testid="work-gate-reject-dev-btn"
               onClick={() => void handleRejectToDev()}
             >
-              打回开发增量改
+              {rejectStep ? `打回「${rejectStep.name}」` : '无可打回步骤'}
             </button>
             <button
               type="button"

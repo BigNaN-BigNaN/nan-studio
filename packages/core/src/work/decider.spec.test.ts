@@ -122,7 +122,11 @@ describe('workDecider (T0)', () => {
     ).state;
 
     expect(s.status).toBe('awaiting_approval');
-    expect(s.nodes[asNodeId('gate')]?.status).toBe('awaiting');
+    // [WORK-G01] [WORK-G06] Review only the direct producer, not the earlier plan.
+    expect(s.nodes[asNodeId('gate')]).toMatchObject({
+      status: 'awaiting',
+      context: { sourceNodeIds: ['impl'], summary: 'impl ok' },
+    });
 
     s = applyAll(
       s,
@@ -185,7 +189,7 @@ describe('workDecider (T0)', () => {
     expect(effect.input.feedback).toContainEqual(expect.objectContaining({ reason: '审批意见：保留第三点' }));
   });
 
-  it('rejects to default and explicit target, increments attempt, records feedback (AC-5)', () => {
+  it('[WORK-G02] [WORK-G04] rejects to default and explicit target, increments attempt, records feedback (AC-5)', () => {
     const ctx = makeCtx();
     let s = createSampleWork(ctx);
     s = applyAll(s, { source: 'command', command: { type: 'work.start', workId: s.id } }, ctx).state;

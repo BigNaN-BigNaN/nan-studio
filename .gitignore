@@ -5,6 +5,7 @@ dist-types/
 *.tsbuildinfo
 .nan-studio/runtime/
 .ns/ux-shots/
+.ns/ux-browser/
 .ns/synced-assets/
 .ns/attachments/
 coverage/

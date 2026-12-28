@@ -530,7 +530,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
       await page.waitForFunction(() => {
         const rect = document.querySelector('.lf-rf-stage')?.getBoundingClientRect();
         const nodes = [
-          ...document.querySelectorAll('.lf-rf-stage .react-flow__node, .lf-rf-stage .react-flow__controls'),
+          ...document.querySelectorAll('.lf-rf-stage .react-flow__node, .lf-rf-stage .plan-zoom-bar'),
         ];
         return (
           rect &&
@@ -552,7 +552,7 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await openEditor();
     await checkFit();
     const editor = page.getByTestId('lite-flow-editor-modal');
-    await editor.getByRole('button', { name: '关闭', exact: true }).click();
+    await editor.getByRole('button', { name: '关闭编辑器', exact: true }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
     await openEditor();
     await checkFit();
@@ -560,13 +560,15 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await checkFit();
     await editor.getByRole('button', { name: '适应画布', exact: true }).click();
     await page.getByTestId('lf-node-step_1').click();
+    await editor.getByText('高级设置', { exact: true }).click();
     const modelInput = page.getByTestId('node-model-config');
     await modelInput.focus();
     expect(await modelInput.evaluate((e) => document.activeElement === e)).toBe(true);
     await checkFit();
     await modelInput.selectOption('codex-fast');
     expect(await modelInput.inputValue()).toBe('codex-fast');
-    await editor.getByRole('button', { name: '关闭', exact: true }).click();
+    await editor.getByRole('button', { name: '关闭编辑器', exact: true }).click();
+    await editor.getByText('放弃修改').click();
     if (desktop) await page.setViewportSize(desktop);
     await page.getByTestId('hub-tab-agents').click();
     for (const id of ['researcher', 'developer', 'reviewer', 'orchestrator']) {

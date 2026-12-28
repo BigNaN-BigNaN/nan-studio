@@ -9,6 +9,7 @@ import type {
   RunId,
   WorkState,
 } from '@nan-studio/protocol';
+import { currentNodeTurn } from '@nan-studio/protocol';
 
 export interface GateQuickOption {
   readonly id: string;
@@ -168,39 +169,17 @@ export function extractGateQuickOptions(markdown: string | null | undefined): re
 }
 
 export function extractNodeRunId(nodeState: NodeState | undefined): RunId | null {
-  if (!nodeState) return null;
-  if (nodeState.status === 'running' || nodeState.status === 'failed') {
-    if (nodeState.runId) return nodeState.runId;
-  }
-  for (let i = nodeState.history.length - 1; i >= 0; i--) {
-    const rid = nodeState.history[i]?.runId;
-    if (rid) return rid;
-  }
-  return null;
+  return currentNodeTurn(nodeState)?.runId ?? null;
 }
 
-function extractNodeSummary(nodeState: NodeState | undefined): string | undefined {
-  if (!nodeState) return undefined;
-  if (nodeState.status === 'completed' && nodeState.output?.summary?.trim()) {
-    return nodeState.output.summary;
-  }
-  for (let i = nodeState.history.length - 1; i >= 0; i--) {
-    const summary = nodeState.history[i]?.output?.summary;
-    if (summary?.trim()) return summary;
-  }
-  return undefined;
+export function currentOutput(node: NodeState | undefined) {
+  if (!node || node.stale) return;
+  const ref = currentNodeTurn(node);
+  return ('output' in node ? node.output : undefined) ?? (ref && 'output' in ref ? ref.output : undefined);
 }
 
 export function extractNodeArtifacts(nodeState: NodeState | undefined): readonly BlobRef[] {
-  if (!nodeState) return [];
-  if (nodeState.status === 'completed' && nodeState.output?.artifacts?.length) {
-    return nodeState.output.artifacts;
-  }
-  for (let i = nodeState.history.length - 1; i >= 0; i--) {
-    const artifacts = nodeState.history[i]?.output?.artifacts;
-    if (artifacts?.length) return artifacts;
-  }
-  return [];
+  return currentOutput(nodeState)?.artifacts ?? [];
 }
 
 /**
@@ -237,45 +216,32 @@ export function buildGateReviewModel(work: WorkState, gateNode: FlowNode): GateR
   const gateContext = gateState?.status === 'awaiting' ? gateState.context : null;
 
   // 1. Find upstream task nodes via incoming forward edges
-  const incomingNodeIds = work.plan.edges.filter((e) => e.to === gateNode.id && !e.back).map((e) => e.from);
+  const incomingNodeIds =
+    gateContext?.sourceNodeIds ??
+    work.conversation?.gateSources?.[gateNode.id] ??
+    work.plan.edges.filter((e) => e.to === gateNode.id && !e.back).map((e) => e.from);
 
   const upstreamTaskNodes: FlowNode[] = [];
   const seenIds = new Set<string>();
   for (const id of incomingNodeIds) {
     const n = work.plan.nodes.find((candidate) => candidate.id === id);
-    if (n?.kind === 'task' && !seenIds.has(n.id)) {
+    if (n?.kind === 'task' && !work.nodes[n.id]?.stale && !seenIds.has(n.id)) {
       seenIds.add(n.id);
       upstreamTaskNodes.push(n);
     }
   }
 
-  // Fallback: nearest preceding task node in plan order if no direct task edges
-  if (upstreamTaskNodes.length === 0) {
-    const gateIdx = work.plan.nodes.findIndex((n) => n.id === gateNode.id);
-    const limit = gateIdx >= 0 ? gateIdx : work.plan.nodes.length;
-    for (let i = limit - 1; i >= 0; i--) {
-      const candidate = work.plan.nodes[i];
-      if (candidate?.kind === 'task') {
-        upstreamTaskNodes.push(candidate);
-        break;
-      }
-    }
-  }
-
   const upstreamDeliverables: UpstreamDeliverable[] = upstreamTaskNodes.map((n) => {
     const ns = work.nodes[n.id];
-    const summary = extractNodeSummary(ns);
+    const output = currentOutput(ns);
+    const summary = output?.summary?.trim() ? output.summary : undefined;
     return {
       nodeId: n.id,
       nodeName: n.name,
       status: ns?.status ?? 'pending',
       attempt: ns?.attempt ?? 0,
       ...(summary !== undefined ? { summary } : {}),
-      turnId:
-        ns?.history
-          .slice()
-          .reverse()
-          .find((h) => h.output?.summary === summary)?.turnId ?? null,
+      turnId: currentNodeTurn(ns)?.turnId ?? null,
       runId: extractNodeRunId(ns),
       artifacts: extractNodeArtifacts(ns),
     };
@@ -289,21 +255,23 @@ export function buildGateReviewModel(work: WorkState, gateNode: FlowNode): GateR
     upstreamDeliverables[0] ??
     null;
 
-  const primarySummary = contextSummary ?? primarySourceNode?.summary ?? null;
+  // Older gate snapshots could contain a summary from an unrelated parallel task.
+  const primarySummary = primarySourceNode?.summary ?? null;
   const quickOptions = extractGateQuickOptions(primarySummary);
   const nextStepName = findNextStepName(work, gateNode.id);
 
   // 2. Non-voided blackboard writes
-  const blackboardWrites = work.blackboard.writes.filter((w) => !w.voided);
+  const blackboardWrites = work.blackboard.writes.filter(
+    (w) => !w.voided && (w.by === 'human' || work.nodes[w.by.nodeId]?.attempt === w.by.attempt),
+  );
 
   // 3. Prior decisions on this gate
   const priorDecisions = gateState?.history ?? [];
 
   // 4. Reject targets (prefer explicit gateContext.rejectTargets, fallback to reject edges)
-  const rejectTargetIds =
-    gateContext && gateContext.rejectTargets.length > 0
-      ? gateContext.rejectTargets
-      : work.plan.edges.filter((e) => e.from === gateNode.id && e.back?.kind === 'reject').map((e) => e.to);
+  const rejectTargetIds = gateContext
+    ? gateContext.rejectTargets
+    : work.plan.edges.filter((e) => e.from === gateNode.id && e.back?.kind === 'reject').map((e) => e.to);
 
   const rejectTargets = rejectTargetIds
     .map((tid) => work.plan.nodes.find((n) => n.id === tid))

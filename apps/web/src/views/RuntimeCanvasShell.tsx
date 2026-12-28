@@ -610,6 +610,7 @@ export function RuntimeCanvasShell() {
     });
   }, [client, activeWorkId, refresh]);
 
+  const [workRetry, reloadWork] = useState(0);
   const panelWorkId = convModalState.open
     ? convModalState.workId
     : planFlowModalState.kind === 'open'
@@ -626,7 +627,10 @@ export function RuntimeCanvasShell() {
     .sort()
     .join(',');
   useEffect(() => {
-    setWorkStatesById({});
+    void workRetry;
+    setWorkStatesById((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([id]) => planChildWorkIdsKey.split(',').includes(id))),
+    );
     setWorkLoadErrorsById({});
     const workIds = planChildWorkIdsKey ? planChildWorkIdsKey.split(',') : [];
     if (workIds.length === 0) {
@@ -668,7 +672,7 @@ export function RuntimeCanvasShell() {
       cancelled = true;
       for (const u of unsubs) u();
     };
-  }, [client, planChildWorkIdsKey]);
+  }, [client, planChildWorkIdsKey, workRetry]);
 
   const mergedWorkStatesById = useMemo(() => {
     if (!activeWork) return workStatesById;
@@ -1334,20 +1338,25 @@ export function RuntimeCanvasShell() {
       if (!node) return;
       setSelectedPlanNodeId(node.id);
       closePanels();
-      if (hasFailure(node) && node.kind !== 'branch_fork') {
+      // The first click may only have the canvas summary. Do not route a proposal as an empty run.
+      if (
+        node.draft ||
+        node.pendingProposal ||
+        canvas.session?.summary.cards.some((c) => c.id === nodeId && c.pendingProposal)
+      ) {
+        setPlanModal('draft');
+        return;
+      }
+      if (
+        hasFailure(node) &&
+        node.kind !== 'branch_fork' &&
+        (node.mergeStatus === 'conflict' || (node.kind !== 'work' && node.kind !== 'run'))
+      ) {
         setPlanModal(isLanding(node) ? 'land' : 'overview');
         return;
       }
       if (node.kind === 'root') {
         setAssistant({ kind: 'global' });
-        return;
-      }
-      if (node.kind === 'run' && !node.runId && !node.draft && !node.pendingProposal) {
-        setPlanModal('overview');
-        return;
-      }
-      if (node.draft || node.pendingProposal) {
-        setPlanModal('draft');
         return;
       }
       if (node.kind === 'wait') {
@@ -1378,16 +1387,16 @@ export function RuntimeCanvasShell() {
         openWorkNodeModal(node.id, node.workId, null, 'conversation');
         return;
       }
-      if (node.kind === 'run' && node.runId) {
+      if (node.kind === 'run') {
         setConvModalState({
           open: true,
           planNodeId: node.id,
-          directRunId: node.runId,
+          directRunId: node.runId ?? null,
           initialTab: 'conversation',
         });
       }
     },
-    [activePlan, closePanels, openWorkNodeModal],
+    [activePlan, closePanels, openWorkNodeModal, canvas.session?.summary.cards],
   );
 
   useEffect(() => {
@@ -2030,8 +2039,9 @@ export function RuntimeCanvasShell() {
       convModalState.open &&
       !convModalState.workId &&
       !convModalState.directRunId &&
-      selectedPlanNode?.kind === 'work' &&
-      selectedPlanNode.workId &&
+      ((selectedPlanNode?.kind === 'work' && selectedPlanNode.workId) ||
+        (selectedPlanNode?.kind === 'run' && selectedPlanNode.runId) ||
+        selectedPlanNode?.pendingProposal) &&
       convModalState.planNodeId === selectedPlanNode.id
     )
       handleDoubleClickPlanNode(selectedPlanNode.id);
@@ -3398,53 +3408,71 @@ export function RuntimeCanvasShell() {
             )}
 
             {/* Only one node inspector is visible at a time. */}
-            <NodeConversationModal
-              open={convModalState.open && !planModal && assistant.kind === 'closed'}
-              title={
-                convModalState.conflict
-                  ? '解决分支冲突'
-                  : (convModalPlanNode?.title ?? convModalWork?.title ?? '节点对话')
-              }
-              inCanvas
-              key={
-                convModalState.directRunId ?? convModalState.workId ?? convModalState.planNodeId ?? 'empty'
-              }
-              goal={convModalPlanNode?.goal ?? ''}
-              work={convModalWork}
-              initialWorkNodeId={convModalState.workNodeId ?? null}
-              directRunId={convModalState.directRunId ?? null}
-              lease={convModalLease}
-              defaultMountWorkspace={defaultMountWorkspace}
-              parentBranch={planLease?.branchName ?? null}
-              decisionChain={decisionChain}
-              initialTab={convModalState.initialTab ?? 'conversation'}
-              onExtractMaterial={handleExtractMaterial}
-              {...(convModalPlanNode && convModalPlanNode.kind !== 'root' && convModalPlanNode.kind !== 'join'
-                ? {
-                    planNodeActions: {
-                      onAnchorToAssistant: () => handleOpenNodeChat(convModalPlanNode.id),
-                    },
-                  }
-                : {})}
-              {...(convModalPlanNode?.kind === 'run'
-                ? {
-                    onTabContinueNext: () => {
-                      const nid = convModalPlanNode.id;
-                      setConvModalState({ open: false, planNodeId: null });
-                      window.requestAnimationFrame(() => {
-                        const anchor = canvasActionsRef.current?.screenPosForNodeRight?.(nid) ?? {
-                          x: window.innerWidth * 0.45,
-                          y: window.innerHeight * 0.38,
-                        };
-                        openQuickCreateTab(nid, anchor);
-                      });
-                    },
-                  }
-                : {})}
-              onDecisionMade={() => void loadDecisionChain()}
-              onLeaseMounted={(lid) => selectLease(lid)}
-              onClose={() => setConvModalState({ open: false, planNodeId: null })}
-            />
+            <RecoveryContext.Provider value={recovery}>
+              <NodeConversationModal
+                source={convModalState.conflict ? null : convModalPlanNode}
+                loading={Boolean(
+                  (convModalState.workId && !convModalWork) || (convModalState.planNodeId && !canvas.full),
+                )}
+                loadError={
+                  (convModalState.workId && workLoadErrorsById[convModalState.workId]) ||
+                  (canvas.inspectError ? '任务详情加载失败' : '')
+                }
+                onReload={() => {
+                  reloadWork((x) => x + 1);
+                  canvas.retry();
+                }}
+                open={convModalState.open && !planModal && assistant.kind === 'closed'}
+                title={
+                  convModalState.conflict
+                    ? '解决分支冲突'
+                    : (convModalPlanNode?.title ?? convModalWork?.title ?? '节点对话')
+                }
+                inCanvas
+                key={
+                  convModalState.directRunId ?? convModalState.workId ?? convModalState.planNodeId ?? 'empty'
+                }
+                goal={convModalPlanNode?.goal ?? ''}
+                work={convModalWork}
+                initialWorkNodeId={convModalState.workNodeId ?? null}
+                directRunId={convModalState.directRunId ?? null}
+                lease={convModalLease}
+                defaultMountWorkspace={defaultMountWorkspace}
+                parentBranch={planLease?.branchName ?? null}
+                decisionChain={decisionChain}
+                initialTab={convModalState.initialTab ?? 'conversation'}
+                onExtractMaterial={handleExtractMaterial}
+                {...(convModalPlanNode &&
+                convModalPlanNode.kind !== 'root' &&
+                convModalPlanNode.kind !== 'join'
+                  ? {
+                      planNodeActions: {
+                        onAnchorToAssistant: () => handleOpenNodeChat(convModalPlanNode.id),
+                      },
+                    }
+                  : {})}
+                {...(convModalPlanNode?.kind === 'run' &&
+                convModalPlanNode.status === 'completed' &&
+                !convModalState.conflict
+                  ? {
+                      onTabContinueNext: () => {
+                        const nid = convModalPlanNode.id;
+                        setConvModalState({ open: false, planNodeId: null });
+                        window.requestAnimationFrame(() => {
+                          const anchor = canvasActionsRef.current?.screenPosForNodeRight?.(nid) ?? {
+                            x: window.innerWidth * 0.45,
+                            y: window.innerHeight * 0.38,
+                          };
+                          openQuickCreateTab(nid, anchor);
+                        });
+                      },
+                    }
+                  : {})}
+                onDecisionMade={() => void loadDecisionChain()}
+                onLeaseMounted={(lid) => selectLease(lid)}
+                onClose={() => setConvModalState({ open: false, planNodeId: null })}
+              />
+            </RecoveryContext.Provider>
 
             {/* Secondary Plan node / settings modals */}
             {planModal && !canvas.full && (

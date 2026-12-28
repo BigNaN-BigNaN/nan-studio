@@ -8,26 +8,31 @@ import type {
   InputFieldSchema,
   PermissionMode,
   RelaySettings,
+  SubPlanItem,
   WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { asAgentRef, asNodeId, flowRelays, validRelay } from '@nan-studio/protocol';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { CanvasPanel } from '../canvas/CanvasPanel.js';
 import { RelayFields } from '../canvas/RelayFields.js';
 import { ModelConfigField, modelPayload } from '../ModelSelect.js';
 import {
+  FlowEditorCanvas,
+  planSteps,
+  readFlowDisplay,
+  subPlanWireId,
+  writeFlowDisplay,
+} from './FlowEditorCanvas.js';
+import {
   type ClientFlowDiagnostic,
   createBlankLiteFlow,
-  type FlowPoint,
   getUpstreamAncestors,
   nextUniqueEdgeId,
   nextUniqueNodeId,
-  parseCanvasPositionsSafe,
   parseFlowDocumentSafe,
-  serializeCanvasDocument,
   validateLiteFlowClientSide,
 } from './flowGraphLayout.js';
-import { LiteFlowCanvas } from './LiteFlowCanvas.js';
 
 export interface LiteFlowEditorModalProps {
   readonly open: boolean;
@@ -71,11 +76,15 @@ export function LiteFlowEditorModal({
     createBlankLiteFlow('my-lite-flow', '新子规划', defaultAgentId),
   );
   const [layer, setLayer] = useState<'workspace' | 'global'>('workspace');
-  const [positions, setPositions] = useState<Record<string, FlowPoint>>({});
-  const [hasCustomLayout, setHasCustomLayout] = useState(false);
+  const [display, setDisplay] = useState(() => readFlowDisplay());
+  const initialSavedDisplay = useRef(display);
+  const [baseline, setBaseline] = useState('');
+  const [saved, setSaved] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [panel, setPanel] = useState(false);
+  const revision = useRef(new Map<string, string>());
   const [invalidNodes, setInvalidNodes] = useState<ReadonlySet<string>>(new Set());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<'node' | 'meta' | 'inputs'>('node');
   const [jsonMode, setJsonMode] = useState(false);
   const [jsonText, setJsonText] = useState('');
@@ -90,37 +99,50 @@ export function LiteFlowEditorModal({
   const [newInputType, setNewInputType] = useState<InputFieldSchema['type']>('string');
   const [newInputRequired, setNewInputRequired] = useState(true);
 
-  const isEditingExisting = Boolean(entry);
+  const isEditingExisting = Boolean(entry) || saved;
+  const editSession = useRef<{ workspace: string | undefined } | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    let initDoc: FlowDocument;
-    if (initialDraftDoc) {
-      initDoc = initialDraftDoc;
-      setPositions({});
-      setHasCustomLayout(false);
-      setLayer(initialLayer ?? (config?.activeWorkspaceId ? 'workspace' : 'global'));
-    } else if (entry) {
-      initDoc =
-        parseFlowDocumentSafe(entry.rawJson) ??
-        createBlankLiteFlow(entry.id, entry.name ?? entry.id, defaultAgentId);
-      const parsedPos = parseCanvasPositionsSafe(entry.canvasJson);
-      setPositions(parsedPos);
-      setHasCustomLayout(Object.keys(parsedPos).length > 0);
-      setLayer(entry.layer === 'global' ? 'global' : 'workspace');
-    } else {
-      const uniqueId = `flow-${Date.now().toString(36)}`;
-      initDoc = createBlankLiteFlow(uniqueId, '新子规划', defaultAgentId);
-      setPositions({});
-      setHasCustomLayout(false);
-      setLayer(initialLayer ?? (config?.activeWorkspaceId ? 'workspace' : 'global'));
+    if (!open) {
+      setBaseline('');
+      editSession.current = null;
+      return;
     }
+    // A catalog refresh must not replace an open draft or its original revisions.
+    if (editSession.current) return;
+    editSession.current = { workspace: config?.activeWorkspaceId ?? undefined };
+    const initDoc =
+      initialDraftDoc ??
+      (entry ? parseFlowDocumentSafe(entry.rawJson) : null) ??
+      createBlankLiteFlow(
+        entry?.id ?? `flow-${Date.now().toString(36)}`,
+        entry?.name ?? '新子规划',
+        defaultAgentId,
+      );
+    const initialDisplay = readFlowDisplay(initialDraftDoc ? undefined : entry?.canvasJson);
+    const initLayer =
+      entry && !initialDraftDoc
+        ? entry.layer === 'global'
+          ? 'global'
+          : 'workspace'
+        : (initialLayer ?? (config?.activeWorkspaceId ? 'workspace' : 'global'));
+    revision.current.clear();
+    if (entry) {
+      revision.current.set(initLayer + '/' + entry.id, entry.etag);
+      if (entry.canvasEtag) revision.current.set(initLayer + '/' + entry.id + '.canvas', entry.canvasEtag);
+    }
+    setSaved(!!entry);
+    setPanel(false);
+    setConfirmClose(false);
+    setLayer(initLayer);
+    initialSavedDisplay.current = initialDisplay;
+    setDisplay(initialDisplay);
+    setBaseline(JSON.stringify([initDoc, initLayer, initialDisplay]));
     setInvalidNodes(new Set());
     setDoc(initDoc);
     setJsonText(JSON.stringify(initDoc, null, 2));
     setJsonParseErr(null);
-    setSelectedNodeId(initDoc.nodes.find((n) => n.kind === 'task')?.id ?? 'start');
-    setSelectedEdgeId(null);
+    setSelectedNodeId(null);
     setDrawerTab('node');
     setJsonMode(false);
     setServerDiags([]);
@@ -165,7 +187,39 @@ export function LiteFlowEditorModal({
     [doc.nodes, upstreamAncestors],
   );
 
-  if (!open) return null;
+  const dirty = baseline !== JSON.stringify([doc, layer, display]) || (jsonMode && !!jsonParseErr);
+  const closeEditor = () => {
+    if (saving) return;
+    if (dirty) setConfirmClose(true);
+    else onClose();
+  };
+  useEffect(() => {
+    if (!open || !panel) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'Escape' ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        confirmClose ||
+        (e.target instanceof Element && e.target.closest('[data-handles-escape]'))
+      )
+        return;
+      e.stopPropagation();
+      setPanel(false);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [open, panel, confirmClose]);
+
+  if (!open || !baseline) return null;
+  const openTab = (tab: typeof drawerTab) => {
+    setDrawerTab(tab);
+    setPanel(true);
+  };
+  const editStep = (id: string) => {
+    setSelectedNodeId(id);
+    openTab('node');
+  };
 
   const updateDoc = (updater: (prev: FlowDocument) => FlowDocument) => {
     setDoc((prev) => {
@@ -174,6 +228,7 @@ export function LiteFlowEditorModal({
       return next;
     });
     setStatusMsg(null);
+    setServerDiags([]);
     setErrorMsg(null);
   };
 
@@ -194,7 +249,21 @@ export function LiteFlowEditorModal({
     }));
   };
 
+  const selectedItem = doc.subPlan?.find((item) => item.id === selectedNodeId);
+  const editItems = (change: (items: readonly SubPlanItem[]) => readonly SubPlanItem[]) =>
+    updateDoc((prev) => (prev.subPlan ? { ...prev, subPlan: change(prev.subPlan) } : prev));
+  const editItem = (id: string, change: (item: SubPlanItem) => SubPlanItem) =>
+    editItems((items) => items.map((n) => (n.id === id ? change(n) : n)));
+  const addPlanStep = (kind: SubPlanItem['kind']) => {
+    const id = nextUniqueNodeId(doc.subPlan ?? [], 'step');
+    editItems((items) => [
+      ...items,
+      { kind, id, title: planSteps[kind], parents: selectedItem ? [selectedItem.id] : [] },
+    ]);
+    editStep(id);
+  };
   const handleQuickAdd = (kind: 'task' | 'parallel' | 'fork' | 'join' | 'gate') => {
+    openTab('node');
     updateDoc((prev) => {
       const endNode = prev.nodes.find((n) => n.kind === 'end');
       const anchor =
@@ -325,6 +394,10 @@ export function LiteFlowEditorModal({
   };
 
   const handleConnect = (fromId: string, toId: string, kind: 'forward' | 'reject') => {
+    if (doc.subPlan) {
+      editItem(toId, (n) => ({ ...n, parents: [...new Set([...n.parents, fromId])] }));
+      return;
+    }
     updateDoc((prev) => {
       const fromNode = prev.nodes.find((n) => n.id === fromId);
       const toNode = prev.nodes.find((n) => n.id === toId);
@@ -353,14 +426,32 @@ export function LiteFlowEditorModal({
   };
 
   const handleDeleteEdge = (edgeId: string) => {
+    if (doc.subPlan) {
+      editItems((items) =>
+        items.map((n) => ({
+          ...n,
+          parents: n.parents.filter((parent) => subPlanWireId(parent, n.id) !== edgeId),
+        })),
+      );
+      return;
+    }
     updateDoc((prev) => ({
       ...prev,
       edges: prev.edges.filter((e, i) => (e.id ?? `e_${i}_${e.from}_${e.to}`) !== edgeId),
     }));
-    setSelectedEdgeId(null);
   };
 
   const handleDeleteNode = (nodeId: string) => {
+    if (doc.subPlan) {
+      editItems((items) =>
+        items
+          .filter((n) => n.id !== nodeId)
+          .map((n) => ({ ...n, parents: n.parents.filter((id) => id !== nodeId) })),
+      );
+      setSelectedNodeId(null);
+      setPanel(false);
+      return;
+    }
     const target = doc.nodes.find((n) => n.id === nodeId);
     if (!target || target.kind === 'start' || target.kind === 'end') return;
     updateDoc((prev) => {
@@ -394,7 +485,8 @@ export function LiteFlowEditorModal({
         edges: remainingEdges,
       };
     });
-    setSelectedNodeId('start');
+    setSelectedNodeId(null);
+    setPanel(false);
   };
 
   const handleServerValidate = async () => {
@@ -435,6 +527,18 @@ export function LiteFlowEditorModal({
       setErrorMsg('请填写接力指令或选择提示词资产');
       return;
     }
+    if (layer === 'workspace' && !onSaveLocal && !config?.activeWorkspaceId) {
+      setErrorMsg('请先选择工作区');
+      return;
+    }
+    if (
+      layer === 'workspace' &&
+      !onSaveLocal &&
+      config?.activeWorkspaceId !== editSession.current?.workspace
+    ) {
+      setErrorMsg('工作区已切换，请回到原工作区后保存');
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -446,7 +550,18 @@ export function LiteFlowEditorModal({
       }
       const content = JSON.stringify(targetDoc, null, 2);
       const existing = config?.flows.find((f) => f.id === targetDoc.id && f.layer === layer);
-      const putRes = await client.putConfig('flows', targetDoc.id, content, existing?.etag ?? '*', layer);
+      const key = layer + '/' + targetDoc.id;
+      const canvasContent =
+        display !== initialSavedDisplay.current || (entry?.canvasJson && entry.layer !== layer)
+          ? writeFlowDisplay(targetDoc, display, existing?.canvasJson ?? entry?.canvasJson)
+          : undefined;
+      const putRes = await client.putConfig(
+        'flows',
+        targetDoc.id,
+        content,
+        revision.current.get(key) ?? existing?.etag ?? '*',
+        layer,
+      );
       if (!putRes.ok) {
         const details = putRes.error.details as
           | { readonly diagnostics?: readonly ConfigDiagnostic[] }
@@ -455,16 +570,25 @@ export function LiteFlowEditorModal({
         setErrorMsg(`保存失败：${putRes.error.message}`);
         return;
       }
-      if (hasCustomLayout && Object.keys(positions).length > 0) {
-        const canvasContent = serializeCanvasDocument(targetDoc.id, positions);
-        await client.putConfig(
+      revision.current.set(key, putRes.value.etag);
+      if (canvasContent !== undefined) {
+        const canvas = await client.putConfig(
           'flows',
-          `${targetDoc.id}.canvas`,
+          targetDoc.id + '.canvas',
           canvasContent,
-          existing?.canvasEtag ?? '*',
+          revision.current.get(key + '.canvas') ?? existing?.canvasEtag ?? '*',
           layer,
         );
+        if (!canvas.ok) {
+          setErrorMsg('子规划内容已保存，画布保存失败：' + canvas.error.message + '。请重试保存。');
+          return;
+        }
+        revision.current.set(key + '.canvas', canvas.value.etag);
       }
+      initialSavedDisplay.current = display;
+      setSaved(true);
+      setConfirmClose(false);
+      setBaseline(JSON.stringify([targetDoc, layer, display]));
       setServerDiags([]);
       setStatusMsg(`已保存子规划 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
       await refresh();
@@ -473,6 +597,8 @@ export function LiteFlowEditorModal({
         onClose();
         onRunFlow?.(targetDoc.id, targetDoc);
       }
+    } catch (error) {
+      setErrorMsg('保存失败：' + (error instanceof Error ? error.message : '请重试'));
     } finally {
       setSaving(false);
     }
@@ -559,23 +685,25 @@ export function LiteFlowEditorModal({
 
   return (
     <div className="modal-backdrop" data-testid="lite-flow-editor-modal">
-      <button type="button" className="modal-scrim-btn" aria-label="关闭子规划编辑器" onClick={onClose} />
-      <div className="card col lf-editor-modal">
+      <button type="button" className="modal-scrim-btn" aria-label="关闭子规划编辑器" onClick={closeEditor} />
+      <div className="card col lf-editor-modal" inert={saving}>
         {/* Header */}
         <header className="row lf-editor-head" style={{ justifyContent: 'space-between' }}>
           <div className="row" style={{ gap: 8, flex: 1, minWidth: 0 }}>
             <input
               data-testid="lf-editor-name-input"
               className="lf-title-input"
+              disabled={jsonMode}
               value={doc.name}
               placeholder="子规划名称…"
               onChange={(e) => updateDoc((p) => ({ ...p, name: e.target.value }))}
             />
-            <span className="pill accent">
-              {onSaveLocal ? '临时流程' : '子规划'} · {doc.profile}
+            <span className="pill accent" title={doc.id}>
+              {onSaveLocal ? '临时流程' : layer === 'global' ? '全局' : '工作区'}
             </span>
-            <span className="pill mono">{doc.id}</span>
-            <span className="pill">{layer === 'workspace' ? '工作区' : '全局'}</span>
+            <span className="pill" data-testid="lf-save-state" data-dirty={dirty || !saved}>
+              {dirty || !saved ? '未保存' : '已保存'}
+            </span>
           </div>
 
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -584,6 +712,7 @@ export function LiteFlowEditorModal({
                 type="button"
                 data-testid="lf-editor-ai-btn"
                 onClick={() => {
+                  if (dirty && !window.confirm('转交当前流程给助理？未保存的画布修改将丢失。')) return;
                   onClose();
                   onAskOrchestrator({ flow: doc });
                 }}
@@ -593,15 +722,17 @@ export function LiteFlowEditorModal({
             )}
             <button
               type="button"
-              className={drawerTab === 'meta' ? 'btn-amber-outline' : ''}
-              onClick={() => setDrawerTab('meta')}
+              disabled={jsonMode}
+              className={panel && drawerTab === 'meta' ? 'btn-amber-outline' : ''}
+              onClick={() => openTab('meta')}
             >
               基本信息
             </button>
             <button
               type="button"
-              className={drawerTab === 'inputs' ? 'btn-amber-outline' : ''}
-              onClick={() => setDrawerTab('inputs')}
+              disabled={jsonMode}
+              className={panel && drawerTab === 'inputs' ? 'btn-amber-outline' : ''}
+              onClick={() => openTab('inputs')}
             >
               入参 ({inputFieldEntries.length})
             </button>
@@ -613,6 +744,7 @@ export function LiteFlowEditorModal({
                 if (!jsonMode) {
                   setJsonText(JSON.stringify(doc, null, 2));
                   setJsonParseErr(null);
+                  setPanel(false);
                   setJsonMode(true);
                 } else {
                   const parsed = parseFlowDocumentSafe(jsonText);
@@ -655,12 +787,23 @@ export function LiteFlowEditorModal({
                 保存并运行
               </button>
             )}
-            <button type="button" onClick={onClose}>
-              关闭
+            <button type="button" onClick={closeEditor}>
+              关闭编辑器
             </button>
           </div>
         </header>
 
+        {confirmClose && (
+          <div role="alert" className="row notice-banner warn">
+            有未保存的修改，确定放弃吗？
+            <button type="button" onClick={() => setConfirmClose(false)}>
+              继续编辑
+            </button>
+            <button type="button" className="danger" onClick={onClose}>
+              放弃修改
+            </button>
+          </div>
+        )}
         {/* Diagnostic & Status Strip */}
         {(errorMsg || statusMsg || jsonParseErr || errorCount > 0) && (
           <div className="col" style={{ gap: 4 }}>
@@ -703,7 +846,7 @@ export function LiteFlowEditorModal({
             {jsonMode ? (
               <div className="col" style={{ height: '100%', gap: 8 }}>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  编辑 FlowDocument 源码（仅可执行语义；画布坐标保存在独立 .canvas.json 侧车）
+                  编辑子规划源码，画布布局单独保存
                 </span>
                 <textarea
                   data-testid="lf-editor-json-textarea"
@@ -722,691 +865,860 @@ export function LiteFlowEditorModal({
                 />
               </div>
             ) : (
-              <LiteFlowCanvas
-                nodes={doc.nodes}
-                edges={doc.edges}
+              <FlowEditorCanvas
+                doc={doc}
                 agents={agents}
-                {...(hasCustomLayout ? { positions } : {})}
-                editable
-                selectedNodeId={selectedNodeId}
-                selectedEdgeId={selectedEdgeId}
+                selected={selectedNodeId}
+                display={display}
+                onDisplay={(next) => {
+                  const { viewport: _view, ...persistent } = next;
+                  setDisplay(persistent);
+                  setStatusMsg(null);
+                }}
                 diagnostics={mergedCanvasDiags}
-                onSelectNode={(nid) => {
-                  setSelectedNodeId(nid);
-                  if (nid) {
-                    const n = doc.nodes.find((x) => x.id === nid);
-                    setDrawerTab(n?.kind === 'start' || n?.kind === 'end' ? 'meta' : 'node');
+                onSelect={(id) => {
+                  if (id) editStep(id);
+                  else {
+                    setSelectedNodeId(null);
+                    setPanel(false);
                   }
                 }}
-                onSelectEdge={setSelectedEdgeId}
-                onPositionsChange={(next) => {
-                  setPositions({ ...next });
-                  setHasCustomLayout(true);
-                }}
+                onEdit={editStep}
+                onName={(id, name) =>
+                  doc.subPlan
+                    ? editItem(id, (n) => ({ ...n, title: name }))
+                    : updateNode(id, (n) => ({ ...n, name }))
+                }
+                onAddPlan={addPlanStep}
                 onConnect={handleConnect}
                 onDeleteNode={handleDeleteNode}
                 onDeleteEdge={handleDeleteEdge}
-                onQuickAdd={handleQuickAdd}
-                onAutoLayout={() => {
-                  setPositions({});
-                  setHasCustomLayout(false);
-                }}
+                onAdd={handleQuickAdd}
               />
             )}
           </div>
 
-          {/* Right Slide-in Inspector */}
-          <aside className="lf-editor-drawer" data-testid="lf-editor-drawer">
-            {drawerTab === 'meta' && (
-              <div className="col" style={{ gap: 10 }}>
-                <strong className="section-title">流程基本信息</strong>
-                <label className="col" style={{ gap: 4 }}>
-                  <span className="muted">流程 ID（对应 flows/&lt;id&gt;.json）</span>
-                  <input
-                    data-testid="lf-meta-id-input"
-                    className="mono"
-                    disabled={isEditingExisting}
-                    value={doc.id}
-                    onChange={(e) => updateDoc((p) => ({ ...p, id: e.target.value.trim() }))}
-                  />
-                </label>
-                <label className="col" style={{ gap: 4 }}>
-                  <span className="muted">保存层级</span>
-                  <select
-                    data-testid="lf-meta-layer-select"
-                    value={layer}
-                    onChange={(e) => setLayer(e.target.value as 'workspace' | 'global')}
-                  >
-                    <option value="workspace" disabled={!config?.activeWorkspaceId}>
-                      工作区 (.ns/flows/){!config?.activeWorkspaceId ? '（未激活工作区）' : ''}
-                    </option>
-                    <option value="global">全局 (~/.ns/config/flows/)</option>
-                  </select>
-                </label>
-                <label className="col" style={{ gap: 4 }}>
-                  <span className="muted">一句话描述</span>
-                  <textarea
-                    rows={3}
-                    placeholder="说明这条子规划的适用场景和交付物…"
-                    value={doc.description ?? ''}
-                    onChange={(e) => updateDoc((p) => ({ ...p, description: e.target.value }))}
-                  />
-                </label>
-                <div className="card-subtle col" style={{ gap: 4, fontSize: 12 }}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={relays.length > 0}
-                      onChange={(e) => setRelays(e.currentTarget.checked ? [{ prompt: '' }] : [])}
-                    />{' '}
-                    流程结束后接力
-                  </label>
-                  {relays.map((value, index) => (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: Each position is a controlled slot. Instructions may repeat and change on every keystroke.
-                    <div key={index} className="col" style={{ gap: 6 }}>
-                      {relays.length > 1 && (
-                        <div className="row" style={{ justifyContent: 'space-between' }}>
-                          <strong>第 {index + 1} 棒</strong>
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => setRelays(relays.filter((_, i) => i !== index))}
-                          >
-                            移除
-                          </button>
-                        </div>
-                      )}
-                      <RelayFields
-                        value={value}
-                        assets={config?.assets ?? []}
-                        onChange={(item) => setRelays(relays.map((prev, i) => (i === index ? item : prev)))}
-                      />
-                    </div>
-                  ))}
-                  {relays.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setRelays([...relays, { prompt: '' }])}
-                    >
-                      添加下一棒
-                    </button>
-                  )}
-                  <strong>子规划规则提示</strong>
-                  <span className="muted">· 支持 start / end / task / gate / fork / join</span>
-                  <span className="muted">· 支持 Gate 人工打回边（回跳到上游支配任务）</span>
-                  <span className="muted">· 拖拽节点右侧圆点到目标节点即可连线</span>
-                  <span className="muted">
-                    · 右键画布空白处可新增节点或整理布局；右键节点/连线可编辑或删除
-                  </span>
-                  <span className="muted">· 禁用 branch、loop 循环与黑板变量</span>
-                </div>
-              </div>
-            )}
-
-            {drawerTab === 'inputs' && (
-              <div className="col" style={{ gap: 10 }}>
-                <strong className="section-title">入参定义 (inputSchema)</strong>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  运行子规划时自动渲染表单，节点提示词里用 <span className="mono">{'{{input.<key>}}'}</span>{' '}
-                  引用。
-                </span>
-                <div className="col" style={{ gap: 6 }}>
-                  {inputFieldEntries.length === 0 && (
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      暂无自定义入参（默认始终支持 {'{{input.goal}}'}）
-                    </span>
-                  )}
-                  {inputFieldEntries.map(([key, schema]) => (
-                    <div
-                      key={key}
-                      className="row card-subtle"
-                      style={{ justifyContent: 'space-between', padding: '6px 8px' }}
-                    >
-                      <div className="col" style={{ gap: 2 }}>
-                        <span className="mono" style={{ fontWeight: 600 }}>
-                          {key}
-                        </span>
-                        <span className="muted" style={{ fontSize: 11 }}>
-                          {schema.type} · {schema.required ? '必填' : '可选'}
-                        </span>
-                      </div>
-                      <button type="button" className="danger" onClick={() => removeInputField(key)}>
-                        删除
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div className="card-subtle col" style={{ gap: 6 }}>
-                  <strong style={{ fontSize: 12 }}>添加入参字段</strong>
-                  <input
-                    placeholder="字段名，如 targetModule"
-                    className="mono"
-                    value={newInputKey}
-                    onChange={(e) => setNewInputKey(e.target.value)}
-                  />
-                  <div className="row" style={{ gap: 6 }}>
-                    <select
-                      value={newInputType}
-                      onChange={(e) => setNewInputType(e.target.value as InputFieldSchema['type'])}
-                    >
-                      <option value="string">string（文本）</option>
-                      <option value="number">number（数字）</option>
-                      <option value="boolean">boolean（开关）</option>
-                      <option value="json">json（对象/数组）</option>
-                    </select>
-                    <label className="row" style={{ gap: 4 }}>
+          {panel && !jsonMode && (
+            <CanvasPanel
+              className="lf-detail"
+              testId="lf-editor-drawer"
+              label={drawerTab === 'meta' ? '基本信息' : drawerTab === 'inputs' ? '入参设置' : '节点详情'}
+              onClose={() => setPanel(false)}
+            >
+              <div className="lf-editor-drawer">
+                {drawerTab === 'meta' && (
+                  <div className="col" style={{ gap: 10 }}>
+                    <strong className="section-title">子规划信息</strong>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">流程标识</span>
                       <input
-                        type="checkbox"
-                        checked={newInputRequired}
-                        onChange={(e) => setNewInputRequired(e.target.checked)}
+                        data-testid="lf-meta-id-input"
+                        className="mono"
+                        disabled={isEditingExisting}
+                        value={doc.id}
+                        onChange={(e) => updateDoc((p) => ({ ...p, id: e.target.value.trim() }))}
                       />
-                      <span>必填</span>
                     </label>
-                  </div>
-                  <button type="button" onClick={addInputField}>
-                    + 添加字段
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {drawerTab === 'node' && !selectedNode && (
-              <div className="muted" style={{ padding: 12 }}>
-                点击画布中的任意节点进行配置，或点击上方工具栏新增步骤节点。
-              </div>
-            )}
-
-            {drawerTab === 'node' && selectedNode && (
-              <div className="col" style={{ gap: 10 }}>
-                <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <strong className="section-title">节点配置 · {selectedNode.name ?? selectedNode.id}</strong>
-                  {selectedNode.kind !== 'start' && selectedNode.kind !== 'end' && (
-                    <button
-                      type="button"
-                      className="danger"
-                      data-testid="lf-node-delete-btn"
-                      onClick={() => handleDeleteNode(selectedNode.id)}
-                    >
-                      删除节点
-                    </button>
-                  )}
-                </div>
-
-                <label className="col" style={{ gap: 3 }}>
-                  <span className="muted">节点 ID</span>
-                  <input className="mono" value={selectedNode.id} disabled />
-                </label>
-
-                <label className="col" style={{ gap: 3 }}>
-                  <span className="muted">显示名称</span>
-                  <input
-                    data-testid="lf-node-name-input"
-                    value={selectedNode.name}
-                    onChange={(e) => updateNode(selectedNode.id, (n) => ({ ...n, name: e.target.value }))}
-                  />
-                </label>
-
-                {selectedNode.kind === 'task' && (
-                  <>
-                    <label className="col" style={{ gap: 3 }}>
-                      <span className="muted">执行器类型</span>
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">保存层级</span>
                       <select
-                        data-testid="lf-node-executor-kind"
-                        value={selectedNode.executor?.kind ?? 'agent'}
-                        onChange={(e) => {
-                          const nextKind = e.target.value;
-                          updateNode(selectedNode.id, (n) => ({
-                            ...n,
-                            executor:
-                              nextKind === 'sys_op'
-                                ? { kind: 'sys_op', op: 'git.status', args: {} }
-                                : nextKind === 'simulated'
-                                  ? { kind: 'simulated' }
-                                  : {
-                                      kind: 'agent',
-                                      agentRef: asAgentRef(defaultAgentId),
-                                      prompt: { template: '请完成任务：\n{{input.goal}}' },
-                                    },
-                          }));
-                        }}
+                        data-testid="lf-meta-layer-select"
+                        value={layer}
+                        onChange={(e) => setLayer(e.target.value as 'workspace' | 'global')}
                       >
-                        <option value="agent">智能体</option>
-                        <option value="sys_op">系统原子指令</option>
-                        <option value="simulated">模拟执行器</option>
+                        <option value="workspace" disabled={!config?.activeWorkspaceId}>
+                          工作区 (.ns/flows/){!config?.activeWorkspaceId ? '（未激活工作区）' : ''}
+                        </option>
+                        <option value="global">全局 (~/.ns/config/flows/)</option>
                       </select>
                     </label>
-
-                    {selectedNode.executor?.kind === 'agent' && (
-                      <>
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="muted">执行智能体</span>
-                          <select
-                            data-testid="lf-node-agent-select"
-                            value={selectedNode.executor.agentRef}
-                            onChange={(e) =>
-                              updateNode(selectedNode.id, (n) =>
-                                n.executor?.kind === 'agent'
-                                  ? {
-                                      ...n,
-                                      executor: {
-                                        ...n.executor,
-                                        agentRef: asAgentRef(e.target.value),
-                                        overrides: Object.fromEntries(
-                                          Object.entries(n.executor.overrides ?? {}).filter(
-                                            ([name]) => name !== 'model' && name !== 'modelConfig',
-                                          ),
-                                        ),
-                                      },
-                                    }
-                                  : n,
-                              )
-                            }
-                          >
-                            {!agents.some(
-                              (a) =>
-                                selectedNode.executor?.kind === 'agent' &&
-                                (a.id as string) === (selectedNode.executor.agentRef as string),
-                            ) && (
-                              <option value={selectedNode.executor.agentRef}>
-                                {selectedNode.executor.agentRef}（未注册/不可用）
-                              </option>
-                            )}
-                            {agents.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.config?.name ?? a.id} ({a.id} · {a.config?.engine ?? '-'})
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-
-                        <label className="col" style={{ gap: 4 }}>
-                          <span className="muted">节点提示词模板</span>
-                          <textarea
-                            rows={5}
-                            data-testid="lf-node-prompt-input"
-                            className="mono"
-                            value={selectedNode.executor.prompt.template}
-                            onChange={(e) =>
-                              updateNode(selectedNode.id, (n) =>
-                                n.executor?.kind === 'agent'
-                                  ? {
-                                      ...n,
-                                      executor: {
-                                        ...n.executor,
-                                        prompt: { ...n.executor.prompt, template: e.target.value },
-                                      },
-                                    }
-                                  : n,
-                              )
+                    <label className="col" style={{ gap: 4 }}>
+                      <span className="muted">一句话描述</span>
+                      <textarea
+                        rows={3}
+                        placeholder="说明这条子规划的适用场景和交付物…"
+                        value={doc.description ?? ''}
+                        onChange={(e) => updateDoc((p) => ({ ...p, description: e.target.value }))}
+                      />
+                    </label>
+                    <div className="card-subtle col" style={{ gap: 4, fontSize: 12 }}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={relays.length > 0}
+                          onChange={(e) => setRelays(e.currentTarget.checked ? [{ prompt: '' }] : [])}
+                        />{' '}
+                        流程结束后接力
+                      </label>
+                      {relays.map((value, index) => (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: Each position is a controlled slot. Instructions may repeat and change on every keystroke.
+                        <div key={index} className="col" style={{ gap: 6 }}>
+                          {relays.length > 1 && (
+                            <div className="row" style={{ justifyContent: 'space-between' }}>
+                              <strong>第 {index + 1} 棒</strong>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => setRelays(relays.filter((_, i) => i !== index))}
+                              >
+                                移除
+                              </button>
+                            </div>
+                          )}
+                          <RelayFields
+                            value={value}
+                            assets={config?.assets ?? []}
+                            onChange={(item) =>
+                              setRelays(relays.map((prev, i) => (i === index ? item : prev)))
                             }
                           />
-                          <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-                            {['{{input.goal}}', '{{previous}}'].map((token) => (
-                              <button
-                                key={token}
-                                type="button"
-                                style={{ fontSize: 11, padding: '2px 6px' }}
-                                onClick={() =>
+                        </div>
+                      ))}
+                      {relays.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setRelays([...relays, { prompt: '' }])}
+                        >
+                          添加下一棒
+                        </button>
+                      )}
+                      {doc.subPlan ? (
+                        <span className="muted">
+                          右键画布添加步骤，拖动节点右侧圆点连接下游。汇合与合回可接入多个上游。
+                        </span>
+                      ) : (
+                        <>
+                          <strong>子规划规则提示</strong>
+                          <span className="muted">· 支持开始、结束、任务、审批、并行和汇合</span>
+                          <span className="muted">· 审批可打回上游任务</span>
+                          <span className="muted">· 拖拽节点右侧圆点到目标节点即可连线</span>
+                          <span className="muted">
+                            · 右键画布空白处可新增节点或整理布局；右键节点/连线可编辑或删除
+                          </span>
+                          <span className="muted">· 轻量流程不支持条件分支、循环与黑板变量</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {drawerTab === 'inputs' && (
+                  <div className="col" style={{ gap: 10 }}>
+                    <strong className="section-title">入参定义</strong>
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      运行子规划时自动渲染表单，节点提示词里用{' '}
+                      <span className="mono">{'{{input.<key>}}'}</span> 引用。
+                    </span>
+                    <div className="col" style={{ gap: 6 }}>
+                      {inputFieldEntries.length === 0 && (
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          暂无自定义入参（默认始终支持 {'{{input.goal}}'}）
+                        </span>
+                      )}
+                      {inputFieldEntries.map(([key, schema]) => (
+                        <div
+                          key={key}
+                          className="row card-subtle"
+                          style={{ justifyContent: 'space-between', padding: '6px 8px' }}
+                        >
+                          <div className="col" style={{ gap: 2 }}>
+                            <span className="mono" style={{ fontWeight: 600 }}>
+                              {key}
+                            </span>
+                            <span className="muted" style={{ fontSize: 11 }}>
+                              {schema.type} · {schema.required ? '必填' : '可选'}
+                            </span>
+                          </div>
+                          <button type="button" className="danger" onClick={() => removeInputField(key)}>
+                            删除
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="card-subtle col" style={{ gap: 6 }}>
+                      <strong style={{ fontSize: 12 }}>添加入参字段</strong>
+                      <input
+                        placeholder="字段名，如 targetModule"
+                        className="mono"
+                        value={newInputKey}
+                        onChange={(e) => setNewInputKey(e.target.value)}
+                      />
+                      <div className="row" style={{ gap: 6 }}>
+                        <select
+                          value={newInputType}
+                          onChange={(e) => setNewInputType(e.target.value as InputFieldSchema['type'])}
+                        >
+                          <option value="string">string（文本）</option>
+                          <option value="number">number（数字）</option>
+                          <option value="boolean">boolean（开关）</option>
+                          <option value="json">json（对象/数组）</option>
+                        </select>
+                        <label className="row" style={{ gap: 4 }}>
+                          <input
+                            type="checkbox"
+                            checked={newInputRequired}
+                            onChange={(e) => setNewInputRequired(e.target.checked)}
+                          />
+                          <span>必填</span>
+                        </label>
+                      </div>
+                      <button type="button" onClick={addInputField}>
+                        + 添加字段
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {drawerTab === 'node' && selectedItem && (
+                  <SubPlanFields
+                    key={selectedItem.id}
+                    item={selectedItem}
+                    agents={agents}
+                    onDelete={() => handleDeleteNode(selectedItem.id)}
+                    change={(fn) => editItem(selectedItem.id, fn)}
+                  />
+                )}
+                {drawerTab === 'node' && !selectedNode && !selectedItem && (
+                  <div className="muted" style={{ padding: 12 }}>
+                    点击画布中的任意节点进行配置，或点击上方工具栏新增步骤节点。
+                  </div>
+                )}
+
+                {drawerTab === 'node' && selectedNode && (
+                  <div className="col" style={{ gap: 10 }}>
+                    <div className="row" style={{ justifyContent: 'space-between' }}>
+                      <span className="muted">节点标识 · {selectedNode.id}</span>
+                      {selectedNode.kind !== 'start' && selectedNode.kind !== 'end' && (
+                        <button
+                          type="button"
+                          className="danger"
+                          data-testid="lf-node-delete-btn"
+                          onClick={() => handleDeleteNode(selectedNode.id)}
+                        >
+                          删除节点
+                        </button>
+                      )}
+                    </div>
+
+                    <label className="col" style={{ gap: 3 }}>
+                      <span className="muted">节点名称</span>
+                      <input
+                        data-testid="lf-node-name-input"
+                        value={selectedNode.name}
+                        onChange={(e) => updateNode(selectedNode.id, (n) => ({ ...n, name: e.target.value }))}
+                      />
+                    </label>
+
+                    {selectedNode.kind === 'task' && (
+                      <>
+                        {selectedNode.executor?.kind === 'agent' && (
+                          <>
+                            <label className="col" style={{ gap: 3 }}>
+                              <span className="muted">执行智能体</span>
+                              <select
+                                data-testid="lf-node-agent-select"
+                                value={selectedNode.executor.agentRef}
+                                onChange={(e) =>
                                   updateNode(selectedNode.id, (n) =>
                                     n.executor?.kind === 'agent'
                                       ? {
                                           ...n,
                                           executor: {
                                             ...n.executor,
-                                            prompt: {
-                                              ...n.executor.prompt,
-                                              template: `${n.executor.prompt.template}${n.executor.prompt.template ? '\n' : ''}${token}`,
-                                            },
+                                            agentRef: asAgentRef(e.target.value),
+                                            overrides: Object.fromEntries(
+                                              Object.entries(n.executor.overrides ?? {}).filter(
+                                                ([name]) => name !== 'model' && name !== 'modelConfig',
+                                              ),
+                                            ),
                                           },
                                         }
                                       : n,
                                   )
                                 }
                               >
-                                + {token}
-                              </button>
-                            ))}
-                          </div>
-                        </label>
+                                {!agents.some(
+                                  (a) =>
+                                    selectedNode.executor?.kind === 'agent' &&
+                                    (a.id as string) === (selectedNode.executor.agentRef as string),
+                                ) && (
+                                  <option value={selectedNode.executor.agentRef}>
+                                    {selectedNode.executor.agentRef}（未注册/不可用）
+                                  </option>
+                                )}
+                                {agents.map((a) => (
+                                  <option key={a.id} value={a.id}>
+                                    {a.config?.name ?? a.id} ({a.id} · {a.config?.engine ?? '-'})
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
 
-                        {/* Overrides */}
+                            <label className="col" style={{ gap: 4 }}>
+                              <span className="muted">任务目标</span>
+                              <textarea
+                                rows={5}
+                                data-testid="lf-node-prompt-input"
+                                className="mono"
+                                value={selectedNode.executor.prompt.template}
+                                onChange={(e) =>
+                                  updateNode(selectedNode.id, (n) =>
+                                    n.executor?.kind === 'agent'
+                                      ? {
+                                          ...n,
+                                          executor: {
+                                            ...n.executor,
+                                            prompt: { ...n.executor.prompt, template: e.target.value },
+                                          },
+                                        }
+                                      : n,
+                                  )
+                                }
+                              />
+                              <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                                {['{{input.goal}}', '{{previous}}'].map((token) => (
+                                  <button
+                                    key={token}
+                                    type="button"
+                                    style={{ fontSize: 11, padding: '2px 6px' }}
+                                    onClick={() =>
+                                      updateNode(selectedNode.id, (n) =>
+                                        n.executor?.kind === 'agent'
+                                          ? {
+                                              ...n,
+                                              executor: {
+                                                ...n.executor,
+                                                prompt: {
+                                                  ...n.executor.prompt,
+                                                  template: `${n.executor.prompt.template}${n.executor.prompt.template ? '\n' : ''}${token}`,
+                                                },
+                                              },
+                                            }
+                                          : n,
+                                      )
+                                    }
+                                  >
+                                    + {token}
+                                  </button>
+                                ))}
+                              </div>
+                            </label>
+                          </>
+                        )}
+                        <details
+                          key={selectedNode.id}
+                          className="draft-advanced"
+                          open={selectedNode.executor?.kind !== 'agent'}
+                        >
+                          <summary>高级设置</summary>
+                          <div className="col">
+                            <label className="col" style={{ gap: 3 }}>
+                              <span className="muted">执行器类型</span>
+                              <select
+                                data-testid="lf-node-executor-kind"
+                                value={selectedNode.executor?.kind ?? 'agent'}
+                                onChange={(e) => {
+                                  const nextKind = e.target.value;
+                                  updateNode(selectedNode.id, (n) => ({
+                                    ...n,
+                                    executor:
+                                      nextKind === 'sys_op'
+                                        ? { kind: 'sys_op', op: 'git.status', args: {} }
+                                        : nextKind === 'simulated'
+                                          ? { kind: 'simulated' }
+                                          : {
+                                              kind: 'agent',
+                                              agentRef: asAgentRef(defaultAgentId),
+                                              prompt: { template: '请完成任务：\n{{input.goal}}' },
+                                            },
+                                  }));
+                                }}
+                              >
+                                <option value="agent">智能体</option>
+                                <option value="sys_op">系统原子指令</option>
+                                <option value="simulated">模拟执行器</option>
+                              </select>
+                            </label>
+
+                            {selectedNode.executor?.kind === 'agent' && (
+                              <>
+                                {/* Overrides */}
+                                <div className="card-subtle col" style={{ gap: 6 }}>
+                                  <span className="muted" style={{ fontSize: 12 }}>
+                                    节点模型（留空继承智能体方案）
+                                  </span>
+                                  <ModelConfigField
+                                    key={selectedNode.id + selectedRef}
+                                    onInvalidChange={(invalid) =>
+                                      setInvalidNodes((prev) => {
+                                        if (prev.has(selectedNode.id) === invalid) return prev;
+                                        const next = new Set(prev);
+                                        if (invalid) next.add(selectedNode.id);
+                                        else next.delete(selectedNode.id);
+                                        return next;
+                                      })
+                                    }
+                                    testId="node-model-config"
+                                    nodeOverride
+                                    agentRef={selectedNode.executor.agentRef}
+                                    {...(nodeEngine
+                                      ? {
+                                          engineMeta: nodeEngine,
+                                          aliases: config?.settings.engines[nodeEngine.id]?.aliases ?? {},
+                                        }
+                                      : {})}
+                                    value={
+                                      selectedNode.executor.overrides?.modelConfig ??
+                                      (selectedNode.executor.overrides?.model
+                                        ? { model: selectedNode.executor.overrides.model }
+                                        : {})
+                                    }
+                                    onChange={(value) => {
+                                      updateNode(selectedNode.id, (n) => {
+                                        if (n.executor?.kind !== 'agent') return n;
+                                        const {
+                                          model: _m,
+                                          modelConfig: _cfg,
+                                          ...restOv
+                                        } = n.executor.overrides ?? {};
+                                        const nextOv = { ...restOv, ...modelPayload(value) };
+                                        const { overrides: _o, ...restExec } = n.executor;
+                                        return {
+                                          ...n,
+                                          executor:
+                                            Object.keys(nextOv).length > 0
+                                              ? { ...restExec, overrides: nextOv }
+                                              : restExec,
+                                        };
+                                      });
+                                    }}
+                                  />
+                                  <select
+                                    value={selectedNode.executor.overrides?.permission?.mode ?? ''}
+                                    onChange={(e) => {
+                                      const val = e.target.value as PermissionMode | '';
+                                      updateNode(selectedNode.id, (n) => {
+                                        if (n.executor?.kind !== 'agent') return n;
+                                        const curOv = n.executor.overrides ?? {};
+                                        const { permission: _p, ...restOv } = curOv;
+                                        const nextOv = val
+                                          ? { ...restOv, permission: { mode: val } }
+                                          : restOv;
+                                        const { overrides: _o, ...restExec } = n.executor;
+                                        return {
+                                          ...n,
+                                          executor:
+                                            Object.keys(nextOv).length > 0
+                                              ? { ...restExec, overrides: nextOv }
+                                              : restExec,
+                                        };
+                                      });
+                                    }}
+                                  >
+                                    <option value="">权限：沿用智能体默认</option>
+                                    <option value="read_only">只读</option>
+                                    <option value="auto">全自动</option>
+                                    <option value="ask">逐次询问</option>
+                                  </select>
+                                </div>
+                              </>
+                            )}
+
+                            {selectedNode.executor?.kind === 'sys_op' && (
+                              <label className="col" style={{ gap: 3 }}>
+                                <span className="muted">系统指令</span>
+                                <select
+                                  value={selectedNode.executor.op}
+                                  onChange={(e) =>
+                                    updateNode(selectedNode.id, (n) =>
+                                      n.executor?.kind === 'sys_op'
+                                        ? { ...n, executor: { ...n.executor, op: e.target.value } }
+                                        : n,
+                                    )
+                                  }
+                                >
+                                  {SYS_OPS.map((op) => (
+                                    <option key={op.id} value={op.id}>
+                                      {op.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+
+                            {/* ContextFrom Upstream Picker */}
+                            <div className="card-subtle col" style={{ gap: 6 }}>
+                              <span className="muted" style={{ fontSize: 12 }}>
+                                显式上下文来源
+                              </span>
+                              {upstreamTasks.length === 0 ? (
+                                <span className="muted" style={{ fontSize: 11.5 }}>
+                                  无上游任务节点（首节点默认读入参）
+                                </span>
+                              ) : (
+                                upstreamTasks.map((up) => {
+                                  const mode = selectedNode.contextFrom?.includes(up.id)
+                                    ? 'required'
+                                    : selectedNode.contextFromOptional?.includes(up.id)
+                                      ? 'optional'
+                                      : 'none';
+                                  return (
+                                    <div
+                                      key={up.id}
+                                      className="row"
+                                      style={{ justifyContent: 'space-between', fontSize: 12 }}
+                                    >
+                                      <span>
+                                        {up.name} <span className="mono muted">({up.id})</span>
+                                      </span>
+                                      <select
+                                        value={mode}
+                                        style={{ width: 92 }}
+                                        onChange={(e) =>
+                                          toggleContextFrom(
+                                            selectedNode,
+                                            up.id,
+                                            e.target.value as 'none' | 'required' | 'optional',
+                                          )
+                                        }
+                                      >
+                                        <option value="none">不显式</option>
+                                        <option value="required">必选引用</option>
+                                        <option value="optional">可选引用</option>
+                                      </select>
+                                    </div>
+                                  );
+                                })
+                              )}
+                            </div>
+
+                            {/* Session Continuity */}
+                            <div className="card-subtle col" style={{ gap: 6 }}>
+                              <span className="muted" style={{ fontSize: 12 }}>
+                                首次执行
+                              </span>
+                              <select
+                                value={
+                                  selectedNode.session?.firstRun &&
+                                  typeof selectedNode.session.firstRun === 'object'
+                                    ? selectedNode.session.firstRun.continueFrom
+                                    : ''
+                                }
+                                onChange={(e) => {
+                                  const targetId = e.target.value;
+                                  updateNode(selectedNode.id, (n) => {
+                                    const { session: _s, ...rest } = n;
+                                    if (!targetId) {
+                                      return n.session?.onRestart
+                                        ? {
+                                            ...rest,
+                                            session: { firstRun: 'new', onRestart: n.session.onRestart },
+                                          }
+                                        : rest;
+                                    }
+                                    return {
+                                      ...rest,
+                                      session: {
+                                        firstRun: { continueFrom: asNodeId(targetId) },
+                                        onRestart: n.session?.onRestart ?? 'continue',
+                                      },
+                                    };
+                                  });
+                                }}
+                              >
+                                <option value="">新开会话</option>
+                                {upstreamTasks.map((up) => (
+                                  <option key={up.id} value={up.id}>
+                                    续接上游：{up.name} ({up.id})
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="muted" style={{ fontSize: 12 }}>
+                                打回或重试时
+                              </span>
+                              <select
+                                value={selectedNode.session?.onRestart ?? 'continue'}
+                                onChange={(e) => {
+                                  const mode = e.target.value as 'continue' | 'new';
+                                  updateNode(selectedNode.id, (n) => ({
+                                    ...n,
+                                    session: {
+                                      firstRun: n.session?.firstRun ?? 'new',
+                                      onRestart: mode,
+                                    },
+                                  }));
+                                }}
+                              >
+                                <option value="continue">续接原会话</option>
+                                <option value="new">新开会话</option>
+                              </select>
+                            </div>
+
+                            {/* Workspace & Delivery */}
+                            <div className="card-subtle col" style={{ gap: 6 }}>
+                              {workspaces.length > 0 && (
+                                <label className="col" style={{ gap: 3 }}>
+                                  <span className="muted" style={{ fontSize: 12 }}>
+                                    工作区绑定（留空使用激活工作区）
+                                  </span>
+                                  <select
+                                    value={selectedNode.workspace ?? ''}
+                                    onChange={(e) => {
+                                      const ws = e.target.value;
+                                      updateNode(selectedNode.id, (n) => {
+                                        const { workspace: _w, ...rest } = n;
+                                        return ws ? { ...rest, workspace: ws } : rest;
+                                      });
+                                    }}
+                                  >
+                                    <option value="">沿用激活工作区</option>
+                                    {workspaces.map((w) => (
+                                      <option key={w.id} value={w.id}>
+                                        {w.title} ({w.id})
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              )}
+                              <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(selectedNode.autoMount)}
+                                  onChange={(e) =>
+                                    updateNode(selectedNode.id, (n) => ({
+                                      ...n,
+                                      autoMount: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <span>自动挂载 Worktree 隔离目录 (autoMount)</span>
+                              </label>
+                              <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(selectedNode.delivery)}
+                                  onChange={(e) =>
+                                    updateNode(selectedNode.id, (n) => ({ ...n, delivery: e.target.checked }))
+                                  }
+                                />
+                                <span>标记为交付节点</span>
+                              </label>
+                            </div>
+                          </div>
+                        </details>
+                      </>
+                    )}
+
+                    {selectedNode.kind === 'gate' && (
+                      <>
+                        <label className="col" style={{ gap: 3 }}>
+                          <span className="muted">人工验收形态</span>
+                          <select
+                            data-testid="lf-gate-form-select"
+                            value={selectedNode.gate?.form ?? 'both'}
+                            onChange={(e) =>
+                              updateNode(selectedNode.id, (n) => ({
+                                ...n,
+                                gate: { form: e.target.value as 'both' | 'diff' | 'report' | 'plain' },
+                              }))
+                            }
+                          >
+                            <option value="both">报告与差异</option>
+                            <option value="diff">仅差异</option>
+                            <option value="report">仅报告</option>
+                            <option value="plain">纯文本确认</option>
+                          </select>
+                        </label>
                         <div className="card-subtle col" style={{ gap: 6 }}>
                           <span className="muted" style={{ fontSize: 12 }}>
-                            节点模型（留空继承智能体方案）
+                            允许打回的上游任务节点（Reject 回跳边）
                           </span>
-                          <ModelConfigField
-                            key={selectedNode.id + selectedRef}
-                            onInvalidChange={(invalid) =>
-                              setInvalidNodes((prev) => {
-                                if (prev.has(selectedNode.id) === invalid) return prev;
-                                const next = new Set(prev);
-                                if (invalid) next.add(selectedNode.id);
-                                else next.delete(selectedNode.id);
-                                return next;
-                              })
-                            }
-                            testId="node-model-config"
-                            nodeOverride
-                            agentRef={selectedNode.executor.agentRef}
-                            {...(nodeEngine
-                              ? {
-                                  engineMeta: nodeEngine,
-                                  aliases: config?.settings.engines[nodeEngine.id]?.aliases ?? {},
-                                }
-                              : {})}
-                            value={
-                              selectedNode.executor.overrides?.modelConfig ??
-                              (selectedNode.executor.overrides?.model
-                                ? { model: selectedNode.executor.overrides.model }
-                                : {})
-                            }
-                            onChange={(value) => {
-                              updateNode(selectedNode.id, (n) => {
-                                if (n.executor?.kind !== 'agent') return n;
-                                const {
-                                  model: _m,
-                                  modelConfig: _cfg,
-                                  ...restOv
-                                } = n.executor.overrides ?? {};
-                                const nextOv = { ...restOv, ...modelPayload(value) };
-                                const { overrides: _o, ...restExec } = n.executor;
-                                return {
-                                  ...n,
-                                  executor:
-                                    Object.keys(nextOv).length > 0
-                                      ? { ...restExec, overrides: nextOv }
-                                      : restExec,
-                                };
-                              });
-                            }}
-                          />
-                          <select
-                            value={selectedNode.executor.overrides?.permission?.mode ?? ''}
-                            onChange={(e) => {
-                              const val = e.target.value as PermissionMode | '';
-                              updateNode(selectedNode.id, (n) => {
-                                if (n.executor?.kind !== 'agent') return n;
-                                const curOv = n.executor.overrides ?? {};
-                                const { permission: _p, ...restOv } = curOv;
-                                const nextOv = val ? { ...restOv, permission: { mode: val } } : restOv;
-                                const { overrides: _o, ...restExec } = n.executor;
-                                return {
-                                  ...n,
-                                  executor:
-                                    Object.keys(nextOv).length > 0
-                                      ? { ...restExec, overrides: nextOv }
-                                      : restExec,
-                                };
-                              });
-                            }}
-                          >
-                            <option value="">权限：沿用智能体默认</option>
-                            <option value="read_only">只读</option>
-                            <option value="auto">全自动</option>
-                            <option value="ask">逐次询问</option>
-                          </select>
+                          {upstreamTasks.length === 0 ? (
+                            <span className="muted" style={{ fontSize: 11.5 }}>
+                              暂无可打回的上游任务节点
+                            </span>
+                          ) : (
+                            upstreamTasks.map((up) => {
+                              const active = doc.edges.some(
+                                (e) =>
+                                  e.from === selectedNode.id && e.to === up.id && e.back?.kind === 'reject',
+                              );
+                              return (
+                                <label
+                                  key={up.id}
+                                  className="row"
+                                  style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={active}
+                                    onChange={(e) =>
+                                      toggleGateRejectTarget(selectedNode.id, up.id, e.target.checked)
+                                    }
+                                  />
+                                  <span>
+                                    {up.name} <span className="mono muted">({up.id})</span>
+                                  </span>
+                                </label>
+                              );
+                            })
+                          )}
                         </div>
                       </>
                     )}
 
-                    {selectedNode.executor?.kind === 'sys_op' && (
-                      <label className="col" style={{ gap: 3 }}>
-                        <span className="muted">系统指令 (sys_op)</span>
-                        <select
-                          value={selectedNode.executor.op}
+                    {selectedNode.kind === 'fork' && (
+                      <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedNode.failFast)}
                           onChange={(e) =>
-                            updateNode(selectedNode.id, (n) =>
-                              n.executor?.kind === 'sys_op'
-                                ? { ...n, executor: { ...n.executor, op: e.target.value } }
-                                : n,
-                            )
+                            updateNode(selectedNode.id, (n) => ({ ...n, failFast: e.target.checked }))
                           }
-                        >
-                          {SYS_OPS.map((op) => (
-                            <option key={op.id} value={op.id}>
-                              {op.label}
-                            </option>
-                          ))}
-                        </select>
+                        />
+                        <span>任一分支失败时立即中止其他分支</span>
                       </label>
                     )}
 
-                    {/* ContextFrom Upstream Picker */}
-                    <div className="card-subtle col" style={{ gap: 6 }}>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        显式上下文来源
-                      </span>
-                      {upstreamTasks.length === 0 ? (
-                        <span className="muted" style={{ fontSize: 11.5 }}>
-                          无上游任务节点（首节点默认读入参）
-                        </span>
-                      ) : (
-                        upstreamTasks.map((up) => {
-                          const mode = selectedNode.contextFrom?.includes(up.id)
-                            ? 'required'
-                            : selectedNode.contextFromOptional?.includes(up.id)
-                              ? 'optional'
-                              : 'none';
-                          return (
-                            <div
-                              key={up.id}
-                              className="row"
-                              style={{ justifyContent: 'space-between', fontSize: 12 }}
-                            >
-                              <span>
-                                {up.name} <span className="mono muted">({up.id})</span>
-                              </span>
-                              <select
-                                value={mode}
-                                style={{ width: 92 }}
-                                onChange={(e) =>
-                                  toggleContextFrom(
-                                    selectedNode,
-                                    up.id,
-                                    e.target.value as 'none' | 'required' | 'optional',
-                                  )
-                                }
-                              >
-                                <option value="none">不显式</option>
-                                <option value="required">必选引用</option>
-                                <option value="optional">可选引用</option>
-                              </select>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-
-                    {/* Session Continuity */}
-                    <div className="card-subtle col" style={{ gap: 6 }}>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        首次执行
-                      </span>
-                      <select
-                        value={
-                          selectedNode.session?.firstRun && typeof selectedNode.session.firstRun === 'object'
-                            ? selectedNode.session.firstRun.continueFrom
-                            : ''
-                        }
-                        onChange={(e) => {
-                          const targetId = e.target.value;
-                          updateNode(selectedNode.id, (n) => {
-                            const { session: _s, ...rest } = n;
-                            if (!targetId) {
-                              return n.session?.onRestart
-                                ? { ...rest, session: { firstRun: 'new', onRestart: n.session.onRestart } }
-                                : rest;
-                            }
-                            return {
-                              ...rest,
-                              session: {
-                                firstRun: { continueFrom: asNodeId(targetId) },
-                                onRestart: n.session?.onRestart ?? 'continue',
-                              },
-                            };
-                          });
-                        }}
-                      >
-                        <option value="">新开会话</option>
-                        {upstreamTasks.map((up) => (
-                          <option key={up.id} value={up.id}>
-                            续接上游：{up.name} ({up.id})
-                          </option>
-                        ))}
-                      </select>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        打回或重试时
-                      </span>
-                      <select
-                        value={selectedNode.session?.onRestart ?? 'continue'}
-                        onChange={(e) => {
-                          const mode = e.target.value as 'continue' | 'new';
-                          updateNode(selectedNode.id, (n) => ({
-                            ...n,
-                            session: {
-                              firstRun: n.session?.firstRun ?? 'new',
-                              onRestart: mode,
-                            },
-                          }));
-                        }}
-                      >
-                        <option value="continue">续接原会话</option>
-                        <option value="new">新开会话</option>
-                      </select>
-                    </div>
-
-                    {/* Workspace & Delivery */}
-                    <div className="card-subtle col" style={{ gap: 6 }}>
-                      {workspaces.length > 0 && (
-                        <label className="col" style={{ gap: 3 }}>
-                          <span className="muted" style={{ fontSize: 12 }}>
-                            工作区绑定（留空使用激活工作区）
-                          </span>
-                          <select
-                            value={selectedNode.workspace ?? ''}
-                            onChange={(e) => {
-                              const ws = e.target.value;
-                              updateNode(selectedNode.id, (n) => {
-                                const { workspace: _w, ...rest } = n;
-                                return ws ? { ...rest, workspace: ws } : rest;
-                              });
-                            }}
-                          >
-                            <option value="">沿用激活工作区</option>
-                            {workspaces.map((w) => (
-                              <option key={w.id} value={w.id}>
-                                {w.title} ({w.id})
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
-                      <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selectedNode.autoMount)}
-                          onChange={(e) =>
-                            updateNode(selectedNode.id, (n) => ({ ...n, autoMount: e.target.checked }))
-                          }
-                        />
-                        <span>自动挂载 Worktree 隔离目录 (autoMount)</span>
-                      </label>
-                      <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selectedNode.delivery)}
-                          onChange={(e) =>
-                            updateNode(selectedNode.id, (n) => ({ ...n, delivery: e.target.checked }))
-                          }
-                        />
-                        <span>标记为交付节点 (delivery)</span>
-                      </label>
-                    </div>
-                  </>
-                )}
-
-                {selectedNode.kind === 'gate' && (
-                  <>
-                    <label className="col" style={{ gap: 3 }}>
-                      <span className="muted">人工验收形态</span>
-                      <select
-                        data-testid="lf-gate-form-select"
-                        value={selectedNode.gate?.form ?? 'both'}
-                        onChange={(e) =>
-                          updateNode(selectedNode.id, (n) => ({
-                            ...n,
-                            gate: { form: e.target.value as 'both' | 'diff' | 'report' | 'plain' },
-                          }))
-                        }
-                      >
-                        <option value="both">报告与差异</option>
-                        <option value="diff">仅差异</option>
-                        <option value="report">仅报告</option>
-                        <option value="plain">纯文本确认</option>
-                      </select>
-                    </label>
-                    <div className="card-subtle col" style={{ gap: 6 }}>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        允许打回的上游任务节点（Reject 回跳边）
-                      </span>
-                      {upstreamTasks.length === 0 ? (
-                        <span className="muted" style={{ fontSize: 11.5 }}>
-                          暂无可打回的上游任务节点
-                        </span>
-                      ) : (
-                        upstreamTasks.map((up) => {
-                          const active = doc.edges.some(
-                            (e) => e.from === selectedNode.id && e.to === up.id && e.back?.kind === 'reject',
-                          );
-                          return (
-                            <label
-                              key={up.id}
-                              className="row"
-                              style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={active}
-                                onChange={(e) =>
-                                  toggleGateRejectTarget(selectedNode.id, up.id, e.target.checked)
-                                }
-                              />
-                              <span>
-                                {up.name} <span className="mono muted">({up.id})</span>
-                              </span>
-                            </label>
-                          );
-                        })
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {selectedNode.kind === 'fork' && (
-                  <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 12 }}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(selectedNode.failFast)}
-                      onChange={(e) =>
-                        updateNode(selectedNode.id, (n) => ({ ...n, failFast: e.target.checked }))
-                      }
-                    />
-                    <span>任一分支失败时立即中止其他分支 (failFast)</span>
-                  </label>
-                )}
-
-                {selectedNode.kind === 'join' && (
-                  <div className="card-subtle muted" style={{ fontSize: 12 }}>
-                    汇合收口节点会等待所有入边分支全部完成后自动推进下游；并行子 Worktree
-                    会在汇合时合并回父分支。
+                    {selectedNode.kind === 'join' && (
+                      <div className="card-subtle muted" style={{ fontSize: 12 }}>
+                        汇合收口节点会等待所有入边分支全部完成后自动推进下游，并行子工作树
+                        会在汇合时合并回父分支。
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-          </aside>
+            </CanvasPanel>
+          )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function SubPlanFields({
+  item,
+  change,
+  agents,
+  onDelete,
+}: {
+  item: SubPlanItem;
+  change: (fn: (n: SubPlanItem) => SubPlanItem) => void;
+  agents: readonly AgentCatalogEntry[];
+  onDelete: () => void;
+}) {
+  const { config } = useStudio();
+  const relays = flowRelays(item);
+  const setRelays = (next: readonly RelaySettings[]) =>
+    change(({ relay: _single, relays: _many, ...rest }) => (next.length ? { ...rest, relays: next } : rest));
+  return (
+    <div className="col">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <span className="muted">
+          {planSteps[item.kind]} · {item.id}
+        </span>
+        <button type="button" className="danger" onClick={onDelete}>
+          删除节点
+        </button>
+      </div>
+      <label className="col">
+        节点名称
+        <input
+          data-testid="lf-node-name-input"
+          value={item.title}
+          onChange={(e) => change((n) => ({ ...n, title: e.target.value }))}
+        />
+      </label>
+      {item.kind === 'work' && (
+        <label className="col">
+          执行方式
+          <select
+            value={item.flowId ?? ''}
+            onChange={(e) => {
+              const flowId = e.target.value;
+              change(({ agentId: _agent, flowId: _flow, ...n }) => (flowId ? { ...n, flowId } : n));
+            }}
+          >
+            <option value="">单步任务</option>
+            {item.flowId && !config?.flows.some((f) => f.id === item.flowId) && (
+              <option value={item.flowId}>{item.flowId}（不可用）</option>
+            )}
+            {config?.flows.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name ?? f.id}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!item.flowId && (item.kind === 'work' || item.kind === 'run') && (
+        <label className="col">
+          执行智能体
+          <select
+            data-testid="lf-node-agent-select"
+            value={item.agentId ?? ''}
+            onChange={(e) => {
+              const agentId = e.target.value;
+              change(({ agentId: _agent, ...n }) => (agentId ? { ...n, agentId } : n));
+            }}
+          >
+            <option value="">默认智能体</option>
+            {item.agentId && !agents.some((a) => a.id === item.agentId) && (
+              <option value={item.agentId}>{item.agentId}（不可用）</option>
+            )}
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.config?.name ?? a.id}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="col">
+        任务目标
+        <textarea
+          data-testid="lf-node-prompt-input"
+          rows={5}
+          value={item.goal ?? ''}
+          onChange={(e) => change((n) => ({ ...n, goal: e.target.value }))}
+        />
+      </label>
+      <details className="draft-advanced">
+        <summary>高级设置</summary>
+        <div className="col">
+          {item.kind === 'work' && (
+            <label>
+              <input
+                type="checkbox"
+                checked={item.includeGate ?? false}
+                onChange={(e) => change((n) => ({ ...n, includeGate: e.target.checked }))}
+              />
+              包含审批
+            </label>
+          )}
+          {relays.map((relay, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: 每棒是按序号编辑的受控输入，指令可重复。
+            <div key={i} className="card-subtle col">
+              <div className="row">
+                第 {i + 1} 棒
+                <button type="button" onClick={() => setRelays(relays.filter((_, j) => i !== j))}>
+                  移除
+                </button>
+              </div>
+              <RelayFields
+                value={relay}
+                assets={config?.assets ?? []}
+                onChange={(v) => setRelays(relays.map((prev, j) => (i === j ? v : prev)))}
+              />
+            </div>
+          ))}
+          <button type="button" onClick={() => setRelays([...relays, { prompt: '' }])}>
+            {relays.length ? '添加下一棒' : '添加接力'}
+          </button>
+        </div>
+      </details>
     </div>
   );
 }

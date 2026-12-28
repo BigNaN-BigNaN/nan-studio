@@ -1407,6 +1407,10 @@ export class StudioHttpServer {
     const blobMatch = /^\/api\/blobs\/([a-f0-9]{16,128})$/i.exec(path);
     if (method === 'GET' && blobMatch) {
       const sha = blobMatch[1]!.toLowerCase();
+      if (url.searchParams.get('availability') === '1') {
+        sendJson(res, 200, this.deps.blobs.has(sha));
+        return;
+      }
       const bytes = await this.deps.blobs.get(sha);
       if (!bytes) {
         sendError(res, 404, makeError('BLOB_NOT_FOUND', `Blob ${sha} not found`));

@@ -4823,8 +4823,8 @@ button.theme-card[aria-pressed="true"] {
 .lf-editor-modal {
   position: relative;
   z-index: 1;
-  width: min(1240px, 96vw);
-  height: min(840px, 92vh);
+  width: 98vw;
+  height: 96dvh;
   gap: 10px;
   padding: 14px;
   overflow: hidden;
@@ -4840,13 +4840,13 @@ button.theme-card[aria-pressed="true"] {
 .lf-title-input {
   font-size: var(--font-size-md);
   font-weight: 600;
-  min-width: 180px;
+  min-width: 80px;
   max-width: 280px;
 }
 
 .lf-editor-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  display: flex;
+  position: relative;
   gap: 12px;
   flex: 1;
   min-height: 0;
@@ -4854,13 +4854,50 @@ button.theme-card[aria-pressed="true"] {
 }
 
 .lf-editor-main {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
+.lf-editor-head {
+  flex-wrap: wrap;
+}
+.lf-editor-head > div:first-child {
+  flex-basis: 270px !important;
+}
+.lf-editor-head [data-dirty="true"] {
+  color: var(--wait);
+}
+.lf-editor-body .canvas-panel.lf-detail:not([data-full="true"]) {
+  position: relative;
+  inset: auto;
+  flex-shrink: 0;
+  max-width: 56%;
+  box-shadow: none;
+}
+.lf-editor-body .canvas-panel.lf-detail[data-full="true"] {
+  inset: 0;
+  width: 100% !important;
+  max-width: 100%;
+}
+.lf-editor-main .plan-rf-root {
+  min-height: 0;
+}
+.lf-editor-main .plan-rf-floating-controls {
+  flex-wrap: wrap;
+}
+.lf-editor-main .plan-rf-node .plan-planner-goal {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.lf-editor-main .plan-rf-node [data-handleid="reject"] {
+  top: 78% !important;
+}
 .lf-editor-drawer {
+  flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 10px 12px;
@@ -9313,7 +9350,21 @@ body.is-resizing-col {
 }
 
 /* Compact Stage Flow: Long History Fold + Parallel Fork/Join Stack */
+.step-progress {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.step-progress span:first-child {
+  color: var(--accent);
+  font-weight: 600;
+}
 .canvas-stage-list {
+  position: relative;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   margin: 0;
   min-width: 0;
   border: none;
@@ -11922,6 +11973,18 @@ button.canvas-region {
 }
 .canvas-stage-step {
   align-items: baseline;
+}
+.canvas-stage-step[data-stage="running"]::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.canvas-stage-step[data-stage="running"] > span {
+  flex: 1;
 }
 .canvas-stage-step[data-stage="running"],
 .canvas-stage-step[data-stage="gate"] {

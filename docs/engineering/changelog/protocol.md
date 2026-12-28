@@ -5,6 +5,13 @@
 
 ---
 
+## 2026-12-28 · 协议 1.3 → 1.4
+
+- 画布节点索引增加可选工作计时 `workTiming`，用于子规划和接力步骤摘要。旧记录缺少计时时不推算等待时长。
+- 工作详情增加可选只读投影 `conversation`，返回首选步骤、有效产出、审批来源及可用操作。投影不写入事件。审批上下文增加可选来源列表 `sourceNodeIds`，旧审批按已有正向依赖查找来源。数据库和配置版本不变。
+- 文件读取支持可选的 `availability=1` 查询，返回文件是否可用。原下载接口的默认响应不变。
+- 兼容验证见 `packages/engine/src/plan-canvas-query.spec.test.ts`、`packages/engine/src/engine.test.ts`、`packages/core/src/work/conversation.spec.test.ts`、`apps/web/src/components/canvas/gateReviewModel.test.ts` 和 `tests/e2e/web/canvas-and-review.e2e.test.ts`。
+
 ## 2026-12-28 · 协议 1.2 → 1.3
 
 - 新增显式工作分支提交命令 `lease.commit` 和事件 `lease.commit_started`。可选择提交后拉取目标，沿用同步完成事件并附加可选提交结果。旧客户端的普通同步行为不变，历史记录无需迁移。

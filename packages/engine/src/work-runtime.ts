@@ -1,18 +1,14 @@
+import { workConversation } from '@nan-studio/core';
 import {
+  currentNodeTurn,
   isTokenUsageReported,
+  type NodeId,
   type NodeState,
   pauseTimingSegment,
   type RunId,
   type RunState,
   type WorkState,
 } from '@nan-studio/protocol';
-
-function currentTurnReference(node: NodeState) {
-  if ('turnId' in node) return node;
-  if (node.status !== 'completed' && node.status !== 'cancelled') return undefined;
-  const last = node.history.at(-1);
-  return last?.attempt === node.attempt ? last : undefined;
-}
 
 // Translate only the old generated handoff template, without rewriting stored events or custom titles.
 export function projectHandoffLabels(work: WorkState): WorkState {
@@ -35,17 +31,23 @@ export function projectHandoffLabels(work: WorkState): WorkState {
 
 export function projectWorkRuntime(state: WorkState, getRun: (id: RunId) => RunState | undefined): WorkState {
   const work = projectHandoffLabels(state);
+  const times = new Map<NodeId, number>();
   const projected: Record<string, NodeState> = {};
   for (const node of Object.values(work.nodes)) {
-    const ref = currentTurnReference(node);
+    const ref = currentNodeTurn(node);
     if (!ref?.runId || !ref.turnId) {
       const frozen = work.definitions.nodeModelConfigs?.[node.id];
       if (frozen && node.attempt === 0)
         projected[node.id] = { ...node, runtime: { modelProjection: { kind: 'expected', config: frozen } } };
       continue;
     }
-    const turn = getRun(ref.runId)?.turns.find((entry) => entry.turnId === ref.turnId);
+    const run = getRun(ref.runId);
+    const turn = run?.turns.find((entry) => entry.turnId === ref.turnId);
     if (!turn) continue;
+    times.set(
+      node.id,
+      turn.endedAtMs ?? (run?.activeTurnId === turn.turnId ? run.updatedAtMs : turn.startedAtMs),
+    );
 
     const model = turn.model && turn.model !== 'default' ? turn.model : undefined;
     const usage = isTokenUsageReported(turn.usage) ? turn.usage : undefined;
@@ -69,5 +71,6 @@ export function projectWorkRuntime(state: WorkState, getRun: (id: RunId) => RunS
       },
     };
   }
-  return Object.keys(projected).length > 0 ? { ...work, nodes: { ...work.nodes, ...projected } } : work;
+  if (!work.plan.nodes.length && !Object.keys(projected).length) return work;
+  return { ...work, nodes: { ...work.nodes, ...projected }, conversation: workConversation(work, times) };
 }

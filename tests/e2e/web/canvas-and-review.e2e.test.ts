@@ -585,7 +585,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
           await expect.poll(() => page.getByTestId('canvas-zoom-value').innerText()).not.toBe(previous);
           await page.waitForTimeout(180);
         }
-        const toggle = workCard.getByRole('button', { name: /阶段/ });
+        const toggle = workCard.getByRole('button', { name: /步骤摘要|隐藏步骤/ });
         const top = await workCard.evaluate((el) => el.getBoundingClientRect().top);
         await toggle.click({ timeout: 3500 });
         const stageList = page.getByTestId(`work-stage-flow-${w1.id}`);
@@ -834,6 +834,8 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     await page.getByTestId('hub-tab-flows').click();
     await page.getByTestId('lf-create-btn').click();
     await page.getByTestId('lite-flow-editor-modal').waitFor({ state: 'visible' });
+    await page.getByTestId('lf-node-step_1').click();
+    await page.getByText('高级设置', { exact: true }).last().click();
     await page.getByTestId('lf-node-executor-kind').selectOption('simulated');
     await page.getByRole('button', { name: '基本信息' }).click();
     await page.getByTestId('lf-meta-id-input').fill('feature-blueprint');
@@ -872,7 +874,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(existsSync(join(sb.home, 'config', 'flows', 'feature-blueprint.json'))).toBe(true);
     expect(existsSync(join(sb.home, 'config', 'flows', 'feature-blueprint.canvas.json'))).toBe(true);
 
-    await editor.getByRole('button', { name: '关闭', exact: true }).click();
+    await editor.getByRole('button', { name: '关闭编辑器', exact: true }).click();
     await page.getByTestId('lf-edit-btn-feature-blueprint').click();
     await editor.getByRole('button', { name: '基本信息' }).click();
     expect(await prompts.first().inputValue()).toBe('按报告开发');
@@ -3400,8 +3402,43 @@ it('[PLAN-B11][PLAN-B07] pending gate locate opens flow modal with highlight and
     await flowModal.waitFor({ state: 'hidden' });
     await page.getByTestId('node-conversation-modal').waitFor({ state: 'visible' });
 
+    // [PLAN-B08] [PLAN-B18] [WORK-G01] [CHAT-T13] The two menus share a single title row.
+    const panel = page.getByTestId('node-conversation-modal');
+    const steps = panel.getByRole('button', { name: /切换步骤/ });
+    const more = panel.getByRole('button', { name: '更多', exact: true });
+    await panel.getByTestId('work-node-gate-panel').waitFor();
+    expect(await steps.innerText()).toContain('人工门禁');
+    expect(await panel.getByTestId('node-conv-steps-bar').count()).toBe(0);
+    await steps.click();
+    await panel.getByTestId('node-conv-step-t1').waitFor();
+    await more.click();
+    expect(await panel.getByTestId('node-conv-step-t1').count()).toBe(0);
+    page.once('dialog', (dialog) => void dialog.dismiss());
+    await panel.getByText('中止流程').click();
+    await steps.click();
+    await panel.getByTestId('node-conv-step-t1').click();
+    await panel.getByTestId('chat-messages').waitFor();
+    expect(await steps.innerText()).toContain('前置任务');
+    await more.click();
+    await panel.getByText('任务详情').click();
+    await panel.getByText('‹ 返回对话').click();
+    await steps.click();
+    await panel.getByTestId('node-conv-step-g1').click();
+    await panel.getByTestId('gate-feedback-input').fill('尚未批准');
+    await panel.getByTestId('gate-feedback-input').press('Enter');
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(
+      await panel
+        .locator('.canvas-panel-head')
+        .evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).flexWrap === 'nowrap'),
+    ).toBe(true);
     const wAfter = await client.getWork(workId);
     expect(wAfter.ok && wAfter.value.nodes[asNodeId('g1')]?.status).toBe('awaiting');
+    // [WORK-D03] Do not offer a broken download or fetch bytes just to check availability.
+    const file = await client.uploadBlob(new TextEncoder().encode('report'), 'text/plain');
+    if (!file.ok) throw new Error(file.error.message);
+    expect(await client.blobAvailable(file.value.sha256)).toEqual({ ok: true, value: true });
+    expect(await client.blobAvailable('0'.repeat(64))).toEqual({ ok: true, value: false });
   } finally {
     await page.close();
     client.dispose();
@@ -4081,6 +4118,17 @@ it('[PLAN-B22] shows the blueprint alias and replays a running step when opening
     await page.screenshot({ path: join(shotDir, 'step-replay-wide-light.png') });
     await page.keyboard.press('Escape');
     await step.getByText('第一条阶段输出。第二条阶段输出。第三条阶段输出。', { exact: true }).waitFor();
+    // [PLAN-B07] [PLAN-B08] A one-step delivery has no step menu, so details need their own way back.
+    await page.keyboard.press('Escape');
+    writeFileSync(join(fixture, 'finish'), '');
+    await page.locator('[data-kind="work"][data-status="completed"]').dblclick({ timeout: 10000 });
+    const panel = page.getByTestId('node-conversation-modal');
+    const delivery = panel.getByTestId('final-delivery');
+    await delivery.getByRole('button', { name: '执行细节' }).click();
+    await transcript.waitFor();
+    expect(await panel.getByRole('button', { name: /切换步骤/ }).count()).toBe(0);
+    await panel.getByRole('button', { name: /返回最终交付/ }).click();
+    await delivery.waitFor();
   } finally {
     writeFileSync(join(fixture, 'finish'), '');
     client.dispose();
@@ -5123,7 +5171,14 @@ it('[PLAN-R12] opens a saved subplan as an editable canvas with two pending rela
     expect(nodes.find((n) => n.title === '功能体验')?.draft).toBe(true);
     await page.getByRole('button', { name: '步骤摘要' }).first().click();
     await page
-      .getByRole('button', { name: /待确认.*功能体验/ })
+      .locator('.canvas-stage-step')
+      .filter({ hasText: '功能体验' })
+      .getByText('待确认')
+      .first()
+      .click();
+    expect(await page.locator('[data-plan-node-id][data-draft="true"]').count()).toBe(0);
+    await page
+      .getByRole('button', { name: /展开分组/ })
       .first()
       .click();
     await page
@@ -5131,6 +5186,21 @@ it('[PLAN-R12] opens a saved subplan as an editable canvas with two pending rela
       .filter({ hasText: '功能体验' })
       .first()
       .waitFor({ state: 'visible' });
+    // [WORK-B10] Editing the asset must not create another plan or import execution state.
+    await page.getByTestId('nav-assets').click();
+    await page.getByTestId('hub-tab-flows').click();
+    await page.getByTestId('lf-edit-btn-experience').click();
+    await page.getByTestId('lf-node-experience').click();
+    await page.getByTestId('lf-node-name-input').fill('体验修订');
+    await page.getByTestId('lf-node-prompt-input').fill('逐项截图');
+    await page.getByTestId('lf-editor-save-btn').click();
+    await page.getByTestId('lf-editor-status').waitFor();
+    const updated = await client.getConfigSnapshot();
+    if (!updated.ok) throw Error(updated.error.message);
+    const stored = JSON.parse(updated.value.flows.find((f) => f.id === doc.id)!.rawJson!);
+    expect(stored.subPlan).toEqual([{ ...doc.subPlan[0], title: '体验修订', goal: '逐项截图' }]);
+    expect(stored.nodes).toEqual([]);
+    expect(await client.getPlan(planId)).toEqual(snapshot);
   } finally {
     await ctx.close();
   }
@@ -5603,3 +5673,209 @@ it('[PLAN-B03] 单页折叠仍可打开，多入口先选择，独立预览仅�
     await ctx.close();
   }
 });
+
+it('[WORK-B10] [WORK-B11] 资产子规划复用画布与详情，草稿跨节点保留，显式保存后重开', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  const failures: string[] = [];
+  page.on('pageerror', (err) => failures.push(err.message));
+  try {
+    await page.goto(await mintRedeemUrl(await waitForServer(sb.home)));
+    const ui = (id: string) => page.getByTestId(id);
+    await ui('nav-assets').click();
+    await ui('hub-tab-flows').click();
+    await ui('lf-create-btn').click();
+    const editor = ui('lite-flow-editor-modal');
+    const task = ui('lf-node-step_1');
+    await task.waitFor();
+    expect(await editor.getByTestId('blackboard-dock').count()).toBe(1);
+    expect(await editor.locator('.canvas-panel').count()).toBe(0);
+    await ui('plan-auto-layout-btn').click();
+    await editor.getByText('打回', { exact: true }).waitFor();
+    const width = () => ui('canvas-stage').evaluate((el) => el.clientWidth);
+    const full = await width();
+    await task.click();
+    expect(await width()).toBeLessThan(full);
+    await ui('lf-node-name-input').fill('检查交付');
+    await ui('lf-node-prompt-input').fill('复核所有交付项');
+    await editor.getByText('高级设置', { exact: true }).click();
+    await ui('node-model-config').waitFor();
+    await page.keyboard.press('Escape');
+    expect(await width()).toBe(full);
+    await ui('lf-node-gate_1').click();
+    await task.click();
+    expect(await ui('lf-node-prompt-input').inputValue()).toBe('复核所有交付项');
+    await editor.getByText('基本信息', { exact: true }).click();
+    await ui('lf-meta-id-input').fill('editor-test');
+    await ui('lf-meta-layer-select').selectOption('global');
+    const file = join(sb.home, 'config', 'flows', 'editor-test.json');
+    expect(existsSync(file)).toBe(false);
+    await page.route(
+      '**/api/config/flows/editor-test.canvas',
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: { code: 'INVALID_STATE_TRANSITION', message: '模拟布局写入失败' },
+        }),
+      { times: 1 },
+    );
+    await ui('lf-editor-save-btn').click();
+    await ui('lf-editor-error').waitFor();
+    expect(await ui('lf-editor-error').innerText()).toContain('画布保存失败');
+    expect(await ui('lf-save-state').innerText()).toBe('未保存');
+    await ui('lf-editor-save-btn').click();
+    await ui('lf-editor-status').waitFor();
+    expect(await ui('lf-save-state').innerText()).toBe('已保存');
+    expect(existsSync(join(sb.home, 'config', 'flows', 'editor-test.canvas.json'))).toBe(true);
+    const original = readFileSync(file, 'utf8');
+    expect(original).toContain('复核所有交付项');
+    expect(original).not.toContain('workOverrides');
+    await editor.getByText('关闭编辑器', { exact: true }).click();
+    await ui('lf-edit-btn-editor-test').click();
+    await task.click();
+    expect(await ui('lf-node-name-input').inputValue()).toBe('检查交付');
+    await ui('lf-node-name-input').fill('临时改名');
+    await editor.getByText('关闭编辑器', { exact: true }).click();
+    await editor.getByText('继续编辑').click();
+    expect(await ui('lf-node-name-input').inputValue()).toBe('临时改名');
+    await editor.getByText('关闭编辑器', { exact: true }).click();
+    await editor.getByText('放弃修改').click();
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    await ui('lf-edit-btn-editor-test').click();
+    await task.click();
+    await editor.getByRole('button', { name: '+ 任务节点', exact: true }).click();
+    await ui('lf-node-step_2').waitFor();
+    await page.waitForFunction(() => {
+      const left = (id: string) =>
+        document.querySelector('[data-testid="lf-node-' + id + '"]')?.getBoundingClientRect().left ?? -1;
+      return (
+        left('step_1') < left('step_2') && left('step_2') < left('gate_1') && left('gate_1') < left('end')
+      );
+    });
+    await page.keyboard.press('Escape');
+    await editor.locator('[data-id=e_step_2_gate_1] .react-flow__edge-interaction').click();
+    await editor.getByRole('button', { name: '删除连线' }).click();
+    await expect.poll(() => editor.locator('.react-flow__edge').count()).toBe(4);
+    await editor.locator('[data-nodeid=step_2][data-handleid=out]').click();
+    await editor.locator('[data-nodeid=gate_1][data-handleid=in]').click();
+    await expect.poll(() => editor.locator('.react-flow__edge').count()).toBe(5);
+    await ui('lf-editor-json-toggle').click();
+    const draft = JSON.parse(await editor.locator('textarea').inputValue());
+    expect(draft.edges).toContainEqual(expect.objectContaining({ from: 'step_2', to: 'gate_1' }));
+    expect(draft.edges).toContainEqual(
+      expect.objectContaining({ from: 'gate_1', to: 'step_1', back: { kind: 'reject' } }),
+    );
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    expect(failures).toEqual([]);
+  } finally {
+    await page.close();
+  }
+}, 45000);
+
+it('[PLAN-B33] 子规划和接力共用可滚动步骤摘要，摘要操作不展开分组', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6500);
+  try {
+    const steps = Array.from({ length: 12 }, (_, i) => ({
+      id: 's' + i,
+      name: '检查 ' + i,
+      status: i < 4 ? 'completed' : i < 6 ? 'running' : 'pending',
+      attempt: 1,
+      historyCount: 0,
+    }));
+    const entries = [
+      {
+        id: 'preview',
+        kind: 'work',
+        title: '多步子规划',
+        workId: 'preview-work',
+        stepProgress: '4/12',
+        status: 'running',
+        workTiming: { accumulatedActiveMs: 81000, activeSegmentStartedAtMs: null },
+      },
+      {
+        id: 'group',
+        kind: 'planner',
+        title: '接力任务',
+        status: 'waiting',
+        relay: { source: 'preview', settings: { prompt: '验证' } },
+      },
+      ...steps.map((s) => ({ ...s, kind: 'work', relayOwner: 'group', title: s.name })),
+    ].map((n) => ({ ...n, draft: false, pendingProposal: false, detailVersion: '1' }));
+    await page.route('**/api/works/preview-work', (r) =>
+      r.fulfill({
+        json: {
+          id: 'preview-work',
+          status: 'running',
+          plan: { nodes: [], edges: [], stages: [] },
+          nodes: {},
+        },
+      }),
+    );
+    await page.route('**/canvas-summary', async (route) => {
+      const summary = await (await route.fetch()).json();
+      await route.fulfill({
+        json: {
+          ...summary,
+          nodeIndex: entries,
+          cards: entries,
+          edges: [
+            {
+              edgeId: 'line',
+              edgeKind: 'branch',
+              from: { kind: 'node', id: 'preview' },
+              to: { kind: 'node', id: 'group' },
+              family: 'dependency',
+              pattern: 'dashed',
+              count: 1,
+            },
+          ],
+        },
+      });
+    });
+    await page.route('**/canvas-details', async (route) => {
+      const { targets } = route.request().postDataJSON();
+      await route.fulfill({
+        json: targets.map((t: { kind: string }) => ({
+          kind: 'loaded',
+          target: t,
+          version: '1',
+          value: { kind: t.kind, currentStages: [], stages: steps },
+        })),
+      });
+    });
+    await page.goto(await mintRedeemUrl(await waitForServer(sb.home)));
+    await page.getByTestId('sidebar-new-plan-btn').click();
+    await page.getByTestId('launch-submit-btn').click();
+    const group = page.getByTestId('plan-node-group');
+    const workCard = page.getByTestId('plan-node-preview');
+    await group.getByText('第 1 棒').waitFor();
+    expect(await workCard.innerText()).toContain('累计耗时 1m 21s');
+    for (const card of [workCard, group]) {
+      await card.getByRole('button', { name: '步骤摘要' }).click();
+      const list = card.locator('.canvas-stage-list');
+      await list.waitFor();
+      expect(await list.locator('[data-stage="running"]').count()).toBe(2);
+      expect(await list.locator('.canvas-stage-line').count()).toBe(12);
+      expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+      await list.hover();
+      const zoom = await page.getByTestId('canvas-zoom-value').innerText();
+      await page.mouse.wheel(0, 400);
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+      expect(await page.getByTestId('canvas-zoom-value').innerText()).toBe(zoom);
+    }
+    await group.getByText('检查 11', { exact: true }).click();
+    expect(await page.getByTestId('plan-node-s0').count()).toBe(0);
+    await group.getByRole('button', { name: /展开分组/ }).click();
+    await page.getByTestId('plan-node-s0').waitFor();
+    expect(await group.locator('.canvas-stage-list').count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 45000);

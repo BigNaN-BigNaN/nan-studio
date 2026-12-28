@@ -44,6 +44,7 @@ export function CanvasPanel({
     <aside
       className={`canvas-panel ${className}`}
       data-testid={testId}
+      data-full={full}
       style={{ width: full ? 'calc(100% - 24px)' : width }}
       onWheel={(e) => e.stopPropagation()}
     >

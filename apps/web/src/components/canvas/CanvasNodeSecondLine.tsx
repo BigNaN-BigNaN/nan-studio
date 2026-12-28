@@ -5,10 +5,12 @@ import type { NodeSecondLineMeta } from './canvasViewModel.js';
 export function CanvasNodeSecondLine({
   meta,
   work,
+  metricsOnly = false,
   showEmpty = false,
 }: {
   readonly meta: NodeSecondLineMeta;
   readonly work?: boolean;
+  readonly metricsOnly?: boolean;
   readonly showEmpty?: boolean;
 }) {
   const isActivelyRunning = Boolean(meta.timing && meta.timing.activeSegmentStartedAtMs !== null);
@@ -30,17 +32,17 @@ export function CanvasNodeSecondLine({
           ...(meta.timing !== undefined ? { timing: meta.timing } : {}),
         },
         isActivelyRunning ? nowMs : Date.now(),
-      )
+      ) + (meta.concurrentStarts?.reduce((sum, start) => sum + Math.max(0, nowMs - start), 0) ?? 0)
     : undefined;
 
   const durationText =
     durationMs !== undefined && meta.hasDurationData ? formatActiveDuration(durationMs) : '—';
 
   if (work) {
-    const identity = [meta.agentAlias === '—' ? undefined : meta.agentAlias, meta.modelLabel]
-      .filter(Boolean)
-      .join(' · ');
-    const usage = meta.tokenText !== '—' || meta.hasDurationData;
+    const identity =
+      !metricsOnly &&
+      [meta.agentAlias === '—' ? undefined : meta.agentAlias, meta.modelLabel].filter(Boolean).join(' · ');
+    const usage = metricsOnly || meta.tokenText !== '—' || meta.hasDurationData;
     if (!identity && !usage) return null;
     return (
       <div className="work-info" data-testid="canvas-node-second-line">
@@ -53,7 +55,7 @@ export function CanvasNodeSecondLine({
         )}
         {usage && (
           <span className="work-metrics" title={meta.tokenTooltip}>
-            {meta.tokenText} · {durationText}
+            {meta.tokenText !== '—' && meta.tokenText + ' · '}累计耗时 {durationText}
           </span>
         )}
       </div>
