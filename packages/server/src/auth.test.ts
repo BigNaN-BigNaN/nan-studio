@@ -200,8 +200,8 @@ describe('AuthManager persistent browser sessions', () => {
       origin: { kind: 'chat' },
       scopes: ['read'],
     });
-    expect(
-      auth.authenticate(makeFakeReq({ authorization: `Bearer ${issued['NAN_STUDIO_TOKEN']}` }))?.kind,
-    ).toBe('agent');
+    const agent = auth.authenticate(makeFakeReq({ authorization: `Bearer ${issued['NAN_STUDIO_TOKEN']}` }));
+    expect(agent?.kind).toBe('agent');
+    expect(auth.canAgentDispatchCommand(agent!, 'lease.commit')).toBe(false);
   });
 });

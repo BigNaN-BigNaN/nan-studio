@@ -154,6 +154,7 @@ export const dispatchCommandSchema = z
       'permission.decide',
       'lease.mount',
       'lease.sync',
+      'lease.commit',
       'lease.set_target_branch',
       'lease.land',
       'lease.continue_landing',
@@ -201,6 +202,18 @@ export const dispatchCommandSchema = z
   .passthrough()
   .superRefine((cmd, ctx) => {
     const rec = cmd as Record<string, unknown>;
+    if (cmd.type === 'lease.commit') {
+      const result = z
+        .object({
+          leaseId: z.string().trim().min(1),
+          seenSeq: z.number().int().positive().safe(),
+          pull: z.boolean(),
+          commitMessage: z.string().max(500).optional(),
+        })
+        .safeParse(rec);
+      if (!result.success)
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: '请检查工作分支、版本、拉取选项和提交说明' });
+    }
     if (cmd.type === 'plan.completed_node_delete') {
       const result = z
         .object({

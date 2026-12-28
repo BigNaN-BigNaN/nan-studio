@@ -986,7 +986,7 @@ describe('T4 Web Playwright: Canvas, Chat C0 upgrade, Two-stage Diff, Blueprint 
     expect(tokens.bg).toBe('#fafbfd');
     expect(tokens.surface).toBe('#ffffff');
     expect(tokens.surface2).toBe('#f1f3f8');
-    expect(tokens.accent).toBe('#4655ce');
+    expect(tokens.accent).toBe('#08766e');
     expect(tokens.gate).toBeTruthy();
     expect(tokens.wait).toBeTruthy();
     expect(tokens.ask).toBeTruthy();
@@ -1601,6 +1601,10 @@ it('[PLAN-B19] [PLAN-B20] saves checklist changes and restores the immutable tur
     await page.reload();
     if (!(await card.isVisible())) await openPlan();
     await expect.poll(() => progress.textContent()).toBe('✓ 2/2');
+    await card.locator('.material-edited').waitFor();
+    expect(await card.evaluate((el) => getComputedStyle(el.closest('.plan-rf-stage')!).visibility)).toBe(
+      'visible',
+    );
     await openMaterial();
     await button('原始版本').click();
     const originalCheckbox = dialog.getByRole('checkbox', { name: '核对正文' });
@@ -2431,6 +2435,210 @@ async function expectMounted(client: RemoteStudioClient, leaseId: LeaseId) {
     }, worktreePoll)
     .toBe('mounted');
 }
+
+it('[PLAN-B31] [PLAN-B32] 刷新时保留正文，新卡片第一帧即在最终位置', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1490, height: 940 } });
+  page.setDefaultTimeout(6000);
+  const planId = asPlanId('stable-canvas');
+  const dispatch = async (cmd: Parameters<typeof client.dispatch>[0]) => {
+    const r = await client.dispatch(cmd);
+    if (!r.ok) throw Error(r.error.message);
+  };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'global' },
+      title: '刷新验证',
+      goal: '验收',
+    });
+    const add = { type: 'plan.branch_add', planId, kind: 'work', draft: true, goal: '原来的正文' } as const;
+    for (const title of ['甲', '乙', '丙']) await dispatch({ ...add, title });
+    const plan = await client.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    const parentNodeId = plan.value.nodes[1]!.id;
+    const planNodeId = plan.value.nodes[2]!.id;
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId(`sidebar-task-plan-${planId}`).click();
+    const card = page.getByTestId(`plan-node-${planNodeId}`);
+    await card.locator('.canvas-body-toggle').click();
+    const preview = card.locator('.canvas-preview');
+    await preview.filter({ hasText: '原来的正文' }).waitFor();
+    const height = await card.evaluate((el) => el.offsetHeight);
+    const targets: string[] = [];
+    await page.route('**/canvas-details', async (route) => {
+      for (const t of route.request().postDataJSON().targets) targets.push(t.nodeId);
+      await gate;
+      await route.continue();
+    });
+    const summary = page.waitForResponse('**/canvas-summary');
+    await page.getByTestId('stage-plan-pin-btn').click();
+    await summary;
+    await page.waitForTimeout(150);
+    expect(targets).toEqual([]);
+    await dispatch({ type: 'plan.branch_patch', planId, planNodeId, goal: '修改后的正文' });
+    await expect.poll(() => targets.length, { timeout: 4000 }).toBeGreaterThan(0);
+    expect(new Set(targets)).toEqual(new Set([planNodeId]));
+    expect(await card.innerText()).toContain('原来的正文');
+    expect(await card.evaluate((el) => el.offsetHeight)).toBe(height);
+    expect(await page.locator('.canvas-region').allInnerTexts()).toEqual([]);
+    release();
+    await preview.filter({ hasText: '修改后的正文' }).waitFor();
+
+    // Record visible graph coordinates on every frame, including the very first paint.
+    await page.evaluate(() => {
+      const positions = new Set<string>();
+      const sample = () => {
+        for (const node of document.querySelectorAll<HTMLElement>('.react-flow__node')) {
+          if (node.textContent?.includes('自动新增') && getComputedStyle(node).visibility === 'visible')
+            positions.add(node.style.transform);
+        }
+        document.body.dataset.positions = JSON.stringify([...positions]);
+        requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    await dispatch({ ...add, parentNodeId, title: '自动新增' });
+    await page.locator('.react-flow__node').filter({ hasText: '自动新增' }).waitFor();
+    // A horizontal SVG stroke has a zero-height bounding box. Check the drawn
+    // path itself, including its length, instead of the enclosing group's box.
+    const edge = page.locator('g[data-edge-kind="branch"] .react-flow__edge-path').first();
+    await edge.waitFor({ state: 'attached' });
+    expect(
+      await edge.evaluate((path) => {
+        const style = getComputedStyle(path);
+        return (
+          path instanceof SVGPathElement &&
+          path.getTotalLength() > 0 &&
+          style.visibility === 'visible' &&
+          style.stroke !== 'none' &&
+          style.opacity !== '0'
+        );
+      }),
+    ).toBe(true);
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => JSON.parse(document.body.dataset.positions!))).toHaveLength(1);
+  } finally {
+    release();
+    await page.close();
+    client.dispose();
+  }
+}, 30000);
+
+it('[GIT-S06] [GIT-S07] 分支对比页确认后只提交来源，或提交后拉取目标', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const rootPath = await sb.createGitRepo('web-commit', { initialFiles: { 'base.txt': 'base\n' } });
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1490, height: 940 } });
+  page.setDefaultTimeout(8000);
+  const workspaceId = asWorkspaceId('ws-commit');
+  const planId = asPlanId('plan-commit');
+  const leaseId = asLeaseId('lease-commit');
+  const el = (id: string) => page.getByTestId(id);
+  try {
+    const snap = await client.getConfigSnapshot();
+    if (!snap.ok) throw Error(snap.error.message);
+    const workspaces = [
+      {
+        id: workspaceId,
+        title: '提交验收',
+        rootPath,
+        isolation: 'worktree',
+        worktree: { baseDir: sb.worktreesDir },
+      },
+    ];
+    const config = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({ schemaVersion: 1, workspaces }),
+      snap.value.workspacesEtag,
+    );
+    if (!config.ok) throw Error(config.error.message);
+    const dispatch = async (cmd: Parameters<typeof client.dispatch>[0]) => {
+      const r = await client.dispatch(cmd);
+      if (!r.ok) throw Error(r.error.message);
+    };
+    await dispatch({
+      type: 'plan.create',
+      planId,
+      scope: { kind: 'workspace', workspaceId },
+      title: '分支提交',
+      goal: '验收',
+    });
+    await dispatch({
+      type: 'lease.mount',
+      leaseId,
+      owner: { kind: 'plan', planId },
+      workspaceId,
+      strategy: 'worktree',
+      branchName: 'feat/web-commit',
+      targetBranch: 'main',
+    });
+    await expectMounted(client, leaseId);
+    const lease = await client.getLease(leaseId);
+    if (!lease.ok || !lease.value.mount) throw Error('未挂载来源工作树');
+    const cwd = lease.value.mount.effectiveCwd;
+    writeFileSync(join(cwd, 'local.txt'), 'local');
+    writeFileSync(join(rootPath, 'base.txt'), 'updated');
+    expect((await sb.runGit(rootPath, ['commit', '-am', 'upstream'])).code).toBe(0);
+    await page.goto(await mintRedeemUrl(info));
+    await el(`sidebar-task-plan-${planId}`).click();
+    await el('plan-open-leases-btn').click();
+    await el('branch-commit-btn').click();
+    await el('branch-commit-message').fill('保留工作区改动');
+    expect((await sb.runGit(cwd, ['status', '--porcelain'])).stdout).toContain('?? local.txt');
+    await el('branch-commit-confirm-btn').click();
+    await el('branch-commit-result').filter({ hasText: '本地已提交' }).waitFor();
+    expect((await sb.runGit(cwd, ['log', '-1', '--format=%s'])).stdout.trim()).toBe('保留工作区改动');
+    expect(readFileSync(join(cwd, 'base.txt'), 'utf8').trim()).toBe('base');
+    writeFileSync(join(cwd, 'local.txt'), 'updated');
+    await el('branch-commit-pull-btn').click();
+    await el('branch-commit-confirm-btn').click();
+    await el('branch-commit-result').filter({ hasText: '拉取' }).waitFor();
+    expect(readFileSync(join(cwd, 'base.txt'), 'utf8').trim()).toBe('updated');
+    expect((await sb.runGit(cwd, ['status', '--porcelain'])).stdout.trim()).toBe('');
+    expect(existsSync(join(rootPath, 'local.txt'))).toBe(false);
+    expect((await sb.runGit(rootPath, ['log', '-1', '--format=%s'])).stdout.trim()).toBe('upstream');
+
+    // A refused ordinary pull must still offer a way to commit. Continuing a
+    // real conflict must finish this source merge without landing on main.
+    writeFileSync(join(cwd, 'base.txt'), 'source change\n');
+    writeFileSync(join(rootPath, 'base.txt'), 'main change\n');
+    expect((await sb.runGit(rootPath, ['commit', '-am', 'target'])).code).toBe(0);
+    await el('branch-sync-btn').click();
+    await el('branch-blocked-sync-btn').waitFor();
+    expect(readFileSync(join(cwd, 'base.txt'), 'utf8').trim()).toBe('source change');
+    await el('branch-commit-pull-btn').click();
+    await el('branch-commit-confirm-btn').click();
+    await el('branch-conflict-banner').filter({ hasText: '已保留本地提交' }).waitFor();
+    expect(await el('branch-commit-btn').isDisabled()).toBe(true);
+    const resume = el('branch-continue-merge-btn');
+    expect(await resume.innerText()).toBe('继续拉取');
+    writeFileSync(join(cwd, 'base.txt'), 'resolved\n');
+    expect((await sb.runGit(cwd, ['add', 'base.txt'])).code).toBe(0);
+    await resume.click();
+    await expectMounted(client, leaseId);
+    expect((await sb.runGit(cwd, ['status', '--porcelain'])).stdout.trim()).toBe('');
+    expect((await sb.runGit(cwd, ['show', 'HEAD:base.txt'])).stdout.trim()).toBe('resolved');
+    expect((await sb.runGit(rootPath, ['show', 'HEAD:base.txt'])).stdout.trim()).toBe('main change');
+    expect((await sb.runGit(rootPath, ['log', '-1', '--format=%s'])).stdout.trim()).toBe('target');
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+}, 30000);
 
 it('[PLAN-B10] [PLAN-B11] [PLAN-P12] UX-04 并列拉出草稿失败增高后，两个失败原因与四个恢复按钮均可见可点', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });

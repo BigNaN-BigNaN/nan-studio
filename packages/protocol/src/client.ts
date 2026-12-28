@@ -206,6 +206,7 @@ export function routeCommand(
       const leaseId = (cmd.leaseId ?? allocateId('lease')) as LeaseId;
       return { streamId: makeStreamId('lease', leaseId), command: { ...cmd, leaseId } };
     }
+    case 'lease.commit':
     case 'lease.sync':
     case 'lease.set_target_branch':
     case 'lease.land':

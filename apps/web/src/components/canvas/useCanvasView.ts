@@ -19,6 +19,7 @@ import {
   keyOf,
   type Region,
   readDetails,
+  regionOwner,
   SummaryCursor,
   viewScope,
   visibleTargets,
@@ -118,7 +119,7 @@ export function useCanvasView(
   const [ready, setReady] = useState<DetailPool>();
   const requestRefresh = useRef<(() => void) | undefined>(undefined);
   const failedKeys = useRef(new Set<string>());
-  const [regions, setRegions] = useState<Details>(new Map());
+  const [loadedRegions, setRegions] = useState<Details>(new Map());
   const [full, setFull] = useState<PlanState>();
   const stale = useRef(0);
   const preparedView = useRef<string | null>(null);
@@ -236,6 +237,19 @@ export function useCanvasView(
     if (epoch) requestRefresh.current?.();
   }, [epoch]);
   const summary = view?.summary;
+  // The new summary renders once before its detail effect runs. Do not show
+  // another work's last result on that frame when a node is retried.
+  const regions = useMemo(() => {
+    if (!summary) return loadedRegions;
+    let filtered: Map<string, Region> | undefined;
+    for (const [id, region] of loadedRegions) {
+      if (region.owner && region.owner !== regionOwner(summary, id)) {
+        filtered ??= new Map(loadedRegions);
+        filtered.delete(id);
+      }
+    }
+    return filtered ?? loadedRegions;
+  }, [summary, loadedRegions]);
   const demand = useMemo(
     () => (summary && local ? JSON.stringify(visibleTargets(summary, local)) : ''),
     [summary, local],
@@ -278,10 +292,29 @@ export function useCanvasView(
             },
           });
         else pending.set(area, { kind: 'loading' });
-        next.set(id, { values, pending });
+        const owner = target.kind === 'material-body' ? undefined : regionOwner(snapshot, id);
+        next.set(id, { values, pending, ...(owner ? { owner } : {}) });
       }
       pool.retain(keys);
-      setRegions(next);
+      // Display the last successful content during revalidation only. Never
+      // cache it under the new revision, or carry it into a retry's new work.
+      setRegions((previous) => {
+        const displayed = new Map(next);
+        for (const [id, region] of next) {
+          const old = previous.get(id);
+          if (!region.pending.size || !region.owner || old?.owner !== region.owner) continue;
+          const values = new Map(region.values);
+          const pending = new Map(region.pending);
+          for (const [area, state] of region.pending) {
+            const value = old.values.get(area);
+            if (state.kind !== 'loading' || !value) continue;
+            values.set(area, value);
+            pending.delete(area);
+          }
+          displayed.set(id, { ...region, values, pending });
+        }
+        return displayed;
+      });
     };
     async function load(batch: CanvasDetailTarget[]) {
       const failed = await readDetails(

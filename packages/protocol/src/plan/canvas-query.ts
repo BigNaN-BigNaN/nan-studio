@@ -103,6 +103,8 @@ export interface PlanCanvasSummary {
   > & { readonly title: string };
   readonly nodeIndex: readonly CanvasNodeIndexEntry[];
   readonly cards: readonly (CanvasNodeIndexEntry & {
+    /** Cache tag for the node's own details, independent of the work stream. */
+    readonly nodeRevision?: number;
     readonly mergeStatus?: PlanNode['mergeStatus'];
     readonly failureSummary?: string;
     readonly workStatus?: WorkStatus;

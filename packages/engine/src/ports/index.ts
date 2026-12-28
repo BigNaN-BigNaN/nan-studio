@@ -9,6 +9,8 @@ import type {
   AssistMode,
   Attachment,
   BlobRef,
+  BranchCommit,
+  BranchCommitResult,
   CanvasRect,
   CompileEnv,
   DiffFileResult,
@@ -253,12 +255,14 @@ export interface WorkspaceOps {
     readonly parentBranch?: string;
   }): Promise<Result<LeaseMount, StudioError>>;
   sync(opts: {
+    readonly continueSync?: boolean;
+    readonly commit?: BranchCommit;
     readonly leaseId: LeaseId;
     readonly workspaceId: WorkspaceId;
     readonly targetBranch?: string;
     readonly mount?: LeaseMount;
   }): Promise<
-    | { readonly ok: true; readonly mount: LeaseMount }
+    | { readonly ok: true; readonly mount: LeaseMount; readonly commit?: BranchCommitResult }
     | { readonly ok: false; readonly conflictFiles?: readonly string[]; readonly error: StudioError }
   >;
   updateTargetBranch?(opts: {

@@ -36,6 +36,7 @@ describe('BranchStatusBar', () => {
     });
     expect(html).toContain('提交或妥善保存改动');
     expect(html).toContain('branch-blocked-sync-btn');
+    expect(html).toMatch(/data-testid="branch-commit-pull-btn"(?![^>]*disabled)/);
     expect(html).not.toContain('branch-blocked-retry-merge-btn');
     expect(html).not.toContain('branch-conflict-banner');
     const blocked = render({
@@ -48,7 +49,7 @@ describe('BranchStatusBar', () => {
   it('[GIT-S01] shows syncing and disables concurrent operations', () => {
     const html = render({ status: 'syncing' });
     expect(html).toContain('同步中');
-    for (const action of ['sync', 'merge', 'discard']) {
+    for (const action of ['sync', 'commit', 'commit-pull', 'merge', 'discard']) {
       expect(html).toMatch(new RegExp(`data-testid="branch-${action}-btn"[^>]*disabled`));
     }
   });

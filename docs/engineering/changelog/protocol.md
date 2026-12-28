@@ -5,6 +5,13 @@
 
 ---
 
+## 2026-12-28 · 协议 1.2 → 1.3
+
+- 新增显式工作分支提交命令 `lease.commit` 和事件 `lease.commit_started`。可选择提交后拉取目标，沿用同步完成事件并附加可选提交结果。旧客户端的普通同步行为不变，历史记录无需迁移。
+- 拉取冲突由原有 `lease.sync_conflict` 事件回放识别。通过 `lease.sync` 的可选 `continueConflict` 继续来源工作树内的合并。旧客户端在拉取冲突上请求继续合回会收到明确拒绝，避免改变合并方向。
+- 画布摘要卡片新增可选的 `nodeRevision`，供客户端复用未变化节点的详情。缺省时客户端兼容旧摘要。不改变数据库和配置版本。
+- 兼容验证见 `packages/core/src/lease/decider.spec.test.ts`、`apps/web/src/components/canvas/canvasQueries.test.ts` 和 `tests/e2e/web/canvas-and-review.e2e.test.ts`。
+
 ## 2026-12-28 · 1.3.12 公开预览版
 
 - 沿用协议 1.2。同步未产生未合并文件时复用阻塞事件，错误详情标明同步来源。旧记录仅在冲突清单为空且明确提示改动会被覆盖时按同步受阻回放。不改写历史事件或数据库。

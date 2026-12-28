@@ -3358,12 +3358,19 @@ export class AggregateHost {
             const res = await ops.sync({
               leaseId: eff.leaseId,
               workspaceId: eff.workspaceId,
+              ...(eff.commit ? { commit: eff.commit } : {}),
+              ...(leaseState.landing?.syncConflict ? { continueSync: true } : {}),
               ...(leaseState.targetBranch ? { targetBranch: leaseState.targetBranch } : {}),
               ...(leaseState.mount ? { mount: leaseState.mount } : {}),
             });
             await mb.enqueueSignal(
               res.ok
-                ? { type: 'ws_op.synced', ok: true, mount: res.mount }
+                ? {
+                    type: 'ws_op.synced',
+                    ok: true,
+                    mount: res.mount,
+                    ...(res.commit ? { commit: res.commit } : {}),
+                  }
                 : {
                     type: 'ws_op.synced',
                     ok: false,
@@ -5773,7 +5780,13 @@ export class AggregateHost {
       return;
     }
 
-    if (envs.some((e) => e.type === 'landing.aborted')) {
+    if (
+      envs.some(
+        (e) =>
+          e.type === 'landing.aborted' ||
+          (e.type === 'lease.synced' && (e.payload as { continued?: boolean }).continued),
+      )
+    ) {
       void planMb.enqueueSignal({
         type: 'work.merge_status',
         planNodeId: link.planNodeId,
@@ -7840,6 +7853,8 @@ export class AggregateHost {
       workspaceId: ls.workspaceId,
       strategy: ls.strategy,
       status: ls.status,
+      ...(ls.lastCommit ? { lastCommit: ls.lastCommit } : {}),
+      ...(ls.status === 'conflict' && ls.landing?.syncConflict && ls.error ? { syncConflict: ls.error } : {}),
       ...(branchName !== undefined ? { branchName } : {}),
       ...(targetBranch !== undefined ? { targetBranch } : {}),
       ...(parentBranch !== undefined ? { parentBranch } : {}),

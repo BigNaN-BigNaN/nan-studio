@@ -48,6 +48,7 @@ export function keyOf(t: CanvasDetailTarget) {
 }
 
 export type Region = {
+  readonly owner?: string;
   readonly values: ReadonlyMap<string, CanvasDetailValue>;
   readonly pending: ReadonlyMap<
     string,
@@ -93,14 +94,32 @@ export class DetailPool {
   }
 }
 
+const cardIndexes = new WeakMap<PlanCanvasSummary, ReadonlyMap<string, PlanCanvasSummary['cards'][number]>>();
+function cardFor(summary: PlanCanvasSummary, id: string) {
+  let index = cardIndexes.get(summary);
+  if (!index) {
+    index = new Map(summary.cards.map((card) => [card.id, card]));
+    cardIndexes.set(summary, index);
+  }
+  return index.get(id);
+}
+
+export function regionOwner(summary: PlanCanvasSummary, id: string) {
+  const n = cardFor(summary, id);
+  return n && JSON.stringify([summary.version.planId, n.kind, n.workId, n.runId, n.leaseId]);
+}
+
 export function detailKey(summary: PlanCanvasSummary, target: CanvasDetailTarget) {
+  const card = target.kind === 'material-body' ? undefined : cardFor(summary, target.nodeId);
   return JSON.stringify([
     summary.version.planId,
+    card?.workId,
     target.kind === 'material-body'
       ? summary.version.displayRevision
-      : target.kind === 'body' || target.detailVersion === '-'
-        ? summary.version.planSeq
-        : target.detailVersion,
+      : (card?.nodeRevision ??
+        (target.kind === 'body' || target.detailVersion === '-'
+          ? summary.version.planSeq
+          : target.detailVersion)),
     target.kind,
     keyOf(target),
     'detailVersion' in target ? target.detailVersion : null,

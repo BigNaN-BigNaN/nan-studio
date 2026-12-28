@@ -1590,6 +1590,7 @@ export function PlanTopologyCanvas({
   const [rfNodes, setRfNodes, onRfNodesChange] = useNodesState<Node<AnyPlanCanvasNodeData>>([]);
   const [rfEdges, setRfEdges] = useState<Array<Edge<PlanRfEdgeData>>>([]);
   const [layouting, setLayouting] = useState(false);
+  const [placedIds, setPlacedIds] = useState<ReadonlySet<string>>(() => new Set());
 
   // Blackboard sidecar state (Stickies, Scoped Ink, Work card size/collapse overrides)
   const [sidecar, setSidecar] = useState<PlanCanvasSidecarState>(
@@ -2064,6 +2065,9 @@ export function PlanTopologyCanvas({
     (action: Parameters<typeof editGroups>[2], focus?: PlanNodeId) => {
       ++layoutSeqRef.current;
       setLayouting(false);
+      // A group edit can cancel a pending layout without changing topology.
+      // Keep its synchronous fallback usable even if no new pass is scheduled.
+      setPlacedIds(new Set(rfNodesRef.current.map((node) => node.id)));
       const next = editGroups({ ...sidecarRef.current, groups }, rects(), action);
       if (
         (next.groups?.length ?? 0) < groups.length + (action.kind === 'create' ? 1 : 0) &&
@@ -3061,6 +3065,37 @@ export function PlanTopologyCanvas({
     ],
   );
 
+  // Let React Flow measure new cards at their provisional coordinates without
+  // painting them (or their wires) until placement completes. Existing cards and
+  // explicitly positioned items stay interactive throughout incremental layout.
+  // React Flow sets visibility on each node, overriding the stage's inherited
+  // visibility. Include materials and groups until the initial viewport is ready.
+  const displayedGraph = useMemo(() => {
+    const measuring = new Set(
+      rfNodes
+        .filter(
+          (n) =>
+            !viewInitialized ||
+            (n.data.kindTag === 'planNode' && !placedIds.has(n.id) && !manualPositions[n.id] && !n.dragging),
+        )
+        .map((n) => n.id),
+    );
+    if (!measuring.size) return { nodes: rfNodes, edges: rfEdges };
+    return {
+      nodes: rfNodes.map((n) =>
+        measuring.has(n.id)
+          ? { ...n, style: { ...n.style, visibility: 'hidden' as const, pointerEvents: 'none' as const } }
+          : n,
+      ),
+      edges: rfEdges.filter((e) => !measuring.has(e.source) && !measuring.has(e.target)),
+    };
+  }, [rfNodes, rfEdges, placedIds, manualPositions, viewInitialized]);
+
+  const latestGraph = useRef({ topologyKey, buildRfElements });
+  useLayoutEffect(() => {
+    latestGraph.current = { topologyKey, buildRfElements };
+  }, [topologyKey, buildRfElements]);
+
   const runElkLayout = useCallback(
     async (fitAfter = true, forceReset = false) => {
       const seq = ++layoutSeqRef.current;
@@ -3073,7 +3108,7 @@ export function PlanTopologyCanvas({
           layoutOptions: PLAN_ELK_SPACING,
           measureLabel: estimateLabelSize,
         });
-        if (seq !== layoutSeqRef.current) return;
+        if (seq !== layoutSeqRef.current || topologyKey !== latestGraph.current.topologyKey) return;
 
         const measuredById = new Map(rfNodesRef.current.map((n) => [n.id, n]));
         const nodeSizes: Record<string, { readonly width: number; readonly height: number }> = {};
@@ -3153,7 +3188,7 @@ export function PlanTopologyCanvas({
         }
         positionsRef.current = finalPositions;
         routesRef.current = nextRoutes;
-        const { nextNodes, nextEdges } = buildRfElements(finalPositions, nextRoutes, {
+        const { nextNodes, nextEdges } = latestGraph.current.buildRfElements(finalPositions, nextRoutes, {
           ignoreManual: forceReset,
         });
         setRfNodes((prev) => mergePlanNodesPreservingMeasured(prev, nextNodes));
@@ -3183,12 +3218,18 @@ export function PlanTopologyCanvas({
           reportSaveError.current?.(error instanceof Error ? error.message : '画布布局失败');
         }
       } finally {
-        if (seq === layoutSeqRef.current) setLayouting(false);
+        if (seq === layoutSeqRef.current) {
+          // Also reveal the synchronous fallback if the layout worker failed.
+          if (topologyKey === latestGraph.current.topologyKey)
+            setPlacedIds(new Set(visibleNodes.map((n) => n.id)));
+          setLayouting(false);
+        }
       }
     },
     [
       buildOuterInputs,
-      buildRfElements,
+      topologyKey,
+      visibleNodes,
       setRfNodes,
       publishSidecar,
       collapsedGroups,
@@ -4342,8 +4383,8 @@ export function PlanTopologyCanvas({
           autoPanOnNodeFocus={false}
           nodeOrigin={PLAN_NODE_ORIGIN}
           elevateEdgesOnSelect={false}
-          nodes={rfNodes}
-          edges={rfEdges}
+          nodes={displayedGraph.nodes}
+          edges={displayedGraph.edges}
           nodeTypes={PLAN_NODE_TYPES}
           edgeTypes={PLAN_EDGE_TYPES}
           onInit={(inst) => {

@@ -38,6 +38,7 @@ export interface LeaseMount {
 }
 
 export interface LandingState {
+  readonly syncConflict?: boolean;
   readonly style: LandingStyle;
   readonly releaseAfter: boolean;
   readonly targetBranch?: string;
@@ -53,7 +54,18 @@ export interface LeaseParentRef {
   readonly branch: string;
 }
 
+export interface BranchCommit {
+  readonly pull: boolean;
+  readonly commitMessage?: string;
+}
+
+export interface BranchCommitResult {
+  readonly commits: readonly string[];
+  readonly pulled: boolean;
+}
+
 export interface LeaseState {
+  readonly lastCommit?: BranchCommitResult;
   readonly id: LeaseId;
   readonly owner: LeaseOwner;
   readonly workspaceId: WorkspaceId;
@@ -80,6 +92,8 @@ export interface LeaseState {
 }
 
 export interface LeaseSummary {
+  readonly syncConflict?: StudioError;
+  readonly lastCommit?: BranchCommitResult;
   readonly id: LeaseId;
   readonly owner: LeaseOwner;
   readonly workspaceId: WorkspaceId;

@@ -60,6 +60,17 @@ function project(input: PlanState, view: CanvasViewScope = expanded, display = s
   return result.value;
 }
 const stageId = asNodeId('task');
+it('[PLAN-B31] updates the detail revision of the edited card only', () => {
+  const before = project(plan);
+  const after = project({
+    ...plan,
+    lastSeq: plan.lastSeq + 1,
+    nodes: nodes.map((node, i) => (i === 1 ? { ...node, goal: 'changed' } : node)),
+  });
+  expect(before.cards[0]?.nodeRevision).toBeDefined();
+  expect(after.cards[0]?.nodeRevision).toBe(before.cards[0]?.nodeRevision);
+  expect(after.cards[1]?.nodeRevision).not.toBe(before.cards[1]?.nodeRevision);
+});
 const work: WorkState = {
   ...initialWorkState,
   id: asWorkId('w1'),

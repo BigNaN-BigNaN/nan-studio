@@ -5,9 +5,21 @@ import type { StudioError } from '../kernel/error.js';
 import { assertNever } from '../kernel/result.js';
 import type { EngineId } from '../run/state.js';
 import type { LandingStyle } from './config.js';
-import type { LeaseMount, LeaseOwner, LeaseParentRef, LeaseState } from './lease.js';
+import type {
+  BranchCommit,
+  BranchCommitResult,
+  LeaseMount,
+  LeaseOwner,
+  LeaseParentRef,
+  LeaseState,
+} from './lease.js';
 
 export type LeaseCommand =
+  | (BranchCommit & {
+      readonly type: 'lease.commit';
+      readonly leaseId: LeaseId;
+      readonly seenSeq: number;
+    })
   | {
       readonly type: 'lease.mount';
       readonly leaseId?: LeaseId;
@@ -22,6 +34,7 @@ export type LeaseCommand =
     }
   | {
       readonly type: 'lease.sync';
+      readonly continueConflict?: boolean;
       readonly leaseId: LeaseId;
       readonly seenSeq: number;
     }
@@ -63,6 +76,7 @@ export type LeaseCommand =
     };
 
 export type LeaseEvent =
+  | { readonly type: 'lease.commit_started'; readonly payload: BranchCommit }
   | {
       readonly type: 'lease.requested';
       readonly payload: {
@@ -91,7 +105,11 @@ export type LeaseEvent =
     }
   | {
       readonly type: 'lease.synced';
-      readonly payload: { readonly mount: LeaseMount };
+      readonly payload: {
+        readonly mount: LeaseMount;
+        readonly commit?: BranchCommitResult;
+        readonly continued?: boolean;
+      };
     }
   | {
       readonly type: 'lease.sync_conflict';
@@ -253,9 +271,11 @@ export function evolveLease(
       };
     }
 
+    case 'lease.commit_started':
     case 'lease.slot_granted': {
+      const { lastCommit: _lastCommit, ...rest } = state;
       return {
-        ...state,
+        ...rest,
         status: state.mount ? 'syncing' : 'mounting',
         lastSeq: envelope.seq,
         updatedAtMs: now,
@@ -323,6 +343,7 @@ export function evolveLease(
       const dirty = firstRepo?.dirty ?? state.dirty;
       return {
         ...rest,
+        ...(ev.payload.commit ? { lastCommit: ev.payload.commit } : {}),
         status: 'mounted',
         mount: ev.payload.mount,
         ...(branchName !== undefined ? { branchName } : {}),
@@ -350,6 +371,7 @@ export function evolveLease(
         status: 'conflict',
         error: ev.payload.error,
         landing: {
+          syncConflict: true,
           style: 'merge',
           releaseAfter: false,
           completedRepos: [],

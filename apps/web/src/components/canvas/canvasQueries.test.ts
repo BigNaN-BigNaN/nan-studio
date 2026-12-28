@@ -57,6 +57,16 @@ const example = {
   },
 } satisfies PlanCanvasSummary;
 
+it('[PLAN-B31] 规划变化不清空未变卡片的正文，换工作或编辑后必须重读', () => {
+  const node = { ...nodes[0]!, nodeRevision: 1 };
+  const target = { kind: 'body' as const, nodeId: node.id, detailVersion: '1' };
+  const key = (planSeq: number, card: typeof node) =>
+    detailKey({ ...example, version: { ...example.version, planSeq }, cards: [card] }, target);
+  expect(key(11, node)).toBe(key(10, node));
+  expect(key(11, { ...node, nodeRevision: 2 })).not.toBe(key(10, node));
+  expect(key(11, { ...node, workId: asWorkId('next') })).not.toBe(key(10, node));
+});
+
 it('[PLAN-A09] 只投影最新快照中的草稿和连线，丢弃移除卡片的缓存正文', () => {
   const [anchor, retained, ...drafts] = nodes;
   if (!anchor || !retained) throw Error('缺少测试节点');

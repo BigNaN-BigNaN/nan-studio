@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = { major: 1, minor: 2 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 3 } as const;
 
 export * from './channels/types.js';
 export * from './client.js';

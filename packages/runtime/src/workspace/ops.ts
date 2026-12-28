@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { basename, dirname, join, resolve } from 'node:path';
 import type { LandingCommitContext, WorkspaceOps } from '@nan-studio/engine';
 import type {
+  BranchCommit,
   DiffFileResult,
   DiffQuery,
   DiffSummaryResult,
@@ -692,8 +693,13 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     readonly workspaceId: WorkspaceId;
     readonly targetBranch?: string;
     readonly mount?: LeaseMount;
+    readonly commit?: BranchCommit;
+    readonly continueSync?: boolean;
   }) {
-    let mount = this.activeMounts.get(opts.leaseId);
+    // After a restart the reconstructed mount may reflect a manual checkout.
+    // For a commit always check the branch recorded by the owning lease.
+    const verifySource = opts.commit || opts.continueSync;
+    let mount = (verifySource && opts.mount) || this.activeMounts.get(opts.leaseId);
     if (!mount && opts.mount) {
       mount = opts.mount;
       this.activeMounts.set(opts.leaseId, mount);
@@ -702,27 +708,99 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     if (!mount || !ws) {
       return { ok: false as const, error: makeError('LEASE_NOT_FOUND', 'Mount not found') };
     }
-    const nextRepos: RepoMount[] = [];
-    for (const r of mount.repos) {
-      const target =
-        opts.targetBranch ?? r.targetBranch ?? r.baseBranch ?? ws.worktree?.defaultBaseBranch ?? 'main';
-      const failure = await this.mutex.run(r.worktreePath, async () => {
-        const result = await git.merge({ repo: r.worktreePath, branch: target });
-        return result.ok ? undefined : classifyMergeFailure(r.worktreePath, result);
-      });
-      if (failure) return failure;
-      const mainRepo = r.relPath === '.' ? ws.rootPath : join(ws.rootPath, r.relPath);
-      const metrics = await this.computeRepoMetrics(mainRepo, r.worktreePath, r.branch, target);
-      nextRepos.push({
-        ...r,
-        baseBranch: target,
-        targetBranch: target,
-        ...(metrics ?? {}),
-      });
-    }
-    const nextMount: LeaseMount = { ...mount, repos: nextRepos };
-    this.activeMounts.set(opts.leaseId, nextMount);
-    return { ok: true as const, mount: nextMount };
+    const source = mount;
+    const repos = source.repos.map((r) => ({
+      r,
+      mainRepo: r.relPath === '.' ? ws.rootPath : join(ws.rootPath, r.relPath),
+      target: opts.targetBranch ?? r.targetBranch ?? r.baseBranch ?? ws.worktree?.defaultBaseBranch ?? 'main',
+    }));
+    const commits: string[] = [];
+    const blocked = (message: string) => ({
+      ok: false as const,
+      error: makeError(
+        'GIT_FAILED',
+        commits.length ? `已保留本地提交 ${commits.join('、')}。${message}` : message,
+      ),
+    });
+    const execute = async () => {
+      const merging = new Set<string>();
+      if (verifySource) {
+        // Check all repositories before staging any files. In particular, never
+        // let snapshotCommit's add -A mark a real conflict as resolved.
+        for (const { r, mainRepo, target } of repos) {
+          const [list, status] = await Promise.all([
+            git.worktreeList({ repo: mainRepo }),
+            git.status({ repo: r.worktreePath, includeUntracked: true }),
+          ]);
+          const path = canonicalPath(r.worktreePath);
+          if (
+            !list.ok ||
+            !status.ok ||
+            !status.data ||
+            status.data.branch !== r.branch ||
+            r.branch === target ||
+            path === canonicalPath(mainRepo) ||
+            !list.data?.worktrees.some((w) => w.branch === r.branch && canonicalPath(w.path) === path)
+          ) {
+            return blocked(`无法核实工作树或当前分支已变化，已停止操作。请检查「${r.branch}」。`);
+          }
+          if (opts.commit && (status.data.mergeInProgress || status.data.unmerged.length))
+            return blocked(`「${r.branch}」存在未完成的合并，请先处理冲突。`);
+          if (status.data.mergeInProgress) merging.add(r.worktreePath);
+        }
+      }
+      if (opts.commit) {
+        for (const { r } of repos) {
+          const result = await git.snapshotCommit({
+            repo: r.worktreePath,
+            message: opts.commit.commitMessage || `保存 ${r.branch} 的工作区改动`,
+          });
+          if (!result.ok || !result.data)
+            return blocked(`「${r.branch}」提交失败，已停止操作。${result.message ?? ''}`);
+          if (result.data.committed && result.data.commit) commits.push(result.data.commit);
+        }
+      }
+      const nextRepos: RepoMount[] = [];
+      for (const { r, mainRepo, target } of repos) {
+        if (!opts.commit || opts.commit.pull) {
+          const result = merging.has(r.worktreePath)
+            ? await git.mergeContinue({ repo: r.worktreePath })
+            : await git.merge({ repo: r.worktreePath, branch: target });
+          if (!result.ok) {
+            const failure = await classifyMergeFailure(r.worktreePath, result);
+            if (!commits.length) return failure;
+            return {
+              ...failure,
+              error: {
+                ...failure.error,
+                message: `已保留本地提交 ${commits.join('、')}。${failure.error.message}`,
+              },
+            };
+          }
+        }
+        const metrics = await this.computeRepoMetrics(mainRepo, r.worktreePath, r.branch, target);
+        nextRepos.push({
+          ...r,
+          ...(!opts.commit || opts.commit.pull ? { baseBranch: target } : {}),
+          targetBranch: target,
+          ...(metrics ?? {}),
+        });
+      }
+      const nextMount: LeaseMount = { ...source, repos: nextRepos };
+      this.activeMounts.set(opts.leaseId, nextMount);
+      return {
+        ok: true as const,
+        mount: nextMount,
+        ...(opts.commit ? { commit: { commits, pulled: opts.commit.pull } } : {}),
+      };
+    };
+    // Keep the commit and optional pull together, including shadow worktrees.
+    const paths = [...new Set(repos.map(({ r }) => canonicalPath(r.worktreePath)))].sort();
+    const locked = (i: number): ReturnType<typeof execute> => {
+      const path = paths[i];
+      return path ? this.mutex.run(path, () => locked(i + 1)) : execute();
+    };
+    return locked(0);
   }
 
   private async buildLandingCommitMessage(opts: {

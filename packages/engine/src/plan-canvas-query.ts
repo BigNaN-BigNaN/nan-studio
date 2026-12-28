@@ -216,6 +216,17 @@ function failureSummary(plan: PlanState, node: PlanNode) {
   return reason.length > 240 ? `${reason.slice(0, 240)}…` : reason;
 }
 
+// Unchanged nodes are shared between immutable plan snapshots. Record the first
+// sequence at which we saw each object, without pinning old plans or reading
+// potentially large bodies to calculate a digest on every list notification.
+const nodeRevisions = new WeakMap<PlanNode, number>();
+function nodeRevision(node: PlanNode, seq: number) {
+  const known = nodeRevisions.get(node);
+  if (known !== undefined) return known;
+  nodeRevisions.set(node, seq);
+  return seq;
+}
+
 export function canvasSummary(
   plan: PlanState,
   snapshot: Snapshot,
@@ -234,6 +245,7 @@ export function canvasSummary(
     if (scope.visible.has(n.id))
       cards.push({
         ...entry,
+        nodeRevision: nodeRevision(n, plan.lastSeq),
         pendingProposal: !!n.pendingProposal,
         ...(entry.attention === 'failed' || entry.attention === 'conflict'
           ? { failureSummary: failureSummary(plan, n) }

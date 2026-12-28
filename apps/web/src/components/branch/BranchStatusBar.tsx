@@ -63,6 +63,8 @@ export function BranchStatusBar({
   const [targetPickerOpen, setTargetPickerOpen] = useState(false);
   const [targetOptions, setTargetOptions] = useState<readonly WorkspaceBranchInfo[]>([]);
   const [busy, setBusy] = useState(false);
+  const [commit, setCommit] = useState<{ pull: boolean; seenSeq: number } | null>(null);
+  const [commitMessage, setCommitMessage] = useState('');
   const [opError, setOpError] = useState<string | null>(null);
 
   const activeLease = lease && lease.status !== 'released' ? lease : null;
@@ -70,6 +72,7 @@ export function BranchStatusBar({
   const [prevLeaseId, setPrevLeaseId] = useState<string | null>(activeLeaseId);
   if (activeLeaseId !== prevLeaseId) {
     setPrevLeaseId(activeLeaseId);
+    setCommit(null);
     setTargetPickerOpen(false);
     setOpError(null);
   }
@@ -113,6 +116,36 @@ export function BranchStatusBar({
     }
   };
 
+  const openCommit = (pull: boolean) => {
+    if (!activeLease) return;
+    setOpError(null);
+    setCommitMessage('');
+    setCommit({ pull, seenSeq: activeLease.lastSeq });
+  };
+
+  const handleCommit = async () => {
+    if (!activeLease || !commit || busy) return;
+    setBusy(true);
+    setOpError(null);
+    try {
+      const message = commitMessage.trim();
+      const result = await dispatchResult({
+        type: 'lease.commit',
+        leaseId: activeLease.id,
+        ...commit,
+        ...(message ? { commitMessage: message } : {}),
+      });
+      if (!result.ok) {
+        setOpError(result.error.message);
+        return;
+      }
+      setCommit(null);
+      onBranchChanged?.(activeLease.id);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSync = async () => {
     if (!activeLease) return;
     setBusy(true);
@@ -140,13 +173,12 @@ export function BranchStatusBar({
     setBusy(true);
     setOpError(null);
     try {
-      const latest = await client.getLease(activeLease.id);
-      const seenSeq = latest?.ok ? latest.value.lastSeq : activeLease.lastSeq;
-      const res = await dispatchResult({
-        type: 'lease.continue_landing',
-        leaseId: activeLease.id,
-        seenSeq,
-      });
+      const { id: leaseId, lastSeq: seenSeq } = activeLease;
+      const res = await dispatchResult(
+        activeLease.syncConflict
+          ? { type: 'lease.sync', leaseId, seenSeq, continueConflict: true }
+          : { type: 'lease.continue_landing', leaseId, seenSeq },
+      );
       if (!res.ok) setOpError(res.error.message);
       else onBranchChanged?.(activeLease.id);
     } finally {
@@ -237,6 +269,7 @@ export function BranchStatusBar({
   const isConflict = activeLease.status === 'conflict';
   const isBlocked = activeLease.status === 'blocked';
   const syncBlocked = isSyncBlock(activeLease.blockedError);
+  const canCommit = isMounted || (isBlocked && syncBlocked);
   const blockedMessage = activeLease.blockedError?.message;
   const blockedHint =
     activeLease.blockedError?.code === 'LANDING_BLOCKED_DIRTY'
@@ -357,7 +390,24 @@ export function BranchStatusBar({
           )}
           <button
             type="button"
-            className={behind > 0 ? 'btn-amber-solid' : ''}
+            data-testid="branch-commit-btn"
+            disabled={!canCommit || isBusyState}
+            onClick={() => openCommit(false)}
+          >
+            提交改动
+          </button>
+          <button
+            type="button"
+            data-testid="branch-commit-pull-btn"
+            className={syncBlocked ? 'btn-amber-solid' : ''}
+            disabled={!canCommit || isBusyState}
+            onClick={() => openCommit(true)}
+          >
+            提交并拉取
+          </button>
+          <button
+            type="button"
+            className={behind > 0 && !syncBlocked ? 'btn-amber-solid' : ''}
             data-testid="branch-sync-btn"
             disabled={(!isMounted && !isBlocked) || isBusyState}
             title={
@@ -389,6 +439,61 @@ export function BranchStatusBar({
         </div>
       </div>
 
+      {commit && (
+        <form
+          className="card-subtle col"
+          data-testid="branch-commit-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleCommit();
+          }}
+        >
+          <strong>
+            {commit.pull ? '提交并拉取' : '提交改动'} · {branchName}
+          </strong>
+          <span>提交当前工作树全部改动，包括未跟踪且未被忽略的文件。不会推送或合回 {targetBranch}。</span>
+          {commit.pull && (
+            <span>
+              提交成功或没有改动时，将 {targetBranch} 的更新拉入 {branchName}。如有冲突，保留本地提交。
+            </span>
+          )}
+          <label className="col">
+            提交说明（可选）
+            <input
+              data-testid="branch-commit-message"
+              value={commitMessage}
+              onChange={(e) => setCommitMessage(e.target.value)}
+              maxLength={500}
+              placeholder={`保存 ${branchName} 的工作区改动`}
+              disabled={busy}
+            />
+          </label>
+          {commit.seenSeq !== activeLease.lastSeq && (
+            <span role="alert">分支状态已变化，请重新选择提交操作。</span>
+          )}
+          <div className="row">
+            <button
+              type="submit"
+              className="btn-amber-solid"
+              data-testid="branch-commit-confirm-btn"
+              disabled={isBusyState || !canCommit || commit.seenSeq !== activeLease.lastSeq}
+            >
+              {commit.pull ? '确认提交并拉取' : '确认提交'}
+            </button>
+            <button type="button" disabled={busy} onClick={() => setCommit(null)}>
+              取消
+            </button>
+          </div>
+        </form>
+      )}
+      {!commit && isMounted && activeLease.lastCommit && !activeLease.dirty && (
+        <span role="status" className="muted" data-testid="branch-commit-result">
+          {activeLease.lastCommit.commits.length
+            ? `本地已提交 ${activeLease.lastCommit.commits.map((h) => h.slice(0, 8)).join('、')}`
+            : '没有需要提交的改动'}
+          {activeLease.lastCommit.pulled && '，已拉取更新'}
+        </span>
+      )}
       {isConflict && (
         <div
           className="notice-banner error"
@@ -398,8 +503,13 @@ export function BranchStatusBar({
           <div className="col" style={{ gap: 2, minWidth: 0 }}>
             <div className="row" style={{ gap: 6 }}>
               <IconAlertTriangle />
-              <span>合并冲突，请在工作树中处理后继续合并。</span>
+              <span>
+                {activeLease.syncConflict
+                  ? `拉取发生冲突，请在 ${branchName} 工作树中解决并暂存下列文件，再继续拉取。不会合回 ${targetBranch}。`
+                  : '合并冲突，请在工作树中处理后继续合并。'}
+              </span>
             </div>
+            {activeLease.syncConflict && <span className="muted">{activeLease.syncConflict.message}</span>}
             {activeLease.conflictFiles?.map((file) => (
               <code key={file} style={{ overflowWrap: 'anywhere' }}>
                 {file}
@@ -413,7 +523,7 @@ export function BranchStatusBar({
               disabled={busy}
               onClick={() => void handleContinueConflictMerge()}
             >
-              继续合并
+              {activeLease.syncConflict ? '继续拉取' : '继续合并'}
             </button>
             <button
               type="button"
@@ -421,7 +531,7 @@ export function BranchStatusBar({
               disabled={busy}
               onClick={() => void handleAbortConflictMerge()}
             >
-              中止合并
+              {activeLease.syncConflict ? '中止拉取' : '中止合并'}
             </button>
           </div>
         </div>

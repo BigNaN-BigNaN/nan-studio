@@ -1,4 +1,6 @@
 import type {
+  BranchCommit,
+  BranchCommitResult,
   EventEnvelope,
   LandingStyle,
   LeaseCommand,
@@ -16,6 +18,7 @@ import {
   err,
   evolveLease,
   initialLeaseState,
+  isSyncBlock,
   makeError,
   makeStreamId,
   ok,
@@ -39,6 +42,7 @@ export type LeaseSignal =
       readonly type: 'ws_op.synced';
       readonly ok: true;
       readonly mount: LeaseMount;
+      readonly commit?: BranchCommitResult;
     }
   | {
       readonly type: 'ws_op.synced';
@@ -87,6 +91,7 @@ export type LeaseEffect =
     }
   | {
       readonly kind: 'ws_op';
+      readonly commit?: BranchCommit;
       readonly op:
         | 'mount'
         | 'sync'
@@ -179,11 +184,48 @@ export const leaseDecider: Decider<
       }
 
       switch (cmd.type) {
+        case 'lease.commit': {
+          if (cmd.seenSeq !== state.lastSeq)
+            return err(makeError('STALE_VIEW', '分支状态已变化，请刷新后重新确认提交范围'));
+          if (
+            !state.mount?.repos.length ||
+            (state.status !== 'mounted' && !(state.status === 'blocked' && isSyncBlock(state.error)))
+          ) {
+            return err(makeError('INVALID_STATE_TRANSITION', '当前工作分支无法提交，请先处理未完成的操作'));
+          }
+          if (
+            typeof cmd.pull !== 'boolean' ||
+            (cmd.commitMessage !== undefined &&
+              (typeof cmd.commitMessage !== 'string' ||
+                cmd.commitMessage.length > 500 ||
+                cmd.commitMessage.includes('\0')))
+          )
+            return err(makeError('INVALID_COMMAND_PAYLOAD', '请检查提交说明和拉取选项'));
+          const commitMessage = cmd.commitMessage?.trim();
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              {
+                type: 'lease.commit_started',
+                payload: { pull: cmd.pull, ...(commitMessage ? { commitMessage } : {}) },
+              },
+              ctx,
+            ),
+          ]);
+        }
         case 'lease.sync': {
           if (cmd.seenSeq !== state.lastSeq) {
             return err(makeError('STALE_VIEW', `Stale seenSeq ${cmd.seenSeq}`, { seenSeq: state.lastSeq }));
           }
-          if (state.status !== 'mounted' && state.status !== 'blocked') {
+          if (cmd.continueConflict === true) {
+            if (
+              state.status !== 'conflict' ||
+              !state.landing?.syncConflict ||
+              state.conflictResolveStatus === 'running'
+            )
+              return err(makeError('INVALID_STATE_TRANSITION', '当前无法继续拉取，请检查同步冲突状态'));
+          } else if (state.status !== 'mounted' && state.status !== 'blocked') {
             return err(makeError('INVALID_STATE_TRANSITION', `Cannot sync lease in "${state.status}"`));
           }
           // Syncing stays valid; handled via ws_op
@@ -276,6 +318,8 @@ export const leaseDecider: Decider<
           if (state.status !== 'conflict') {
             return err(makeError('INVALID_STATE_TRANSITION', `Cannot continue landing in "${state.status}"`));
           }
+          if (state.landing?.syncConflict)
+            return err(makeError('INVALID_STATE_TRANSITION', '当前是拉取冲突，请在来源工作树处理后继续拉取'));
           const targetBranch = state.landing?.targetBranch ?? state.targetBranch;
           if (state.conflictResolveStatus === 'running') {
             return err(makeError('INVALID_STATE_TRANSITION', '正在解决冲突，请等待处理完成'));
@@ -382,7 +426,14 @@ export const leaseDecider: Decider<
             makeEnv(
               state.id,
               state.lastSeq + 1,
-              { type: 'lease.synced', payload: { mount: sig.mount } },
+              {
+                type: 'lease.synced',
+                payload: {
+                  mount: sig.mount,
+                  ...(sig.commit ? { commit: sig.commit } : {}),
+                  ...(state.landing?.syncConflict ? { continued: true } : {}),
+                },
+              },
               ctx,
             ),
           ]);
@@ -511,10 +562,11 @@ export const leaseDecider: Decider<
         owner: { kind: 'lease', leaseId: stateAfter.id },
         capacity: 0,
       });
-    } else if (ev.type === 'lease.slot_granted') {
+    } else if (ev.type === 'lease.slot_granted' || ev.type === 'lease.commit_started') {
       effects.push({
         kind: 'ws_op',
         op: stateAfter.mount ? 'sync' : 'mount',
+        ...(ev.type === 'lease.commit_started' ? { commit: ev.payload } : {}),
         leaseId: stateAfter.id,
         workspaceId: stateAfter.workspaceId,
         strategy: stateAfter.strategy,

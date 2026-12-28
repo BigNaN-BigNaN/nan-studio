@@ -563,6 +563,32 @@ describe('leaseDecider (T0)', () => {
     expect(blocked.status).toBe('blocked');
     expect(isDirtySyncBlock(blocked.landing?.blockedError)).toBe(true);
     expect(blocked.landing?.conflictFiles).toBeUndefined();
+    const save = (s: LeaseState, seenSeq = s.lastSeq) =>
+      leaseDecider.decide(
+        s,
+        {
+          source: 'command',
+          command: {
+            type: 'lease.commit',
+            leaseId: s.id,
+            seenSeq,
+            pull: true,
+            commitMessage: '  保存草稿  ',
+          },
+        },
+        ctx,
+      );
+    expect(save(syncing).ok).toBe(false);
+    expect(save(blocked, mounted.lastSeq).ok).toBe(false);
+    expect(save(blocked)).toMatchObject({
+      ok: true,
+      value: [
+        {
+          type: 'lease.commit_started',
+          payload: { pull: true, commitMessage: '保存草稿' },
+        },
+      ],
+    });
     const legacy = leaseDecider.evolve(syncing, {
       type: 'lease.sync_conflict',
       streamId: makeStreamId('lease', mounted.id),
@@ -603,6 +629,22 @@ describe('leaseDecider (T0)', () => {
       ctx,
     );
     expect(conflict).toMatchObject({ status: 'conflict', landing: { conflictFiles: ['a.bin'] } });
+    expect(save(conflict).ok).toBe(false);
+    const current = { leaseId: conflict.id, seenSeq: conflict.lastSeq };
+    for (const type of ['lease.sync', 'lease.continue_landing'] as const) {
+      expect(
+        leaseDecider.decide(conflict, { source: 'command', command: { type, ...current } }, ctx).ok,
+      ).toBe(false);
+    }
+    const continuing = step(
+      conflict,
+      { source: 'command', command: { type: 'lease.sync', ...current, continueConflict: true } },
+      ctx,
+    );
+    expect(continuing.status).toBe('syncing');
+    expect(
+      step(continuing, { source: 'signal', signal: { type: 'ws_op.synced', ok: true, mount } }, ctx).status,
+    ).toBe('mounted');
   });
 
   it('allows lease.sync and lease.abort_landing to recover a blocked lease', () => {

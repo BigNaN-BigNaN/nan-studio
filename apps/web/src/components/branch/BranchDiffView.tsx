@@ -170,6 +170,7 @@ export function BranchDiffView({ work = null, lease = null, onExtractDiffMateria
     }
   };
   const leaseStatus = lease?.status ?? null;
+  const leaseRevision = lease?.lastSeq;
   const workId = work?.id ?? null;
 
   const loadSummary = useCallback(async () => {
@@ -200,8 +201,10 @@ export function BranchDiffView({ work = null, lease = null, onExtractDiffMateria
   }, [client, leaseId, leaseStatus, workId]);
 
   useEffect(() => {
+    // Fast operations can finish between two mounted snapshots.
+    void leaseRevision;
     void loadSummary();
-  }, [loadSummary]);
+  }, [loadSummary, leaseRevision]);
 
   const handleSelectFile = async (filePath: string) => {
     const fReqId = ++fileReqIdRef.current;

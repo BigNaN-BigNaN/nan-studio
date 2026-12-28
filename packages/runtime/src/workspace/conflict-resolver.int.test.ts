@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 describe('DefaultWorkspaceOps landing (integration)', () => {
-  it('[GIT-S05] preserves local edits on refused sync and detects an actual binary conflict by index', async () => {
+  async function syncFixture() {
     const home = makeHome();
     const repo = join(home, 'repo');
     mkdirSync(repo);
@@ -65,6 +65,11 @@ describe('DefaultWorkspaceOps landing (integration)', () => {
     });
     if (!mounted.ok) throw Error(mounted.error.message);
     const cwd = mounted.value.effectiveCwd;
+    return { ops, repo, cwd, run, workspaceId, leaseId };
+  }
+
+  it('[GIT-S05] [GIT-S07] preserves edits on refused sync and keeps the source commit on binary conflict', async () => {
+    const { ops, repo, cwd, run, workspaceId, leaseId } = await syncFixture();
     writeFileSync(join(cwd, 'data.bin'), '\0local');
     writeFileSync(join(repo, 'data.bin'), '\0target');
     await run(repo, 'git add -A && git commit -m target');
@@ -72,14 +77,50 @@ describe('DefaultWorkspaceOps landing (integration)', () => {
     expect(blocked).toMatchObject({ ok: false, error: { code: 'GIT_FAILED', details: { dirty: true } } });
     expect(blocked).not.toHaveProperty('conflictFiles');
     expect(readFileSync(join(cwd, 'data.bin'), 'utf8')).toBe('\0local');
-    await run(cwd, 'git add -A && git commit -m local');
-    const conflict = await ops.sync({ workspaceId, leaseId });
+    const conflict = await ops.sync({ workspaceId, leaseId, commit: { pull: true, commitMessage: 'local' } });
     expect(conflict).toMatchObject({
       ok: false,
       error: { code: 'LANDING_CONFLICT' },
       conflictFiles: ['data.bin'],
     });
+    expect(conflict).toMatchObject({ error: { message: expect.stringContaining('已保留本地提交') } });
+    expect((await proc.shellExec({ cwd, command: 'git log -1 --format=%s' })).data?.stdout.trim()).toBe(
+      'local',
+    );
+    const retry = await ops.sync({ workspaceId, leaseId, commit: { pull: false } });
+    expect(retry.ok).toBe(false);
+    expect((await git.status({ repo: cwd })).data?.unmerged).toHaveLength(1);
     expect(readFileSync(join(repo, 'data.bin'), 'utf8')).toBe('\0target');
+  }, 30000);
+
+  it('[GIT-S06] [GIT-S07] commits only in the verified worktree, skips empty commits and pulls on request', async () => {
+    const { ops, repo, cwd, run, workspaceId, leaseId } = await syncFixture();
+    const save = (pull: boolean) => ops.sync({ workspaceId, leaseId, commit: { pull } });
+    writeFileSync(join(repo, 'upstream.txt'), 'main');
+    await run(repo, 'git add -A && git commit -m upstream');
+    writeFileSync(join(cwd, 'local.txt'), 'new');
+    writeFileSync(join(cwd, 'data.bin'), '\0modified');
+    await run(cwd, 'git switch -c unrelated');
+    expect(await save(true)).toMatchObject({ ok: false, error: { code: 'GIT_FAILED' } });
+    expect(() => readFileSync(join(cwd, 'upstream.txt'))).toThrow();
+    await run(cwd, 'git switch feat/sync');
+    expect(await save(false)).toMatchObject({
+      ok: true,
+      commit: { pulled: false, commits: [expect.any(String)] },
+      mount: { repos: [{ ahead: 1, behind: 1, dirty: false }] },
+    });
+    expect(await save(false)).toMatchObject({ ok: true, commit: { pulled: false, commits: [] } });
+    expect(() => readFileSync(join(cwd, 'upstream.txt'))).toThrow();
+    writeFileSync(join(cwd, 'local.txt'), 'updated');
+    expect(await save(true)).toMatchObject({
+      ok: true,
+      commit: { pulled: true, commits: [expect.any(String)] },
+      mount: { repos: [{ behind: 0, dirty: false }] },
+    });
+    expect(readFileSync(join(cwd, 'upstream.txt'), 'utf8')).toBe('main');
+    expect(readFileSync(join(cwd, 'local.txt'), 'utf8')).toBe('updated');
+    expect(readFileSync(join(repo, 'data.bin'), 'utf8')).toBe('\0base');
+    expect(() => readFileSync(join(repo, 'local.txt'))).toThrow();
   }, 30000);
 
   it.each([false, true])(
