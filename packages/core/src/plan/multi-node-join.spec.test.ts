@@ -3,6 +3,7 @@ import {
   asPlanId,
   asWorkId,
   asWorkspaceId,
+  makeAssistantNodeRunId,
   type PlanNodeId,
   type PlanState,
 } from '@nan-studio/protocol';
@@ -1249,7 +1250,97 @@ describe('规划接力', () => {
     expect(c.get().nodes.some((n) => n.relay || n.id === join.id)).toBe(false);
   });
 
-  it('[PLAN-R06] refuses to orphan dependent work or delete a triggered relay', () => {
+  it('[PLAN-R06] stops only the confirmed relay awaiting clarification and ignores late replies', () => {
+    const c = chain();
+    const source = c.pick('后端开发').id;
+    c.set(source);
+    const id = c.relay(source).id;
+    c.finish(source);
+    const run = makeAssistantNodeRunId(c.get().id, id);
+    const request = c.get().assistantRequests![run]!;
+    c.send({
+      source: 'signal',
+      signal: {
+        type: 'planner.proposed',
+        anchorNodeId: id,
+        intent: 'task',
+        proposal: {
+          summary: '交付范围',
+          steps: [
+            {
+              kind: 'request_human',
+              prompt: '请确认本轮交付范围',
+              options: [{ label: '全部' }, { label: '部分' }],
+            },
+          ],
+        },
+      },
+    });
+    const before = c.get();
+    expect(c.relay(source)).toMatchObject({
+      status: 'awaiting_approval',
+      plannerProgress: { kind: 'clarifying' },
+    });
+    const command = { type: 'plan.branch_remove', planId: before.id, planNodeId: id, by: 'human' } as const;
+    const confirmed = { ...command, expectedSeq: before.lastSeq };
+    const remove = (
+      state: PlanState,
+      cmd: Extract<PlanInput, { source: 'command' }>['command'] = confirmed,
+    ) => planDecider.decide(state, { source: 'command', command: cmd }, makeCtx());
+    expect(remove(before, command).ok).toBe(false);
+    expect(remove(before, { ...confirmed, by: 'assistant' })).toMatchObject({
+      ok: false,
+      error: { code: 'FORBIDDEN' },
+    });
+    expect(remove(before, { ...confirmed, expectedSeq: before.lastSeq - 1 })).toMatchObject({
+      ok: false,
+      error: { code: 'STALE_VIEW' },
+    });
+    const other = c.pick('未选中分支');
+    for (const link of [
+      { relayOwner: id },
+      { plannerDraftOrigin: { anchorNodeId: id, requestSeq: 1 } },
+      { sourceRefs: { nodeIds: [id], materialIds: [] } },
+    ]) {
+      expect(
+        remove({ ...before, nodes: before.nodes.map((n) => (n.id === other.id ? { ...n, ...link } : n)) }),
+      ).toMatchObject({ ok: false, error: { message: expect.stringContaining('关联节点') } });
+    }
+    expect(
+      remove({ ...before, edges: [...before.edges, { ...before.edges[0]!, from: id, to: other.id }] }).ok,
+    ).toBe(false);
+    const stopped = step(
+      { ...before, assistantRequests: { [run]: request } },
+      { source: 'command', command: confirmed },
+      makeCtx(),
+    );
+    expect(stopped.effects).toContainEqual(
+      expect.objectContaining({
+        kind: 'abort_assistant_planner',
+        anchorNodeId: id,
+        requestSeq: request.requestSeq,
+      }),
+    );
+    expect(stopped.state.assistantRequests?.[run]).toBeUndefined();
+    const deleted = c.send({ source: 'command', command: confirmed });
+    expect(deleted.state.nodes).toEqual(before.nodes.filter((n) => n.id !== id));
+    expect(deleted.state.edges).toEqual(before.edges.filter((e) => e.to !== id));
+    expect(deleted.state.plannerProgressByAnchor?.[id]).toBeUndefined();
+    expect(deleted.state.relayRounds).toEqual(before.relayRounds);
+    expect(deleted.effects).toEqual([{ kind: 'release_plan_locks', planId: before.id, planNodeId: id }]);
+    expect(
+      c.send({
+        source: 'signal',
+        signal: {
+          type: 'planner.proposed',
+          anchorNodeId: id,
+          requestSeq: request.requestSeq,
+          proposal: { summary: '迟到', steps: [{ kind: 'propose_branch', title: '迟到', goal: '迟到' }] },
+        },
+      }).events,
+    ).toEqual([]);
+  });
+  it('[PLAN-R06] refuses to orphan dependent work or delete a running relay', () => {
     const c = chain();
     const planId = c.get().id;
     const remove = (planNodeId: PlanNodeId) =>

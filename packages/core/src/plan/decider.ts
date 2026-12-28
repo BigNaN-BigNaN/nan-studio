@@ -2857,10 +2857,22 @@ export const planDecider: Decider<
           const target = state.nodes.find((n) => n.id === cmd.planNodeId);
           if (cmd.expectedSeq !== undefined && cmd.expectedSeq !== state.lastSeq)
             return err(makeError('STALE_VIEW', '规划已变化，请重新确认要删除的任务'));
+          if (target?.relay && cmd.by === 'assistant')
+            return err(makeError('FORBIDDEN', '删除接力需要人工确认'));
+          // An old pending-relay removal must never stop a relay that has since fired.
+          const stopRelay =
+            target?.kind === 'planner' &&
+            !!target.relay &&
+            target.status === 'awaiting_approval' &&
+            (target.plannerProgress?.kind === 'clarifying' || !!target.pendingClarificationId) &&
+            !target.pendingProposal &&
+            cmd.by === 'human' &&
+            cmd.expectedSeq !== undefined &&
+            !cmd.archiveOnly;
           const unfinishedPlanner =
             target?.kind === 'planner' &&
             !target.draft &&
-            !target.relay &&
+            (!target.relay || stopRelay) &&
             !target.subPlan &&
             ['pending', 'running', 'awaiting_approval', 'failed', 'cancelled'].includes(target.status);
           if (cmd.expectedSeq !== undefined && !unfinishedPlanner)
@@ -2868,7 +2880,11 @@ export const planDecider: Decider<
           if (unfinishedPlanner && !cmd.archiveOnly) {
             if (cmd.by === 'assistant') return err(makeError('FORBIDDEN', '删除规划任务需要人工确认'));
             if (
-              state.edges.some((e) => e.from === target.id) ||
+              state.edges.some(
+                (e) =>
+                  e.from === target.id ||
+                  (stopRelay && e.to === target.id && e.from !== target.relay?.source),
+              ) ||
               state.nodes.some(
                 (n) =>
                   n.relay?.source === target.id ||
@@ -2881,7 +2897,12 @@ export const planDecider: Decider<
               )
             )
               return err(
-                makeError('INVALID_STATE_TRANSITION', '该规划任务仍有关联节点，请先处理下游任务和引用'),
+                makeError(
+                  'INVALID_STATE_TRANSITION',
+                  stopRelay
+                    ? '接力仍有关联节点，请先处理派生任务、下游依赖和引用，再删除接力'
+                    : '该规划任务仍有关联节点，请先处理下游任务和引用',
+                ),
               );
             const request = state.assistantRequests?.[makeAssistantNodeRunId(state.id, target.id)];
             const events: EventEnvelope<PlanEvent['type'], PlanEvent['payload']>[] = [];
@@ -2910,9 +2931,10 @@ export const planDecider: Decider<
             return ok(events);
           }
           if (target?.relay) {
-            if (cmd.by === 'assistant') return err(makeError('FORBIDDEN', '删除接力需要人工确认'));
             if (target.status !== 'pending' || target.dispatchKey)
-              return err(makeError('INVALID_STATE_TRANSITION', '仅可删除尚未触发的接力'));
+              return err(
+                makeError('INVALID_STATE_TRANSITION', '仅可删除尚未触发或正在等待补充信息的接力，请重新确认'),
+              );
             const sourceId = target.relay.source;
             if (!state.nodes.some((n) => n.id === sourceId)) {
               if (!isUnusedRelay(state, target))

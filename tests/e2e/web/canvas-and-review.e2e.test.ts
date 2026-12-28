@@ -1789,10 +1789,7 @@ it('[PLAN-B19] retries full-body loading and derives from the latest server revi
   }
 });
 
-it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时读取最近完整回复', async () => {
-  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
-  sandboxes.push(sb);
-  const longReply = `${'方案讨论。'.repeat(460)}最后的验收条件`;
+function codexReplyFixture(sb: TestSandbox, reply: string) {
   const fixture = sb.createPlainDir('planning-reply', {
     'node_modules/stream.mjs': `
       if (process.argv.includes('--version')) {
@@ -1801,7 +1798,7 @@ it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时�
         const emit = event => console.log(JSON.stringify(event));
         emit({ type: 'thread.started', thread_id: 'planning-reply' });
         emit({ type: 'turn.started' });
-        emit({ type: 'item.completed', item: {id:'answer', type:'agent_message', text:${JSON.stringify(longReply)} } });
+        emit({ type: 'item.completed', item: {id:'answer', type:'agent_message', text:${JSON.stringify(reply)} } });
         emit({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 80 } });
       }
     `,
@@ -1810,6 +1807,14 @@ it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时�
   });
   const engineBin = join(fixture, process.platform === 'win32' ? 'codex.cmd' : 'codex');
   if (process.platform !== 'win32') chmodSync(engineBin, 0o755);
+  return engineBin;
+}
+
+it('[PLAN-C11] 单聊三个下游入口只带顺序，选择引用后执行时读取最近完整回复', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const longReply = `${'方案讨论。'.repeat(460)}最后的验收条件`;
+  const engineBin = codexReplyFixture(sb, longReply);
   const srv = sb.spawnServer({ env: { NAN_CODEX_BIN: engineBin } });
   const info = await waitForServer(sb.home);
   const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
@@ -4798,6 +4803,128 @@ it('[PLAN-B25] [PLAN-B30] 低倍率异常分组名称命中与放大定位及成
     await page.close();
   }
 }, 40000);
+
+it('[PLAN-R06] 等待补充信息的接力可取消删除、重试并在确认后单独移除', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  const prompt = '请确认本轮交付范围';
+  const options = [
+    { label: '全部', value: 'all' },
+    { label: '部分', value: 'some' },
+  ];
+  const reply = JSON.stringify({ summary: prompt, steps: [{ kind: 'request_human', prompt, options }] });
+  sb.spawnServer({ env: { NAN_CODEX_BIN: codexReplyFixture(sb, ['```json', reply, '```'].join('\n')) } });
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const planId = asPlanId('relay-clarification');
+  const read = async () => {
+    const plan = await client.getPlan(planId);
+    if (!plan.ok) throw Error(plan.error.message);
+    return plan.value;
+  };
+  const page = await (await getBrowser()).newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  try {
+    const workspaceId = asWorkspaceId('relay-test');
+    const rootPath = await sb.createGitRepo(workspaceId);
+    const config = await client.getConfigSnapshot();
+    if (!config.ok) throw Error(config.error.message);
+    const settings = await client.putConfig(
+      'settings',
+      'settings',
+      JSON.stringify({ ...config.value.settings, assistant: { engine: 'codex' } }),
+      config.value.settingsEtag,
+    );
+    expect(settings.ok).toBe(true);
+    const saved = await client.putConfig(
+      'workspaces',
+      'workspaces',
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [{ id: workspaceId, title: '接力验证', rootPath, isolation: 'serial' }],
+      }),
+      config.value.workspacesEtag,
+    );
+    expect(saved.ok).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          scope: { kind: 'workspace', workspaceId },
+          title: '等待补充',
+          goal: '接力',
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          planId,
+          kind: 'work',
+          title: '检查交付',
+          goal: '检查交付',
+          draft: false,
+          includeGate: false,
+          relay: { prompt: '检查后续需求' },
+        })
+      ).ok,
+    ).toBe(true);
+    await expect
+      .poll(
+        async () => {
+          const node = (await read()).nodes.find((n) => n.relay);
+          return node?.status === 'failed' ? node.deliverySummary : node?.status;
+        },
+        { timeout: 12000 },
+      )
+      .toBe('awaiting_approval');
+    const relay = (await read()).nodes.find((n) => n.relay)!;
+    const entry = new URL(await mintRedeemUrl(info));
+    entry.searchParams.set('next', '/?view=work&plan=' + planId);
+    await page.goto(entry.href, { waitUntil: 'networkidle' });
+    const card = page.getByTestId('plan-node-' + relay.id);
+    const dialog = page.getByRole('dialog', { name: '确认删除接力？' });
+    await card.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '删除接力' }).click();
+    await dialog.getByText(/请确认本轮交付范围/).waitFor();
+    await dialog.getByText('取消').click();
+    expect((await read()).nodes).toContainEqual(relay);
+    await card.click();
+    await page.keyboard.press('Backspace');
+    await dialog.waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await card.dblclick();
+    await page.getByTestId('planner-details').getByRole('button', { name: '删除接力' }).click();
+    const confirm = dialog.getByRole('button', { name: '停止并删除' });
+    await page.route(
+      '**/api/commands',
+      (route) =>
+        route.fulfill({
+          status: 409,
+          json: { code: 'INVALID_STATE_TRANSITION', message: '请先处理引用' },
+        }),
+      { times: 1 },
+    );
+    await confirm.click();
+    await dialog.getByText('请先处理引用').waitFor();
+    await confirm.click();
+    await card.waitFor({ state: 'detached' });
+    await page.getByTestId('planner-details').waitFor({ state: 'hidden' });
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('plan-node-' + relay.relay!.source).waitFor();
+    expect(await card.count()).toBe(0);
+    expect((await read()).nodes).toMatchObject([{ id: relay.relay!.source, status: 'completed' }]);
+  } finally {
+    await page.close();
+    client.dispose();
+  }
+});
 
 it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canvas configures one pending planner and restores the original edge', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });

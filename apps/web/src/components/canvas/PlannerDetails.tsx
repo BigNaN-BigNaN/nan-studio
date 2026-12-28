@@ -33,7 +33,7 @@ export function PlannerDetails({
   childrenNodes: readonly CanvasNode[];
   assets: readonly ResolvedAssetItem[];
   onSave: (settings: RelaySettings) => Promise<void>;
-  onDeleteRelay: () => void;
+  onDeleteRelay?: (() => void) | undefined;
   onDeletePlanner?: (() => void) | undefined;
   onChat: () => void;
   onRetry: (prompt: string) => Promise<void>;
@@ -151,7 +151,7 @@ export function PlannerDetails({
           )}
         </>
       )}
-      {pending && node.relay && (
+      {onDeleteRelay && (
         <button type="button" disabled={busy} onClick={onDeleteRelay}>
           删除接力
         </button>

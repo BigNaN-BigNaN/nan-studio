@@ -204,7 +204,7 @@ export type PlanCommand =
       readonly type: 'plan.branch_remove';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
-      /** Stop and remove a single unfinished planner only at the confirmed revision. */
+      /** Confirmed revision for a single unfinished planner. Required to stop a relay awaiting clarification. */
       readonly expectedSeq?: number;
       readonly archiveOnly?: boolean;
       readonly detachFromJoins?: boolean;
