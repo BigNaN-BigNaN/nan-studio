@@ -1,17 +1,18 @@
 ---
 schemaVersion: 1
 name: "体验与回归"
-engine: codex
+engine: agy
+model: "gemini-pro-orchestrator-neon"
 modelProfiles:
   {
-    "activeProfileId": "profile-154469409-3623454577-329190690",
+    "activeProfileId": "default",
     "profiles":
       [
         {
             "id": "default",
-            "name": "默认方案",
+            "name": "agy",
             "engine": "agy",
-            "modelConfig": { "model": "gemini-helium-high" }
+            "modelConfig": { "model": "gemini-pro-orchestrator-neon" }
           },
         {
             "id": "profile-154469409-3623454577-329190690",
