@@ -638,12 +638,9 @@ function draw(t){
  bar.value=t;set($('output'),stamp(t)+' / '+stamp(length))
 }
 const btn=document.querySelectorAll('nav button')
-const host=window.frameElement?.hasAttribute('data-preview')?window.frameElement:null
-let waiting=false
 let playing=false,time=0,last=0,timer
 function play(p){
- waiting=false
- if(p&&host&&!host.hasAttribute('data-active'))host.dispatchEvent(new Event('demoplay'))
+ delete window.startDemo
  if(p&&time>=length)draw(time=0)
  playing=p;last=performance.now()
  document.body.classList.toggle('ended',time>=length)
@@ -674,15 +671,11 @@ function frame(now){
  last=now;requestAnimationFrame(frame)
 }
 document.onvisibilitychange=()=>last=performance.now()
-// Only resume an automatic pause. A manual pause and the end frame survive scrolling.
-if(host)window.setInView=visible=>{
- if(!visible&&playing){play(false);waiting=true}
- else if(visible&&waiting)play(true)
-}
 onresize()
 if(matchMedia('(prefers-reduced-motion: reduce)').matches)window.playFrom(length)
-else if(host&&!host.hasAttribute('data-active')){
- draw(0);play(false);waiting=true
+else if(window.frameElement?.hasAttribute('data-preview')){
+ draw(0);play(false)
+ window.startDemo=()=>play(true)
 }else window.playFrom(0)
 requestAnimationFrame(frame)
 

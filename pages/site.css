@@ -60,9 +60,19 @@ small a,.next,.steps button{color:var(--green)}
 small a{text-decoration:underline;text-underline-offset:3px}
 figure{margin:30px 0 34px}
 .demo{scroll-margin-top:80px}
-.demo figcaption{margin-bottom:10px;font-size:clamp(17px,2vw,20px);font-weight:650}
-.demo figcaption a:hover{color:var(--green)}
-.demo figcaption span{margin-left:8px;font-size:.78em;font-weight:400;color:var(--dim)}
+.demo figcaption{margin-bottom:14px}
+.demo h2{margin:0 0 5px;font-size:clamp(19px,2vw,22px);line-height:1.5}
+.demo h2 a{display:inline-block}
+.demo h2 span{color:var(--green);font-size:.8em;font-weight:600}
+.demo h2 span::before{content:"·";margin:0 .55em}
+.demo h2 i{margin-left:7px;font-size:.88em;font-weight:400;font-style:normal;color:var(--dim)}
+.demo h2 a:hover,.demo h2 a:hover i{color:var(--green)}
+.demo p{font-size:15px}
+@media(max-width:600px){
+.demo h2 span{display:block;margin-top:3px}
+.demo h2 span::before{content:none}
+.demo p{font-size:14px}
+}
 iframe{display:block;width:100%;aspect-ratio:16/9;border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 28px #22364a0b;background:#f8fafc}
 .caption{justify-content:space-between;margin:10px 2px;font-size:13px;color:var(--dim)}
 h2{font-size:22px;margin:0 0 10px}
