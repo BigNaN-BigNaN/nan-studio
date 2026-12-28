@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { RemoteStudioClient } from '@nan-studio/client';
-import type { PlanCanvasSidecarState, ServerInfo } from '@nan-studio/protocol';
+import type { LeaseId, PlanCanvasSidecarState, ServerInfo } from '@nan-studio/protocol';
 import {
   asAgentRef,
   asCanvasGroupId,
@@ -2420,6 +2420,18 @@ it('[PLAN-C05] [GIT-M02] [PLAN-B11] [GIT-M03] UX-06 右键拉出分支后卡面�
   }
 }, 30000);
 
+// Git worktree creation on a loaded Windows runner can exceed Vitest's 1s poll default.
+const worktreePoll = { timeout: 10_000, interval: 100 };
+
+async function expectMounted(client: RemoteStudioClient, leaseId: LeaseId) {
+  await expect
+    .poll(async () => {
+      const lease = await client.getLease(leaseId);
+      return lease.ok && lease.value.status;
+    }, worktreePoll)
+    .toBe('mounted');
+}
+
 it('[PLAN-B10] [PLAN-B11] [PLAN-P12] UX-04 并列拉出草稿失败增高后，两个失败原因与四个恢复按钮均可见可点', async () => {
   const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
   sandboxes.push(sb);
@@ -2486,12 +2498,7 @@ it('[PLAN-B10] [PLAN-B11] [PLAN-P12] UX-04 并列拉出草稿失败增高后，�
       branchName: parent,
       targetBranch: 'main',
     });
-    await expect
-      .poll(async () => {
-        const lease = await client.getLease(leaseId);
-        return lease.ok && lease.value.status;
-      })
-      .toBe('mounted');
+    await expectMounted(client, leaseId);
     const lease = await client.getLease(leaseId);
     if (!lease.ok || !lease.value.mount) throw Error('未挂载父工作树');
     await dispatch({ ...add, title: '有效来源', branchName: 'qa/child', baseBranch: parent });
@@ -2590,12 +2597,7 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
       branchName: parent,
       targetBranch: 'main',
     });
-    await expect
-      .poll(async () => {
-        const lease = await client.getLease(leaseId);
-        return lease.ok && lease.value.status;
-      })
-      .toBe('mounted');
+    await expectMounted(client, leaseId);
     const add = { type: 'plan.branch_add', planId, draft: false } as const;
     await dispatch({
       ...add,
@@ -2609,7 +2611,7 @@ it('[GIT-L06] [PLAN-P05] [PLAN-C05] UX-01 合回冲突卡、等待计数和方�
       if (!plan.ok) throw new Error(plan.error.message);
       return plan.value.nodes.find((n) => n.kind === kind);
     };
-    await expect.poll(async () => (await getNode('branch_fork'))?.status).toBe('completed');
+    await expect.poll(async () => (await getNode('branch_fork'))?.status, worktreePoll).toBe('completed');
     const fork = await getNode('branch_fork');
     if (fork?.kind !== 'branch_fork' || !fork.leaseId) throw Error('缺少子分支');
     for (const id of [leaseId, fork.leaseId]) {
