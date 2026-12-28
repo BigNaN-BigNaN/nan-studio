@@ -52,9 +52,11 @@ function indexNode(node: PlanNode, work: WorkState | undefined): CanvasNodeIndex
     id: node.id,
     title: node.title,
     ...(node.relay ? { relay: node.relay } : {}),
-    ...(node.kind === 'planner' && (node.relay || node.subPlan) && node.deliverySummary
-      ? { deliverySummary: node.deliverySummary.slice(-500) }
-      : {}),
+    ...(node.kind === 'work' && node.status === 'failed' && node.deliverySummary
+      ? { deliverySummary: node.deliverySummary.slice(0, 500) }
+      : node.kind === 'planner' && (node.relay || node.subPlan) && node.deliverySummary
+        ? { deliverySummary: node.deliverySummary.slice(-500) }
+        : {}),
     ...(node.relayOwner ? { relayOwner: node.relayOwner } : {}),
     ...(node.initialImages?.length ? { initialImages: node.initialImages } : {}),
     ...(node.kind === 'wait' && node.waitArm.attachments?.length

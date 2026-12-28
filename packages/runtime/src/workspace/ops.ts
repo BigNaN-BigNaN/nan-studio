@@ -44,6 +44,33 @@ function isNoiseCommitSubject(subject: string): boolean {
   return NOISE_COMMIT_PATTERNS.some((re) => re.test(subject));
 }
 
+async function classifyMergeFailure(repo: string, failure: Awaited<ReturnType<typeof git.merge>>) {
+  // The index also records binary and modify/delete conflicts, which have no text markers.
+  const scan = await git.conflicts({ repo });
+  const files = scan.data?.unmerged ?? [];
+  if (files.length) {
+    return {
+      ok: false as const,
+      kind: 'conflict' as const,
+      conflictFiles: files,
+      error: makeError('LANDING_CONFLICT', failure.message ?? '工作树中存在未合并文件'),
+    };
+  }
+  const dirty = scan.ok && failure.status === 'dirty';
+  return {
+    ok: false as const,
+    kind: 'blocked' as const,
+    error: makeError(
+      'GIT_FAILED',
+      dirty
+        ? '源分支有未提交的改动会被覆盖，请先在该工作树中提交或妥善保存改动，再拉取更新。\n' +
+            (failure.message ?? '')
+        : '工作树合并受阻。' + (failure.message ?? scan.message ?? '请检查分支状态'),
+      { dirty },
+    ),
+  };
+}
+
 function truncateList(
   lines: readonly string[],
   limit: number,
@@ -679,17 +706,11 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
     for (const r of mount.repos) {
       const target =
         opts.targetBranch ?? r.targetBranch ?? r.baseBranch ?? ws.worktree?.defaultBaseBranch ?? 'main';
-      const mergeRes = await this.mutex.run(r.worktreePath, () =>
-        git.merge({ repo: r.worktreePath, branch: target }),
-      );
-      if (!mergeRes.ok) {
-        const conf = await git.conflicts({ repo: r.worktreePath });
-        return {
-          ok: false as const,
-          conflictFiles: conf.data?.unresolved ?? [],
-          error: makeError('LANDING_CONFLICT', mergeRes.message ?? 'Sync conflict'),
-        };
-      }
+      const failure = await this.mutex.run(r.worktreePath, async () => {
+        const result = await git.merge({ repo: r.worktreePath, branch: target });
+        return result.ok ? undefined : classifyMergeFailure(r.worktreePath, result);
+      });
+      if (failure) return failure;
       const mainRepo = r.relPath === '.' ? ws.rootPath : join(ws.rootPath, r.relPath);
       const metrics = await this.computeRepoMetrics(mainRepo, r.worktreePath, r.branch, target);
       nextRepos.push({
@@ -865,10 +886,17 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
         const res = await this.mutex.run(r.worktreePath, async () => {
           // 1. Snapshot worktree if dirty
           const snapshotTitle = opts.commitContext?.title?.trim() || ws.title;
-          await git.snapshotCommit({
+          const snapshot = await git.snapshotCommit({
             repo: r.worktreePath,
             message: `wip(${r.branch}): ${snapshotTitle}`.slice(0, 120),
           });
+          if (!snapshot.ok) {
+            return {
+              ok: false as const,
+              kind: 'blocked' as const,
+              error: makeError('GIT_FAILED', '未能保存源分支改动，已停止合入。' + (snapshot.message ?? '')),
+            };
+          }
 
           if (landingMode === 'keep_branch') {
             return { ok: true as const };
@@ -880,18 +908,7 @@ export class DefaultWorkspaceOps implements WorkspaceOps {
 
           // 5. Merge target branch into worktree to detect conflicts safely inside worktree
           const wtMerge = await git.merge({ repo: r.worktreePath, branch: targetBranch });
-          if (!wtMerge.ok) {
-            const conf = await git.conflicts({ repo: r.worktreePath });
-            return {
-              ok: false as const,
-              kind: 'conflict' as const,
-              conflictFiles: conf.data?.unresolved ?? [],
-              error: makeError(
-                'LANDING_CONFLICT',
-                wtMerge.message ?? 'Merge conflict while merging target branch',
-              ),
-            };
-          }
+          if (!wtMerge.ok) return classifyMergeFailure(r.worktreePath, wtMerge);
 
           // 6. verifyCommand
           if (ws.landing?.verifyCommand) {

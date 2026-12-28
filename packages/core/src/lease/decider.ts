@@ -19,6 +19,7 @@ import {
   makeError,
   makeStreamId,
   ok,
+  syncBlockedError,
 } from '@nan-studio/protocol';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
 
@@ -386,13 +387,23 @@ export const leaseDecider: Decider<
             ),
           ]);
         }
+        if (!sig.conflictFiles?.length) {
+          return ok([
+            makeEnv(
+              state.id,
+              state.lastSeq + 1,
+              { type: 'landing.blocked', payload: { error: syncBlockedError(sig.error) } },
+              ctx,
+            ),
+          ]);
+        }
         return ok([
           makeEnv(
             state.id,
             state.lastSeq + 1,
             {
               type: 'lease.sync_conflict',
-              payload: { conflictFiles: sig.conflictFiles ?? [], error: sig.error },
+              payload: { conflictFiles: sig.conflictFiles, error: sig.error },
             },
             ctx,
           ),

@@ -506,7 +506,7 @@ describe('M1 external 4 engines & native driver integration', () => {
     expect(codexRo.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
   });
 
-  it('resolves worktree .git pointer files and grants external CLIs read/dir access to commonDir', () => {
+  it('[CHAT-T06] keeps fresh and resumed Codex worktree turns read-only without unsupported overrides', () => {
     const tmp = makeTmpDir();
     const mainGitDir = join(tmp, 'main-repo', '.git');
     const wtGitDir = join(mainGitDir, 'worktrees', 'lease_1');
@@ -538,10 +538,27 @@ describe('M1 external 4 engines & native driver integration', () => {
     expect(cbInv.args).toContain('--add-dir');
     expect(cbInv.args).toContain(mainGitDir);
 
-    const codexInv = codexAdapter.buildInvocation(req, 'check git status', [], '/runtime');
-    expect(codexInv.args).toContain('--add-dir');
-    expect(codexInv.args).toContain(mainGitDir);
-    expect(codexInv.args).toContain('sandbox_permissions=["disk-full-read-access"]');
+    for (const session of [{ mode: 'new' }, { mode: 'resume', sessionId: 'saved' }] as const) {
+      const { args } = codexAdapter.buildInvocation({ ...req, session }, req.prompt, [], '/runtime');
+      expect(args).toEqual([
+        'exec',
+        '-s',
+        'read-only',
+        ...(session.mode === 'resume' ? ['resume'] : []),
+        '--json',
+        '--skip-git-repo-check',
+        ...(session.mode === 'resume' ? ['saved'] : []),
+        '-',
+      ]);
+    }
+    const auto = codexAdapter.buildInvocation(
+      { ...req, permission: { mode: 'auto' } },
+      req.prompt,
+      [],
+      '/runtime',
+    );
+    expect(auto.args).toContain('--add-dir');
+    expect(auto.args).toContain(mainGitDir);
   });
 
   it('fails instead of silently completing when CLI exits 0 with empty text after headless permission auto-deny', async () => {

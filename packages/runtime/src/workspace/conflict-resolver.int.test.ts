@@ -23,6 +23,65 @@ afterEach(() => {
 });
 
 describe('DefaultWorkspaceOps landing (integration)', () => {
+  it('[GIT-S05] preserves local edits on refused sync and detects an actual binary conflict by index', async () => {
+    const home = makeHome();
+    const repo = join(home, 'repo');
+    mkdirSync(repo);
+    const workspaceId = asWorkspaceId('ws_sync');
+    const leaseId = asLeaseId('lease_sync');
+    const run = async (cwd: string, command: string) => {
+      const result = await proc.shellExec({ cwd, command });
+      expect(result.data?.exitCode, result.data?.stderr).toBe(0);
+    };
+    writeFileSync(join(repo, 'data.bin'), '\0base');
+    await run(
+      repo,
+      'git init -b main && git config user.name Test && git config user.email test@example.com && git add -A && git commit -m init',
+    );
+    writeFileSync(
+      join(home, 'config', 'workspaces.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaces: [
+          {
+            id: workspaceId,
+            title: 'Sync',
+            rootPath: repo,
+            isolation: 'worktree',
+            worktree: { baseDir: join(home, 'worktrees'), carry: 'none' },
+          },
+        ],
+      }),
+    );
+    const snap = loadConfigSnapshot({ homeDir: home, channel: 'test', generation: 1, nowMs: 1000 });
+    const ops = new DefaultWorkspaceOps(() => snap);
+    const mounted = await ops.mount({
+      leaseId,
+      workspaceId,
+      strategy: 'worktree',
+      branchName: 'feat/sync',
+      targetBranch: 'main',
+      owner: { kind: 'run', runId: 'r1' as never },
+    });
+    if (!mounted.ok) throw Error(mounted.error.message);
+    const cwd = mounted.value.effectiveCwd;
+    writeFileSync(join(cwd, 'data.bin'), '\0local');
+    writeFileSync(join(repo, 'data.bin'), '\0target');
+    await run(repo, 'git add -A && git commit -m target');
+    const blocked = await ops.sync({ workspaceId, leaseId });
+    expect(blocked).toMatchObject({ ok: false, error: { code: 'GIT_FAILED', details: { dirty: true } } });
+    expect(blocked).not.toHaveProperty('conflictFiles');
+    expect(readFileSync(join(cwd, 'data.bin'), 'utf8')).toBe('\0local');
+    await run(cwd, 'git add -A && git commit -m local');
+    const conflict = await ops.sync({ workspaceId, leaseId });
+    expect(conflict).toMatchObject({
+      ok: false,
+      error: { code: 'LANDING_CONFLICT' },
+      conflictFiles: ['data.bin'],
+    });
+    expect(readFileSync(join(repo, 'data.bin'), 'utf8')).toBe('\0target');
+  }, 30000);
+
   it.each([false, true])(
     '[GIT-L04] [GIT-Q01] [GIT-L05] protects checkout and source when target advances (%s) or changes conflict',
     async (moveTarget) => {

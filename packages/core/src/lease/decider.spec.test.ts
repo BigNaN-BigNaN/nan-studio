@@ -5,6 +5,7 @@ import {
   asRunId,
   asWorkId,
   asWorkspaceId,
+  isDirtySyncBlock,
   makeError,
   makeStreamId,
 } from '@nan-studio/protocol';
@@ -519,6 +520,89 @@ describe('leaseDecider (T0)', () => {
       >['payload'];
       expect(payload.commitMessage).toBeUndefined();
     }
+  });
+
+  it('[GIT-S01] [GIT-S05] separates sync blocks from conflicts, including legacy dirty checkout events', () => {
+    const ctx = makeCtx();
+    const mount = {
+      effectiveCwd: '/wt/source',
+      repos: [{ relPath: '.', worktreePath: '/wt/source', branch: 'feature', baseCommit: 'abc' }],
+    };
+    const mounted: LeaseState = {
+      ...leaseDecider.initial,
+      id: asLeaseId('sync'),
+      status: 'mounted',
+      mount,
+      lastSeq: 3,
+    };
+    const sync = (s: LeaseState) =>
+      step(s, { source: 'command', command: { type: 'lease.sync', leaseId: s.id, seenSeq: s.lastSeq } }, ctx);
+    const syncing = sync(mounted);
+    expect(syncing.status).toBe('syncing');
+    for (const type of ['lease.sync', 'lease.release', 'lease.land'] as const) {
+      expect(
+        leaseDecider.decide(
+          syncing,
+          { source: 'command', command: { type, leaseId: mounted.id, seenSeq: syncing.lastSeq } },
+          ctx,
+        ).ok,
+      ).toBe(false);
+    }
+    const blocked = step(
+      syncing,
+      {
+        source: 'signal',
+        signal: {
+          type: 'ws_op.synced',
+          ok: false,
+          error: makeError('GIT_FAILED', '保留改动', { dirty: true }),
+        },
+      },
+      ctx,
+    );
+    expect(blocked.status).toBe('blocked');
+    expect(isDirtySyncBlock(blocked.landing?.blockedError)).toBe(true);
+    expect(blocked.landing?.conflictFiles).toBeUndefined();
+    const legacy = leaseDecider.evolve(syncing, {
+      type: 'lease.sync_conflict',
+      streamId: makeStreamId('lease', mounted.id),
+      eventId: ctx.newId('event'),
+      occurredAtMs: ctx.nowMs,
+      seq: 5,
+      payload: {
+        error: makeError('LANDING_CONFLICT', 'Your local changes would be overwritten by merge:'),
+        conflictFiles: [],
+      },
+    });
+    expect(legacy.status).toBe('blocked');
+    expect(isDirtySyncBlock(legacy.error)).toBe(true);
+    expect(
+      step(sync(legacy), { source: 'signal', signal: { type: 'ws_op.synced', ok: true, mount } }, ctx).status,
+    ).toBe('mounted');
+    const failed = step(
+      syncing,
+      {
+        source: 'signal',
+        signal: { type: 'ws_op.synced', ok: false, error: makeError('GIT_FAILED', 'unknown target') },
+      },
+      ctx,
+    );
+    expect(failed.status).toBe('blocked');
+    expect(isDirtySyncBlock(failed.error)).toBe(false);
+    const conflict = step(
+      sync(blocked),
+      {
+        source: 'signal',
+        signal: {
+          type: 'ws_op.synced',
+          ok: false,
+          error: makeError('LANDING_CONFLICT', 'unmerged'),
+          conflictFiles: ['a.bin'],
+        },
+      },
+      ctx,
+    );
+    expect(conflict).toMatchObject({ status: 'conflict', landing: { conflictFiles: ['a.bin'] } });
   });
 
   it('allows lease.sync and lease.abort_landing to recover a blocked lease', () => {

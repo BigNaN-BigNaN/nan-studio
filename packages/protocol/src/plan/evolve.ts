@@ -1096,6 +1096,7 @@ export function evolvePlan(
             if (base.kind === 'work') {
               return {
                 ...base,
+                ...(p.failedLeaseId ? { failedLeaseId: p.failedLeaseId } : {}),
                 ...(p.workId !== undefined ? { workId: p.workId } : {}),
                 ...(p.workStatus !== undefined ? { workStatus: p.workStatus } : {}),
                 ...(p.workTimingActive !== undefined ? { workTimingActive: p.workTimingActive } : {}),

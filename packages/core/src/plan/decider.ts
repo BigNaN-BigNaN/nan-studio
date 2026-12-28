@@ -239,7 +239,13 @@ export type PlanSignal =
       readonly lockQueuePosition?: number | null;
       readonly lockHolderSummary?: string | null;
     }
-  | { readonly type: 'node.execution_failed'; readonly planNodeId: PlanNodeId; readonly message: string }
+  | {
+      readonly type: 'node.execution_failed';
+      readonly planNodeId: PlanNodeId;
+      readonly message: string;
+      readonly failedLeaseId?: LeaseId;
+      readonly conflictFiles?: readonly string[];
+    }
   | { readonly type: 'host.recovered' };
 
 function repairSites(state: PlanState, sources: readonly PlanNodeId[]) {
@@ -3509,7 +3515,13 @@ export const planDecider: Decider<
             state.lastSeq + 1,
             {
               type: 'plan.node_synced',
-              payload: { planNodeId: n.id, nodeStatus: 'failed', deliverySummary: sig.message },
+              payload: {
+                planNodeId: n.id,
+                nodeStatus: 'failed',
+                deliverySummary: sig.message,
+                ...(sig.failedLeaseId ? { failedLeaseId: sig.failedLeaseId } : {}),
+                ...(sig.conflictFiles ? { mergeConflictFiles: sig.conflictFiles } : {}),
+              },
             },
             ctx,
           ),

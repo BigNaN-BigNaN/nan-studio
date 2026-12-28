@@ -317,6 +317,27 @@ describe('[PLAN-B27] projected canvas', () => {
       expect(result.edges.find((e) => e.from.kind === 'group')?.count).toBe(memberIds.length);
     }
   });
+  it('[PLAN-P12] exposes a bounded reason on a failed work card before any work was created', () => {
+    const failure = '上游分支有未完成的合并。' + '详细原因'.repeat(200);
+    const state = {
+      ...plan,
+      nodes: nodes.map((n) =>
+        n.id === id(52)
+          ? {
+              id: n.id,
+              kind: 'work' as const,
+              title: n.title,
+              folded: false,
+              draft: false,
+              status: 'failed' as const,
+              deliverySummary: failure,
+            }
+          : n,
+      ),
+    };
+    expect(project(state).cards.find((n) => n.id === id(52))?.deliverySummary).toBe(failure.slice(0, 500));
+  });
+
   it('[PLAN-B24] separates card, body, steps and history and rejects hidden or stale targets', () => {
     const version = summary().version;
     const target = { nodeId: id(1), detailVersion: '6' };

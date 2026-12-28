@@ -931,38 +931,20 @@ export const codexAdapter: ExternalCliAdapter = {
     // the field on the wire. Resume reuses the session tier, so the engine freezes it at creation.
     if (config?.fast)
       args.push('-c', `service_tier=${JSON.stringify(config.fast === 'on' ? 'priority' : 'default')}`);
-    const wtGit = resolveWorktreeGitDirs(req.cwd);
-    if (req.session.mode === 'resume') {
-      args.push('resume', '--json', '--skip-git-repo-check');
-      if (req.permission.mode === 'auto') {
-        args.push('--dangerously-bypass-approvals-and-sandbox');
-      } else if (wtGit) {
-        args.push('-c', 'sandbox_permissions=["disk-full-read-access"]');
-      }
-      if (req.model && req.model !== 'default') args.push('-m', req.model);
-      for (const img of imagePaths) {
-        args.push('-i', img);
-      }
-      args.push(req.session.sessionId, '-');
-    } else {
-      args.push('--json', '--skip-git-repo-check');
-      if (req.permission.mode === 'auto') {
-        args.push('--dangerously-bypass-approvals-and-sandbox');
-      } else {
-        args.push('-s', 'read-only');
-        if (wtGit) {
-          args.push('-c', 'sandbox_permissions=["disk-full-read-access"]');
-        }
-      }
-      if (wtGit) {
-        args.push('--add-dir', wtGit.commonDir);
-      }
-      if (req.model && req.model !== 'default') args.push('-m', req.model);
-      for (const img of imagePaths) {
-        args.push('-i', img);
-      }
-      args.push('-');
+    // --sandbox belongs to exec, before the resume subcommand. A read-only
+    // turn needs no additional writable roots, even in a linked worktree.
+    if (req.permission.mode !== 'auto') args.push('-s', 'read-only');
+    if (req.session.mode === 'resume') args.push('resume');
+    args.push('--json', '--skip-git-repo-check');
+    if (req.permission.mode === 'auto') {
+      args.push('--dangerously-bypass-approvals-and-sandbox');
+      const wtGit = req.session.mode === 'new' && resolveWorktreeGitDirs(req.cwd);
+      if (wtGit) args.push('--add-dir', wtGit.commonDir);
     }
+    if (req.model && req.model !== 'default') args.push('-m', req.model);
+    for (const img of imagePaths) args.push('-i', img);
+    if (req.session.mode === 'resume') args.push(req.session.sessionId);
+    args.push('-');
     return { args, stdin: prompt };
   },
 };

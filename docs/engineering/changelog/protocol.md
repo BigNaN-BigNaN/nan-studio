@@ -5,6 +5,11 @@
 
 ---
 
+## 2026-12-28 · 1.3.12 公开预览版
+
+- 沿用协议 1.2。同步未产生未合并文件时复用阻塞事件，错误详情标明同步来源。旧记录仅在冲突清单为空且明确提示改动会被覆盖时按同步受阻回放。不改写历史事件或数据库。
+- 工作创建失败时沿用节点失败记录中的来源分支和冲突清单，不再关联尚未创建的工作。兼容验证见 `packages/core/src/lease/decider.spec.test.ts` 和 `packages/engine/src/plan-branch-scope.spec.test.ts`。
+
 ## 2026-12-27 · protocol 1.2
 
 - 画布卡片详情新增可选的 `baseBranch`，传递拉出分支时记录的来源。合回目标 `targetBranch` 的含义不变。

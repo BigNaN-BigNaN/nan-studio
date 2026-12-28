@@ -139,7 +139,9 @@ import {
   formatWorkspaceBranchName,
   INLINE_MATERIAL_CHARS,
   initialActiveTiming,
+  isDirtySyncBlock,
   isPlanNodeSourceRefsValid,
+  isSyncBlock,
   isWorkspaceResourceLocksEnabled,
   makeAssistantNodeRunId,
   makeError,
@@ -613,12 +615,17 @@ export class AggregateHost {
                   const rec = plan.recoveries?.find(
                     (r) => r.phase.status === 'planning' && r.failures[0]?.nodeId === ev.payload.anchorNodeId,
                   );
+                  const progress =
+                    ev.payload.anchorNodeId && plan.plannerProgressByAnchor?.[ev.payload.anchorNodeId];
                   if (rec)
                     void mailbox.enqueueSignal({
                       type: 'recovery.result',
                       id: rec.id,
                       result: 'failed',
-                      message: '未生成有效修复草稿，请查看助理诊断',
+                      message:
+                        progress && progress.kind === 'failed'
+                          ? progress.message
+                          : '未生成有效修复草稿，请查看助理诊断',
                     });
                 }
                 if (ev.type === 'plan.repair_dismissed') {
@@ -1968,7 +1975,40 @@ export class AggregateHost {
             ? this.findActivePlanLease(parentPlanState.id, resolvedWsId)
             : undefined);
       if (lease && workspaces[lease.workspaceId]) {
-        if ((!repair && lease.status !== 'mounted') || !lease.mount?.effectiveCwd) {
+        // A refused pull left the original checkout untouched. Recheck its identity
+        // before letting a task use it. True conflicts still require a repair draft.
+        if (
+          !repair &&
+          scope.kind === 'single' &&
+          lease.status === 'blocked' &&
+          isDirtySyncBlock(lease.error) &&
+          lease.workspaceId === resolvedWsId &&
+          lease.owner.kind === 'plan' &&
+          lease.owner.planId === parentPlanState.id
+        ) {
+          try {
+            await this.verifyFailureMount(lease);
+          } catch (cause) {
+            return err(makeError('INVALID_STATE_TRANSITION', String(cause)));
+          }
+          if (this.leaseMailboxes.get(lease.id)?.getState().lastSeq !== lease.lastSeq)
+            return err(makeError('STALE_VIEW', '上游分支状态已变化，请刷新后重试'));
+        } else if (!repair && lease.status === 'conflict') {
+          return err(
+            makeError(
+              'INVALID_STATE_TRANSITION',
+              '上游分支有未完成的合并。请点「继续规划」创建修复草稿，在原工作树解决冲突。',
+            ),
+          );
+        } else if (!repair && lease.status !== 'mounted') {
+          return err(
+            makeError(
+              'INVALID_STATE_TRANSITION',
+              lease.error?.message ?? '上游分支工作目录不可用，请先检查分支状态',
+            ),
+          );
+        }
+        if (!lease.mount?.effectiveCwd) {
           return err(makeError('INVALID_STATE_TRANSITION', '上游分支工作目录不可用，请先检查分支状态'));
         }
         workspaces[lease.workspaceId] = { leaseId: lease.id, cwd: lease.mount.effectiveCwd };
@@ -3768,11 +3808,13 @@ export class AggregateHost {
         } else {
           this.planWorkLinks.delete(workId);
           await this.getOrCreatePlanMailbox(eff.planId).enqueueSignal({
-            type: 'work.linked_status',
+            type: 'node.execution_failed',
             planNodeId: eff.planNodeId,
-            workId,
-            workStatus: 'failed',
-            deliverySummary: created.error.message,
+            message: created.error.message,
+            ...(inherited ? { failedLeaseId: inherited.leaseId } : {}),
+            ...(inherited?.lease.landing?.conflictFiles
+              ? { conflictFiles: inherited.lease.landing.conflictFiles }
+              : {}),
           });
         }
         return;
@@ -5669,6 +5711,7 @@ export class AggregateHost {
       }
     }
     if (leaseAfter.owner.kind !== 'work' || !leaseAfter.targetBranchLocked) return;
+    if (leaseAfter.status === 'blocked' && isSyncBlock(leaseAfter.error)) return;
     const link = this.planWorkLinks.get(leaseAfter.owner.workId);
     if (!link) return;
 

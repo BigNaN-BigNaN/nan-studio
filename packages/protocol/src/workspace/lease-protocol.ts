@@ -170,6 +170,49 @@ export type LeaseEvent =
 
 export type LeaseEventEnvelope = EventEnvelope<LeaseEvent['type'], LeaseEvent['payload']>;
 
+/** Also used when replaying older sync errors that were recorded as empty conflicts. */
+export function syncBlockedError(error: StudioError): StudioError {
+  const legacyDirty =
+    error.code === 'LANDING_CONFLICT' &&
+    /would be overwritten by merge|commit your changes or stash them/i.test(error.message);
+  const details = error.details;
+  const dirty =
+    legacyDirty ||
+    (error.code === 'GIT_FAILED' &&
+      !!details &&
+      typeof details === 'object' &&
+      'dirty' in details &&
+      details['dirty'] === true);
+  return {
+    code: error.code === 'LANDING_CONFLICT' ? 'GIT_FAILED' : error.code,
+    message: legacyDirty
+      ? '同步受阻，请先在源分支工作树中提交或妥善保存改动，再拉取更新。\n' + error.message
+      : error.message,
+    details: {
+      ...(details && typeof details === 'object' && !Array.isArray(details) ? details : {}),
+      operation: 'sync',
+      dirty,
+    },
+  };
+}
+
+export function isSyncBlock(error?: StudioError): boolean {
+  const d = error?.details;
+  return !!d && typeof d === 'object' && 'operation' in d && d['operation'] === 'sync';
+}
+
+export function isDirtySyncBlock(error?: StudioError): boolean {
+  const d = error?.details;
+  return (
+    isSyncBlock(error) &&
+    error?.code === 'GIT_FAILED' &&
+    !!d &&
+    typeof d === 'object' &&
+    'dirty' in d &&
+    d['dirty'] === true
+  );
+}
+
 export const initialLeaseState: LeaseState = {
   id: asLeaseId(''),
   owner: { kind: 'work', workId: asWorkId('') },
@@ -213,7 +256,7 @@ export function evolveLease(
     case 'lease.slot_granted': {
       return {
         ...state,
-        status: 'mounting',
+        status: state.mount ? 'syncing' : 'mounting',
         lastSeq: envelope.seq,
         updatedAtMs: now,
       };
@@ -294,6 +337,14 @@ export function evolveLease(
     }
 
     case 'lease.sync_conflict': {
+      // Legacy entries may have an empty file list even for binary conflicts.
+      // Only reinterpret a recorded pre-merge refusal, never infer safety from [] alone.
+      if (!ev.payload.conflictFiles.length) {
+        const error = syncBlockedError(ev.payload.error);
+        if (isDirtySyncBlock(error)) {
+          return evolveLease(state, { ...envelope, type: 'landing.blocked', payload: { error } });
+        }
+      }
       return {
         ...state,
         status: 'conflict',
@@ -383,12 +434,13 @@ export function evolveLease(
     }
 
     case 'landing.blocked': {
+      const prior = state.status === 'syncing' ? undefined : state.landing;
       return {
         ...state,
         status: 'blocked',
         error: ev.payload.error,
         landing: {
-          ...(state.landing ?? { style: 'merge', releaseAfter: false, completedRepos: [] }),
+          ...(prior ?? { style: 'merge', releaseAfter: false, completedRepos: [] }),
           blockedError: ev.payload.error,
         },
         lastSeq: envelope.seq,

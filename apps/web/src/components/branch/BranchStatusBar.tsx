@@ -1,9 +1,10 @@
-import type {
-  LeaseId,
-  LeaseOwner,
-  LeaseSummary,
-  WorkspaceBranchInfo,
-  WorkspaceConfig,
+import {
+  isSyncBlock,
+  type LeaseId,
+  type LeaseOwner,
+  type LeaseSummary,
+  type WorkspaceBranchInfo,
+  type WorkspaceConfig,
 } from '@nan-studio/protocol';
 import { useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
@@ -235,6 +236,7 @@ export function BranchStatusBar({
   const isMounted = activeLease.status === 'mounted';
   const isConflict = activeLease.status === 'conflict';
   const isBlocked = activeLease.status === 'blocked';
+  const syncBlocked = isSyncBlock(activeLease.blockedError);
   const blockedMessage = activeLease.blockedError?.message;
   const blockedHint =
     activeLease.blockedError?.code === 'LANDING_BLOCKED_DIRTY'
@@ -443,15 +445,17 @@ export function BranchStatusBar({
             )}
           </div>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn-amber-solid"
-              data-testid="branch-blocked-retry-merge-btn"
-              disabled={isBusyState}
-              onClick={() => setMergeOpen(true)}
-            >
-              重试合并到 {targetBranch}
-            </button>
+            {!syncBlocked && (
+              <button
+                type="button"
+                className="btn-amber-solid"
+                data-testid="branch-blocked-retry-merge-btn"
+                disabled={isBusyState}
+                onClick={() => setMergeOpen(true)}
+              >
+                重试合并到 {targetBranch}
+              </button>
+            )}
             <button
               type="button"
               data-testid="branch-blocked-sync-btn"

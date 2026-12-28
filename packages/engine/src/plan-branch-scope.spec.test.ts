@@ -40,7 +40,7 @@ import {
   mountedPlanLeases,
   resolveInheritedBranchLease,
 } from './plan-branch-scope.js';
-import type { EngineDriver, TurnRequest } from './ports/index.js';
+import type { EngineDriver, TurnRequest, WorkspaceOps } from './ports/index.js';
 import {
   FakeClock,
   FakeTimer,
@@ -441,6 +441,11 @@ describe('EngineHost Plan Canvas v2 integration', () => {
     } as unknown as InMemoryCompileEnvReader;
 
     const repairRequests: { prompt: string; repairBrief?: { text: string }; cwd?: string }[] = [];
+    const sync = vi.fn<WorkspaceOps['sync']>(async () => ({
+      ok: true,
+      mount: { effectiveCwd: '/repo', repos: [] },
+    }));
+    const verify = vi.fn<WorkspaceOps['verify']>(async () => ({ intact: true }));
     const engine = createStudioEngine({
       assistantPlanner: {
         async propose(context) {
@@ -560,7 +565,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
             },
           };
         },
-        sync: async () => ({ ok: true as const, mount: { effectiveCwd: '/repo', repos: [] } }),
+        sync,
         land: async (req) => {
           activeLands++;
           if (activeLands > maxConcurrentLands) maxConcurrentLands = activeLands;
@@ -590,7 +595,7 @@ describe('EngineHost Plan Canvas v2 integration', () => {
         },
         abortLanding: async () => {},
         release: async () => {},
-        verify: async () => ({ intact: true }),
+        verify,
       },
     });
 
@@ -603,9 +608,104 @@ describe('EngineHost Plan Canvas v2 integration', () => {
       turnRequests,
       landCalls,
       repairRequests,
+      sync,
+      verify,
       getMaxConcurrentLands: () => maxConcurrentLands,
     };
   }
+
+  it.each(['dirty', 'conflict', 'moved'])(
+    '[GIT-S05] [PLAN-P12] binds work to the verified source after a refused sync (%s)',
+    async (mode) => {
+      const { wsId, engine, sync, verify, landCalls, repairRequests, turnRequests } = setupEngine();
+      const { client, host } = engine;
+      const planId = asPlanId('sync-' + mode);
+      const plan = () => host.getPlan(planId)!;
+      const execute = async (command: Parameters<typeof client.dispatch>[0]) => {
+        const result = await client.dispatch(command);
+        if (!result.ok) throw Error(result.error.message);
+      };
+      await execute({
+        type: 'plan.create',
+        planId,
+        scope: { kind: 'workspace', workspaceId: wsId },
+        title: '同步',
+        goal: '在源工作树上验证',
+      });
+      await execute({
+        type: 'plan.branch_add',
+        planId,
+        kind: 'branch_fork',
+        title: '分支',
+        branchName: 'feat/compact',
+        baseBranch: 'main',
+        draft: false,
+      });
+      await waitUntil(async () => plan().nodes[0]?.status === 'completed');
+      const fork = plan().nodes[0]!;
+      if (fork.kind !== 'branch_fork' || !fork.leaseId) throw Error('未创建分支');
+      const leaseId = fork.leaseId;
+      const source = host.getLease(leaseId)!;
+      sync.mockResolvedValueOnce(
+        mode === 'conflict'
+          ? { ok: false, error: makeError('LANDING_CONFLICT', '冲突'), conflictFiles: ['one.ts'] }
+          : { ok: false, error: makeError('GIT_FAILED', '本地修改会被覆盖', { dirty: true }) },
+      );
+      await execute({ type: 'lease.sync', leaseId, seenSeq: source.lastSeq });
+      await waitUntil(
+        async () => host.getLease(leaseId)?.status === (mode === 'conflict' ? 'conflict' : 'blocked'),
+      );
+      if (mode === 'moved') verify.mockResolvedValue({ intact: false });
+      await execute({
+        type: 'plan.branch_add',
+        planId,
+        parentNodeId: fork.id,
+        kind: 'work',
+        title: '验证',
+        goal: '验证',
+        agentId: asAgentId('developer'),
+        includeGate: false,
+        draft: false,
+      });
+      const task = () => plan().nodes.find((n) => n.title === '验证')!;
+      await waitUntil(async () => task().status === 'failed' || task().status === 'completed');
+      const n = task();
+      if (n.kind !== 'work') throw Error('未创建工作');
+      if (mode === 'dirty') {
+        expect(n.status, n.deliverySummary).toBe('completed');
+        expect(verify).toHaveBeenCalledWith({ workspaceId: wsId, leaseId });
+        const work = await client.getWork(n.workId!);
+        expect(work.ok && work.value.workspaces[wsId]).toMatchObject({
+          leaseId,
+          cwd: source.mount!.effectiveCwd,
+        });
+      } else {
+        expect(n).toMatchObject({ status: 'failed', failedLeaseId: leaseId });
+        expect(n.workId).toBeUndefined();
+        if (mode === 'conflict') {
+          expect(n.mergeConflictFiles).toEqual(['one.ts']);
+          expect(n.deliverySummary).toContain('继续规划');
+          await execute({
+            type: 'plan.set_settings',
+            planId,
+            settings: { recovery: { mode: 'assisted', scope: 'node', maxAttempts: 2 } },
+          });
+          await waitUntil(async () => plan().recoveries?.[0]?.phase.status === 'awaiting_confirmation');
+          expect(repairRequests[0]?.cwd).toBe(source.mount!.effectiveCwd);
+          expect(turnRequests).toHaveLength(0);
+          await execute({
+            type: 'plan.repair_confirm',
+            planId,
+            repairId: plan().repairs![0]!.id,
+            seenSeq: plan().lastSeq,
+          });
+          await waitUntil(async () => plan().recoveries?.[0]?.phase.status === 'succeeded');
+          expect(turnRequests[0]?.cwd).toBe(source.mount!.effectiveCwd);
+        }
+      }
+      expect(landCalls).toHaveLength(0);
+    },
+  );
 
   it('[PLAN-C11] resolves the exact completed transcript and rejects stale or spoofed references', async () => {
     const body = `${'长回复'.repeat(900)}结尾`;
