@@ -23,6 +23,8 @@ import {
   collectMaterialSourceRefs,
   createEmptyCanvasSidecar,
   normalizeCanvasGroups,
+  rectsOverlap,
+  resolveRectAgainstObstacles,
 } from '@nan-studio/protocol';
 import {
   Background,
@@ -157,7 +159,7 @@ import { bundleCurve, type PlanRfEdgeData, projectEdges } from './groupEdges.js'
 import { computeMaterialBatchRects } from './materialBatchLayout.js';
 import { type MaterialBodyEdit, materialSidecarChange, prepareMaterialContext } from './materialContent.js';
 import { isPicture } from './materialPreview.js';
-import { FailureActions, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
+import { FailureActions, hasFailure, isLanding, landingLabel, RecoveryContext } from './NodeRecovery.js';
 import { type MaterialRfNodeData, PlanMaterialRfNode } from './PlanBlackboardNodes.js';
 import { type BlackboardTool, PlanBlackboardOverlay } from './PlanBlackboardOverlay.js';
 import { incomingEdgeReason, NODE_STATUS_LABELS } from './planEdgeMenu.js';
@@ -351,6 +353,7 @@ interface PlanRfNodeData extends Record<string, unknown> {
   readonly region?: import('./canvasQueries.js').Region | undefined;
   readonly projected?: boolean;
   readonly attention?: import('@nan-studio/protocol').CanvasAttentionKind | undefined;
+  readonly failureSummary?: string | undefined;
   readonly node: CanvasNode;
   readonly hasOutgoingEdges?: boolean;
   readonly secondLineMeta?: NodeSecondLineMeta;
@@ -808,7 +811,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             )}
           </div>
           {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
-          <FailureActions node={node} />
+          <FailureActions node={node} summary={data.failureSummary} />
           {data.projected && (
             <>
               <LoadHint region={region} area="card" />
@@ -1221,7 +1224,7 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
             <span className="muted">暂无正文</span>
           ) : null}
           {node.repairOf && node.draft && <span className="pill draft">修复草稿</span>}
-          <FailureActions node={node} />
+          <FailureActions node={node} summary={data.failureSummary} />
         </div>
       </div>
       {bodyToggle}
@@ -1615,6 +1618,7 @@ export function PlanTopologyCanvas({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [expandedLayerId, setExpandedLayerId] = useState<string | null>(null);
   const measuredGroups = useRef(new Map<string, string>());
+  const measuredCards = useRef(new Map<string, number | 'failed'>());
 
   const effectiveBbTool: BlackboardTool = spacePanning && bbTool !== 'pen' ? 'hand' : bbTool;
   const saveQueueRef = useRef<SidecarSaveQueue | null>(null);
@@ -1683,6 +1687,7 @@ export function PlanTopologyCanvas({
   useEffect(() => {
     positionsRef.current = {};
     measuredGroups.current.clear();
+    measuredCards.current.clear();
     setExpandedLayerId(null);
     routesRef.current = {};
     lastTopoKeyRef.current = '';
@@ -2507,7 +2512,8 @@ export function PlanTopologyCanvas({
           height: resolvedSize.height,
         });
         const branchSummary = node.kind === 'work' && node.workId ? branchByWorkId?.[node.workId] : undefined;
-        const cardJoin = cardIndex.get(node.id)?.join;
+        const card = cardIndex.get(node.id);
+        const cardJoin = card?.join;
         const joinPresentation = session
           ? cardJoin
             ? projectedJoin(cardJoin)
@@ -2650,7 +2656,8 @@ export function PlanTopologyCanvas({
               : {}),
             region: session?.regions.get(node.id),
             projected: !!session,
-            attention: cardIndex.get(node.id)?.attention,
+            attention: card?.attention,
+            failureSummary: card?.failureSummary,
             node,
             hasOutgoingEdges: outgoingNodeIdSet.has(node.id),
             ...(secondLineMeta !== undefined ? { secondLineMeta } : {}),
@@ -3467,6 +3474,41 @@ export function PlanTopologyCanvas({
           return;
         }
       }
+      // Only check the first measurement of a failure. Opening its body or
+      // resizing it afterwards must not restart collision avoidance.
+      const next = new Map<string, number | 'failed'>();
+      const moved: Record<string, { x: number; y: number }> = {};
+      for (const { id, data, measured: size } of current) {
+        if (data.kindTag !== 'planNode' || data.frame || data.node.relayOwner || !size?.height || !size.width)
+          continue;
+        const position = sidecarRef.current.workOverrides[id]?.position;
+        if (!position?.automatic) continue;
+        const before = measuredCards.current.get(id);
+        // The status render can precede React Flow's resize notification.
+        if (!hasFailure(data.node) || before === size.height) {
+          next.set(id, size.height);
+          continue;
+        }
+        next.set(id, 'failed');
+        if (before === 'failed' || (before !== undefined && before > size.height)) continue;
+        const box = visible.get(id);
+        if (!box || position.x !== box.x || position.y !== box.y) continue;
+        if (groups.some((g) => g.members.some((m) => m.nodeId === id))) continue;
+        const obstacles = Array.from(visible.values()).filter((other) => other !== box);
+        for (const g of groups)
+          if (!sidecarRef.current.groupOverrides?.[g.id]?.collapsed)
+            obstacles.push(groupBounds(g, visible, sidecarRef.current.groupOverrides?.[g.id]?.expandedSize));
+        if (!obstacles.some((other) => rectsOverlap(box, other))) continue;
+        const placed = resolveRectAgainstObstacles(box, obstacles, PLAN_SPACING.vertical);
+        visible.set(id, placed);
+        moved[id] = { x: placed.x, y: placed.y };
+      }
+      measuredCards.current = next;
+      const queue = saveQueueRef.current;
+      if (queue && Object.keys(moved).length) {
+        positionsRef.current = { ...positionsRef.current, ...moved };
+        publishSidecar(queue.rememberLayout(sidecarRef.current, moved, 'failure'));
+      }
       const focus = pendingMember.current;
       if (!focus) return;
       const target = measured.get(focus);
@@ -3498,6 +3540,7 @@ export function PlanTopologyCanvas({
     layouting,
     topologyKey,
     updateSidecar,
+    publishSidecar,
     projectionRects,
     visibleIds,
   ]);
@@ -4413,7 +4456,7 @@ export function PlanTopologyCanvas({
               data-testid="multiselect-delete-confirm-dialog"
             >
               <h4>确认批量删除</h4>
-              <p className="muted">
+              <p>
                 {formatMultiDeleteConfirmMessage({
                   nodeCount: multiSelectedIds.filter((id) => id !== 'root').length,
                   materialCount: sidecar.materials.filter((m) => selectedSidecarIds.includes(m.id)).length,

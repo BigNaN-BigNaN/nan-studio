@@ -292,7 +292,8 @@ export function arrangeGroups(state: State, positions: Readonly<Record<string, P
     return groupAt(g, { ...memberPositions(g), ...positions });
   });
   for (const [id, position] of Object.entries(positions))
-    if (!id.startsWith('canvas-group:')) workOverrides[id] = { ...workOverrides[id], position };
+    if (!id.startsWith('canvas-group:'))
+      workOverrides[id] = { ...workOverrides[id], position: { ...position, automatic: true } };
   return { ...state, workOverrides, ...(groups ? { groups } : {}) };
 }
 

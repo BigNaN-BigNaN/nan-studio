@@ -191,7 +191,7 @@ export function App() {
               <input
                 type="password"
                 className="auth-token-input"
-                placeholder="输入访问令牌 (Bearer Token)..."
+                placeholder="输入访问令牌"
                 value={tokenInput}
                 disabled={authSubmitting}
                 onChange={(e) => setTokenInput(e.target.value)}
@@ -210,8 +210,10 @@ export function App() {
               {authSubmitting ? '登录中…' : '登录工作台'}
             </button>
             <div className="auth-gate-cli-hint">
-              或运行 <span className="accent-text">cmd\web.bat</span> /{' '}
-              <span className="accent-text">pnpm nan web</span> 获取一次性登录链接
+              用 <span className="accent-text">cmd\web.bat</span> 或{' '}
+              <span className="accent-text">pnpm nan web</span> 获取链接
+              <br />
+              登录链接在 24 小时内可重复使用，请妥善保管。
             </div>
           </div>
         </div>

@@ -1070,9 +1070,7 @@ export function RuntimeCanvasShell() {
   const draftNodes = useMemo(() => (activePlan ? activePlan.nodes.filter((n) => n.draft) : []), [activePlan]);
   const waitingNodesCount = useMemo(
     () =>
-      activePlan
-        ? activePlan.nodes.filter((n) => n.kind === 'wait' && n.waitArm?.status !== 'fed').length
-        : 0,
+      activePlan ? activePlan.nodes.filter((n) => n.kind === 'wait' && n.status === 'waiting').length : 0,
     [activePlan],
   );
 

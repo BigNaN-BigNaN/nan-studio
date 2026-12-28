@@ -177,14 +177,24 @@ export class SidecarSaveQueue {
   }
 
   // Without a baseline even an untouched sibling shifts on reopen when ELK
-  // measures a folded or streaming neighbor. Only fill missing coordinates.
+  // measures a folded or streaming neighbor. Corrections must also respect remote drags.
   rememberLayout(
     state: State,
     positions: Readonly<Record<string, { readonly x: number; readonly y: number }>>,
+    mode: 'initial' | 'failure' = 'initial',
   ) {
-    const ids = new Set(Object.keys(positions).filter((id) => !state.workOverrides[id]?.position));
-    if (!ids.size) return state;
-    const project = (snapshot: State) => migrateCanvasPositions(snapshot, positions, ids);
+    const writable = (point: Point | undefined) => (mode === 'initial' ? !point : point?.automatic);
+    const entries = Object.entries(positions).filter(([id]) => writable(state.workOverrides[id]?.position));
+    if (!entries.length) return state;
+    const project = (snapshot: State) => {
+      const workOverrides = { ...snapshot.workOverrides };
+      for (const [id, value] of entries) {
+        const point = normalizeCanvasPoint(value);
+        if (point && writable(workOverrides[id]?.position))
+          workOverrides[id] = { ...workOverrides[id], position: { ...point, automatic: true } };
+      }
+      return { ...snapshot, workOverrides };
+    };
     void this.enqueue({ displayOnly: true, project });
     this.schedule();
     return project(state);

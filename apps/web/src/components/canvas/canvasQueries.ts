@@ -25,7 +25,8 @@ export function visibleTargets(summary: PlanCanvasSummary, state: PlanCanvasSide
     // Legacy whole-card collapse flags must not suppress details on visible nodes.
     const base = { nodeId: n.id, detailVersion: n.detailVersion };
     targets.push({ ...base, kind: 'card' });
-    if (display?.bodyExpanded) targets.push({ ...base, kind: 'body' });
+    // Fork previews use the same source and new branch names as the card.
+    if (display?.bodyExpanded && n.kind !== 'branch_fork') targets.push({ ...base, kind: 'body' });
     if (n.workId && n.detailVersion !== '-' && display?.stagesOpen) targets.push({ ...base, kind: 'stages' });
   }
   for (const m of state.materials)

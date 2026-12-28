@@ -374,20 +374,21 @@ export class StudioHttpServer {
       return;
     }
 
-    // Browser one-time ticket redemption -> sets persistent channel-isolated HttpOnly cookie
+    // Each redemption gets its own session, even when a link is shared.
     if (method === 'GET' && path === '/auth/redeem') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
       const ticket = url.searchParams.get('ticket') ?? '';
       const sid = this.deps.auth.redeemBrowserTicket(ticket);
       if (!sid) {
         res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Invalid or expired ticket');
+        res.end('登录链接无效或已过期，请重新获取登录链接。');
         return;
       }
       const nextTarget = url.searchParams.get('next') ?? '/';
       const safeLocation = nextTarget.startsWith('/') && !nextTarget.startsWith('//') ? nextTarget : '/';
-      const maxAge = this.deps.auth.getSessionMaxAgeSeconds();
       res.writeHead(302, {
-        'Set-Cookie': `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`,
+        'Set-Cookie': this.browserCookie(sid),
         Location: safeLocation,
       });
       res.end();
@@ -426,22 +427,35 @@ export class StudioHttpServer {
       return;
     }
 
-    // All other /api/* endpoints require authentication
     const subject = this.deps.auth.authenticate(req);
+    if (
+      method === 'GET' &&
+      path === '/api/hello' &&
+      (subject || this.deps.auth.canStartLocalBrowserSession(req))
+    ) {
+      if (!subject) {
+        const { sid } = this.deps.auth.createBrowserSession();
+        res.setHeader('Set-Cookie', this.browserCookie(sid));
+      }
+      const busy = this.deps.engine.host.getBusyReport();
+      const fedEnabled = this.deps.federation.isEnabled();
+      const nodeId = fedEnabled ? this.deps.federation.directory.getConfig().nodeId : undefined;
+      sendJson(res, 200, {
+        instanceId: this.deps.instanceId,
+        build: this.deps.build,
+        busy,
+        federationEnabled: fedEnabled,
+        ...(nodeId ? { nodeId } : {}),
+      });
+      return;
+    }
     if (!subject) {
       const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+      const error = makeError('UNAUTHENTICATED', '请登录后访问工作台');
       if (!hasBearer && this.deps.auth.hasCookieSessionToken(req)) {
-        const payload = JSON.stringify({ error: makeError('UNAUTHENTICATED', 'Authentication required') });
-        res.writeHead(401, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Content-Length': Buffer.byteLength(payload),
-          'Cache-Control': 'no-store',
-          'Set-Cookie': `${this.deps.auth.getCookieName()}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
-        });
-        res.end(payload);
-        return;
+        res.setHeader('Set-Cookie', this.browserCookie(''));
       }
-      sendError(res, 401, makeError('UNAUTHENTICATED', 'Authentication required'));
+      sendError(res, 401, error);
       return;
     }
 
@@ -472,6 +486,11 @@ export class StudioHttpServer {
       return;
     }
     await this.routeAuthenticatedApi(method, url, path, req, res, subject);
+  }
+
+  private browserCookie(sid: string): string {
+    const maxAge = sid ? this.deps.auth.getSessionMaxAgeSeconds() : 0;
+    return `${this.deps.auth.getCookieName()}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
   }
 
   private serveStatic(path: string, res: ServerResponse): void {
@@ -619,21 +638,7 @@ export class StudioHttpServer {
         return;
       }
     }
-    // 1. Hello & Auth
-    if (method === 'GET' && path === '/api/hello') {
-      const busy = this.deps.engine.host.getBusyReport();
-      const fedEnabled = this.deps.federation.isEnabled();
-      const nodeId = fedEnabled ? this.deps.federation.directory.getConfig().nodeId : undefined;
-      sendJson(res, 200, {
-        instanceId: this.deps.instanceId,
-        build: this.deps.build,
-        busy,
-        federationEnabled: fedEnabled,
-        ...(nodeId ? { nodeId } : {}),
-      });
-      return;
-    }
-
+    // 1. Auth
     if (method === 'POST' && path === '/api/auth/ticket') {
       if (subject.kind !== 'admin') {
         sendError(res, 403, makeError('FORBIDDEN', 'Only admin token may issue browser tickets'));
@@ -663,7 +668,7 @@ export class StudioHttpServer {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(payload),
         'Cache-Control': 'no-store',
-        'Set-Cookie': `${this.deps.auth.getCookieName()}=${session.sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${session.maxAgeSeconds}`,
+        'Set-Cookie': this.browserCookie(session.sid),
       });
       res.end(payload);
       return;
@@ -679,7 +684,7 @@ export class StudioHttpServer {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(payload),
         'Cache-Control': 'no-store',
-        'Set-Cookie': `${this.deps.auth.getCookieName()}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+        'Set-Cookie': this.browserCookie(''),
       });
       res.end(payload);
       return;

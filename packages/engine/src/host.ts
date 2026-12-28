@@ -185,7 +185,7 @@ import type {
 } from './ports/index.js';
 import { StreamHub } from './stream-hub.js';
 import { bindSubPlans, snapshotSubPlan } from './sub-plan.js';
-import { projectWorkRuntime } from './work-runtime.js';
+import { projectHandoffLabels, projectWorkRuntime } from './work-runtime.js';
 
 const DEFAULT_EXT_CAPS: EngineCapabilities = {
   resume: true,
@@ -5496,7 +5496,7 @@ export class AggregateHost {
     await this.dispatch({
       type: 'work.create',
       workId: draftWorkId,
-      title: `Handoff: ${runState.title}`,
+      title: `对话接力：${runState.title}`,
       goal,
       source: {
         kind: 'linear',
@@ -5504,13 +5504,13 @@ export class AggregateHost {
           {
             kind: 'task',
             id: asNodeId('follow_up'),
-            name: 'Follow Up',
+            name: '跟进任务',
             executor: firstValidAgent
               ? { kind: 'agent', agentRef: asAgentId(firstValidAgent) as never, prompt: { template: goal } }
               : { kind: 'simulated' },
             ...(wsId ? { workspace: wsId } : {}),
           },
-          { kind: 'gate', id: asNodeId('review'), name: 'Review' },
+          { kind: 'gate', id: asNodeId('review'), name: '审核' },
         ],
       },
     });
@@ -7602,7 +7602,8 @@ export class AggregateHost {
     });
   }
 
-  private toWorkSummary(ws: WorkState): WorkSummary {
+  private toWorkSummary(work: WorkState): WorkSummary {
+    const ws = projectHandoffLabels(work);
     const activeNodeNames = ws.plan.nodes
       .filter((n) => {
         const ns = ws.nodes[n.id];

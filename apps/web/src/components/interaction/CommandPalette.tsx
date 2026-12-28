@@ -12,6 +12,9 @@ import {
   type StudioViewId,
   useStudio,
 } from '../../studio/StudioContext.js';
+import { PLAN_STATUS_LABELS, WORK_STATUS_LABELS } from '../../studio/taskSidebarModel.js';
+import { formatEngineLabel } from '../../studio/usageFormatters.js';
+import { ASSET_KIND_LABELS } from '../assets/assetFormatters.js';
 
 function deriveScope(
   view: StudioViewId,
@@ -111,7 +114,7 @@ export function CommandPalette() {
         id: `run:${r.id}`,
         kindLabel: '会话',
         title: r.title || r.id,
-        subtitle: `${r.engine} · ${r.turnCount} 轮 · ${r.id}`,
+        subtitle: `${formatEngineLabel(r.engine)} · ${r.turnCount} 轮 · ${r.id}`,
         searchText: `${r.title} ${r.id} ${r.engine}`.toLowerCase(),
         category: 'runs',
         onExecute: () => openChatRun(r.id),
@@ -123,7 +126,7 @@ export function CommandPalette() {
         id: `plan:${c.id}`,
         kindLabel: '规划图',
         title: c.title || c.id,
-        subtitle: `${c.status} · ${c.id}`,
+        subtitle: `${PLAN_STATUS_LABELS[c.status] ?? '未知状态'} · ${c.id}`,
         searchText: `${c.title} ${c.id} ${(c.tags ?? []).join(' ')}`.toLowerCase(),
         category: 'runs',
         onExecute: () => openPlan(c.id),
@@ -135,7 +138,7 @@ export function CommandPalette() {
         id: `work:${w.id}`,
         kindLabel: '子规划',
         title: w.title || w.id,
-        subtitle: `${w.status} · ${w.id}`,
+        subtitle: `${WORK_STATUS_LABELS[w.status] ?? '未知状态'} · ${w.id}`,
         searchText: `${w.title} ${w.id} ${(w.tags ?? []).join(' ')}`.toLowerCase(),
         category: 'runs',
         onExecute: () => openWork(w.id),
@@ -165,7 +168,7 @@ export function CommandPalette() {
         id: `agent:${ag.id}`,
         kindLabel: '智能体',
         title: name,
-        subtitle: `${ag.id} · ${ag.config?.engine ?? ag.status}`,
+        subtitle: `${ag.id} · ${ag.config ? formatEngineLabel(ag.config.engine) : '配置无效'}`,
         searchText:
           `${name} ${ag.id} ${ag.config?.engine ?? ''} ${ag.config?.description ?? ''}`.toLowerCase(),
         category: 'agents',
@@ -176,7 +179,7 @@ export function CommandPalette() {
     for (const asset of config?.assets ?? []) {
       entityEntries.push({
         id: `asset:${asset.kind}:${asset.id}`,
-        kindLabel: `资产/${asset.kind}`,
+        kindLabel: `资产/${ASSET_KIND_LABELS[asset.kind]}`,
         title: asset.id,
         subtitle: `复制资产正文并前往智能体中心`,
         searchText: `${asset.id} ${asset.kind} ${asset.layer}`.toLowerCase(),
@@ -199,7 +202,6 @@ export function CommandPalette() {
         id: `cmd:${action.id}`,
         kindLabel: action.category,
         title: action.title,
-        subtitle: action.id,
         ...(shortcut ? { shortcut } : {}),
         searchText:
           `${action.title} ${action.id} ${action.category} ${action.keywords.join(' ')}`.toLowerCase(),

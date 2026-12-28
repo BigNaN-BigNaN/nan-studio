@@ -12,7 +12,7 @@ import type {
 } from '@nan-studio/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
-import { toolCategoryLabel } from '../../studio/toolCategoryLabel.js';
+import { toolCategoryLabel, toolNameLabel } from '../../studio/toolCategoryLabel.js';
 import { ConversationPanel } from '../conversation/ConversationPanel.js';
 import { ConversationTranscript } from '../conversation/ConversationTranscript.js';
 import { MarkdownView } from '../conversation/MarkdownView.js';
@@ -930,9 +930,7 @@ export function NodeConversationModal({
               <div className="notice-banner ask" data-testid="node-conv-permission-card">
                 <div className="col" style={{ gap: 6, width: '100%' }}>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
-                    <strong>
-                      需要权限确认：<span className="mono">{runDetail.pendingPermission.tool}</span>
-                    </strong>
+                    <strong>需要权限确认：{toolNameLabel(runDetail.pendingPermission.tool)}</strong>
                     <span className="pill ask">
                       {toolCategoryLabel[runDetail.pendingPermission.category]}
                     </span>

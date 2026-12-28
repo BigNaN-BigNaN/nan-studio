@@ -19,7 +19,7 @@ import {
   type WorkSummary,
 } from '@nan-studio/protocol';
 import type { CanvasNode, CanvasPlan } from '../components/canvas/canvasDisplayTypes.js';
-import { toolCategoryLabel } from '../studio/toolCategoryLabel.js';
+import { toolCategoryLabel, toolNameLabel } from '../studio/toolCategoryLabel.js';
 import { formatActiveDuration, resolveEffectiveActiveDurationMs } from '../studio/usageFormatters.js';
 
 export function startupChecks(engines: readonly EngineStatus[], snapshots: readonly ConfigSnapshotPublic[]) {
@@ -117,7 +117,7 @@ function summaryLine(text: string | undefined, fallback: string) {
 
 function permissionSummary(item: Extract<InboxItem, { kind: 'permission' }>) {
   const label = toolCategoryLabel[item.category];
-  const tool = item.tool === 'write_file' ? '写入文件' : item.tool;
+  const tool = toolNameLabel(item.tool);
   const summary = summaryLine(item.summary, '');
   const detail = summary.includes('{') || summary.includes('[') ? '' : summary;
   return [tool, detail || `请确认${label}权限`].join(' · ');

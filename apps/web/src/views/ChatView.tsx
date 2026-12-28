@@ -24,7 +24,8 @@ import {
 } from '../interaction/InteractionContext.js';
 import { useStudio } from '../studio/StudioContext.js';
 import { buildUnifiedTaskItems, collectUnifiedTags } from '../studio/taskSidebarModel.js';
-import { toolCategoryLabel } from '../studio/toolCategoryLabel.js';
+import { toolCategoryLabel, toolNameLabel } from '../studio/toolCategoryLabel.js';
+import { formatEngineLabel } from '../studio/usageFormatters.js';
 
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '就绪（可续聊）',
@@ -574,7 +575,7 @@ export function ChatView() {
                       {getWorkspaceDisplayName(boundWorkspace)}
                     </span>
                   )}
-                  <span className="pill accent mono">{runDetail.config.engine}</span>
+                  <span className="pill accent mono">{formatEngineLabel(runDetail.config.engine)}</span>
                   {runDetail.config.model && (
                     <span className="pill mono">
                       {runDetail.config.resolvedModelConfig
@@ -680,8 +681,7 @@ export function ChatView() {
                       <div className="col" style={{ gap: 6, width: '100%' }}>
                         <div className="row" style={{ justifyContent: 'space-between' }}>
                           <strong>
-                            需要权限确认：工具{' '}
-                            <span className="mono">{runDetail.pendingPermission.tool}</span>
+                            需要权限确认：工具 <span>{toolNameLabel(runDetail.pendingPermission.tool)}</span>
                           </strong>
                           <span className="pill ask">
                             {toolCategoryLabel[runDetail.pendingPermission.category]}

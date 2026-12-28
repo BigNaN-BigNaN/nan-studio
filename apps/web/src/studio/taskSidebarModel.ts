@@ -5,7 +5,6 @@ import {
   isStandaloneChatRun,
   type LeaseSummary,
   type PlanId,
-  type PlanState,
   type PlanSummary,
   type RunId,
   type RunOrigin,
@@ -18,6 +17,22 @@ import {
 import type { CanvasPlan } from '../components/canvas/canvasDisplayTypes.js';
 
 export type SidebarGroupBy = 'status' | 'workspace';
+
+export const PLAN_STATUS_LABELS: Readonly<Record<PlanSummary['status'], string>> = {
+  active: '推进中',
+  paused: '已暂停',
+  done: '已完成',
+  cancelled: '已取消',
+};
+
+export const WORK_STATUS_LABELS: Readonly<Record<WorkSummary['status'], string>> = {
+  draft: '草稿',
+  running: '执行中',
+  awaiting_approval: '待拍板',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+};
 
 export interface SidebarPrefs {
   readonly groupBy: SidebarGroupBy;
@@ -363,16 +378,7 @@ export function buildUnifiedTaskItems(params: {
           ? 'waitingRule'
           : 'active';
 
-    const statusLabel =
-      c.status === 'done'
-        ? '已完成'
-        : c.status === 'cancelled'
-          ? '已取消'
-          : hasAttention
-            ? '待处理'
-            : c.status === 'paused'
-              ? '已暂停'
-              : '推进中';
+    const statusLabel = hasAttention ? '待处理' : PLAN_STATUS_LABELS[c.status];
 
     const attentionSegments: string[] = [];
     if (draftCount > 0) attentionSegments.push(`${draftCount} 个草稿待确认`);
@@ -441,15 +447,7 @@ export function buildUnifiedTaskItems(params: {
       ? wPermCount > 0 && wGateCount === 0 && wConflictLeaseCount === 0
         ? '待授权'
         : '待拍板'
-      : w.status === 'completed'
-        ? '已完成'
-        : w.status === 'failed'
-          ? '失败'
-          : w.status === 'cancelled'
-            ? '已取消'
-            : w.status === 'draft'
-              ? '草稿'
-              : '执行中';
+      : WORK_STATUS_LABELS[w.status];
 
     const attentionText = hasAttention
       ? wPermCount > 0 && wGateCount === 0 && wConflictLeaseCount === 0
@@ -458,8 +456,8 @@ export function buildUnifiedTaskItems(params: {
           ? '分支冲突/受阻'
           : wGateCount > 0
             ? w.activeNodeNames[0]
-              ? `Gate: ${w.activeNodeNames[0]}`
-              : '待 Gate 拍板'
+              ? `门禁：${w.activeNodeNames[0]}`
+              : '待门禁审批'
             : '分支待合并'
       : w.activeNodeNames[0]
         ? `当前: ${w.activeNodeNames[0]}`

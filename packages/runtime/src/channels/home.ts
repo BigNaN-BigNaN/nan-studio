@@ -108,11 +108,15 @@ export function resolveStudioHome(
   }
 
   const resolved = resolve(candidate);
-  if (ch !== 'prod') {
-    const prodHome = defaultHomeFor('prod');
-    if (prodHome && isSameOrInside(resolved, prodHome)) {
+  for (const owner of ['prod', 'dev'] as const) {
+    if (ch === owner) continue;
+    const reservedHome = defaultHomeFor(owner);
+    if (reservedHome && isSameOrInside(resolved, reservedHome)) {
       return err(
-        makeError('HOME_FORBIDDEN', `Channel "${ch}" is forbidden from using prod home "${prodHome}"`),
+        makeError(
+          'HOME_FORBIDDEN',
+          `Channel "${ch}" is forbidden from using ${owner} home "${reservedHome}"`,
+        ),
       );
     }
   }

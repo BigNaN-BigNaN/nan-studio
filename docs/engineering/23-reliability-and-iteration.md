@@ -150,7 +150,7 @@ tests/fixtures/compat/
 | 场景 | 标准处置 | 禁止动作 |
 |---|---|---|
 | **启停与重开 Web** | `cmd\start.bat` / `cmd\stop.bat` / `cmd\status.bat` / `cmd\web.bat`（默认 `NAN_CHANNEL=dev`）；Linux/macOS 用 `pnpm nan server start\|stop\|status` 与 `pnpm nan web` | 直接 `kill -9` 正常服务或手工改写 SQLite 数据文件 |
-| **Ticket 登录 / 凭证救场** | Cookie 失效或浏览器关闭后运行 `pnpm nan web` 重新签发一次性登录 URL；连接信息只读 `<home>/server.json`；多通道 Cookie 按 `nan_sid_<channel>_<port>` 隔离（D78） | 手工拼接或跨通道复用 `NAN_STUDIO_TOKEN` / `NAN_STUDIO_CRED_CHANNEL` |
+| **Ticket 登录 / 凭证救场** | Cookie 失效时运行 `pnpm nan web` 签发 24 小时内可复用的登录链接，连接信息只读 `<home>/server.json`，多通道 Cookie 按 `nan_sid_<channel>_<port>` 隔离（D78） | 手工拼接或跨通道复用 `NAN_STUDIO_TOKEN` / `NAN_STUDIO_CRED_CHANNEL` |
 | **`studio.lock` 冲突** | 先执行 `pnpm nan server status` 确认同通道是否已有实例；若进程已退出，检查服务日志和锁文件归属后再重启 | 两个 `server` 进程同时指向同一 `--home` |
 | **孤儿 Worktree 清理** | 运行 `pnpm nan workspace orphans` 扫描；核对持久化租约并确认无引用后，经授权用 `pnpm nan workspace gc <path> --mode snapshot` 先打快照再清理（确认可丢弃时用 `--mode force`） | 绕过 `gc` 直接 `rm -rf` 正在被 Lease 引用的目录 |
 | **`server.json` 失效** | server 崩溃后若遗留过期 `server.json`，先 `pnpm nan server status` 探测，再重新 `pnpm nan server start` 自动覆盖握手文件 | 手工伪造 `buildId` 或绕过 `channel` 校验 |

@@ -64,6 +64,25 @@
   display: none;
 }
 
+@media (min-width: 721px) {
+  .plan-header .plan-header-info {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .plan-header .plan-header-info > .ns-usage-pill {
+    flex: 1 1 80px;
+    max-width: max-content;
+  }
+  .plan-header .ns-usage-pill-dur {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .plan-header .ns-inline-tags {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}
+
 @media (max-width: 720px) {
   .plan-header .plan-header-actions button {
     padding-inline: 8px;

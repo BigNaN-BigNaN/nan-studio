@@ -11,6 +11,26 @@ import {
 import { expect, it } from 'vitest';
 import { projectWorkRuntime } from './work-runtime.js';
 
+it('[WEB-N04] translates historical handoff drafts without changing the stored work or unrelated titles', () => {
+  const work = {
+    ...initialWorkState,
+    title: 'Handoff: 发布核验',
+    plan: {
+      ...initialWorkState.plan,
+      nodes: [
+        { kind: 'task', id: asNodeId('follow_up'), name: 'Follow Up' },
+        { kind: 'gate', id: asNodeId('review'), name: 'Review' },
+      ],
+    },
+  } as const;
+  const projected = projectWorkRuntime(work, () => undefined);
+  expect(projected.title).toBe('对话接力：发布核验');
+  expect(projected.plan.nodes.map((n) => n.name)).toEqual(['跟进任务', '审核']);
+  expect(work.title).toBe('Handoff: 发布核验');
+  const custom = { ...initialWorkState, title: work.title };
+  expect(projectWorkRuntime(custom, () => undefined)).toBe(custom);
+});
+
 it('[WORK-W07] [WORK-W06] keeps reported zero and leaves missing or previous-turn details absent', () => {
   const workId = asWorkId('work');
   const nodeId = asNodeId('step');

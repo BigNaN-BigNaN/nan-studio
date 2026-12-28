@@ -84,6 +84,9 @@ export class InMemoryTurnCredentialIssuer implements TurnCredentialIssuer {
 const BROWSER_TICKET_TTL_MS = 24 * 60 * 60 * 1000;
 const BROWSER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PERSISTED_SESSIONS = 64;
+const LOOPBACK_PEERS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const PROXY_HEADER =
+  /^(?:forwarded|via$|x-forwarded|x-real-ip$|x-client-ip$|true-client-ip$|cf-|x-original-|x-proxy-|x-envoy-|x-tunnel-|proxy-)/;
 
 interface SessionRecord {
   readonly createdAtMs: number;
@@ -171,8 +174,12 @@ export class AuthManager {
   }
 
   issueBrowserTicket(): string {
+    const now = this.now();
+    for (const [key, expires] of this.tickets) {
+      if (expires <= now) this.tickets.delete(key);
+    }
     const ticket = randomBytes(24).toString('base64url');
-    this.tickets.set(ticket, this.now() + BROWSER_TICKET_TTL_MS);
+    this.tickets.set(ticket, now + BROWSER_TICKET_TTL_MS);
     return ticket;
   }
 
@@ -195,8 +202,11 @@ export class AuthManager {
 
   redeemBrowserTicket(ticket: string): string | null {
     const exp = this.tickets.get(ticket);
-    this.tickets.delete(ticket);
-    if (!exp || exp < this.now()) return null;
+    if (exp === undefined) return null;
+    if (exp <= this.now()) {
+      this.tickets.delete(ticket);
+      return null;
+    }
     return this.createBrowserSession().sid;
   }
 
@@ -234,6 +244,30 @@ export class AuthManager {
     this.memberTokens.set(token, nodeId);
   }
 
+  private isLocalHost(host: string): boolean {
+    const port = this.opts.port;
+    return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
+  }
+
+  canStartLocalBrowserSession(req: IncomingMessage): boolean {
+    const { headers } = req;
+    const host = headers.host;
+    // Only the Web shell's same-origin handshake can opt in. A loopback
+    // socket alone could be a tunnel, even with a rewritten Host.
+    return (
+      !this.opts.federatedBind &&
+      LOOPBACK_PEERS.has(req.socket.remoteAddress ?? '') &&
+      !!host &&
+      this.isLocalHost(host) &&
+      headers.authorization === undefined &&
+      !this.hasCookieSessionToken(req) &&
+      !Object.keys(headers).some((name) => PROXY_HEADER.test(name)) &&
+      headers['sec-fetch-site'] === 'same-origin' &&
+      (headers.origin === undefined || headers.origin === `http://${host}`) &&
+      headers.referer?.startsWith(`http://${host}/`) === true
+    );
+  }
+
   checkHostAndOrigin(req: IncomingMessage, urlToken?: string): StudioError | null {
     const host = req.headers.host;
     if (!host) {
@@ -246,12 +280,7 @@ export class AuthManager {
     const fwdProto = rawProto?.toLowerCase();
     const hasProxyProto = fwdProto === 'http' || fwdProto === 'https';
 
-    const allowedLocalHosts = new Set([
-      `127.0.0.1:${this.opts.port}`,
-      `localhost:${this.opts.port}`,
-      `[::1]:${this.opts.port}`,
-    ]);
-    const isLocalHost = allowedLocalHosts.has(host);
+    const isLocalHost = this.isLocalHost(host);
 
     if (!this.opts.federatedBind && !isLocalHost) {
       const trustedForwardedHost = fwdHost !== undefined || hasProxyProto;

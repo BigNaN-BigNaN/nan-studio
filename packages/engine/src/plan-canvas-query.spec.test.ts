@@ -96,6 +96,38 @@ function summary() {
   return result.value;
 }
 describe('[PLAN-B27] projected canvas', () => {
+  it('[GIT-L06] 只向可见失败卡提供简短原因，普通阻塞不标作冲突', () => {
+    const failed = { status: 'failed', draft: false, title: '合回', kind: 'branch_merge' } as const;
+    const input: PlanState = {
+      ...plan,
+      edges: [],
+      nodes: [
+        {
+          ...failed,
+          id: id(1),
+          mergeErrorMessage: '完整执行日志',
+          mergeConflictFiles: ['fixture.txt', 'second.txt'],
+        },
+        { ...failed, id: id(2), kind: 'branch_fork', errorMessage: '来源已失效' },
+        { ...failed, id: id(3), mergeErrorMessage: '目标已前移', mergeConflictFiles: [] },
+        { ...failed, id: id(4), mergeErrorSummary: '旧记录的失败原因' },
+        { ...failed, id: id(5), deliverySummary: '验证失败'.repeat(200) },
+        { ...failed, id: id(6), status: 'completed', mergeErrorMessage: '历史失败' },
+      ],
+    };
+    const { cards, nodeIndex } = project(input);
+    expect(cards.map((c) => c.failureSummary)).toEqual([
+      '冲突 2 个文件 · fixture.txt',
+      '来源已失效',
+      '目标已前移',
+      '旧记录的失败原因',
+      `${'验证失败'.repeat(60)}…`,
+      undefined,
+    ]);
+    expect(JSON.stringify(nodeIndex)).not.toContain('failureSummary');
+    expect(JSON.stringify(project(input, collapsed))).not.toMatch(/fixture.txt|来源已失效/);
+  });
+
   it('[PLAN-B07] retains the conversation identity without loading the entire plan', () => {
     const runId = asRunId('existing-chat');
     const view = project({
@@ -113,6 +145,36 @@ describe('[PLAN-B27] projected canvas', () => {
       nodes: [{ id: id(1), title: '来源', kind: 'branch_fork', draft: false, status: 'completed', leaseId }],
     });
     expect(view.nodeIndex[0]?.leaseId).toBe(leaseId);
+  });
+  it('[PLAN-B11] [GIT-M03] UX-06 拉出分支卡保留独立的来源，不用合回目标补写旧记录', () => {
+    const fork = {
+      kind: 'branch_fork',
+      title: '拉出分支',
+      draft: false,
+      status: 'completed',
+      targetBranch: 'main',
+    } as const;
+    const input: PlanState = {
+      ...plan,
+      edges: [],
+      nodes: [
+        { ...fork, id: id(1), branchName: 'feature/child', baseBranch: 'feature/root' },
+        { ...fork, id: id(2), branchName: 'feature/legacy' },
+      ],
+    };
+    const { version, cards } = project(input);
+    const targets = cards.map(({ id, detailVersion }) => ({
+      kind: 'card' as const,
+      nodeId: id,
+      detailVersion,
+    }));
+    const result = canvasDetails(input, snapshot, { version, scope: expanded, targets }, read);
+    if (!result.ok) throw Error(result.error.message);
+    expect(result.value[0]).toMatchObject({
+      value: { branchName: 'feature/child', baseBranch: 'feature/root', targetBranch: 'main' },
+    });
+    expect(result.value[1]).toMatchObject({ value: { branchName: 'feature/legacy', targetBranch: 'main' } });
+    expect(result.value[1]).not.toHaveProperty('value.baseBranch');
   });
   it('[PLAN-B09] [PLAN-B25] returns exactly 55 cards, counts references and isolates hidden topology', () => {
     const before = structuredClone(plan);

@@ -433,6 +433,32 @@ it('[PLAN-B09] [PLAN-B10] [PLAN-B23] keeps automatic neighbors fixed when a sibl
   });
 });
 
+it('[PLAN-B10] [PLAN-B23] UX-04 失败卡只修正自动位置，保存冲突时保留另一端的手拖位置', async () => {
+  const { client, queue, save } = setup();
+  const draft = queue.rememberLayout(state, { fork: { x: 36, y: -105 } });
+  const moved = { fork: { x: 36, y: -198 } };
+  const corrected = queue.rememberLayout(draft, moved, 'failure');
+  expect(corrected.workOverrides['fork']?.position).toEqual({ ...moved.fork, automatic: true });
+  const manual = { x: 420, y: -40 };
+  const remote = applyCanvasDrag(draft, {
+    positions: { fork: manual },
+    materials: new Map(),
+    annotations: new Map(),
+  });
+  expect(queue.rememberLayout(remote, moved, 'failure')).toBe(remote);
+  vi.spyOn(
+    client as Required<import('./canvasSidecarStore.js').PlanCanvasSidecarClient>,
+    'getPlanCanvasSidecarSnapshot',
+  ).mockResolvedValue(ok({ state: remote, revision: 2 }));
+  save
+    .mockResolvedValueOnce(
+      err(makeError('INVALID_STATE_TRANSITION', 'conflict', { reason: 'sidecar_revision_conflict' })),
+    )
+    .mockImplementation(async (_id, next) => ok({ state: next, revision: 3 }));
+  expect((await queue.flush())?.state.workOverrides['fork']?.position).toEqual(manual);
+  expect(save).toHaveBeenCalledTimes(2);
+});
+
 describe('canvas drag durability', () => {
   const annotation = { id: 'area', x: 7, y: 9, width: 180, height: 90, color: 'blue' };
   const base = { ...state, annotations: [annotation] };

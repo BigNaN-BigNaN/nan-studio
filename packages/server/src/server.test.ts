@@ -1251,6 +1251,87 @@ describe('packages/server lifecycle, HTTP/WS & Hub Federation', () => {
     }
   });
 
+  it('[WEB-A02] [WEB-A03] only bootstraps an unauthenticated local browser handshake', async () => {
+    const server = await startStudioServer({
+      homeDir: makeTempHome('nan-srv-local-'),
+      channel: 'test',
+      port: 0,
+    });
+    if (!server.ok) throw Error(server.error.message);
+    handles.push(server.value);
+    const { baseUrl } = server.value;
+    const local = { Referer: `${baseUrl}/`, 'Sec-Fetch-Site': 'same-origin' };
+    const hello = (extra: Record<string, string> = {}) =>
+      fetch(`${baseUrl}/api/hello`, { headers: { ...local, ...extra } });
+    for (const header of [
+      'Forwarded',
+      'X-Forwarded-For',
+      'X-Forwarded-Proto',
+      'X-Forwarded-Port',
+      'Via',
+      'X-Real-IP',
+      'CF-Connecting-IP',
+    ]) {
+      const denied = await hello({ [header]: header === 'Forwarded' ? '' : '127.0.0.1' });
+      expect(denied.status, header).toBe(401);
+      expect(denied.headers.has('set-cookie')).toBe(false);
+    }
+    expect((await hello({ Referer: 'https://tunnel.example/' })).status).toBe(401);
+    expect((await hello({ 'Sec-Fetch-Site': 'cross-site' })).status).toBe(401);
+    expect((await hello({ Origin: 'https://untrusted.example' })).status).toBe(403);
+    expect((await hello({ Authorization: 'Bearer invalid' })).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/hello`)).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/plans`, { headers: local })).status).toBe(401);
+
+    const initial = await hello();
+    expect(initial.status).toBe(200);
+    const setCookie = initial.headers.get('set-cookie')!;
+    expect(setCookie).toContain('HttpOnly; SameSite=Lax');
+    const cookie = setCookie.split(';')[0]!;
+    expect((await hello({ Cookie: cookie })).headers.has('set-cookie')).toBe(false);
+    expect((await fetch(`${baseUrl}/api/plans`, { headers: { Cookie: cookie } })).status).toBe(200);
+    expect(
+      (await fetch(`${baseUrl}/api/auth/ticket`, { method: 'POST', headers: { Cookie: cookie } })).status,
+    ).toBe(403);
+    await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
+    const revoked = await hello({ Cookie: cookie });
+    expect(revoked.status).toBe(401);
+    expect(revoked.headers.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('[WEB-A04] [WEB-N04] accepts a shared ticket twice and rejects invalid links in Chinese', async () => {
+    const server = await startStudioServer({
+      homeDir: makeTempHome('nan-srv-ticket-'),
+      channel: 'test',
+      port: 0,
+    });
+    if (!server.ok) throw Error(server.error.message);
+    handles.push(server.value);
+    const { baseUrl, info } = server.value;
+    const issued = await fetch(`${baseUrl}/api/auth/ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}` },
+    });
+    const { ticket } = (await issued.json()) as { ticket: string };
+    const proxy = { 'X-Forwarded-For': '192.0.2.3' };
+    const redeem = (value: string) =>
+      fetch(`${baseUrl}/auth/redeem?ticket=${value}`, { redirect: 'manual', headers: proxy });
+    const first = await redeem(ticket);
+    const second = await redeem(ticket);
+    expect([first.status, second.status]).toEqual([302, 302]);
+    const cookies = [first, second].map((r) => r.headers.get('set-cookie')!.split(';')[0]!);
+    expect(new Set(cookies).size).toBe(2);
+    for (const cookie of cookies) {
+      expect((await fetch(`${baseUrl}/api/plans`, { headers: { ...proxy, Cookie: cookie } })).status).toBe(
+        200,
+      );
+    }
+    const invalid = await redeem('invalid-web-n04');
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.has('set-cookie')).toBe(false);
+    expect(await invalid.text()).toContain('登录链接无效或已过期');
+  });
+
   it('supports HTTPS reverse-proxy Host/Origin headers, POST /api/auth/session cookie exchange for blob previews, and assistant.reset over HTTP', async () => {
     const home = makeTempHome('nan-srv-proxy-blob-');
     const started = await startStudioServer({

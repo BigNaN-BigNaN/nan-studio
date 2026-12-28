@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -9,9 +10,10 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { type Browser, chromium, type Page } from 'playwright';
 import type { ServerInfo } from '../packages/protocol/src/system/build.ts';
 import {
@@ -185,8 +187,35 @@ async function waitForServerJson(homeDir: string, timeoutMs = 25_000): Promise<S
   throw new Error(`等待沙箱服务启动超时（${path}）`);
 }
 
+async function stopSandboxChild(child: ChildProcess): Promise<void> {
+  if (!child.pid) return;
+  // killed only means a signal was sent. Windows can still hold SQLite handles until exit.
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill(signal);
+    try {
+      await once(child, 'exit', { signal: AbortSignal.timeout(2_000) });
+      return;
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) throw error;
+    }
+  }
+  throw new Error(`沙箱进程 PID ${child.pid} 强制终止后仍未退出，已跳过目录删除`);
+}
+
+async function cleanupSandbox(home: string, child?: ChildProcess): Promise<string | undefined> {
+  try {
+    if (child) await stopSandboxChild(child);
+    await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    return undefined;
+  } catch (error) {
+    return `沙箱清理失败（${home}）：${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 export async function startSandboxServer(
   sandboxHome: string,
+  onSpawn?: (child: ChildProcess) => void,
 ): Promise<{ child: ChildProcess; info: ServerInfo }> {
   const cliEntry = join(ROOT, 'apps', 'cli', 'src', 'main.ts');
   // The isolated server owns its channel, home and credentials even when an agent launches it.
@@ -203,11 +232,13 @@ export async function startSandboxServer(
       windowsHide: true,
     },
   );
+  onSpawn?.(child);
   try {
+    await once(child, 'spawn');
     const info = await waitForServerJson(sandboxHome);
     return { child, info };
   } catch (error) {
-    child.kill();
+    await stopSandboxChild(child);
     throw error;
   }
 }
@@ -234,46 +265,115 @@ async function runDaemon(args: readonly string[]): Promise<void> {
   let sandboxChild: ChildProcess | undefined;
   let devLockToken: string | undefined;
   let devLockHeartbeat: ReturnType<typeof setInterval> | undefined;
-  let targetBaseUrl = rawUrl ?? '';
-  let entryUrl = rawUrl ?? '';
+  let browser: Browser | undefined;
+  let cleanupTask: Promise<string | undefined> | undefined;
   const devHome = resolve(rawHome ?? DEFAULT_DEV_HOME);
 
-  if (mode === 'dev') {
-    assertNotProdTarget({ home: devHome });
-    const lockRes = await acquireDevChannelFileLock({
-      homeDir: devHome,
-      label: `ux:browser (${session})`,
-      wait: waitForLock,
-      waitTimeoutMs: 60_000,
+  const releaseResources = async () => {
+    if (devLockHeartbeat) clearInterval(devLockHeartbeat);
+    const browserClosed = browser?.close().catch(() => {});
+    const warning = sandboxHome ? await cleanupSandbox(sandboxHome, sandboxChild) : undefined;
+    if (devLockToken) {
+      releaseDevChannelFileLock(devHome, devLockToken);
+    }
+    if (readSession(session)?.pid === process.pid) removeSession(session);
+    await browserClosed;
+    return warning;
+  };
+  const cleanup = () => (cleanupTask ??= releaseResources());
+
+  const stopOnSignal = () => {
+    if (!cleanupTask) void cleanup().then(() => process.exit(0));
+  };
+  process.on('SIGTERM', stopOnSignal);
+  process.on('SIGINT', stopOnSignal);
+
+  const start = async () => {
+    let targetBaseUrl = rawUrl ?? '';
+    let entryUrl = rawUrl ?? '';
+    if (mode === 'dev') {
+      assertNotProdTarget({ home: devHome });
+      const lockRes = await acquireDevChannelFileLock({
+        homeDir: devHome,
+        label: `ux:browser (${session})`,
+        wait: waitForLock,
+        waitTimeoutMs: 60_000,
+      });
+      if (!lockRes.ok) {
+        throw new Error(
+          `dev-47220 独占锁已被占用（持有方：${lockRes.holder?.label ?? `PID ${lockRes.holder?.pid ?? '?'}`}），请先等待释放或改用 --sandbox。`,
+        );
+      }
+      devLockToken = lockRes.record.token;
+      devLockHeartbeat = setInterval(() => {
+        heartbeatDevChannelFileLock(devHome, devLockToken!);
+      }, 60_000);
+      const minted = await mintTicketUrl(devHome, nextPath);
+      if (minted.info.port !== DEV_PORT && minted.info.port === PROD_PORT) {
+        throw new Error('拒绝连接 prod 端口 47120');
+      }
+      targetBaseUrl = minted.baseUrl;
+      entryUrl = minted.entryUrl;
+    } else if (mode === 'sandbox') {
+      sandboxHome = mkdtempSync(join(tmpdir(), `nan-ux-sandbox-${session}-`));
+      process.send?.({ sandboxHome });
+      await startSandboxServer(sandboxHome, (child) => {
+        sandboxChild = child;
+      });
+      const minted = await mintTicketUrl(sandboxHome, nextPath);
+      targetBaseUrl = minted.baseUrl;
+      entryUrl = minted.entryUrl;
+    }
+
+    browser = await launchBrowser();
+    const context = await browser.newContext({ viewport: { width: vpWidth, height: vpHeight } });
+    const page: Page = await context.newPage();
+
+    const record = {
+      session,
+      mode,
+      pid: process.pid,
+      controlToken: randomBytes(16).toString('hex'),
+      targetUrl: targetBaseUrl,
+      ...(sandboxHome ? { sandboxHome } : {}),
+      ...(sandboxChild?.pid ? { sandboxServerPid: sandboxChild.pid } : {}),
+      ...(devLockToken ? { devLockToken } : {}),
+    };
+    const controlPort = await servePage(page, entryUrl, record, cleanup);
+    // Closing the browser during a timeout can also settle the pending navigation.
+    if (cleanupTask) throw new Error('会话启动已取消');
+    writeSession({ ...record, controlPort, createdAt: new Date().toISOString() });
+    return sendToSession(session, { cmd: 'status' });
+  };
+
+  // A detached Windows process cannot rely on SIGTERM for graceful cancellation.
+  const timeout = new Promise<never>((_, reject) => {
+    process.once('message', (message) => {
+      if (message === 'timeout') reject(new Error(`启动 ux:browser 会话 "${session}" 超时`));
     });
-    if (!lockRes.ok) {
-      throw new Error(
-        `dev-47220 独占锁已被占用（持有方：${lockRes.holder?.label ?? `PID ${lockRes.holder?.pid ?? '?'}`}），请先等待释放或改用 --sandbox。`,
-      );
+  });
+  process.once('disconnect', stopOnSignal);
+  try {
+    const status = await Promise.race([start(), timeout]);
+    process.off('disconnect', stopOnSignal);
+    process.send?.({ status });
+  } catch (error) {
+    const warning = await cleanup();
+    if (warning) {
+      if (process.send) process.send({ warning });
+      else console.warn(`警告：${warning}`);
     }
-    devLockToken = lockRes.record.token;
-    devLockHeartbeat = setInterval(() => {
-      heartbeatDevChannelFileLock(devHome, devLockToken!);
-    }, 60_000);
-    const minted = await mintTicketUrl(devHome, nextPath);
-    if (minted.info.port !== DEV_PORT && minted.info.port === PROD_PORT) {
-      throw new Error('拒绝连接 prod 端口 47120');
-    }
-    targetBaseUrl = minted.baseUrl;
-    entryUrl = minted.entryUrl;
-  } else if (mode === 'sandbox') {
-    sandboxHome = mkdtempSync(join(tmpdir(), `nan-ux-sandbox-${session}-`));
-    const started = await startSandboxServer(sandboxHome);
-    sandboxChild = started.child;
-    const minted = await mintTicketUrl(sandboxHome, nextPath);
-    targetBaseUrl = minted.baseUrl;
-    entryUrl = minted.entryUrl;
+    throw error;
   }
+}
 
-  const browser = await launchBrowser();
-  const context = await browser.newContext({ viewport: { width: vpWidth, height: vpHeight } });
-  const page: Page = await context.newPage();
-
+async function servePage(
+  page: Page,
+  entryUrl: string,
+  record: Pick<SessionRecord, 'session' | 'mode' | 'controlToken' | 'targetUrl'>,
+  cleanup: () => Promise<string | undefined>,
+): Promise<number> {
+  const { session, mode, controlToken, targetUrl: targetBaseUrl } = record;
   const consoleLogs: string[] = [];
   const networkFailures: string[] = [];
   page.on('console', (msg) => {
@@ -300,30 +400,6 @@ async function runDaemon(args: readonly string[]): Promise<void> {
   if (entryUrl) {
     await page.goto(entryUrl, { waitUntil: 'networkidle', timeout: 25_000 }).catch(() => {});
   }
-
-  const controlToken = randomBytes(16).toString('hex');
-  let shuttingDown = false;
-
-  const cleanup = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    if (devLockHeartbeat) clearInterval(devLockHeartbeat);
-    await browser.close().catch(() => {});
-    if (sandboxChild && !sandboxChild.killed) {
-      sandboxChild.kill('SIGTERM');
-    }
-    if (sandboxHome && existsSync(sandboxHome)) {
-      try {
-        rmSync(sandboxHome, { recursive: true, force: true });
-      } catch {
-        // ignore temp cleanup errors on Windows
-      }
-    }
-    if (devLockToken) {
-      releaseDevChannelFileLock(devHome, devLockToken);
-    }
-    removeSession(session);
-  };
 
   const resolveLocator = async (refOrSelector: string) => {
     const trimmed = refOrSelector.trim();
@@ -384,26 +460,26 @@ async function runDaemon(args: readonly string[]): Promise<void> {
         }
         case 'snapshot': {
           const snap = await page.evaluate(() => {
+            // A previous target may now be hidden, non-interactive or past the snapshot limit.
+            for (const el of document.querySelectorAll('[data-ux-ref]')) {
+              el.removeAttribute('data-ux-ref');
+            }
             const items: string[] = [];
-            const els = document.querySelectorAll(
-              'button, a, input, textarea, select, [role="button"], [role="option"], [role="tab"], [data-testid]',
+            const els = document.querySelectorAll<HTMLElement>(
+              'button, a[href], input, textarea, select, [role="button"], [role="option"], [role="tab"]',
             );
             let idx = 1;
-            for (const el of els) {
-              const htmlEl = el as HTMLElement;
+            for (const htmlEl of els) {
               const rect = htmlEl.getBoundingClientRect();
               if (rect.width === 0 || rect.height === 0) continue;
+              if (
+                !htmlEl.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
+                getComputedStyle(htmlEl).pointerEvents === 'none' ||
+                htmlEl.matches(':disabled') ||
+                htmlEl.closest('[inert], [aria-disabled="true"]')
+              )
+                continue;
               const tag = htmlEl.tagName.toLowerCase();
-              const isInteractive =
-                tag === 'button' ||
-                tag === 'a' ||
-                tag === 'input' ||
-                tag === 'textarea' ||
-                tag === 'select' ||
-                htmlEl.getAttribute('role') === 'button' ||
-                htmlEl.getAttribute('role') === 'option' ||
-                htmlEl.getAttribute('role') === 'tab';
-              if (!isInteractive) continue;
               const ref = `e${idx++}`;
               htmlEl.setAttribute('data-ux-ref', ref);
               const label = (
@@ -500,10 +576,9 @@ async function runDaemon(args: readonly string[]): Promise<void> {
           return;
         }
         case 'stop': {
-          reply(200, { ok: true });
-          server.close();
-          await cleanup();
-          process.exit(0);
+          const warning = await cleanup();
+          reply(200, { ok: true, warning });
+          server.close(() => process.exit(0));
           return;
         }
         default:
@@ -523,25 +598,9 @@ async function runDaemon(args: readonly string[]): Promise<void> {
   });
   const addr = server.address();
   if (!addr || typeof addr === 'string') {
-    await cleanup();
     throw new Error('Failed to bind ux-browser control port');
   }
-
-  writeSession({
-    session,
-    mode,
-    pid: process.pid,
-    controlPort: addr.port,
-    controlToken,
-    targetUrl: targetBaseUrl,
-    ...(sandboxHome ? { sandboxHome } : {}),
-    ...(sandboxChild?.pid ? { sandboxServerPid: sandboxChild.pid } : {}),
-    ...(devLockToken ? { devLockToken } : {}),
-    createdAt: new Date().toISOString(),
-  });
-
-  process.on('SIGTERM', () => void cleanup().then(() => process.exit(0)));
-  process.on('SIGINT', () => void cleanup().then(() => process.exit(0)));
+  return addr.port;
 }
 
 async function sendToSession(
@@ -565,6 +624,95 @@ async function sendToSession(
     throw new Error(String(data['error'] ?? `HTTP ${res.status}`));
   }
   return data;
+}
+
+async function stopSession(session: string, record: SessionRecord): Promise<boolean> {
+  try {
+    const result = await sendToSession(session, { cmd: 'stop' });
+    if (!result['warning']) return true;
+    console.warn(`警告：${result['warning']}`);
+  } catch (error) {
+    removeSession(session);
+    const home = record.sandboxHome ? `（${record.sandboxHome}）` : '';
+    console.warn(
+      `警告：无法确认会话 "${session}"${home} 已清理：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return false;
+}
+
+type StartupMessage =
+  { sandboxHome: string } | { status: Record<string, unknown> } | { warning: string } | { error: string };
+
+async function stopUnresponsiveDaemon(child: ChildProcess): Promise<boolean> {
+  // Native Node callers need the TS loader for sys-ops' internal .js imports.
+  const { tsImport } = await import('tsx/esm/api');
+  const { killTree }: typeof import('../packages/sys-ops/src/proc.ts') = await tsImport(
+    '../packages/sys-ops/src/proc.ts',
+    import.meta.url,
+  );
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
+  const result = await killTree({ pid: child.pid, graceMs: 1_000 });
+  return result.data?.killed === true;
+}
+
+async function startDaemon(session: string, args: string[]): Promise<Record<string, unknown>> {
+  const child = spawn(process.execPath, args, {
+    cwd: ROOT,
+    detached: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    windowsHide: true,
+  });
+  let sandboxHome: string | undefined;
+  let failure: string | undefined;
+  let warning: string | undefined;
+  let forceStop: ReturnType<typeof setTimeout> | undefined;
+  let treeStopped: Promise<boolean> | undefined;
+  const timeout = setTimeout(() => {
+    failure = `启动 ux:browser 会话 "${session}" 超时`;
+    if (child.connected) child.send('timeout', () => {});
+    // Allow both child exit waits and the directory removal retries to finish.
+    forceStop = setTimeout(() => {
+      treeStopped = stopUnresponsiveDaemon(child).catch(() => false);
+      void treeStopped.then((stopped) => {
+        if (!stopped) child.kill('SIGKILL');
+      });
+    }, 8_000);
+  }, 35_000);
+  try {
+    return await new Promise<Record<string, unknown>>((resolveStart, rejectStart) => {
+      child.once('error', rejectStart);
+      child.on('message', (message: StartupMessage) => {
+        if (
+          'sandboxHome' in message &&
+          dirname(message.sandboxHome) === tmpdir() &&
+          message.sandboxHome.startsWith(join(tmpdir(), `nan-ux-sandbox-${session}-`))
+        ) {
+          sandboxHome = message.sandboxHome;
+        }
+        if ('error' in message) failure = message.error;
+        if ('warning' in message) warning = message.warning;
+        if ('status' in message && !treeStopped) resolveStart(message.status);
+      });
+      child.once('close', () => {
+        rejectStart(new Error(failure ?? `启动 ux:browser 会话 "${session}" 时后台进程意外退出`));
+      });
+    });
+  } catch (error) {
+    if (await treeStopped) {
+      if (readSession(session)?.pid === child.pid) removeSession(session);
+      if (sandboxHome) warning = await cleanupSandbox(sandboxHome);
+    }
+    if (warning) console.warn(`警告：${warning}`);
+    else if (sandboxHome && existsSync(sandboxHome))
+      console.warn(`警告：无法确认沙箱已清理（${sandboxHome}）`);
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    clearTimeout(forceStop);
+    if (child.connected) child.disconnect();
+    child.unref();
+  }
 }
 
 async function main(): Promise<void> {
@@ -596,11 +744,7 @@ async function main(): Promise<void> {
     assertNotProdTarget({ ...(home ? { home } : {}), ...(url ? { url } : {}) });
 
     const existing = readSession(session);
-    if (existing) {
-      await sendToSession(session, { cmd: 'stop' }).catch(() => {
-        removeSession(session);
-      });
-    }
+    if (existing) await stopSession(session, existing);
 
     const daemonArgs = [
       '--import',
@@ -617,26 +761,9 @@ async function main(): Promise<void> {
       ...(viewport ? ['--viewport', viewport] : []),
       ...(hasFlag(argv, '--wait') ? ['--wait'] : []),
     ];
-    const child = spawn(process.execPath, daemonArgs, {
-      cwd: ROOT,
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.unref();
-
-    const deadline = Date.now() + 35_000;
-    while (Date.now() < deadline) {
-      if (readSession(session)) {
-        const st = await sendToSession(session, { cmd: 'status' }).catch(() => null);
-        if (st) {
-          console.log(JSON.stringify(st, null, 2));
-          return;
-        }
-      }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    throw new Error(`启动 ux:browser 会话 "${session}" 超时`);
+    const status = await startDaemon(session, daemonArgs);
+    console.log(JSON.stringify(status, null, 2));
+    return;
   }
 
   switch (sub) {
@@ -721,13 +848,12 @@ async function main(): Promise<void> {
       return;
     }
     case 'stop': {
-      if (!readSession(session)) {
+      const record = readSession(session);
+      if (!record) {
         console.log(`会话 "${session}" 未运行。`);
         return;
       }
-      await sendToSession(session, { cmd: 'stop' }).catch(() => {});
-      removeSession(session);
-      console.log(`已停止会话 "${session}" 并释放全部资源锁。`);
+      if (await stopSession(session, record)) console.log(`已停止会话 "${session}" 并释放全部资源锁。`);
       return;
     }
     case 'list': {
@@ -750,7 +876,12 @@ const isDirectExec =
   process.argv[1] && resolve(process.argv[1]).toLowerCase() === resolve(import.meta.filename).toLowerCase();
 if (isDirectExec) {
   main().catch((err: unknown) => {
-    console.error(`ux:browser 失败: ${err instanceof Error ? err.message : String(err)}`);
+    const error = err instanceof Error ? err.message : String(err);
+    if (process.argv[2] === '__daemon' && process.send) {
+      process.send({ error }, () => process.exit(1));
+      return;
+    }
+    console.error(`ux:browser 失败: ${error}`);
     process.exit(1);
   });
 }

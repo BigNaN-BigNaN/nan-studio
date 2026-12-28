@@ -1,3 +1,4 @@
+import { failedAttempt } from '@nan-studio/core';
 import {
   type CanvasAttentionKind,
   type CanvasDetailQuery,
@@ -199,6 +200,20 @@ function joinSummary(plan: PlanState, node: Extract<PlanNode, { kind: 'join' }>)
   );
   return { progress, ...(firstBlocker ? { firstBlocker } : {}) };
 }
+
+function failureSummary(plan: PlanState, node: PlanNode) {
+  const files = node.mergeConflictFiles?.length
+    ? node.mergeConflictFiles
+    : 'preflight' in node
+      ? node.preflight?.conflictFiles
+      : undefined;
+  const reason = files?.length
+    ? `冲突 ${files.length} 个文件 · ${files[0]}`
+    : failedAttempt(plan, node).message;
+  // Only visible cards get a preview. Full diagnostics and paths stay in the detail view.
+  return reason.length > 240 ? `${reason.slice(0, 240)}…` : reason;
+}
+
 export function canvasSummary(
   plan: PlanState,
   snapshot: Snapshot,
@@ -218,6 +233,9 @@ export function canvasSummary(
       cards.push({
         ...entry,
         pendingProposal: !!n.pendingProposal,
+        ...(entry.attention === 'failed' || entry.attention === 'conflict'
+          ? { failureSummary: failureSummary(plan, n) }
+          : {}),
         ...(n.kind === 'join' ? { join: joinSummary(plan, n) } : {}),
         ...(n.mergeStatus ? { mergeStatus: n.mergeStatus } : {}),
         ...(n.kind === 'work'
@@ -352,6 +370,7 @@ export function canvasDetails(
               : [],
             ...(n.kind === 'work' && n.executionMode ? { executionMode: n.executionMode } : {}),
             ...(n.kind === 'branch_fork' && n.branchName ? { branchName: n.branchName } : {}),
+            ...(n.kind === 'branch_fork' && n.baseBranch ? { baseBranch: n.baseBranch } : {}),
             ...('targetBranch' in n && n.targetBranch ? { targetBranch: n.targetBranch } : {}),
           });
         case 'body':

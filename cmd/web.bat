@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0.."
 
-rem 重新签发一次性登录链接并打开中文 Web 界面（要求服务已启动）
+rem 重新签发临时登录链接并打开中文 Web 界面（要求服务已启动）
 if not defined NAN_CHANNEL set "NAN_CHANNEL=dev"
 
 where pnpm >nul 2>&1

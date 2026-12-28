@@ -14,7 +14,27 @@ function currentTurnReference(node: NodeState) {
   return last?.attempt === node.attempt ? last : undefined;
 }
 
-export function projectWorkRuntime(work: WorkState, getRun: (id: RunId) => RunState | undefined): WorkState {
+// Translate only the old generated handoff template, without rewriting stored events or custom titles.
+export function projectHandoffLabels(work: WorkState): WorkState {
+  const { title, plan } = work;
+  if (!title.startsWith('Handoff: ') || plan.profile !== 'linear') return work;
+  const task = plan.nodes.find((n) => n.id === 'follow_up' && n.name === 'Follow Up');
+  const gate = plan.nodes.find((n) => n.id === 'review' && n.name === 'Review');
+  if (!task || !gate) return work;
+  return {
+    ...work,
+    title: title.replace(/^Handoff: /, '对话接力：'),
+    plan: {
+      ...plan,
+      nodes: plan.nodes.map((n) =>
+        n === task ? { ...n, name: '跟进任务' } : n === gate ? { ...n, name: '审核' } : n,
+      ),
+    },
+  };
+}
+
+export function projectWorkRuntime(state: WorkState, getRun: (id: RunId) => RunState | undefined): WorkState {
+  const work = projectHandoffLabels(state);
   const projected: Record<string, NodeState> = {};
   for (const node of Object.values(work.nodes)) {
     const ref = currentTurnReference(node);

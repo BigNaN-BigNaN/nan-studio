@@ -165,7 +165,7 @@ async function resolveTargetUrl(opts: UxShotOptions): Promise<string> {
   });
   if (!ticketRes.ok) {
     throw new Error(
-      `向 ${baseUrl} 申请一次性登录 ticket 失败（HTTP ${ticketRes.status}）。请确认 dev 服务已正常运行。`,
+      `向 ${baseUrl} 申请临时登录票据失败（HTTP ${ticketRes.status}）。请确认 dev 服务已正常运行。`,
     );
   }
   const body = (await ticketRes.json()) as { ticket?: string };
