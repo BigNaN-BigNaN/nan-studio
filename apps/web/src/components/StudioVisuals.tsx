@@ -12,6 +12,8 @@ const shapes = {
   stats: 'M3 3V21H21M8 16V11M13 16V5M18 16V9',
   chat: 'M3 4H21V17H10L5 21V17H3ZM7 9H17M7 13H13',
   appearance: 'M20 15A9 9 0 0 1 9 3A9 9 0 1 0 20 15Z',
+  sun: 'M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12M12 2V4M12 20V22M2 12H4M20 12H22M5 5L6.4 6.4M17.6 17.6L19 19M5 19L6.4 17.6M17.6 6.4L19 5',
+  monitor: 'M4 4H20Q22 4 22 6V15Q22 17 20 17H4Q2 17 2 15V6Q2 4 4 4ZM12 17V21M8 21H16',
   federation: 'M3 12H21M12 3V21M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12',
 };
 export function StudioIcon({ name }: { readonly name: keyof typeof shapes }) {

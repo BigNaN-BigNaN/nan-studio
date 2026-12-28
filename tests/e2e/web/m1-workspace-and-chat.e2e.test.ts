@@ -1251,9 +1251,8 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     await el('nav-settings').click();
     expect(await el('settings-subtabs').getByRole('tab').allTextContents()).toEqual(['外观', '快捷键']);
     await el('settings-tab-appearance').click();
-    await el('theme-select-btn-graphite-amber').click();
-    await page.locator('html[data-theme-id="graphite-amber"]').waitFor();
-    await el('theme-select-btn-studio-teal-dark').click();
+    await page.locator('html[data-theme-id="studio-teal-light"]').waitFor();
+    await el('theme-mode-dark').click();
     await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor();
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor();
@@ -1264,6 +1263,158 @@ it('[WEB-N05] opens focused launch dialogs, routes direct links and restores the
     await page.close();
   }
 }, 30000);
+
+it('[WEB-N05] [PLAN-B30] 三种配色按显示模式切换，刷新保留并响应系统变化', async () => {
+  const sb = createTestSandbox({ fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const page = await (await getBrowser()).newPage({
+    viewport: { width: 1280, height: 720 },
+    colorScheme: 'dark',
+  });
+  page.setDefaultTimeout(5000);
+  const el = (id: string) => page.getByTestId(id);
+  const theme = (id: string) => page.locator(`html[data-theme-id="${id}"]`).waitFor();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text());
+  });
+  try {
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await el('nav-settings').click();
+    await el('settings-theme-panel').waitFor();
+    await theme('studio-teal-light');
+    expect(await page.locator('.theme-card').allTextContents()).toEqual(['青瓷绿默认', '星云蓝', '极简墨']);
+    expect(await el('theme-import-btn').isVisible()).toBe(false);
+    expect(
+      await el('theme-advanced').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight - 24),
+    ).toBe(true);
+    const density = page.getByRole('switch', { name: '缩小时精简节点信息' });
+    await density.click();
+    await expect.poll(() => density.getAttribute('aria-checked')).toBe('true');
+    for (const mode of ['light', 'dark']) {
+      await el(`theme-mode-${mode}`).click();
+      for (const key of ['indigo', 'mono', 'teal']) {
+        const card = el(`theme-card-${key}`);
+        await card.locator('svg.theme-preview').click();
+        await theme(`studio-${key}-${mode}`);
+        expect(await card.getAttribute('aria-pressed')).toBe('true');
+        expect(await page.locator('.theme-check').count()).toBe(1);
+        await page.reload({ waitUntil: 'networkidle' });
+        await el('nav-settings').click();
+        await el('settings-theme-panel').waitFor();
+        await theme(`studio-${key}-${mode}`);
+        expect(await card.getAttribute('aria-pressed')).toBe('true');
+        expect(await el(`theme-mode-${mode}`).getAttribute('aria-pressed')).toBe('true');
+      }
+    }
+    await el('theme-mode-system').click();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await theme('studio-teal-light');
+    await el('theme-card-mono').click();
+    await theme('studio-mono-light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await theme('studio-mono-dark');
+    await page.reload({ waitUntil: 'networkidle' });
+    await el('nav-settings').click();
+    await el('theme-mode-system').waitFor();
+    expect(await el('theme-mode-system').getAttribute('aria-pressed')).toBe('true');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await theme('studio-mono-light');
+    expect(await density.getAttribute('aria-checked')).toBe('true');
+    await page.setViewportSize({ width: 320, height: 740 });
+    await el('theme-advanced').click();
+    await el('theme-editor-toggle-btn').click();
+    expect(await page.locator('.main-area').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+    expect(await el('settings-theme-panel').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+it('[WEB-N05] 升级沿用旧配对，高级设置导出、导入、编辑并绑定外部主题', async () => {
+  const sb = createTestSandbox({ fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({ baseUrl: `http://${info.host}:${info.port}`, token: info.token });
+  const page = await (await getBrowser()).newPage({ colorScheme: 'light' });
+  page.setDefaultTimeout(5000);
+  const el = (id: string) => page.getByTestId(id);
+  const theme = (id: string) => page.locator(`html[data-theme-id="${id}"]`).waitFor();
+  try {
+    const snapshot = await client.getConfigSnapshot();
+    if (!snapshot.ok) throw Error(snapshot.error.message);
+    const previous = { mode: 'system', lightId: 'studio-amber-light', darkId: 'graphite-amber' };
+    const result = await client.putConfig(
+      'settings',
+      'settings',
+      JSON.stringify({ ...snapshot.value.settings, theme: previous }),
+      snapshot.value.settingsEtag,
+    );
+    expect(result.ok).toBe(true);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await el('nav-settings').click();
+    await theme('studio-amber-light');
+    expect(await el('theme-mode-system').getAttribute('aria-pressed')).toBe('true');
+    expect(await page.locator('.theme-card[aria-pressed=true]').count()).toBe(0);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await theme('graphite-amber');
+    await el('theme-advanced').click();
+    const download = page.waitForEvent('download');
+    await el('theme-export-btn').click();
+    const exported = JSON.parse(readFileSync(await (await download).path(), 'utf8'));
+    expect(exported.id).toBe('graphite-amber');
+    const custom = { ...exported, id: 'old-custom', name: '自定义主题' };
+    const chooser = page.waitForEvent('filechooser');
+    await el('theme-import-btn').click();
+    await (await chooser).setFiles({
+      name: 'custom.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(custom)),
+    });
+    await theme('old-custom');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await el('theme-editor-toggle-btn').click();
+    await el('theme-json-textarea').fill('{');
+    await el('theme-json-save-btn').click();
+    await el('theme-error-banner').waitFor();
+    await expect
+      .poll(() =>
+        el('theme-error-banner').evaluate((e) => {
+          const rect = e.getBoundingClientRect();
+          const area = e.closest('.main-area')!.getBoundingClientRect();
+          return rect.top >= area.top && rect.bottom <= area.bottom;
+        }),
+      )
+      .toBe(true);
+    await theme('old-custom');
+    await el('theme-json-textarea').fill(JSON.stringify({ ...custom, name: '编辑后' }));
+    await el('theme-json-save-btn').click();
+    await expect.poll(() => el('theme-custom-old-custom').innerText()).toBe('编辑后');
+    const dir = sb.createPlainDir('external', {
+      'theme.json': JSON.stringify({ ...custom, id: 'external-test' }),
+    });
+    await el('theme-external-path-input').fill(join(dir, 'theme.json'));
+    await el('theme-external-bind-btn').click();
+    await theme('external-test');
+    await page.reload({ waitUntil: 'networkidle' });
+    await el('nav-settings').click();
+    await el('theme-advanced').click();
+    await el('theme-external-ok').waitFor();
+    await theme('external-test');
+    await el('theme-custom-old-custom').click();
+    await theme('old-custom');
+    await el('theme-delete-btn-old-custom').click();
+    await theme('studio-teal-light');
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+});
 
 it('[WEB-N06] shows reported tokens and independent subscription quotas', async () => {
   const sb = createTestSandbox({ channel: 'dev', fakeEngines: true });
@@ -1462,7 +1613,7 @@ it('[CHAT-T13] unifies compact transcript, single scroll layer, unread indicator
       if (scheme === 'dark') {
         await page.getByLabel('外观与主题').click();
         await page.getByTestId('settings-tab-appearance').click();
-        await page.getByTestId('theme-select-btn-studio-teal-dark').click();
+        await page.getByTestId('theme-mode-dark').click();
         await page.locator('html[data-theme-id="studio-teal-dark"]').waitFor({ timeout: 5_000 });
         await page.getByTestId(`sidebar-task-chat-${runId}`).click();
         await page.getByTestId('chat-view').waitFor({ state: 'visible', timeout: 5_000 });

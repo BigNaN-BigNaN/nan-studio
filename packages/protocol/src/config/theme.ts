@@ -94,14 +94,14 @@ export interface ThemeCatalogEntry {
 }
 
 export const THEME_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-export const DEFAULT_DARK_THEME_ID = 'graphite-amber';
-export const DEFAULT_LIGHT_THEME_ID = 'paper-amber';
+export const DEFAULT_DARK_THEME_ID = 'studio-teal-dark';
+export const DEFAULT_LIGHT_THEME_ID = 'studio-teal-light';
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   mode: 'preset',
-  activeId: 'studio-indigo-light',
-  lightId: 'studio-indigo-light',
-  darkId: 'studio-indigo-dark',
+  activeId: DEFAULT_LIGHT_THEME_ID,
+  lightId: DEFAULT_LIGHT_THEME_ID,
+  darkId: DEFAULT_DARK_THEME_ID,
 };
 
 const SYSTEM_FONT =
@@ -300,6 +300,27 @@ export const BUILTIN_THEMES: readonly ThemeConfig[] = [
   ...studioThemes(false),
   ...studioThemes(true),
 ];
+
+// The gallery is deliberately smaller than the catalog used to read saved settings.
+export const THEME_PALETTES = (['teal', 'indigo', 'mono'] as const).map((key) => ({
+  key,
+  name: studioAccents.find(([id]) => id === key)![1],
+  light: BUILTIN_THEMES.find((theme) => theme.id === `studio-${key}-light`)!,
+  dark: BUILTIN_THEMES.find((theme) => theme.id === `studio-${key}-dark`)!,
+}));
+
+export function selectThemePalette(
+  settings: ThemeSettings,
+  palette: (typeof THEME_PALETTES)[number],
+  display: ThemeColorScheme | 'system',
+): ThemeSettings {
+  return {
+    ...settings,
+    lightId: palette.light.id,
+    darkId: palette.dark.id,
+    ...(display === 'system' ? { mode: 'system' } : { mode: 'preset', activeId: palette[display].id }),
+  };
+}
 
 const FORBIDDEN_CSS_SUBSTRINGS = [';', '{', '}', 'url(', 'expression(', '@import', '\\', '/*'];
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
@@ -748,8 +769,8 @@ export function resolveActiveTheme(opts: {
   readonly source: ThemeLayer;
   readonly fallbackReason?: string;
 } {
-  const defaultDark = BUILTIN_THEMES[0]!;
-  const defaultLight = BUILTIN_THEMES[1] ?? defaultDark;
+  const defaultDark = BUILTIN_THEMES.find((theme) => theme.id === DEFAULT_DARK_THEME_ID)!;
+  const defaultLight = BUILTIN_THEMES.find((theme) => theme.id === DEFAULT_LIGHT_THEME_ID)!;
   const catalog = opts.themes ?? [];
   const findValid = (id?: string): ThemeCatalogEntry | undefined => {
     if (!id) return undefined;
@@ -774,7 +795,7 @@ export function resolveActiveTheme(opts: {
       return { theme: opts.externalTheme.config, source: 'external' };
     }
     return {
-      theme: defaultDark,
+      theme: defaultLight,
       source: 'builtin',
       fallbackReason: `环境变量 NAN_STUDIO_THEME_FILE 指向的主题文件不可用，已回退默认主题`,
     };
@@ -786,7 +807,7 @@ export function resolveActiveTheme(opts: {
       return { theme: opts.externalTheme.config, source: 'external' };
     }
     return {
-      theme: defaultDark,
+      theme: defaultLight,
       source: 'builtin',
       fallbackReason: opts.settings?.externalPath
         ? `外部主题文件不可用或校验失败，已回退默认主题`
@@ -809,13 +830,13 @@ export function resolveActiveTheme(opts: {
     };
   }
 
-  const activeId = opts.settings?.activeId ?? DEFAULT_THEME_SETTINGS.activeId ?? DEFAULT_DARK_THEME_ID;
+  const activeId = opts.settings?.activeId ?? DEFAULT_LIGHT_THEME_ID;
   const hit = findValid(activeId);
   if (hit?.config) {
     return { theme: hit.config, source: hit.layer };
   }
   return {
-    theme: defaultDark,
+    theme: defaultLight,
     source: 'builtin',
     fallbackReason: `未找到主题 "${activeId}"，已回退默认主题`,
   };

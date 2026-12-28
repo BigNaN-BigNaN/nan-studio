@@ -1,30 +1,80 @@
 import type { RemoteStudioClient } from '@nan-studio/client';
 import {
-  BUILTIN_THEMES,
   type ConfigSnapshotPublic,
   DEFAULT_DARK_THEME_ID,
   DEFAULT_LIGHT_THEME_ID,
   DEFAULT_THEME_SETTINGS,
+  selectThemePalette,
+  THEME_PALETTES,
   type ThemeCatalogEntry,
+  type ThemeColorScheme,
   type ThemeConfig,
   type ThemeLayer,
-  type ThemeMode,
   type ThemeSettings,
   validateThemeConfig,
 } from '@nan-studio/protocol';
 import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 
-const MODE_LABELS: Readonly<Record<ThemeMode, string>> = {
-  preset: '固定主题',
-  system: '跟随系统',
-  external: '外部配置文件',
-};
+import { IconCheck, IconChevronDown } from './Icons.js';
+import { StudioIcon } from './StudioVisuals.js';
 
-const LAYER_LABELS: Readonly<Record<ThemeLayer, string>> = {
-  builtin: '内置',
-  global: '全局自定义',
-  external: '外部文件',
-};
+const displayModes = [
+  ['light', '浅色', 'sun'],
+  ['dark', '深色', 'appearance'],
+  ['system', '跟随系统', 'monitor'],
+] as const;
+
+function WorkbenchPreview({ theme }: { readonly theme: ThemeConfig }) {
+  const c = theme.colors;
+  return (
+    <svg className="theme-preview" viewBox="0 0 264 132" aria-hidden="true">
+      <defs>
+        <pattern id={theme.id} width="9" height="9" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="0.85" fill={c.muted} opacity=".35" />
+        </pattern>
+      </defs>
+      <rect width="264" height="132" fill={c.canvasBg} />
+      <rect width="264" height="132" fill={`url(#${theme.id})`} />
+      <rect width="58" height="132" fill={c.surface2} />
+      <path d="M58 0v132" stroke={c.border} />
+      <rect x="7" y="9" width="44" height="12" rx="3" fill={c.accent} />
+      <path d="M25 15h8m-4-4v8" stroke={c.accentContrast} strokeWidth="1.4" />
+      <rect x="5" y="45" width="48" height="16" rx="4" fill={c.accent} opacity=".13" />
+      {[34, 53, 72, 91, 110].map((y, i) => (
+        <g key={y} fill={i === 1 ? c.accent : c.muted} opacity={i === 1 ? 1 : 0.45}>
+          <rect x="10" y={y - 3} width="6" height="6" rx="1.5" />
+          <rect x="21" y={y - 1.5} width={i % 2 ? 25 : 18} height="3" rx="1.5" />
+        </g>
+      ))}
+      <path
+        d="M137 66C165 66 156 35 184 35M137 66C165 66 156 97 184 97"
+        stroke={c.accent}
+        strokeWidth="1.8"
+        fill="none"
+      />
+      {[
+        [76, 51],
+        [184, 20],
+        [184, 82],
+      ].map(([x, y], i) => (
+        <g key={y} transform={`translate(${x} ${y})`}>
+          <rect
+            width="61"
+            height="30"
+            rx="5"
+            fill={c.surface}
+            stroke={i ? c.borderStrong : c.accent}
+            strokeWidth="1.5"
+          />
+          <rect x="8" y="7" width="8" height="8" rx="2" fill={c.accent} />
+          <rect x="21" y="9" width="29" height="4" rx="2" fill={c.textSecondary} opacity=".75" />
+          <rect x="8" y="20" width="34" height="3" rx="1.5" fill={c.muted} opacity=".4" />
+          <circle cx={i ? 0 : 61} cy="15" r="3" fill={c.accent} />
+        </g>
+      ))}
+    </svg>
+  );
+}
 
 export interface ThemeSettingsPanelProps {
   readonly client: RemoteStudioClient;
@@ -48,23 +98,12 @@ export function ThemeSettingsPanel({
   onSaved,
 }: ThemeSettingsPanelProps) {
   const themeSettings: ThemeSettings = config.settings.theme ?? DEFAULT_THEME_SETTINGS;
-  const mode: ThemeMode = themeSettings.mode ?? 'preset';
-  const catalog: readonly ThemeCatalogEntry[] =
-    config.themes && config.themes.length > 0
-      ? config.themes
-      : BUILTIN_THEMES.map((t) => ({
-          id: t.id,
-          status: 'valid' as const,
-          layer: 'builtin' as const,
-          etag: '',
-          config: t,
-          diagnostics: [],
-        }));
-
-  const validThemes = catalog.filter(
-    (entry): entry is ThemeCatalogEntry & { readonly config: ThemeConfig } =>
-      entry.status === 'valid' && Boolean(entry.config),
-  );
+  const display = themeSettings.mode === 'system' ? 'system' : activeTheme.colorScheme;
+  const scheme = display === 'system' ? (systemPrefersDark ? 'dark' : 'light') : display;
+  const selected =
+    activeThemeSource === 'builtin' ? THEME_PALETTES.find((p) => p[scheme].id === activeTheme.id) : undefined;
+  const catalog = config.themes ?? [];
+  const customThemes = catalog.filter((entry) => entry.layer === 'global' && entry.status === 'valid');
   const invalidThemes = catalog.filter((entry) => entry.status === 'invalid');
 
   const [saving, setSaving] = useState(false);
@@ -73,69 +112,53 @@ export function ThemeSettingsPanel({
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorText, setEditorText] = useState(() => JSON.stringify(activeTheme, null, 2));
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (errorMsg) errorRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [errorMsg]);
 
   useEffect(() => {
     setExternalPathInput(themeSettings.externalPath ?? '');
   }, [themeSettings.externalPath]);
 
-  const persistThemeSettings = async (nextTheme: ThemeSettings, toast: string) => {
+  const persistThemeSettings = async (theme: ThemeSettings, toast?: string) => {
     setSaving(true);
     setErrorMsg('');
     try {
-      const nextSettings = {
-        ...config.settings,
-        theme: nextTheme,
-      };
       const res = await client.putConfig(
         'settings',
         'settings',
-        JSON.stringify(nextSettings, null, 2),
+        JSON.stringify({ ...config.settings, theme }, null, 2),
         config.settingsEtag,
       );
       if (!res.ok) {
         setErrorMsg(res.error.message);
         return;
       }
-      onStatus(toast);
+      if (toast) onStatus(toast);
       await onSaved();
     } finally {
       setSaving(false);
     }
   };
 
-  const handleModeChange = (nextMode: ThemeMode) => {
-    if (nextMode === mode) return;
-    const nextSettings: ThemeSettings = {
-      ...themeSettings,
-      mode: nextMode,
-      ...(nextMode === 'preset' && !themeSettings.activeId ? { activeId: activeTheme.id } : {}),
-      ...(nextMode === 'system'
-        ? {
-            lightId: themeSettings.lightId ?? DEFAULT_LIGHT_THEME_ID,
-            darkId: themeSettings.darkId ?? DEFAULT_DARK_THEME_ID,
-          }
-        : {}),
-    };
-    void persistThemeSettings(nextSettings, `已切换外观模式：${MODE_LABELS[nextMode]}`);
-  };
-
-  const handleSelectPreset = (themeId: string, themeName: string) => {
-    const nextSettings: ThemeSettings = {
-      ...themeSettings,
-      mode: 'preset',
-      activeId: themeId,
-    };
-    void persistThemeSettings(nextSettings, `已应用主题：${themeName}`);
-  };
-
-  const handleSystemPairChange = (key: 'lightId' | 'darkId', value: string) => {
-    const nextSettings: ThemeSettings = {
-      ...themeSettings,
-      mode: 'system',
-      lightId: key === 'lightId' ? value : (themeSettings.lightId ?? DEFAULT_LIGHT_THEME_ID),
-      darkId: key === 'darkId' ? value : (themeSettings.darkId ?? DEFAULT_DARK_THEME_ID),
-    };
-    void persistThemeSettings(nextSettings, '已更新跟随系统主题映射');
+  const changeDisplay = (next: ThemeColorScheme | 'system') => {
+    if (next === display) return;
+    if (selected) {
+      void persistThemeSettings(selectThemePalette(themeSettings, selected, next));
+      return;
+    }
+    // A custom or historical theme need not have a matching opposite variant.
+    if (next === 'system') {
+      void persistThemeSettings({ ...themeSettings, mode: 'system' });
+    } else {
+      const activeId =
+        next === 'light'
+          ? (themeSettings.lightId ?? DEFAULT_LIGHT_THEME_ID)
+          : (themeSettings.darkId ?? DEFAULT_DARK_THEME_ID);
+      void persistThemeSettings({ ...themeSettings, mode: 'preset', activeId });
+    }
   };
 
   const handleBindExternalPath = () => {
@@ -149,7 +172,7 @@ export function ThemeSettingsPanel({
       mode: 'external',
       externalPath: trimmed,
     };
-    void persistThemeSettings(nextSettings, `已绑定外部主题配置：${trimmed}`);
+    void persistThemeSettings(nextSettings);
   };
 
   const handleImportFile = async (ev: ChangeEvent<HTMLInputElement>) => {
@@ -164,11 +187,15 @@ export function ThemeSettingsPanel({
       setErrorMsg('读取所选 JSON 文件失败');
       return;
     }
+    await saveCustomTheme(rawText);
+  };
+
+  const saveCustomTheme = async (rawText: string) => {
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawText);
-    } catch (cause) {
-      setErrorMsg(`主题 JSON 解析失败：${cause instanceof Error ? cause.message : '语法错误'}`);
+    } catch {
+      setErrorMsg('主题 JSON 格式错误，请检查引号、逗号和括号。');
       return;
     }
     const checked = validateThemeConfig(parsed);
@@ -185,72 +212,11 @@ export function ThemeSettingsPanel({
         setErrorMsg(putRes.error.message);
         return;
       }
-      const nextSettings: ThemeSettings = {
-        ...themeSettings,
-        mode: 'preset',
-        activeId: checked.config.id,
-      };
-      const setRes = await client.putConfig(
-        'settings',
-        'settings',
-        JSON.stringify({ ...config.settings, theme: nextSettings }, null, 2),
-        config.settingsEtag,
-      );
-      if (!setRes.ok) {
-        setErrorMsg(setRes.error.message);
-        return;
-      }
       setEditorText(formatted);
-      onStatus(`已导入并应用主题：${checked.config.name}（${checked.config.id}）`);
-      await onSaved();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleSaveEditorTheme = async () => {
-    setErrorMsg('');
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(editorText);
-    } catch (cause) {
-      setErrorMsg(`JSON 解析失败：${cause instanceof Error ? cause.message : '语法错误'}`);
-      return;
-    }
-    const checked = validateThemeConfig(parsed);
-    if (!checked.ok) {
-      setErrorMsg(`主题配置校验失败：${checked.diagnostics.map((d) => d.message).join('；')}`);
-      return;
-    }
-    setSaving(true);
-    try {
-      const existing = catalog.find((t) => t.id === checked.config.id && t.layer === 'global');
-      const formatted = JSON.stringify(checked.config, null, 2);
-      const putRes = await client.putConfig('themes', checked.config.id, formatted, existing?.etag ?? '*');
-      if (!putRes.ok) {
-        setErrorMsg(putRes.error.message);
-        return;
-      }
-      const setRes = await client.putConfig(
-        'settings',
-        'settings',
-        JSON.stringify(
-          {
-            ...config.settings,
-            theme: { ...themeSettings, mode: 'preset', activeId: checked.config.id },
-          },
-          null,
-          2,
-        ),
-        config.settingsEtag,
+      await persistThemeSettings(
+        { ...themeSettings, mode: 'preset', activeId: checked.config.id },
+        '已保存并应用自定义主题',
       );
-      if (!setRes.ok) {
-        setErrorMsg(setRes.error.message);
-        return;
-      }
-      setEditorText(formatted);
-      onStatus(`已保存并应用自定义主题：${checked.config.name}`);
-      await onSaved();
     } finally {
       setSaving(false);
     }
@@ -265,23 +231,20 @@ export function ThemeSettingsPanel({
         setErrorMsg(delRes.error.message);
         return;
       }
-      if (themeSettings.activeId === entry.id) {
-        await client.putConfig(
-          'settings',
-          'settings',
-          JSON.stringify(
-            {
-              ...config.settings,
-              theme: { ...themeSettings, activeId: DEFAULT_DARK_THEME_ID },
-            },
-            null,
-            2,
-          ),
-          config.settingsEtag,
+      if ([themeSettings.activeId, themeSettings.lightId, themeSettings.darkId].includes(entry.id)) {
+        await persistThemeSettings(
+          {
+            ...themeSettings,
+            ...(themeSettings.activeId === entry.id ? { activeId: DEFAULT_LIGHT_THEME_ID } : {}),
+            ...(themeSettings.lightId === entry.id ? { lightId: DEFAULT_LIGHT_THEME_ID } : {}),
+            ...(themeSettings.darkId === entry.id ? { darkId: DEFAULT_DARK_THEME_ID } : {}),
+          },
+          '已删除自定义主题',
         );
+      } else {
+        onStatus('已删除自定义主题');
+        await onSaved();
       }
-      onStatus(`已删除自定义主题：${entry.id}`);
-      await onSaved();
     } finally {
       setSaving(false);
     }
@@ -299,27 +262,8 @@ export function ThemeSettingsPanel({
     onStatus(`已导出当前主题配置：${activeTheme.id}.theme.json`);
   };
 
-  const lightChoices = validThemes;
-  const darkChoices = validThemes;
-  const selectedActiveId = themeSettings.activeId ?? activeTheme.id;
-
   return (
-    <section className="card col" style={{ gap: 10 }} data-testid="settings-theme-panel">
-      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <div className="col" style={{ gap: 2 }}>
-          <span className="section-title">外观、主题与统一视觉配置</span>
-          <span className="muted">
-            将全局配色、字体栈、字号与圆角收束为单一 JSON 配置，支持内置预设、跟随系统及外部配置文件热更新。
-          </span>
-        </div>
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <span className="pill accent" data-testid="theme-active-badge">
-            当前：{activeTheme.name}（{LAYER_LABELS[activeThemeSource]}）
-          </span>
-          <span className="pill mono">{activeTheme.colorScheme === 'dark' ? '深色' : '浅色'}</span>
-        </div>
-      </div>
-
+    <section className="card appearance-panel" data-testid="settings-theme-panel">
       {config.themeEnvOverridePath && (
         <div className="notice-banner ask" data-testid="theme-env-override-banner">
           当前由环境变量 <span className="mono">NAN_STUDIO_THEME_FILE</span> 强制接管主题：
@@ -333,144 +277,221 @@ export function ThemeSettingsPanel({
         </div>
       )}
 
+      <div className="appearance-group">
+        <h2>显示模式</h2>
+        <fieldset className="nan-seg appearance-modes" aria-label="显示模式">
+          {displayModes.map(([key, label, icon]) => (
+            <button
+              key={key}
+              type="button"
+              data-testid={`theme-mode-${key}`}
+              className={`nan-seg-btn ${display === key ? 'active' : ''}`}
+              aria-pressed={display === key}
+              disabled={saving || !!config.themeEnvOverridePath}
+              onClick={() => changeDisplay(key)}
+            >
+              <StudioIcon name={icon} />
+              {label}
+            </button>
+          ))}
+        </fieldset>
+      </div>
+      <div className="appearance-group">
+        <h2>主题配色</h2>
+        <div className="theme-card-grid">
+          {THEME_PALETTES.map((palette) => {
+            const active = selected === palette;
+            const theme = palette[scheme];
+            return (
+              <button
+                type="button"
+                key={palette.key}
+                data-testid={`theme-card-${palette.key}`}
+                className="theme-card"
+                aria-pressed={active}
+                disabled={saving || !!config.themeEnvOverridePath}
+                onClick={() => void persistThemeSettings(selectThemePalette(themeSettings, palette, display))}
+              >
+                <WorkbenchPreview theme={theme} />
+                <span className="theme-caption">
+                  <span className="theme-dot" style={{ background: theme.colors.accent }} />
+                  {palette.name}
+                  {palette.light.id === DEFAULT_LIGHT_THEME_ID && <span className="theme-default">默认</span>}
+                  {active && (
+                    <span className="theme-check">
+                      <IconCheck />
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {!selected && (
+          <span className="muted" data-testid="theme-active-badge">
+            当前主题：{activeTheme.name}
+          </span>
+        )}
+      </div>
+      <div className="appearance-group">
+        <h2>画布</h2>
+        <div className="row canvas-appearance">
+          <div>
+            <div>缩小时精简节点信息</div>
+            <span className="muted">缩放低于 60% 时生效</span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            className="canvas-density-switch"
+            aria-label="缩小时精简节点信息"
+            aria-checked={!!themeSettings.simplifyCanvasOnZoomOut}
+            disabled={saving}
+            onClick={() =>
+              void persistThemeSettings({
+                ...themeSettings,
+                simplifyCanvasOnZoomOut: !themeSettings.simplifyCanvasOnZoomOut,
+              })
+            }
+          />
+        </div>
+      </div>
       {errorMsg && (
-        <div className="notice-banner error" data-testid="theme-error-banner">
+        <div role="alert" ref={errorRef} className="notice-banner error" data-testid="theme-error-banner">
           {errorMsg}
         </div>
       )}
-
-      {/* Mode Switch */}
-      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <div className="row" style={{ gap: 6 }}>
-          {(['preset', 'system', 'external'] as const).map((m) => (
+      <details className="appearance-group theme-advanced">
+        <summary data-testid="theme-advanced">
+          高级设置
+          <IconChevronDown />
+        </summary>
+        <div className="col">
+          <div className="row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              style={{ display: 'none' }}
+              data-testid="theme-import-file-input"
+              onChange={(ev) => void handleImportFile(ev)}
+            />
             <button
-              key={m}
               type="button"
-              data-testid={`theme-mode-${m}`}
-              className={mode === m ? 'btn-amber-solid' : ''}
+              data-testid="theme-import-btn"
               disabled={saving}
-              onClick={() => handleModeChange(m)}
+              onClick={() => fileInputRef.current?.click()}
             >
-              {MODE_LABELS[m]}
+              导入主题
             </button>
+            <button type="button" data-testid="theme-export-btn" onClick={handleExportCurrent}>
+              导出当前主题
+            </button>
+            <button
+              type="button"
+              data-testid="theme-editor-toggle-btn"
+              onClick={() => {
+                if (!editorOpen) {
+                  setEditorText(JSON.stringify(activeTheme, null, 2));
+                }
+                setEditorOpen((prev) => !prev);
+              }}
+            >
+              {editorOpen ? '收起编辑器' : '编辑自定义主题'}
+            </button>
+          </div>
+          {invalidThemes.length > 0 && (
+            <div className="notice-banner warn">
+              以下全局主题文件存在格式或校验错误（已自动跳过）：
+              {invalidThemes
+                .map((t) => `${t.id}: ${t.diagnostics.map((d) => d.message).join('、')}`)
+                .join('；')}
+            </div>
+          )}
+
+          {editorOpen && (
+            <div className="card-subtle col" style={{ gap: 8 }} data-testid="theme-json-editor-box">
+              <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                <span className="muted">
+                  修改 <span className="mono">id</span> 可另存为新主题，保留原值将更新同名配置。
+                </span>
+                <button
+                  type="button"
+                  className="primary"
+                  data-testid="theme-json-save-btn"
+                  disabled={saving}
+                  onClick={() => void saveCustomTheme(editorText)}
+                >
+                  保存并应用主题 JSON
+                </button>
+              </div>
+              <textarea
+                className="mono"
+                rows={16}
+                data-testid="theme-json-textarea"
+                value={editorText}
+                onChange={(ev) => setEditorText(ev.target.value)}
+              />
+            </div>
+          )}
+
+          {customThemes.map((entry) => (
+            <div key={entry.id} className="row">
+              <button
+                type="button"
+                data-testid={`theme-custom-${entry.id}`}
+                aria-pressed={activeThemeSource === 'global' && activeTheme.id === entry.id}
+                disabled={saving}
+                onClick={() =>
+                  void persistThemeSettings({ ...themeSettings, mode: 'preset', activeId: entry.id })
+                }
+              >
+                {entry.config?.name}
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={saving}
+                data-testid={`theme-delete-btn-${entry.id}`}
+                onClick={() => void handleDeleteGlobalTheme(entry)}
+              >
+                删除
+              </button>
+            </div>
           ))}
-        </div>
-
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,application/json"
-            style={{ display: 'none' }}
-            data-testid="theme-import-file-input"
-            onChange={(ev) => void handleImportFile(ev)}
-          />
-          <button
-            type="button"
-            data-testid="theme-import-btn"
-            disabled={saving}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            导入外部 JSON
-          </button>
-          <button type="button" data-testid="theme-export-btn" onClick={handleExportCurrent}>
-            导出当前配置
-          </button>
-          <button
-            type="button"
-            data-testid="theme-editor-toggle-btn"
-            onClick={() => {
-              if (!editorOpen) {
-                setEditorText(JSON.stringify(activeTheme, null, 2));
-              }
-              setEditorOpen((prev) => !prev);
-            }}
-          >
-            {editorOpen ? '收起主题 JSON 编辑' : '编辑 / 新建自定义主题'}
-          </button>
-        </div>
-      </div>
-
-      <div className="card-subtle row canvas-appearance">
-        <div className="col" style={{ gap: 3 }}>
-          <strong>画布 · 缩小时精简节点信息</strong>
-          <span className="muted">缩放低于 60% 时，仅保留节点类型、标题、状态和附件入口。</span>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          className="canvas-density-switch"
-          aria-label="缩小时精简节点信息"
-          aria-checked={!!themeSettings.simplifyCanvasOnZoomOut}
-          disabled={saving}
-          onClick={() =>
-            void persistThemeSettings(
-              { ...themeSettings, simplifyCanvasOnZoomOut: !themeSettings.simplifyCanvasOnZoomOut },
-              '已更新画布显示设置',
-            )
-          }
-        />
-      </div>
-
-      {/* System mode selector */}
-      {mode === 'system' && (
-        <div
-          className="card-subtle row"
-          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}
-        >
-          <span className="muted">
-            当前系统偏好：
-            <strong style={{ color: 'var(--text)' }}>{systemPrefersDark ? '深色' : '浅色'}</strong>
-          </span>
-          <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-            <label className="row" style={{ gap: 6 }}>
-              <span className="muted">浅色主题</span>
-              <select
-                data-testid="theme-system-light-select"
-                disabled={saving}
-                value={themeSettings.lightId ?? DEFAULT_LIGHT_THEME_ID}
-                onChange={(ev) => handleSystemPairChange('lightId', ev.target.value)}
-              >
-                {lightChoices.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.config.name} ({t.id})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="row" style={{ gap: 6 }}>
-              <span className="muted">深色主题</span>
-              <select
-                data-testid="theme-system-dark-select"
-                disabled={saving}
-                value={themeSettings.darkId ?? DEFAULT_DARK_THEME_ID}
-                onChange={(ev) => handleSystemPairChange('darkId', ev.target.value)}
-              >
-                {darkChoices.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.config.name} ({t.id})
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        </div>
-      )}
-
-      {/* External path binding */}
-      {mode === 'external' && (
-        <div className="card-subtle col" style={{ gap: 8 }} data-testid="theme-external-box">
-          <div className="col" style={{ gap: 2 }}>
-            <span style={{ fontWeight: 600 }}>本机外部主题 JSON 文件路径（保存即热更新）</span>
-            <span className="muted">
-              指向任意合法的主题 JSON（例如 <span className="mono">D:\dotfiles\nan-theme.json</span>
-              ），外部编辑器保存文件后界面将自动刷新应用。
-            </span>
-          </div>
-          <div className="row" style={{ gap: 6 }}>
+          {themeSettings.mode === 'system' && (
+            <div className="row">
+              {(['lightId', 'darkId'] as const).map((key) => (
+                <label key={key} className="row">
+                  {key === 'lightId' ? '浅色主题' : '深色主题'}
+                  <select
+                    disabled={saving}
+                    data-testid={key === 'lightId' ? 'theme-system-light-select' : 'theme-system-dark-select'}
+                    value={
+                      themeSettings[key] ??
+                      (key === 'lightId' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID)
+                    }
+                    onChange={(event) =>
+                      void persistThemeSettings({ ...themeSettings, [key]: event.target.value })
+                    }
+                  >
+                    {catalog
+                      .filter((entry) => entry.status === 'valid')
+                      .map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.config?.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+          )}
+          <strong>外部配置</strong>
+          <div className="row" data-testid="theme-external-box">
             <input
               className="mono"
-              style={{ flex: 1, minWidth: 260 }}
+              aria-label="外部主题文件路径"
               data-testid="theme-external-path-input"
               placeholder="输入本机主题 JSON 绝对路径..."
               value={externalPathInput}
@@ -495,118 +516,11 @@ export function ThemeSettingsPanel({
           )}
           {config.externalTheme?.status === 'valid' && config.externalTheme.config && (
             <div className="notice-banner ok" data-testid="theme-external-ok">
-              已监听并加载外部主题：<strong>{config.externalTheme.config.name}</strong>（
-              <span className="mono">{config.externalTheme.sourcePath}</span>）
+              已加载外部主题：<strong>{config.externalTheme.config.name}</strong>
             </div>
           )}
         </div>
-      )}
-
-      {/* Theme Preset / Global Catalog Grid */}
-      <div className="theme-card-grid">
-        {validThemes.map((entry) => {
-          const t = entry.config;
-          const isActive =
-            mode === 'preset'
-              ? selectedActiveId === t.id && !config.themeEnvOverridePath
-              : activeTheme.id === t.id;
-          return (
-            <div
-              key={t.id}
-              className={`theme-card ${isActive ? 'active' : ''}`}
-              data-testid={`theme-card-${t.id}`}
-            >
-              <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
-                <strong style={{ fontFamily: t.typography.fontDisplay }}>{t.name}</strong>
-                <span className="pill">{LAYER_LABELS[entry.layer]}</span>
-              </div>
-
-              <div className="theme-swatch-row" aria-hidden="true">
-                <span className="theme-swatch" style={{ background: t.colors.bg }} title="背景" />
-                <span className="theme-swatch" style={{ background: t.colors.surface }} title="面板" />
-                <span className="theme-swatch" style={{ background: t.colors.accent }} title="强调色" />
-                <span className="theme-swatch" style={{ background: t.colors.text }} title="文字" />
-                <span className="muted mono" style={{ marginLeft: 'auto', fontSize: 'var(--font-size-xs)' }}>
-                  {t.colorScheme === 'dark' ? '深色' : '浅色'} · {t.typography.baseSizePx ?? 13}px
-                </span>
-              </div>
-
-              <div
-                className="theme-typo-preview"
-                style={{
-                  background: t.colors.bg,
-                  color: t.colors.text,
-                  fontFamily: t.typography.fontUi,
-                }}
-              >
-                <span>界面 AaBb 中文</span>
-                <span style={{ fontFamily: t.typography.fontMono, color: t.colors.accent }}>0xFF</span>
-              </div>
-
-              {t.description && <span className="muted">{t.description}</span>}
-
-              <div className="row" style={{ justifyContent: 'space-between', marginTop: 'auto' }}>
-                <button
-                  type="button"
-                  className={isActive && mode === 'preset' ? 'btn-amber-outline' : ''}
-                  data-testid={`theme-select-btn-${t.id}`}
-                  disabled={saving}
-                  onClick={() => handleSelectPreset(t.id, t.name)}
-                >
-                  {isActive && mode === 'preset' ? '当前使用' : '切换为此主题'}
-                </button>
-                {entry.layer === 'global' && (
-                  <button
-                    type="button"
-                    className="danger"
-                    data-testid={`theme-delete-btn-${t.id}`}
-                    disabled={saving}
-                    onClick={() => void handleDeleteGlobalTheme(entry)}
-                  >
-                    删除
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {invalidThemes.length > 0 && (
-        <div className="notice-banner warn">
-          以下全局主题文件存在格式或校验错误（已自动跳过）：
-          {invalidThemes.map((t) => `${t.id}: ${t.diagnostics.map((d) => d.message).join('、')}`).join('；')}
-        </div>
-      )}
-
-      {/* Inline Theme JSON Editor */}
-      {editorOpen && (
-        <div className="card-subtle col" style={{ gap: 8 }} data-testid="theme-json-editor-box">
-          <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-            <span className="muted">
-              修改 <span className="mono">id</span> 可另存为新主题（写入全局{' '}
-              <span className="mono">themes/&lt;id&gt;.json</span>）；保持与已有自定义主题同{' '}
-              <span className="mono">id</span> 则更新该主题。
-            </span>
-            <button
-              type="button"
-              className="primary"
-              data-testid="theme-json-save-btn"
-              disabled={saving}
-              onClick={() => void handleSaveEditorTheme()}
-            >
-              保存并应用主题 JSON
-            </button>
-          </div>
-          <textarea
-            className="mono"
-            rows={16}
-            data-testid="theme-json-textarea"
-            value={editorText}
-            onChange={(ev) => setEditorText(ev.target.value)}
-          />
-        </div>
-      )}
+      </details>
     </section>
   );
 }

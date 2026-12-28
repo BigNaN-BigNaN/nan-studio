@@ -501,7 +501,7 @@ export function SettingsView() {
               activeThemeSource={activeThemeSource}
               {...(activeThemeFallbackReason !== undefined ? { activeThemeFallbackReason } : {})}
               systemPrefersDark={systemPrefersDark}
-              onStatus={setStatusMsg}
+              onStatus={showToast}
               onSaved={refresh}
             />
           )}

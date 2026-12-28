@@ -6,6 +6,8 @@ import {
   isSafeFontFamily,
   resolveActiveTheme,
   resolveThemeCssVars,
+  selectThemePalette,
+  THEME_PALETTES,
   type ThemeCatalogEntry,
   type ThemeConfig,
   validateThemeConfig,
@@ -16,6 +18,34 @@ function cloneBase(): ThemeConfig {
 }
 
 describe('theme config schema, security & resolution', () => {
+  it('[WEB-N05] defaults to light teal and retains saved presets outside the gallery', () => {
+    expect(resolveActiveTheme({ systemPrefersDark: true }).theme.id).toBe('studio-teal-light');
+    expect(THEME_PALETTES.map((p) => p.name)).toEqual(['青瓷绿', '星云蓝', '极简墨']);
+    for (const activeId of ['studio-indigo-light', 'studio-amber-dark', 'graphite-amber', 'slate-blue']) {
+      const saved = resolveActiveTheme({ settings: { mode: 'preset', activeId }, systemPrefersDark: false });
+      expect(saved.theme.id).toBe(activeId);
+      expect(saved.fallbackReason).toBeUndefined();
+    }
+  });
+
+  it('[WEB-N05] [PLAN-B30] keeps the canvas preference when selecting a palette and following the system', () => {
+    for (const palette of THEME_PALETTES) {
+      const previous = { mode: 'preset', simplifyCanvasOnZoomOut: true, darkId: 'slate-blue' } as const;
+      const system = selectThemePalette(previous, palette, 'system');
+      expect(system.simplifyCanvasOnZoomOut).toBe(true);
+      for (const display of ['light', 'dark'] as const) {
+        const fixed = selectThemePalette(system, palette, display);
+        const id = `studio-${palette.key}-${display}`;
+        expect(resolveActiveTheme({ settings: fixed, systemPrefersDark: display === 'light' }).theme.id).toBe(
+          id,
+        );
+        expect(resolveActiveTheme({ settings: system, systemPrefersDark: display === 'dark' }).theme.id).toBe(
+          id,
+        );
+      }
+    }
+  });
+
   it('[WEB-N05] uses the same system font for headings and UI in every preset', () => {
     for (const { typography } of BUILTIN_THEMES) {
       expect(typography.fontDisplay).toBe(typography.fontUi);
@@ -152,7 +182,7 @@ describe('theme config schema, security & resolution', () => {
       themes: catalog,
       systemPrefersDark: true,
     });
-    expect(fallback.theme.id).toBe('graphite-amber');
+    expect(fallback.theme.id).toBe('studio-teal-light');
     expect(fallback.fallbackReason).toBeTruthy();
   });
 });

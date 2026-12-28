@@ -566,13 +566,6 @@
 .studio-root [data-testid^="engine-card-"] .row {
   flex-wrap: wrap;
 }
-.studio-root .theme-card-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
-}
-.studio-root .theme-card {
-  border-radius: var(--radius-lg);
-  padding: 16px;
-}
 .agent-browser {
   display: grid;
   min-width: 0;
