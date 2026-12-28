@@ -176,6 +176,7 @@ export class DefaultEngineRegistry implements EngineRegistry {
           }
         : {}),
       ...(request.modelConfig ? { explicit: request.modelConfig } : {}),
+      ...(request.previewLayer ? { previewLayer: request.previewLayer } : {}),
       ...(request.nodeOverride ? { nodeOverride: request.nodeOverride } : {}),
     });
   }

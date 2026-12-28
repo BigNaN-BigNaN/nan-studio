@@ -1505,3 +1505,102 @@
   user-select: text;
   height: auto;
 }
+
+.studio-rail .ns-task-sidebar {
+  min-height: 0;
+}
+.studio-rail .ns-task-row-line1 {
+  padding-right: 24px;
+}
+.studio-rail .ns-task-row[data-show-more] {
+  --task-action-opacity: 1;
+  --task-action-pointer: auto;
+}
+.studio-rail .ns-task-row .ns-task-row-actions .ns-tag-add-btn,
+.studio-rail .ns-task-row-line1 .ns-inline-edit-btn {
+  display: none;
+}
+.studio-rail .ns-task-row .ns-task-attn-badge {
+  width: auto;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 4px;
+}
+.studio-rail .task-more,
+.task-types button {
+  border: 0;
+  background: transparent;
+  padding: 3px;
+  font-size: 12px;
+  min-width: 0;
+}
+.studio-rail .task-more {
+  width: 26px;
+  font-size: 17px;
+}
+.task-types {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+}
+.task-types button {
+  flex: 1;
+}
+.task-types button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--surface);
+  font-weight: 600;
+}
+.studio-rail .ns-sidebar-footer {
+  order: 3;
+}
+.studio-rail .ns-sidebar-settings-anchor button[aria-label] {
+  width: auto;
+  white-space: nowrap;
+}
+@media (max-width: 700px), (hover: none) {
+  .studio-rail .ns-task-row .ns-task-row-line2 {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .studio-rail .ns-task-row {
+    min-height: 44px;
+    --task-action-pointer: auto;
+  }
+  .studio-rail .ns-task-row-line1 {
+    padding-right: 40px;
+  }
+  .studio-rail .task-more,
+  .task-types button,
+  .studio-rail .ns-sidebar-section-head {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 700px), (hover: none) {
+  .cm-menu:has([data-testid="cm-item-sidebar-task-open"]) {
+    max-height: 80dvh;
+    overflow: auto;
+    max-width: 92vw;
+  }
+  .cm-menu:has([data-testid="cm-item-sidebar-task-open"]) .cm-item,
+  .studio-rail [data-testid="sidebar-show-history-btn"] {
+    min-height: 44px;
+  }
+  .studio-root .planner-details :is(button, select, summary) {
+    min-height: 44px;
+  }
+  .studio-root .planner-details label:has(input[type="checkbox"]) {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+}

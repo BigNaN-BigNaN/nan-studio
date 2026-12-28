@@ -71,9 +71,11 @@ import {
   type RecoveryId,
   type RepairId,
   type RepairProposal,
+  validRelay,
 } from '@nan-studio/protocol';
 import type { AggregateInput, DecideContext, Decider } from '../kernel/decider.js';
 import { completedNodeDeleteScope } from './completed-node-delete.js';
+import { planCompletion } from './completion.js';
 import {
   resolveMaterialBatchSourceRefs,
   validateMaterialDraftProposalSteps,
@@ -1857,6 +1859,15 @@ export const planDecider: Decider<
         return err(makeError('PLAN_NOT_FOUND', 'Plan not found'));
       }
 
+      if (
+        (cmd.type === 'plan.close' ||
+          cmd.type === 'plan.branch_confirm' ||
+          cmd.type === 'plan.branch_patch' ||
+          cmd.type === 'plan.branch_add') &&
+        cmd.expectedSeq !== undefined &&
+        cmd.expectedSeq !== state.lastSeq
+      )
+        return err(makeError('STALE_VIEW', '规划状态已变化，请刷新后重新核对'));
       if (cmd.type === 'plan.completed_node_delete') {
         if (cmd.by !== 'human') return err(makeError('FORBIDDEN', '仅允许用户确认删除节点'));
         if (cmd.expectedSeq !== state.lastSeq)
@@ -2591,13 +2602,7 @@ export const planDecider: Decider<
             )
               return err(makeError('INVALID_STATE_TRANSITION', '仅可调整尚未触发的接力'));
             if (settings === null && !existing) return ok([]);
-            if (
-              settings !== null &&
-              (typeof settings?.prompt !== 'string' ||
-                !settings.prompt.trim() ||
-                (settings.auto !== undefined && typeof settings.auto !== 'boolean') ||
-                (settings.asset !== undefined && typeof settings.asset !== 'boolean'))
-            )
+            if (settings !== null && !validRelay(settings))
               return err(makeError('INVALID_COMMAND_PAYLOAD', '请填写接力指令或提示词资产'));
             if (state.edges.some((e) => e.from === (existing?.id ?? source.id) && !isUnexecuted(state, e.to)))
               return err(makeError('INVALID_STATE_TRANSITION', '下游已经启动'));
@@ -2611,7 +2616,10 @@ export const planDecider: Decider<
                     planNodeId: source.id,
                     relayChange: {
                       id: existing?.id ?? ctx.newId('plan_node'),
-                      edgeId: ctx.newId('plan_edge'),
+                      edgeId:
+                        (existing &&
+                          state.edges.find((e) => e.from === source.id && e.to === existing.id)?.id) ??
+                        ctx.newId('plan_edge'),
                       settings,
                     },
                   },
@@ -2875,7 +2883,7 @@ export const planDecider: Decider<
             (!target.relay || stopRelay) &&
             !target.subPlan &&
             ['pending', 'running', 'awaiting_approval', 'failed', 'cancelled'].includes(target.status);
-          if (cmd.expectedSeq !== undefined && !unfinishedPlanner)
+          if (cmd.expectedSeq !== undefined && !unfinishedPlanner && !target?.relay)
             return err(makeError('INVALID_STATE_TRANSITION', '规划任务状态已变化，请重新确认'));
           if (unfinishedPlanner && !cmd.archiveOnly) {
             if (cmd.by === 'assistant') return err(makeError('FORBIDDEN', '删除规划任务需要人工确认'));
@@ -3765,6 +3773,10 @@ export const planDecider: Decider<
         }
 
         case 'plan.close': {
+          if (cmd.status !== 'cancelled') {
+            const issue = planCompletion(state).issues[0];
+            if (issue) return err(makeError('INVALID_STATE_TRANSITION', '规划尚未完成 · ' + issue.reason));
+          }
           return ok([
             makeEnv(
               state.id,

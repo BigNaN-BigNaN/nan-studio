@@ -1,3 +1,5 @@
+import { describeModel, sameModel } from '../components/ModelSelect.js';
+import './engineSettings.css';
 import {
   type CliJob,
   type CliToolAction,
@@ -26,12 +28,6 @@ const ENGINE_TITLES: Record<EngineId, string> = {
   codebuddy: 'CodeBuddy CLI',
   codex: 'Codex CLI',
   native: 'Native 原生引擎',
-};
-
-const AUTH_STATUS_LABELS: Record<string, string> = {
-  authenticated: '凭据已就绪',
-  unauthenticated: '未登录 / 缺 Key',
-  unknown: '待验证',
 };
 
 const EXTERNAL_SET = new Set<string>(EXTERNAL_CLI_ENGINES);
@@ -88,6 +84,18 @@ export function SettingsView() {
     setSettingsSubTab,
   } = useStudio();
 
+  const [selected, setSelected] = useState<EngineId | 'global'>('agy');
+  const [mobileEditor, setMobileEditor] = useState(false);
+  const [localDirty, setLocalDirty] = useState(false);
+  const [globalEdit, setGlobalEdit] = useState(false);
+  const globalOriginal = useRef('');
+  const [version, setVersion] = useState(0);
+  const [next, setNext] = useState<() => void>();
+  const queued = useRef<() => void>(undefined);
+  const [impact, setImpact] = useState<string[]>([]);
+  const [recheck, setRecheck] = useState(0);
+  const [risk, setRisk] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [globalDefaultModel, setGlobalDefaultModel] = useState<import('@nan-studio/protocol').ModelConfig>(
     {},
   );
@@ -138,12 +146,13 @@ export function SettingsView() {
   };
 
   useEffect(() => {
-    if (!config) return;
+    if (!config || globalEdit) return;
+    globalOriginal.current = config.settingsEtag;
     setGlobalDefaultModel(
       config.settings.defaultModelConfig ??
         (config.settings.defaultModel ? { model: config.settings.defaultModel } : {}),
     );
-  }, [config]);
+  }, [config, globalEdit]);
 
   const fetchAuth = useCallback(
     async (eng: ExternalCliEngineId, force = false) => {
@@ -347,6 +356,7 @@ export function SettingsView() {
   const handleSaveCodebuddyKey = async (e: FormEvent) => {
     e.preventDefault();
     if (cbKeySaving || !cbApiKeyInput.trim()) return;
+    if (!window.confirm('将替换本机 CodeBuddy 凭据，取消可保留原值。更换后需重新录入才能恢复。')) return;
     setCbKeySaving(true);
     setCbKeyError('');
     try {
@@ -377,8 +387,102 @@ export function SettingsView() {
     [probeEngines, fetchAuth],
   );
 
+  const dirty = localDirty || globalEdit;
+  const verified = () => {
+    setGlobalEdit(false);
+    setLocalDirty(false);
+    const go = queued.current;
+    queued.current = undefined;
+    go?.();
+  };
+  const saveCurrent = () => {
+    const button = document.querySelector<HTMLButtonElement>('[data-save-current]');
+    if (button?.disabled) document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    else button?.click();
+  };
+  useEffect(() => {
+    if (!dirty) return;
+    const unload = (ev: BeforeUnloadEvent) => {
+      ev.preventDefault();
+      ev.returnValue = true;
+    };
+    const intercept = (ev: MouseEvent) => {
+      const el = ev.target instanceof Element ? ev.target.closest<HTMLElement>('button,a') : null;
+      if (
+        !el ||
+        el.closest('dialog') ||
+        (!el.closest(
+          '.studio-rail,.studio-topbar,[data-testid="settings-subtabs"],[data-engine-choose],[data-maintenance]',
+        ) &&
+          !el.matches('[data-testid="settings-reload-btn"],[data-testid="engines-probe-btn"]'))
+      )
+        return;
+      ev.stopPropagation();
+      ev.preventDefault();
+      setNext(() => () => requestAnimationFrame(() => el.click()));
+    };
+    window.addEventListener('beforeunload', unload);
+    document.addEventListener('click', intercept, true);
+    return () => {
+      window.removeEventListener('beforeunload', unload);
+      document.removeEventListener('click', intercept, true);
+    };
+  }, [dirty]);
+  useEffect(() => {
+    if (selected !== 'global' || !globalEdit || recheck < 0) return;
+    let live = true;
+    setImpact([]);
+    const timer = setTimeout(() => {
+      void Promise.all(
+        engines.map(async (e) => {
+          try {
+            const r = await client.previewModelConfig({
+              engine: e.id,
+              modelConfig: globalDefaultModel,
+              previewLayer: 'global',
+            });
+            const prefix = ENGINE_TITLES[e.id] + ' · ';
+            if (r.ok) return prefix + describeModel(r.value);
+            const fields = [
+              globalDefaultModel.reasoningEffort && '推理等级',
+              globalDefaultModel.contextWindow && '上下文容量',
+              globalDefaultModel.fast && '高速模式',
+              globalDefaultModel.autoCompact && '自动压缩',
+            ]
+              .filter(Boolean)
+              .join('、');
+            const detail = r.error.details;
+            const field =
+              detail && typeof detail === 'object' && 'field' in detail ? String(detail['field']) : '';
+            const label =
+              (
+                {
+                  contextWindow: '上下文容量',
+                  fast: '高速模式',
+                  reasoningEffort: '推理等级',
+                  autoCompact: '自动压缩',
+                } as Record<string, string>
+              )[field] ?? fields;
+            return prefix + (label ? label + ' · ' : '') + r.error.message;
+          } catch {
+            return ENGINE_TITLES[e.id] + ' · 未知，请重试';
+          }
+        }),
+      ).then((lines) => {
+        if (live) setImpact(lines);
+      });
+    }, 320);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [globalDefaultModel, globalEdit, client, engines, selected, recheck]);
+  useEffect(() => {
+    if (!cbKeyFormOpen) setCbApiKeyInput('');
+  }, [cbKeyFormOpen]);
   const saveGlobalDefaultModel = async (nextRaw: import('@nan-studio/protocol').ModelConfig) => {
     if (!config) return;
+    if (savingGlobalDefault || !impact.length) return;
     const trimmed = nextRaw.model?.trim() ?? '';
     if (invalidDefault && Object.keys(nextRaw).length) return;
     if (trimmed.startsWith('alias:')) {
@@ -396,41 +500,43 @@ export function SettingsView() {
       if (!trimmed) {
         delete (nextSettings as { defaultModel?: string }).defaultModel;
       }
-      const r = await client.putConfig(
-        'settings',
-        'settings',
-        JSON.stringify(nextSettings, null, 2),
-        config.settingsEtag,
-      );
-      setStatusMsg(
-        r.ok
-          ? trimmed
-            ? `已保存全局兜底默认模型：${trimmed}`
-            : '已清除全局兜底默认模型（将按 "default" 兜底）'
-          : `保存失败：${r.error.message}`,
-      );
+      if (!submitted) {
+        const r = await client.putConfig(
+          'settings',
+          'settings',
+          JSON.stringify(nextSettings, null, 2),
+          globalOriginal.current,
+        );
+        if (!r.ok) {
+          setStatusMsg('保存失败 · ' + r.error.message);
+          queued.current = undefined;
+          return;
+        }
+        setSubmitted(true);
+      }
+      const readback = await client.getConfigSnapshot();
+      if (!readback.ok) {
+        setStatusMsg('已提交，待核对');
+        return;
+      }
+      if (!sameModel(readback.value.settings.defaultModelConfig ?? {}, nextRaw)) {
+        setStatusMsg('读回值已变化，请重新核对');
+        setSubmitted(false);
+        queued.current = undefined;
+        return;
+      }
+      setStatusMsg('已保存 · ' + (trimmed || '已清除全局默认'));
       await refresh();
+      setSubmitted(false);
+      verified();
     } finally {
       setSavingGlobalDefault(false);
     }
   };
 
   useRegisterActionHandlers({
-    'settings.saveActive': async () => {
-      if (!config) return;
-      if (
-        settingsSubTab === 'engines' &&
-        JSON.stringify(globalDefaultModel) !==
-          JSON.stringify(
-            config.settings.defaultModelConfig ??
-              (config.settings.defaultModel ? { model: config.settings.defaultModel } : {}),
-          )
-      ) {
-        await saveGlobalDefaultModel(globalDefaultModel);
-        showToast('已保存全局默认模型');
-      } else {
-        showToast('当前设置已保存');
-      }
+    'settings.saveActive': () => {
+      if (settingsSubTab === 'engines' && !document.querySelector('dialog[open]')) saveCurrent();
     },
   });
 
@@ -446,7 +552,7 @@ export function SettingsView() {
         { id: 'keymap', label: '快捷键' },
       ];
   return (
-    <div className="col" data-testid="settings-view" style={{ gap: 14 }}>
+    <div className={enginePage ? 'col engines-view' : 'col'} data-testid="settings-view" style={{ gap: 14 }}>
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div className="col" style={{ gap: 2 }}>
           <h1 className="studio-page-title">{enginePage ? '引擎与用量' : '设置'}</h1>
@@ -514,8 +620,8 @@ export function SettingsView() {
       {settingsSubTab === 'engines' && (
         <>
           {/* Channel & Security Boundaries */}
-          <section className="card col" style={{ gap: 8 }}>
-            <span className="section-title">通道与安全约束</span>
+          <details className="engine-security">
+            <summary>通道与安全</summary>
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <span className="pill accent">
                 当前通道：<span className="mono">{hello?.build.channel ?? 'dev'}</span>
@@ -531,123 +637,640 @@ export function SettingsView() {
               <span className="mono">prod</span>）使用 <span className="mono">~/.ns</span> 与端口{' '}
               <span className="mono">47120</span>，互不串扰。
             </div>
-          </section>
+          </details>
 
           {/* Engines Probe & CLI Lifecycle */}
-          <section className="card col" style={{ gap: 10 }} data-testid="settings-engines-panel">
-            <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-              <span className="section-title">执行引擎管理（agy / cursor / codebuddy / codex / native）</span>
+          <section
+            className="engine-workspace"
+            data-mobile-editor={mobileEditor}
+            data-testid="settings-engines-panel"
+          >
+            <div className="card col engine-list" data-engine-choose>
+              {(['agy', 'cursor', 'codebuddy', 'codex', 'native', 'global'] as const).map((id) => {
+                const e = engines.find((x) => x.id === id),
+                  auth = id !== 'global' && isExternalEngine(id) ? authMap[id] : undefined;
+                const settings = id === 'global' ? config?.settings : config?.settings.engines[id];
+                const current = settings?.defaultModelConfig?.model ?? settings?.defaultModel;
+                const label =
+                  id === 'global'
+                    ? '全局默认'
+                    : {
+                        agy: 'AGY',
+                        cursor: 'Cursor',
+                        codebuddy: 'CodeBuddy',
+                        codex: 'Codex',
+                        native: 'Native',
+                      }[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={selected === id}
+                    onClick={() => {
+                      setSelected(id);
+                      setMobileEditor(true);
+                      setStatusMsg(null);
+                      setCbKeyFormOpen(false);
+                    }}
+                  >
+                    <span className="row">
+                      <strong style={{ flex: 1 }}>{label}</strong>
+                      <small>
+                        {id === 'global'
+                          ? ''
+                          : !e
+                            ? '检测中'
+                            : !e.available
+                              ? '不可用'
+                              : auth?.error
+                                ? '检测失败'
+                                : auth?.loading
+                                  ? '检测中'
+                                  : auth?.auth?.loggedIn
+                                    ? '已登录'
+                                    : id === 'native'
+                                      ? '已就绪'
+                                      : '未登录'}
+                      </small>
+                    </span>
+                    <small>
+                      {current ??
+                        (id !== 'global' && config?.settings.defaultModel ? '继承全局默认' : '引擎自选')}
+                      {e?.hasUpdate ? ' · 有更新' : ''}
+                      {e?.activeJobId ? ' · 维护中' : ''}
+                    </small>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="card col engine-main">
               <button
                 type="button"
-                className="btn-amber-solid"
-                data-testid="engines-probe-btn"
-                disabled={enginesLoading}
-                onClick={() => void handleProbeAll()}
+                className="engine-back"
+                data-engine-choose
+                onClick={() => setMobileEditor(false)}
               >
-                <IconRefresh />
-                <span>{enginesLoading ? '探测中...' : '立即探测全部引擎'}</span>
+                引擎列表
               </button>
-            </div>
+              <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                <strong>{selected === 'global' ? '全局默认' : ENGINE_TITLES[selected]}</strong>
+                <button
+                  type="button"
+                  className="btn-amber-solid"
+                  data-testid="engines-probe-btn"
+                  disabled={enginesLoading}
+                  onClick={() => void handleProbeAll()}
+                >
+                  <IconRefresh />
+                  <span>{enginesLoading ? '探测中...' : '立即探测全部引擎'}</span>
+                </button>
+              </div>
 
-            {config && (
-              <div className="card-subtle col" style={{ gap: 12 }}>
-                <div className="col" style={{ gap: 2 }}>
-                  <span style={{ fontWeight: 600, fontSize: 12 }}>全局兜底默认模型（可选）</span>
-                  <span className="muted" style={{ fontSize: 11.5 }}>
-                    仅当智能体与对应引擎均未配置默认模型时生效；留空交由引擎选择。
-                  </span>
-                </div>
-                <div className="row global-model-row" style={{ gap: 8 }}>
-                  <label className="col" style={{ gap: 4 }}>
-                    能力参考引擎
-                    <select
-                      aria-label="全局默认的能力参考引擎"
-                      title="仅浏览引擎能力，设置全局生效"
-                      value={catalogEngine}
-                      onChange={(e) => {
-                        setCatalogEngine(e.target.value as EngineId);
+              {selected === 'global' && config && (
+                <div className="card-subtle col" style={{ gap: 12 }}>
+                  <div className="col" style={{ gap: 2 }}>
+                    <span style={{ fontWeight: 600, fontSize: 12 }}>全局兜底默认模型（可选）</span>
+                    <span className="muted" style={{ fontSize: 11.5 }}>
+                      同一模型可补足未设置的参数，优先保留引擎和智能体已设值。
+                    </span>
+                  </div>
+                  <div className="row global-model-row" style={{ gap: 8 }}>
+                    <label className="col" style={{ gap: 4 }}>
+                      能力参考引擎
+                      <select
+                        disabled={savingGlobalDefault || submitted}
+                        aria-label="全局默认的能力参考引擎"
+                        title="仅浏览引擎能力，设置全局生效"
+                        value={catalogEngine}
+                        onChange={(e) => {
+                          setCatalogEngine(e.target.value as EngineId);
+                        }}
+                      >
+                        {engines.map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <ModelConfigField
+                      testId="settings-global-default-model-input"
+                      full
+                      variantMode="grouped"
+                      {...(globalMeta
+                        ? {
+                            engineMeta: globalMeta,
+                            aliases: config?.settings.engines[catalogEngine]?.aliases ?? {},
+                          }
+                        : {})}
+                      value={globalDefaultModel}
+                      previewLayer="reference"
+                      onChange={(v) => {
+                        setStatusMsg(null);
+                        setGlobalDefaultModel(v);
+                        setGlobalEdit(
+                          !sameModel(
+                            v,
+                            config.settings.defaultModelConfig ??
+                              (config.settings.defaultModel ? { model: config.settings.defaultModel } : {}),
+                          ),
+                        );
+                        setImpact([]);
                       }}
-                    >
-                      {engines.map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.id}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <ModelConfigField
-                    testId="settings-global-default-model-input"
-                    full
-                    variantMode="grouped"
-                    {...(globalMeta
-                      ? {
-                          engineMeta: globalMeta,
-                          aliases: config?.settings.engines[catalogEngine]?.aliases ?? {},
-                        }
-                      : {})}
-                    value={globalDefaultModel}
-                    onChange={setGlobalDefaultModel}
-                    onInvalidChange={setInvalidDefault}
-                    disabled={savingGlobalDefault}
-                  />
-                  <button
-                    type="button"
-                    data-testid="settings-global-default-save-btn"
-                    disabled={savingGlobalDefault || invalidDefault}
-                    onClick={() => void saveGlobalDefaultModel(globalDefaultModel)}
-                  >
-                    保存全局默认
-                  </button>
-                  {config.settings.defaultModel && (
+                      onInvalidChange={setInvalidDefault}
+                      disabled={savingGlobalDefault || submitted}
+                    />
                     <button
                       type="button"
-                      disabled={savingGlobalDefault}
-                      onClick={() => void saveGlobalDefaultModel({})}
+                      data-testid="settings-global-default-save-btn"
+                      data-save-current
+                      disabled={savingGlobalDefault || invalidDefault || !globalEdit || impact.length !== 5}
+                      onClick={() =>
+                        submitted ? void saveGlobalDefaultModel(globalDefaultModel) : setRisk(true)
+                      }
                     >
-                      清除
+                      {submitted ? '重新核对' : '保存全局默认'}
                     </button>
-                  )}
+                    {(config.settings.defaultModel || config.settings.defaultModelConfig) && (
+                      <button
+                        type="button"
+                        disabled={savingGlobalDefault || submitted}
+                        onClick={() => {
+                          setGlobalEdit(true);
+                          setGlobalDefaultModel({});
+                          setImpact([]);
+                        }}
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="grid-2 engine-catalog-grid">
-              {engines.map((e) => {
-                if (!isExternalEngine(e.id)) {
-                  const authStatus = e.auth?.status ?? 'unknown';
+              {globalEdit && (
+                <div className="col">
+                  <strong>保存后各引擎 · 未检查任务覆盖</strong>
+                  {impact.length ? impact.map((s) => <div key={s}>{s}</div>) : '正在核对…'}
+                  <div>
+                    <button type="button" onClick={() => setRecheck((v) => v + 1)}>
+                      重新核对
+                    </button>
+                    <button type="button" disabled={submitted} onClick={() => setGlobalEdit(false)}>
+                      取消
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="engine-catalog-grid">
+                {engines.map((e) => {
+                  if (!isExternalEngine(e.id)) {
+                    const authStatus = e.auth?.status ?? 'unknown';
+                    return (
+                      <div
+                        key={e.id}
+                        hidden={selected !== e.id}
+                        className="card-subtle col"
+                        style={{ gap: 6 }}
+                        data-testid={`engine-card-${e.id}`}
+                      >
+                        <span
+                          className={e.available ? 'pill green' : 'pill red'}
+                          style={{ alignSelf: 'start' }}
+                        >
+                          {e.available ? '已就绪' : '不可用'}
+                        </span>
+                        {e.catalog && (
+                          <details>
+                            <summary>模型组与能力（{e.catalog.groups.length}）</summary>
+                            <p className="muted">{catalogLabel(e.catalog)}</p>
+                            {e.catalog.groups.map((g) => (
+                              <details key={g.id}>
+                                <summary>
+                                  {g.purpose === 'diagnostic' ? '诊断 · ' : ''}
+                                  {g.label}（{g.variants.length}）
+                                </summary>
+                                <p>
+                                  {[
+                                    g.capabilities.reasoningEfforts?.map(effortName).join(' / '),
+                                    g.capabilities.fast && '高速模式',
+                                    g.capabilities.contextWindow &&
+                                      (g.capabilities.contextWindow.kind === 'readonly'
+                                        ? `上下文 ${g.capabilities.contextWindow.value}`
+                                        : '上下文默认 ' +
+                                          (g.capabilities.contextWindow.defaultValue ?? '未声明') +
+                                          '，最大 ' +
+                                          (g.capabilities.contextWindow.max ?? '未知')),
+                                    g.capabilities.autoCompact &&
+                                      '自动压缩 ' +
+                                        (g.capabilities.autoCompact.min ?? '未声明') +
+                                        ' 至 ' +
+                                        (g.capabilities.autoCompact.max ?? '未声明'),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                                <div style={{ overflowWrap: 'anywhere' }}>
+                                  {g.variants.map((v) => v.id).join('、')}
+                                </div>
+                              </details>
+                            ))}
+                          </details>
+                        )}
+                        {!e.catalog && e.models.length > 0 && (
+                          <div className="muted" style={{ fontSize: 12 }}>
+                            模型（{e.models.length}）：
+                            <span className="mono">{e.models.slice(0, 4).join(', ')}</span>
+                            {e.models.length > 4 ? ' …' : ''}
+                          </div>
+                        )}
+                        {e.reason && <div className="muted">{e.reason}</div>}
+                        {e.auth?.detail && !e.reason && <div className="muted">{e.auth.detail}</div>}
+                        {e.auth?.loginHint && authStatus !== 'authenticated' && (
+                          <div className="notice-banner warn" style={{ padding: '6px 10px' }}>
+                            {e.auth.loginHint}
+                          </div>
+                        )}
+                        {selected === e.id && config && (
+                          <EngineDefaultsEditor
+                            key={version}
+                            onDirty={setLocalDirty}
+                            onVerified={verified}
+                            client={client}
+                            engineId={e.id}
+                            engineMeta={e}
+                            {...(config.settings.engines[e.id]
+                              ? { engineSettings: config.settings.engines[e.id] }
+                              : {})}
+                            {...(config.engineDefaults?.[e.id]
+                              ? { resolvedDefaults: config.engineDefaults[e.id] }
+                              : {})}
+                            settings={config.settings}
+                            settingsEtag={config.settingsEtag}
+                            refreshingModels={Boolean(refreshingModelsMap[e.id])}
+                            onRefreshModels={() => void handleRefreshModels(e.id)}
+                            onStatus={setStatusMsg}
+                            onSaved={refresh}
+                          />
+                        )}
+                      </div>
+                    );
+                  }
+
+                  const extId = e.id;
+                  const authSlot = authMap[extId];
+                  const auth = authSlot?.auth ?? null;
+                  const authLoading = Boolean(authSlot?.loading);
+                  const authInitialPending = !authSlot || (authLoading && !auth);
+                  const authError = authSlot?.error ?? '';
+                  const jobSlot = jobMap[extId];
+                  const jobRunning = Boolean(
+                    (jobSlot && (!jobSlot.initialJob || jobSlot.initialJob.status === 'running')) ||
+                      e.activeJobId ||
+                      auth?.loginJobId,
+                  );
+                  const rowError = rowErrorMap[extId] ?? '';
+                  const refreshingModels = Boolean(refreshingModelsMap[extId]);
+                  const modelSearch = (modelSearchMap[extId] ?? '').trim().toLowerCase();
+                  const modelOpts =
+                    e.modelOptions && e.modelOptions.length > 0
+                      ? e.modelOptions
+                      : e.models.map((id) => ({ id, label: id }));
+                  const filteredModels = modelSearch
+                    ? modelOpts.filter(
+                        (m) =>
+                          m.id.toLowerCase().includes(modelSearch) ||
+                          m.label.toLowerCase().includes(modelSearch),
+                      )
+                    : modelOpts;
+
+                  const authPillClass =
+                    authLoading || authInitialPending
+                      ? ''
+                      : authError
+                        ? 'red'
+                        : auth?.loggedIn
+                          ? 'green'
+                          : 'yellow';
+                  const authLabel =
+                    authLoading || authInitialPending
+                      ? '检测登录中…'
+                      : authError
+                        ? '检测失败'
+                        : auth?.loggedIn
+                          ? '已登录'
+                          : '未登录';
+
+                  const authSummaryParts: string[] = [];
+                  if (authError) {
+                    authSummaryParts.push(authError);
+                  } else if (auth) {
+                    if (auth.account) authSummaryParts.push(auth.account);
+                    const redundantLoggedOut =
+                      !auth.loggedIn && /^(not logged in\.?|未登录)$/i.test(auth.detail.trim());
+                    if (auth.detail && auth.detail !== auth.account && !redundantLoggedOut) {
+                      authSummaryParts.push(auth.detail);
+                    }
+                  } else if (e.auth?.detail) {
+                    authSummaryParts.push(e.auth.detail);
+                  }
+                  const authSummaryText = authSummaryParts.join(' · ');
+
                   return (
                     <div
-                      key={e.id}
+                      key={extId}
+                      hidden={selected !== e.id}
                       className="card-subtle col"
-                      style={{ gap: 6 }}
-                      data-testid={`engine-card-${e.id}`}
+                      style={{ gap: 8 }}
+                      data-testid={`engine-card-${extId}`}
                     >
-                      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                        <div className="row">
-                          <strong>{ENGINE_TITLES[e.id] ?? e.id}</strong>
-                          <span className="pill mono">{e.id}</span>
-                        </div>
-                        <div className="row">
-                          <span className={`pill ${e.available ? 'green' : 'red'}`}>
-                            {e.available ? '已就绪' : '不可用'}
-                          </span>
-                          {e.auth && (
-                            <span
-                              className={`pill ${
-                                authStatus === 'authenticated'
-                                  ? 'green'
-                                  : authStatus === 'unauthenticated'
-                                    ? 'yellow'
-                                    : ''
-                              }`}
-                            >
-                              {AUTH_STATUS_LABELS[authStatus] ?? authStatus}
+                      <details
+                        data-maintenance
+                        open={!auth?.loggedIn || jobRunning || !!authError || !e.available}
+                      >
+                        <summary>账号与维护 · {authLabel}</summary>
+                        <div
+                          className="row"
+                          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
+                        >
+                          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                            <strong>{ENGINE_TITLES[extId]}</strong>
+
+                            <span className={`pill ${e.available ? 'green' : 'red'}`}>
+                              {e.available
+                                ? e.version
+                                  ? `已就绪 (${formatVersionBadge(e.version)})`
+                                  : '已就绪'
+                                : '未安装'}
                             </span>
-                          )}
+                            {e.available && e.hasUpdate && e.latestVersion && (
+                              <span className="pill accent">有新版 {e.latestVersion}</span>
+                            )}
+                          </div>
+
+                          <div className="row" style={{ gap: 6 }}>
+                            {e.available ? (
+                              <>
+                                {e.updateCommand && (
+                                  <button
+                                    type="button"
+                                    data-testid={`engine-update-btn-${extId}`}
+                                    disabled={jobRunning}
+                                    onClick={() => {
+                                      setConfirmError('');
+                                      setConfirmAction({
+                                        kind: 'tool',
+                                        engine: e,
+                                        action: 'update',
+                                        command: e.updateCommand!,
+                                      });
+                                    }}
+                                  >
+                                    更新
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              e.installCommand && (
+                                <button
+                                  type="button"
+                                  className="btn-amber-solid"
+                                  data-testid={`engine-install-btn-${extId}`}
+                                  disabled={jobRunning}
+                                  onClick={() => {
+                                    setConfirmError('');
+                                    setConfirmAction({
+                                      kind: 'tool',
+                                      engine: e,
+                                      action: 'install',
+                                      command: e.installCommand!,
+                                    });
+                                  }}
+                                >
+                                  安装
+                                </button>
+                              )
+                            )}
+                          </div>
                         </div>
-                      </div>
+
+                        {e.path && (
+                          <div className="mono muted" style={{ fontSize: 11, wordBreak: 'break-all' }}>
+                            可执行入口：{e.path}
+                          </div>
+                        )}
+
+                        {/* Auth Status & Actions */}
+                        {e.available && (
+                          <div
+                            className="row"
+                            style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
+                          >
+                            <div className="row" style={{ gap: 6, flex: 1, minWidth: 0 }}>
+                              <span
+                                className={`pill ${authPillClass}`}
+                                data-testid={`engine-auth-badge-${extId}`}
+                              >
+                                {authLabel}
+                              </span>
+                              {authSummaryText && (
+                                <span
+                                  className="muted"
+                                  style={{
+                                    fontSize: 12,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                  title={authSummaryText}
+                                >
+                                  {authSummaryText}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                title="重新检测登录状态"
+                                aria-label={`重新检测 ${ENGINE_TITLES[extId]} 登录状态`}
+                                data-testid={`engine-auth-refresh-${extId}`}
+                                disabled={authLoading}
+                                onClick={() => void fetchAuth(extId, true)}
+                              >
+                                <IconRefresh />
+                              </button>
+
+                              {!authInitialPending &&
+                                auth &&
+                                (auth.loggedIn ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      data-testid={`engine-logout-btn-${extId}`}
+                                      disabled={jobRunning || authLoading}
+                                      onClick={() => {
+                                        setConfirmError('');
+                                        setConfirmAction({ kind: 'logout', engine: e });
+                                      }}
+                                    >
+                                      退出登录
+                                    </button>
+                                    {extId === 'codebuddy' && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={authLoading}
+                                          onClick={() => {
+                                            setCbKeyError('');
+                                            setCbKeyFormOpen((prev) => !prev);
+                                          }}
+                                        >
+                                          {auth.apiKeyConfigured ? '更换 Key' : 'API Key'}
+                                        </button>
+                                        {auth.apiKeyConfigured && (
+                                          <button
+                                            type="button"
+                                            disabled={authLoading}
+                                            onClick={() => {
+                                              setConfirmError('');
+                                              setConfirmAction({ kind: 'clear-api-key', engine: e });
+                                            }}
+                                          >
+                                            清除 Key
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    {extId === 'codebuddy' && (
+                                      <select
+                                        aria-label="CodeBuddy 登录站点"
+                                        value={cbLoginMethod}
+                                        disabled={
+                                          jobRunning || authLoading || startingLoginEngine === 'codebuddy'
+                                        }
+                                        onChange={(ev) =>
+                                          setCbLoginMethod(ev.target.value as CodebuddyLoginMethod)
+                                        }
+                                      >
+                                        <option value="iOA">iOA 账号</option>
+                                        <option value="internal">国内版</option>
+                                        <option value="external">海外版</option>
+                                      </select>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="btn-amber-outline"
+                                      data-testid={`engine-login-btn-${extId}`}
+                                      disabled={jobRunning || authLoading || startingLoginEngine === extId}
+                                      onClick={() =>
+                                        void startLoginJob(
+                                          extId,
+                                          extId === 'codebuddy' ? cbLoginMethod : undefined,
+                                        )
+                                      }
+                                    >
+                                      {startingLoginEngine === extId ? '启动中…' : '登录'}
+                                    </button>
+                                    {extId === 'codebuddy' && (
+                                      <button
+                                        type="button"
+                                        disabled={authLoading}
+                                        onClick={() => {
+                                          setCbKeyError('');
+                                          setCbKeyFormOpen((prev) => !prev);
+                                        }}
+                                      >
+                                        API Key
+                                      </button>
+                                    )}
+                                  </>
+                                ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {!e.available && e.reason && <div className="muted">{e.reason}</div>}
+                        {rowError && <div className="notice-banner error">{rowError}</div>}
+
+                        {/* CodeBuddy inline API Key form */}
+                        {extId === 'codebuddy' && cbKeyFormOpen && (
+                          <form
+                            className="engine-apikey-form col"
+                            onSubmit={(ev) => void handleSaveCodebuddyKey(ev)}
+                          >
+                            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                              <input
+                                type="password"
+                                style={{ flex: 1, minWidth: 200 }}
+                                placeholder="输入 CODEBUDDY_API_KEY（写入 ~/.codebuddy/settings.json）"
+                                value={cbApiKeyInput}
+                                onChange={(ev) => setCbApiKeyInput(ev.target.value)}
+                                autoComplete="off"
+                              />
+                              <select
+                                aria-label="CodeBuddy API Key 环境"
+                                value={cbApiKeyEnv}
+                                onChange={(ev) => setCbApiKeyEnv(ev.target.value as CodebuddyApiKeyEnv)}
+                              >
+                                <option value="ioa">iOA 环境</option>
+                                <option value="internal">国内版 (internal)</option>
+                                <option value="">默认 / 海外版</option>
+                              </select>
+                            </div>
+                            {cbKeyError && <div className="notice-banner error">{cbKeyError}</div>}
+                            <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                              <button
+                                type="button"
+                                disabled={cbKeySaving}
+                                onClick={() => {
+                                  setCbKeyFormOpen(false);
+                                  setCbKeyError('');
+                                }}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="submit"
+                                className="btn-amber-solid"
+                                disabled={cbKeySaving || !cbApiKeyInput.trim()}
+                              >
+                                {cbKeySaving ? '保存中…' : '保存 Key'}
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </details>
+                      {/* Engine Default Model + Aliases */}
+                      {selected === e.id && config && (
+                        <EngineDefaultsEditor
+                          key={version}
+                          onDirty={setLocalDirty}
+                          onVerified={verified}
+                          client={client}
+                          engineId={extId}
+                          engineMeta={e}
+                          {...(config.settings.engines[extId]
+                            ? { engineSettings: config.settings.engines[extId] }
+                            : {})}
+                          {...(config.engineDefaults?.[extId]
+                            ? { resolvedDefaults: config.engineDefaults[extId] }
+                            : {})}
+                          settings={config.settings}
+                          settingsEtag={config.settingsEtag}
+                          refreshingModels={refreshingModels}
+                          onRefreshModels={() => void handleRefreshModels(extId)}
+                          onStatus={setStatusMsg}
+                          onSaved={refresh}
+                        />
+                      )}
+
+                      {/* Detected Models Preview + Expandable Full List */}
                       {e.catalog && (
-                        <details>
+                        <details data-testid={`engine-models-details-${extId}`}>
                           <summary>模型组与能力（{e.catalog.groups.length}）</summary>
                           <p className="muted">{catalogLabel(e.catalog)}</p>
                           {e.catalog.groups.map((g) => (
@@ -683,510 +1306,160 @@ export function SettingsView() {
                           ))}
                         </details>
                       )}
-                      {!e.catalog && e.models.length > 0 && (
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          模型（{e.models.length}）：
-                          <span className="mono">{e.models.slice(0, 4).join(', ')}</span>
-                          {e.models.length > 4 ? ' …' : ''}
-                        </div>
+                      {!e.catalog && modelOpts.length > 0 && (
+                        <details data-testid={`engine-models-details-${extId}`}>
+                          <summary className="muted" style={{ cursor: 'pointer', fontSize: 12 }}>
+                            查看全部已探测模型（{modelOpts.length}）· 推荐模型：
+                            <span className="mono">{e.defaultModel ?? '未声明'}</span>
+                          </summary>
+                          <div className="col" style={{ gap: 6, marginTop: 6 }}>
+                            {modelOpts.length > 12 && (
+                              <input
+                                type="text"
+                                placeholder="筛选模型…"
+                                value={modelSearchMap[extId] ?? ''}
+                                onChange={(ev) =>
+                                  setModelSearchMap((prev) => ({ ...prev, [extId]: ev.target.value }))
+                                }
+                              />
+                            )}
+                            <div className="engine-model-chips">
+                              {filteredModels.slice(0, 80).map((m) => (
+                                <span
+                                  key={m.id}
+                                  className="pill mono"
+                                  title={m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+                                >
+                                  {m.id}
+                                </span>
+                              ))}
+                              {filteredModels.length > 80 && (
+                                <span className="muted">…还有 {filteredModels.length - 80} 个</span>
+                              )}
+                            </div>
+                          </div>
+                        </details>
                       )}
-                      {e.reason && <div className="muted">{e.reason}</div>}
-                      {e.auth?.detail && <div className="muted">状态：{e.auth.detail}</div>}
-                      {e.auth?.loginHint && authStatus !== 'authenticated' && (
-                        <div className="notice-banner warn" style={{ padding: '6px 10px' }}>
-                          {e.auth.loginHint}
-                        </div>
-                      )}
-                      {config && (
-                        <EngineDefaultsEditor
-                          client={client}
-                          engineId={e.id}
-                          engineMeta={e}
-                          {...(config.settings.engines[e.id]
-                            ? { engineSettings: config.settings.engines[e.id] }
+
+                      {/* Background Job Panel */}
+                      {jobSlot && (
+                        <CliJobPanel
+                          jobId={jobSlot.id}
+                          {...(jobSlot.initialJob !== undefined ? { initialJob: jobSlot.initialJob } : {})}
+                          popupRef={getPopupRef(extId)}
+                          onSettled={(job) => {
+                            setJobMap((prev) => {
+                              const cur = prev[extId];
+                              if (!cur || cur.id !== job.id) return prev;
+                              return { ...prev, [extId]: { ...cur, initialJob: job } };
+                            });
+                            void handleJobSettled(extId, job);
+                          }}
+                          {...(jobSlot.retryAction
+                            ? {
+                                onRetry: () => {
+                                  const retry = jobSlot.retryAction!;
+                                  if (retry.kind === 'tool') {
+                                    void startToolJobDirect(extId, retry.action);
+                                  } else {
+                                    void startLoginJob(extId, retry.method);
+                                  }
+                                },
+                              }
                             : {})}
-                          {...(config.engineDefaults?.[e.id]
-                            ? { resolvedDefaults: config.engineDefaults[e.id] }
-                            : {})}
-                          settings={config.settings}
-                          settingsEtag={config.settingsEtag}
-                          refreshingModels={Boolean(refreshingModelsMap[e.id])}
-                          onRefreshModels={() => void handleRefreshModels(e.id)}
-                          onStatus={setStatusMsg}
-                          onSaved={refresh}
+                          onDismiss={() => {
+                            setJobMap((prev) => {
+                              const next = { ...prev };
+                              delete next[extId];
+                              return next;
+                            });
+                          }}
                         />
                       )}
                     </div>
                   );
-                }
-
-                const extId = e.id;
-                const authSlot = authMap[extId];
-                const auth = authSlot?.auth ?? null;
-                const authLoading = Boolean(authSlot?.loading);
-                const authInitialPending = !authSlot || (authLoading && !auth);
-                const authError = authSlot?.error ?? '';
-                const jobSlot = jobMap[extId];
-                const jobRunning = Boolean(
-                  (jobSlot && (!jobSlot.initialJob || jobSlot.initialJob.status === 'running')) ||
-                    e.activeJobId ||
-                    auth?.loginJobId,
-                );
-                const rowError = rowErrorMap[extId] ?? '';
-                const refreshingModels = Boolean(refreshingModelsMap[extId]);
-                const modelSearch = (modelSearchMap[extId] ?? '').trim().toLowerCase();
-                const modelOpts =
-                  e.modelOptions && e.modelOptions.length > 0
-                    ? e.modelOptions
-                    : e.models.map((id) => ({ id, label: id }));
-                const filteredModels = modelSearch
-                  ? modelOpts.filter(
-                      (m) =>
-                        m.id.toLowerCase().includes(modelSearch) ||
-                        m.label.toLowerCase().includes(modelSearch),
-                    )
-                  : modelOpts;
-
-                const authPillClass =
-                  authLoading || authInitialPending
-                    ? ''
-                    : authError
-                      ? 'red'
-                      : auth?.loggedIn
-                        ? 'green'
-                        : 'yellow';
-                const authLabel =
-                  authLoading || authInitialPending
-                    ? '检测登录中…'
-                    : authError
-                      ? '检测失败'
-                      : auth?.loggedIn
-                        ? '已登录'
-                        : '未登录';
-
-                const authSummaryParts: string[] = [];
-                if (authError) {
-                  authSummaryParts.push(authError);
-                } else if (auth) {
-                  if (auth.account) authSummaryParts.push(auth.account);
-                  const redundantLoggedOut =
-                    !auth.loggedIn && /^(not logged in\.?|未登录)$/i.test(auth.detail.trim());
-                  if (auth.detail && auth.detail !== auth.account && !redundantLoggedOut) {
-                    authSummaryParts.push(auth.detail);
-                  }
-                } else if (e.auth?.detail) {
-                  authSummaryParts.push(e.auth.detail);
-                }
-                const authSummaryText = authSummaryParts.join(' · ');
-
-                return (
-                  <div
-                    key={extId}
-                    className="card-subtle col"
-                    style={{ gap: 8 }}
-                    data-testid={`engine-card-${extId}`}
-                  >
-                    {/* Header: Identity + Install/Version + Auth */}
-                    <div
-                      className="row"
-                      style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
-                    >
-                      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                        <strong>{ENGINE_TITLES[extId]}</strong>
-                        <span className="pill mono">{extId}</span>
-                        <span className={`pill ${e.available ? 'green' : 'red'}`}>
-                          {e.available
-                            ? e.version
-                              ? `已就绪 (${formatVersionBadge(e.version)})`
-                              : '已就绪'
-                            : '未安装'}
-                        </span>
-                        {e.available && e.hasUpdate && e.latestVersion && (
-                          <span className="pill accent">有新版 {e.latestVersion}</span>
-                        )}
-                      </div>
-
-                      <div className="row" style={{ gap: 6 }}>
-                        {e.available ? (
-                          <>
-                            {e.updateCommand && (
-                              <button
-                                type="button"
-                                data-testid={`engine-update-btn-${extId}`}
-                                disabled={jobRunning}
-                                onClick={() => {
-                                  setConfirmError('');
-                                  setConfirmAction({
-                                    kind: 'tool',
-                                    engine: e,
-                                    action: 'update',
-                                    command: e.updateCommand!,
-                                  });
-                                }}
-                              >
-                                更新
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              data-testid={`engine-models-refresh-${extId}`}
-                              disabled={refreshingModels}
-                              onClick={() => void handleRefreshModels(extId)}
-                            >
-                              {refreshingModels ? '刷新中…' : '刷新模型'}
-                            </button>
-                          </>
-                        ) : (
-                          e.installCommand && (
-                            <button
-                              type="button"
-                              className="btn-amber-solid"
-                              data-testid={`engine-install-btn-${extId}`}
-                              disabled={jobRunning}
-                              onClick={() => {
-                                setConfirmError('');
-                                setConfirmAction({
-                                  kind: 'tool',
-                                  engine: e,
-                                  action: 'install',
-                                  command: e.installCommand!,
-                                });
-                              }}
-                            >
-                              安装
-                            </button>
-                          )
-                        )}
-                      </div>
-                    </div>
-
-                    {e.path && (
-                      <div className="mono muted" style={{ fontSize: 11, wordBreak: 'break-all' }}>
-                        可执行入口：{e.path}
-                      </div>
-                    )}
-
-                    {/* Auth Status & Actions */}
-                    {e.available && (
-                      <div
-                        className="row"
-                        style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
-                      >
-                        <div className="row" style={{ gap: 6, flex: 1, minWidth: 0 }}>
-                          <span
-                            className={`pill ${authPillClass}`}
-                            data-testid={`engine-auth-badge-${extId}`}
-                          >
-                            {authLabel}
-                          </span>
-                          {authSummaryText && (
-                            <span
-                              className="muted"
-                              style={{
-                                fontSize: 12,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                              title={authSummaryText}
-                            >
-                              {authSummaryText}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            title="重新检测登录状态"
-                            aria-label={`重新检测 ${ENGINE_TITLES[extId]} 登录状态`}
-                            data-testid={`engine-auth-refresh-${extId}`}
-                            disabled={authLoading}
-                            onClick={() => void fetchAuth(extId, true)}
-                          >
-                            <IconRefresh />
-                          </button>
-
-                          {!authInitialPending &&
-                            auth &&
-                            (auth.loggedIn ? (
-                              <>
-                                <button
-                                  type="button"
-                                  data-testid={`engine-logout-btn-${extId}`}
-                                  disabled={jobRunning || authLoading}
-                                  onClick={() => {
-                                    setConfirmError('');
-                                    setConfirmAction({ kind: 'logout', engine: e });
-                                  }}
-                                >
-                                  退出登录
-                                </button>
-                                {extId === 'codebuddy' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={authLoading}
-                                      onClick={() => {
-                                        setCbKeyError('');
-                                        setCbKeyFormOpen((prev) => !prev);
-                                      }}
-                                    >
-                                      {auth.apiKeyConfigured ? '更换 Key' : 'API Key'}
-                                    </button>
-                                    {auth.apiKeyConfigured && (
-                                      <button
-                                        type="button"
-                                        disabled={authLoading}
-                                        onClick={() => {
-                                          setConfirmError('');
-                                          setConfirmAction({ kind: 'clear-api-key', engine: e });
-                                        }}
-                                      >
-                                        清除 Key
-                                      </button>
-                                    )}
-                                  </>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                {extId === 'codebuddy' && (
-                                  <select
-                                    aria-label="CodeBuddy 登录站点"
-                                    value={cbLoginMethod}
-                                    disabled={
-                                      jobRunning || authLoading || startingLoginEngine === 'codebuddy'
-                                    }
-                                    onChange={(ev) =>
-                                      setCbLoginMethod(ev.target.value as CodebuddyLoginMethod)
-                                    }
-                                  >
-                                    <option value="iOA">iOA 账号</option>
-                                    <option value="internal">国内版</option>
-                                    <option value="external">海外版</option>
-                                  </select>
-                                )}
-                                <button
-                                  type="button"
-                                  className="btn-amber-outline"
-                                  data-testid={`engine-login-btn-${extId}`}
-                                  disabled={jobRunning || authLoading || startingLoginEngine === extId}
-                                  onClick={() =>
-                                    void startLoginJob(
-                                      extId,
-                                      extId === 'codebuddy' ? cbLoginMethod : undefined,
-                                    )
-                                  }
-                                >
-                                  {startingLoginEngine === extId ? '启动中…' : '登录'}
-                                </button>
-                                {extId === 'codebuddy' && (
-                                  <button
-                                    type="button"
-                                    disabled={authLoading}
-                                    onClick={() => {
-                                      setCbKeyError('');
-                                      setCbKeyFormOpen((prev) => !prev);
-                                    }}
-                                  >
-                                    API Key
-                                  </button>
-                                )}
-                              </>
-                            ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {!e.available && e.reason && <div className="muted">{e.reason}</div>}
-                    {rowError && <div className="notice-banner error">{rowError}</div>}
-
-                    {/* CodeBuddy inline API Key form */}
-                    {extId === 'codebuddy' && cbKeyFormOpen && (
-                      <form
-                        className="engine-apikey-form col"
-                        onSubmit={(ev) => void handleSaveCodebuddyKey(ev)}
-                      >
-                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                          <input
-                            type="password"
-                            style={{ flex: 1, minWidth: 200 }}
-                            placeholder="输入 CODEBUDDY_API_KEY（写入 ~/.codebuddy/settings.json）"
-                            value={cbApiKeyInput}
-                            onChange={(ev) => setCbApiKeyInput(ev.target.value)}
-                            autoComplete="off"
-                          />
-                          <select
-                            aria-label="CodeBuddy API Key 环境"
-                            value={cbApiKeyEnv}
-                            onChange={(ev) => setCbApiKeyEnv(ev.target.value as CodebuddyApiKeyEnv)}
-                          >
-                            <option value="ioa">iOA 环境</option>
-                            <option value="internal">国内版 (internal)</option>
-                            <option value="">默认 / 海外版</option>
-                          </select>
-                        </div>
-                        {cbKeyError && <div className="notice-banner error">{cbKeyError}</div>}
-                        <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                          <button
-                            type="button"
-                            disabled={cbKeySaving}
-                            onClick={() => {
-                              setCbKeyFormOpen(false);
-                              setCbKeyError('');
-                            }}
-                          >
-                            取消
-                          </button>
-                          <button
-                            type="submit"
-                            className="btn-amber-solid"
-                            disabled={cbKeySaving || !cbApiKeyInput.trim()}
-                          >
-                            {cbKeySaving ? '保存中…' : '保存 Key'}
-                          </button>
-                        </div>
-                      </form>
-                    )}
-
-                    {/* Engine Default Model + Aliases */}
-                    {config && (
-                      <EngineDefaultsEditor
-                        client={client}
-                        engineId={extId}
-                        engineMeta={e}
-                        {...(config.settings.engines[extId]
-                          ? { engineSettings: config.settings.engines[extId] }
-                          : {})}
-                        {...(config.engineDefaults?.[extId]
-                          ? { resolvedDefaults: config.engineDefaults[extId] }
-                          : {})}
-                        settings={config.settings}
-                        settingsEtag={config.settingsEtag}
-                        refreshingModels={refreshingModels}
-                        onRefreshModels={() => void handleRefreshModels(extId)}
-                        onStatus={setStatusMsg}
-                        onSaved={refresh}
-                      />
-                    )}
-
-                    {/* Detected Models Preview + Expandable Full List */}
-                    {e.catalog && (
-                      <details data-testid={`engine-models-details-${extId}`}>
-                        <summary>模型组与能力（{e.catalog.groups.length}）</summary>
-                        <p className="muted">{catalogLabel(e.catalog)}</p>
-                        {e.catalog.groups.map((g) => (
-                          <details key={g.id}>
-                            <summary>
-                              {g.purpose === 'diagnostic' ? '诊断 · ' : ''}
-                              {g.label}（{g.variants.length}）
-                            </summary>
-                            <p>
-                              {[
-                                g.capabilities.reasoningEfforts?.map(effortName).join(' / '),
-                                g.capabilities.fast && '高速模式',
-                                g.capabilities.contextWindow &&
-                                  (g.capabilities.contextWindow.kind === 'readonly'
-                                    ? `上下文 ${g.capabilities.contextWindow.value}`
-                                    : '上下文默认 ' +
-                                      (g.capabilities.contextWindow.defaultValue ?? '未声明') +
-                                      '，最大 ' +
-                                      (g.capabilities.contextWindow.max ?? '未知')),
-                                g.capabilities.autoCompact &&
-                                  '自动压缩 ' +
-                                    (g.capabilities.autoCompact.min ?? '未声明') +
-                                    ' 至 ' +
-                                    (g.capabilities.autoCompact.max ?? '未声明'),
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                            <div style={{ overflowWrap: 'anywhere' }}>
-                              {g.variants.map((v) => v.id).join('、')}
-                            </div>
-                          </details>
-                        ))}
-                      </details>
-                    )}
-                    {!e.catalog && modelOpts.length > 0 && (
-                      <details data-testid={`engine-models-details-${extId}`}>
-                        <summary className="muted" style={{ cursor: 'pointer', fontSize: 12 }}>
-                          查看全部已探测模型（{modelOpts.length}）· 推荐模型：
-                          <span className="mono">{e.defaultModel ?? '未声明'}</span>
-                        </summary>
-                        <div className="col" style={{ gap: 6, marginTop: 6 }}>
-                          {modelOpts.length > 12 && (
-                            <input
-                              type="text"
-                              placeholder="筛选模型…"
-                              value={modelSearchMap[extId] ?? ''}
-                              onChange={(ev) =>
-                                setModelSearchMap((prev) => ({ ...prev, [extId]: ev.target.value }))
-                              }
-                            />
-                          )}
-                          <div className="engine-model-chips">
-                            {filteredModels.slice(0, 80).map((m) => (
-                              <span
-                                key={m.id}
-                                className="pill mono"
-                                title={m.label !== m.id ? `${m.label} (${m.id})` : m.id}
-                              >
-                                {m.id}
-                              </span>
-                            ))}
-                            {filteredModels.length > 80 && (
-                              <span className="muted">…还有 {filteredModels.length - 80} 个</span>
-                            )}
-                          </div>
-                        </div>
-                      </details>
-                    )}
-
-                    {/* Background Job Panel */}
-                    {jobSlot && (
-                      <CliJobPanel
-                        jobId={jobSlot.id}
-                        {...(jobSlot.initialJob !== undefined ? { initialJob: jobSlot.initialJob } : {})}
-                        popupRef={getPopupRef(extId)}
-                        onSettled={(job) => {
-                          setJobMap((prev) => {
-                            const cur = prev[extId];
-                            if (!cur || cur.id !== job.id) return prev;
-                            return { ...prev, [extId]: { ...cur, initialJob: job } };
-                          });
-                          void handleJobSettled(extId, job);
-                        }}
-                        {...(jobSlot.retryAction
-                          ? {
-                              onRetry: () => {
-                                const retry = jobSlot.retryAction!;
-                                if (retry.kind === 'tool') {
-                                  void startToolJobDirect(extId, retry.action);
-                                } else {
-                                  void startLoginJob(extId, retry.method);
-                                }
-                              },
-                            }
-                          : {})}
-                        onDismiss={() => {
-                          setJobMap((prev) => {
-                            const next = { ...prev };
-                            delete next[extId];
-                            return next;
-                          });
-                        }}
-                      />
-                    )}
-                  </div>
-                );
-              })}
+                })}
+              </div>
             </div>
           </section>
+          {next && (
+            <dialog
+              className="card engine-choice"
+              ref={(el) => {
+                if (el && !el.open) el.showModal();
+              }}
+              onCancel={() => setNext(undefined)}
+            >
+              <strong>有未保存修改</strong>
+              <div className="row">
+                <button type="button" onClick={() => setNext(undefined)}>
+                  继续编辑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubmitted(false);
+                    setVersion((v) => v + 1);
+                    setGlobalEdit(false);
+                    setLocalDirty(false);
+                    setNext(undefined);
+                    next();
+                  }}
+                >
+                  放弃修改
+                </button>
+                <button
+                  type="button"
+                  disabled={!document.querySelector('[data-save-current]:enabled')}
+                  onClick={() => {
+                    queued.current = next;
+                    setNext(undefined);
+                    saveCurrent();
+                  }}
+                >
+                  保存后继续
+                </button>
+              </div>
+            </dialog>
+          )}
+          {risk && (
+            <dialog
+              className="card engine-choice"
+              ref={(el) => {
+                if (el && !el.open) el.showModal();
+              }}
+              onCancel={() => {
+                setRisk(false);
+                queued.current = undefined;
+              }}
+            >
+              <strong>确认全局影响</strong>
+              {impact.map((s) => (
+                <p key={s}>{s}</p>
+              ))}
+              <p>不修改各引擎已设值。未核实的任务仍可能不兼容，可重新填写或清除全局默认。</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRisk(false);
+                  queued.current = undefined;
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRisk(false);
+                  void saveGlobalDefaultModel(globalDefaultModel);
+                }}
+              >
+                确认保存
+              </button>
+            </dialog>
+          )}
         </>
       )}
-
       {/* Accessible Confirmation Modal */}
       {confirmAction && (
         <div className="modal-backdrop">

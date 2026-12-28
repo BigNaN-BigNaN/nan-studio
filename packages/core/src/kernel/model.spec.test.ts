@@ -371,3 +371,45 @@ it('[CHAT-E06] [CHAT-E07] groups Cursor and AGY none-effort variants and matches
     }),
   ).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_UNSUPPORTED' } });
 });
+
+it('[CHAT-E08] [WEB-N10] replaces the previewed layer without writing defaults or inheriting a cleared override', () => {
+  const engine = 'codex';
+  const catalog = buildModelCatalog({
+    engine,
+    source: { kind: 'live', origin: 'dynamic' },
+    options: [
+      {
+        id: 'codex-fast',
+        label: '快速',
+        capabilities: {
+          reasoningEfforts: ['xhigh'],
+          contextWindow: { kind: 'configurable', defaultValue: 272000, max: 400000, min: 1 },
+        },
+      },
+    ],
+  });
+  const model = 'codex-fast';
+  const settings = {
+    engines: { codex: { defaultModelConfig: { model, contextWindow: 320000 } } },
+    defaultModelConfig: { model, contextWindow: 400000, reasoningEffort: 'xhigh' },
+  };
+  const options = { engine, catalog, settings } as const;
+  expect(
+    resolveModelConfig({ ...options, previewLayer: 'global', explicit: settings.defaultModelConfig }),
+  ).toMatchObject({
+    ok: true,
+    value: {
+      reasoningEffort: 'xhigh',
+      contextWindow: 320000,
+      sources: { contextWindow: 'engine_default', reasoningEffort: 'global_default' },
+    },
+  });
+  expect(resolveModelConfig({ ...options, previewLayer: 'engine', explicit: { model } })).toMatchObject({
+    ok: true,
+    value: { contextWindow: 400000, sources: { contextWindow: 'global_default' } },
+  });
+  expect(
+    resolveModelConfig({ ...options, previewLayer: 'reference', explicit: { model, contextWindow: 900000 } }),
+  ).toMatchObject({ ok: false, error: { code: 'MODEL_PARAMETER_OUT_OF_RANGE' } });
+  expect(settings.engines.codex.defaultModelConfig.contextWindow).toBe(320000);
+});

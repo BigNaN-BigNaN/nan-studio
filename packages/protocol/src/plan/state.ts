@@ -815,7 +815,18 @@ export type PlanAttentionNode =
       readonly leaseId?: LeaseId;
     };
 
+export interface PlanCompletion {
+  readonly completedWorks: number;
+  readonly locks: readonly string[];
+  readonly issues: readonly {
+    readonly reason: string;
+    readonly nodeId?: PlanNodeId;
+    readonly attention: boolean;
+    readonly branch?: boolean;
+  }[];
+}
 export interface PlanSummary {
+  readonly completion?: PlanCompletion;
   readonly importedMode?: 'share' | 'feedback';
   readonly attentionNodes?: readonly PlanAttentionNode[];
   readonly id: PlanId;

@@ -1284,7 +1284,7 @@ describe('planDecider topological tree & latches (T0)', () => {
     // plan.update_meta works even after plan.close and preserves updatedAtMs
     const closed = step(
       s,
-      { source: 'command', command: { type: 'plan.close', planId: s.id, status: 'done' } },
+      { source: 'command', command: { type: 'plan.close', planId: s.id, status: 'cancelled' } },
       ctx,
     );
     const prevUpdated = closed.updatedAtMs;

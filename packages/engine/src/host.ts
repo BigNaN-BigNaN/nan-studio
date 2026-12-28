@@ -32,6 +32,7 @@ import {
   modelIdOf,
   ownerKeyOf,
   planAttentionNodes,
+  planCompletion,
   planDecider,
   redraftScope,
   resolveAssistantChatSelection,
@@ -1099,6 +1100,12 @@ export class AggregateHost {
     state: PlanState,
     cmd: PlanCommand,
   ): Promise<Result<PlanCommandInput, StudioError>> {
+    if (cmd.type === 'plan.close' && cmd.status !== 'cancelled') {
+      if (cmd.status !== undefined && cmd.status !== 'done')
+        return err(makeError('INVALID_COMMAND_PAYLOAD', '无效的规划状态'));
+      const issue = planCompletion(state, this.listLeases(), this.collectRunsForPlan(state)).issues[0];
+      if (issue) return err(makeError('INVALID_STATE_TRANSITION', '规划尚未完成 · ' + issue.reason));
+    }
     if (cmd.type === 'plan.branch_confirm' && this.ports.planCanvasSidecar) {
       const ids = cmd.planNodeIds;
       const targets = state.nodes.filter(
@@ -8271,7 +8278,8 @@ export class AggregateHost {
     ).length;
     const timing = cs.timing ?? initialActiveTiming();
     const activeDurationMs = resolveActiveTimingMs(timing, this.ports.clock.nowMs());
-    const usage = aggregateTurnsTokenUsage(this.collectRunsForPlan(cs).flatMap((r) => r.turns));
+    const planRuns = this.collectRunsForPlan(cs);
+    const usage = aggregateTurnsTokenUsage(planRuns.flatMap((r) => r.turns));
     return {
       id: cs.id,
       ...(cs.importedMode ? { importedMode: cs.importedMode } : {}),
@@ -8281,6 +8289,7 @@ export class AggregateHost {
       workTypeId: cs.workTypeId,
       canvasIsolation: cs.canvasIsolation,
       nodeCount: cs.nodes.length,
+      completion: planCompletion(cs, this.listLeases(), planRuns),
       draftCount: cs.nodes.filter((n) => n.draft).length,
       pendingAttentionCount: cs.importedMode === 'feedback' ? 0 : pendingAttentionCount,
       attentionNodes:

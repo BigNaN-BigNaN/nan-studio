@@ -512,7 +512,7 @@ export function InteractionProvider({ children }: { readonly children: ReactNode
 
       // Keep canvas menus local, including nested nodes, annotations and edges.
       const inCanvas = targetEl?.closest('[data-cm-type="plan-pane"], [data-cm-type="flow-pane"]');
-      if (!authRequiredRef.current && !inCanvas) {
+      if (!authRequiredRef.current && !inCanvas && !targetEl?.closest('[data-cm-type="sidebar-task"]')) {
         items.push(
           {
             kind: 'item',

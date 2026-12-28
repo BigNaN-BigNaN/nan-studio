@@ -201,7 +201,17 @@ describe('T3 E2E: Single-card Chat C0 -> in-place Plan upgrade, topological bran
       expect(cFinal.value.nodes.find((n) => n.id === draftBranch!.id)?.draft).toBe(false);
     }
 
-    expect((await client.dispatch({ type: 'plan.close', planId, status: 'done' })).ok).toBe(true);
+    // [PLAN-P16] Claiming the run still leaves a handoff and an unreleased branch.
+    const report = await client.listPlans();
+    expect(report.ok && report.value.find((p) => p.id === planId)?.completion?.issues.length).toBeGreaterThan(
+      0,
+    );
+    expect(await client.dispatch({ type: 'plan.close', planId, status: 'done' })).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_STATE_TRANSITION' },
+    });
+    const retained = await client.getPlan(planId);
+    expect(retained.ok && retained.value.status).toBe('active');
 
     client.dispose();
     await srv.kill();

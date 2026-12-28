@@ -9,6 +9,7 @@ export * from './kernel/model.js';
 export * from './lease/decider.js';
 export * from './locks/decider.js';
 export * from './plan/completed-node-delete.js';
+export * from './plan/completion.js';
 export * from './plan/decider.js';
 export * from './plan/material-drafts.js';
 export * from './plan/material-original.js';

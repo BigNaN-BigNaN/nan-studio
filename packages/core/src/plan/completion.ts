@@ -1,0 +1,85 @@
+import type { LeaseSummary, PlanCompletion, PlanNode, PlanState, RunState } from '@nan-studio/protocol';
+
+export function planCompletion(
+  plan: PlanState,
+  leases: readonly LeaseSummary[] = [],
+  runs: readonly RunState[] = [],
+): PlanCompletion {
+  const issues: PlanCompletion['issues'][number][] = [];
+  const locks: string[] = [];
+  let completedWorks = 0;
+  const block = (reason: string, n?: PlanNode, attention = true, branch = false) =>
+    issues.push({ reason, ...(n ? { nodeId: n.id } : {}), attention, ...(branch ? { branch } : {}) });
+  if (plan.importedMode === 'feedback') block('只读现场');
+  if (plan.status === 'paused') block('规划已暂停');
+  for (const n of plan.nodes) {
+    if (n.kind === 'lock_acquire' && n.released && n.status === 'cancelled') continue;
+    if (n.kind === 'root' || n.status === 'archived' || n.status === 'superseded') continue;
+    if (n.kind === 'work' && n.status === 'completed' && !n.draft) completedWorks++;
+    if (n.kind === 'lock_acquire' && !n.released && n.status === 'completed') locks.push(...n.lockIds);
+    if (n.draft || n.status === 'draft' || n.pendingProposal) block('草稿待确认', n);
+    else if (n.mergeStatus && !['idle', 'merged'].includes(n.mergeStatus))
+      block(n.mergeStatus === 'conflict' ? '分支冲突' : '分支合入待核对', n, true, true);
+    else if (n.status === 'failed')
+      block(/补交|交付校验|缺少必交/.test(n.deliverySummary ?? '') ? '待补交' : '执行失败', n);
+    else if (n.status === 'cancelled') block('已取消，需处理', n);
+    else if (n.status === 'awaiting_approval') block('待审批', n);
+    else if (n.kind === 'wait' && n.waitArm.status === 'armed') block('等待交付', n);
+    else if (n.kind === 'planner' && n.plannerProgress?.kind === 'clarifying') block('等待补充', n);
+    else if (n.status !== 'completed')
+      block(
+        n.relay
+          ? n.status === 'pending'
+            ? '接力待触发'
+            : '接力中'
+          : n.status === 'pending'
+            ? '待启动'
+            : n.kind === 'lock_acquire'
+              ? '等待资源'
+              : n.status === 'waiting'
+                ? '等待中'
+                : '进行中',
+        n,
+        false,
+      );
+    else if (n.relay && !n.deliverySummary?.trim() && !plan.nodes.some((x) => x.relayOwner === n.id))
+      block('接力结论待核对', n);
+  }
+  if (plan.pendingFlowDrafts?.length || plan.pendingMaterialDrafts?.length || plan.repairs?.length)
+    block('提议待确认');
+  if (plan.pendingHandoffs.length) block('等待交接');
+  if (
+    plan.recoveries?.some((r) =>
+      ['planning', 'waiting_lock', 'running', 'awaiting_confirmation'].includes(r.phase.status),
+    )
+  )
+    block('恢复中');
+  if (runs.some((r) => r.status === 'awaiting_permission')) block('待授权');
+  else if (
+    Object.values(plan.assistantRequests ?? {}).some((r) => r.status !== 'aborted') ||
+    runs.some((r) => r.status === 'running' || r.status === 'stopping')
+  )
+    block('会话回复中', undefined, false);
+  for (const l of leases) {
+    const o = l.owner;
+    if (
+      l.status === 'released' ||
+      !(
+        (o.kind === 'plan' && o.planId === plan.id) ||
+        (o.kind === 'work' && plan.workIds.includes(o.workId)) ||
+        (o.kind === 'run' && runs.some((r) => r.id === o.runId))
+      )
+    )
+      continue;
+    block(
+      (l.status === 'conflict' ? '分支冲突' : '分支未释放') +
+        ' · ' +
+        (l.branchName ?? '规划分支') +
+        (l.targetBranch ? ' → ' + l.targetBranch : ''),
+      undefined,
+      true,
+      true,
+    );
+  }
+  return { issues: issues.sort((a, b) => Number(b.attention) - Number(a.attention)), completedWorks, locks };
+}

@@ -1,0 +1,214 @@
+import { getWorkspaceDisplayName, type PlanSummary } from '@nan-studio/protocol';
+import { useEffect, useRef, useState } from 'react';
+import { useInteraction } from '../../interaction/InteractionContext.js';
+import { useStudio } from '../../studio/StudioContext.js';
+
+export function FinishDialog({ target, close }: { target: PlanSummary; close: () => void }) {
+  const { client, config, dispatchResult, refresh, snapshotError, authRequired } = useStudio();
+  const { showToast } = useInteraction();
+  const [checked, setChecked] = useState<PlanSummary>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [unknown, setUnknown] = useState(false);
+  const ws = config?.workspaces.find((w) => w.id === target.workspaceId);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    let live = true;
+    if (reload) setUnknown(true);
+    setChecked(undefined);
+    setError('');
+    void client
+      .listPlans()
+      .then((r) => {
+        if (!live) return;
+        if (!r.ok) {
+          setError(r.error.message);
+          return;
+        }
+        const p = r.value.find((x) => x.id === target.id);
+        if (!p) {
+          setError('找不到这条规划，请刷新列表');
+          return;
+        }
+        if (p.status === 'done') {
+          showToast('「' + p.title + '」已完成，可在历史与已完成中回看');
+          void refresh();
+          close();
+          return;
+        }
+        setChecked(p);
+        setUnknown(false);
+        if (!p.completion) {
+          setUnknown(true);
+          setError('未取得交付记录，请重新核对');
+          return;
+        }
+        if (p.lastSeq !== target.lastSeq && !reload) {
+          setUnknown(true);
+          setError('规划已变化，请重新核对当前范围。');
+        }
+      })
+      .catch(() => {
+        if (live) setError('暂时无法核对，请重试');
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, target, reload, refresh, close, showToast]);
+  const report = checked?.completion;
+  const reason =
+    snapshotError || authRequired || !navigator.onLine
+      ? '连接或权限已变化，请刷新'
+      : checked?.status !== 'active'
+        ? '规划不在推进中'
+        : report?.issues[0]?.reason;
+  async function submit() {
+    if (!checked || !report || busy || reason || unknown) return;
+    setBusy(true);
+    try {
+      const res = await dispatchResult({
+        type: 'plan.close',
+        planId: checked.id,
+        status: 'done',
+        expectedSeq: checked.lastSeq,
+      });
+      if (!res.ok) {
+        setError(res.error.message + '，请先核对记录再重试。');
+        setChecked(undefined);
+        setUnknown(true);
+        return;
+      }
+      showToast('「' + checked.title + '」已完成，可在历史与已完成中回看');
+      close();
+      void refresh();
+    } catch {
+      setError('提交结果未知，请先核对记录');
+      setUnknown(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <dialog
+      className="card"
+      style={{ width: 'min(440px,92vw)', margin: 'auto', color: 'var(--text)', overflowWrap: 'anywhere' }}
+      aria-label="标记规划完成"
+      ref={(el) => {
+        if (el && !el.open) {
+          el.showModal();
+          cancel.current?.focus();
+        }
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) close();
+      }}
+    >
+      <div className="col" style={{ gap: 14 }}>
+        <strong>确认将「{checked?.title ?? target.title}」标记完成？</strong>
+        <div>
+          {ws ? getWorkspaceDisplayName(ws) : '全局'} ·{' '}
+          {!checked
+            ? error
+              ? '等待重新核对'
+              : '核对中…'
+            : (reason ??
+              (report?.completedWorks
+                ? report.completedWorks + ' 项工作已完成，交付无待办'
+                : '没有执行工作，仅结束规划并保留记录'))}
+        </div>
+        {report?.locks.length ? <div>将归还资源锁 · {report.locks.join('、')}</div> : null}
+        <div>保留画布与历史记录，不合入分支。完成后无法直接撤销，需要继续时可另建规划。</div>
+        {error && <span role="alert">{error}</span>}
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button ref={cancel} type="button" disabled={busy} onClick={close}>
+            取消
+          </button>
+          {unknown || (!checked && error) || (checked && reason) ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                void refresh();
+                setReload((v) => v + 1);
+              }}
+            >
+              重新核对
+            </button>
+          ) : (
+            <button type="button" disabled={!report || busy || !!reason} className="primary" onClick={submit}>
+              {busy ? '提交中…' : '确认完成'}
+            </button>
+          )}
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+export function PlanFinish({ plan }: { plan: PlanSummary }) {
+  const { openHomeTarget, snapshotError, refresh } = useStudio();
+  const [target, setTarget] = useState<PlanSummary>();
+  const close = useRef(() => setTarget(undefined)).current;
+  const report = plan.completion;
+  const issue = report?.issues[0];
+  const historic = plan.status === 'done';
+  if (plan.importedMode === 'feedback' || plan.status === 'cancelled')
+    return <span>{plan.status === 'cancelled' ? '已取消' : '只读现场'}</span>;
+  if (snapshotError || !report)
+    return (
+      <button type="button" onClick={() => void refresh()}>
+        交付情况待核对 · 刷新
+      </button>
+    );
+  const missing = report.issues.find((i) => ['等待交付', '待补交'].includes(i.reason));
+  const current = historic ? missing : issue;
+  const groups = new Map<string, number>();
+  for (const i of report.issues) groups.set(i.reason, (groups.get(i.reason) ?? 0) + 1);
+  return (
+    <>
+      <span>
+        {historic
+          ? '整条规划已完成' + (missing ? ' · 结束时缺少交付' : ' · 记录已保留')
+          : current
+            ? current.reason + (report.issues.length > 1 ? ' 等 ' + report.issues.length + ' 项' : '')
+            : report.completedWorks
+              ? report.completedWorks + ' 项工作已完成 · 无待办'
+              : '没有执行工作'}
+      </span>
+      {!historic && report.issues.length > 1 && (
+        <details>
+          <summary>全部状态</summary>
+          {Array.from(groups, ([name, count]) => (
+            <div key={name}>
+              {name} · {count} 项
+            </div>
+          ))}
+        </details>
+      )}
+      {current ? (
+        <button
+          type="button"
+          onClick={() =>
+            void openHomeTarget({
+              kind: 'plan',
+              planId: plan.id,
+              ...(current.nodeId ? { nodeId: current.nodeId } : {}),
+              ...(current.branch ? { branch: true } : {}),
+            })
+          }
+        >
+          {historic ? '查看原记录' : '查看'}
+        </button>
+      ) : (
+        !historic && (
+          <button type="button" data-testid="canvas-close-plan-done-btn" onClick={() => setTarget(plan)}>
+            标记完成
+          </button>
+        )
+      )}
+      {target && <FinishDialog target={target} close={close} />}
+    </>
+  );
+}

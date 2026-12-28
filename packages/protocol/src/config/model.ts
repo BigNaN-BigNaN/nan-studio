@@ -81,6 +81,7 @@ export interface ModelCatalog {
   readonly effectiveDefault: ResolvedModelConfig;
 }
 export interface ModelPreviewRequest {
+  readonly previewLayer?: 'engine' | 'global' | 'reference';
   readonly engine: EngineId;
   readonly workspaceId?: import('../kernel/brand.js').WorkspaceId;
   readonly agentRef?: string;

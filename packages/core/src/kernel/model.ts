@@ -154,6 +154,7 @@ export function defaultModelProfiles(engine: EngineId, modelConfig: ModelConfig)
 }
 
 export interface ModelResolutionInput {
+  previewLayer?: 'engine' | 'global' | 'reference';
   engine: EngineId;
   settings?: Pick<SettingsConfig, 'engines' | 'defaultModel' | 'defaultModelConfig'>;
   catalog?: ModelCatalog;
@@ -167,7 +168,9 @@ export function modelIdOf(config: ResolvedModelConfig) {
   return config.target.kind === 'model' ? config.target.id : 'default';
 }
 export function resolveModelConfig(input: ModelResolutionInput): Result<ResolvedModelConfig, StudioError> {
-  const { engine, settings, catalog, explicit, nodeOverride, legacyModel } = input;
+  const { engine, settings, catalog, nodeOverride, legacyModel, previewLayer } = input;
+  const explicit = previewLayer ? undefined : input.explicit;
+  const replacement = input.explicit ?? {};
   const defaults = settings?.engines[engine];
   const profile = input.profile?.engine === engine ? input.profile : undefined;
   if (nodeOverride !== undefined && !isModelConfig(nodeOverride))
@@ -175,7 +178,7 @@ export function resolveModelConfig(input: ModelResolutionInput): Result<Resolved
   if (!['agy', 'cursor', 'codebuddy', 'codex', 'native'].includes(engine))
     return err(makeError('ENGINE_NOT_FOUND', '引擎未注册'));
 
-  if (explicit !== undefined && !isModelConfig(explicit))
+  if (input.explicit !== undefined && !isModelConfig(input.explicit))
     return err(makeError('MODEL_PARAMETER_UNSUPPORTED', '模型参数格式无效'));
   if (legacyModel !== undefined && typeof legacyModel !== 'string')
     return err(makeError('MODEL_PARAMETER_UNSUPPORTED', '模型标识格式无效'));
@@ -188,21 +191,27 @@ export function resolveModelConfig(input: ModelResolutionInput): Result<Resolved
     ['agent_profile', profile?.modelConfig],
     [
       'engine_default',
-      defaults
-        ? {
-            ...(defaults.defaultModel ? { model: defaults.defaultModel } : {}),
-            ...defaults.defaultModelConfig,
-          }
-        : undefined,
+      previewLayer === 'engine'
+        ? replacement
+        : previewLayer === 'reference'
+          ? undefined
+          : defaults
+            ? {
+                ...(defaults.defaultModel ? { model: defaults.defaultModel } : {}),
+                ...defaults.defaultModelConfig,
+              }
+            : undefined,
     ],
     [
       'global_default',
-      settings
-        ? {
-            ...(settings.defaultModel ? { model: settings.defaultModel } : {}),
-            ...settings.defaultModelConfig,
-          }
-        : undefined,
+      previewLayer === 'global' || previewLayer === 'reference'
+        ? replacement
+        : settings
+          ? {
+              ...(settings.defaultModel ? { model: settings.defaultModel } : {}),
+              ...settings.defaultModelConfig,
+            }
+          : undefined,
     ],
   ];
   const fields: Partial<Record<keyof ModelConfig, ModelValueSource>> = {};

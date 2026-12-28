@@ -142,7 +142,7 @@ export function flowGraph(doc: FlowDocument, tasks = templateTasks(doc)) {
     title: n.name || n.id,
     ...(n.executor?.kind === 'agent' && {
       agentId: asAgentId(n.executor.agentRef),
-      goal: n.executor.prompt.template,
+      goal: n.executor.prompt.template.replaceAll('{{input.goal}}', '本次目标'),
     }),
   }));
   const edges: PlanEdge[] = doc.edges.map((e, i) => ({
@@ -189,6 +189,7 @@ interface Props {
   display: DisplaySidecar;
   onDisplay: (state: DisplaySidecar) => void;
   onSelect: (id: string | null) => void;
+  onRelay: () => void;
   onEdit: (id: string) => void;
   onName: (id: string, name: string) => void;
   onConnect: (from: string, to: string, kind: 'forward' | 'reject') => void;
@@ -213,6 +214,7 @@ export function FlowEditorCanvas({
   display,
   onDisplay,
   onSelect,
+  onRelay,
   onEdit,
   onName,
   onConnect,
@@ -312,6 +314,9 @@ export function FlowEditorCanvas({
               { kind: 'separator' as const, id: 'lf-ref-sep' },
             ]
           : []),
+        ...(step.kind === 'end'
+          ? [{ kind: 'item' as const, id: 'lf-add-relay', label: '添加接力', onSelect: onRelay }]
+          : []),
         ...(step.kind !== 'end'
           ? [
               {
@@ -379,6 +384,7 @@ export function FlowEditorCanvas({
       onConnectWire={(from, to, reject) => onConnect(from, to, reject ? 'reject' : 'forward')}
       flowEditor={{
         steps: graph.steps,
+        ...(!readonly ? { onRelay } : {}),
         wires: graph.wires,
         initial: initial.current,
         onDisplay,

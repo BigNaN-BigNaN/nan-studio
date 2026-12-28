@@ -1,4 +1,5 @@
 import type { RelaySettings, ResolvedAssetItem } from '@nan-studio/protocol';
+import { useRef } from 'react';
 
 export function RelayFields({
   value,
@@ -9,13 +10,18 @@ export function RelayFields({
   assets: readonly ResolvedAssetItem[];
   onChange: (next: RelaySettings) => void;
 }) {
+  const previous = useRef({ direct: '', asset: '' });
   return (
     <div className="col" style={{ gap: 10 }}>
       <label className="col">
         接力指令来源
         <select
           value={value.asset ? 'asset' : 'direct'}
-          onChange={(e) => onChange({ ...value, asset: e.target.value === 'asset', prompt: '' })}
+          onChange={(e) => {
+            previous.current[value.asset ? 'asset' : 'direct'] = value.prompt;
+            const asset = e.target.value === 'asset';
+            onChange({ ...value, asset, prompt: previous.current[asset ? 'asset' : 'direct'] });
+          }}
         >
           <option value="direct">直接填写</option>
           <option value="asset">提示词资产</option>
@@ -30,7 +36,8 @@ export function RelayFields({
               .filter((a) => a.kind === 'prompts' && a.status !== 'invalid')
               .map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.id} · {a.layer === 'workspace' ? '工作区' : a.layer === 'global' ? '全局' : '内置'}
+                  {String(a.meta?.['title'] ?? a.id)} ·{' '}
+                  {a.layer === 'workspace' ? '工作区' : a.layer === 'global' ? '全局' : '内置'}
                 </option>
               ))}
           </select>
@@ -46,6 +53,12 @@ export function RelayFields({
           />
         </label>
       )}
+      {value.asset &&
+        value.prompt &&
+        !assets.some(
+          (a) => a.kind === 'prompts' && a.id === value.prompt && a.status !== 'invalid' && a.content.trim(),
+        ) && <span role="alert">指令资产已失效，请重选或直接填写。</span>}
+      <strong>读入哪些资料</strong>
       <label>
         <input
           type="checkbox"
@@ -72,6 +85,7 @@ export function RelayFields({
           <option value="auto">在授权范围内自动执行</option>
         </select>
       </label>
+      {value.auto && <small>仅本棒在已有授权内跳过逐项草稿确认，可能增加用量，仍需单独审批。</small>}
     </div>
   );
 }

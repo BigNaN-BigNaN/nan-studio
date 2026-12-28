@@ -75,7 +75,13 @@ export function App() {
   useEffect(() => {
     if (!drawer) return;
     const dismiss = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setDrawer(false);
+      if (
+        ev.key === 'Escape' &&
+        !ev.defaultPrevented &&
+        !ev.isComposing &&
+        !document.querySelector('.cm-menu,dialog[open],.modal-backdrop,.ns-tag-popover')
+      )
+        setDrawer(false);
     };
     window.addEventListener('keydown', dismiss);
     return () => window.removeEventListener('keydown', dismiss);
@@ -461,6 +467,7 @@ export function App() {
             <button
               key={item.id}
               type="button"
+              style={!slim ? { order: 2 } : undefined}
               data-testid={`nav-${item.id}`}
               aria-label={item.label}
               aria-current={activeRail === item.id ? 'page' : undefined}

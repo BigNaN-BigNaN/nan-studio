@@ -750,8 +750,10 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.getByTestId('engine-alias-name-input-agy').fill('fast');
     await page.getByTestId('engine-alias-target-input-agy').fill('claude-sonnet-4-5');
     await page.getByTestId('engine-alias-save-btn-agy').click();
+    await page.getByTestId('engine-defaults-agy').getByText('管理假名').click();
     await page.getByTestId('engine-alias-row-agy-fast').waitFor({ state: 'visible' });
     await page.getByTestId('engine-alias-star-agy-fast').click();
+    await page.getByTestId('engine-defaults-agy').getByRole('button', { name: '保存默认' }).click();
     await page.waitForFunction(
       () =>
         (document.querySelector('[data-testid="engine-default-status-agy"]')?.textContent ?? '').includes(
@@ -768,6 +770,8 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     }
 
     // Open update confirmation modal for cursor and start update job
+    await page.locator('.engine-list button').filter({ hasText: 'Cursor' }).click();
+    await page.getByTestId('engine-card-cursor').locator('summary').filter({ hasText: '账号与维护' }).click();
     await page.getByTestId('engine-update-btn-cursor').click();
     await page.getByTestId('engine-confirm-modal').waitFor({ state: 'visible' });
     expect(await page.getByTestId('engine-confirm-modal').textContent()).toContain('cursor-agent update');
@@ -1242,8 +1246,13 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     }
     // Completed unpinned work is hidden by default (showCompleted=false)
     expect(await page.getByTestId(`sidebar-task-work-${doneWorkId}`).count()).toBe(0);
-    // Status grouping mode displays workspace alias on task line 2
-    expect(await page.getByTestId(`sidebar-task-plan-${childPlanId}`).textContent()).toContain('支付中台');
+    // The full title keeps the workspace alias even when there is no ambiguity.
+    expect(
+      await page
+        .getByTestId(`sidebar-task-plan-${childPlanId}`)
+        .locator('.ns-task-hitarea')
+        .getAttribute('title'),
+    ).toContain('支付中台');
 
     // [WEB-N05] Chat creation is independent of plan creation.
     await page.getByTestId('sidebar-new-chat-btn').click();
@@ -1288,7 +1297,9 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.locator('[data-testid^="sidebar-task-chat-"]', { hasText: '已重命名对话' }).click();
     expect(await page.getByTestId('stage-chat-title-text').textContent()).toBe('已重命名对话');
     expect(await page.getByTestId('stage-chat-pin-btn').getAttribute('aria-pressed')).toBe('true');
-    expect(await page.getByTestId('unified-task-sidebar').textContent()).toContain('#紧急');
+    expect(await page.getByRole('button', { name: '打开任务 已重命名对话' }).getAttribute('title')).toContain(
+      '#紧急',
+    );
 
     // Sidebar settings: enable showCompleted, pin completed work, uncheck showCompleted -> pinned completed remains visible
     await page.getByTestId('sidebar-settings-btn').click();
@@ -1299,14 +1310,10 @@ describe('M1 Web E2E: Chinese UI, arbitrary workspace .ns init, agents+assets, m
     await page.keyboard.press('Escape');
     await page.getByTestId(`sidebar-task-work-${doneWorkId}`).waitFor({ state: 'visible' });
     await page.getByTestId(`sidebar-task-work-${doneWorkId}`).hover();
-    await page.getByTestId(`task-pin-work-${doneWorkId}`).click({ force: true });
-    await page.waitForFunction(
-      (wid) =>
-        document.querySelector(`[data-testid="task-pin-work-${wid}"]`)?.getAttribute('aria-pressed') ===
-        'true',
-      doneWorkId,
-      { timeout: 5000 },
-    );
+    const doneRow = page.getByTestId(`sidebar-task-work-${doneWorkId}`);
+    await doneRow.locator('.task-more').click();
+    await page.getByTestId('cm-item-sidebar-task-pin').click();
+    await doneRow.getByTitle('持续关注', { exact: true }).waitFor({ timeout: 5000 });
     await page.getByTestId('sidebar-settings-btn').click();
     await page.getByTestId('sidebar-settings-popover').waitFor({ state: 'visible' });
     await page.getByTestId('sidebar-show-completed').uncheck();
@@ -1926,3 +1933,129 @@ it('[CHAT-T07] stops an active single chat turn via composer stop button, shows 
     client.dispose();
   }
 }, 45000);
+
+it('[WEB-N10] [CHAT-E08] only saves the selected valid engine and retries a failed read without another write', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const page = await (await getBrowser()).newPage();
+  page.setDefaultTimeout(6500);
+  try {
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    await page.getByTestId('nav-engines').click();
+    await page
+      .locator('.engine-list button')
+      .filter({ hasText: /^Codex/ })
+      .click();
+    const save = page.getByRole('button', { name: '保存默认', exact: true });
+    const cap = page.getByLabel('上下文容量', { exact: true });
+    let writes = 0;
+    let offline = true;
+    await page.route('**/api/config/settings/settings', (route) => {
+      writes++;
+      return route.continue();
+    });
+    await page.route('**/api/config/snapshot*', (route) =>
+      offline && writes ? route.abort() : route.continue(),
+    );
+    await page.getByTestId('engine-default-model-codex').selectOption('codex-fast');
+    await cap.fill('900000');
+    await page.keyboard.press('Control+s');
+    expect(await save.isDisabled()).toBe(true);
+    expect(await cap.getAttribute('aria-invalid')).toBe('true');
+    await page
+      .locator('.engine-list button')
+      .filter({ hasText: /^Cursor/ })
+      .click();
+    expect(await page.getByRole('button', { name: '保存后继续' }).isDisabled()).toBe(true);
+    await page.keyboard.press('Escape');
+    expect(await cap.inputValue()).toBe('900000');
+    expect(writes).toBe(0);
+    await cap.fill('320000');
+    await page.locator('[data-save-current]:enabled').waitFor();
+    await page.keyboard.press('Control+s');
+    await page.getByText('已提交，待核对', { exact: true }).waitFor();
+    expect(writes).toBe(1);
+    offline = false;
+    await page.getByRole('button', { name: '重新核对' }).click();
+    await page.getByText('已保存 · codex-fast · 容量 320000').waitFor();
+    expect(writes).toBe(1);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('nav-engines').click();
+    await page
+      .locator('.engine-list button')
+      .filter({ hasText: /^Codex/ })
+      .click();
+    expect(await cap.inputValue()).toBe('320000');
+  } finally {
+    await page.close();
+  }
+}, 25000);
+it('[WEB-N09] [PLAN-P16] rechecks a new wait before closing and keeps history accessible from the sidebar', async () => {
+  const sb = createTestSandbox({ channel: 'test', fakeEngines: true });
+  sandboxes.push(sb);
+  sb.spawnServer();
+  const info = await waitForServer(sb.home);
+  const client = new RemoteStudioClient({
+    baseUrl: 'http://' + info.host + ':' + info.port,
+    token: info.token,
+  });
+  const page = await (await getBrowser()).newPage();
+  page.setDefaultTimeout(6500);
+  try {
+    const planId = asPlanId('verify-finish');
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.create',
+          planId,
+          title: '核对售后回执',
+          goal: '核对售后回执',
+          scope: { kind: 'global' },
+        })
+      ).ok,
+    ).toBe(true);
+    await page.goto(await mintRedeemUrl(info), { waitUntil: 'networkidle' });
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('打开任务 核对售后回执').click();
+    await button('标记完成').click();
+    await button('确认完成').waitFor();
+    expect(await button('取消').evaluate((e) => e === document.activeElement)).toBe(true);
+    expect(
+      (
+        await client.dispatch({
+          type: 'plan.branch_add',
+          kind: 'wait',
+          planId,
+          title: '退款回执',
+          waitReason: '需要退款确认',
+          detached: true,
+          draft: false,
+        })
+      ).ok,
+    ).toBe(true);
+    await button('确认完成').click();
+    await button('重新核对').waitFor();
+    const retained = await client.getPlan(planId);
+    expect(retained.ok && retained.value.status).toBe('active');
+    await button('取消').click();
+    await button('更多 · 核对售后回执').click();
+    expect(await page.getByTestId('cm-item-finish').isDisabled()).toBe(true);
+    await page.getByTestId('cm-item-why').click();
+    await page.getByTestId('drawer-wait-note-input').fill('金额与回执相符');
+    await page.getByTestId('drawer-wait-feed-btn').click();
+    await button('标记完成').waitFor();
+    await button('更多 · 核对售后回执').click();
+    await page.getByTestId('cm-item-finish').click();
+    await button('确认完成').click();
+    await page.getByText('历史与已完成 · 1').waitFor();
+    await page.getByTestId('sidebar-show-history-btn').click();
+    await button('打开任务 核对售后回执').waitFor();
+    const done = await client.getPlan(planId);
+    expect(done.ok && done.value.status).toBe('done');
+  } finally {
+    client.dispose();
+    await page.close();
+  }
+}, 25000);

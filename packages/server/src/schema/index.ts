@@ -124,6 +124,7 @@ export const modelConfigSchema = z
   .strict();
 export const modelPreviewSchema = z
   .object({
+    previewLayer: z.enum(['engine', 'global', 'reference']).optional(),
     engine: z.enum(['agy', 'cursor', 'codebuddy', 'codex', 'native']),
     workspaceId: z.string().min(1).optional(),
     agentRef: z.string().min(1).optional(),

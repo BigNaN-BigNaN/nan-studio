@@ -106,6 +106,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_add';
+      readonly expectedSeq?: number;
       readonly repeatOf?: PlanNodeId;
       readonly subPlan?: import('./state.js').PlanProposal;
       readonly previewSubPlan?: boolean;
@@ -154,6 +155,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_patch';
+      readonly expectedSeq?: number;
       readonly undoReferences?: string;
       readonly sourceRefs?: PlanNodeSourceRefs;
       readonly flowRelay?: import('../flow/source.js').RelaySettings;
@@ -197,6 +199,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.branch_confirm';
+      readonly expectedSeq?: number;
       readonly planId: PlanId;
       readonly planNodeIds?: readonly PlanNodeId[];
     }
@@ -204,7 +207,11 @@ export type PlanCommand =
       readonly type: 'plan.branch_remove';
       readonly planId: PlanId;
       readonly planNodeId: PlanNodeId;
+<<<<<<< HEAD
+      /** Remove an unfinished planner or a pending relay only at the confirmed revision. */
+=======
       /** Confirmed revision for a single unfinished planner. Required to stop a relay awaiting clarification. */
+>>>>>>> main
       readonly expectedSeq?: number;
       readonly archiveOnly?: boolean;
       readonly detachFromJoins?: boolean;
@@ -319,6 +326,7 @@ export type PlanCommand =
     }
   | {
       readonly type: 'plan.close';
+      readonly expectedSeq?: number;
       readonly planId: PlanId;
       readonly status?: 'done' | 'cancelled';
       readonly reason?: string;

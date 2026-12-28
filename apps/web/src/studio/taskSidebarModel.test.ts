@@ -136,6 +136,25 @@ describe('taskSidebarModel', () => {
     },
   ];
 
+  it('[WEB-N09] shows a pinned plan with a pending receipt only once and keeps completed items out of attention', () => {
+    const items = buildUnifiedTaskItems({
+      plans: samplePlans.map((p) => ({
+        ...p,
+        pinned: true,
+        draftCount: 0,
+        pendingAttentionCount: 0,
+        completion: { completedWorks: 1, locks: [], issues: [{ attention: true, reason: '等待交付' }] },
+      })),
+      works: [],
+      runs: [],
+      inbox: [],
+      leases: [],
+    });
+    const group = buildStatusGroupedSidebar(items, { showCompleted: true });
+    expect(group.waiting.map((i) => i.id)).toEqual(['plan-wait']);
+    expect(group.pinned.map((i) => i.id)).toEqual(['plan-done-pinned']);
+    expect(group.history).toHaveLength(0);
+  });
   it('defaults to status grouping with showCompleted=false, hides child Works, and retains pinned completed items', () => {
     expect(DEFAULT_SIDEBAR_PREFS).toEqual({ groupBy: 'status', showCompleted: false });
 

@@ -277,6 +277,11 @@ export function ModelSelect({
   }
   return (
     <div className="row model-picker-row" style={{ gap: 6, minWidth: 0, ...style }}>
+      {testId?.startsWith('engine-default-model-') || testId === 'settings-global-default-model-input' ? (
+        <button type="button" disabled={disabled} onClick={() => setCustomMode(true)}>
+          手动输入
+        </button>
+      ) : null}
       {(options.length > 12 || aliasEntries.length > 12) && (
         <input
           aria-label="搜索模型"
@@ -390,6 +395,11 @@ export function ModelSelect({
       {onRefreshModels && (
         <button
           type="button"
+          data-testid={
+            testId?.startsWith('engine-default-model-')
+              ? testId.replace('engine-default-model-', 'engine-models-refresh-')
+              : undefined
+          }
           title="刷新该引擎模型列表"
           aria-label="刷新该引擎模型列表"
           disabled={refreshing || disabled}
@@ -416,6 +426,17 @@ export function effortName(id: string) {
   };
   return labels[id] ?? id;
 }
+export function sameModel(a: ModelConfig, b: ModelConfig) {
+  return (
+    a.model === b.model &&
+    a.fast === b.fast &&
+    a.reasoningEffort === b.reasoningEffort &&
+    a.contextWindow === b.contextWindow &&
+    a.autoCompact?.kind === b.autoCompact?.kind &&
+    (a.autoCompact?.kind !== 'tokens' ||
+      (b.autoCompact?.kind === 'tokens' && a.autoCompact.tokens === b.autoCompact.tokens))
+  );
+}
 export function describeModel(config: ModelConfig | ResolvedModelConfig) {
   const compact = config.autoCompact;
   return [
@@ -429,14 +450,14 @@ export function describeModel(config: ModelConfig | ResolvedModelConfig) {
     .join(' · ');
 }
 
-export function catalogLabel(catalog: ModelCatalog) {
+export function catalogLabel(catalog: ModelCatalog, includeDefaults = true) {
   const { source, recommendedModel, configuredDefault, effectiveDefault } = catalog;
   return [
     source.kind === 'cache' ? '本地缓存' : '',
     { builtin: '内置回退目录，可刷新重试', dynamic: '动态目录', help: '帮助声明' }[source.origin],
     recommendedModel && `推荐 ${recommendedModel}`,
-    configuredDefault && `已配置 ${describeModel(configuredDefault)}`,
-    `默认使用 ${describeModel(effectiveDefault)}`,
+    includeDefaults && configuredDefault && `已配置 ${describeModel(configuredDefault)}`,
+    includeDefaults && `默认使用 ${describeModel(effectiveDefault)}`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -616,6 +637,7 @@ interface FieldProps extends Omit<ModelSelectProps, 'value' | 'onChange'> {
   workspaceId?: string | undefined;
   agentRef?: string | undefined;
   nodeOverride?: boolean;
+  previewLayer?: 'engine' | 'reference';
   onInvalidChange?: (invalid: boolean) => void;
 }
 
@@ -626,6 +648,7 @@ export function ModelConfigField({
   workspaceId,
   agentRef,
   nodeOverride,
+  previewLayer,
   onInvalidChange,
   ...props
 }: FieldProps) {
@@ -668,40 +691,6 @@ export function ModelConfigField({
     }),
     [model, reasoningEffort, contextWindow, fast, autoCompact],
   );
-  const workspace = workspaceId ?? activeWorkspaceId;
-
-  useEffect(() => {
-    setPreview(undefined);
-    setValidated(undefined);
-    setError('');
-    if (!engine || disabled) return;
-    let stale = false;
-    const timer = window.setTimeout(() => {
-      void client
-        .previewModelConfig({
-          engine,
-          ...(workspace ? { workspaceId: workspace as import('@nan-studio/protocol').WorkspaceId } : {}),
-          ...(agentRef ? { agentRef } : {}),
-          ...(nodeOverride ? { nodeOverride: requestValue } : { modelConfig: requestValue }),
-        })
-        .then((res) => {
-          if (stale) return;
-          setValidated(requestValue);
-          if (res.ok) setPreview(res.value);
-          else setError(res.error.message);
-        })
-        .catch(() => {
-          if (!stale) setError('无法预览模型配置，请重试');
-        });
-    }, 300);
-    return () => {
-      stale = true;
-      window.clearTimeout(timer);
-    };
-  }, [engine, client, workspace, agentRef, requestValue, disabled, nodeOverride]);
-  const pending = Boolean(
-    engine && !error && !disabled && Object.keys(value).length && requestValue !== validated,
-  );
   const resolved = preview ?? inherited;
   const target = resolved?.target.kind === 'model' ? resolved.target.id : undefined;
   const id = model.startsWith('@')
@@ -726,7 +715,7 @@ export function ModelConfigField({
   const windowCap = caps?.contextWindow;
   const compact = caps?.autoCompact;
   const threshold = value.autoCompact?.kind === 'tokens' ? value.autoCompact.tokens : undefined;
-  const problem =
+  const localProblem =
     value.contextWindow !== undefined &&
     windowCap?.kind === 'configurable' &&
     (!Number.isSafeInteger(value.contextWindow) ||
@@ -739,7 +728,47 @@ export function ModelConfigField({
             threshold < (compact.min ?? 1) ||
             threshold > (compact.max ?? Infinity))
         ? `自动压缩阈值越界，请输入 ${compact.min ?? 1} 至 ${compact.max ?? '引擎上限'}`
-        : error;
+        : '';
+  const problem = localProblem || error;
+  const workspace = workspaceId ?? activeWorkspaceId;
+
+  useEffect(() => {
+    setPreview(undefined);
+    setValidated(undefined);
+    setError('');
+    if (!engine || disabled || localProblem) return;
+    let stale = false;
+    const timer = window.setTimeout(() => {
+      void client
+        .previewModelConfig({
+          engine,
+          ...(workspace ? { workspaceId: workspace as import('@nan-studio/protocol').WorkspaceId } : {}),
+          ...(agentRef ? { agentRef } : {}),
+          ...(previewLayer ? { previewLayer } : {}),
+          ...(nodeOverride ? { nodeOverride: requestValue } : { modelConfig: requestValue }),
+        })
+        .then((res) => {
+          if (stale) return;
+          setValidated(requestValue);
+          if (res.ok) setPreview(res.value);
+          else setError(res.error.message);
+        })
+        .catch(() => {
+          if (!stale) setError('无法预览模型配置，请重试');
+        });
+    }, 300);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [engine, client, workspace, agentRef, requestValue, disabled, nodeOverride, previewLayer, localProblem]);
+  const pending = Boolean(
+    engine &&
+      !error &&
+      !disabled &&
+      (previewLayer || Object.keys(value).length) &&
+      requestValue !== validated,
+  );
   useEffect(() => {
     onInvalidChange?.(!!problem || pending);
   }, [onInvalidChange, problem, pending]);
@@ -845,6 +874,7 @@ export function ModelConfigField({
           <label>
             高速模式
             <select
+              disabled={disabled}
               value={value.fast ?? 'inherit'}
               onChange={(e) =>
                 update({
@@ -864,12 +894,23 @@ export function ModelConfigField({
       {windowCap && (
         <div className="col">
           上下文容量
+          {previewLayer && windowCap.kind === 'configurable' && (
+            <small>
+              目录默认 {windowCap.defaultValue ?? '未知'} · 上限 {windowCap.max ?? '未知'}
+            </small>
+          )}
           {windowCap.kind === 'readonly' ? (
             <span>{windowCap.value}（只读）</span>
           ) : (
             <input
               type="number"
               aria-label="上下文容量"
+              disabled={disabled}
+              aria-invalid={!!problem}
+              onFocus={(event) => {
+                if (previewLayer && window.innerWidth <= 900)
+                  event.currentTarget.scrollIntoView({ block: 'center' });
+              }}
               min={windowCap.min}
               max={windowCap.max}
               placeholder={
@@ -887,6 +928,7 @@ export function ModelConfigField({
         <label>
           自动压缩阈值
           <select
+            disabled={disabled}
             value={value.autoCompact?.kind ?? ''}
             onChange={(e) =>
               update({
@@ -906,6 +948,8 @@ export function ModelConfigField({
           {threshold !== undefined && (
             <input
               aria-label="压缩令牌数"
+              disabled={disabled}
+              aria-invalid={!!problem}
               type="number"
               min={compact.min}
               max={compact.max}
@@ -962,14 +1006,14 @@ export function ModelConfigField({
       {catalog && !props.compactPicker && (
         <small className="muted">
           {full
-            ? catalogLabel(catalog)
+            ? catalogLabel(catalog, !previewLayer)
             : catalog.source.origin === 'builtin'
               ? '当前为内置回退目录，可刷新重试'
               : null}
           {model && !group ? ' · 目录未收录' : ''}
         </small>
       )}
-      {preview && !props.compactPicker && (
+      {preview && !props.compactPicker && (!previewLayer || describeModel(preview) !== '引擎自选') && (
         <small className="muted">
           {
             {
@@ -983,6 +1027,18 @@ export function ModelConfigField({
             }[preview.sources.model ?? 'cli_default']
           }{' '}
           · {describeModel(preview)}
+          {previewLayer && preview.contextWindow !== undefined && (
+            <span>
+              {' '}
+              · 容量来源（
+              {preview.sources.contextWindow === 'global_default'
+                ? '全局默认'
+                : preview.sources.contextWindow === 'engine_default'
+                  ? '引擎默认'
+                  : '目录默认'}
+              ）
+            </span>
+          )}
         </small>
       )}
       {hasVisibleAdvanced &&

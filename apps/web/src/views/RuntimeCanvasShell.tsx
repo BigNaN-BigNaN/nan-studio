@@ -17,6 +17,7 @@ import type {
   PlanNodeId,
   PlanNodeSourceRefs,
   PlanRecovery,
+  RelaySettings,
   RunId,
   WorkId,
   WorkState,
@@ -123,6 +124,7 @@ import { SubPlanConfirmation } from '../components/flows/SubPlanConfirmation.js'
 import { SubPlanWorkspace } from '../components/flows/SubPlanWorkspace.js';
 import { PlanNodeLocks } from '../components/locks/PlanNodeLocks.js';
 import { workspaceLockBuckets } from '../components/locks/ResourceLockStatus.js';
+import { PlanFinish } from '../components/tasks/PlanFinish.js';
 import { InlineTagList, InlineTitleEditor, PinToggleButton } from '../components/tasks/WorkMetaControls.js';
 import type { ContextMenuItem } from '../interaction/contextMenuModel.js';
 import { useInteraction, useRegisterContextMenuProvider } from '../interaction/InteractionContext.js';
@@ -299,6 +301,17 @@ function JoinDependencyDetailsView(props: {
   );
 }
 
+function relayNumber(node: PlanNode, nodes: readonly PlanNode[]) {
+  let current = node;
+  const seen = new Set<string>();
+  while (current.relay && !seen.has(current.id)) {
+    seen.add(current.id);
+    const previous = nodes.find((n) => n.id === current.relay?.source);
+    if (!previous) break;
+    current = previous;
+  }
+  return seen.size;
+}
 export function RuntimeCanvasShell() {
   const {
     client,
@@ -381,7 +394,17 @@ export function RuntimeCanvasShell() {
   const [quickCreateBranchesLoading, setQuickCreateBranchesLoading] = useState(false);
 
   const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
+<<<<<<< HEAD
+  const [relayDeletion, setRelayDeletion] = useState<{ id: PlanNodeId; seq: number } | null>(null);
+  const relayDeleteId = relayDeletion?.id;
+  const setRelayDeleteId = useCallback(
+    (id: PlanNodeId | null) =>
+      setRelayDeletion(id && activePlanRef.current ? { id, seq: activePlanRef.current.lastSeq } : null),
+    [],
+  );
+=======
   const [relayDelete, setRelayDelete] = useState<RelayDeletion | null>(null);
+>>>>>>> main
   const [planModal, setPlanModal] = useState<PlanModalKind>(null);
   const [locateTurn, setLocateTurn] = useState<string>();
   const [convModalState, setConvModalState] = useState<{
@@ -567,6 +590,8 @@ export function RuntimeCanvasShell() {
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasActionsRef = useRef<{
+    readonly revealCard?: (id: string, panel: HTMLElement) => void;
+    readonly restoreCards?: () => void;
     readonly restoreView?: (target: string) => () => void;
     readonly placeNode: (id: string, position: ManualPos, revealPrompt?: boolean) => void;
     readonly saveTitle: (id: string, title: string) => void;
@@ -657,7 +682,11 @@ export function RuntimeCanvasShell() {
     setDraggingFiles(false);
     setSelectedPlanNodeId(null);
     setDeletion(null);
+<<<<<<< HEAD
+    setRelayDeletion(null);
+=======
     setRelayDelete(null);
+>>>>>>> main
     setRelayEdit(null);
     setWorkStepGroupState({ kind: 'closed' });
     setPlanModal(null);
@@ -822,6 +851,73 @@ export function RuntimeCanvasShell() {
     setPlanModal('lock_node');
   }, []);
 
+  const [detail, setDetail] = useState<{ id: PlanNodeId; value: RelaySettings; seq: number }>();
+  const [detailBusy, setDetailBusy] = useState(false);
+  const [detailMessage, setDetailMessage] = useState('');
+  const [detailSaved, setDetailSaved] = useState<string>();
+  const [returnTo, setReturnTo] = useState<{ id: PlanNodeId; top: number; entry: string }>();
+  const [leaving, setLeaving] = useState<{ id: string | null }>();
+  const [review, setReview] = useState<PlanNodeId[]>();
+  const reviewSeq = useRef(0);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const leaveDetail = useCallback(
+    (id: string | null) => {
+      if (detailBusy) return true;
+      if (detail && detail.id !== id) {
+        setLeaving({ id });
+        return true;
+      }
+      return false;
+    },
+    [detail, detailBusy],
+  );
+  useEffect(() => {
+    if (!activePlanId) return;
+    setDetail(undefined);
+    setReturnTo(undefined);
+    setDetailSaved(undefined);
+    setDetailMessage('');
+    setReview(undefined);
+    setLeaving(undefined);
+  }, [activePlanId]);
+  const plannerId =
+    planModal === 'overview' &&
+    activePlan?.nodes.some((n) => n.id === selectedPlanNodeId && n.kind === 'planner')
+      ? selectedPlanNodeId
+      : null;
+  const fullReady = !!canvas.full;
+  useEffect(() => {
+    if (!fullReady) return;
+    if (!plannerId) {
+      if (!returnTo) canvasActionsRef.current?.restoreCards?.();
+      return;
+    }
+    const el = document.querySelector<HTMLElement>('[data-testid="plan-overview-modal"]');
+    if (!el) return;
+    let timer = 0;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => canvasActionsRef.current?.revealCard?.(plannerId, el), 120);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+  }, [plannerId, fullReady, returnTo]);
+  const closeDetail = useCallback(() => {
+    if (leaveDetail(null)) return;
+    setReturnTo(undefined);
+    setDetailMessage('');
+    setDetailSaved(undefined);
+    setPlanModal(null);
+    setAssistant({ kind: 'closed' });
+    if (plannerId)
+      document
+        .querySelector<HTMLElement>('[data-testid="rf__node-' + CSS.escape(plannerId) + '"]')
+        ?.focus({ preventScroll: true });
+  }, [leaveDetail, plannerId]);
   // Esc closes planner drawer when no modal is open
   useEffect(() => {
     if (
@@ -834,27 +930,33 @@ export function RuntimeCanvasShell() {
       return;
     }
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        setAssistant({ kind: 'closed' });
+      if (ev.key === 'Escape' && !ev.isComposing && !document.querySelector('dialog[open]')) {
+        closeDetail();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [assistant.kind, planModal, convModalState.open, createModalOpen, runFlowModal.open]);
+  }, [assistant.kind, planModal, convModalState.open, createModalOpen, runFlowModal.open, closeDetail]);
 
   // Esc closes secondary modals.
   useEffect(() => {
     if (!planModal) return;
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (
+        ev.key === 'Escape' &&
+        !ev.isComposing &&
+        !document.querySelector('dialog[open]') &&
+        !document.querySelector('[role="menu"]')
+      ) {
         ev.preventDefault();
         ev.stopPropagation();
-        setPlanModal(null);
+        if (plannerId) closeDetail();
+        else setPlanModal(null);
       }
     };
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true });
-  }, [planModal]);
+  }, [planModal, plannerId, closeDetail]);
 
   const extraPlanWorkMap = useMemo(() => buildPlanWorkLinkMap(activePlan), [activePlan]);
   const extraPlanRunIds = useMemo(() => buildPlanRunIdSet(activePlan), [activePlan]);
@@ -1093,6 +1195,62 @@ export function RuntimeCanvasShell() {
   const selectedPlanNode = useMemo(() => {
     return canvas.full?.nodes.find((n) => n.id === selectedPlanNodeId) ?? null;
   }, [canvas.full, selectedPlanNodeId]);
+  const currentEdit = detail?.id === selectedPlanNodeId ? detail : undefined;
+  const sameSettings = (a: RelaySettings, b: RelaySettings) =>
+    a.prompt === b.prompt &&
+    !!a.asset === !!b.asset &&
+    !!a.auto === !!b.auto &&
+    (a.includeOutput !== false) === (b.includeOutput !== false) &&
+    !!a.includeMaterials === !!b.includeMaterials;
+  const cancelDelete = () => {
+    setRelayDeletion(null);
+    setDeletion(null);
+    requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLElement>('[data-testid="planner-details"] summary[aria-label="更多"]')
+        ?.focus(),
+    );
+  };
+  const saveDetail = async () => {
+    if (!detail || !canvas.full || detailBusy) return false;
+    const n = canvas.full.nodes.find((x) => x.id === detail.id);
+    if (!n) return false;
+    setDetailBusy(true);
+    setDetailMessage('');
+    try {
+      const res = await dispatchResult({
+        type: 'plan.branch_patch',
+        planId: canvas.full.id,
+        planNodeId: n.relay?.source ?? n.id,
+        expectedSeq: detail.seq,
+        ...(n.relay ? { relay: detail.value } : { goal: detail.value.prompt }),
+      });
+      if (!res.ok) {
+        setDetailMessage(res.error.message);
+        canvas.retry();
+        return false;
+      }
+      const readback = await client.getPlan(canvas.full.id);
+      if (activePlanRef.current?.id !== canvas.full.id) return false;
+      const latest = readback.ok ? readback.value.nodes.find((v) => v.id === n.id) : undefined;
+      if (!latest || !sameSettings(latest.relay?.settings ?? { prompt: latest.goal ?? '' }, detail.value)) {
+        setDetailMessage(
+          readback.ok ? '目标已变化，请复制未提交的文字后重新核对。' : '已提交，暂时无法核对，请刷新后查看。',
+        );
+        canvas.retry();
+        return false;
+      }
+      setDetail(undefined);
+      setDetailSaved(n.id);
+      canvas.retry();
+      return true;
+    } catch {
+      setDetailMessage('保存失败，请检查连接后重试');
+      return false;
+    } finally {
+      setDetailBusy(false);
+    }
+  };
   const plannerRemoval =
     canvas.full && selectedPlanNode
       ? plannerDeleteTarget(canvas.full.id, canvas.full.lastSeq, selectedPlanNode)
@@ -1155,11 +1313,6 @@ export function RuntimeCanvasShell() {
     [activePlan, canvas.projected],
   );
   const draftNodes = useMemo(() => (activePlan ? activePlan.nodes.filter((n) => n.draft) : []), [activePlan]);
-  const waitingNodesCount = useMemo(
-    () =>
-      activePlan ? activePlan.nodes.filter((n) => n.kind === 'wait' && n.status === 'waiting').length : 0,
-    [activePlan],
-  );
 
   const getParentNodeIdOf = useCallback(
     (nodeId: string): string => {
@@ -1177,7 +1330,7 @@ export function RuntimeCanvasShell() {
 
   const [repairBusy, setRepairBusy] = useState(false);
   const repairLock = useRef(false);
-  async function confirmDrafts(ids: readonly PlanNodeId[]) {
+  async function confirmDrafts(ids: readonly PlanNodeId[], expectedSeq?: number) {
     if (!activePlan || repairLock.current) return false;
     const fresh = await client.getPlan(activePlan.id);
     if (!fresh.ok) {
@@ -1201,7 +1354,12 @@ export function RuntimeCanvasShell() {
       return false;
     }
     if (!repair)
-      return runPlanCommand({ type: 'plan.branch_confirm', planId: activePlan.id, planNodeIds: ids });
+      return runPlanCommand({
+        type: 'plan.branch_confirm',
+        planId: activePlan.id,
+        planNodeIds: ids,
+        ...(expectedSeq !== undefined ? { expectedSeq } : {}),
+      });
     repairLock.current = true;
     setRepairBusy(true);
     try {
@@ -1311,8 +1469,20 @@ export function RuntimeCanvasShell() {
     openPlan(cid);
   };
 
+  const rememberDetail = (id: PlanNodeId) =>
+    setReturnTo({
+      id,
+      top: document.querySelector('.plan-editor-modal-body')?.scrollTop ?? 0,
+      entry: document.activeElement?.textContent ?? '',
+    });
   const handleConfirmAllDrafts = async () => {
     if (!activePlan || !draftNodes.length) return;
+    if (draftNodes.some((n) => n.relayOwner)) {
+      reviewSeq.current = activePlan.lastSeq;
+      setReviewError('');
+      setReview([]);
+      return;
+    }
     if (await confirmDrafts(draftNodes.map((n) => n.id))) setAssistant({ kind: 'closed' });
   };
 
@@ -1557,11 +1727,38 @@ export function RuntimeCanvasShell() {
     runs,
   ]);
 
+  const returnButton = returnTo && (
+    <button
+      type="button"
+      onClick={() => {
+        const saved = returnTo;
+        setReturnTo(undefined);
+        handleDoubleClickPlanNode(saved.id);
+        requestAnimationFrame(() => {
+          const el = document.querySelector('.plan-editor-modal-body');
+          if (el) {
+            el.scrollTop = saved.top;
+            Array.from(el.querySelectorAll('button'))
+              .find((b) => b.textContent === saved.entry)
+              ?.focus({ preventScroll: true });
+          }
+        });
+      }}
+    >
+      返回详情
+    </button>
+  );
   const panelOpen = Boolean(
     assistant.kind !== 'closed' || convModalState.open || planModal || workStepGroupState.kind === 'open',
   );
   const handleSelectCanvasNode = useCallback(
     (id: string | null) => {
+      if (leaveDetail(id)) return;
+      if (id !== selectedPlanNodeId) {
+        setReturnTo(undefined);
+        setDetailSaved(undefined);
+        setDetailMessage('');
+      }
       setSelectedPlanNodeId(id);
       if (!id) {
         closePanels();
@@ -1582,6 +1779,7 @@ export function RuntimeCanvasShell() {
     },
     [
       panelOpen,
+      leaveDetail,
       closePanels,
       selectedPlanNodeId,
       handleDoubleClickPlanNode,
@@ -2425,7 +2623,12 @@ export function RuntimeCanvasShell() {
     activePlan,
     panelOpen,
     deletion,
+<<<<<<< HEAD
+    relayDeleteId,
+    setRelayDeleteId,
+=======
     relayDelete,
+>>>>>>> main
     relayEdit,
     multiSelectedIds.length,
     materialAction,
@@ -3390,12 +3593,15 @@ export function RuntimeCanvasShell() {
           {(() => {
             const planSummary = plans.find((p) => p.id === activePlan.id);
             return (
-              <UsageMetricPill
-                usage={planSummary?.usage}
-                activeDurationMs={planSummary?.activeDurationMs}
-                timing={activePlan.timing ?? planSummary?.timing}
-                testId="stage-plan-usage"
-              />
+              <details>
+                <summary>用量与耗时</summary>
+                <UsageMetricPill
+                  usage={planSummary?.usage}
+                  activeDurationMs={planSummary?.activeDurationMs}
+                  timing={activePlan.timing ?? planSummary?.timing}
+                  testId="stage-plan-usage"
+                />
+              </details>
             );
           })()}
           {planLease && (
@@ -3509,28 +3715,146 @@ export function RuntimeCanvasShell() {
                 {draftNotice}
               </div>
             )}
+<<<<<<< HEAD
+            {leaving && (
+              <dialog
+                className="card"
+                style={{ margin: 'auto', color: 'var(--text)' }}
+                ref={(el) => {
+                  if (el && !el.open) el.showModal();
+                }}
+                onCancel={() => setLeaving(undefined)}
+              >
+                <strong>有未保存修改</strong>
+                <div className="row" style={{ flexWrap: 'wrap' }}>
+                  <button type="button" onClick={() => setLeaving(undefined)}>
+                    继续编辑
+                  </button>
+                  {['放弃修改', '保存并离开'].map((label, i) => (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={detailBusy || (!!i && !detail?.value.prompt.trim())}
+                      onClick={async () => {
+                        if (i && !(await saveDetail())) {
+                          setLeaving(undefined);
+                          return;
+                        }
+                        setLeaving(undefined);
+                        setDetail(undefined);
+                        setReturnTo(undefined);
+                        setDetailMessage('');
+                        setDetailSaved(undefined);
+                        if (leaving.id) handleDoubleClickPlanNode(asPlanNodeId(leaving.id));
+                        else closePanels();
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </dialog>
+            )}
+            {review && (
+              <dialog
+                className="card"
+                style={{ margin: 'auto', color: 'var(--text)' }}
+                ref={(el) => {
+                  if (el && !el.open) el.showModal();
+                }}
+                onCancel={(e) => {
+                  e.preventDefault();
+                  if (!reviewBusy) setReview(undefined);
+                }}
+              >
+                <div className="col" style={{ gap: 10 }}>
+                  <strong>
+                    核对草稿 · 已选 {review.length} / {draftNodes.length}
+                  </strong>
+                  {draftNodes.map((n) => (
+                    <label key={n.id}>
+                      <input
+                        type="checkbox"
+                        disabled={reviewBusy}
+                        checked={review.includes(n.id)}
+                        onChange={(e) =>
+                          setReview(e.target.checked ? [...review, n.id] : review.filter((x) => x !== n.id))
+                        }
+                      />
+                      {n.title} · {n.goal} · {n.agentId ?? '沿用配置'}
+                      {n.relayOwner && (
+                        <small>
+                          {' '}
+                          · 来自{activePlan.nodes.find((x) => x.id === n.relayOwner)?.title ?? '接力规划'}
+                        </small>
+                      )}
+                    </label>
+                  ))}
+                  <small>
+                    仅确认所选项，依赖就绪后执行，审批仍需单独处理。未选 {draftNodes.length - review.length}{' '}
+                    项保持草稿。
+                  </small>
+                  {reviewError && <span role="alert">{reviewError}</span>}
+                  <button type="button" disabled={reviewBusy} onClick={() => setReview(undefined)}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!review.length || repairBusy || reviewBusy}
+                    onClick={async () => {
+                      setReviewBusy(true);
+                      try {
+                        if (await confirmDrafts(review, reviewSeq.current)) setReview(undefined);
+                        else setReviewError('本次未执行，请取消后重新核对规划和引用。');
+                      } finally {
+                        setReviewBusy(false);
+                      }
+                    }}
+                  >
+                    确认所选并执行
+                  </button>
+                </div>
+              </dialog>
+            )}
+            {relayDeleteId && (
+=======
             {relayDelete && (
+>>>>>>> main
               <RelayDeleteDialog
                 plan={canvas.full}
                 loadFailed={canvas.inspectError}
                 retry={canvas.retry}
+<<<<<<< HEAD
+                nodeId={relayDeleteId}
+                cancel={cancelDelete}
+=======
                 request={relayDelete}
                 cancel={() => setRelayDelete(null)}
+>>>>>>> main
                 confirm={async () => {
                   const result = await dispatchResult({
                     type: 'plan.branch_remove',
                     planId: activePlan.id,
+<<<<<<< HEAD
+                    planNodeId: relayDeleteId,
+                    expectedSeq: relayDeletion!.seq,
+=======
                     planNodeId: relayDelete.nodeId,
                     ...(relayDelete.expectedSeq !== undefined
                       ? { expectedSeq: relayDelete.expectedSeq }
                       : {}),
+>>>>>>> main
                     by: 'human',
                   });
                   if (activePlanRef.current?.id !== activePlan.id) return;
                   canvas.retry();
                   if (!result.ok) return result.error.message;
                   setCanvasOpError(null);
+<<<<<<< HEAD
+                  setRelayDeletion(null);
+=======
                   setRelayDelete(null);
+>>>>>>> main
                   setRelayEdit(null);
                   return undefined;
                 }}
@@ -3539,7 +3863,7 @@ export function RuntimeCanvasShell() {
             {deletion?.preview.planId === activePlan.id && (
               <CompletedDeleteDialog
                 target={deletion}
-                cancel={() => setDeletion(null)}
+                cancel={cancelDelete}
                 confirm={async (command) => {
                   const result = await dispatchResult(command);
                   if (activePlanRef.current?.id === command.planId) canvas.retry();
@@ -3600,7 +3924,9 @@ export function RuntimeCanvasShell() {
                 onSelectNode={handleSelectCanvasNode}
                 onOpenNodeLocks={handleOpenNodeLocks}
                 onSidecarSaveError={(message) => setCanvasOpError({ message })}
-                onDoubleClickPlanNode={handleDoubleClickPlanNode}
+                onDoubleClickPlanNode={(id) => {
+                  if (!leaveDetail(id)) handleDoubleClickPlanNode(id);
+                }}
                 onMaterialOpen={(material) => setMaterialAction({ mode: 'detail', material })}
                 onOpenSubGateModal={handleOpenSubGateModal}
                 onToggleMultiSelect={(nodeId, checked) =>
@@ -3850,9 +4176,12 @@ export function RuntimeCanvasShell() {
             <RecoveryContext.Provider value={recovery}>
               <NodeConversationModal
                 references={
-                  !convModalState.conflict && convModalPlanNode
-                    ? refPanel(refNodes.find((n) => n.id === convModalPlanNode.id) ?? convModalPlanNode)
-                    : null
+                  !convModalState.conflict && convModalPlanNode ? (
+                    <>
+                      {returnButton}
+                      {refPanel(refNodes.find((n) => n.id === convModalPlanNode.id) ?? convModalPlanNode)}
+                    </>
+                  ) : null
                 }
                 source={convModalState.conflict ? null : convModalPlanNode}
                 loading={Boolean(
@@ -3986,15 +4315,19 @@ export function RuntimeCanvasShell() {
                     </>
                   ) : null
                 }
-                onClose={() => setPlanModal(null)}
+                onClose={plannerId ? closeDetail : () => setPlanModal(null)}
               >
                 <div className="plan-editor-modal-body col" style={{ gap: 10 }}>
-                  {selectedPlanNode && refPanel(selectedPlanNode)}
-                  {selectedPlanNode && selectedPlanNode.kind !== 'branch_fork' && (
-                    <RecoveryContext.Provider value={recovery}>
-                      <FailureActions node={selectedPlanNode} detail />
-                    </RecoveryContext.Provider>
-                  )}
+                  {returnButton}
+                  {selectedPlanNode && !plannerId && refPanel(selectedPlanNode)}
+                  {selectedPlanNode &&
+                    selectedPlanNode.kind !== 'branch_fork' &&
+                    (!plannerId ||
+                      (planMeta?.importedMode !== 'feedback' && activePlan.status === 'active')) && (
+                      <RecoveryContext.Provider value={recovery}>
+                        <FailureActions node={selectedPlanNode} detail />
+                      </RecoveryContext.Provider>
+                    )}
                   {selectedPlanNode?.status === 'failed' &&
                     selectedPlanNode.kind === 'branch_merge' &&
                     selectedPlanNode.sourceLeaseIds
@@ -4061,9 +4394,38 @@ export function RuntimeCanvasShell() {
 
                   {planModal === 'overview' && selectedPlanNode?.kind === 'planner' && (
                     <PlannerDetails
+<<<<<<< HEAD
+                      key={selectedPlanNode.id}
+                      readonly={planMeta?.importedMode === 'feedback' || activePlan.status !== 'active'}
+                      round={relayNumber(selectedPlanNode, canvas.full.nodes)}
+                      references={refPanel(selectedPlanNode, true)}
+                      edit={currentEdit?.value}
+                      busy={detailBusy}
+                      message={detailMessage}
+                      saved={detailSaved === selectedPlanNode.id}
+                      setEdit={(value) => {
+                        setDetailMessage('');
+                        setDetailSaved(undefined);
+                        setDetail(
+                          value &&
+                            !sameSettings(
+                              value,
+                              selectedPlanNode.relay?.settings ?? { prompt: selectedPlanNode.goal ?? '' },
+                            )
+                            ? { id: selectedPlanNode.id, seq: currentEdit?.seq ?? activePlan.lastSeq, value }
+                            : undefined,
+                        );
+                      }}
+                      onView={(n) => {
+                        rememberDetail(selectedPlanNode.id);
+                        handleDoubleClickPlanNode(n.id);
+                      }}
+                      onDeleteRelay={() => setRelayDeleteId(selectedPlanNode.id)}
+=======
                       onDeleteRelay={
                         selectedRelayRemoval ? () => setRelayDelete(selectedRelayRemoval) : undefined
                       }
+>>>>>>> main
                       onDeletePlanner={plannerRemoval ? () => setDeletion(plannerRemoval) : undefined}
                       onRetry={(prompt) => retry(selectedPlanNode, prompt)}
                       node={selectedPlanNode}
@@ -4079,18 +4441,11 @@ export function RuntimeCanvasShell() {
                           n.relayOwner === selectedPlanNode.id ||
                           n.plannerDraftOrigin?.anchorNodeId === selectedPlanNode.id,
                       )}
-                      onChat={() => handleOpenNodeChat(selectedPlanNode.id)}
-                      onSave={async (settings) => {
-                        if (
-                          await runPlanCommand({
-                            type: 'plan.branch_patch',
-                            planId: activePlan.id,
-                            planNodeId: selectedPlanNode.relay?.source ?? selectedPlanNode.id,
-                            ...(selectedPlanNode.relay ? { relay: settings } : { goal: settings.prompt }),
-                          })
-                        )
-                          setPlanModal(null);
+                      onChat={() => {
+                        rememberDetail(selectedPlanNode.id);
+                        handleOpenNodeChat(selectedPlanNode.id);
                       }}
+                      onSave={saveDetail}
                     />
                   )}
                   {planModal === 'overview' && selectedPlanNode && selectedPlanNode.kind !== 'planner' && (
@@ -5041,8 +5396,15 @@ export function RuntimeCanvasShell() {
                     </button>
                   </>
                 }
-                onClose={() => setAssistant({ kind: 'closed' })}
+                onClose={closeDetail}
               >
+                {returnButton}
+                {returnTo && (
+                  <div style={{ padding: 10, overflowWrap: 'anywhere' }}>
+                    {detail ? '有未保存修改，会话使用已保存目标 · ' : '已保存目标 · '}
+                    {plannerDrawerNode?.goal ?? plannerDrawerNode?.relay?.settings.prompt}
+                  </div>
+                )}
                 <div className="recovery-drawer">
                   <RecoveryContext.Provider value={recovery}>
                     {drawerRecovery && <RecoveryStatus record={drawerRecovery} detail drawer />}
@@ -5273,7 +5635,13 @@ export function RuntimeCanvasShell() {
                       disabled={repairBusy}
                       onClick={() => void handleConfirmAllDrafts()}
                     >
-                      <span>{activePlan.repairs?.length ? '确认修复草稿并继续' : '确认草稿'}</span>
+                      <span>
+                        {activePlan.repairs?.length
+                          ? '确认修复草稿并继续'
+                          : draftNodes.some((n) => n.relayOwner)
+                            ? '核对草稿'
+                            : '确认草稿'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -5281,20 +5649,7 @@ export function RuntimeCanvasShell() {
             ) : (
               <>
                 <div className="row muted mono" style={{ fontSize: 12 }}>
-                  <span>
-                    {draftNodes.length > 0
-                      ? '草稿待确认'
-                      : allChildWorksCompleted && planMountedLeases.length > 0
-                        ? `子工作已完成 · ${planMountedLeases.length} 个子分支待核对合并`
-                        : allChildWorksCompleted && planLease
-                          ? '子工作已完成 · 可合并规划图分支回目标分支'
-                          : allChildWorksCompleted
-                            ? '所有子工作已完成 · 可归档结束'
-                            : '运行中拓扑'}{' '}
-                    · {activePlan.nodes.length} 个节点
-                    {draftNodes.length > 0 ? ` · ${draftNodes.length} 个草稿` : ''}
-                    {waitingNodesCount > 0 ? ` · ${waitingNodesCount} 个等待` : ''}
-                  </span>
+                  <span>{planMeta ? <PlanFinish key={activePlan.id} plan={planMeta} /> : '核对中…'}</span>
                 </div>
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   {draftNodes.length > 0 && (
@@ -5305,7 +5660,13 @@ export function RuntimeCanvasShell() {
                       disabled={repairBusy}
                       onClick={() => void handleConfirmAllDrafts()}
                     >
-                      <span>{activePlan.repairs?.length ? '确认修复草稿并继续' : '确认草稿'}</span>
+                      <span>
+                        {activePlan.repairs?.length
+                          ? '确认修复草稿并继续'
+                          : draftNodes.some((n) => n.relayOwner)
+                            ? '核对草稿'
+                            : '确认草稿'}
+                      </span>
                     </button>
                   )}
                   {draftNodes.length === 0 && allChildWorksCompleted && planMountedLeases.length > 0 && (
@@ -5325,25 +5686,6 @@ export function RuntimeCanvasShell() {
                       查看分支对比与合并 ({planMountedLeases.length})
                     </button>
                   )}
-                  {draftNodes.length === 0 &&
-                    allChildWorksCompleted &&
-                    planMountedLeases.length === 0 &&
-                    activePlan.status !== 'done' && (
-                      <button
-                        type="button"
-                        className="btn-amber-outline"
-                        data-testid="canvas-close-plan-done-btn"
-                        onClick={() =>
-                          void runPlanCommand({
-                            type: 'plan.close',
-                            planId: activePlan.id,
-                            status: 'done',
-                          })
-                        }
-                      >
-                        标记规划图完成
-                      </button>
-                    )}
                 </div>
               </>
             )}

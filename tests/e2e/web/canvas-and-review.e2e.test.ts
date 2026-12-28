@@ -3555,6 +3555,7 @@ it('[PLAN-A10] deletes a stalled standalone planner only after confirmation and 
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await card.dblclick();
+    await page.getByTestId('planner-details').locator('summary[aria-label="更多"]').click();
     await page.getByTestId('planner-details').getByRole('button', { name: '删除规划任务' }).click();
     await dialog.getByText(goal, { exact: true }).waitFor();
     await dialog.getByRole('button', { name: '确认删除' }).click();
@@ -4980,12 +4981,16 @@ it('[PLAN-R01] [PLAN-R05] [PLAN-R06] [PLAN-R08] [PLAN-F01] [PLAN-F03] relay canv
     expect(await page.getByTestId('drawer-assistant-panel').count()).toBe(0);
     expect(await details.locator('textarea').inputValue()).toBe('整理报告并生成后续工作');
     const removal = page.getByRole('dialog', { name: '确认删除接力？' });
+    await details.locator('summary[aria-label="更多"]').click();
     await details.getByRole('button', { name: '删除接力' }).click();
     await removal.getByText('取消').click();
     await details.locator('textarea').fill('整理报告和清单');
     await page.keyboard.press('Delete');
     expect(await removal.count()).toBe(0);
-    await details.getByText('保存修改').click();
+    await details.getByRole('button', { name: '保存修改', exact: true }).click();
+    await details.getByText(/已保存 · 等待触发/).waitFor();
+    expect(await details.locator('textarea').inputValue()).toBe('整理报告和清单');
+    await page.getByTestId('plan-modal-close-btn').click();
     await details.waitFor({ state: 'hidden' });
     await page
       .locator('[data-kind="planner"]')

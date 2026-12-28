@@ -6,8 +6,8 @@ import type {
   ResolvedEngineDefaults,
   SettingsConfig,
 } from '@nan-studio/protocol';
-import { useMemo, useState } from 'react';
-import { ModelConfigField } from './ModelSelect.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ModelConfigField, sameModel } from './ModelSelect.js';
 
 export interface EngineDefaultsEditorProps {
   readonly client: RemoteStudioClient;
@@ -20,6 +20,8 @@ export interface EngineDefaultsEditorProps {
   readonly refreshingModels?: boolean;
   readonly onRefreshModels?: () => void;
   readonly onStatus?: (msg: string) => void;
+  readonly onDirty: (value: boolean) => void;
+  readonly onVerified: () => void;
   readonly onSaved: () => Promise<void>;
 }
 
@@ -37,6 +39,8 @@ export function EngineDefaultsEditor({
   onRefreshModels,
   onStatus,
   onSaved,
+  onDirty,
+  onVerified,
 }: EngineDefaultsEditorProps) {
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -58,6 +62,40 @@ export function EngineDefaultsEditor({
   const [invalid, setInvalid] = useState(false);
   const rawDefaultModel = engineSettings?.defaultModelConfig?.model ?? engineSettings?.defaultModel ?? '';
 
+  const [receipt, setReceipt] = useState('');
+  const [pendingRead, setPendingRead] = useState<EngineSettingsEntry>();
+  const original = useRef(settingsEtag);
+  const stored = engineSettings?.defaultModelConfig ?? (rawDefaultModel ? { model: rawDefaultModel } : {});
+  const dirty = !!draft && !sameModel(draft, stored);
+  useEffect(() => {
+    onDirty(dirty || !!pendingRead);
+    if (!dirty) original.current = settingsEtag;
+  }, [dirty, pendingRead, settingsEtag, onDirty]);
+  async function verify(next: EngineSettingsEntry) {
+    const r = await client.getConfigSnapshot();
+    if (!r.ok) {
+      setPendingRead(next);
+      setErrorMsg('无法读回配置，请在连接恢复后重新核对。');
+      return false;
+    }
+    const got = r.value.settings.engines[engineId];
+    const expected = next.defaultModelConfig ?? {};
+    if (
+      !sameModel(got?.defaultModelConfig ?? {}, expected) ||
+      got?.defaultModel !== next.defaultModel ||
+      Object.keys(got?.aliases ?? {}).length !== Object.keys(next.aliases ?? {}).length ||
+      Object.entries(next.aliases ?? {}).some(([name, value]) => got?.aliases?.[name] !== value)
+    ) {
+      setPendingRead(undefined);
+      setErrorMsg('配置已变化，请核对最新值后重新编辑');
+      await onSaved();
+      return false;
+    }
+    setPendingRead(undefined);
+    setErrorMsg(null);
+    await onSaved();
+    return true;
+  }
   const persistSettings = async (nextEntry: EngineSettingsEntry, okMsg: string): Promise<boolean> => {
     setSaving(true);
     setErrorMsg(null);
@@ -73,14 +111,23 @@ export function EngineDefaultsEditor({
         'settings',
         'settings',
         JSON.stringify(nextSettings, null, 2),
-        settingsEtag,
+        original.current,
       );
       if (!res.ok) {
-        setErrorMsg(`保存失败（${res.error.code}）：${res.error.message}`);
+        if (res.error.code === 'CONFIG_CONFLICT') await onSaved();
+        setErrorMsg(
+          res.error.code === 'STORE_UNAVAILABLE'
+            ? '保存失败，请检查连接后重试。'
+            : res.error.code === 'CONFIG_CONFLICT'
+              ? '设置已在其他位置更新，草稿已保留。请对照当前值，取消后重新填写。'
+              : res.error.code === 'FORBIDDEN'
+                ? '无权修改该引擎的默认配置。'
+                : res.error.message,
+        );
         return false;
       }
-      onStatus?.(okMsg);
-      await onSaved();
+      if (!(await verify(nextEntry))) return false;
+      if (!draft) onStatus?.(okMsg);
       return true;
     } finally {
       setSaving(false);
@@ -111,21 +158,27 @@ export function EngineDefaultsEditor({
       nextEntry,
       trimmed ? `已更新 ${engineId} 默认模型为 ${trimmed}` : `已清除 ${engineId} 引擎默认模型`,
     );
-    if (ok) setDraft(undefined);
+    if (ok) {
+      setReceipt(
+        '已保存 · ' +
+          (trimmed || '继承') +
+          (nextConfig.contextWindow ? ' · 容量 ' + nextConfig.contextWindow : ''),
+      );
+      setDraft(undefined);
+      onVerified();
+    }
   };
 
-  const handleStarAlias = async (name: string) => {
-    const nextDefault = `@${name}`;
-    const nextEntry: EngineSettingsEntry = {
-      ...(engineSettings?.aliases ? { aliases: engineSettings.aliases } : {}),
-      ...(engineSettings?.provider ? { provider: engineSettings.provider } : {}),
-      defaultModel: nextDefault,
-      defaultModelConfig: { model: nextDefault },
-    };
-    await persistSettings(nextEntry, `已将 ${engineId} 默认模型设为 ${nextDefault}`);
-  };
-
+  const confirmAlias = (name: string) =>
+    window.confirm(
+      '修改或删除 @' +
+        name +
+        ' 将影响' +
+        (rawDefaultModel === '@' + name ? '当前默认和' : '') +
+        '引用它的任务，其他引用范围尚未核实。可重新添加原映射恢复。是否继续？',
+    );
   const handleDeleteAlias = async (name: string) => {
+    if (!confirmAlias(name)) return;
     const nextAliases: Record<string, string> = { ...aliases };
     delete nextAliases[name];
     // Never silently rewrite defaultModel when deleting an alias
@@ -169,6 +222,16 @@ export function EngineDefaultsEditor({
     }
 
     const nextAliases: Record<string, string> = { ...aliases };
+    if (cleanName !== editingOriginalName && Object.hasOwn(aliases, cleanName)) {
+      setErrorMsg('假名已存在，请更换名称');
+      return;
+    }
+    if (
+      editingOriginalName &&
+      (editingOriginalName !== cleanName || aliases[cleanName] !== cleanTarget) &&
+      !confirmAlias(editingOriginalName)
+    )
+      return;
     if (editingOriginalName && editingOriginalName !== cleanName) {
       delete nextAliases[editingOriginalName];
     }
@@ -196,7 +259,7 @@ export function EngineDefaultsEditor({
   return (
     <div className="engine-defaults-box col" data-testid={`engine-defaults-${engineId}`}>
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-        <span style={{ fontWeight: 600, fontSize: 12 }}>默认模型与假名表</span>
+        <span style={{ fontWeight: 600, fontSize: 12 }}>当前默认</span>
         {resolvedDefaults?.error ? (
           <span className="pill red" data-testid={`engine-default-status-${engineId}`}>
             异常：{resolvedDefaults.error.code}
@@ -224,28 +287,83 @@ export function EngineDefaultsEditor({
           variantMode="grouped"
           onInvalidChange={setInvalid}
           testId={`engine-default-model-${engineId}`}
-          style={{ flex: 1 }}
           {...(engineMeta ? { engineMeta } : {})}
           aliases={aliases}
           {...(resolvedDefaults ? { configuredDefault: resolvedDefaults } : {})}
           value={
             draft ?? engineSettings?.defaultModelConfig ?? (rawDefaultModel ? { model: rawDefaultModel } : {})
           }
-          commitMode="confirm"
-          disabled={saving}
+          previewLayer="engine"
+          disabled={saving || !!pendingRead}
           placeholder="继承全局默认"
-          onChange={setDraft}
+          onChange={(v) => {
+            setReceipt('');
+            setErrorMsg(null);
+            setDraft(v);
+          }}
           {...(onRefreshModels ? { onRefreshModels, refreshing: refreshingModels } : {})}
         />
-        {draft && (
-          <button
-            type="button"
-            disabled={saving || invalid}
-            onClick={() => void handleDefaultModelChange(draft)}
-          >
-            保存默认
-          </button>
-        )}
+        <div className="model-save row">
+          {dirty && stored.contextWindow !== undefined && <small>当前容量 {stored.contextWindow}</small>}
+          <small role="status" style={{ flex: 1 }}>
+            {saving
+              ? '保存中…'
+              : pendingRead
+                ? '已提交，待核对'
+                : dirty
+                  ? '未保存 · 仅修改 ' + engineId + ' 默认值'
+                  : receipt}
+          </small>
+          {dirty && !pendingRead && (
+            <button
+              type="button"
+              disabled={saving || !!pendingRead}
+              onClick={() => {
+                setDraft(undefined);
+                setErrorMsg(null);
+              }}
+            >
+              取消
+            </button>
+          )}
+          {pendingRead ? (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={async () => {
+                if (saving) return;
+                setSaving(true);
+                try {
+                  if (await verify(pendingRead)) {
+                    setDraft(undefined);
+                    setReceipt(
+                      '已保存 · ' +
+                        (pendingRead.defaultModel ?? '继承') +
+                        (pendingRead.defaultModelConfig?.contextWindow
+                          ? ' · 容量 ' + pendingRead.defaultModelConfig.contextWindow
+                          : ''),
+                    );
+                    onVerified();
+                  }
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              重新核对
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              data-save-current
+              disabled={saving || invalid || !dirty || !!pendingRead}
+              onClick={() => draft && void handleDefaultModelChange(draft)}
+            >
+              保存默认
+            </button>
+          )}
+        </div>
       </div>
 
       {resolvedDefaults?.error && (
@@ -263,13 +381,15 @@ export function EngineDefaultsEditor({
       {/* Aliases Table */}
       <div className="col" style={{ gap: 6 }}>
         <div className="row" style={{ justifyContent: 'space-between' }}>
-          <span className="muted" style={{ fontSize: 11.5 }}>
-            假名表（{aliasEntries.length}）
-          </span>
+          {!!aliasEntries.length && (
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              假名表（{aliasEntries.length}）
+            </span>
+          )}
           <button
             type="button"
             data-testid={`engine-alias-add-btn-${engineId}`}
-            disabled={saving}
+            disabled={saving || !!pendingRead}
             onClick={() => {
               setErrorMsg(null);
               setEditingOriginalName(null);
@@ -282,77 +402,80 @@ export function EngineDefaultsEditor({
           </button>
         </div>
 
-        {aliasEntries.length === 0 ? (
-          <div className="muted" style={{ fontSize: 11.5 }}>
-            暂无假名。建议先登录并刷新模型，再点击「+ 新增假名」（如 <span className="mono">fast</span> /{' '}
-            <span className="mono">deep</span>）。
-          </div>
-        ) : (
-          <div className="engine-alias-list col" style={{ gap: 4 }}>
-            {aliasEntries.map(([name, target]) => {
-              const isDefault = rawDefaultModel === `@${name}`;
-              return (
-                <div
-                  key={name}
-                  className={`engine-alias-row ${isDefault ? 'is-default' : ''}`}
-                  data-testid={`engine-alias-row-${engineId}-${name}`}
-                >
-                  <button
-                    type="button"
-                    className={`engine-alias-star ${isDefault ? 'active' : ''}`}
-                    data-testid={`engine-alias-star-${engineId}-${name}`}
-                    title={isDefault ? '当前引擎默认假名' : `设为默认（defaultModel=@${name}）`}
-                    disabled={saving}
-                    onClick={() => void handleStarAlias(name)}
+        {aliasEntries.length > 0 && (
+          <details>
+            <summary>管理假名</summary>
+            <div className="engine-alias-list col" style={{ gap: 4 }}>
+              {aliasEntries.map(([name, target]) => {
+                const isDefault = rawDefaultModel === `@${name}`;
+                return (
+                  <div
+                    key={name}
+                    className={`engine-alias-row ${isDefault ? 'is-default' : ''}`}
+                    data-testid={`engine-alias-row-${engineId}-${name}`}
                   >
-                    {isDefault ? '★' : '☆'}
-                  </button>
-                  <span className="mono engine-alias-name">@{name}</span>
-                  <span className="muted">→</span>
-                  <span className="mono engine-alias-target" title={target}>
-                    {target}
-                  </span>
-                  <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
                     <button
                       type="button"
-                      data-testid={`engine-alias-edit-${engineId}-${name}`}
-                      disabled={saving}
+                      className={`engine-alias-star ${isDefault ? 'active' : ''}`}
+                      data-testid={`engine-alias-star-${engineId}-${name}`}
+                      title={isDefault ? '当前引擎默认假名' : `将 @${name} 填入当前草稿`}
+                      disabled={saving || !!pendingRead}
                       onClick={() => {
-                        setErrorMsg(null);
-                        setEditingOriginalName(name);
-                        setAliasNameInput(name);
-                        setAliasTargetInput(target);
-                        setFormOpen(true);
+                        setDraft({ ...stored, model: '@' + name });
+                        setReceipt('');
                       }}
                     >
-                      编辑
+                      {isDefault ? '当前默认' : '设为默认'}
                     </button>
-                    <button
-                      type="button"
-                      className="danger"
-                      data-testid={`engine-alias-rm-${engineId}-${name}`}
-                      disabled={saving}
-                      onClick={() => void handleDeleteAlias(name)}
-                    >
-                      删除
-                    </button>
+                    <span className="mono engine-alias-name">@{name}</span>
+                    <span className="muted">→</span>
+                    <span className="mono engine-alias-target" title={target}>
+                      {target}
+                    </span>
+                    <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                      <button
+                        type="button"
+                        data-testid={`engine-alias-edit-${engineId}-${name}`}
+                        disabled={saving || !!pendingRead}
+                        onClick={() => {
+                          setErrorMsg(null);
+                          setEditingOriginalName(name);
+                          setAliasNameInput(name);
+                          setAliasTargetInput(target);
+                          setFormOpen(true);
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        data-testid={`engine-alias-rm-${engineId}-${name}`}
+                        disabled={saving || !!pendingRead}
+                        onClick={() => void handleDeleteAlias(name)}
+                      >
+                        删除
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          </details>
         )}
 
         {formOpen && (
           <div className="engine-alias-form col" data-testid={`engine-alias-form-${engineId}`}>
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              假名 @
               <input
                 className="mono"
                 style={{ width: 110 }}
                 data-testid={`engine-alias-name-input-${engineId}`}
+                aria-label="假名名称"
                 placeholder="假名 (如 fast)"
                 value={aliasNameInput}
-                disabled={saving}
+                disabled={saving || !!pendingRead}
                 onChange={(e) => setAliasNameInput(e.target.value)}
               />
               <span className="muted">→</span>
@@ -361,9 +484,10 @@ export function EngineDefaultsEditor({
                 style={{ flex: 1, minWidth: 140 }}
                 list={datalistId}
                 data-testid={`engine-alias-target-input-${engineId}`}
+                aria-label="目标模型"
                 placeholder="目标具体模型 ID"
                 value={aliasTargetInput}
-                disabled={saving}
+                disabled={saving || !!pendingRead}
                 onChange={(e) => setAliasTargetInput(e.target.value)}
               />
               <datalist id={datalistId}>
@@ -377,7 +501,7 @@ export function EngineDefaultsEditor({
             <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || !!pendingRead}
                 onClick={() => {
                   setFormOpen(false);
                   setEditingOriginalName(null);
@@ -390,7 +514,7 @@ export function EngineDefaultsEditor({
                 type="button"
                 className="btn-amber-solid"
                 data-testid={`engine-alias-save-btn-${engineId}`}
-                disabled={saving}
+                disabled={saving || !!pendingRead}
                 onClick={() => void handleSaveAlias()}
               >
                 {saving ? '保存中…' : editingOriginalName ? '保存修改' : '添加假名'}

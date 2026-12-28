@@ -102,12 +102,12 @@ export class NativeDriverAdapter implements EngineDriver {
         models: [],
         modelOptions: [],
         capabilities: NATIVE_ENGINE_CAPABILITIES,
-        reason: '未在 settings.json 中配置 native 模型供应商（providers）',
+        reason: '尚未配置模型供应商',
         auth: {
           status: 'unauthenticated',
-          detail: '尚未配置 native providers',
+          detail: '缺少供应商配置',
           loginHint:
-            '请在「设置」页或 settings.json 的 providers 字段中配置 OpenAI / Anthropic 兼容接口与 API Key。',
+            '请在当前通道的 settings.json 中配置 providers，填写兼容接口、模型和密钥。保存后点击「立即探测全部引擎」。',
         },
       };
     }

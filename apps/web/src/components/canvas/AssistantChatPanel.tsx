@@ -464,7 +464,7 @@ export function AssistantChatPanel({
   const timelineFallback = (
     <div className="col" style={{ gap: 6, padding: 8 }}>
       <div className="muted" style={{ fontSize: 12 }}>
-        向助理（编排师）发送规划指令。当前设置会自动拼接为专项提示词并驱动分支/汇合提议。
+        可在这里讨论目标和执行方案。发送消息不会自动批准草稿。
       </div>
       {scopedTimeline.slice(-6).map((entry) => {
         const entryKey = `${entry.at}-${entry.kind}-${
@@ -709,7 +709,7 @@ export function AssistantChatPanel({
         >
           {pick ? '收起' : '＋ 本轮引用'}
         </button>
-        {hasRefs && <small>只给助理本轮使用</small>}
+        <small>{hasRefs ? '只给助理本轮使用' : '仅本轮使用，不改变任务输入'}</small>
         {refs.nodeIds.map((id) => (
           <button type="button" key={id} onClick={() => setRefs(selectReference(refs, 'node', id, false))}>
             {activePlan.nodes.find((n) => n.id === id)?.title} ×

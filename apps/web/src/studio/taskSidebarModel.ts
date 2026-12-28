@@ -368,7 +368,10 @@ export function buildUnifiedTaskItems(params: {
     const nodeAndGateCount = Math.max(draftCount + waitCount + gateCount, c.pendingAttentionCount ?? 0);
     const attentionCount = isTerminal
       ? 0
-      : nodeAndGateCount + permCount + conflictLeaseCount + mergeLeaseCount;
+      : Math.max(
+          nodeAndGateCount + permCount + conflictLeaseCount + mergeLeaseCount,
+          c.completion?.issues.filter((i) => i.attention).length ?? 0,
+        );
     const hasAttention = !isTerminal && attentionCount > 0;
     const bucket: TaskStatusBucket = isTerminal
       ? 'history'
@@ -382,15 +385,14 @@ export function buildUnifiedTaskItems(params: {
 
     const attentionSegments: string[] = [];
     if (draftCount > 0) attentionSegments.push(`${draftCount} 个草稿待确认`);
-    if (waitCount > 0) attentionSegments.push(`${waitCount} 项等待待投喂`);
+    if (waitCount > 0) attentionSegments.push(`${waitCount} 项等待交付`);
     if (gateCount > 0) attentionSegments.push(`${gateCount} 项门禁待审批`);
     if (permCount > 0) attentionSegments.push(`${permCount} 项授权待确认`);
     if (conflictLeaseCount > 0) attentionSegments.push(`${conflictLeaseCount} 个分支冲突/受阻`);
     if (mergeLeaseCount > 0) attentionSegments.push(`${mergeLeaseCount} 个分支待合并`);
     const attentionText = hasAttention
-      ? attentionSegments.length > 0
-        ? attentionSegments.join(' · ')
-        : '待处理节点'
+      ? (c.completion?.issues.find((i) => i.attention)?.reason ??
+        (attentionSegments.length > 0 ? attentionSegments.join(' · ') : '待处理节点'))
       : undefined;
 
     items.push({
@@ -609,7 +611,7 @@ export function buildStatusGroupedSidebar(
 
   for (const item of items) {
     if (item.bucket === 'waiting') waitingTotalCount += 1;
-    if (item.pinned) {
+    if (item.pinned && item.bucket !== 'waiting') {
       // Pinned items remain visible in Pinned section even when completed & showCompleted === false
       pinned.push(item);
       if (item.bucket === 'history') historyAll.push(item);

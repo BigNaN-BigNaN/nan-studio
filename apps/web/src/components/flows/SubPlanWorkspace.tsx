@@ -301,6 +301,18 @@ export function SubPlanWorkspace({
     setDrawerTab(tab);
     setPanel(true);
   };
+  const openRelay = (index = 0) => {
+    openTab('meta');
+    requestAnimationFrame(() => {
+      const group = document.querySelector('[data-relay-index="' + index + '"]');
+      const el =
+        group?.querySelector('textarea') ??
+        group?.querySelectorAll('select')[1] ??
+        group?.querySelector('select');
+      el?.scrollIntoView({ block: 'center' });
+      el?.focus();
+    });
+  };
   const editStep = (id: string) => {
     setSelectedNodeId(id);
     openTab('node');
@@ -827,7 +839,9 @@ export function SubPlanWorkspace({
       setDoc(templateDraft(parsed));
     }
     if (!flowRelays(targetDoc).every(validRelay)) {
-      setErrorMsg('请填写接力指令或选择提示词资产');
+      const index = flowRelays(targetDoc).findIndex((r) => !validRelay(r));
+      setErrorMsg('第 ' + (index + 1) + ' 棒 · 请填写接力指令或选择提示词资产');
+      openRelay(index);
       return;
     }
     if (layer === 'workspace' && !onSaveLocal && !config?.activeWorkspaceId) {
@@ -911,7 +925,7 @@ export function SubPlanWorkspace({
       setConfirmClose(false);
       setBaseline(JSON.stringify([targetDoc, layer, display]));
       setServerDiags([]);
-      setStatusMsg(`已保存规划模板 ${targetDoc.id}.json（${layer === 'workspace' ? '工作区' : '全局'}）`);
+      setStatusMsg(`已保存规划模板 ${targetDoc.name}（${layer === 'workspace' ? '工作区' : '全局'}）`);
       await refresh();
       onSaved?.(targetDoc.id, targetDoc);
       if (closeAfter) onClose();
@@ -1041,6 +1055,9 @@ export function SubPlanWorkspace({
               onClick={() => openTab('meta')}
             >
               基本信息
+            </button>
+            <button type="button" disabled={jsonMode} onClick={() => openRelay()}>
+              结束后接力 · {relays.length ? relays.length + ' 棒' : '未开启'}
             </button>
             <button
               type="button"
@@ -1252,6 +1269,10 @@ export function SubPlanWorkspace({
                     setPanel(false);
                   }
                 }}
+                onRelay={() => {
+                  if (!relays.length) setRelays([{ prompt: '' }]);
+                  openRelay();
+                }}
                 onEdit={editStep}
                 onName={(id, name) =>
                   doc.subPlan
@@ -1323,7 +1344,7 @@ export function SubPlanWorkspace({
                       </label>
                       {relays.map((value, index) => (
                         // biome-ignore lint/suspicious/noArrayIndexKey: Each position is a controlled slot. Instructions may repeat and change on every keystroke.
-                        <div key={index} className="col" style={{ gap: 6 }}>
+                        <div key={index} data-relay-index={index} className="col" style={{ gap: 6 }}>
                           {relays.length > 1 && (
                             <div className="row" style={{ justifyContent: 'space-between' }}>
                               <strong>第 {index + 1} 棒</strong>

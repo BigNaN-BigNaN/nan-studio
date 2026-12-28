@@ -209,6 +209,7 @@ function CanvasEmptyGuide({ actions }: { readonly actions: GuideActions }) {
 
 export interface PlanTopologyCanvasProps {
   readonly flowEditor?: {
+    readonly onRelay?: () => void;
     readonly steps: ReadonlyMap<string, { kind: string; label: string; icon: PlanNode['kind'] }>;
     readonly wires: ReadonlyMap<string, { back: boolean; label: string | undefined }>;
     readonly initial: PlanCanvasSidecarState;
@@ -300,6 +301,8 @@ export interface PlanTopologyCanvasProps {
       clientY: number,
     ) => { readonly x: number; readonly y: number };
     readonly screenPosForNodeRight?: (nodeId: string) => { readonly x: number; readonly y: number };
+    readonly revealCard?: (id: string, panel: HTMLElement) => void;
+    readonly restoreCards?: () => void;
     readonly restoreView?: (target: string) => () => void;
     readonly getNodeRect?: (nodeId: string) => CanvasRect | null;
     readonly editMaterial?: (
@@ -420,6 +423,7 @@ function isAuthored(node: CanvasNode): node is PlanNode {
 }
 interface PlanRfNodeData extends Record<string, unknown> {
   readonly kindTag: 'planNode';
+  readonly addRelay?: (() => void) | undefined;
   readonly step?: { kind: string; label: string; icon: PlanNode['kind'] } | undefined;
   readonly diagnostic?: string | undefined;
   readonly titleEditor: CanvasTitleEditor;
@@ -787,7 +791,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           ? '待触发 · ' + node.relay.settings.prompt
           : node.status === 'waiting'
             ? '等待派生工作'
-            : (node.deliverySummary ?? node.relay.settings.prompt)
+            : node.status === 'failed'
+              ? node.relay.settings.prompt
+              : (node.deliverySummary ?? node.relay.settings.prompt)
         : '') ||
       (data.projected && !display.bodyExpanded ? '规划目标已收起' : '') ||
       prompt ||
@@ -871,7 +877,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
               {progress && <span>{progress}</span>}
             </div>
           )}
-          {data.relayUsage && <CanvasNodeSecondLine meta={data.relayUsage} work metricsOnly />}
+          {data.relayUsage && (
+            <CanvasNodeSecondLine meta={data.relayUsage} work metricsOnly compact={!expanded} />
+          )}
           {progress && !frame && data.relaySteps && (
             <>
               {stagesOpen && (
@@ -1135,7 +1143,9 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
           )}
           {node.kind === 'work' && (
             <>
-              {data.secondLineMeta && <CanvasNodeSecondLine meta={data.secondLineMeta} work />}
+              {data.secondLineMeta && (
+                <CanvasNodeSecondLine meta={data.secondLineMeta} work compact={!expanded} />
+              )}
               {currentStages && (
                 <div className="work-current" title={currentStages}>
                   {currentStages}
@@ -1327,6 +1337,18 @@ function PlanTopologyRfNode({ data, selected }: NodeProps<Node<PlanRfNodeData>>)
         </div>
       </div>
       {(!data.step || content) && bodyToggle}
+      {data.step?.kind === 'end' && data.addRelay && (
+        <button
+          className="nodrag"
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            data.addRelay?.();
+          }}
+        >
+          添加接力
+        </button>
+      )}
       {data.step?.kind === 'gate' && (
         <Handle
           type="source"
@@ -2834,6 +2856,7 @@ export function PlanTopologyCanvas({
           data: {
             kindTag: 'planNode',
             step: flowEditor?.steps.get(node.id),
+            addRelay: flowEditor?.onRelay,
             diagnostic: flowEditor?.diagnostics.find((d) => d.nodeId === node.id)?.message,
             titleEditor,
             relayRound: relay.rounds.get(node.id),
@@ -3433,9 +3456,36 @@ export function PlanTopologyCanvas({
     [updateSidecar, removalImpact],
   );
 
+  const viewShift = useRef<{
+    before: { x: number; y: number; zoom: number };
+    after: { x: number; y: number; zoom: number };
+  } | null>(null);
   useEffect(() => {
     if (!canvasActionsRef) return;
     canvasActionsRef.current = {
+      revealCard: (id, panel) => {
+        const rf = rfRef.current;
+        const card = document.querySelector('[data-testid="plan-node-' + CSS.escape(id) + '"]');
+        const rect = card?.getBoundingClientRect(),
+          left = card?.closest('.react-flow')?.getBoundingClientRect().left;
+        if (!rf || !rect || left === undefined || panel.dataset['full'] === 'true') return;
+        const right = panel.getBoundingClientRect().left - 16;
+        if (right - left < rect.width || rect.right <= right) return;
+        const view = rf.getViewport(),
+          prev = viewShift.current;
+        const after = { ...view, x: view.x + right - rect.right };
+        viewShift.current = {
+          before: prev && JSON.stringify(prev.after) === JSON.stringify(view) ? prev.before : view,
+          after,
+        };
+        void rf.setViewport(after);
+      },
+      restoreCards: () => {
+        const saved = viewShift.current;
+        viewShift.current = null;
+        if (saved && JSON.stringify(saved.after) === JSON.stringify(rfRef.current?.getViewport()))
+          void rfRef.current?.setViewport(saved.before);
+      },
       restoreView: (target) => {
         const view = rfRef.current?.getViewport();
         const group = groups.find((g) => groupKey(g) === collapsedByNode.get(target));

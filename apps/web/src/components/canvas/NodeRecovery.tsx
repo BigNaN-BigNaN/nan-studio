@@ -130,6 +130,9 @@ export function FailureActions({
           )}
         </>
       )}
+      {detail && (node.relay || node.relayOwner) && (
+        <small>重试将重新执行当前任务，可能增加用量。已有交付和历史记录会保留。</small>
+      )}
       <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
         <button
           type="button"

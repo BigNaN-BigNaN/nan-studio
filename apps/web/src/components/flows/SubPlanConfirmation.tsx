@@ -1,7 +1,8 @@
 import type { FlowDocument, JsonValue } from '@nan-studio/protocol';
 import { asPlanId } from '@nan-studio/protocol';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStudio } from '../../studio/StudioContext.js';
+import { FlowPreview } from './FlowPreview.js';
 import { summarizeFlowDocument } from './flowGraphLayout.js';
 
 export interface SubPlanConfirmationProps {
@@ -9,6 +10,7 @@ export interface SubPlanConfirmationProps {
     | {
         planId: import('@nan-studio/protocol').PlanId;
         planTitle: string;
+        expectedSeq?: number;
         parent?: { id: import('@nan-studio/protocol').PlanNodeId; title: string };
         layer: string;
         workspaceId?: import('@nan-studio/protocol').WorkspaceId | undefined;
@@ -21,11 +23,43 @@ export interface SubPlanConfirmationProps {
 }
 
 export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubPlanConfirmationProps) {
-  const { config, dispatchResult, openInCanvas, refresh, activeWorkspaceId } = useStudio();
+  const { client, config, dispatchResult, openInCanvas, refresh, activeWorkspaceId } = useStudio();
+  const [submitting, setSubmitting] = useState(false);
+  const originalEntry = useRef<{ etag: string; layer: string } | undefined>(undefined);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const entry = config?.flows.find((f) => f.id === flowId);
+  useEffect(() => {
+    if (!open) {
+      originalEntry.current = undefined;
+      return;
+    }
+    if (!originalEntry.current) originalEntry.current = entry;
+  }, [open, entry]);
+  useEffect(() => {
+    if (!open) return;
+    const prior = document.activeElement;
+    cancel.current?.focus({ preventScroll: true });
+    return () => {
+      if (prior instanceof HTMLElement) prior.focus({ preventScroll: true });
+    };
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!submitting) onClose();
+      }
+    };
+    document.addEventListener('keydown', close, true);
+    return () => document.removeEventListener('keydown', close, true);
+  }, [open, submitting, onClose]);
+  const [createdId, setCreatedId] = useState<import('@nan-studio/protocol').PlanId>();
   const [title, setTitle] = useState('');
   const [goal, setGoal] = useState('');
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
-  const [submitting, setSubmitting] = useState(false);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -41,6 +75,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
             : String(schema.default)
           : '';
     }
+    setCreatedId(undefined);
     setFieldValues(initFields);
     setErrorMsg(null);
   }, [open, doc]);
@@ -51,6 +86,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
   const schemaFields = Object.entries(doc.inputSchema?.fields ?? {});
 
   const handleRun = async () => {
+    if (submitting) return;
     const cleanTitle = title.trim() || doc.name;
     const cleanGoal = goal.trim() || cleanTitle;
     const input: Record<string, JsonValue> = { goal: cleanGoal };
@@ -88,10 +124,23 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
     setSubmitting(true);
     setErrorMsg(null);
     try {
+      const latest = await client.getConfigSnapshot(insert?.workspaceId ?? activeWorkspaceId ?? undefined);
+      const original = originalEntry.current;
+      const effective = latest.ok && latest.value.flows.find((f) => f.id === flowId);
+      if (
+        !effective ||
+        effective.status !== 'valid' ||
+        effective.etag !== original?.etag ||
+        effective.layer !== original.layer
+      ) {
+        setErrorMsg('模板未生效或已变化，请刷新后重新核对');
+        return;
+      }
       if (insert) {
         const added = await dispatchResult({
           type: 'plan.branch_add',
           planId: insert.planId,
+          ...(insert.expectedSeq !== undefined ? { expectedSeq: insert.expectedSeq } : {}),
           kind: 'work',
           flowId,
           flowInput: input,
@@ -107,6 +156,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
         }
         await refresh();
         onClose();
+        openInCanvas({ planId: insert.planId });
         return;
       }
       if (!workspace || workspace.id !== activeWorkspaceId) {
@@ -117,17 +167,22 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
         setErrorMsg('规划模板未生效或未通过校验');
         return;
       }
-      const planId = asPlanId('plan-run-' + Date.now().toString(36));
-      const created = await dispatchResult({
-        type: 'plan.create',
-        planId,
-        title: cleanTitle,
-        goal: cleanGoal,
-        scope: activeWorkspaceId ? { kind: 'workspace', workspaceId: activeWorkspaceId } : { kind: 'global' },
-      });
-      if (!created.ok) {
-        setErrorMsg(created.error.message);
-        return;
+      const planId = createdId ?? asPlanId('plan-run-' + Date.now().toString(36));
+      if (!createdId) {
+        const created = await dispatchResult({
+          type: 'plan.create',
+          planId,
+          title: cleanTitle,
+          goal: cleanGoal,
+          scope: activeWorkspaceId
+            ? { kind: 'workspace', workspaceId: activeWorkspaceId }
+            : { kind: 'global' },
+        });
+        if (!created.ok) {
+          setErrorMsg(created.error.message);
+          return;
+        }
+        setCreatedId(planId);
       }
       const attached = await dispatchResult({
         type: 'plan.branch_add',
@@ -141,12 +196,14 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
         draft: false,
       });
       if (!attached.ok) {
-        setErrorMsg(attached.error.message);
+        setErrorMsg('规划已创建，未启动 · ' + attached.error.message + '。重试将使用原规划。');
         return;
       }
       await refresh();
       onClose();
       openInCanvas({ planId });
+    } catch {
+      setErrorMsg('连接中断，请核对目标规划和草稿后重试。');
     } finally {
       setSubmitting(false);
     }
@@ -154,21 +211,35 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
 
   return (
     <div className="modal-backdrop" data-testid="lite-flow-run-modal">
-      <button type="button" className="modal-scrim-btn" aria-label="关闭运行弹窗" onClick={onClose} />
-      <div className="card col" style={{ width: 'min(540px, 94vw)', gap: 12, zIndex: 1 }}>
+      <button
+        type="button"
+        className="modal-scrim-btn"
+        aria-label="关闭运行弹窗"
+        disabled={submitting}
+        onClick={onClose}
+      />
+      <div
+        className="card col"
+        style={{
+          width: 'min(540px, 94vw)',
+          gap: 12,
+          zIndex: 1,
+          maxHeight: '92dvh',
+          overflow: 'auto',
+          overflowWrap: 'anywhere',
+        }}
+      >
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="col" style={{ gap: 2 }}>
             <span className="section-title">
               {insert ? '插入规划模板' : '运行规划模板'} · {doc.name}
             </span>
             <span className="muted" style={{ fontSize: 12 }}>
-              {flowId} · {summarizeFlowDocument(doc)}
+              {summarizeFlowDocument(doc)}
             </span>
           </div>
-          <button type="button" onClick={onClose}>
-            取消
-          </button>
         </div>
+        <FlowPreview doc={doc} />
 
         <label className="col" style={{ gap: 4 }}>
           <span className="muted">本次运行标题</span>
@@ -176,7 +247,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
         </label>
 
         <label className="col" style={{ gap: 4 }}>
-          <span className="muted">任务目标（注入 {'{{input.goal}}'}）</span>
+          <span className="muted">任务目标</span>
           <textarea
             rows={3}
             data-testid="lf-run-goal-input"
@@ -217,7 +288,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
 
         {insert ? (
           <div className="notice-banner warn">
-            来源 · {insert.layer} / {flowId}
+            来源 · {insert.layer}
             <br />
             目标 · {insert.planTitle}
             <br />
@@ -236,7 +307,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
         {errorMsg && <div className="notice-banner error">{errorMsg}</div>}
 
         <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
-          <button type="button" onClick={onClose} disabled={submitting}>
+          <button ref={cancel} type="button" disabled={submitting} onClick={onClose}>
             取消
           </button>
           <button
@@ -246,7 +317,7 @@ export function SubPlanConfirmation({ open, flowId, doc, onClose, insert }: SubP
             disabled={submitting}
             onClick={() => void handleRun()}
           >
-            {submitting ? '提交中…' : insert ? '确认插入草稿' : '确认并运行规划模板'}
+            {submitting ? '提交中…' : insert ? '确认插入草稿' : '新建规划并运行'}
           </button>
         </div>
       </div>

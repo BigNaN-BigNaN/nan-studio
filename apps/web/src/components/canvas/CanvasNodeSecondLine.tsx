@@ -5,11 +5,13 @@ import type { NodeSecondLineMeta } from './canvasViewModel.js';
 export function CanvasNodeSecondLine({
   meta,
   work,
+  compact = false,
   metricsOnly = false,
   showEmpty = false,
 }: {
   readonly meta: NodeSecondLineMeta;
   readonly work?: boolean;
+  readonly compact?: boolean;
   readonly metricsOnly?: boolean;
   readonly showEmpty?: boolean;
 }) {
@@ -41,7 +43,9 @@ export function CanvasNodeSecondLine({
   if (work) {
     const identity =
       !metricsOnly &&
-      [meta.agentAlias === '—' ? undefined : meta.agentAlias, meta.modelLabel].filter(Boolean).join(' · ');
+      [meta.agentAlias === '—' ? undefined : meta.agentAlias, !compact && meta.modelLabel]
+        .filter(Boolean)
+        .join(' · ');
     const usage = metricsOnly || meta.tokenText !== '—' || meta.hasDurationData;
     if (!identity && !usage) return null;
     return (
@@ -49,13 +53,13 @@ export function CanvasNodeSecondLine({
         {identity && (
           <div className="work-identity" title={identity}>
             {meta.agentAlias !== '—' && <span className="work-agent">{meta.agentAlias}</span>}
-            {meta.agentAlias !== '—' && meta.modelLabel && ' · '}
-            {meta.modelLabel && <span className="work-model">{meta.modelLabel}</span>}
+            {!compact && meta.agentAlias !== '—' && meta.modelLabel && ' · '}
+            {!compact && meta.modelLabel && <span className="work-model">{meta.modelLabel}</span>}
           </div>
         )}
         {usage && (
           <span className="work-metrics" title={meta.tokenTooltip}>
-            {meta.tokenText !== '—' && meta.tokenText + ' · '}累计耗时 {durationText}
+            {!compact && meta.tokenText !== '—' && meta.tokenText + ' · '}累计耗时 {durationText}
           </span>
         )}
       </div>

@@ -1,0 +1,94 @@
+.flow-preview-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(330px, 38%);
+  gap: 14px;
+}
+.flow-preview {
+  gap: 14px;
+  max-height: 75dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.flow-preview-actions {
+  margin-top: auto;
+  flex-wrap: wrap;
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  padding: 8px 0;
+  justify-content: flex-end;
+}
+.flow-preview-layout .nan-table-card {
+  min-width: 0;
+  overflow: auto;
+}
+.flow-preview-layout table :is(td, th):nth-child(4) {
+  display: none;
+}
+.flow-preview-layout td .row {
+  flex-wrap: wrap;
+}
+.flow-name {
+  padding: 0;
+  font-weight: 600;
+  border: none;
+  background: transparent;
+}
+@media (max-width: 900px) {
+  .flow-preview-layout {
+    display: block;
+  }
+  .flow-preview {
+    position: fixed;
+    inset: 8px;
+    max-height: none;
+    z-index: 90;
+  }
+  .flow-preview button,
+  [data-testid="lite-flow-list-panel"] button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .flow-preview select {
+    max-width: 100%;
+  }
+  .flow-preview-only td .row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 900px) {
+  .studio-root .nan-seg:has([data-testid="hub-tab-flows"]) {
+    flex-wrap: wrap;
+    height: auto;
+  }
+  [data-testid="lite-flow-list-panel"] .nan-data-table,
+  [data-testid="lite-flow-list-panel"] .nan-data-table tbody,
+  [data-testid="lite-flow-list-panel"] .nan-data-table tr,
+  [data-testid="lite-flow-list-panel"] .nan-data-table td {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-testid="lite-flow-list-panel"] .nan-data-table thead,
+  [data-testid="lite-flow-list-panel"] .nan-data-table td:nth-child(4) {
+    display: none;
+  }
+  [data-testid="lite-flow-list-panel"] .nan-data-table td {
+    padding: 5px 10px;
+    border-bottom: none;
+  }
+  [data-testid="lite-flow-list-panel"] .nan-data-table tr {
+    padding-block: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  [data-testid="lite-flow-list-panel"] .nan-data-table td .row {
+    flex-wrap: wrap;
+  }
+  [data-testid="lite-flow-list-panel"] .flow-name {
+    white-space: normal;
+    text-align: left;
+  }
+}
