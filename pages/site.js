@@ -179,7 +179,23 @@ if (article) {
   if (article.querySelector('figure')) setupFigures(article)
 }
 
-const demo = document.querySelector('iframe')
+let demo = document.querySelector('iframe')
+for (const link of document.querySelectorAll('.demos a')) {
+  link.onclick = event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if (link.hasAttribute('aria-current')) return
+    // Replace the player without leaving an iframe navigation in the browser history.
+    const next = demo.cloneNode(false)
+    next.src = link.href
+    next.title = link.title
+    demo.replaceWith(next)
+    demo = next
+    document.querySelector('.demos [aria-current]').removeAttribute('aria-current')
+    link.setAttribute('aria-current', 'true')
+  }
+}
+
 for (const button of document.querySelectorAll('[data-second]')) {
   button.onclick = () => {
     const seek = () => demo.contentWindow.playFrom(button.dataset.second)

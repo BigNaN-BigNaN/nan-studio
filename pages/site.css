@@ -59,6 +59,10 @@ small{color:var(--dim);font-size:13px}
 small a,.next,.steps button{color:var(--green)}
 small a{text-decoration:underline;text-underline-offset:3px}
 figure{margin:30px 0 34px}
+.demos{display:flex;flex-wrap:wrap;gap:4px clamp(18px,3vw,32px);margin-bottom:12px;font-size:clamp(14px,2vw,16px);color:var(--dim)}
+.demos a{padding:5px 0;border-bottom:2px solid transparent}
+.demos a:hover,.demos a[aria-current]{color:var(--green)}
+.demos a[aria-current]{border-color:currentColor;font-weight:600}
 iframe{display:block;width:100%;aspect-ratio:16/9;border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 28px #22364a0b;background:#f8fafc}
 .caption{justify-content:space-between;margin:10px 2px;font-size:13px;color:var(--dim)}
 h2{font-size:22px;margin:0 0 10px}
