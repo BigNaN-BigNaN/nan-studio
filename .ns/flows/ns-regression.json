@@ -19,7 +19,7 @@
         "kind": "agent",
         "agentRef": "ns-regression",
         "prompt": {
-          "template": "在本轮工作树记录受测版本与未提交变更。依次执行 pnpm check、pnpm build:release、隔离沙箱关键路径冒烟与截图、pnpm test:all。构建失败不能使用旧 dist。第一轮可无历史清单，复验轮按上轮原编号和复现路径逐条验证，并记录每项实际结果和证据。全程不改代码。\n将 BugList.json、截图和日志写入本轮交付目录。在清单中写入 version、checks（各检查的范围、结果和证据）、complete（布尔值）、blockedReason、verified（每个原编号的复验结果和证据）、bugs（本轮新发现及仍未解决问题的数组）。每项缺陷含 id、问题、复现路径、预期、实际和证据相对路径。相同问题复用编号，已解决的只留在 verified。\n真实执行完毕并有证据才允许 complete=true。发现业务缺陷且报告完整仍属成功交付。检查未运行、环境异常、复验或证据缺失时 complete=false，说明阻塞原因，禁止报告清零。摘要中写明版本、清单位置、未解决编号和复验结论。\n\n{{work.goal}}"
+          "template": "按回归清单约定先固定受测版本和必测范围。首轮和修复后复验依次执行 pnpm check、pnpm build:release、隔离沙箱关键路径冒烟与截图、pnpm test:all。构建失败不能使用旧 dist。首轮可无历史清单，复验轮另按原编号和复现路径逐项复核。仅「补测 1/1」按指定同版清单补缺并重新交付全表。全程不改代码。\n将 BugList.json、日志和截图写入本轮交付目录。核对 version、scope、supplement、checks、bugs、verified、gaps、blockedReason 和适用的 acceptance。必测项或证据缺失时先尝试补齐，仍有缺口写 complete=false。检查完整且证据充分时写 complete=true，发现缺陷仍属成功交付。禁止将未完成的检查报为清零。\n\n{{work.goal}}"
         }
       },
       "locks": [

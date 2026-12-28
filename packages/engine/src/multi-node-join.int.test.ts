@@ -1324,6 +1324,93 @@ it('[WORK-B08] [PLAN-R12] reuses the regression template on demand, then stops o
   expect(h.getExecutedCount()).toBe(3);
 });
 
+it('[WORK-B08] [PLAN-R08] runs a single supplemental regression and accepts a wait decision without dispatching repairs', async () => {
+  const prompts: string[] = [];
+  const goal = '补测 1/1\n提交 abc123，保留 R13-001，补齐接力截图';
+  const h = createJoinHarness({
+    sampleFiles: true,
+    templates: {
+      report: testFlow('report'),
+      retest: {
+        ...testFlow('retest'),
+        relay: { prompt: 'check', asset: true, auto: true },
+        subPlan: [
+          {
+            id: 'verify',
+            kind: 'work',
+            title: '回归',
+            flowId: 'report',
+            parents: [],
+            goal: '{{work.goal}}',
+            includeGate: false,
+          },
+        ],
+      },
+    },
+    relayPrompt: (id) => (id === 'check' ? '检查本轮报告' : undefined),
+    assistantPlanner: {
+      async propose(req) {
+        prompts.push(req.prompt);
+        if (prompts.length === 1) {
+          return ok({
+            summary: '只补证据',
+            steps: [
+              {
+                kind: 'propose_branch',
+                nodeKind: 'work',
+                title: '补测',
+                flowId: 'retest',
+                goal,
+                includeGate: false,
+              },
+            ],
+          });
+        }
+        return ok({
+          summary: '补测后仍缺证据',
+          steps: [
+            {
+              kind: 'request_human',
+              prompt: '缺少接力截图',
+              options: [{ label: '补齐原件' }, { label: '暂缓' }],
+            },
+          ],
+        });
+      },
+    },
+  });
+  const { client, host } = h.engine;
+  const planId = asPlanId('supplement');
+  await client.dispatch({
+    type: 'plan.create',
+    planId,
+    scope: { kind: 'workspace', workspaceId: asWorkspaceId('ws-1') },
+    title: '回归',
+    goal: '验证接力',
+  });
+  const started = await client.dispatch({
+    type: 'plan.branch_add',
+    planId,
+    kind: 'work',
+    flowId: 'retest',
+    title: '回归',
+    goal: '验证接力',
+    draft: false,
+  });
+  expect(started.ok, JSON.stringify(started)).toBe(true);
+  await flushMicrotasks(20);
+  const nodes = host.getPlan(planId)!.nodes;
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toContain(goal);
+  expect(prompts[1]).toContain('test.md');
+  expect(nodes.filter((n) => n.kind === 'work').map((n) => n.goal)).toEqual(['验证接力', goal]);
+  expect(nodes.filter((n) => n.relay).at(-1)).toMatchObject({
+    status: 'awaiting_approval',
+    plannerProgress: { kind: 'clarifying', question: { title: '缺少接力截图' } },
+  });
+  expect(h.getExecutedCount()).toBe(2);
+});
+
 it('[WORK-B13] keeps both pinned versions visible to the relay and pauses on a structured clarification', async () => {
   const blobStore = new InMemoryBlobStore();
   const materials = await Promise.all(

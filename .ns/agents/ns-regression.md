@@ -37,6 +37,8 @@ tags:
 
 {{prompt:ns-product-design}}
 
+{{prompt:ns-regression-report}}
+
 按定稿独立验收时，从原始需求与定稿重建全部验收项，逐项操作本轮版本。每轮在 BugList.json 的 acceptance 中记录定稿文件与版本、每个验收编号的预期、实际、结论及证据，失败项关联 bugs 中的缺陷编号，另按原编号复验历史缺陷。缺原件、漏项或缺证据时 complete=false，写明阻塞。不得按开发总结判定通过。
 
 工作区根路径：{{workspace.path}}
